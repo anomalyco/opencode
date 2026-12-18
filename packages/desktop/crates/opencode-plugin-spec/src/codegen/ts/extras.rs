@@ -294,7 +294,12 @@ pub fn tsconfig() -> String {
     "noEmit": true,
     "strict": false,
     "lib": ["ES2022"],
-    "types": []
+    "types": [],
+    "paths": {
+      "@opencode/plugin": ["./types/plugin.d.ts"],
+      "@opencode/ui": ["./types/ui.d.ts"],
+      "@rune/ui": ["./types/ui.d.ts"]
+    }
   },
   "include": [
     "opencode.d.ts",

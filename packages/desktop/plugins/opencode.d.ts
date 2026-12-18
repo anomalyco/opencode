@@ -646,8 +646,8 @@ interface UiEvent {
     checked?: boolean;
     /** A `select` event: the picked path. */
     path?: string;
-    /** A `change` event of `ui.segmented`: the picked item's id. */
-    value?: string;
+    /** A `change` event of `ui.segmented`/`ui.tabs` (id string) or `ui.slider` (numeric value). */
+    value?: string | number;
     /** A `visible-rows` event: the first visible row (0-based). */
     first?: number;
     /** A `visible-rows` event: the last visible row. */
@@ -788,6 +788,51 @@ interface UiEvent {
      * @since 1.15
      */
     fy?: number;
+    /**
+     * Node identifier for `ui.tree` `onSelect` and `onToggle`.
+     * @since 1.22
+     */
+    id?: string;
+    /**
+     * Next open state for `ui.collapsible` `onToggle`.
+     * @since 1.22
+     */
+    open?: boolean;
+    /**
+     * Next expanded state for `ui.tree` `onToggle`.
+     * @since 1.22
+     */
+    expanded?: boolean;
+    /**
+     * True when a `ui.slider` `onChange` finishes a drag or keyboard step.
+     * @since 1.22
+     */
+    committed?: boolean;
+    /**
+     * Next sort direction (`"asc"` or `"desc"`) for `ui.table` `onSort`.
+     * @since 1.22
+     */
+    dir?: string;
+    /**
+     * Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`).
+     * @since 1.22
+     */
+    index?: number;
+    /**
+     * Row record for `ui.table` `onRowPress`.
+     * @since 1.22
+     */
+    row?: Record<string, any>;
+    /**
+     * Dropped local filesystem paths for `ui.frame` `onFileDrop`.
+     * @since 1.22
+     */
+    paths?: string[];
+    /**
+     * True when the pasted clipboard payload includes an image (`ui.field` `onPaste`).
+     * @since 1.22
+     */
+    hasImage?: boolean;
 }
 
 /** A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload. */

@@ -668,14 +668,14 @@
       { "name": "Memo", "kind": "method", "sig": "(key: string, version: MemoVersion, build: () -> UiNode?) -> UiNode?", "doc": "Returns the subtree `build` returns, and calls `build` again only when `version` changes. An unchanged frame costs no script call. Keep `key` unique within the render." },
       { "name": "Handler", "kind": "method", "sig": "(callback: UiHandler) -> UiHandler", "doc": "Identity helper wrapping `callback` for an `on*` property. Plain JS functions may also be passed directly. The handler may be `async`, so it may `await` `Async` methods and `task.wait`." }
     ] },
-    { "name": "UiEvent", "kind": "record", "rust": true, "doc": "What a handler receives.", "fields": [
+    { "name": "UiEvent", "kind": "record", "doc": "What a handler receives.", "fields": [
       { "name": "kind", "type": "UiEventKind", "doc": "What happened." },
       { "name": "key", "type": "string?", "doc": "The `key` of the element the event came from." },
       { "name": "entered", "type": "boolean?", "doc": "A `hover` event: true as the pointer enters, false as it leaves." },
       { "name": "text", "type": "string?", "doc": "A `submit` event: the field's text." },
       { "name": "checked", "type": "boolean?", "doc": "A `change` event: the new state." },
       { "name": "path", "type": "string?", "doc": "A `select` event: the picked path." },
-      { "name": "value", "type": "string?", "doc": "A `change` event of `ui.segmented`: the picked item's id." },
+      { "name": "value", "type": "(string | number)?", "doc": "A `change` event of `ui.segmented`/`ui.tabs` (id string) or `ui.slider` (numeric value)." },
       { "name": "first", "type": "integer?", "doc": "A `visible-rows` event: the first visible row (0-based)." },
       { "name": "last", "type": "integer?", "doc": "A `visible-rows` event: the last visible row." },
       { "name": "shift", "type": "boolean?", "doc": "Shift was held." },
@@ -706,7 +706,16 @@
       { "name": "maxX", "type": "number?", "since": "1.15", "doc": "Maximum horizontal scroll offset in logical points for `onScroll`." },
       { "name": "maxY", "type": "number?", "since": "1.15", "doc": "Maximum vertical scroll offset in logical points for `onScroll`." },
       { "name": "fx", "type": "number?", "since": "1.15", "doc": "Normalized horizontal drag fraction in `[0, 1]` for `onDrag`." },
-      { "name": "fy", "type": "number?", "since": "1.15", "doc": "Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`." }
+      { "name": "fy", "type": "number?", "since": "1.15", "doc": "Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`." },
+      { "name": "id", "type": "string?", "since": "1.22", "doc": "Node identifier for `ui.tree` `onSelect` and `onToggle`." },
+      { "name": "open", "type": "boolean?", "since": "1.22", "doc": "Next open state for `ui.collapsible` `onToggle`." },
+      { "name": "expanded", "type": "boolean?", "since": "1.22", "doc": "Next expanded state for `ui.tree` `onToggle`." },
+      { "name": "committed", "type": "boolean?", "since": "1.22", "doc": "True when a `ui.slider` `onChange` finishes a drag or keyboard step." },
+      { "name": "dir", "type": "string?", "since": "1.22", "doc": "Next sort direction (`\"asc\"` or `\"desc\"`) for `ui.table` `onSort`." },
+      { "name": "index", "type": "integer?", "since": "1.22", "doc": "Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`)." },
+      { "name": "row", "type": "{ [string]: any }?", "since": "1.22", "doc": "Row record for `ui.table` `onRowPress`." },
+      { "name": "paths", "type": "{ string }?", "since": "1.22", "doc": "Dropped local filesystem paths for `ui.frame` `onFileDrop`." },
+      { "name": "hasImage", "type": "boolean?", "since": "1.22", "doc": "True when the pasted clipboard payload includes an image (`ui.field` `onPaste`)." }
     ] },
     { "name": "Editor", "kind": "object", "doc": "A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload.", "members": [
       { "name": "Text", "kind": "method", "sig": "() -> string", "doc": "The field's text." },

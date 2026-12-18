@@ -2088,7 +2088,7 @@ What a handler receives.
 | `text` | `string \| undefined` | A `submit` event: the field's text. |
 | `checked` | `boolean \| undefined` | A `change` event: the new state. |
 | `path` | `string \| undefined` | A `select` event: the picked path. |
-| `value` | `string \| undefined` | A `change` event of `ui.segmented`: the picked item's id. |
+| `value` | `string \| number \| undefined` | A `change` event of `ui.segmented`/`ui.tabs` (id string) or `ui.slider` (numeric value). |
 | `first` | `number \| undefined` | A `visible-rows` event: the first visible row (0-based). |
 | `last` | `number \| undefined` | A `visible-rows` event: the last visible row. |
 | `shift` | `boolean \| undefined` | Shift was held. |
@@ -2120,6 +2120,15 @@ What a handler receives.
 | `maxY` | `number \| undefined` | Maximum vertical scroll offset in logical points for `onScroll`. Since 1.15. |
 | `fx` | `number \| undefined` | Normalized horizontal drag fraction in `[0, 1]` for `onDrag`. Since 1.15. |
 | `fy` | `number \| undefined` | Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`. Since 1.15. |
+| `id` | `string \| undefined` | Node identifier for `ui.tree` `onSelect` and `onToggle`. Since 1.22. |
+| `open` | `boolean \| undefined` | Next open state for `ui.collapsible` `onToggle`. Since 1.22. |
+| `expanded` | `boolean \| undefined` | Next expanded state for `ui.tree` `onToggle`. Since 1.22. |
+| `committed` | `boolean \| undefined` | True when a `ui.slider` `onChange` finishes a drag or keyboard step. Since 1.22. |
+| `dir` | `string \| undefined` | Next sort direction (`"asc"` or `"desc"`) for `ui.table` `onSort`. Since 1.22. |
+| `index` | `number \| undefined` | Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`). Since 1.22. |
+| `row` | `Record<string, any> \| undefined` | Row record for `ui.table` `onRowPress`. Since 1.22. |
+| `paths` | `string[] \| undefined` | Dropped local filesystem paths for `ui.frame` `onFileDrop`. Since 1.22. |
+| `hasImage` | `boolean \| undefined` | True when the pasted clipboard payload includes an image (`ui.field` `onPaste`). Since 1.22. |
 
 ### Editor
 
