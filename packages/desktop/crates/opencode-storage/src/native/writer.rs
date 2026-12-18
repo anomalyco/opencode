@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use indexmap::IndexMap;
 use rune_core::machine::{Attempt, Seq};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -23,6 +22,7 @@ use super::sql;
 use crate::cache::{Cache, OutboxCache};
 use crate::machine::draft_gc::{self, DraftGcEvent, DraftGcState};
 use crate::machine::write_behind::{self as wb, WriteBehindEffect, WriteBehindEvent, WriteBehindState};
+use crate::order_map::OrderMap;
 use crate::outbox;
 use crate::{Cmd, FlushReason, FlushReport, Loaded, StorageError, WindowFrame};
 
@@ -58,11 +58,11 @@ pub(crate) type CacheEntry = (i64, Arc<[u8]>);
 
 /// A write batch a buffer's machine asked for, tagged with the buffer.
 enum Batch {
-    State(Attempt, IndexMap<StateKey, StateValue>),
-    Docs(Attempt, IndexMap<String, DocValue>),
-    Windows(Attempt, IndexMap<String, Option<WindowFrame>>),
-    Previews(Attempt, IndexMap<PreviewKey, Option<Preview>>),
-    Caches(Attempt, IndexMap<String, Option<CacheEntry>>),
+    State(Attempt, OrderMap<StateKey, StateValue>),
+    Docs(Attempt, OrderMap<String, DocValue>),
+    Windows(Attempt, OrderMap<String, Option<WindowFrame>>),
+    Previews(Attempt, OrderMap<PreviewKey, Option<Preview>>),
+    Caches(Attempt, OrderMap<String, Option<CacheEntry>>),
 }
 
 impl Batch {
@@ -142,7 +142,7 @@ enum Stamp {
 
 /// Steps one buffer's machine: timers and reports are carried out here, write batches returned.
 #[allow(clippy::too_many_arguments)]
-fn step_buffer<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, machine: &mut WriteBehindState<K, V>, event: WriteBehindEvent<K, V>, delay: u64, timer: &'static str, timers: &mut HashMap<&'static str, Armed>) -> Vec<(Attempt, IndexMap<K, V>)> {
+fn step_buffer<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, machine: &mut WriteBehindState<K, V>, event: WriteBehindEvent<K, V>, delay: u64, timer: &'static str, timers: &mut HashMap<&'static str, Armed>) -> Vec<(Attempt, OrderMap<K, V>)> {
     let mut out = Vec::new();
     for effect in wb::step(seq, machine, event, delay) {
         match effect {
@@ -228,7 +228,7 @@ impl Writer {
         }
     }
 
-    fn dispatch_buffer<K, V>(&mut self, out: Vec<(Attempt, IndexMap<K, V>)>, wrap: fn(Attempt, IndexMap<K, V>) -> Batch) {
+    fn dispatch_buffer<K, V>(&mut self, out: Vec<(Attempt, OrderMap<K, V>)>, wrap: fn(Attempt, OrderMap<K, V>) -> Batch) {
         self.commit(out.into_iter().map(|(a, m)| wrap(a, m)).collect());
     }
 

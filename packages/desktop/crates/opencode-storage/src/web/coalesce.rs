@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use indexmap::IndexMap;
 use rune_core::machine::Attempt;
 use serde_json::{Map, Value as JsonValue};
 use wasm_bindgen::JsValue;
@@ -15,6 +14,7 @@ use wasm_bindgen::JsValue;
 use crate::cache::{Doc, PostLoadGuard};
 use crate::machine::draft_gc::DraftGcEvent;
 use crate::machine::write_behind::{self as wb, WriteBehindEffect, WriteBehindEvent};
+use crate::order_map::OrderMap;
 use crate::{FlushReason, Loaded, WindowFrame};
 
 use super::idb::{BatchOutcome, Idb, QueuedIdb, bytes, classify_js_error, get, put, write_batch_isolated};
@@ -423,7 +423,7 @@ enum LsOutcome<K> {
     Transient { error: String, succeeded: HashSet<K> },
 }
 
-fn write_state_isolated(web: &Rc<RefCell<Web>>, batch: &IndexMap<StateKey, StateValue>) -> LsOutcome<StateKey> {
+fn write_state_isolated(web: &Rc<RefCell<Web>>, batch: &OrderMap<StateKey, StateValue>) -> LsOutcome<StateKey> {
     let mut entries: Vec<(&StateKey, &StateValue)> = batch.iter().collect();
     entries.sort_by_key(|(_, (v, _))| u8::from(v.is_some()));
     let mut succeeded = HashSet::new();
@@ -545,7 +545,7 @@ pub(super) fn docs_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<String,
     written
 }
 
-pub(super) fn write_docs_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: IndexMap<String, DocValue>) {
+pub(super) fn write_docs_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: OrderMap<String, DocValue>) {
     {
         let mut w = web.borrow_mut();
         match &mut w.idb {
@@ -629,7 +629,7 @@ pub(super) fn previews_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<Str
     written
 }
 
-pub(super) fn write_previews_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: IndexMap<String, TaggedValue>) {
+pub(super) fn write_previews_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: OrderMap<String, TaggedValue>) {
     {
         let mut w = web.borrow_mut();
         match &mut w.idb {
@@ -685,7 +685,7 @@ pub(super) fn caches_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<Strin
     written
 }
 
-pub(super) fn write_caches_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: IndexMap<String, TaggedValue>) {
+pub(super) fn write_caches_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: OrderMap<String, TaggedValue>) {
     {
         let mut w = web.borrow_mut();
         match &mut w.idb {

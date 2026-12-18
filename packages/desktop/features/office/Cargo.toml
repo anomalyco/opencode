@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 browser-policy = { path = "../../crates/browser-policy" }
-bytemuck = { version = "1", features = ["derive"] }
 harness-log = { path = "../../crates/harness-log" }
 net-trust = { path = "../../crates/net-trust" }
 office-protocol = { path = "../../crates/office-protocol" }

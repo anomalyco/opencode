@@ -16,6 +16,7 @@ pub mod cache;
 pub mod chunk;
 pub mod machine;
 pub mod model;
+pub mod order_map;
 mod outbox;
 mod plugins;
 mod stores;
