@@ -13,6 +13,8 @@ import path from "path"
 import loadBinding from "./watcher-binding.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
+const PUBSUB_CAPACITY = 4096
+const RAW_COALESCE_MS = 25
 
 const watcher = lazy((): typeof ParcelWatcher | undefined => {
   try {
@@ -92,11 +94,15 @@ export const layer = (options?: Options) =>
       const watchers = yield* RcMap.make({
         lookup: (key: Target) =>
           Effect.gen(function* () {
-            const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update>(), (pubsub) => PubSub.shutdown(pubsub))
+            const pubsub = yield* Effect.acquireRelease(PubSub.sliding<Update>(PUBSUB_CAPACITY), (pubsub) =>
+              PubSub.shutdown(pubsub),
+            )
             const subscription = yield* Effect.acquireRelease(
               native.subscribe({
                 ...key,
-                publish: (update) => PubSub.publishUnsafe(pubsub, update),
+                publish: (update) => {
+                  if (!PubSub.publishUnsafe(pubsub, update)) Effect.runSync(PubSub.publish(pubsub, update))
+                },
               }),
               (subscription) =>
                 subscription
@@ -128,7 +134,7 @@ export const layer = (options?: Options) =>
         const target = path.resolve(input.path)
         const ignore = [...new Set(input.type === "directory" ? (input.ignore ?? []) : [])].toSorted()
         const names = [...new Set(input.type === "entries" ? input.names : [])].toSorted()
-        yield* Effect.logInfo("watcher subscribe", {
+        yield* Effect.logDebug("watcher subscribe", {
           path: target,
           type: input.type,
           ignores: ignore.length,
@@ -209,13 +215,23 @@ export const nativeLayer = Layer.effect(
         if (input.type === "file" || input.type === "entries") {
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
+          // Non-resetting window coalesces duplicate raw fs.watch bursts per entry without starving continuous writes.
+          const pending = new Map<string, ReturnType<typeof setTimeout>>()
+          const schedule = (name: string) => {
+            if (pending.has(name)) return
+            pending.set(
+              name,
+              setTimeout(() => {
+                pending.delete(name)
+                input.publish({ path: path.join(directory, name), type: "update" })
+              }, RAW_COALESCE_MS),
+            )
+          }
           return Effect.try({
             try: () =>
               watch(directory, { recursive: false }, (_event, file) => {
                 if (file && !names.has(file)) return
-                for (const name of file ? [file] : names) {
-                  input.publish({ path: path.join(directory, name), type: "update" })
-                }
+                for (const name of file ? [file] : names) schedule(name)
               }),
             catch: (error) => error,
           }).pipe(
@@ -223,7 +239,14 @@ export const nativeLayer = Layer.effect(
               subscription.on("error", (error: unknown) =>
                 runFork(Effect.logError("watcher callback failed", { path: directory, error })),
               )
-              return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
+              return {
+                unsubscribe: () => {
+                  for (const timer of pending.values()) clearTimeout(timer)
+                  pending.clear()
+                  return Promise.resolve(subscription.close())
+                },
+                backend: "node",
+              }
             }),
             // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
             Effect.catch((error) =>
