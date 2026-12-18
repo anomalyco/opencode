@@ -10,8 +10,8 @@ use opencode_ui::style::{INSTANT, UI};
 use rune::{Color, Drag, El, Icon, Key, Phase, SelectedText, TextStyle, Tx, col, el, icon, memo, rich, row, text};
 use rune_kit::diff::{
     DiffHighlightProvider, DiffLabel, DiffLook, DiffMode, DiffRowKind, DiffRowMeta, DiffSelectEvent,
-    DiffSelectPhase, DiffView, EXPAND_STEP, Expand, FileDiff, FileStatus, FoldRow, LineKind,
-    LineRange, LineRef, Side,
+    DiffSelectPhase, DiffState, DiffView, EXPAND_STEP, Expand, FileDiff, FileStatus, FoldRow,
+    LineKind, LineRange, LineRef, Side,
 };
 use rune_kit::syntax::SyntaxTheme;
 
@@ -27,6 +27,7 @@ const STATUS_TY: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).tracking(-0.04
 const NAME_TY: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04).features("'tnum' 1, 'lnum' 1");
 const PATH_TY: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04).features("'tnum' 1, 'lnum' 1");
 const COUNT_TY: TextStyle = TextStyle::new(11.0, 440.0).lh(11.0).tracking(0.05);
+const CODE_FONT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(LINE_H);
 
 /// Maximum rows allowed for eager non-virtualized `whole(true)` layout; larger diffs stay
 /// virtualized against a bounded scroll viewport so 5,000-line diffs never mount eagerly.
@@ -39,8 +40,8 @@ pub fn default_file_header(p: &Pal, path: &str, status: FileStatus, adds: usize,
     let title = row().key("title").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
         .child(el().key("status").size(16.0, 16.0).center().child(text(letter).font(STATUS_TY).color(color)))
         .child(icon(rune_theme_opencode::file_icons::file(path), 16.0).key("file-icon"))
-        .child(text(name.to_owned()).key("name").font(NAME_TY).color(p.text))
-        .children((!dir.is_empty()).then(|| text(dir.to_owned()).key("dir").font(PATH_TY).color(p.muted).shrink().min_w(0.0).truncate_fade()));
+        .child(text(name).key("name").font(NAME_TY).color(p.text))
+        .children((!dir.is_empty()).then(|| text(dir).key("dir").font(PATH_TY).color(p.muted).shrink().min_w(0.0).truncate_fade()));
     let counts = row().key("counts").gap(8.0).center_y()
         .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
         .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
@@ -83,7 +84,7 @@ impl<S: 'static> DiffViewer<S> {
         let mut dv = DiffView::new(move |s: &S| &(sg)(s).state, move |s: &mut S| &mut (sm)(s).state)
             .key(self.key).look(diff_look(p, &k))
             .syntax_theme(p.syntax.syntax(SyntaxTheme::from_kit(&k), p.diff_add, p.diff_del))
-            .code_font(TextStyle::new(13.0, 440.0).mono().lh(LINE_H))
+            .code_font(CODE_FONT)
             .fold_row(FoldRow::LineInfo).labels(diff_label)
             .sticky_headers(sticky_cap).whole(self.whole && wrap && st.row_count() <= MAX_WHOLE_ROWS)
             .header_height(if hide_hdr { 0.0 } else { HEADER_H })
@@ -112,9 +113,7 @@ impl<S: 'static> DiffViewer<S> {
                         0.0
                     },
                 },
-                None => NoteGutters::All(
-                    (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect(),
-                ),
+                None => NoteGutters::Lazy,
             };
             dv = bind_notes_hooks(dv, s, *p, get.clone(), notes, gutters);
         }
@@ -181,14 +180,20 @@ fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut:
 
 enum NoteGutters {
     Single { file: usize, width: f32 },
-    All(Vec<f32>),
+    Lazy,
 }
 
 impl NoteGutters {
-    fn width(&self, file: usize) -> f32 {
+    fn width(&self, state: &DiffState, file: usize) -> f32 {
         match self {
             Self::Single { file: active, width } => if *active == file { *width } else { 0.0 },
-            Self::All(gutters) => gutters.get(file).copied().unwrap_or(0.0),
+            Self::Lazy => {
+                thread_local! {
+                    static PROBE: DiffView<DiffState> =
+                        DiffView::new(|s: &DiffState| s, |s: &mut DiffState| s).code_font(CODE_FONT);
+                }
+                PROBE.with(|dv| dv.annotation_gutter_w(state, file))
+            }
         }
     }
 }
@@ -212,15 +217,16 @@ fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, n
         })
         .marked_line(move |s: &S, f, side, line| (mg)(s).files().get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
         .decorate_row(move |s: &S, meta: DiffRowMeta, row_el: El| {
-            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.width(meta.file), row_el)
+            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, &gutters, row_el)
         })
 }
 
-fn decorate_notes_row<S: 'static>(s: &S, pal: &Pal, doc: &DiffDocState, notes: &dyn LineNotes<S>, meta: DiffRowMeta, gutter: f32, row_el: El) -> El {
+fn decorate_notes_row<S: 'static>(s: &S, pal: &Pal, doc: &DiffDocState, notes: &dyn LineNotes<S>, meta: DiffRowMeta, gutters: &NoteGutters, row_el: El) -> El {
     if meta.kind != DiffRowKind::Line { return row_el; }
     let Some(file) = doc.files().get(meta.file) else { return row_el };
     let (old, new) = (meta.old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::Old, n)), meta.new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::New, n)));
     if old.is_empty() && new.is_empty() { return row_el; }
+    let gutter = gutters.width(&doc.state, meta.file);
     let ann = match (doc.mode(), doc.state.single_column(meta.file)) {
         (DiffMode::Split, None) => {
             let half = |k: &str, items: Vec<El>| row().key(k.to_owned()).w_frac(0.5).min_w(0.0).items_stretch().child(el().key("buffer").w(gutter)).child(crate::notes::annotation_slots(items));
@@ -513,11 +519,42 @@ fn build_narrow_line<S: 'static>(
     crate::report_height(stopped, move |s: &mut S, h| { (gm_h)(s).heights.record(&hkey, h); false })
 }
 
+fn resolve_narrow_line_key(doc: &DiffDocState, foc: &str, buf: &mut [u8; 32]) -> Option<usize> {
+    let is_match = |r: usize, buf: &mut [u8; 32]| {
+        doc.row_meta(r).is_some_and(|m| m.kind == DiffRowKind::Line)
+            && state_row_key_into(doc, r, buf) == Some(foc)
+    };
+    if foc.len() < buf.len() {
+        let rest = foc.strip_prefix("df")?;
+        let (fs, suf) = rest.split_once('.')?;
+        let (file, (&tag, num)) = (fs.parse::<usize>().ok()?, suf.as_bytes().split_first()?);
+        if file >= doc.files().len() {
+            return None;
+        }
+        let num = std::str::from_utf8(num).ok()?;
+        match tag {
+            b'r' => {
+                let r = num.parse::<usize>().ok()?;
+                return is_match(r, buf).then_some(r);
+            }
+            b'c' | b'o' | b'n' => {
+                let line = num.parse::<u32>().ok()?;
+                if doc.is_file_monotonic(file) {
+                    let side = if tag == b'n' { Side::New } else { Side::Old };
+                    return doc.row_of_line(file, side, line).filter(|&r| is_match(r, buf));
+                }
+            }
+            _ => return None,
+        }
+    }
+    (0..doc.row_count()).find(|&r| is_match(r, buf))
+}
+
 fn narrow_line_key(doc: &DiffDocState, prefix: Option<&str>, key: &Key, tx: &mut Tx) -> bool {
     let Some(foc) = tx.focused().and_then(|k| match prefix { Some(p) => k.strip_prefix(p), None => Some(k) }) else { return false };
     let (mut buf, n) = ([0u8; 32], doc.row_count());
+    let Some(at) = resolve_narrow_line_key(doc, foc, &mut buf) else { return false };
     let is_line = |r: usize| doc.row_meta(r).is_some_and(|m| m.kind == DiffRowKind::Line);
-    let Some(at) = (0..n).find(|&r| is_line(r) && state_row_key_into(doc, r, &mut buf) == Some(foc)) else { return false };
     let to = match key {
         Key::Down => (at + 1..n).find(|&r| is_line(r)),
         Key::Up => (0..at).rev().find(|&r| is_line(r)),

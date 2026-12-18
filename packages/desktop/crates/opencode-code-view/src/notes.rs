@@ -107,6 +107,10 @@ pub trait LineNotes<S> {
     fn saved_comments_version(&self, s: &S, path: &str) -> u64 { self.version(s, path) }
     /// What shows under line `line` on `side`: each annotation's content, in order.
     fn annotations(&self, s: &S, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El>;
+    /// Whether line `line` on `side` has any annotation, letting callers skip building [`El`] trees.
+    fn has_annotations(&self, s: &S, p: &Pal, path: &str, side: Side, line: u32) -> bool {
+        !self.annotations(s, p, path, side, line).is_empty()
+    }
     /// The view's selection changed under a gesture, or the gesture ended.
     fn handoff(&self, s: &mut S, path: &str, h: Handoff, tx: &mut Tx);
     /// The gutter's `+` on line `line` (`draft.opened`).

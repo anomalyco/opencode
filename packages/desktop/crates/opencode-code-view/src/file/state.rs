@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -26,6 +27,7 @@ pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
     pub(super) path: String,
+    pub(super) lang: Option<&'static str>,
     pub(super) source: SourceLines,
     pub(super) content: Content,
     wrap: bool,
@@ -48,6 +50,7 @@ pub struct CodeDocState {
     #[cfg(target_arch = "wasm32")]
     pub(super) fallback_count: Cell<usize>,
     pub(super) chunks: RefCell<ChunkMap<u32>>,
+    pub(super) recent: RefCell<Option<(u32, Arc<HighlightChunk>)>>,
     pub find_input: TextEdit,
     find: DocFind,
     /// The text's folded lines for Find, folded on a worker when Find opens and dropped when
@@ -91,8 +94,10 @@ impl CodeDocState {
     }
 
     fn from_path(path: String, content: &str) -> Self {
+        let lang = lang_for_path(&path);
         let mut s = Self {
             path,
+            lang,
             source: SourceLines::default(),
             content: Content::Loading,
             wrap: false,
@@ -111,6 +116,7 @@ impl CodeDocState {
             #[cfg(target_arch = "wasm32")]
             fallback_count: Cell::new(0),
             chunks: RefCell::new(HashMap::new()),
+            recent: RefCell::new(None),
             find_input: TextEdit::new(""),
             find: DocFind::Closed,
             slab: Slab::Absent,
@@ -164,7 +170,7 @@ impl CodeDocState {
             source: self.source.clone(),
             trailing: self.trailing,
             line_ids: self.line_ids.clone(),
-            lang: lang_for_path(&self.path),
+            lang: self.lang,
             mounted: self.mounted_range(),
             doc_id: Some(self.syntax_doc.id()),
             content_id: self.content_id,
@@ -180,6 +186,7 @@ impl CodeDocState {
         let _ = self.content.step(ContentEvent::LoadedText { size: prepared.source.text().len() });
         self.trailing = prepared.trailing;
         self.adopt_prepared_session(&mut prepared);
+        *self.recent.get_mut() = None;
         let mut stale_chunks = Vec::new();
         let max_pending_c = {
             let mut cache = self.chunks.borrow_mut();
