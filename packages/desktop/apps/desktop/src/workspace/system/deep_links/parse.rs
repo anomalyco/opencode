@@ -107,21 +107,60 @@ pub(super) fn console_return(url: &str, own: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
 }
 
+/// Parses a Windows protocol-activated notification link (`<own>://notification/<id>?<query>`)
+/// when `rune_notify::click_from_url` returns `None` (before `settle_identity` adopts `SCHEME`
+/// off-thread after Frame 0, or when running as `Identity::Copy`). Matches `rune-notify`'s
+/// RFC 3986 percent encoding (preserving `+` literally and sorting `info` pairs).
+#[cfg(windows)]
+pub(super) fn notification_click(url: &str, own: &str) -> Option<rune_notify::Click> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case(own) {
+        return None;
+    }
+    let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (host, id) = path.split_once('/')?;
+    if !host.eq_ignore_ascii_case("notification") {
+        return None;
+    }
+    let mut info: Vec<(String, String)> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode_percent(k, false), decode_percent(v, false))
+        })
+        .collect();
+    info.sort_unstable();
+    Some(rune_notify::Click {
+        id: decode_percent(id.trim_end_matches('/'), false),
+        info,
+    })
+}
+
 /// A query value: `%XX` escapes and `+` for a space, as `URLSearchParams` reads it.
 fn unpercent(s: &str) -> String {
+    decode_percent(s, true)
+}
+
+fn decode_percent(s: &str, plus_as_space: bool) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         let hex = (b[i] == b'%' && i + 2 < b.len())
-            .then(|| std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .then(|| {
+                std::str::from_utf8(&b[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+            })
             .flatten();
         match (b[i], hex) {
             (_, Some(v)) => {
                 out.push(v);
                 i += 3;
             }
-            (b'+', None) => {
+            (b'+', None) if plus_as_space => {
                 out.push(b' ');
                 i += 1;
             }
