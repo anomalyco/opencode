@@ -349,8 +349,7 @@ pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
     inbox.steering().next().is_some() || inbox.compaction.is_some()
 }
 
-/// A late negative reply must not confirm the next Stop: the attempt's positive reply may
-/// arrive after the stop closed.
+/// A late negative reply (`!interrupted`) must not confirm a newer Stop.
 pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
     let attempt = Attempt(attempt);
     if !interrupted && matches!(s.stops.by.get(sid), Some(Stop::Asked { attempt: a, .. }) if *a == attempt) {
