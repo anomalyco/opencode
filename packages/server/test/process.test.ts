@@ -325,3 +325,44 @@ it.live("rejects raw path-traversal ticket smuggling, //api cross-site bypass, a
     ).toBe(403)
   }),
 )
+
+it.live("advertises a 60 s HTTP/1.1 Keep-Alive timeout", () =>
+  Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      database: { path: ":memory:" },
+    })
+    const port = Number(new URL(HttpServer.formatAddress(server.address)).port)
+    const auth = `Basic ${btoa("opencode:secret")}`
+    const head = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const socket = createConnection({ host: "127.0.0.1", port })
+          let data = ""
+          let settled = false
+          const done = (fn: () => void) => {
+            if (settled) return
+            settled = true
+            socket.destroy()
+            fn()
+          }
+          socket.on("connect", () => {
+            socket.write(`GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: ${auth}\r\n\r\n`)
+          })
+          socket.on("data", (chunk) => {
+            data += chunk.toString("utf8")
+            const end = data.indexOf("\r\n\r\n")
+            if (end !== -1) done(() => resolve(data.slice(0, end)))
+          })
+          socket.on("end", () => done(() => reject(new Error(`Unexpected EOF: ${JSON.stringify(data.slice(0, 200))}`))))
+          socket.on("error", (err) => done(() => reject(err)))
+        }),
+    )
+
+    expect(head).toMatch(/^HTTP\/1\.1 200\b/)
+    expect(head).toMatch(/\r\nconnection:\s*keep-alive\b/i)
+    expect(head).toMatch(/\r\nkeep-alive:\s*timeout=60\b/i)
+  }),
+)
