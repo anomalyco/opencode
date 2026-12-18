@@ -187,6 +187,7 @@ fn build_pill(
     lifted: bool,
     drag_count: Option<usize>,
     preview_only: bool,
+    bare: bool,
 ) -> PillBuilt {
     let mark = if m.muted { None } else { m.raw_mark };
     let avatar = match (m.draft, m.shortcut) {
@@ -269,7 +270,7 @@ fn build_pill(
         .radius(6.0)
         .fill(p.bg_deep)
         .child(super::look::wash(fill))
-        .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
+        .children((!bare || m.draft).then(|| el().size(16.0, 16.0).center().a11y_hidden().child(avatar)))
         .child(title)
         .children(m.heard.map(|id| super::super::pins::speaker_mark(p, id).mr(if show_draft { 0.0 } else { END_CLEAR - 8.0 })))
         .children(show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 }).child(super::super::pins::draft_mark(p))))
@@ -297,7 +298,7 @@ pub(super) fn preview_tab(
 ) -> El {
     let active = !s.settings_open() && s.current_tab_str() == Some(t.uid_str());
     let meta = tab_meta(s, t, nav_order, active, None, true);
-    let built = build_pill(s, p, &meta, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true);
+    let built = build_pill(s, p, &meta, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, false);
     let stacked = drag_count.map(|_| {
         el().key("stack")
             .pin(Some(3.0), Some(3.0), Some(3.0), None)
@@ -328,7 +329,7 @@ fn build_tab_row(
 ) -> El {
     let hidden_by_preview = place.hidden;
     let is_editing = editing.is_some();
-    let built = build_pill(s, p, m, ctx.sidebar_w, ctx.show_hints, ctx.hover_none, editing, false, None, false);
+    let built = build_pill(s, p, m, ctx.sidebar_w, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let anchor = format!("sec-tab-{}", m.uid);
     let layout_key = format!("row:{}", m.uid);
     let show_draft = m.has_draft && !is_editing;
@@ -428,7 +429,7 @@ pub(super) fn tab_row(
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
-        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard),
+        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
     )
         .hash(&mut h);

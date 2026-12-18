@@ -11,11 +11,13 @@ pub(crate) fn section_style(_s: &App) -> SectionStyle {
 }
 
 /// Where a row stands in the list: `over` flies above the others (its section was just made);
-/// `hidden` hides the in-list slot while the `SURFACE_POPOVER` drag/settle overlay draws it.
+/// `hidden` hides the in-list slot while the `SURFACE_POPOVER` drag/settle overlay draws it;
+/// `bare` drops the project avatar under a project group's header, which already names it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Place {
     pub over: bool,
     pub hidden: bool,
+    pub bare: bool,
 }
 
 /// A picked tab's neutral wash colour.
