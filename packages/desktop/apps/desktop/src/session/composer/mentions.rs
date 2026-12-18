@@ -52,7 +52,7 @@ pub(crate) fn forget_server(app: &mut App, key: &opencode_kit::servers::ServerKe
 }
 
 /// Resolves the active composer directory for the current route and active server peer.
-fn composer_dir(app: &App) -> Option<&str> {
+pub(crate) fn composer_dir(app: &App) -> Option<&str> {
     let live = app.live();
     let server = crate::servers::runtime::active(app);
     match &*app.route {

@@ -59,6 +59,12 @@ impl SharedModels {
         self.0.speeds.get(key)
     }
 
+    /// Indices into `models` for speed-variant models registered under `base_key`.
+    #[inline]
+    pub(crate) fn speed_indices_for_base(&self, base_key: &str) -> &[u32] {
+        self.0.speeds_by_base.get(base_key).map_or(&[], |list| list)
+    }
+
     /// Speed-variant models registered under standard model `base_key` (`provider:base_id`).
     pub fn speeds_for_base(&self, base_key: &str) -> Vec<&Model> {
         self.0

@@ -131,11 +131,11 @@ fn tab_meta<'a>(app: &'a App, active_server: &ServerKey, tab: &'a Tab) -> (&'a s
 pub fn tabs_version(app: &App) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let active_server = crate::servers::runtime::active(app);
-    app.current_tab().hash(&mut h);
+    app.current_tab_str().hash(&mut h);
     app.tabs.len().hash(&mut h);
     for tab in app.tabs.iter() {
         let (title, dir) = tab_meta(app, active_server, tab);
-        (tab.uid(), tab.kind, title, &tab.server, dir).hash(&mut h);
+        (tab.uid_str(), tab.kind, title, &tab.server, dir).hash(&mut h);
     }
     h.finish()
 }
