@@ -58,7 +58,7 @@ fn answer_ttl(result: &Option<ReplyMatch>, miss: MissKind) -> Duration {
 
 enum Check {
     Checking { attempt: u64, prev: Option<ReplyMatch> },
-    Answer { result: Option<ReplyMatch>, miss: MissKind, at: Instant },
+    Answer { result: Option<ReplyMatch>, miss: MissKind, at: Option<Instant> },
 }
 
 /// Keep checks for the bounded working set. Check results are hints, not authorization to
@@ -79,6 +79,7 @@ struct Paths {
     bytes: usize,
     used: u64,
     rev: u64,
+    dirty: bool,
 }
 
 impl Paths {
@@ -95,6 +96,7 @@ impl Paths {
             bytes: 0,
             used: serial,
             rev: serial,
+            dirty: false,
         }
     }
 
@@ -118,7 +120,8 @@ impl Paths {
             // until revalidation says the link is gone, including when this cache is full.
             let expired = matches!(
                 c,
-                Check::Answer { result: None, miss, at } if now.duration_since(*at) >= answer_ttl(&None, *miss)
+                Check::Answer { result: None, miss, at }
+                    if (*at).is_none_or(|t| now.duration_since(t) >= answer_ttl(&None, *miss))
             );
             if expired {
                 self.bytes = self.bytes.saturating_sub(key.len());
@@ -127,7 +130,11 @@ impl Paths {
         });
     }
 
-    fn reset_negative(&mut self, clear_entry: impl Fn(&str) -> bool, clear_parent: impl Fn(&str) -> bool) {
+    fn reset_negative(
+        &mut self,
+        clear_entry: impl Fn(&str) -> bool,
+        clear_parent: impl Fn(&str) -> bool,
+    ) -> bool {
         let mut changed = self.missing_location_at.take().is_some();
         self.missing_parents.retain(|key, _| {
             if clear_parent(key) {
@@ -147,9 +154,14 @@ impl Paths {
                 true
             }
         });
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+            self.dirty = true;
+        }
         if changed || self.entries.values().any(|c| matches!(c, Check::Checking { .. })) {
             self.neg_gen = self.neg_gen.wrapping_add(1);
         }
+        changed
     }
 }
 
@@ -238,9 +250,16 @@ impl Replies {
     }
 
     /// Drops negative cache entries for sessions on `server_base` (and optionally matching `dir`).
-    pub(crate) fn clear_negative(&self, server_base: Option<&str>, dir: Option<&str>) {
+    /// Returns `true` when `shown` had at least one negative entry removed.
+    pub(crate) fn clear_negative(
+        &self,
+        server_base: Option<&str>,
+        dir: Option<&str>,
+        shown: Option<&str>,
+    ) -> bool {
+        let mut shown_changed = false;
         let mut sessions = self.sessions.borrow_mut();
-        for paths in sessions.values_mut() {
+        for (sid, paths) in sessions.iter_mut() {
             if let Some(base) = server_base
                 && crate::watch::normalize_server_base(&paths.base) != base
             {
@@ -253,15 +272,25 @@ impl Replies {
             {
                 continue;
             }
-            paths.reset_negative(|_| true, |_| true);
+            if paths.reset_negative(|_| true, |_| true) && shown == Some(sid.as_str()) {
+                shown_changed = true;
+            }
         }
+        shown_changed
     }
 
     /// Drops matching negative cache entries when `file` may have been created inside a session's
-    /// workspace, leaving unrelated missing-parent caches warm.
-    pub(crate) fn clear_negative_for_file(&self, server_base: Option<&str>, file: &str) {
+    /// workspace, leaving unrelated missing-parent caches warm. Returns `true` when `shown` had at
+    /// least one negative entry removed.
+    pub(crate) fn clear_negative_for_file(
+        &self,
+        server_base: Option<&str>,
+        file: &str,
+        shown: Option<&str>,
+    ) -> bool {
+        let mut shown_changed = false;
         let mut sessions = self.sessions.borrow_mut();
-        for paths in sessions.values_mut() {
+        for (sid, paths) in sessions.iter_mut() {
             if let Some(base) = server_base
                 && crate::watch::normalize_server_base(&paths.base) != base
             {
@@ -278,11 +307,15 @@ impl Replies {
             }
             let fold = opencode_kit::path::windows(&paths.directory);
             let rel_cmp = if fold { rel.to_ascii_lowercase() } else { rel };
-            paths.reset_negative(
+            if paths.reset_negative(
                 |code| code_may_match_created(code, &rel_cmp, fold),
                 |parent| rel_cmp == parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/')),
-            );
+            ) && shown == Some(sid.as_str())
+            {
+                shown_changed = true;
+            }
         }
+        shown_changed
     }
 
     /// The answers known for `codes`, starting a check of the rest on a worker. `base`,
@@ -322,6 +355,7 @@ impl Replies {
                 .or_insert_with(|| Paths::new(base, &directory, home, attempt))
         };
         paths.used = attempt;
+        paths.dirty = false;
         if paths.entries.len() >= MAX_CODES || paths.bytes >= MAX_KEY_BYTES {
             paths.expire(now);
         }
@@ -338,7 +372,7 @@ impl Replies {
                         found.push((code, hit.clone()));
                     }
                 }
-                Some(Check::Answer { result, miss, at })
+                Some(Check::Answer { result, miss, at: Some(at) })
                     if now.duration_since(*at) < answer_ttl(result, *miss) =>
                 {
                     if let Some(hit) = result {
@@ -434,7 +468,7 @@ impl Replies {
                         return true;
                     }
                     if let Check::Checking { prev: Some(hit), .. } = c {
-                        *c = Check::Answer { result: Some(hit.clone()), miss: MissKind::Failed, at: now };
+                        *c = Check::Answer { result: Some(hit.clone()), miss: MissKind::Failed, at: Some(now) };
                         return true;
                     }
                     paths.bytes = paths.bytes.saturating_sub(key.len());
@@ -516,15 +550,31 @@ impl Replies {
             }
             let mut links = false;
             for (code, result, miss) in answer.entries {
-                let drop_stale_miss = !neg_fresh
-                    && result.is_none()
-                    && matches!(
-                        paths.entries.get(&code),
-                        Some(Check::Checking { attempt, prev: None }) if *attempt == answer.attempt
-                    );
-                if drop_stale_miss {
-                    if paths.entries.remove(&code).is_some() {
+                if !neg_fresh && result.is_none() {
+                    let remove = match paths.entries.get_mut(&code) {
+                        Some(state) => match state {
+                            Check::Checking { attempt, prev } if *attempt == answer.attempt => {
+                                if let Some(hit) = prev.take() {
+                                    // Preserve a previously valid link across a negative
+                                    // invalidation; `at: None` marks it stale for revalidation.
+                                    *state = Check::Answer {
+                                        result: Some(hit),
+                                        miss: MissKind::Failed,
+                                        at: None,
+                                    };
+                                    links = true;
+                                    false
+                                } else {
+                                    true
+                                }
+                            }
+                            _ => false,
+                        },
+                        None => false,
+                    };
+                    if remove && paths.entries.remove(&code).is_some() {
                         paths.bytes = paths.bytes.saturating_sub(code.len());
+                        links = true;
                     }
                     continue;
                 }
@@ -537,12 +587,22 @@ impl Replies {
                 // a different answer (existence or resolved target) changes what a row draws.
                 links |= result != *prev;
                 let miss = if neg_fresh { miss } else { MissKind::Failed };
-                *state = Check::Answer { result, miss, at: now };
+                *state = Check::Answer { result, miss, at: Some(now) };
             }
             if links {
                 paths.rev = paths.rev.wrapping_add(1);
-                changed |= shown == Some(&answer.sid);
+                if shown == Some(answer.sid.as_str()) {
+                    paths.dirty = false;
+                    changed = true;
+                }
             }
+        }
+        if let Some(sid) = shown
+            && let Some(paths) = self.sessions.borrow_mut().get_mut(sid)
+            && paths.dirty
+        {
+            paths.dirty = false;
+            changed = true;
         }
         changed
     }

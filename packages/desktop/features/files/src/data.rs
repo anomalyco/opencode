@@ -570,7 +570,8 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
 }
 
 /// Outcome of a live `/api/fs/list` or `/api/fs/find` call, distinguishing a missing workspace
-/// location (`404 LocationNotFoundError`) and a missing path (`404`) from transient failures.
+/// location (`404 LocationNotFoundError`) and a missing path (`404 FileNotFoundError`) from
+/// untagged `404`s and transient failures.
 pub(crate) enum FsFetch<T> {
     Ok(T),
     MissingLocation,
@@ -580,12 +581,13 @@ pub(crate) enum FsFetch<T> {
 
 fn classify_fs_error<T>(err: opencode_kit::wire_error::WireError) -> FsFetch<T> {
     match err.kind {
-        opencode_kit::wire_error::WireKind::Status { status: 404, ref tag, .. }
-            if tag.as_deref() == Some("LocationNotFoundError") =>
-        {
-            FsFetch::MissingLocation
+        opencode_kit::wire_error::WireKind::Status { status: 404, ref tag, .. } => {
+            match tag.as_deref() {
+                Some("LocationNotFoundError") => FsFetch::MissingLocation,
+                Some("FileNotFoundError") => FsFetch::MissingPath,
+                _ => FsFetch::Failed,
+            }
         }
-        opencode_kit::wire_error::WireKind::Status { status: 404, .. } => FsFetch::MissingPath,
         _ => FsFetch::Failed,
     }
 }
