@@ -167,13 +167,20 @@ debug = false
 # fail on identical values; 0 and 2 pass; matches upstream anomalyco/rune). Full -O3 stays on
 # the small set of CPU-hot crates that draw glyphs, shade icons, or decode images/streams every
 # frame. Re-evaluate once rust-toolchain.toml moves past 1.99.1.
+# Cargo disables incremental compilation for non-workspace dependencies. In `dev`, leaving
+# `codegen-units` unset falls back to the non-incremental default of 16, so 32 widens intra-crate
+# parallelism on high-core machines. In `dev-fast`, `[profile.dev-fast]` sets 64 while
+# `build-override` leaves it unset (16), splitting feature-identical host+target crates into
+# duplicate units (513 vs 449). Setting 32 here both lowers `dev-fast` target deps from 64 to 32
+# (cutting redundant cross-CGU monomorphization) and unifies host and target at 32.
 [profile.dev.package."*"]
 debug = false
 opt-level = 2
+codegen-units = 32
 
+# `rune` itself is now a thin (~6.3 s) re-export facade after the workspace split and inherits
+# opt-level = 2 from `package."*"` in both `dev` and `dev-fast`.
 [profile.dev.package.project-icon]
-opt-level = 3
-[profile.dev.package.rune]
 opt-level = 3
 [profile.dev.package.rune-cpu-boot]
 opt-level = 3
@@ -202,6 +209,123 @@ opt-level = 0
 [profile.dev.package.rune-shell]
 opt-level = 0
 
+# External proc-macro and build-script crates: Cargo applies `package."*"` after `build-override`,
+# so list them explicitly at -O0 (`debug = false` via `package."*"`/`build-override`; -O0 avoids
+# rustc 1.99.1's AArch64 -O1 bug). Host-only on macOS/Windows; on Linux `zvariant_utils` also links
+# `syn` v3/`quote`/`proc-macro2` for cold D-Bus signature helpers, and on wasm32 `wasm-bindgen`
+# links `wasm-bindgen-shared` (ABI metadata, not hot-path). `oxc_ast_macros` is strictly
+# `proc-macro = true`; runtime `psychoscript` and `oxc_*` stay at -O2.
+[profile.dev.package.syn]
+opt-level = 0
+[profile.dev.package.proc-macro2]
+opt-level = 0
+[profile.dev.package.quote]
+opt-level = 0
+[profile.dev.package.unicode-ident]
+opt-level = 0
+[profile.dev.package.serde_derive]
+opt-level = 0
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+[profile.dev.package.bytemuck_derive]
+opt-level = 0
+[profile.dev.package.phf_macros]
+opt-level = 0
+[profile.dev.package.phf_generator]
+opt-level = 0
+[profile.dev.package.oxc_ast_macros]
+opt-level = 0
+[profile.dev.package.seq-macro]
+opt-level = 0
+[profile.dev.package.displaydoc]
+opt-level = 0
+[profile.dev.package.synstructure]
+opt-level = 0
+[profile.dev.package.yoke-derive]
+opt-level = 0
+[profile.dev.package.zerofrom-derive]
+opt-level = 0
+[profile.dev.package.zerovec-derive]
+opt-level = 0
+[profile.dev.package.zerocopy-derive]
+opt-level = 0
+[profile.dev.package.rune-split-macro]
+opt-level = 0
+[profile.dev.package.windows-implement]
+opt-level = 0
+[profile.dev.package.windows-interface]
+opt-level = 0
+[profile.dev.package.zbus_macros]
+opt-level = 0
+[profile.dev.package.zvariant_derive]
+opt-level = 0
+[profile.dev.package.proc-macro-crate]
+opt-level = 0
+[profile.dev.package.async-trait]
+opt-level = 0
+[profile.dev.package.async-recursion]
+opt-level = 0
+[profile.dev.package.enumflags2_derive]
+opt-level = 0
+[profile.dev.package.serde_repr]
+opt-level = 0
+[profile.dev.package.tracing-attributes]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-macro]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-macro-support]
+opt-level = 0
+[profile.dev.package.wasm-bindgen-shared]
+opt-level = 0
+[profile.dev.package.bumpalo]
+opt-level = 0
+[profile.dev.package.g2gen]
+opt-level = 0
+[profile.dev.package.cc]
+opt-level = 0
+[profile.dev.package.jobserver]
+opt-level = 0
+[profile.dev.package.pkg-config]
+opt-level = 0
+
+# Cold and non-streaming target crates in dev (no per-frame layout/paint/scroll inner loops or JS
+# runtime execution; `psychoscript`, runtime `oxc_*`, and `rune-mermaid` — which can run during
+# live streaming Markdown — intentionally stay at -O2). `rune-update` runs only a lightweight
+# `INGEST_LOCAL` scheduled poll (focus flag + non-blocking `try_recv` / revision check) plus
+# background updater/installer/channel-check/unpack orchestration, while underlying compression,
+# hashing, and delta crates stay at -O2.
+[profile.dev.package.rune-headless]
+opt-level = 0
+[profile.dev.package.rune-wgsl]
+opt-level = 0
+[profile.dev.package.toml_edit]
+opt-level = 0
+[profile.dev.package.toml_parser]
+opt-level = 0
+[profile.dev.package.toml_datetime]
+opt-level = 0
+[profile.dev.package.serde_spanned]
+opt-level = 0
+[profile.dev.package.rune-update]
+opt-level = 0
+
+# Sandboxed background-worker LaTeX math interpreter (`rune-kit-core/math`, 7 exclusive crates):
+# lazy off-UI-thread worker only (zero startup or frame cost); skip -O2 codegen in dev.
+[profile.dev.package.wasmi]
+opt-level = 0
+[profile.dev.package.wasmi_core]
+opt-level = 0
+[profile.dev.package.wasmi_ir]
+opt-level = 0
+[profile.dev.package.wasmi_collections]
+opt-level = 0
+[profile.dev.package.wasmparser]
+opt-level = 0
+[profile.dev.package.libm]
+opt-level = 0
+[profile.dev.package.spin]
+opt-level = 0
+
 # What ships, and what timing measures (build it with apps/desktop/scripts/release.ps1, which adds the
 # profile-guided optimisation profile): the whole program optimised as one (fat LTO, one codegen unit),
 # 25 to 60 minutes and about 10 GB for one rustc, so only on a machine that can spare them. No debug info:
@@ -220,17 +344,13 @@ inherits = "release"
 lto = false
 codegen-units = 16
 
-# Fastest edit-compile-run loop for local dev: sets debug = 0 on workspace crates (note Windows
-# MSVC still emits a PDB for std/CRT), maximizes parallel
-# codegen, and dials `rune` from opt-level 3 down to 2 (keeping -O3 on the small frame-hot leaf
-# crates) so cold builds and Rune pin bumps link much faster without sacrificing interactive FPS.
+# Fastest edit-compile-run loop for local dev: sets debug = 0 and codegen-units = 64 on workspace
+# crates (note Windows MSVC still emits a PDB for std/CRT), while inheriting codegen-units = 32 and
+# the external-dep opt-level overrides from `dev`.
 [profile.dev-fast]
 inherits = "dev"
 debug = 0
 codegen-units = 64
-
-[profile.dev-fast.package.rune]
-opt-level = 2
 
 # Near-release runtime speed at a fraction of fat-LTO's ~10 GB RAM and 25-60 min build time.
 [profile.release-thin]
