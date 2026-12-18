@@ -322,7 +322,8 @@ impl BrowserHost {
         })
     }
 
-    pub(crate) fn reset_zoom_wheel(&self, tab_id: u64) {
+    /// Clears any accumulated partial pinch or zoom-wheel delta for `tab_id`.
+    pub fn reset_zoom_wheel(&self, tab_id: u64) {
         with_host_ime_mut(self.ime_host_key(), |st| {
             if st.zoom_wheel.is_some_and(|z| z.tab_id == tab_id) {
                 st.zoom_wheel = None;
