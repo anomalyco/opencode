@@ -210,9 +210,11 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
 /// workspace tree immediately, and mark off-screen sessions on this server stale.
 pub fn connected(host: &mut dyn FilesHost) {
     if let Some(base) = host.live_server().map(|s| normalize_server_base(&s.base).to_owned()) {
-        let watches = &mut host.files_mut().watches;
-        watches.retain(|k, _| k.server != base);
-        shrink_if_empty(watches);
+        let pane = host.files_mut();
+        pane.watches.retain(|k, _| k.server != base);
+        shrink_if_empty(&mut pane.watches);
+        pane.replies.clear_negative(Some(&base), None);
+        pane.media.clear_negative(Some(&base), None);
     }
     let active_sid = host.checked_out_active_session_id().map(str::to_owned);
     if let Some(active_sid) = active_sid.as_deref() {
@@ -391,13 +393,26 @@ fn same_outside_path(event_doc: &str, tab_path: &str) -> bool {
 /// whatever the separators (Desktop compares them as they come, so on Windows a file in a folder
 /// never matches). Structural workspace changes refresh the workspace tree or mark it stale.
 pub fn changed(host: &mut dyn FilesHost, data: &serde_json::Value) {
+    let event = data["event"].as_str().unwrap_or("");
+    let may_add = !matches!(event, "change" | "update" | "remove" | "delete" | "unlink");
+    let live_base = host.live_server().map(|s| normalize_server_base(&s.base).to_owned());
     let Some(file) = data["file"].as_str() else {
-        notify_workspace_tree(host, "", data["eventLocation"]["directory"].as_str());
+        let ev_dir = data["eventLocation"]["directory"].as_str();
+        if may_add && let Some(dir) = ev_dir.filter(|d| !d.is_empty()) {
+            let pane = host.files_untracked();
+            pane.replies.clear_negative(live_base.as_deref(), Some(dir));
+            pane.media.clear_negative(live_base.as_deref(), Some(dir));
+        }
+        notify_workspace_tree(host, "", ev_dir);
         return;
     };
+    if may_add && !file.is_empty() {
+        let pane = host.files_untracked();
+        pane.replies.clear_negative_for_file(live_base.as_deref(), file);
+        pane.media.clear_negative_for_file(live_base.as_deref(), file);
+    }
     let mut reads = Vec::new();
     let mut refresh_sessions = Vec::new();
-    let event = data["event"].as_str().unwrap_or("");
     let file_drive = file.as_bytes().get(1) == Some(&b':');
     let file_doc = if browser_policy::is_unc_or_device_path_for(file, file_drive)
         || super::data::is_virtual(file)
