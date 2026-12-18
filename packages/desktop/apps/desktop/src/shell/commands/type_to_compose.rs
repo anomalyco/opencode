@@ -94,8 +94,10 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // While assistive technology reads a document or caret-browsing surface, keep printable
-    // keys (such as NVDA quick-nav letters) there instead of stealing focus to the composer.
-    if tx.assistive_technology() && reading_surface_focused(tx) {
+    // keys (such as NVDA quick-nav letters/digits) there instead of stealing focus to the
+    // composer, while preserving `/` for slash-command entry (including on Web, where Rune
+    // always reports assistive technology active).
+    if text != "/" && tx.assistive_technology() && reading_surface_focused(tx) {
         return false;
     }
     s.focus_for_stray_key(tx);
