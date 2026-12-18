@@ -723,7 +723,9 @@ pub(super) fn apply_pending_kind(
     }
     for id in &dropped {
         s.request_reads.forget_sse(id);
-        s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
+        if s.kernel.slots.try_untracked(&crate::question::QUESTION).is_some_and(|d| d.has_request(id)) {
+            s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
+        }
         s.remove_permission_sent(id);
         crate::notifications::answered(s, id);
     }
