@@ -395,238 +395,76 @@ pub(super) fn finish_markdown_el(
         .selection_group(false)
 }
 
-fn skip_yaml_frontmatter(src: &str) -> &str {
-    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let Some((first_raw, rest)) = body.split_once('\n') else {
-        return body;
-    };
-    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
-    if first != "---" {
-        return body;
-    }
-    let mut cursor = rest;
-    while !cursor.is_empty() {
-        let (raw, after) = cursor.split_once('\n').unwrap_or((cursor, ""));
-        let trimmed = raw.strip_suffix('\r').unwrap_or(raw).trim_end_matches([' ', '\t']);
-        if trimmed == "---" || trimmed == "..." {
-            return after;
-        }
-        cursor = after;
-    }
-    // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
-    body
+fn has_heading_hint(src: &str) -> bool {
+    src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
 }
 
-fn is_thematic_break(rest: &str, first: u8) -> bool {
-    if !matches!(first, b'*' | b'-' | b'_') {
-        return false;
-    }
-    let mut count = 0usize;
-    let only_marker = rest.bytes().all(|b| {
-        if b == first {
-            count += 1;
-            true
-        } else {
-            matches!(b, b' ' | b'\t')
-        }
-    });
-    only_marker && count >= 3
-}
-
-/// Strips a bullet (`-`/`*`/`+`) or ordered (`1.`/`1)`) list marker from `rest` (already
-/// stripped of 0..=3 leading spaces), returning `(after_marker, consumed_cols)`.
-fn strip_list_marker(rest: &str, first: u8) -> Option<(&str, usize)> {
-    let bytes = rest.as_bytes();
-    let marker_len = if matches!(first, b'*' | b'-' | b'+') {
-        if is_thematic_break(rest, first) {
-            return None;
-        }
-        1
-    } else if first.is_ascii_digit() {
-        let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
-        if !(1..=9).contains(&digits) || !bytes.get(digits).is_some_and(|&b| matches!(b, b'.' | b')')) {
-            return None;
-        }
-        digits + 1
-    } else {
-        return None;
-    };
-    match bytes.get(marker_len) {
-        None => Some(("", marker_len + 1)),
-        Some(&b' ' | &b'\t') => Some((&rest[marker_len + 1..], marker_len + 1)),
-        Some(_) => None,
-    }
-}
-
-/// Strips up to `max_quotes` leading blockquote `>` markers (0..=3 spaces before each `>`,
-/// optional single space after), returning `(remaining, stripped_count)`.
-fn strip_blockquotes(mut s: &str, max_quotes: usize) -> (&str, usize) {
-    let mut depth = 0;
-    while depth < max_quotes {
-        let indent = s.bytes().take(3).take_while(|&b| b == b' ').count();
-        if s.as_bytes().get(indent) != Some(&b'>') {
-            break;
-        }
-        s = &s[indent + 1..];
-        if let Some(after) = s.strip_prefix(' ') {
-            s = after;
-        }
-        depth += 1;
-    }
-    (s, depth)
-}
-
-/// Strips at least `min_col` columns of leading spaces/tabs (4-column tab stops), returning
-/// `None` when `s` has fewer than `min_col` columns of indentation.
-fn strip_indent_cols(s: &str, min_col: usize) -> Option<&str> {
-    if min_col == 0 {
-        return Some(s);
-    }
-    let mut col = 0usize;
-    for (idx, b) in s.bytes().enumerate() {
-        if col >= min_col {
-            return Some(&s[idx..]);
-        }
-        match b {
-            b' ' => col += 1,
-            b'\t' => col += 4 - (col % 4),
-            _ => return None,
-        }
-    }
-    (col >= min_col).then_some("")
-}
-
-/// Strips nested blockquote (`>`) and list-item markers from `line`, returning
-/// `(remaining, quote_depth, list_col, had_list)` where `list_col` is the content-column offset
-/// of the innermost list marker stripped after the last `>`.
-fn strip_containers(mut s: &str) -> (&str, usize, usize, bool) {
-    let mut quote_depth = 0usize;
-    let mut list_col = 0usize;
-    let mut had_list = false;
-    loop {
-        let indent = s.bytes().take(3).take_while(|&b| b == b' ').count();
-        let rest = &s[indent..];
-        let Some(&first) = rest.as_bytes().first() else {
-            return (rest, quote_depth, list_col, had_list);
-        };
-        if first == b'>' {
-            s = &rest[1..];
-            if let Some(after) = s.strip_prefix(' ') {
-                s = after;
-            }
-            quote_depth += 1;
-            list_col = 0;
-            continue;
-        }
-        if let Some((after, consumed)) = strip_list_marker(rest, first) {
-            s = after;
-            list_col += indent + consumed;
-            had_list = true;
-            continue;
-        }
-        return (s, quote_depth, list_col, had_list);
-    }
-}
-
-#[derive(Clone, Copy)]
-struct OpenFence {
-    ch: u8,
-    len: usize,
-    quote_depth: usize,
-    list_col: usize,
-}
-
-/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest ATX or
-/// Setext heading in `src` to `h3` (under the session `h1` and turn `h2`), avoiding `h2 -> h4` skips
-/// when a reply starts at `##`. Scans ATX headings nested inside blockquotes and list items while
-/// skipping YAML frontmatter, fenced (```` ``` ```` / `~~~`, including inside blockquotes/lists), and
-/// indented code blocks; returns `0` when `src` has no headings or already starts at `h3` or deeper.
-pub(crate) fn reply_heading_offset(src: &str) -> u8 {
-    if !src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-')) {
-        return 0;
-    }
-    let body = skip_yaml_frontmatter(src);
+fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
+    use rune_kit::markdown::Block;
     let mut min_level = u8::MAX;
-    let mut fence: Option<OpenFence> = None;
-    let mut prev_para_quote: Option<usize> = None;
-    for raw in body.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        if let Some(open) = fence {
-            let (after_q, qd) = strip_blockquotes(line, open.quote_depth);
-            let blank = after_q.bytes().all(|b| matches!(b, b' ' | b'\t'));
-            if qd < open.quote_depth {
-                fence = None;
-            } else if blank {
-                prev_para_quote = None;
-                continue;
-            } else if let Some(after_list) = strip_indent_cols(after_q, open.list_col) {
-                let indent = after_list.bytes().take(3).take_while(|&b| b == b' ').count();
-                let rest = &after_list[indent..];
-                if rest.as_bytes().first() == Some(&open.ch) {
-                    let run = rest.bytes().take_while(|&b| b == open.ch).count();
-                    if run >= open.len && rest[run..].bytes().all(|b| matches!(b, b' ' | b'\t')) {
-                        fence = None;
+    let mut stack = vec![blocks];
+    while let Some(slice) = stack.pop() {
+        for block in slice {
+            match block {
+                Block::Heading(level, _) => {
+                    min_level = min_level.min(*level);
+                    if min_level <= 1 {
+                        return 1;
                     }
                 }
-                prev_para_quote = None;
-                continue;
-            } else {
-                fence = None;
-            }
-        }
-        // Check Setext underlines before stripping list markers so a single `-` after a paragraph
-        // still counts as an `h2` underline (while `- item\n---` has `prev_para_quote == None`).
-        if let Some(pq) = prev_para_quote {
-            let (after_q, qd) = strip_blockquotes(line, pq.saturating_add(1));
-            if qd == pq {
-                let ind = after_q.bytes().take(3).take_while(|&b| b == b' ').count();
-                let rest = &after_q[ind..];
-                if let Some(&first) = rest.as_bytes().first()
-                    && matches!(first, b'=' | b'-')
-                    && rest.trim_end_matches([' ', '\t']).bytes().all(|b| b == first)
-                {
-                    min_level = min_level.min(if first == b'=' { 1 } else { 2 });
-                    if min_level == 1 {
-                        return 2;
+                Block::Quote(inner) => stack.push(inner),
+                Block::List { items, .. } => {
+                    for item in items {
+                        stack.push(item);
                     }
-                    prev_para_quote = None;
-                    continue;
                 }
+                _ => {}
             }
         }
-        let (inner, quote_depth, list_col, had_list) = strip_containers(line);
-        let indent = inner.bytes().take(3).take_while(|&b| b == b' ').count();
-        let rest = &inner[indent..];
-        let Some(&first) = rest.as_bytes().first() else {
-            prev_para_quote = None;
-            continue;
-        };
-        if matches!(first, b' ' | b'\t') {
-            prev_para_quote = None;
-            continue;
-        }
-        if matches!(first, b'`' | b'~') {
-            let run = rest.bytes().take_while(|&b| b == first).count();
-            if run >= 3 && (first != b'`' || !rest[run..].contains('`')) {
-                fence = Some(OpenFence { ch: first, len: run, quote_depth, list_col });
-                prev_para_quote = None;
-                continue;
-            }
-        }
-        if first == b'#' {
-            let run = rest.bytes().take_while(|&b| b == b'#').count();
-            if (1..=6).contains(&run)
-                && rest.as_bytes().get(run).is_none_or(|&b| matches!(b, b' ' | b'\t'))
-            {
-                min_level = min_level.min(run as u8);
-                if min_level == 1 {
-                    return 2;
-                }
-                prev_para_quote = None;
-                continue;
-            }
-        }
-        prev_para_quote = (!had_list && first != b'<' && !is_thematic_break(rest, first)).then_some(quote_depth);
     }
+    min_level
+}
+
+fn offset_for_min_level(min_level: u8) -> u8 {
     if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+}
+
+fn min_heading_level_cached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+fn min_heading_level_uncached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
+/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
+/// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
+/// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
+pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
+    let min_level = if streaming {
+        min_heading_level_uncached(src)
+    } else {
+        min_heading_level_cached(src)
+    };
+    offset_for_min_level(min_level)
+}
+
+/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
+/// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
+/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`).
+pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
+    let settled_min = min_heading_level_cached(settled);
+    if settled_min == 1 {
+        return 2;
+    }
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
 }

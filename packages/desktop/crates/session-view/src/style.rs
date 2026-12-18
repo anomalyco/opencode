@@ -445,7 +445,7 @@ pub fn markdown_styled_wrap<S: TimelineHost>(
     )
 }
 
-pub(crate) use self::outline::reply_heading_offset;
+pub(crate) use self::outline::{reply_heading_offset, reply_heading_offset_split};
 
 /// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
 #[derive(Clone, Copy)]
