@@ -14,7 +14,7 @@ use rune_knobs::Knobs;
 use super::hover::ModelHover;
 use super::{ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Pickers, Selection, hover, menu};
 
-pub(super) use models::{cmp_provider_rank, provider_rank};
+pub(super) use models::cmp_provider_rank;
 
 /// Host hooks for the agent, model and effort pickers. The provided methods are the pickers'
 /// behaviour; a host overrides only the hooks above them.

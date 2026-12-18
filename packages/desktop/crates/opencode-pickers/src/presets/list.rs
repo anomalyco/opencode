@@ -4,9 +4,9 @@
 use std::collections::HashSet;
 
 use super::state::{
-    Entry, Row, RowKind, ValidPreset, by_provider, catalog_offers_speeds, catalog_row, current_preset,
-    group_rows, integration_of, listed_models, model_account, model_account_name, model_row,
-    number_rows,
+    Entry, Row, RowKind, ValidPreset, by_provider, catalog_offers_speeds, catalog_row_with_prefix,
+    current_preset, group_rows, integration_of, listed_models, model_account_name,
+    model_account_str, model_row, number_rows,
 };
 use super::{Preset, provider_display_name, same_preset};
 use crate::{PickerHost, Pickers};
@@ -86,7 +86,7 @@ pub(super) fn entries<'a>(
     let top: Vec<&Row<'a>> = favorites.iter().chain(&recent).collect();
     let apart = |row: &Row<'a>| -> Option<String> {
         let twin = top.iter().find(|other| other.id != row.id && other.model.name == row.model.name)?;
-        Some(if model_account(pk, twin.model) != model_account(pk, row.model) {
+        Some(if model_account_str(pk, twin.model) != model_account_str(pk, row.model) {
             model_account_name(pk, row.model)
         } else {
             provider_display_name(&row.model.group, integration_of(pk, row.model))
@@ -118,11 +118,7 @@ pub(super) fn entries<'a>(
     listed.sort_by_key(|model| model.free());
     let models: Vec<Row<'a>> = listed
         .into_iter()
-        .map(|model| {
-            let mut row = catalog_row(pk, agent, valid, model, None);
-            row.id = format!("{CATALOG}{}", row.id);
-            row
-        })
+        .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG))
         .collect();
     out.extend(group_rows(pk, models));
 
