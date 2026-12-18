@@ -68,7 +68,8 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
                 }
             }
             for (id, data) in blobs {
-                if sql::insert_blob(c, id, data, now_ms)? {
+                // `rusqlite` binds `&[u8]` with `SQLITE_TRANSIENT`, so the cached PK probe avoids copying already-stored draft blobs inside `BEGIN IMMEDIATE`.
+                if !blob_stored(c, id)? && sql::insert_blob(c, id, data, now_ms)? {
                     counts.blobs += 1;
                     counts.blob_bytes += data.len();
                 }
@@ -123,6 +124,10 @@ pub(crate) fn write(c: &Connection, w: &Written, blobs: &[(String, Arc<[u8]>)], 
             Ok(counts)
         }
     }
+}
+
+fn blob_stored(c: &Connection, id: &str) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT 1 FROM blob WHERE id = ?1")?.exists([id])
 }
 
 /// Whether rows wait under any of the `adopt` names.
