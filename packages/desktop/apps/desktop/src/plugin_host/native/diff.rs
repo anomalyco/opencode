@@ -214,20 +214,7 @@ pub(crate) fn has_read_scope_impl(app: &App, sid: &str, mode: ChangeMode, full: 
     app.kernel.slots.get(&crate::review::REVIEW).has_read_scope(sid, base, mode, scope)
 }
 pub(crate) fn totals_impl(app: &App, sid: &str) -> (usize, u32, u32) { state::review_totals(session_review(app, sid)) }
-pub(crate) fn files_impl(app: &App, sid: &str) -> Vec<spec::DiffFile> {
-    session_review(app, sid).map_or_else(Vec::new, |sr| {
-        let main = sr.main_root.as_deref();
-        state::files(sr)
-            .into_iter()
-            .map(|mut file| {
-                if let Some(rel) = main.and_then(|root| opencode_feature_review::strip_main_prefix(&file.path, root)) {
-                    file.path = rel.to_owned();
-                }
-                file
-            })
-            .collect()
-    })
-}
+pub(crate) fn files_impl(app: &App, sid: &str) -> Vec<spec::DiffFile> { session_review(app, sid).map_or_else(Vec::new, state::files) }
 pub(crate) fn source_impl(app: &App, sid: &str) -> ChangeMode { session_review(app, sid).map_or(ChangeMode::Git, |r| r.mode) }
 pub(crate) fn sources_impl(app: &App, sid: &str) -> &'static [ChangeMode] { state::sources(app, sid) }
 pub(crate) fn status_impl(app: &App, sid: &str) -> &'static str { state::status(session_review(app, sid)) }
