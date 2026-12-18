@@ -390,7 +390,6 @@ fn render_session_row(
         let leading = tile.then(|| {
             el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project_ref.as_deref(), &info.project_name))
         });
-        let gutter = age_label.as_deref().filter(|_| design == Design::All).map(|age| time_label(age, meta));
 
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
         let uid_press = sr.uid().to_owned();
@@ -440,7 +439,6 @@ fn render_session_row(
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
             .children(leading)
-            .children(gutter)
             .child(stack)
             .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)));

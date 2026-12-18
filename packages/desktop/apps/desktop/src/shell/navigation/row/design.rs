@@ -46,7 +46,7 @@ pub(crate) enum Design {
     TimeServer,
     /// Title and status; the project and the server at opposite ends below.
     ProjectServer,
-    /// A time gutter, then title and status over "server / project".
+    /// Title, a time column, status over "server / project".
     All,
 }
 
@@ -90,9 +90,9 @@ impl Design {
         matches!(self, Self::Server | Self::TimeServer | Self::ProjectServer | Self::All)
     }
 
-    /// The age sits in a column between the title and the status mark (or, for `All`, leads the row).
+    /// The age sits in a column between the title and the status mark.
     pub(super) fn time_column(self) -> bool {
-        matches!(self, Self::Time | Self::TimeProject | Self::TimeServer)
+        matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
     }
 
     /// The split second lines (project below, project and server apart) sit 1 pt lower and pad 1 pt less below.
@@ -109,7 +109,7 @@ impl Design {
     }
 
     pub(super) fn gap(self) -> f32 {
-        if self == Self::All { 9.0 } else { 8.0 }
+        8.0
     }
 
     /// Height of the title's lane: the server tag is 18 pt.
