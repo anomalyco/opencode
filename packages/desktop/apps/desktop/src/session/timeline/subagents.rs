@@ -534,6 +534,7 @@ impl Feature<App> for SubagentsFeature {
                     {
                         let dismiss = rune::el()
                             .key("activity-dismiss")
+                            .a11y_hidden()
                             .absolute(0.0, 0.0)
                             .w_full()
                             .h_full()
