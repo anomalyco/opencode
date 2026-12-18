@@ -19,6 +19,7 @@ use opencode_kit::model::{
     SharedStr, Transcript, intern_parent,
 };
 use opencode_kit::wire_error::WireError;
+use opencode_runtime::machines::fork::TargetRef;
 use opencode_search::query::cycle;
 use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, dialog_window};
@@ -38,13 +39,6 @@ pub const FORK_OVERLAY_ID: &str = "dialog.fork";
 /// `packages/app/src/session/commands/fork-dialog.tsx:32`, `opencode#67731`): message IDs start
 /// with `msg_`, so this key never collides with one.
 pub const FULL_SESSION_KEY: &str = "full";
-
-fn target_key(target: &Target) -> &str {
-    match target {
-        Target::Full => FULL_SESSION_KEY,
-        Target::Before(id) => id.as_str(),
-    }
-}
 
 fn target_from_key(key: &str) -> Target {
     if key == FULL_SESSION_KEY {
@@ -99,6 +93,20 @@ impl ForkState {
     /// The target a fork is on its way from: the picker holds still and shows it pending.
     pub fn pending(&self) -> Option<Target> {
         self.machine.pending()
+    }
+
+    /// Whether a fork is currently in flight, without cloning its target.
+    pub fn is_pending(&self) -> bool {
+        self.machine.is_pending()
+    }
+
+    /// Borrowed row key (`FULL_SESSION_KEY` or message ID) for the in-flight fork, without cloning.
+    pub fn pending_key(&self) -> Option<&str> {
+        let target = self.machine.pending_ref()?;
+        Some(match target {
+            TargetRef::Full => FULL_SESSION_KEY,
+            TargetRef::Before(id) => id,
+        })
     }
 
     /// Exact inherited message count for a fixture-created fork, if any.
@@ -491,7 +499,7 @@ pub fn key(host: &mut dyn ForkHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         // While a fork runs the list holds still (`fork-dialog.tsx:97-103`).
-        Key::Down | Key::Up | Key::Enter if host.fork().pending().is_some() => true,
+        Key::Down | Key::Up | Key::Enter if host.fork().is_pending() => true,
         Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
             tx.instant();
             if !list.is_empty() {
@@ -632,7 +640,7 @@ fn clear_search(host: &mut dyn ForkHost, tx: &mut Tx) {
 }
 
 fn on_row_hover(host: &mut dyn ForkHost, id: &str, inside: bool, tx: &mut Tx) {
-    if host.fork().pending().is_some() {
+    if host.fork().is_pending() {
         return;
     }
     tx.instant();
@@ -692,8 +700,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     } else {
         // While a fork runs the rows hold still, and its row shows a loader for its time
         // (`fork-dialog.tsx:164-189`, `Loader class="size-3"`).
-        let pending = host.fork().pending();
-        let pending_key = pending.as_ref().map(target_key);
+        let pending_key = host.fork().pending_key();
         let mut el = dlg::compact_results_col("fork-results");
         for item in &list_items {
             let is_active = active == Some(&item.id);
