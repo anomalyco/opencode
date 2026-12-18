@@ -39,15 +39,23 @@ fn is_open_in(expanded: &Disclosures, key: &str, default: bool) -> bool {
 
 #[inline(never)]
 fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
-    // Out of layout and drawing nothing: the row's top line, for a reader's heading keys.
-    // The count and place are in its words, true whether the other turns are mounted or not.
+    // Out of layout and drawing nothing: include a real `TextRun` child so Windows UIA's
+    // `StyleId` lookup reports `StyleId_Heading2` instead of `StyleId_Normal` (avoid
+    // `opacity(0.0)`, which `rune-runtime-a11y`'s `in_tree_visible` excludes from the tree).
+    let heading = turn_words(turn, more, text);
     el().key("turn-heading")
         .absolute(0.0, 0.0)
-        .w_full()
+        .w(1.0)
         .h(1.0)
+        .clip_soft(0.0)
         .role("heading")
         .level(2)
-        .label(turn_words(turn, more, text))
+        .label(heading.clone())
+        .child(
+            rune::text(heading)
+                .font(crate::style::UI)
+                .color(rune::Color::TRANSPARENT),
+        )
 }
 
 struct WrapContext<'a> {

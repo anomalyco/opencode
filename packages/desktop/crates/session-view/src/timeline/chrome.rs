@@ -93,8 +93,10 @@ pub(super) fn timeline_stack_base(p: &Pal, fade_floor: f32, assistive: bool) -> 
         // and `landmark_entry()` lets F6 / Shift+F6 land here from the labelled `region` shell.
         // On `wasm32` keep `tab_index(-1)` so Tab skips it for pointer users while F6 and browse
         // mode still reach it; `focus_inset` paints only under keyboard focus modality.
-        base.caret_browsing(true)
+        base.focusable(true)
+            .caret_browsing(true)
             .role("document")
+            .label_static(opencode_i18n::t!("settings.timeline.title"))
             .landmark_entry()
             .focus_inset(p)
             .tab_index(if cfg!(not(target_arch = "wasm32")) { 0 } else { -1 })
@@ -254,7 +256,7 @@ pub(super) fn timeline_viewport_shell(
         .focusable(true)
         .tab_index(-1)
         .role("region")
-        .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
+        .label_static(opencode_i18n::t!("session.tab.session"))
         .no_focus_ring()
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).
