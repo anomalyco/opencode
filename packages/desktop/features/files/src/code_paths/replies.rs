@@ -67,6 +67,7 @@ enum Check {
 const MAX_SESSIONS: usize = 32;
 const MAX_CODES: usize = 1024;
 const MAX_KEY_BYTES: usize = 256 * 1024;
+const MAX_RECENT_CREATED: usize = 64;
 
 struct Paths {
     base: String,
@@ -74,9 +75,12 @@ struct Paths {
     home: String,
     entries: FxHashMap<String, Check>,
     missing_parents: FxHashMap<String, Instant>,
+    recent_created: Vec<(u64, String)>,
     missing_location_at: Option<Instant>,
     generation: u64,
     neg_gen: u64,
+    full_neg_gen: u64,
+    file_neg_gen: u64,
     bytes: usize,
     used: u64,
     rev: u64,
@@ -91,14 +95,42 @@ impl Paths {
             home: home.into(),
             entries: FxHashMap::default(),
             missing_parents: FxHashMap::default(),
+            recent_created: Vec::new(),
             missing_location_at: None,
             generation: serial,
             neg_gen: 0,
+            full_neg_gen: 0,
+            file_neg_gen: 0,
             bytes: 0,
             used: serial,
             rev: serial,
             dirty: false,
         }
+    }
+
+    fn has_checking(&self) -> bool {
+        self.entries.values().any(|c| matches!(c, Check::Checking { .. }))
+    }
+
+    fn clear_recent_created(&mut self) {
+        if !self.recent_created.is_empty() || self.recent_created.capacity() > 0 {
+            self.recent_created.clear();
+            self.recent_created.shrink_to(0);
+        }
+    }
+
+    fn record_created_file(&mut self, rel_cmp: &str) {
+        self.file_neg_gen = self.file_neg_gen.wrapping_add(1);
+        if self.recent_created.len() >= MAX_RECENT_CREATED {
+            self.clear_recent_created();
+            self.full_neg_gen = self.full_neg_gen.wrapping_add(1);
+            return;
+        }
+        self.recent_created.push((self.file_neg_gen, rel_cmp.to_owned()));
+    }
+
+    fn created_since(&self, since: u64, parent: &str) -> bool {
+        self.recent_created.iter().any(|(g, rel_cmp)| *g > since && parent_matches_created(parent, rel_cmp))
     }
 
     fn prune_missing_parents(&mut self, now: Instant) {
@@ -178,6 +210,8 @@ struct Answer {
     attempt: u64,
     generation: u64,
     neg_gen: u64,
+    full_neg_gen: u64,
+    file_neg_gen: u64,
     entries: Vec<AnswerEntry>,
     missing_parents: Vec<String>,
     missing_location: bool,
@@ -207,6 +241,10 @@ struct CreatedPath<'a> {
     rel: &'a str,
     file: &'a str,
     fold: bool,
+}
+
+fn parent_matches_created(parent: &str, rel_cmp: &str) -> bool {
+    rel_cmp == parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/'))
 }
 
 fn normalize_slashes(s: &str) -> Cow<'_, str> {
@@ -327,6 +365,8 @@ impl Replies {
             {
                 continue;
             }
+            paths.full_neg_gen = paths.full_neg_gen.wrapping_add(1);
+            paths.clear_recent_created();
             if paths.reset_negative(|_, _, _| true, |_| true) && shown == Some(sid.as_str()) {
                 shown_changed = true;
             }
@@ -366,10 +406,13 @@ impl Replies {
             let created = CreatedPath { rel_cmp: &rel_cmp, rel: &rel, file, fold };
             if paths.reset_negative(
                 |code, dir, home| code_may_match_created(code, &created, dir, home),
-                |parent| *rel_cmp == *parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/')),
+                |parent| parent_matches_created(parent, &rel_cmp),
             ) && shown == Some(sid.as_str())
             {
                 shown_changed = true;
+            }
+            if paths.has_checking() {
+                paths.record_created_file(&rel_cmp);
             }
         }
         shown_changed
@@ -468,7 +511,8 @@ impl Replies {
                 paths.prune_missing_parents(now);
             }
             let seeded: FxHashSet<String> = paths.missing_parents.keys().cloned().collect();
-            let (generation, neg_gen) = (paths.generation, paths.neg_gen);
+            let (generation, neg_gen, full_neg_gen, file_neg_gen) =
+                (paths.generation, paths.neg_gen, paths.full_neg_gen, paths.file_neg_gen);
             let (out, queued_bytes, wake, resolve, session) = (
                 self.out.clone(),
                 Arc::clone(&self.queued_bytes),
@@ -485,6 +529,8 @@ impl Replies {
                     attempt,
                     generation,
                     neg_gen,
+                    full_neg_gen,
+                    file_neg_gen,
                     entries: ask.into_iter().map(|code| (code, None, MissKind::Failed)).collect(),
                     missing_parents: Vec::new(),
                     missing_location: false,
@@ -567,6 +613,12 @@ impl Replies {
                 for key in paths.missing_parents.keys() {
                     total = total.saturating_add(key.capacity());
                 }
+                total = total.saturating_add(
+                    paths.recent_created.capacity().saturating_mul(std::mem::size_of::<(u64, String)>()),
+                );
+                for (_, key) in &paths.recent_created {
+                    total = total.saturating_add(key.capacity());
+                }
                 for (code, check) in &paths.entries {
                     let match_bytes = match check {
                         Check::Checking { prev, .. } => reply_match_bytes(prev),
@@ -590,11 +642,16 @@ impl Replies {
             }
             let now = Instant::now();
             let neg_fresh = paths.neg_gen == answer.neg_gen;
-            if neg_fresh {
-                if answer.missing_location {
+            if paths.full_neg_gen == answer.full_neg_gen {
+                if neg_fresh && paths.file_neg_gen == answer.file_neg_gen && answer.missing_location {
                     paths.missing_location_at = Some(now);
                 }
                 for parent in answer.missing_parents {
+                    if paths.file_neg_gen != answer.file_neg_gen
+                        && paths.created_since(answer.file_neg_gen, &parent)
+                    {
+                        continue;
+                    }
                     if let Some(at) = paths.missing_parents.get_mut(&parent) {
                         *at = now;
                     } else if paths.missing_parents.len() < MAX_MISSING_PARENTS
@@ -646,6 +703,9 @@ impl Replies {
                 let miss = if neg_fresh { miss } else { MissKind::Failed };
                 *state = Check::Answer { result, miss, at: Some(now) };
             }
+            if !paths.recent_created.is_empty() && !paths.has_checking() {
+                paths.clear_recent_created();
+            }
             if links {
                 paths.rev = paths.rev.wrapping_add(1);
                 if shown == Some(answer.sid.as_str()) {
@@ -675,6 +735,8 @@ struct ReplyGuard {
     attempt: u64,
     generation: u64,
     neg_gen: u64,
+    full_neg_gen: u64,
+    file_neg_gen: u64,
     entries: Vec<AnswerEntry>,
     missing_parents: Vec<String>,
     missing_location: bool,
@@ -696,6 +758,8 @@ impl ReplyGuard {
                 attempt: self.attempt,
                 generation: self.generation,
                 neg_gen: self.neg_gen,
+                full_neg_gen: self.full_neg_gen,
+                file_neg_gen: self.file_neg_gen,
                 entries,
                 missing_parents,
                 missing_location: self.missing_location,
