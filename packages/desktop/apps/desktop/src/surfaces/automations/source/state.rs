@@ -152,7 +152,7 @@ pub(super) fn fetch_would_change(mut phase: FetchPhase, event: FetchEvent) -> bo
 pub struct ProbeToken(Arc<()>);
 
 impl ProbeToken {
-    pub(super) fn new() -> Self {
+    pub(in super::super) fn new() -> Self {
         Self(Arc::new(()))
     }
 }

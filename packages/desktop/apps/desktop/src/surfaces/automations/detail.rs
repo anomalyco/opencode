@@ -195,6 +195,18 @@ fn header(p: &Pal, entry: &Rc<Entry>, multi_project: bool, failed: bool, busy: b
     }
     let target = Rc::clone(entry);
     actions = actions.child(
+        button(t!("common.edit"), ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .disabled(busy)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                super::edit::open(s, &target);
+            })
+            .build(&kit(p))
+            .key("auto-edit"),
+    );
+    let target = Rc::clone(entry);
+    actions = actions.child(
         button(t!("automations.delete.button"), ButtonVariant::Danger)
             .control_size(ControlSize::Small)
             .disabled(busy)
@@ -290,7 +302,7 @@ fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
                     let link = session_link(p, "auto-recipient-link", entry.server.clone(), id, unknown_session(entry.recipient.clone()), BODY_MED);
                     sentence(t!("automations.do.prompt", session = SLOT), link, p.muted)
                 }
-                AutomationTarget::Subagent(agent) => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
+                AutomationTarget::Subagent { agent, .. } => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
             };
             (desc, Body::Prompt)
         }

@@ -260,13 +260,52 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         empty_pane_view(p)
     };
 
-    let mut frame = col().key(format!("pane-{}", pane_slug(pane))).w_full().min_w(0.0).min_h(0.0)
+    let slug = pane_slug(pane);
+    let frame = col()
+        .key(format!("pane-{slug}"))
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
         .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
     if let Some(bar) = bar {
+        let is_compact = side_pane && compact_bar;
+        let active_tab_key = if let Some(nt) = shown_new {
+            (!is_compact).then(|| format!("side-new-{}", nt.id))
+        } else {
+            pane_active
+                .as_deref()
+                .filter(|k| entries.iter().any(|e| e.key == *k))
+                .map(|k| {
+                    let prefix = if is_compact {
+                        "side-compact-tab-"
+                    } else {
+                        "side-tab-"
+                    };
+                    format!("{prefix}{}", super::strip::safe_id(k))
+                })
+        };
+        let body = if let Some(tab_key) = active_tab_key {
+            col()
+                .key(format!("pane-panel-{slug}"))
+                .role("tabpanel")
+                .labelled_by(tab_key)
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(content)
+        } else {
+            content
+        };
         // `tabs.css:589`: `border-bottom: 0.5px solid border-base`, a device pixel of room.
-        frame = frame.child(bar).child(rune::rule(0.5, p.border));
+        frame
+            .child(bar)
+            .child(rune::rule(0.5, p.border))
+            .child(body)
+    } else {
+        frame.child(content)
     }
-    frame.child(content)
 }
 
 #[allow(clippy::too_many_arguments)]

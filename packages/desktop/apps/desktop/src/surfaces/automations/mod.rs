@@ -1,12 +1,13 @@
 //! Automations screen (packages/app/src/automations/, opencode#66393 + #66635 + #66899).
 //!
 //! Shows where automations run (folder, project) and which session they wake, with
-//! run now/pause/resume/delete controls, session links, and New automation draft creation.
+//! run now/pause/resume/edit/delete controls, session links, and New automation draft creation.
 
 #![forbid(unsafe_code)]
 
 mod delete_dialog;
 mod detail;
+mod edit;
 mod fold;
 pub mod format;
 mod list;
@@ -62,6 +63,8 @@ pub struct State {
     pub folds: fold::Folds,
     pub mutate: MutatePhase,
     pub delete_modal: DeleteModal,
+    edit: edit::Edit,
+    edit_fields: edit::Fields,
     pub results: Arc<Mutex<Vec<BgResult>>>,
     /// Lock-free flag set after pushing into `results` so idle polls skip locking the mutex.
     pub has_results: Arc<AtomicBool>,
@@ -103,6 +106,8 @@ impl Default for State {
             folds: fold::Folds::default(),
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
+            edit: edit::Edit::Closed,
+            edit_fields: edit::Fields::default(),
             results: Arc::new(Mutex::new(Vec::new())),
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
@@ -227,6 +232,10 @@ pub fn fix_in_session(s: &mut App, entry: &source::Entry, tx: &mut Tx) {
     tx.focus("prompt", false);
 }
 
+pub fn edit_modal_open(s: &App) -> bool {
+    matches!(s.kernel.slots.get(&AUTOMATIONS).edit, edit::Edit::Open(_))
+}
+
 pub fn delete_modal_open(s: &App) -> bool {
     !matches!(s.kernel.slots.get(&AUTOMATIONS).delete_modal, DeleteModal::Closed)
 }
@@ -280,6 +289,14 @@ impl Feature<App> for AutomationsFeature {
                     delete_dialog::view(s, p, cx)
                 })
                 .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(edit::OVERLAY_ID)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    edit::view(s, p, cx)
+                })
+                .with_dismiss(|s, tx| { edit::close(s, tx); }),
         );
         builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| source::poll(s, now, tx));
     }

@@ -317,6 +317,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .role("tablist")
         .label_static(t!("settings.general.row.interfaceMode.side"))
         .focus_group()
+        .landmark_entry()
         .w_full()
         .pb(if picked { BAR_ROOM } else { FADE })
         .motion(Spring::NONE)

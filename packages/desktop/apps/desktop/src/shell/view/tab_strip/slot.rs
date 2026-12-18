@@ -418,6 +418,7 @@ pub(super) fn item<'a>(
     let muted = meta.muted;
     let display_mark = if muted { None } else { mark };
     let is_active = ctx.active_index == Some(index);
+    let panel_controls = is_active && !ctx.vertical && !s.settings_open() && !s.narrow();
     let prev_is_active = !ctx.vertical && index > 0 && ctx.active_index == Some(index - 1);
     let is_adjacent_to_active = !ctx.vertical
         && ctx.active_index.is_some_and(|a| index == a + 1 || a == index + 1);
@@ -455,9 +456,41 @@ pub(super) fn item<'a>(
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
         (
-            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, has_draft, unread),
-            (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref(), heard),
-            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
+            (
+                uid.as_str(),
+                t.server.as_str(),
+                is_active,
+                panel_controls,
+                is_adjacent_to_active,
+                prev_is_active,
+                mark,
+                display_mark,
+                muted,
+                has_draft,
+                unread,
+            ),
+            (
+                face.title.as_ref(),
+                drag_active,
+                ctx.drag_pressed,
+                marked,
+                active,
+                flight.as_deref(),
+                heard,
+            ),
+            (
+                strip_key,
+                ctx.vertical,
+                index,
+                tab_index,
+                ctx.count,
+                ctx.viewport_bits,
+                ctx.width_lock_bits,
+                ctx.nav_ids_ver,
+                ctx.order_ver,
+                prev_id,
+                slot_breaks,
+            ),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
             (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
             (switching, spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
@@ -542,6 +575,7 @@ pub(super) fn item<'a>(
                 .focusable(true)
                 .focus_selected(is_active)
                 .role("tab")
+                .controls(if panel_controls { "panel-body" } else { "" })
             })
         } else {
             decorate_slot(
@@ -566,6 +600,7 @@ pub(super) fn item<'a>(
                 sel_key,
                 target,
             )
+            .controls(if panel_controls { "panel-body" } else { "" })
         }
     })
 }

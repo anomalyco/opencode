@@ -74,13 +74,34 @@ fn stack_safe_key<'a>(
     overflow.as_str()
 }
 
-fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bool) -> El {
-    row()
+fn pane_panel_key(pane: SessionPane) -> &'static str {
+    match pane {
+        SessionPane::Side => "pane-panel-side",
+        SessionPane::Split => "pane-panel-split",
+        SessionPane::Bottom => "pane-panel-bottom",
+    }
+}
+
+fn tab_pill_shell(
+    p: &Pal,
+    pane: SessionPane,
+    key: String,
+    width: f32,
+    pl: f32,
+    pr: f32,
+    active: bool,
+) -> El {
+    let pill = row()
         .key(key)
         .role("tab")
         .focus_selected(active)
-        .a11y_selected(active)
-        .h(28.0)
+        .a11y_selected(active);
+    let pill = if active {
+        pill.controls(pane_panel_key(pane)).landmark_entry()
+    } else {
+        pill
+    };
+    pill.h(28.0)
         .w(width)
         .pl(pl)
         .pr(pr)
@@ -113,7 +134,7 @@ pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
     let close_sid = sid.clone();
     let middle_sid = sid.clone();
     let shown = active && focused;
-    tab_pill_shell(p, format!("side-new-{nid}"), width, 10.0, 4.0, active)
+    tab_pill_shell(p, pane, format!("side-new-{nid}"), width, 10.0, 4.0, active)
         .label_static(opencode_i18n::t!("session.tab.new"))
         // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
         // `Tabs.Trigger`); a key or a tap selects it on the press.
@@ -256,6 +277,7 @@ fn build_tab_trigger<H: PanelsHost + 'static>(
     let is_file = lead.is_none() && entry.tab.file.is_some();
     let mut pill = tab_pill_shell(
         p,
+        pane,
         pill_key.to_owned(),
         width,
         if is_file { 8.0 } else { 10.0 },

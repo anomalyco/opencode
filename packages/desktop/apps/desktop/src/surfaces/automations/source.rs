@@ -1,4 +1,4 @@
-//! Multi-server Automations polling, /automation capability check, and pause/resume/delete
+//! Multi-server Automations polling, /automation capability check, and pause/resume/edit/delete
 //! mutations (packages/app/src/automations/source.ts, model.ts, opencode#66393).
 
 use std::collections::HashMap;
@@ -23,7 +23,7 @@ pub use entries::{
     Entry, Projection, draft_target, entries, entry_key, filtered_entries, multi_project,
     projection, selected_entry, session_title,
 };
-pub use mutate::{MutatePhase, Operation, is_running, mutate, seed_fixture};
+pub use mutate::{MutatePhase, Operation, apply_edit, fixture_edit, is_running, mutate, seed_fixture, send_edit};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
 use state::{
     FetchEffect, FetchEvent, SharedCommand, WakeEvent, fetch_would_change, step_fetch, step_wake,
@@ -90,6 +90,11 @@ pub enum BgResult {
         token: ProbeToken,
         id: String,
         op: Operation,
+        res: Result<Option<Box<AutomationInfo>>, String>,
+    },
+    /// An edit dialog's save, with the server's reason when it refused.
+    Edited {
+        token: ProbeToken,
         res: Result<Option<Box<AutomationInfo>>, String>,
     },
 }
@@ -173,11 +178,11 @@ pub fn invalidate_commands(
     step_fetch(&mut srv.phase, event);
 }
 
-/// Drops cached automations, closes any open delete modal, and clears pending mutation state for
-/// `server` (or an aliased peer) on removal or connection replacement.
+/// Drops cached automations, closes any open delete or edit dialog, and clears pending mutation
+/// state for `server` (or an aliased peer) on removal or connection replacement.
 pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
     let same = crate::servers::runtime::same_peer_key;
-    let (has_server, has_modal, has_mutate) = {
+    let (has_server, has_modal, has_mutate, has_edit) = {
         let Some(st) = s.kernel.slots.try_untracked(&AUTOMATIONS) else {
             return;
         };
@@ -191,9 +196,10 @@ pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
                 &st.mutate,
                 MutatePhase::Pending { server: cur, .. } if same(cur, server)
             ),
+            st.edit.server().is_some_and(|cur| same(cur, server)),
         )
     };
-    if !has_server && !has_modal && !has_mutate {
+    if !has_server && !has_modal && !has_mutate && !has_edit {
         return;
     }
     let st = s.kernel.slots.get_mut(&AUTOMATIONS);
@@ -216,6 +222,9 @@ pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
     }
     if has_mutate {
         st.mutate = MutatePhase::Idle;
+    }
+    if has_edit {
+        st.edit = super::edit::Edit::Closed;
     }
     if has_modal {
         st.delete_modal = super::DeleteModal::Closed;
@@ -402,6 +411,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                         &err,
                     ),
                 }
+            }
+            BgResult::Edited { token, res } => {
+                let event = match res {
+                    Ok(row) => super::edit::Event::Saved { token, row },
+                    Err(message) => super::edit::Event::Failed { token, message },
+                };
+                super::edit::dispatch(s, event, tx);
+                changed = true;
             }
         }
     }
@@ -608,6 +625,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         st.servers.keys().any(|k| !is_listed(k))
             || matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if !is_listed(server))
             || matches!(&st.mutate, MutatePhase::Pending { server, .. } if !is_listed(server))
+            || st.edit.server().is_some_and(|server| !is_listed(server))
             || listed.iter().filter(|l| !l.signed_out).any(|item| {
                 let Some(srv) = st.servers.get(&item.key) else {
                     return true;
@@ -640,6 +658,10 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         if matches!(&st.mutate, MutatePhase::Pending { server, .. } if !is_listed(server)) {
             st.mutate = MutatePhase::Idle;
+            changed = true;
+        }
+        if st.edit.server().is_some_and(|server| !is_listed(server)) {
+            st.edit = super::edit::Edit::Closed;
             changed = true;
         }
         for item in listed.iter().filter(|l| !l.signed_out) {
@@ -678,6 +700,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 if matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if same(server, &item.key)) {
                     st.delete_modal = super::DeleteModal::Closed;
                     close_delete_overlay = true;
+                }
+                if st.edit.server().is_some_and(|server| same(server, &item.key)) {
+                    st.edit = super::edit::Edit::Closed;
                 }
             }
         }

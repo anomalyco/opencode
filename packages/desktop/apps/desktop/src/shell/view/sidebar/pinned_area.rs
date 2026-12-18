@@ -218,6 +218,8 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
     let has_draft = super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
     let row_key = format!("pin-{rkey}");
+    let panel_controls =
+        d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
     let build_row = |editing: Option<El>| {
         let show_draft = has_draft && editing.is_none();
         let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
@@ -241,6 +243,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
             .role("tab")
             .label(d.title.clone())
             .focus_selected(d.active)
+            .controls(if panel_controls { "panel-body" } else { "" })
             .w_full()
             .h(28.0)
             .pl(8.0)
@@ -289,7 +292,19 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
-        (r.server.as_str(), r.session_id.as_str(), d.active, multi_selected, marked, d.status, d.muted, has_draft, d.shortcut, ctx.show_hints),
+        (
+            r.server.as_str(),
+            r.session_id.as_str(),
+            d.active,
+            panel_controls,
+            multi_selected,
+            marked,
+            d.status,
+            d.muted,
+            has_draft,
+            d.shortcut,
+            ctx.show_hints,
+        ),
         (d.title.as_str(), project_key),
     )
         .hash(&mut h);
@@ -335,6 +350,11 @@ fn horizontal_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], show_h
         .label(d.title.clone())
         .help(d.title)
         .focus_selected(d.active)
+        .controls(if d.active && !s.narrow() {
+            "panel-body"
+        } else {
+            ""
+        })
         .size(28.0, 28.0)
         .center()
         .radius(6.0)
