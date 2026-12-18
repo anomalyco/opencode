@@ -21,7 +21,7 @@ mod design;
 mod items;
 mod nesting;
 
-pub(super) use design::{Design, Shown};
+pub(crate) use design::{Design, LINE_GAP, Shown, TWO_LINE_H};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
@@ -305,7 +305,7 @@ fn render_session_row(
         );
         let uid_menu = sr.uid().to_owned();
         let act_menu = info.activity;
-        let act_count = visible_action_count(sr, actions);
+        let act_count = visible_action_count(&super::row_actions::ActionRow::of(sr), actions);
         // The actions take the status column's place, ending on it, and cover the time column
         // beside it; the title only gives way to whatever reaches past those.
         let trail = 16.0 + if has_draft { 22.0 } else { 0.0 };
@@ -495,7 +495,7 @@ fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
 const PIN_GLIDE: rune::Spring = rune::Spring::new(0.26, 0.0);
 
 /// A row's age with no "ago": "now", then "5m", "2h", "3d", "2w", "4mo", "1y".
-fn short_age(now: i64, then: i64) -> String {
+pub(crate) fn short_age(now: i64, then: i64) -> String {
     let s = (now - then).div_euclid(1000);
     let (m, h, d) = (s.div_euclid(60), s.div_euclid(3600), s.div_euclid(86_400));
     match () {
