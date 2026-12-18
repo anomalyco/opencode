@@ -23,14 +23,21 @@ linker = "rust-lld"
 # back to startup-order.txt), so a launch whose exe is not in memory reads few pages of it. When no
 # explicit `-fuse-ld=` or `--ld-path=` flag is passed, the wrapper also auto-detects a fast linker
 # (`ld.lld`, `ld.mold`, or `wild`) from `$PATH` and falls back cleanly to the default `cc` linker.
-# A path with a slash is taken from the folder that holds `.cargo`. Both x86_64 and aarch64 route
-# through this wrapper: release builds delegate to zig-cc's bundled lld via OPENCODE_RUNE_CC
+# A path with a slash is taken from the folder that holds `.cargo`. x86_64, aarch64 and loongarch64
+# route through this wrapper: release builds delegate to zig-cc's bundled lld via OPENCODE_RUNE_CC
 # (packing `.text.link_order` before `.text`).
 [target.x86_64-unknown-linux-gnu]
 linker = "apps/desktop/scripts/link-order-linux.sh"
 
 [target.aarch64-unknown-linux-gnu]
 linker = "apps/desktop/scripts/link-order-linux.sh"
+
+# LoongArch objects keep their `.L` local labels as symbols (relaxation relocates against them).
+# GNU ld drops them; lld keeps them unless told, which made a dev exe 951 MB instead of 541 MB
+# (12 M `.L` symbols in `.symtab`).
+[target.loongarch64-unknown-linux-gnu]
+linker = "apps/desktop/scripts/link-order-linux.sh"
+rustflags = ["-C", "link-arg=-Wl,--discard-locals"]
 
 # getrandom's browser backend (crypto.getRandomValues), which it takes only through this cfg; and
 # wasm SIMD (every browser with WebAssembly extended-const and reference-types has it): the CPU renderer's glyph fill takes
