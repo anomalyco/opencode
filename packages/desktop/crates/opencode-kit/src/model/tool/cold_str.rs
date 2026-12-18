@@ -35,6 +35,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static ZSTD_DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
         const { std::cell::RefCell::new(None) };
+    static ZSTD_STREAM_DECODER: std::cell::RefCell<Option<zstd::stream::raw::Decoder<'static>>> =
+        const { std::cell::RefCell::new(None) };
     static ZSTD_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static PREVIEW_RAW_SCRATCH: std::cell::RefCell<Vec<u8>> =
@@ -100,9 +102,11 @@ fn release_tls_buf(key: &'static std::thread::LocalKey<std::cell::RefCell<Vec<u8
     .ok();
 }
 
-/// Drops this thread's cached libzstd compression/decompression contexts (`~670 KiB+` C `malloc`
-/// per thread) and bounded preview/zstd TLS scratch buffers so idle UI and background worker
-/// threads release them back to the OS; subsequent operations recreate them lazily on demand.
+/// Drops this thread's cached libzstd compression, bulk decompression, and optional streaming
+/// prefix decoder contexts (`ZSTD_COMPRESSOR`, `ZSTD_DECOMPRESSOR`, and `ZSTD_STREAM_DECODER`,
+/// each reset to `None` / `0 B` on rest; `~670 KiB+` C `malloc` per thread when active) and
+/// bounded preview/zstd TLS scratch buffers so idle UI and background worker threads release them
+/// back to the OS; subsequent operations recreate them lazily on demand.
 pub fn release_tls_zstd_contexts() {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -114,6 +118,13 @@ pub fn release_tls_zstd_contexts() {
             })
             .ok();
         ZSTD_DECOMPRESSOR
+            .try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    *slot = None;
+                }
+            })
+            .ok();
+        ZSTD_STREAM_DECODER
             .try_with(|cell| {
                 if let Ok(mut slot) = cell.try_borrow_mut() {
                     *slot = None;
@@ -210,12 +221,62 @@ fn utf8_prefix(out: Vec<u8>) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
+fn decompress_prefix_with(
+    dec: &mut zstd::stream::raw::Decoder<'_>,
+    data: &[u8],
+    max_bytes: usize,
+) -> Option<String> {
+    use zstd::stream::raw::{InBuffer, Operation as _, OutBuffer};
+
+    // Reset session state without freeing libzstd's context or internal buffers; this also clears
+    // any unfinished prefix frame or prior decode error on the cached decoder.
+    dec.reinit().ok()?;
+    let mut out = Vec::with_capacity(max_bytes.min(8192));
+    let mut input = InBuffer::around(data);
+    let mut buf = [0u8; 4096];
+    while out.len() < max_bytes {
+        let want = (max_bytes - out.len()).min(buf.len());
+        let before_in = input.pos();
+        let (status, written) = {
+            let mut output = OutBuffer::around(&mut buf[..want]);
+            let status = dec.run(&mut input, &mut output).ok()?;
+            (status, output.pos())
+        };
+        if written > 0 {
+            out.extend_from_slice(&buf[..written]);
+        }
+        if status == 0 {
+            break;
+        }
+        if input.pos() == before_in && written == 0 {
+            return None;
+        }
+    }
+    utf8_prefix(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decompress_prefix_fallback(data: &[u8], max_bytes: usize) -> Option<String> {
     use std::io::Read as _;
     let mut out = Vec::with_capacity(max_bytes.min(8192));
     let dec = zstd::stream::read::Decoder::with_buffer(data).ok()?;
     dec.take(max_bytes as u64).read_to_end(&mut out).ok()?;
     utf8_prefix(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
+    ZSTD_STREAM_DECODER
+        .try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                if slot.is_none() {
+                    *slot = Some(zstd::stream::raw::Decoder::new().ok()?);
+                }
+                return decompress_prefix_with(slot.as_mut()?, data, max_bytes);
+            }
+            decompress_prefix_fallback(data, max_bytes)
+        })
+        .unwrap_or_else(|_| decompress_prefix_fallback(data, max_bytes))
 }
 
 #[cfg(target_arch = "wasm32")]
