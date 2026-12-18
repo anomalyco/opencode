@@ -1827,6 +1827,7 @@ dependencies = [
  "opencode-ui",
  "rune",
  "rune-kit-core",
+ "rune-text-raster",
  "rune-theme-opencode",
  "wasm-bindgen",
  "web-sys",

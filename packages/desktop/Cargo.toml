@@ -117,8 +117,8 @@ license = "MIT"
 # Windows `windows-media`
 # are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `web-browser` and
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
-# rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
-# without enabling `rune-image`'s native CPU `svg` rasterizer).
+# rasterization (with `rune-text-raster`'s `web-color-icons` feature driving Canvas 2D color SVG
+# icons via `rune-svg/svg` after anomalyco/rune#9879, without enabling `rune-image`'s native CPU `svg` rasterizer).
 rune = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
 rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3", default-features = false }
 rune-core = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3", default-features = false }
@@ -128,6 +128,7 @@ rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3" }
 rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3" }
 rune-text = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3", default-features = false, features = ["text-full"] }
+rune-text-raster = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3", default-features = false }
 rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3" }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3" }
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "14253dbdd7c22205a96568c876c78cad1c5bb4f3" }
