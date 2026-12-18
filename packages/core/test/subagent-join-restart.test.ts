@@ -632,7 +632,7 @@ describe("subagent_join held subagent restart recovery", () => {
       yield* seedSessions(database, [child], {
         parent_id: parent,
         agent: "general",
-        doorbell: "steer",
+        doorbell: true,
         metadata: {
           [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false, kind: "agent", runID },
         },
@@ -671,7 +671,7 @@ describe("subagent_join held subagent restart recovery", () => {
       yield* Deferred.succeed(release, undefined)
 
       expect(drains).toContain(child)
-      expect(yield* SessionDoorbell.peek(database.db, child)).toBeUndefined()
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
       expect(yield* claimValue(database, child)).toBeNull()
       expect(yield* SessionInbox.list(database.db, child)).toEqual([])
       expect(

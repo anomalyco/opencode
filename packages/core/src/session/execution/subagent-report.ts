@@ -31,7 +31,7 @@ export type Deps = {
   /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
   readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Rings the Session's durable doorbell for its own pending inbox work. */
-  readonly ring?: (sessionID: SessionSchema.ID, scope: SessionInbox.Promotable) => Effect.Effect<void>
+  readonly ring?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Sessions genuinely draining: owned and not stopping, excluding settlement windows. */
   readonly draining: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Non-stopping active executions, including their settlement window; defaults to draining. */
@@ -84,7 +84,7 @@ export type Inbox = {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: SessionInbox.Item
-    readonly wake?: SessionInbox.Promotable
+    readonly wake?: boolean
   }) => Effect.Effect<unknown, SessionInbox.LifecycleConflict>
 }
 
@@ -213,7 +213,7 @@ export const make = (deps: Deps) => {
                 }),
                 delivery: "steer",
               },
-              wake: "steer",
+              wake: true,
             }),
         },
         deps.jobs,
@@ -366,8 +366,7 @@ export const make = (deps: Deps) => {
     if (options?.restart === true && pending.length > 0) {
       const own = pending.filter((item) => item.sessionID === sessionID)
       if (own.length === 0) return
-      const scope = own.some((item) => item.delivery === "queue") ? "input" : "steer"
-      if (deps.ring) yield* deps.ring(sessionID, scope)
+      if (deps.ring) yield* deps.ring(sessionID)
       if (poke) yield* deps.poke(sessionID)
       return
     }

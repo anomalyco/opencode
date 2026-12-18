@@ -762,7 +762,7 @@ const layer = Layer.effect(
                 Effect.gen(function* () {
                   const row = yield* pending(last)
                   if (!row) return false
-                  yield* SessionDoorbell.ring(db, target.id, row.delivery === "queue" ? "input" : "steer")
+                  yield* SessionDoorbell.ring(db, target.id)
                   return true
                 }),
               )

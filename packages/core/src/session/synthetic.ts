@@ -42,7 +42,7 @@ export const make = (
             metadata: input.metadata,
           }),
         },
-        wake: input.resume === false ? undefined : delivery === "queue" ? "input" : "steer",
+        wake: input.resume === false ? undefined : true,
       })
       .pipe(
         Effect.catchTag("SessionInbox.LifecycleConflict", () => new SyntheticConflictError({ sessionID, inputID: id })),

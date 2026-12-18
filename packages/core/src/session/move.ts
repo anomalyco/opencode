@@ -160,7 +160,7 @@ const layer = Layer.effect(
                 id: SessionMessage.ID.create(),
                 sessionID: input.sessionID,
                 item,
-                wake: item.delivery === "queue" ? "input" : "steer",
+                wake: true,
               })
               .pipe(Effect.orDie)
           }),

@@ -1055,7 +1055,7 @@ describe("Session.prompt", () => {
       }
       // The first admission rang the doorbell, but its poke was lost before execution saw it.
       const first = yield* session.prompt(input)
-      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe("input")
+      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe(true)
       wakeCalls.length = 0
 
       const retried = yield* session.prompt(input)

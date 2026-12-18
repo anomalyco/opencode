@@ -190,14 +190,7 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               yield* db.run(sql`
                 UPDATE session_v2
-                SET doorbell = CASE
-                  WHEN doorbell = 'input' OR EXISTS (
-                    SELECT 1 FROM session_inbox
-                    WHERE session_id = session_v2.id AND wake_on_restart = 1 AND delivery = 'queue'
-                  ) THEN 'input'
-                  ELSE 'steer'
-                END,
-                time_updated = time_updated
+                SET doorbell = 1, time_updated = time_updated
                 WHERE id IN (SELECT session_id FROM session_inbox WHERE wake_on_restart = 1)
               `)
               yield* db.run(sql`UPDATE session_inbox SET wake_on_restart = 0 WHERE wake_on_restart = 1`)
@@ -1437,7 +1430,7 @@ export const layer = (options?: Options) =>
             for (const { status, recovery, error } of pending) {
               if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
               if (!active.has(recovery.childSessionID) && !children.has(recovery.childSessionID)) {
-                yield* SessionDoorbell.abandon(db, [recovery.childSessionID])
+                yield* SessionDoorbell.abandon(db, recovery.childSessionID)
                 suspended.delete(recovery.childSessionID)
               }
             }
@@ -1609,7 +1602,7 @@ export const layer = (options?: Options) =>
                 ) {
                   // Kept agent() children are resumed by their parent's wait; every other Code Mode worker was
                   // already abandoned by abandonSubtrees above.
-                  if (!keptAgentChild(session)) yield* SessionDoorbell.abandon(db, [sessionID])
+                  if (!keptAgentChild(session)) yield* SessionDoorbell.abandon(db, sessionID)
                   return false
                 }
                 return yield* prepareResume(sessionID)

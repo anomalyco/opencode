@@ -276,9 +276,9 @@ describe("DatabaseMigration", () => {
         `)
         yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
         expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2 ORDER BY id`)).toEqual([
-          { id: "ses_marked", doorbell: "steer" },
-          { id: "ses_queued", doorbell: "input" },
-          { id: "ses_reverted", doorbell: "steer" },
+          { id: "ses_marked", doorbell: 1 },
+          { id: "ses_queued", doorbell: 1 },
+          { id: "ses_reverted", doorbell: 1 },
         ])
         expect(
           (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(

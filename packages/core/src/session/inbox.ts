@@ -185,11 +185,10 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly item: Item & { readonly type: Type }
-    readonly wake?: Promotable
+    readonly wake?: boolean
   }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
-    const wake = request.wake
     const admitted = yield* bus
       .publish(
         SessionEvent.InboxEnqueued,
@@ -198,7 +197,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           sessionID: request.sessionID,
           item: request.item,
         },
-        wake === undefined ? undefined : { commit: () => SessionDoorbell.ring(db, request.sessionID, wake) },
+        request.wake ? { commit: () => SessionDoorbell.ring(db, request.sessionID) } : undefined,
       )
       .pipe(
         Effect.map((event) =>
@@ -227,9 +226,11 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly delivery: Delivery
+    readonly wake?: boolean
   }) {
-    const wake: Promotable = input.delivery === "queue" ? "input" : "steer"
-    const coalesced = <A>(item: A) => SessionDoorbell.ring(db, input.sessionID, wake).pipe(Effect.as(item))
+    const wake = input.wake ?? true
+    const coalesced = <A>(item: A) =>
+      (wake ? SessionDoorbell.ring(db, input.sessionID) : Effect.void).pipe(Effect.as(item))
     return yield* serialized(
       input.sessionID,
       Effect.gen(function* () {
@@ -283,7 +284,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           inboxID: input.id,
           delivery: "steer",
         },
-        { commit: () => SessionDoorbell.ring(db, input.sessionID, "steer") },
+        { commit: () => SessionDoorbell.ring(db, input.sessionID) },
       ),
     ),
   )
@@ -298,7 +299,6 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           inboxID: input.id,
           delivery: "queue",
         },
-        { commit: () => SessionDoorbell.widen(db, input.sessionID) },
       ),
     ),
   )
@@ -571,9 +571,6 @@ export function plan(pending: ReadonlyArray<Promotion>, reach: Reach): Boundary 
   if (isPrompt(queued)) return reach === "input" ? { _tag: "Promote", items: [queued] } : { _tag: "Parked" }
   return reach === "steer" ? { _tag: "Parked" } : { _tag: "Control", item: queued }
 }
-
-/** The reach a drain with this scope plans its boundaries with. */
-export const reachOf = (scope: Promotable): Reach => (scope === "steer" ? "control" : "input")
 
 /** Whether a drain has work at this boundary. */
 export const drainable = (boundary: Boundary) => boundary._tag === "Control" || boundary._tag === "Promote"

@@ -391,16 +391,16 @@ const layer = Layer.effect(
                 ${tree}
                 SELECT s.id FROM ${SessionTable} AS s
                 WHERE s.id IN (SELECT id FROM dead_tree)
-                  AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell IS NOT NULL
+                  AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell = 1
                     OR s.id IN (SELECT session_id FROM ${JobTable})
                     OR s.id IN (SELECT child_session_id FROM ${JobTable}))
               `)
               yield* db.run(sql`
                 ${tree}
                 UPDATE ${SessionTable}
-                SET time_suspended = NULL, resume_attempts = 0, doorbell = NULL, time_updated = time_updated
+                SET time_suspended = NULL, resume_attempts = 0, doorbell = 0, time_updated = time_updated
                 WHERE id IN (SELECT id FROM dead_tree)
-                  AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell IS NOT NULL)
+                  AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1)
               `)
               yield* db.run(sql`
                 ${tree}

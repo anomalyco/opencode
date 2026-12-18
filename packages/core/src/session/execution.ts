@@ -38,7 +38,7 @@ export interface Interface {
    * Rings the Session's doorbell for newly recorded work, then pokes it. Repeated wakeups may
    * coalesce. Callers whose admission already rang the doorbell in its own transaction poke instead.
    */
-  readonly wake: (sessionID: SessionSchema.ID, scope?: SessionInbox.Promotable) => Effect.Effect<void>
+  readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Starts a drain if the Session's doorbell rings and nothing is draining it. Never rings. */
   readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
@@ -60,10 +60,8 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     options?: { readonly restart?: boolean; readonly poke?: () => boolean },
   ) => Effect.Effect<void>
-  /** Clears a ringing doorbell when its scope has nothing drainable left. */
+  /** Clears a ringing doorbell when the inbox has nothing drainable left. */
   readonly silenceIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
-  /** Widens an active steer-scoped execution after one of its items is demoted to queue. */
-  readonly queued?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Rechecks every held subagent report after blocking inbox work is cancelled. */
   readonly recheckSubagentReports?: () => Effect.Effect<void>
   /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
@@ -124,25 +122,17 @@ export const layer = Layer.effect(
     // stop: it rolls back and publishes nothing.
     // A start that a stop overtook (`live` is false) takes nothing: the doorbell belongs to the
     // stop, and settlement reads it for any successor.
-    const claimOnCommit = (
-      sessionID: SessionSchema.ID,
-      force: boolean,
-      live: () => boolean,
-      box: { scope: SessionInbox.Promotable; taken: SessionInbox.Promotable | undefined },
-    ) => ({
+    const claimOnCommit = (sessionID: SessionSchema.ID, force: boolean, live: () => boolean) => ({
       commit: () =>
         Effect.gen(function* () {
-          box.taken = undefined
           if (!live()) {
             if (!force) return yield* Effect.fail(new Silenced())
             yield* store.claim(sessionID)
-            box.scope = "input"
             return
           }
-          const taken = yield* SessionDoorbell.claimAndTake(db, sessionID, force)
-          if (!force && taken === undefined) return yield* Effect.fail(new Silenced())
-          box.scope = force || taken === undefined ? "input" : taken
-          box.taken = taken
+          const taken = yield* SessionDoorbell.claimAndTake(db, sessionID, Date.now())
+          if (!force && !taken) return yield* Effect.fail(new Silenced())
+          if (!taken) yield* store.claim(sessionID)
         }),
     })
     // Clears a ringing doorbell when the inbox has nothing for it to drain, in one transaction so an
@@ -151,10 +141,9 @@ export const layer = Layer.effect(
       db
         .transaction(() =>
           Effect.gen(function* () {
-            const scope = yield* SessionDoorbell.peek(db, sessionID)
-            if (scope === undefined) return false
-            const boundary = yield* SessionInbox.boundary(db, sessionID, SessionInbox.reachOf(scope))
-            if (SessionInbox.drainable(boundary)) return false
+            if (!(yield* SessionDoorbell.peek(db, sessionID))) return false
+            const boundary = yield* SessionInbox.boundary(db, sessionID, "input")
+            if (boundary._tag !== "Empty") return false
             yield* SessionDoorbell.silence(db, sessionID)
             return true
           }),
@@ -173,7 +162,7 @@ export const layer = Layer.effect(
       jobs,
       inbox,
       poke,
-      ring: (sessionID, scope) => SessionDoorbell.ring(db, sessionID, scope),
+      ring: (sessionID) => SessionDoorbell.ring(db, sessionID),
       draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
         holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
       ),
@@ -204,8 +193,8 @@ export const layer = Layer.effect(
       db
         .transaction(() =>
           Effect.gen(function* () {
-            if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
             yield* SessionDoorbell.silence(db, sessionID)
+            if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
             return yield* coordinator.interrupt(sessionID, reason)
           }),
         )
@@ -213,7 +202,6 @@ export const layer = Layer.effect(
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       at: SessionRunner.Position,
-      promotable: SessionInbox.Promotable,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
@@ -227,7 +215,7 @@ export const layer = Layer.effect(
           runner.drain({
             sessionID,
             at,
-            promotable,
+            promotable: "input",
             interruption: () => interruption(sessionID),
             stopReason: (reason) => stop(sessionID, reason),
           }),
@@ -243,20 +231,20 @@ export const layer = Layer.effect(
       )
       return yield* SessionRunner.DrainResult.$match(result, {
         Complete: () => Effect.void,
-        Moved: (result) => drain(sessionID, result.at, promotable),
-        Reloaded: (result) => drain(sessionID, result.at, promotable),
+        Moved: (result) => drain(sessionID, result.at),
+        Reloaded: (result) => drain(sessionID, result.at),
       })
     })
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
       doorbell: {
-        ring: (sessionID, scope) => SessionDoorbell.ring(db, sessionID, scope),
+        ring: (sessionID) => SessionDoorbell.ring(db, sessionID),
         peek: (sessionID) => SessionDoorbell.peek(db, sessionID),
         // Serialized with `interrupt`'s transaction, so a stop either precedes the take (and the
         // doorbell is the stop's) or follows it (and the taken work belongs to the stopped intent).
         take: (sessionID, live) =>
           db
             .transaction(() =>
-              Effect.suspend(() => (live() ? SessionDoorbell.take(db, sessionID) : Effect.succeed(undefined))),
+              Effect.suspend(() => (live() ? SessionDoorbell.take(db, sessionID) : Effect.succeed(false))),
             )
             .pipe(Effect.orDie),
       },
@@ -265,12 +253,8 @@ export const layer = Layer.effect(
           // Bind before the started publication yields to SQLite so a cancel arriving during
           // that window still matches this generation.
           const before = yield* jobs.currentGeneration(sessionID)
-          const box: { scope: SessionInbox.Promotable; taken: SessionInbox.Promotable | undefined } = {
-            scope: "input",
-            taken: undefined,
-          }
           const event = yield* bus
-            .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, live, box))
+            .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, live))
             .pipe(Effect.catchTag("Silenced", () => Effect.succeed(undefined)))
           if (event === undefined) return "silenced" as const
           const bound = before?.running ? before : yield* jobs.currentGeneration(sessionID)
@@ -278,16 +262,16 @@ export const layer = Layer.effect(
             startedSeq: event.durable.seq,
             boundGeneration: bound?.running ? bound.generation : undefined,
           })
-          return box.taken === undefined ? { scope: box.scope } : { scope: box.scope, taken: box.taken }
+          return true
         }).pipe((effect) => logLifecycle(sessionID, effect)),
-      drain: (sessionID, force, promotable, continued, taken) =>
+      drain: (sessionID, force, continued) =>
         Effect.gen(function* () {
           const at: SessionRunner.Position = continued
             ? { _tag: "Continue", step: 1 }
             : { _tag: "Fresh", forced: force }
-          const reach = SessionInbox.reachOf(promotable)
-          const before = yield* SessionInbox.boundary(db, sessionID, SessionRunner.reach(at, true, promotable))
-          const exit = yield* drain(sessionID, at, promotable).pipe(Effect.exit)
+          const reach = SessionRunner.reach(at, true, "input")
+          const before = yield* SessionInbox.boundary(db, sessionID, reach)
+          const exit = yield* drain(sessionID, at).pipe(Effect.exit)
           if (Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)) {
             // A failed drain that consumed work can leave a control item or a queued prompt behind
             // with no ring of its own, so settlement would end the busy period and strand it. Ring
@@ -297,10 +281,9 @@ export const layer = Layer.effect(
               .transaction(() =>
                 Effect.gen(function* () {
                   if (interruption(sessionID) !== undefined) return
-                  const afterReach = continued && taken !== "input" ? ("control" as const) : reach
-                  const after = yield* SessionInbox.boundary(db, sessionID, afterReach)
+                  const after = yield* SessionInbox.boundary(db, sessionID, reach)
                   if (SessionInbox.head(before)?.id !== SessionInbox.head(after)?.id && SessionInbox.drainable(after))
-                    yield* SessionDoorbell.ring(db, sessionID, promotable)
+                    yield* SessionDoorbell.ring(db, sessionID)
                 }),
               )
               .pipe(Effect.orDie)
@@ -361,30 +344,25 @@ export const layer = Layer.effect(
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
-          // The user stops the doorbell along with the current execution, in one transaction, so
-          // work recorded before the stop never revives the Session and later work rings afresh.
-          // `resume` keeps steering input and between-turn control work from the interrupted
-          // intent ringing. Queued next-turn prompts stay parked: a steer-scoped drain never
-          // promotes them, and a control item behind a queued prompt waits its turn. Reading the
-          // inbox concurrently with the dying drain is safe: delivery consumes rows inside
-          // uninterruptible publications, so a steer row is either still promotable here or was
-          // fully delivered and needs no resumption.
-          const { interrupted, steer } = yield* db
+          // The user stops the doorbell along with the current execution, so work recorded before
+          // the stop never revives the Session and later work rings afresh.
+          const interrupted = yield* stop(sessionID, "user")
+          if (!options?.resume) return interrupted
+          // `resume` keeps steering input and between-turn control work from the interrupted intent
+          // ringing. Queued next-turn prompts stay parked: a control boundary cannot see past one.
+          const resumable = yield* db
             .transaction(() =>
               Effect.gen(function* () {
-                const next = options?.resume ? yield* SessionInbox.boundary(db, sessionID, "control") : undefined
-                const steer = next?._tag === "Control" || next?._tag === "Promote"
-                // Silenced whether or not anything runs: an idle Session rung between admission and
-                // its poke, or one already stopping, must not revive from work recorded before this stop.
-                yield* SessionDoorbell.silence(db, sessionID)
-                if (steer) yield* SessionDoorbell.ring(db, sessionID, "steer")
-                return { interrupted: yield* coordinator.interrupt(sessionID, "user"), steer }
+                const next = yield* SessionInbox.boundary(db, sessionID, "control")
+                if (next._tag !== "Control" && next._tag !== "Promote") return false
+                yield* SessionDoorbell.ring(db, sessionID)
+                return true
               }),
             )
             .pipe(Effect.orDie)
           // An interrupted execution starts the successor when it settles. Otherwise the Session
-          // was idle, settling or already stopping: poke it so the steer ring is heard.
-          if (steer && !interrupted) yield* coordinator.poke(sessionID)
+          // was idle, settling or already stopping: poke it so the ring is heard.
+          if (resumable) yield* coordinator.poke(sessionID)
           return interrupted
         }),
       resume: coordinator.run,
@@ -392,15 +370,6 @@ export const layer = Layer.effect(
       poke: coordinator.poke,
       awaitIdle: coordinator.awaitIdle,
       silenceIdle,
-      queued: (sessionID) =>
-        coordinator.scope(sessionID).pipe(
-          Effect.flatMap((scope) => {
-            if (scope !== "steer") return Effect.void
-            return db
-              .transaction(() => SessionDoorbell.ring(db, sessionID, "input"))
-              .pipe(Effect.orDie, Effect.andThen(coordinator.poke(sessionID)))
-          }),
-        ),
       recheckSubagent: (sessionID, options) =>
         subagentReport
           .recheck(sessionID, options)
@@ -459,6 +428,5 @@ export const noopLayer = Layer.succeed(
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
     silenceIdle: () => Effect.succeed(false),
-    queued: () => Effect.void,
   }),
 )

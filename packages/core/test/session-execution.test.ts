@@ -1651,7 +1651,7 @@ describe("SessionRestart background recovery", () => {
               metadata: { source: "shell", shellID: "sh_notified", state: "completed" },
             }),
           },
-          wake: "steer",
+          wake: true,
         })
         if (delivered) {
           // A real drain took the doorbell when it started and then promoted the notice.
@@ -2156,7 +2156,7 @@ describe("SessionRestart background recovery", () => {
       expect(yield* jobs.pendingBackground).toEqual([])
       yield* Context.get(context, SessionExecution.Service).awaitIdle(parent)
       expect(drained).toEqual([])
-      expect(yield* doorbell(database, parent)).toBe("steer")
+      expect(yield* doorbell(database, parent)).toBe(true)
     }),
   )
 
@@ -2501,24 +2501,24 @@ describe("SessionDoorbell", () => {
         id: SessionMessage.ID.create(),
         sessionID,
         item: { type: "user", payload: { text: "first" }, delivery: "steer" },
-        wake: "steer",
+        wake: true,
       })
-      expect(yield* doorbell(database, sessionID)).toBe("steer")
+      expect(yield* doorbell(database, sessionID)).toBe(true)
       yield* execution.poke(sessionID)
       yield* Deferred.await(started)
       expect((yield* claims(database))[sessionID]).toBe(true)
-      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* doorbell(database, sessionID)).toBe(false)
       yield* inbox.admit({
         id: SessionMessage.ID.create(),
         sessionID,
         item: { type: "user", payload: { text: "second" }, delivery: "queue" },
-        wake: "input",
+        wake: true,
       })
-      expect(yield* doorbell(database, sessionID)).toBe("input")
+      expect(yield* doorbell(database, sessionID)).toBe(true)
       yield* Deferred.succeed(gate, undefined)
       yield* execution.awaitIdle(sessionID)
-      expect(drains).toEqual(["steer", "input"])
-      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(drains).toEqual(["input", "input"])
+      expect(yield* doorbell(database, sessionID)).toBe(false)
       expect((yield* claims(database))[sessionID]).toBe(false)
     }),
   )
@@ -2529,14 +2529,14 @@ describe("SessionDoorbell", () => {
       const sessionID = Session.ID.make("ses_interrupt_ringing")
       yield* seedSessions(database, [sessionID])
       yield* seedInbox(database, sessionID, ["steer"])
-      yield* SessionDoorbell.ring(database.db, sessionID, "steer")
+      yield* SessionDoorbell.ring(database.db, sessionID)
       const drained: Session.ID[] = []
       const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
         Effect.sync(() => void drained.push(sessionID)),
       )
       const execution = Context.get(context, SessionExecution.Service)
       expect(yield* execution.interrupt(sessionID)).toBe(false)
-      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* doorbell(database, sessionID)).toBe(false)
       yield* execution.poke(sessionID)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       yield* execution.awaitIdle(sessionID)
@@ -2560,7 +2560,7 @@ describe("SessionDoorbell", () => {
         .pipe(Effect.orDie)
       for (const id of [ringing, reverted]) {
         yield* seedInbox(database, id, ["steer"])
-        yield* SessionDoorbell.ring(database.db, id, "steer")
+        yield* SessionDoorbell.ring(database.db, id)
       }
       const drained: Session.ID[] = []
       const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
@@ -2571,7 +2571,7 @@ describe("SessionDoorbell", () => {
       yield* execution.awaitIdle(ringing)
       yield* execution.awaitIdle(reverted)
       expect(drained).toEqual([ringing])
-      expect(yield* doorbell(database, reverted)).toBe("steer")
+      expect(yield* doorbell(database, reverted)).toBe(true)
       yield* database.db
         .update(SessionTable)
         .set({ revert: null })
@@ -2603,19 +2603,19 @@ describe("SessionDoorbell", () => {
       const execution = Context.get(context, SessionExecution.Service)
       yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore)
       expect(drains).toBe(1)
-      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* doorbell(database, sessionID)).toBe(false)
       expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(1)
     }),
   )
 
-  it.effect("queueing an item widens an active steer execution to input", () =>
+  it.effect("queueing an item does not add a drain to an active execution", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const inbox = yield* SessionInbox.Service
-      const sessionID = Session.ID.make("ses_queue_widen_active_steer")
+      const sessionID = Session.ID.make("ses_queue_active_steer")
       yield* seedSessions(database, [sessionID])
       yield* seedInbox(database, sessionID, ["steer"])
-      yield* SessionDoorbell.ring(database.db, sessionID, "steer")
+      yield* SessionDoorbell.ring(database.db, sessionID)
       const started = yield* Deferred.make<void>()
       const gate = yield* Deferred.make<void>()
       const drains: Array<SessionInbox.Promotable | undefined> = []
@@ -2633,17 +2633,16 @@ describe("SessionDoorbell", () => {
       yield* Deferred.await(started)
       const item = (yield* SessionInbox.list(database.db, sessionID))[0]!
       yield* inbox.queue({ id: item.id, sessionID })
-      yield* execution.queued!(sessionID)
       yield* Deferred.succeed(gate, undefined)
       yield* execution.awaitIdle(sessionID)
-      expect(drains).toEqual(["steer", "input"])
+      expect(drains).toEqual(["input"])
     }),
   )
 
-  it.effect("a forced resume widens an active steer execution so queued prompts drain", () =>
+  it.effect("a forced resume joins an active drain without forcing a successor", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const sessionID = Session.ID.make("ses_force_widen_active_steer")
+      const sessionID = Session.ID.make("ses_force_join_active_drain")
       yield* seedSessions(database, [sessionID])
       const started = yield* Deferred.make<void>()
       const gate = yield* Deferred.make<void>()
@@ -2658,14 +2657,14 @@ describe("SessionDoorbell", () => {
         }),
       )
       const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.wake(sessionID, "steer")
+      yield* execution.wake(sessionID)
       yield* Deferred.await(started)
       const resumed = yield* execution.resume(sessionID).pipe(Effect.forkChild)
       yield* Effect.yieldNow
       yield* Deferred.succeed(gate, undefined)
       yield* Fiber.join(resumed)
       yield* execution.awaitIdle(sessionID)
-      expect(drains).toEqual(["steer", "input"])
+      expect(drains).toEqual(["input"])
     }),
   )
 
@@ -2682,7 +2681,7 @@ describe("SessionDoorbell", () => {
         .where(eq(SessionInboxTable.session_id, woken))
         .run()
         .pipe(Effect.orDie)
-      yield* SessionDoorbell.ring(database.db, stale, "steer")
+      yield* SessionDoorbell.ring(database.db, stale)
       const drained: Session.ID[] = []
       const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
         Effect.sync(() => void drained.push(sessionID)),
@@ -2692,7 +2691,7 @@ describe("SessionDoorbell", () => {
       yield* execution.awaitIdle(woken)
       yield* execution.awaitIdle(stale)
       expect(drained).toEqual([woken])
-      expect(yield* doorbell(database, stale)).toBeNull()
+      expect(yield* doorbell(database, stale)).toBe(false)
       const rows = yield* database.db
         .select({ wake: SessionInboxTable.wake_on_restart })
         .from(SessionInboxTable)
@@ -2730,10 +2729,10 @@ describe("SessionExecution interrupt continuation", () => {
       yield* execution.interrupt(sessionID, { resume: true })
       yield* execution.awaitIdle(sessionID)
 
-      // The successor drain is steer-scoped: queued next-turn work stays parked.
+      // The successor drain uses input; steers still go ahead of queued next-turn work.
       expect(drains).toEqual([
         { at: { _tag: "Fresh", forced: true }, promotable: "input" },
-        { at: { _tag: "Fresh", forced: false }, promotable: "steer" },
+        { at: { _tag: "Fresh", forced: false }, promotable: "input" },
       ])
     }),
   )
@@ -2785,7 +2784,7 @@ describe("SessionExecution interrupt continuation", () => {
       yield* execution.interrupt(sessionID, { resume: true })
       yield* execution.awaitIdle(sessionID)
 
-      expect(drains).toEqual([{ at: { _tag: "Fresh", forced: false }, promotable: "steer" }])
+      expect(drains).toEqual([{ at: { _tag: "Fresh", forced: false }, promotable: "input" }])
     }),
   )
 
@@ -2817,7 +2816,7 @@ describe("SessionExecution interrupt continuation", () => {
       // Control work is housekeeping, not next-turn input: continue runs it.
       expect(drains).toEqual([
         { at: { _tag: "Fresh", forced: true }, promotable: "input" },
-        { at: { _tag: "Fresh", forced: false }, promotable: "steer" },
+        { at: { _tag: "Fresh", forced: false }, promotable: "input" },
       ])
     }),
   )
@@ -2937,7 +2936,7 @@ function doorbell(database: Database.Service["Service"], sessionID: Session.ID) 
     .get()
     .pipe(
       Effect.orDie,
-      Effect.map((row) => row?.doorbell ?? null),
+      Effect.map((row) => row?.doorbell ?? false),
     )
 }
 
@@ -3147,10 +3146,10 @@ describe("SessionExecution failed drain settlement", () => {
         }),
       )
       const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.wake(sessionID, "input")
+      yield* execution.wake(sessionID)
       yield* execution.awaitIdle(sessionID)
       expect(drains).toBe(2)
-      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* doorbell(database, sessionID)).toBe(false)
       expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
       expect((yield* claims(database))[sessionID]).toBe(false)
     }),

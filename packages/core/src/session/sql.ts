@@ -75,8 +75,8 @@ export const SessionTable = sqliteTable(
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),
-    /** Work recorded for the Session that no drain has taken yet, with the scope it needs (see SessionDoorbell). */
-    doorbell: text().$type<SessionInbox.Promotable>(),
+    /** Work recorded for the Session that no drain has taken yet (see SessionDoorbell). */
+    doorbell: integer({ mode: "boolean" }).notNull().default(false),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -87,7 +87,7 @@ export const SessionTable = sqliteTable(
       .where(sql`${table.time_suspended} is not null`),
     index("session_v2_doorbell_idx")
       .on(table.id)
-      .where(sql`${table.doorbell} IS NOT NULL`),
+      .where(sql`${table.doorbell} = 1`),
   ],
 )
 

@@ -1,24 +1,23 @@
 export * as SessionDoorbell from "./doorbell.js"
 
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm"
+import { and, eq, isNull, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import type { Database } from "../database/database.js"
-import type { Promotable } from "./inbox.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionTable } from "./sql.js"
 
 /**
- * The durable doorbell: whether a Session owes a drain, and the scope that drain needs.
+ * The durable doorbell: whether a Session owes a drain.
  *
  * `session_inbox` holds unpromoted content; `(time_suspended, doorbell)` holds the Session's
  * operational state:
  *
  * ```text
  *   time_suspended  doorbell
- *   NULL            NULL       idle
- *   NULL            set        ringing: owes a drain nobody has claimed yet
- *   set             NULL       draining
- *   set             set        draining, with a coalesced wake for one more drain
+ *   NULL            false      idle
+ *   NULL            true       ringing: owes a drain nobody has claimed yet
+ *   set             false      draining
+ *   set             true       draining, with a coalesced wake for one more drain
  * ```
  *
  * Work moves between the two columns inside one SQLite transaction, so a crash at any point
@@ -34,100 +33,90 @@ type DatabaseService = Database.Interface["db"]
 
 const pinned = { time_updated: sql`${SessionTable.time_updated}` }
 
-const muted = (sessionID: SessionSchema.ID) => and(eq(SessionTable.id, sessionID), isNull(SessionTable.revert))
+const ringing = (sessionID: SessionSchema.ID) =>
+  and(eq(SessionTable.id, sessionID), sql`${SessionTable.doorbell} = 1`, isNull(SessionTable.revert))
 
 /**
- * Records work that needs a drain. "input" subsumes "steer". A reverted Session may ring: the
- * doorbell stays muted until the revert clears (or is cleared itself when the revert commits).
+ * Records work that needs a drain. A reverted Session may ring: the doorbell stays muted until
+ * the revert clears (or is cleared itself when the revert commits).
  */
-export const ring = (db: DatabaseService, sessionID: SessionSchema.ID, scope: Promotable) =>
+export const ring = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
     .update(SessionTable)
-    .set({
-      doorbell: scope === "input" ? "input" : sql`coalesce(${SessionTable.doorbell}, 'steer')`,
-      ...pinned,
-    })
+    .set({ doorbell: true, ...pinned })
     .where(eq(SessionTable.id, sessionID))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)
 
-/** Widens a ringing `"steer"` doorbell to `"input"` without ringing a silent one. */
-export const widen = (db: DatabaseService, sessionID: SessionSchema.ID) =>
-  db
-    .update(SessionTable)
-    .set({ doorbell: "input", time_updated: sql`${SessionTable.time_updated}` })
-    .where(and(eq(SessionTable.id, sessionID), eq(SessionTable.doorbell, "steer")))
-    .run()
-    .pipe(Effect.orDie, Effect.asVoid)
-
-/** The doorbell's scope, without taking it. Muted while reverted. */
+/** Whether the doorbell rings, without taking it. Muted while reverted. */
 export const peek = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
-    .select({ doorbell: SessionTable.doorbell })
+    .select({ id: SessionTable.id })
     .from(SessionTable)
-    .where(muted(sessionID))
+    .where(ringing(sessionID))
     .get()
     .pipe(
       Effect.orDie,
-      Effect.map((row) => row?.doorbell ?? undefined),
+      Effect.map((row) => row !== undefined),
     )
 
-/** Clears the doorbell for a drain that already holds the claim, returning the scope it had. */
+/** Clears the doorbell for a drain that already holds the claim. */
 export const take = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
-  const scope = yield* peek(db, sessionID)
-  if (scope === undefined) return undefined
-  yield* silence(db, sessionID)
-  return scope
+  const taken = yield* db
+    .update(SessionTable)
+    .set({ doorbell: false, ...pinned })
+    .where(ringing(sessionID))
+    .returning({ id: SessionTable.id })
+    .get()
+    .pipe(Effect.orDie)
+  return taken !== undefined
 })
 
 /**
  * Moves the doorbell into a claim: sets `time_suspended` when unclaimed and takes the doorbell,
- * atomically with `Execution.Started`. Returns the scope taken. An unforced start that takes nothing
- * claims nothing: it was silenced and rolls back.
+ * atomically with `Execution.Started`. An unforced start that takes nothing claims nothing: it
+ * was silenced and rolls back.
  */
 export const claimAndTake = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  force: boolean,
+  time: number,
 ) {
-  const taken = yield* take(db, sessionID)
-  if (!force && taken === undefined) return undefined
-  yield* db
+  const taken = yield* db
     .update(SessionTable)
-    .set({ time_suspended: Date.now(), ...pinned })
-    .where(and(eq(SessionTable.id, sessionID), isNull(SessionTable.time_suspended)))
-    .run()
+    .set({ time_suspended: time, doorbell: false, ...pinned })
+    .where(ringing(sessionID))
+    .returning({ id: SessionTable.id })
+    .get()
     .pipe(Effect.orDie)
-  return taken
+  return taken !== undefined
 })
 
 /** Silences the doorbell. */
 export const silence = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
     .update(SessionTable)
-    .set({ doorbell: null, ...pinned })
+    .set({ doorbell: false, ...pinned })
     .where(eq(SessionTable.id, sessionID))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)
 
-/** Drops claim, resume accounting and doorbell for Sessions nobody will ever drain again. */
-export const abandon = (db: DatabaseService, sessionIDs: ReadonlyArray<SessionSchema.ID>) =>
-  sessionIDs.length === 0
-    ? Effect.void
-    : db
-        .update(SessionTable)
-        .set({ time_suspended: null, resume_attempts: 0, doorbell: null, ...pinned })
-        .where(inArray(SessionTable.id, [...sessionIDs]))
-        .run()
-        .pipe(Effect.orDie, Effect.asVoid)
+/** Drops claim, resume accounting and doorbell for a Session nobody will ever drain again. */
+export const abandon = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+  db
+    .update(SessionTable)
+    .set({ time_suspended: null, resume_attempts: 0, doorbell: false, ...pinned })
+    .where(eq(SessionTable.id, sessionID))
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
 
 /** Unclaimed Sessions whose doorbell is set, optionally including ones muted by a staged revert. */
 export const listRinging = (db: DatabaseService, options?: { readonly includeMuted?: boolean }) => {
-  const ringing = and(isNotNull(SessionTable.doorbell), isNull(SessionTable.time_suspended))
+  const active = and(sql`${SessionTable.doorbell} = 1`, isNull(SessionTable.time_suspended))
   return db
     .select({ id: SessionTable.id })
     .from(SessionTable)
-    .where(options?.includeMuted ? ringing : and(ringing, isNull(SessionTable.revert)))
+    .where(options?.includeMuted ? active : and(active, isNull(SessionTable.revert)))
     .all()
     .pipe(
       Effect.orDie,

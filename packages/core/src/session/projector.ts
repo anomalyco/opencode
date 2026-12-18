@@ -1227,7 +1227,7 @@ function projectSession(
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
-          doorbell: null,
+          doorbell: false,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)

@@ -364,7 +364,7 @@ const doorbellOf = (app: { readonly database: Database.Interface }, sessionID: S
     .get()
     .pipe(
       Effect.orDie,
-      Effect.map((row) => row?.doorbell ?? null),
+      Effect.map((row) => row?.doorbell ?? false),
     )
 
 const waitForReports = Effect.fnUntraced(function* (
@@ -762,7 +762,7 @@ describe("subagent idle reports end to end", () => {
         expect(yield* next.jobs.pendingBackground).toEqual([])
         expect(yield* next.store.listSuspended()).toEqual([])
         // The admission rang the parent's doorbell in its own transaction, before the acknowledgement.
-        expect(yield* doorbellOf(next, h.parent.id)).toBe("steer")
+        expect(yield* doorbellOf(next, h.parent.id)).toBe(true)
         const parked = yield* next.sessions.create({ location: h.location })
         yield* next.sessions.synthetic({
           sessionID: parked.id,

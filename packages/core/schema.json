@@ -2717,10 +2717,10 @@
       "table": "session_v2"
     },
     {
-      "type": "text",
-      "notNull": false,
+      "type": "integer",
+      "notNull": true,
       "autoincrement": false,
-      "default": null,
+      "default": "false",
       "generated": null,
       "name": "doorbell",
       "entityType": "columns",
@@ -3916,7 +3916,7 @@
         }
       ],
       "isUnique": false,
-      "where": "\"session_v2\".\"doorbell\" IS NOT NULL",
+      "where": "\"session_v2\".\"doorbell\" = 1",
       "origin": "manual",
       "name": "session_v2_doorbell_idx",
       "entityType": "indexes",

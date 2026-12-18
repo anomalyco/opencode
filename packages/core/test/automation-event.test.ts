@@ -828,7 +828,7 @@ it.effect("plain prompt events stay distinct and quote untrusted fields; an over
         .from(SessionTable)
         .where(eq(SessionTable.id, sessionID))
         .get(),
-    ).toMatchObject({ doorbell: "steer" })
+    ).toMatchObject({ doorbell: true })
     expect(inbox[1]).toMatchObject({
       type: "synthetic",
       delivery: "steer",

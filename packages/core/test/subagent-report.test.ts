@@ -1370,7 +1370,7 @@ describe("SubagentReport under subagent_join", () => {
         store,
         jobs,
         inbox,
-        ring: (id, scope) => SessionDoorbell.ring(database.db, id, scope),
+        ring: (id) => SessionDoorbell.ring(database.db, id),
         poke: (id) => Effect.sync(() => void pokes.push(id)),
         draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
@@ -1380,10 +1380,10 @@ describe("SubagentReport under subagent_join", () => {
       })
       yield* report.restoreHeld(child)
       yield* report.recheckAll()
-      expect(yield* SessionDoorbell.peek(database.db, child)).toBeUndefined()
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
       expect(pokes).toEqual([])
       yield* report.recheck(child, { restart: true })
-      expect(yield* SessionDoorbell.peek(database.db, child)).toBe("input")
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBe(true)
       expect(pokes).toEqual([child])
     }),
   )
