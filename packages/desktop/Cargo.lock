@@ -1012,6 +1012,7 @@ dependencies = [
  "opencode-feature-browser",
  "opencode-feature-composer-input",
  "opencode-feature-connect",
+ "opencode-feature-diag",
  "opencode-feature-dictation",
  "opencode-feature-egg",
  "opencode-feature-export-logs",
@@ -1201,6 +1202,22 @@ dependencies = [
  "rune-theme-opencode",
  "rustc-hash",
  "serde_json",
+]
+
+[[package]]
+name = "opencode-feature-diag"
+version = "0.0.1"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-platform",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "serde_json",
+ "session-view",
 ]
 
 [[package]]
