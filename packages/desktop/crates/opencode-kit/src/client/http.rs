@@ -53,10 +53,10 @@ const IDLE_REUSE: Duration = Duration::from_secs(4);
 
 /// Maximum idle kept-alive connections retained per [`Server`] agent (vs `ureq`'s `10` total /
 /// `3` per host defaults). Each server targets a single host and streams events over a separate
-/// SSE socket, so 2 idle sockets keep concurrent RPCs warm while bounding idle `~60 KiB` rustls
-/// pools across multi-server workspaces.
+/// SSE socket, so 4 idle sockets keep `PickerList::ALL` 4-way concurrent catalog bursts warm
+/// without dropping 2 sockets after every burst (`~240 KiB` max idle rustls buffers per server).
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_IDLE_CONNECTIONS_PER_SERVER: usize = 2;
+const MAX_IDLE_CONNECTIONS_PER_SERVER: usize = 4;
 
 /// Whether `base` names this machine, where no proxy belongs: a `HTTP_PROXY` set for the web
 /// would otherwise send the local server's (and a tunnel's) requests away.

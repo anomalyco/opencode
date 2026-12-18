@@ -359,11 +359,17 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
     }
     let _ = rune::task::spawn("browser-github-pr", move || {
         let endpoint = format!("https://api.github.com/repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number);
-        let agent = net_trust::build_agent(
-            net_trust::agent_config()
-                .timeout_global(Some(Duration::from_secs(8)))
-                .build(),
-        );
+        static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+        let agent = AGENT.get_or_init(|| {
+            net_trust::build_agent(
+                net_trust::agent_config()
+                    .max_idle_connections(1)
+                    .max_idle_connections_per_host(1)
+                    .max_idle_age(Duration::from_secs(30))
+                    .timeout_global(Some(Duration::from_secs(8)))
+                    .build(),
+            )
+        });
         let info = agent
             .get(&endpoint)
             .header("Accept", "application/vnd.github+json")

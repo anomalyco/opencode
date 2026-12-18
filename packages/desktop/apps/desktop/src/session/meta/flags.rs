@@ -33,7 +33,9 @@ enum FlagEntry {
     Loaded(Flags),
     /// Invalidated by `location.shutdown`; keeps last values (if any) without refetching on reconnect.
     Dormant(Option<Flags>),
-    /// Transient transport/5xx/location error; retried at app clock time `due`.
+    /// Server answered 404 `LocationNotFoundError`; parked until reopened or `ServerReconnected`.
+    Missing(Option<Flags>),
+    /// Transient transport/5xx/malformed error; retried at app clock time `due`.
     Retry { due: f64, attempt: u8, previous: Option<Flags> },
 }
 
@@ -41,7 +43,7 @@ impl FlagEntry {
     fn map(&self) -> Option<&Flags> {
         match self {
             FlagEntry::Loaded(m) => Some(m),
-            FlagEntry::Dormant(m) => m.as_ref(),
+            FlagEntry::Dormant(m) | FlagEntry::Missing(m) => m.as_ref(),
             FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } => previous.as_ref(),
         }
     }
@@ -49,7 +51,7 @@ impl FlagEntry {
     fn take_previous(self) -> Option<Flags> {
         match self {
             FlagEntry::Loaded(m) => Some(m),
-            FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } | FlagEntry::Dormant(previous) => previous,
+            FlagEntry::Pending { previous, .. } | FlagEntry::Retry { previous, .. } | FlagEntry::Dormant(previous) | FlagEntry::Missing(previous) => previous,
         }
     }
 }
@@ -146,7 +148,7 @@ impl LocationFlags {
             None => Plan::Fetch(0),
             Some(FlagEntry::Retry { due, attempt, .. }) if now >= *due => Plan::Fetch(*attempt),
             Some(FlagEntry::Retry { due, .. }) if reopened => Plan::Wake(*due),
-            Some(FlagEntry::Dormant(_)) if reopened => Plan::Fetch(0),
+            Some(FlagEntry::Dormant(_) | FlagEntry::Missing(_)) if reopened => Plan::Fetch(0),
             Some(_) => Plan::Nothing,
         };
         (key, reopened, plan)
@@ -167,7 +169,7 @@ impl LocationFlags {
     /// Whether `event` would change anything, so callers only take the tracked slot then.
     fn touches(&self, event: &Event, now: f64) -> bool {
         let pending = |e: &FlagEntry| matches!(e, FlagEntry::Pending { .. });
-        let active = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_));
+        let active = |e: &FlagEntry| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_));
         match event {
             Event::Ensure { server, raw_dir, .. } => {
                 let (_, reopened, plan) = self.plan(server, raw_dir.as_deref(), now);
@@ -301,10 +303,8 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
                     state.entries.insert(store_key, entry);
                     Vec::new()
                 }
-                FlagsOutcome::Unsupported => {
-                    state.entries.insert(req_key, FlagEntry::Loaded(BTreeMap::new()));
-                    Vec::new()
-                }
+                FlagsOutcome::Unsupported => { state.entries.insert(req_key, FlagEntry::Loaded(BTreeMap::new())); Vec::new() }
+                FlagsOutcome::LocationNotFound => { state.entries.insert(req_key, FlagEntry::Missing(previous)); Vec::new() }
                 FlagsOutcome::Failed => {
                     let attempt = attempt.saturating_add(1);
                     let due = now + retry_delay(attempt);
@@ -327,7 +327,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
         Event::ConfigUpdated { server, raw_dir: None } => {
             // Refetch active entries, keeping their last values meanwhile; Dormant entries stay
             // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
-            let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_)));
+            let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_)));
             keys.into_iter().map(|key| state.refresh(key)).collect()
         }
         Event::ServerReconnected(server) => {
@@ -336,7 +336,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             // background tab directories do not boot cold server Locations.
             let shown = state.shown.get(&server).cloned();
             let mut effects = Vec::new();
-            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_))) {
+            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_))) {
                 if shown.as_ref() != Some(&key)
                     && let Some(entry) = state.entries.remove(&key)
                 {
@@ -367,7 +367,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             Vec::new()
         }
         Event::ConnectionReplaced(server) => {
-            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_))) {
+            for key in state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_) | FlagEntry::Missing(_))) {
                 let previous = state.entries.remove(&key).and_then(FlagEntry::take_previous);
                 state.entries.insert(key, FlagEntry::Retry { due: now, attempt: 0, previous });
             }
@@ -739,7 +739,7 @@ impl LocationFlags {
             total = total.saturating_add(key_bytes(k));
             match entry {
                 FlagEntry::Loaded(m) => total = total.saturating_add(btree_bytes(m)),
-                FlagEntry::Dormant(m) | FlagEntry::Retry { previous: m, .. } => {
+                FlagEntry::Dormant(m) | FlagEntry::Missing(m) | FlagEntry::Retry { previous: m, .. } => {
                     if let Some(m) = m { total = total.saturating_add(btree_bytes(m)); }
                 }
                 FlagEntry::Pending { previous, shut, .. } => {
