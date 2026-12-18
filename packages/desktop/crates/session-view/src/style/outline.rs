@@ -418,7 +418,7 @@ fn skip_yaml_frontmatter(src: &str) -> &str {
 }
 
 fn is_setext_para_line(rest: &str, first: u8) -> bool {
-    if matches!(first, b'>' | b'<') || rest.contains('|') {
+    if matches!(first, b'>' | b'<') {
         return false;
     }
     if matches!(first, b'*' | b'-' | b'+')
