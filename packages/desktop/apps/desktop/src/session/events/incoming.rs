@@ -173,6 +173,9 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     match m {
         Incoming::Reconnected => {
             tx.animated();
+            if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+                server.invalidate_inflight_gets();
+            }
             let active_server = crate::servers::runtime::active(s).clone();
             // Match official `case "server.connected"` (`packages/client/src/solid/data.ts:706-745`):
             // keep brief transient reconnects lean via `ensure_active` (retrying only missing/failed

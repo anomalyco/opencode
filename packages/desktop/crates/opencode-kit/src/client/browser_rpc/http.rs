@@ -426,7 +426,7 @@ impl Server {
                 .max_redirects(0)
                 .max_idle_connections(max_idle)
                 .max_idle_connections_per_host(max_idle)
-                .max_idle_age(http::IDLE_REUSE)
+                .max_idle_age(http::WRITE_IDLE_REUSE)
                 .timeout_connect(Some(CONNECT_TIMEOUT));
             if !is_loopback {
                 config_builder = config_builder.timeout_resolve(Some(CONNECT_TIMEOUT));

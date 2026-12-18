@@ -8,6 +8,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use base64::Engine as _;
+use flate2::read::GzDecoder;
 use rune_core::time::Instant;
 
 use super::framing::{ChunkState, ChunkStep, down};
@@ -19,11 +20,19 @@ const MAX_HEADER_BYTES: usize = 16 * 1024;
 const ERROR_BODY_LIMIT: usize = 64 << 10;
 const MAX_INTERIM_RESPONSES: usize = 8;
 
+/// Negotiated `Content-Encoding` for an `/api/event` HTTP/1.1 response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::client) enum ContentEncoding {
+    Identity,
+    Gzip,
+}
+
 /// Handshaked non-blocking `/api/event` stream ready to attach to the shared poller reactor.
 pub(in crate::client) struct ConnectedSse {
     pub transport: SseTransport,
     pub leftover: Vec<u8>,
     pub chunk_state: ChunkState,
+    pub encoding: ContentEncoding,
     pub handshake_deadline: Instant,
 }
 
@@ -57,6 +66,7 @@ struct ResponseHead {
     location: Option<String>,
     chunked: bool,
     content_length: Option<u64>,
+    encoding: ContentEncoding,
 }
 
 /// Opens a blocking TCP + optional proxy/TLS (`net_trust`) connection to `server`'s `/api/event`
@@ -85,7 +95,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
     req.push_str(&request_target);
     req.push_str(" HTTP/1.1\r\nHost: ");
     req.push_str(&parsed.host_header);
-    req.push_str("\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+    req.push_str("\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: gzip, identity\r\nConnection: close\r\n");
     if let Some(pa) = &proxy_auth {
         req.push_str("Proxy-Authorization: ");
         req.push_str(pa);
@@ -110,7 +120,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         let body = if matches!(head.status, 204 | 304) || (300..=399).contains(&head.status) {
             Vec::new()
         } else {
-            read_error_body(&mut transport, &leftover, chunk_state, deadline)
+            read_error_body(&mut transport, &leftover, chunk_state, head.encoding, deadline)
         };
         let answer = http::Answer {
             status: head.status,
@@ -139,7 +149,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         return Err(down(WireKind::Other(format!("failed to set SSE socket non-blocking: {err}"))));
     }
 
-    Ok(ConnectedSse { transport, leftover, chunk_state, handshake_deadline: deadline })
+    Ok(ConnectedSse { transport, leftover, chunk_state, encoding: head.encoding, handshake_deadline: deadline })
 }
 
 fn select_proxy(base: &str) -> Option<ureq::Proxy> {
@@ -476,6 +486,7 @@ fn parse_response_head(raw: &[u8]) -> Result<ResponseHead, WireError> {
     let mut location = None;
     let mut chunked = false;
     let mut content_length = None;
+    let mut encoding = None;
 
     for line in lines {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -495,9 +506,35 @@ fn parse_response_head(raw: &[u8]) -> Result<ResponseHead, WireError> {
             && let Ok(n) = s.parse::<u64>()
         {
             content_length = Some(n);
+        } else if name.eq_ignore_ascii_case(b"content-encoding") {
+            let s = std::str::from_utf8(val)
+                .map_err(|_| down(WireKind::Other("invalid Content-Encoding header".into())))?;
+            for tok in s.split(',') {
+                let tok = tok.trim();
+                if tok.is_empty() {
+                    continue;
+                }
+                let next = if tok.eq_ignore_ascii_case("gzip") {
+                    ContentEncoding::Gzip
+                } else if tok.eq_ignore_ascii_case("identity") {
+                    ContentEncoding::Identity
+                } else {
+                    return Err(down(WireKind::Other(format!("unsupported SSE Content-Encoding: {tok}"))));
+                };
+                if encoding.replace(next).is_some() {
+                    return Err(down(WireKind::Other(format!("unsupported stacked SSE Content-Encoding: {s}"))));
+                }
+            }
         }
     }
-    Ok(ResponseHead { status, content_type, location, chunked, content_length })
+    Ok(ResponseHead {
+        status,
+        content_type,
+        location,
+        chunked,
+        content_length,
+        encoding: encoding.unwrap_or(ContentEncoding::Identity),
+    })
 }
 
 fn parse_status_line(line: &[u8]) -> Result<u16, WireError> {
@@ -531,17 +568,18 @@ fn read_error_body(
     transport: &mut SseTransport,
     leftover: &[u8],
     mut chunk_state: ChunkState,
+    encoding: ContentEncoding,
     deadline: Instant,
 ) -> Vec<u8> {
     let mut body = Vec::new();
     if !leftover.is_empty() {
         match chunk_state.feed(leftover, &mut |slice| push_error_body(&mut body, slice)) {
             Ok(ChunkStep::Continue) => {}
-            Ok(ChunkStep::Stopped | ChunkStep::Eof) | Err(_) => return body,
+            Ok(ChunkStep::Stopped | ChunkStep::Eof) | Err(_) => return decode_error_body(body, encoding),
         }
     }
     if chunk_state == ChunkState::Eof || body.len() >= ERROR_BODY_LIMIT {
-        return body;
+        return decode_error_body(body, encoding);
     }
     let mut tmp = [0u8; 4096];
     while body.len() < ERROR_BODY_LIMIT && chunk_state != ChunkState::Eof {
@@ -558,5 +596,20 @@ fn read_error_body(
             Err(_) => break,
         }
     }
-    body
+    decode_error_body(body, encoding)
+}
+
+fn decode_error_body(body: Vec<u8>, encoding: ContentEncoding) -> Vec<u8> {
+    if encoding != ContentEncoding::Gzip || body.is_empty() {
+        return body;
+    }
+    let mut decoded = Vec::new();
+    let mut decoder = GzDecoder::new(body.as_slice()).take(ERROR_BODY_LIMIT as u64 + 1);
+    match decoder.read_to_end(&mut decoded) {
+        Ok(_) => {
+            decoded.truncate(ERROR_BODY_LIMIT);
+            decoded
+        }
+        Err(_) => Vec::new(),
+    }
 }

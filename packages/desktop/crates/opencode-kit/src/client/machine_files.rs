@@ -62,14 +62,16 @@ impl Server {
     /// expiry timing avoids client/server clock skew (`opencode#68381`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn head_ticket(&self, url: &str) -> Option<Option<u64>> {
-        let resp = self
-            .agent()
-            .head(url)
-            .config()
-            .timeout_global(Some(std::time::Duration::from_secs(10)))
-            .build()
-            .call()
-            .ok()?;
+        let agent = self.agent();
+        let timeout = std::time::Duration::from_secs(10);
+        let resp = super::http::call_idempotent(Some(timeout), || {
+            agent
+                .head(url)
+                .config()
+                .timeout_global(Some(timeout))
+                .build()
+        })
+        .ok()?;
         if !(200..300).contains(&resp.status().as_u16()) {
             return None;
         }

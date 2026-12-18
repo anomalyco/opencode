@@ -28,6 +28,38 @@ pub(crate) fn label(name: String, color: Color, lead: bool) -> El {
     if lead { label.ml(4.0) } else { label }
 }
 
+/// How a section header's row moves and answers the pointer, in either sort: it glides on
+/// `GLIDE`, fades in and out, and lights at once under the pointer.
+pub(crate) fn motion(head: El) -> El {
+    head.hover_group_focus()
+        .hover_motion(INSTANT, INSTANT)
+        .motion(super::row_motion::GLIDE)
+        .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::row_motion::GLIDE, Spring::new(0.16, 0.0))))
+}
+
+/// A header's end cluster: an unsent draft's mark, then the end slot (`sections::head_end_slot`).
+pub(crate) fn tail(draft: Option<El>, slot: El) -> El {
+    row().key("tail").gap(3.0).center_y().children(draft).child(slot)
+}
+
+/// Puts `end` (`tail`) and, with `options` (the list's first header), the List options button at
+/// `head`'s end, returning it and the end padding for `.pr`. The button goes before a `marked`
+/// end so the mark stays on the rows' status column; with none, the button takes that column
+/// (2 pt from the end) and the end, empty at rest, goes before it. Folded, the button shows only
+/// while the header is hovered or its menu is open.
+pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bool, collapsed: bool) -> (El, f32) {
+    use crate::shell::navigation::customize;
+    let on_hover = options && collapsed && !s.popup.open_at(customize::ANCHOR);
+    let head = if on_hover { head.hover_group() } else { head };
+    let btn = options.then(|| if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
+    let (lead_end, options, trail_end, pad_end) = match btn {
+        Some(btn) if marked => (None, Some(btn), Some(end), 4.0),
+        Some(btn) => (Some(end), Some(btn), None, 2.0),
+        None => (None, None, Some(end), 4.0),
+    };
+    (head.children(lead_end).children(options).children(trail_end), pad_end)
+}
+
 /// How many sessions a folded section holds, in a badge after its name.
 pub(crate) fn count_badge(p: &Pal, count: usize) -> El {
     el().key("count-badge").h(14.0).min_w(14.0).px(4.0).radius(7.0).fill(p.layer2).center().ml(2.0)

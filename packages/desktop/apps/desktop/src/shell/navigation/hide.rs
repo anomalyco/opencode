@@ -52,3 +52,10 @@ pub fn prune_replied(s: &mut App) -> bool {
     s.kernel.slots.untracked(&super::NEW_NAV).reply_prune_stamp.set(Some(next_stamp));
     true
 }
+
+/// Shows again the sessions whose timed hide ran out (`hidden_until`, minute by minute as the
+/// list reads it); `true` when one came back.
+pub fn show_expired(s: &mut App) -> bool {
+    let now = s.now_minute_ms();
+    crate::session_menu::preferences::timed_hide_due(now) && crate::session_menu::preferences::show_expired(s, now)
+}

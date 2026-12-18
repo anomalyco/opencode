@@ -488,8 +488,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
-    b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))
-        .per_server(|s, _, tx| { s.poll_pages(tx); false });
+    b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| crate::shell::navigation::list::poll_pages(s, tx))
+        .per_server(|s, _, tx| { crate::shell::navigation::list::poll_pages(s, tx); false });
     // Precaution: both `session_pages.poll` and `app.output_errors` push toasts via `App::toast`.
     b.schedule(stage::INGEST_PAGES, "app.output_errors", |s, _, _| {
         let mut changed = false;
@@ -511,7 +511,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::INGEST_PAGES, "context_window.poll", |s, _, _| s.poll_context_window())
         .after("session_pages.poll");
     // Precaution: `jobs.poll` executes arbitrary `Apply` closures that can touch any `App` state.
-    b.schedule(stage::INGEST_PAGES, "jobs.poll", |s, _, tx| s.poll_jobs(tx))
+    b.schedule(stage::INGEST_PAGES, "jobs.poll", |s, _, tx| crate::shell::navigation::list::poll_jobs(s, tx))
         .after_all(if cfg!(target_arch = "wasm32") {
             &["context_window.poll", "inbox.outbox"]
         } else {
@@ -528,7 +528,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         false
     });
     // Active server finishes `INGEST_STREAM` in one contiguous `POLL_STREAM` span before parked servers share the remaining frame slice (`POLL_BG_SERVERS`).
-    b.schedule(stage::INGEST_STREAM, "servers.background", |s, _, tx| crate::servers::runtime::poll_background(s, tx))
+    b.schedule(stage::INGEST_STREAM, "servers.background", |s, _, tx| crate::shell::navigation::list::poll_background(s, tx))
         .after("session_viewed.poll");
     // Known: `tick.submit` commits staged reverts and mutates `composer`/`inboxes`/`transcripts`/`route`.
     b.schedule(stage::INGEST_STREAM, "tick.submit", |s, _, tx| crate::tick::poll_submit(s, tx))
@@ -538,7 +538,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
             false
         });
     // Known: reads the idle marks `tick.stream` brings and the `route` `tick.submit` may change.
-    b.schedule(stage::INGEST_STREAM, "session_viewed.poll", |s, _, tx| crate::session_viewed::poll(s, tx))
+    b.schedule(stage::INGEST_STREAM, "session_viewed.poll", |s, _, tx| crate::shell::navigation::list::poll_viewed(s, tx))
         .after_all(&["tick.stream", "tick.submit"])
         .per_server(|s, _, tx| { crate::session_viewed::poll_retries(s, tx); false });
 
@@ -613,6 +613,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
     b.schedule(stage::REACT_SHELL, "tab_hints.poll", |s, now, tx| crate::tab_hints::poll(s, now, tx));
     // Known: reads `tab_layout()` and `settings_open()` settled by `layout_state.poll` -> `narrow.poll`.
+    b.schedule(stage::REACT_SHELL, "nav.settle_moves", |s, _, tx| crate::shell::navigation::list::settle_moves(s, tx))
+        .after("session_status.poll");
     b.schedule(stage::REACT_SHELL, "session_status.poll", |s, now, tx| crate::session_status::poll(s, now, tx))
         .after("narrow.poll")
         .per_server(|s, now, tx| { crate::session_status::poll(s, now, tx); false });

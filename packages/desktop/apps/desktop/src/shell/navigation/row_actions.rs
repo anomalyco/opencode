@@ -199,7 +199,6 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                     RowAction::Pin => {
                         let r = PinRef::new(srv.clone(), id.clone());
                         pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
-                        super::list::hold_scroll(s, tx);
                     }
                     RowAction::MarkRead => {
                         let target = Target::on(&srv, &id, Spot::Row);
@@ -294,7 +293,6 @@ pub(super) fn open_session_menu(
             "pin" => {
                 let r = PinRef::new(srv.clone(), sid.clone());
                 pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
-                super::list::hold_scroll(s, tx);
             }
             "pin-up" => super::pin_drag::move_by(s, &srv, &sid, -1),
             "pin-down" => super::pin_drag::move_by(s, &srv, &sid, 1),

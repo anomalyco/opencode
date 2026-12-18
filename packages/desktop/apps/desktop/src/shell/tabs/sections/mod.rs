@@ -72,6 +72,10 @@ pub struct Live {
     /// Whether `sections::list` is currently viewport-banded (so focus changes only bump
     /// `BAND_FOCUS` and trigger neighbor-window rebuilds when banding is active).
     pub banded: Cell<bool>,
+    /// Each drawn tab's place when the list last drew, by uid: its section's id, or empty when
+    /// it's in no section. A tab whose place changed outside a drag fades out and in rather than
+    /// flying (`sections::list`).
+    pub places: RefCell<HashMap<String, Box<str>>>,
     /// Whether the dragged tab is out past the horizontal tear-out threshold.
     tearing: Cell<bool>,
     rename_arm_deadline: Cell<Option<rune::time::Instant>>,
@@ -87,6 +91,7 @@ impl Default for Live {
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
             focused_key: RefCell::new(None),
             banded: Cell::new(false),
+            places: RefCell::new(HashMap::new()),
             tearing: Cell::new(false),
             rename_arm_deadline: Cell::new(None),
         }

@@ -6,9 +6,9 @@ import type ParcelWatcher from "@parcel/watcher"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { isRecord } from "@opencode/util/record"
-import { Cause, Context, Effect, FiberSet, Layer, PubSub, RcMap, Stream } from "effect"
+import { Cause, Context, Effect, Exit, FiberSet, Layer, PubSub, RcMap, Scope, Stream } from "effect"
 import { lazy } from "../util/lazy.js"
-import { watch } from "node:fs"
+import { realpathSync, statSync, watch } from "node:fs"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
@@ -29,6 +29,20 @@ function getBackend() {
 }
 
 export const hasNativeBinding = () => !!watcher()
+
+/** Stable filesystem identity for a directory root so deleted-and-recreated roots can be detected. */
+export const directoryIdentity = (target: string): Effect.Effect<string | undefined> =>
+  Effect.sync(() => {
+    try {
+      const info = statSync(target, { bigint: true })
+      const real = realpathSync(target)
+      const birth = info.birthtimeNs > 0n ? `${info.birthtimeNs}` : ""
+      if (info.ino !== 0n) return birth ? `${info.dev}:${info.ino}:${birth}:${real}` : `${info.dev}:${info.ino}:${real}`
+      return birth ? `birth:${birth}:${real}` : undefined
+    } catch {
+      return undefined
+    }
+  })
 export type Update = ParcelWatcher.Event
 
 export type WatchInput =
@@ -88,10 +102,38 @@ export const layer = (options?: Options) =>
       }
       const native = yield* Native
 
+      // Tracks the initial directory identity for pending and active RcMap entries using only public
+      // RcMap APIs, so re-subscribing after a root folder is replaced invalidates a stale entry.
+      const identities = new Map<string, { readonly identity: string; readonly token: symbol }>()
+      const targetId = (key: Target) => JSON.stringify(key)
+      const invalidateIfOwned = (key: Target, id: string, token: symbol) =>
+        identities.get(id)?.token === token
+          ? RcMap.invalidate(watchers, key).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (identities.get(id)?.token === token) identities.delete(id)
+                }),
+              ),
+            )
+          : Effect.void
+
       // Keys compare structurally (effect Equal), so equivalent watches share one entry.
       const watchers = yield* RcMap.make({
         lookup: (key: Target) =>
           Effect.gen(function* () {
+            const id = targetId(key)
+            const token = Symbol()
+            const identity = key.type === "directory" ? yield* directoryIdentity(key.target) : undefined
+            // Record identity before awaiting native.subscribe so concurrent callers also observe
+            // a root replacement while acquisition is in flight; always clean up on scope exit.
+            if (identity !== undefined) {
+              identities.set(id, { identity, token })
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  if (identities.get(id)?.token === token) identities.delete(id)
+                }),
+              )
+            }
             const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update>(), (pubsub) => PubSub.shutdown(pubsub))
             const subscription = yield* Effect.acquireRelease(
               native.subscribe({
@@ -110,9 +152,18 @@ export const layer = (options?: Options) =>
               { interruptible: true },
             )
             if (!subscription) {
+              if (identities.get(id)?.token === token) identities.delete(id)
               // Unsupported backend: end subscriber streams instead of hanging them.
               yield* PubSub.shutdown(pubsub)
-              return pubsub
+              return { pubsub, stale: false, token }
+            }
+            const after =
+              key.type === "directory" && identity !== undefined ? yield* directoryIdentity(key.target) : undefined
+            if (key.type === "directory" && identity !== undefined && after !== identity) {
+              // Root changed while native.subscribe was pending: mark stale so the caller closes
+              // this subscription, invalidates the RcMap entry, and re-acquires once.
+              yield* PubSub.shutdown(pubsub)
+              return { pubsub, stale: true, token }
             }
             yield* Effect.logInfo("watcher started", {
               path: key.target,
@@ -120,7 +171,7 @@ export const layer = (options?: Options) =>
               backend: subscription.backend,
               ignores: key.ignore.length,
             })
-            return pubsub
+            return { pubsub, stale: false, token }
           }),
       })
 
@@ -128,18 +179,46 @@ export const layer = (options?: Options) =>
         const target = path.resolve(input.path)
         const ignore = [...new Set(input.type === "directory" ? (input.ignore ?? []) : [])].toSorted()
         const names = [...new Set(input.type === "entries" ? input.names : [])].toSorted()
-        yield* Effect.logInfo("watcher subscribe", {
+        const key: Target =
+          input.type === "entries"
+            ? { type: "entries", target, ignore, names }
+            : { type: input.type, target, ignore, names }
+        const id = targetId(key)
+        yield* Effect.logDebug("watcher subscribe", {
           path: target,
           type: input.type,
           ignores: ignore.length,
         })
         return Stream.unwrap(
           Effect.gen(function* () {
-            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
-            const subscription = yield* PubSub.subscribe(pubsub)
-            if (yield* PubSub.isShutdown(pubsub)) return Stream.empty
-            yield* onReady
-            return Stream.fromSubscription(subscription)
+            const parentScope = yield* Scope.Scope
+            for (let attempt = 0; attempt < 2; attempt++) {
+              if (key.type === "directory") {
+                const previous = identities.get(id)
+                if (previous !== undefined) {
+                  const current = yield* directoryIdentity(target)
+                  if (current !== undefined && current !== previous.identity) {
+                    yield* invalidateIfOwned(key, id, previous.token)
+                  }
+                }
+              }
+              const child = yield* Scope.fork(parentScope)
+              const entry = yield* RcMap.get(watchers, key).pipe(Scope.provide(child))
+              if (entry.stale) {
+                yield* invalidateIfOwned(key, id, entry.token)
+                yield* Scope.close(child, Exit.void)
+                if (attempt === 0) continue
+                return Stream.empty
+              }
+              const subscription = yield* PubSub.subscribe(entry.pubsub).pipe(Scope.provide(child))
+              if (yield* PubSub.isShutdown(entry.pubsub)) {
+                yield* Scope.close(child, Exit.void)
+                return Stream.empty
+              }
+              yield* onReady
+              return Stream.fromSubscription(subscription)
+            }
+            return Stream.empty
           }),
         )
       })

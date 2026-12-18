@@ -285,7 +285,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let plugin_before = crate::plugin_host::epoch();
             let was_blurred = rune::Tracked::untracked(&s.plugins).window_blurred.replace(!focused);
             let mut changed = false;
-            if !focused {
+            if focused {
+                crate::rune_mcp::on_active(s);
+            } else {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
