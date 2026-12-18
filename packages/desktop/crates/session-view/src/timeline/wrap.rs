@@ -39,9 +39,10 @@ fn is_open_in(expanded: &Disclosures, key: &str, default: bool) -> bool {
 
 #[inline(never)]
 fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
-    // Out of layout and drawing nothing: include a real `TextRun` child so Windows UIA's
-    // `StyleId` lookup reports `StyleId_Heading2` instead of `StyleId_Normal` (avoid
-    // `opacity(0.0)`, which `rune-runtime-a11y`'s `in_tree_visible` excludes from the tree).
+    // Out of layout and drawing nothing: `rune-runtime-a11y` only emits `TextRun` children for
+    // inputs or `selectable(true)` text, so keep a single-line selectable transparent child so
+    // Windows UIA's `style_id_for_node` reports `StyleId_Heading2` instead of `StyleId_Normal`
+    // (avoid `opacity(0.0)`, which `in_tree_visible` drops from the tree).
     let heading = turn_words(turn, more, text);
     el().key("turn-heading")
         .absolute(0.0, 0.0)
@@ -54,7 +55,10 @@ fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
         .child(
             rune::text(heading)
                 .font(crate::style::UI)
-                .color(rune::Color::TRANSPARENT),
+                .color(rune::Color::TRANSPARENT)
+                .nowrap()
+                .selectable(true)
+                .selection_color(rune::Color::TRANSPARENT),
         )
 }
 
