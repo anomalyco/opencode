@@ -109,8 +109,11 @@ export class ToolCallError extends Schema.TaggedError<ToolCallError>()("MCP.Tool
   message: Schema.String,
 }) {}
 
+/** Internal config provenance: a cwd default used only by the shared connection. */
+export type ServerConfig = Mcp.ServerConfig & { readonly poolCwd?: string }
+
 type ServerEntry = {
-  readonly config: Mcp.ServerConfig
+  readonly config: ServerConfig
   readonly target: Result.Result<McpTarget.Target, McpError.InvalidConfigError>
   phase: McpLifecycle.Phase
   readonly startup: Latch.Latch
@@ -197,17 +200,17 @@ const isEnded = (error: Error) =>
   error instanceof EventStreamTerminatedError ||
   error instanceof EventsUnavailableError
 
-type Data = Map<ServerName, Types.DeepMutable<Mcp.ServerConfig>>
+type Data = Map<ServerName, Types.DeepMutable<ServerConfig>>
 
 export type Editor = {
-  list: () => readonly [ServerName, Types.DeepMutable<Mcp.ServerConfig>][]
-  get: (server: ServerName | string) => Types.DeepMutable<Mcp.ServerConfig> | undefined
-  set: (server: ServerName | string, config: Mcp.ServerConfig) => void
-  update: (server: ServerName | string, update: (config: Types.DeepMutable<Mcp.ServerConfig>) => void) => void
+  list: () => readonly [ServerName, Types.DeepMutable<ServerConfig>][]
+  get: (server: ServerName | string) => Types.DeepMutable<ServerConfig> | undefined
+  set: (server: ServerName | string, config: ServerConfig) => void
+  update: (server: ServerName | string, update: (config: Types.DeepMutable<ServerConfig>) => void) => void
   remove: (server: ServerName | string) => void
 }
 
-const cloneConfig = (config: Mcp.ServerConfig) => structuredClone(config) as Types.DeepMutable<Mcp.ServerConfig>
+const cloneConfig = (config: ServerConfig) => structuredClone(config) as Types.DeepMutable<ServerConfig>
 
 export interface Interface extends State.Transformable<Editor> {
   readonly servers: () => Effect.Effect<ServerInfo[]>
@@ -902,18 +905,21 @@ export const layer = (options?: Options) =>
       }
 
       // The identity a server signs in with: the one it names.
-      const identityOf = (config: Mcp.ServerConfig | undefined) =>
+      const identityOf = (config: ServerConfig | undefined) =>
         config?.type === "remote" && config.identity ? config.identity : undefined
 
-      const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
+      const makeEntry = (name: ServerName, config: ServerConfig, started: number): ServerEntry => {
         const identity = identityOf(config)
-        // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
-        // only Locations on the host share them, and only when they opt in. A server that uses an identity is never
-        // shared: the same identity name can stand for another account elsewhere.
+        // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so only
+        // Locations on the host share them: user-global servers and servers with a fixed cwd do so by default, and
+        // any server can opt in or out explicitly. A server that uses an identity is never shared: the same identity
+        // name can stand for another account elsewhere.
         const pooled =
           identity === undefined &&
           config.protocol !== "legacy" &&
-          (config.type === "remote" ? config.pool !== false : config.pool === true && environment.local === true)
+          (config.type === "remote"
+            ? config.pool !== false
+            : environment.local === true && (config.pool ?? McpPool.fixedCwd(config.cwd)))
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>
             selectCredential(name, entry).pipe(
@@ -1025,7 +1031,8 @@ export const layer = (options?: Options) =>
                     }
                   }
                   // Resolved exactly as the spawn resolves it, `~` included, so the key matches where the server runs.
-                  const configuredCwd = spec.target.config.cwd
+                  // A user-global server's home default applies only here; private fallbacks keep the workspace cwd.
+                  const configuredCwd = spec.target.config.cwd ?? config.poolCwd
                   const cwd = yield* Effect.promise(() => resolveCwd(spec.directory, configuredCwd))
                   return {
                     key: McpPool.key({
@@ -1033,6 +1040,7 @@ export const layer = (options?: Options) =>
                       config: spec.target.config,
                       cwd,
                     }),
+                    cwd: configuredCwd === undefined ? undefined : cwd,
                     authProvider: base.authProvider,
                   }
                 }),
@@ -1120,7 +1128,7 @@ export const layer = (options?: Options) =>
         if (entry.integrationID !== previous) yield* bus.publish(McpEvent.StatusChanged, { server: name })
       })
 
-      const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: Mcp.ServerConfig) {
+      const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: ServerConfig) {
         const previous = entries.get(name)
         if (previous) yield* disposeServer(name, previous)
         const entry = makeEntry(name, serverConfig, yield* Clock.currentTimeMillis)
@@ -1249,7 +1257,7 @@ export const layer = (options?: Options) =>
       })
 
       let booted = false
-      const overrides = new Map<ServerName, Mcp.ServerConfig | false>()
+      const overrides = new Map<ServerName, ServerConfig | false>()
       const reconcileLock = Semaphore.makeUnsafe(1)
       const reconcile = Effect.fnUntraced(function* () {
         const servers = state.get()

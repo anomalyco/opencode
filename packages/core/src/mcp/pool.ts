@@ -44,6 +44,8 @@ export interface Input extends Omit<McpConnection.Input, "endpointLoads" | "shar
 
 export interface Selection {
   readonly key: string
+  /** Resolved cwd for the pooled spawn only; private fallback keeps the original config. */
+  readonly cwd?: string
   readonly authProvider: Effect.Effect<AuthProvider | undefined>
 }
 
@@ -137,6 +139,17 @@ export const key = (input: RemoteKey | LocalKey) => {
     // Decides how this Location exposes the tools, not how the connection behaves.
     codemode: null,
   } satisfies Record<keyof Mcp.LocalConfig | "plane", Schema.Json>)
+}
+
+/**
+ * Whether a local server's `cwd` resolves to the same folder from every directory, as `~` and absolute paths do
+ * (`FileAccess.resolvePath`). A relative or unset one runs in each directory's own folder.
+ */
+export const fixedCwd = (cwd: string | undefined) => {
+  if (cwd === undefined) return false
+  if (cwd === "~" || cwd.startsWith("~/")) return true
+  if (process.platform !== "win32") return cwd.startsWith("/")
+  return cwd.startsWith("~\\") || /^([\\/]|[A-Za-z]:[\\/])/.test(cwd)
 }
 
 function fingerprint(secret: string | Readonly<Record<string, string>> | undefined) {
@@ -317,11 +330,19 @@ export const layer = Layer.effect(
         })
       })
 
-    const acquire = Effect.fnUntraced(function* (key: string, spec: McpConnection.Spec, holder: Holder) {
+    const acquire = Effect.fnUntraced(function* (selected: Selection, spec: McpConnection.Spec, holder: Holder) {
+      const key = selected.key
       if (unpoolable.has(key)) return "private" as const
       const slot = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const slot = slots.get(key) ?? open(key, spec)
+          const slot =
+            slots.get(key) ??
+            open(
+              key,
+              selected.cwd === undefined || spec.target.type !== "local"
+                ? spec
+                : { ...spec, target: { ...spec.target, config: { ...spec.target.config, cwd: selected.cwd } } },
+            )
           slot.holders.add(holder)
           return slot
         }),
@@ -388,7 +409,7 @@ export const layer = Layer.effect(
             changed: (kind) => current(holder, () => input.events.changed(kind)),
           }
           mode = { _tag: "Joining", claim, holder }
-          const outcome = yield* acquire(selected.key, input.spec, holder).pipe(
+          const outcome = yield* acquire(selected, input.spec, holder).pipe(
             Scope.provide(claim),
             Effect.onInterrupt(() => clear),
           )
@@ -430,9 +451,11 @@ export const layer = Layer.effect(
           return live()?.skills
         },
         start: Effect.gen(function* () {
+          const selected = yield* input.select
           if (
             input.spec.target.type === "local" &&
             input.spec.target.config.cwd === undefined &&
+            selected.cwd === undefined &&
             !unfixed.has(input.spec.name)
           ) {
             unfixed.add(input.spec.name)
@@ -443,7 +466,6 @@ export const layer = Layer.effect(
               },
             )
           }
-          const selected = yield* input.select
           if (!unpoolable.has(selected.key) && (yield* join(selected))) return
           const target =
             unpoolable.get(selected.key) === "legacy"
