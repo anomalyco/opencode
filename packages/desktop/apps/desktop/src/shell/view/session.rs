@@ -335,7 +335,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .shrink()
         .min_h(0.0)
         .w_full()
-        .child(timeline);
+        .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Timeline, timeline));
     // Keep the header first in Tab order and above the independently cached timeline.
     let header_overlay = with_header.then(|| {
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);

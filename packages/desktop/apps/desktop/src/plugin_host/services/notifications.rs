@@ -241,8 +241,21 @@ pub fn deliver(app: &mut App, plugin: &Rc<str>, req: NotifyRequest) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (req.on_click, req.half_kind, req.vm_id);
-        crate::status_toast::say(app, req.title, req.body);
+        let _ = (req.half_kind, req.vm_id);
+        if let Some(run) = req.on_click {
+            let desc = (!req.body.trim().is_empty()).then_some(req.body);
+            let mut entry = crate::status_toast::Entry::new(req.title, desc, true);
+            entry.buttons = crate::status_toast::plugin_buttons(vec![crate::status_toast::PluginButton {
+                label: opencode_i18n::t!("common.open").to_owned(),
+                secondary: false,
+                plugin: plugin.clone(),
+                run: Some(run),
+                url: None,
+            }]);
+            crate::status_toast::show(app, entry, Some(crate::status_toast::DURATION));
+        } else {
+            crate::status_toast::say(app, req.title, req.body);
+        }
     }
 }
 

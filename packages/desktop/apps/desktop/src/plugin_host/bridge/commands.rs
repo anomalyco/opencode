@@ -13,6 +13,13 @@ use opencode_plugin_runtime::js::{
 use rune::{KeyEvent, Keybind, Tx};
 use crate::plugin_host::{LiveVm, runtime::engine};
 
+mod menus;
+pub use menus::{
+    hover_menu_item, link_handler_exists, menu_items,
+    message_menu_items, panel_menu_items, run_menu_item, run_message_menu_item,
+    composer_add_menu_items, server_row_menu_items, session_row_menu_items,
+};
+
 use super::cx;
 use crate::App;
 use crate::keymap::Section;
@@ -455,121 +462,8 @@ pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 // ---- Menu items, links, code blocks, MCP and the app menu ------------------------------------------
 
-pub type MenuItem = (&'static str, String, Option<String>, Option<String>, i64);
+// Menu helpers moved to `menus.rs`.
 
-/// Plugin menu items of host menu `menu` (`session.panel`, `server.add`, `server.row`), as
-/// `(key, title, description, icon, order)`.
-pub fn menu_items(app: &App, menu: &str) -> Vec<MenuItem> {
-    app.plugins
-        .listed()
-        .flat_map(|(_, p)| p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu.as_str() == menu).map(|c| (c.key, c.spec.title.clone(), c.spec.description.clone(), c.spec.icon.clone(), c.spec.order.unwrap_or(0))).collect::<Vec<_>>())
-        .collect()
-}
-
-/// Plugin `i`'s `session.panel` items for session `session`: those whose `when` takes it, each
-/// `opened` and with its `detail` as that session answers them.
-pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels::PanelLauncherDesc> {
-    let p = &rune::Tracked::untracked(&app.plugins).list[i];
-    // A dormant plugin's item that answers `when` waits for it to start; the rest show from its record.
-    let asleep = |key: &str| dormant::recorded_fn(app, &p.manifest.id, "menu_items", key, "when");
-    let items: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && !asleep(c.key)).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("opened").cloned(), c.f("detail").cloned())).collect();
-    let session_arg = [Data::String(session.to_owned())];
-    items
-        .into_iter()
-        .filter(|(key, _, when, _, _)| when.as_ref().is_none_or(|f| panels::answer(app, i, &format!("when:{key}:{session}"), f, &session_arg) == Some(Data::Bool(true))))
-        .map(|(key, s, _, opened, detail)| {
-            let ask = |what: &str, f: &JsFn| panels::answer(app, i, &format!("{what}:{key}:{session}"), f, &session_arg);
-            let opened = opened.as_ref().and_then(|f| ask("opened", f));
-            let detail = match detail.as_ref().and_then(|f| ask("detail", f)) {
-                Some(Data::String(d)) => Some(d),
-                _ => s.description.clone(),
-            };
-            let icon = crate::plugin_host::icons::resolve(&p.manifest.id, s.icon.as_deref().unwrap_or("plus"));
-            crate::panels::PanelLauncherDesc::new(intern(&s.id), s.title, icon, s.order.unwrap_or(0) as i32)
-                .description(detail)
-                .command(s.keybind.as_deref().map(intern))
-                .opened(opened == Some(Data::Bool(true)))
-        })
-        .collect()
-}
-
-/// One evaluated `session.message` plugin menu item for a timeline message.
-pub struct MessageMenuItem {
-    pub key: &'static str,
-    pub title: String,
-    pub icon: Option<rune::IconSource>,
-    pub enabled: bool,
-}
-
-fn message_ctx_data(session: &str, message_id: &str, role: &str, text: &str) -> Data {
-    map([
-        ("sessionId", Data::String(session.to_owned())),
-        ("messageId", Data::String(message_id.to_owned())),
-        ("role", Data::String(role.to_owned())),
-        ("text", Data::String(text.to_owned())),
-    ])
-}
-
-/// Plugin `session.message` menu items offered for `(session, message_id, role, text)`.
-pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str, text: &str) -> Vec<MessageMenuItem> {
-    let args = [Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)];
-    let mut out = Vec::new();
-    for (i, p) in app.plugins.listed() {
-        let entries: Vec<_> = p.half.contribs.borrow().menu_items.iter().filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::SessionMessage).map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("enabled").cloned())).collect();
-        if entries.is_empty() {
-            continue;
-        }
-        if !p.running() {
-            dormant::want_now(app, &p.manifest.id);
-            continue;
-        }
-        let Some(script) = app.plugins.list[i].adopted_script() else { continue };
-        let plugin_id = app.plugins.list[i].manifest.id.as_str();
-        for (key, spec, when, enabled_fn) in entries {
-            if let Some(f) = when
-                && !cx::enter(app, || eval_bool(script, &f, &args, false))
-            {
-                continue;
-            }
-            let enabled = enabled_fn.map_or(true, |f| cx::enter(app, || eval_bool(script, &f, &args, true)));
-            let icon = spec.icon.as_deref().map(|name| crate::plugin_host::icons::resolve(plugin_id, name));
-            out.push((spec.order.unwrap_or(0), MessageMenuItem { key, title: spec.title, icon, enabled }));
-        }
-    }
-    out.sort_by_key(|(order, _)| *order);
-    out.into_iter().map(|(_, item)| item).collect()
-}
-
-fn find_menu_fn(app: &mut App, key: &str, name: &str) -> Option<(usize, JsFn)> {
-    crate::plugin_host::runtime::boot::adopt_later_for_menu(app, key);
-    wake_and_find_fn(app, |c| c.menu_items.iter().any(|c| c.key == key), |c| c.menu_items.iter().find(|c| c.key == key)?.f(name).cloned())
-}
-
-/// Runs plugin `session.message` menu item `key` for `(session, message_id, role, text)`.
-pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id: &str, role: &str, text: &str, tx: &mut Tx) -> bool {
-    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
-    spawn(app, i, &f, &[Data::String(message_id.to_owned()), message_ctx_data(session, message_id, role, text)], tx);
-    true
-}
-
-/// Runs plugin menu item `key` for `target`; false when it isn't one.
-pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
-    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::menu_owner_before_wake(app, key);
-    let Some((i, f)) = find_menu_fn(app, key, "run") else {
-        #[cfg(target_arch = "wasm32")] return crate::plugin_host::runtime::psbc_web::queue_menu_item_if_loading(app, wake_owner, key, target);
-        #[cfg(not(target_arch = "wasm32"))] return false;
-    };
-    let args = if target.is_empty() { Vec::new() } else { vec![Data::String(target.to_owned())] };
-    spawn(app, i, &f, &args, tx);
-    true
-}
-
-/// Runs menu item `key`'s `hover`, when it has one, for `target`.
-pub fn hover_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) {
-    if let Some((i, f)) = find_menu_fn(app, key, "hover") {
-        spawn(app, i, &f, &[Data::String(target.to_owned())], tx);
-    }
-}
 
 /// Opens `href` with the first plugin link handler whose `match` takes it, highest priority first.
 pub fn open_link(app: &mut App, href: &str, tx: &mut Tx) -> bool {

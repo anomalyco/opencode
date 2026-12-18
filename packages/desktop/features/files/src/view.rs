@@ -20,7 +20,7 @@ use crate::{FilesHost, SessionFiles, ops};
 mod filtered;
 mod scroll;
 
-pub use filtered::filtered_files_view;
+pub use filtered::{filtered_files_view, filtered_files_view_with_pick};
 pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_scroll_tls_bytes, tree_width_bits, tree_width_generation};
 pub(crate) use scroll::retain_tree_state;
 
@@ -212,6 +212,18 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
     active_path: Option<&str>,
     kinds: Option<Rc<HashMap<String, String>>>,
 ) -> El {
+    workspace_tree_view_with_pick::<H>(p, session_id, ws, active_path, kinds, None)
+}
+
+/// Like [`workspace_tree_view`], replacing file-row press handlers with `pick` when provided.
+pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
+    p: &Pal,
+    session_id: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+) -> El {
     // Reuse cached non-placeholder visible row indices & version across redraws.
     let (visible_indices, version) = ws.visible_tree_rows();
     let count = visible_indices.len();
@@ -266,13 +278,17 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
                 let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
                 let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
                 let mut r = chrome::tree_row_in(&pal, &node.name, tr.depth, expanded, glyph, active, chrome::PIERRE)
-                    .position_in_set(i + 1, count)
-                    .on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
-                if !is_dir {
-                    let id_dbl = Rc::clone(&id);
-                    r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
-                        ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
-                    });
+                    .position_in_set(i + 1, count);
+                if !is_dir && let Some(attach) = &pick {
+                    r = attach(r, id_click.to_string());
+                } else {
+                    r = r.on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
+                    if !is_dir {
+                        let id_dbl = Rc::clone(&id);
+                        r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
+                            ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
+                        });
+                    }
                 }
                 let r = r.children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)));
                 attach_open_in_context::<H>(r, id)

@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -31,7 +31,7 @@ pub const KEY_KEYBIND: Key = Key::new("Keybind");
 
 /// Typed host implementation trait for `Commands`.
 pub trait Service: 'static {
-    /// Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled.
+    /// Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. Unprivileged (`User`/`Package`) plugins may pass `input` only to their own commands; host calls disallow `input` and allow non-destructive UI/navigation commands without extra capabilities, while `session.undo`, `session.redo`, `session.compact`, and `prompt.stop` require `server-write`.
     fn run(&self, ctx: &mut HostCtx<'_>, command_id: String, input: Option<String>) -> JsResult<bool>;
     /// A command's effective keybind.
     fn keybind(&self, ctx: &mut HostCtx<'_>, command_id: String) -> JsResult<Option<String>>;

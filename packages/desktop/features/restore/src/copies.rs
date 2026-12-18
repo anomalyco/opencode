@@ -54,7 +54,10 @@ const COPIES_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_745f_636f_7079)
 
 type CopyKey = (ServerKey, String);
 type PayloadSig = (usize, u64);
+#[cfg(not(target_arch = "wasm32"))]
 type ArrivedCopy = (ServerKey, String, Vec<Message>, Option<PayloadSig>);
+#[cfg(target_arch = "wasm32")]
+type ArrivedCopy = (ServerKey, String, Option<Vec<u8>>);
 type EncodedCopy = (ServerKey, String, u64, Weak<()>, Vec<u8>);
 
 fn copy_key(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> CopyKey {
@@ -298,6 +301,14 @@ pub fn encode(messages: &[Message]) -> Vec<u8> {
     }
 }
 
+fn decode_copy(server: &ServerKey, bytes: Option<Vec<u8>>) -> (Vec<Message>, Option<PayloadSig>) {
+    let Some(b) = bytes else { return (Vec::new(), None) };
+    // Only seed `written_sig` for current-version rows so legacy v2..=v6
+    // copies upgrade to compressed v7 on their first settled rewrite.
+    let sig = (b.first() == Some(&preview::VERSION)).then(|| crate::preview::payload_sig(server.as_str(), &b));
+    (preview::decode(&b).unwrap_or_default(), sig)
+}
+
 /// The tab of `id` on `server` opens without its transcript in memory: its copy is asked for.
 pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     if !host.persists() || host.has_transcript(id) {
@@ -325,25 +336,15 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
             &key(server.as_str(), &id),
             i64::from(preview::MIN_VERSION)..=i64::from(preview::VERSION),
             Box::new(move |bytes| {
-                let (messages, sig) = match bytes {
-                    Some(b) => {
-                        // Only seed `written_sig` for current-version rows so legacy v2..=v6
-                        // copies upgrade to compressed v7 on their first settled rewrite.
-                        let sig = (b.first() == Some(&preview::VERSION))
-                            .then(|| crate::preview::payload_sig(server.as_str(), &b));
-                        let msgs = preview::decode(&b).unwrap_or_default();
-                        (msgs, sig)
-                    }
-                    None => (Vec::new(), None),
-                };
-                arrived
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((server, id, messages, sig));
+                #[cfg(not(target_arch = "wasm32"))]
+                let item = { let (m, sig) = decode_copy(&server, bytes); (server, id, m, sig) };
+                // On `wasm32`, the IndexedDB callback already runs on the UI thread; defer
+                // decoding to `poll_copies` so stale copies arriving after the server are skipped.
+                #[cfg(target_arch = "wasm32")]
+                let item = (server, id, bytes);
+                arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(item);
                 has_arrived.store(true, Ordering::Release);
-                if let Some(w) = wake {
-                    w();
-                }
+                if let Some(w) = wake { w(); }
             }),
         );
     }));
@@ -406,7 +407,11 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
         &mut *host.restore().copies.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     let mut changed = false;
-    for (server, id, messages, sig) in arrived {
+    for item in arrived {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (server, id, messages, sig) = item;
+        #[cfg(target_arch = "wasm32")]
+        let (server, id, raw) = item;
         let entry = copy_key(host, &server, &id);
         {
             let mut reading = host.restore().copies.in_flight_reads.borrow_mut();
@@ -415,7 +420,12 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
                 reading.remove(&(server.clone(), id.clone()));
             }
         }
-        if messages.is_empty() || !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) {
+        if !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) {
+            continue;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let (messages, sig) = decode_copy(&server, raw);
+        if messages.is_empty() {
             continue;
         }
         rune::marks::mark("state.copy");

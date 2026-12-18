@@ -132,7 +132,7 @@ pub(super) fn delete_file_spec(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), String> {
+pub(super) fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Result<(), String> {
     // Parent-only confinement: canonicalizes ONLY parent, never following a leaf symlink.
     let (canon_root, final_target) =
         opencode_plugin_runtime::watcher::confine_parent(root, raw_path, false)?;
@@ -260,10 +260,12 @@ fn rename_confined(root: &str, from: &str, to: &str, overwrite: bool) -> Result<
 }
 
 pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult>) {
-    let root = match resolve_local_workspace_root() {
-        Ok(r) => r,
+    let (root, done) = match resolve_local_workspace_root() {
+        Ok(r) => (r, done),
         Err(e) => {
-            done.resolve(spec::ReadResult { text: None, error: Some(e) });
+            if let Err(done) = super::workspace::remote_fs::try_read_file(&path, done) {
+                done.resolve(spec::ReadResult { text: None, error: Some(e) });
+            }
             return;
         }
     };
@@ -291,9 +293,14 @@ pub(super) fn read_file_spec(path: String, done: TypedCompleter<spec::ReadResult
 }
 
 pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>) {
-    let Ok(root) = resolve_local_workspace_root() else {
-        done.resolve(None);
-        return;
+    let (root, done) = match resolve_local_workspace_root() {
+        Ok(r) => (r, done),
+        Err(_) => {
+            if let Err(done) = super::workspace::remote_fs::try_read_bytes(&path, done) {
+                done.resolve(None);
+            }
+            return;
+        }
     };
     #[cfg(not(target_arch = "wasm32"))]
     crate::plugin_host::tasks::run(move || {

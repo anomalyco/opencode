@@ -57,6 +57,12 @@ pub struct AuxHostSlot;
 pub static AUX_MANAGER: opencode_kernel::Slot<AuxWindowManager> = opencode_kernel::Slot::new();
 pub static AUX_HOST: opencode_kernel::Slot<AuxHostSlot> = opencode_kernel::Slot::new();
 
+/// Zero-sized shadow-editor slot stub on `wasm32`.
+#[derive(Default)]
+pub struct AuxEditorsSlot;
+
+pub static AUX_EDITORS: opencode_kernel::Slot<AuxEditorsSlot> = opencode_kernel::Slot::new();
+
 #[inline]
 pub fn aux_render_context() -> Option<(AppHandle<App>, Option<rune::Waker>)> {
     None

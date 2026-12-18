@@ -129,8 +129,8 @@ const TABLE: &[Entry] = &[
         s.close_session_tab_key(tx);
         true
     }),
-    // Archive session, which toggles (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
-    // A held key's repeats archive nothing: each would archive the session the last one opened.
+    // Hide until reply, where Desktop archives (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
+    // A held key's repeats hide nothing: each would hide the session the last one opened.
     direct(Bind::ArchiveSession, Phase::AfterPlugins, true, |s, tx| {
         tx.key_repeat() || crate::commands::run_bind(s, Bind::ArchiveSession, tx)
     }),

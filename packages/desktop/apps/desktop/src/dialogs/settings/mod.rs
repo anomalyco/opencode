@@ -565,6 +565,14 @@ impl SettingsHost for App {
         crate::plugin_host::run_menu_item(self, key, "", tx);
     }
 
+    fn server_row_menu_items(&self, server_key: &str) -> Vec<(String, String, bool)> {
+        crate::plugin_host::commands::server_row_menu_items(self, server_key)
+    }
+
+    fn run_server_row_menu_item(&mut self, item_key: &str, server_key: &str, tx: &mut Tx) {
+        crate::plugin_host::run_menu_item(self, item_key, server_key, tx);
+    }
+
     fn plugin_server_row(&self, p: &Pal, key: &str) -> Option<El> {
         split::plugin_server_row(self, p, key)
     }
@@ -636,7 +644,6 @@ pub(super) fn before_settings_open_app(s: &mut App) {
     s.close_picker(false);
     s.close_switcher(false);
     s.composer.focused = false;
-    crate::shell::navigation::groups::commit_rename(s);
 }
 
 pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {

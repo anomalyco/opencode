@@ -41,7 +41,7 @@ pub(crate) mod tear_stories;
 
 pub use open::{new_window, open_settings_window};
 pub use persistence::quit_saved;
-pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_server_removed, sync_settings, sync_zoom};
+pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_sections, sync_server_removed, sync_settings, sync_zoom};
 pub use shown::{
     any_other_window_unreported, other_windows_shown, sync_shown,
     visit_other_windows_cached_user_messages,

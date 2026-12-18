@@ -34,18 +34,15 @@ struct Prefs {
     muted: Vec<String>,
     /// `sessionKey -> activity_ms` for New navigation's Hide until reply (`opencode#67795`).
     hidden_until_reply: BTreeMap<String, i64>,
+    /// `sessionKey -> ms`: hidden for a while, until that time.
+    hidden_until: BTreeMap<String, i64>,
 }
 
 impl Prefs {
     fn from_json(v: &Value) -> Prefs {
         let list = |k: &str| v[k].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        let hidden_until_reply = v["hiddenUntilReply"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, val)| Some((k.clone(), val.as_i64()?)))
-            .collect();
-        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply }
+        let times = |k: &str| v[k].as_object().into_iter().flatten().filter_map(|(k, val)| Some((k.clone(), val.as_i64()?))).collect();
+        Prefs { hidden: list("hidden"), muted: list("muted"), hidden_until_reply: times("hiddenUntilReply"), hidden_until: times("hiddenUntil") }
     }
 
     fn to_json(&self) -> Value {
@@ -53,6 +50,7 @@ impl Prefs {
             "hidden": self.hidden,
             "muted": self.muted,
             "hiddenUntilReply": self.hidden_until_reply,
+            "hiddenUntil": self.hidden_until,
         })
     }
 
@@ -80,8 +78,18 @@ impl Prefs {
         true
     }
 
+    fn hide_until(&mut self, k: &str, until: i64) -> bool {
+        if self.hidden_until.get(k) == Some(&until) {
+            return false;
+        }
+        self.hidden_until.insert(k.to_owned(), until);
+        true
+    }
+
     fn show_again(&mut self, k: &str) -> bool {
-        self.hidden_until_reply.remove(k).is_some()
+        let reply = self.hidden_until_reply.remove(k).is_some();
+        let timed = self.hidden_until.remove(k).is_some();
+        reply || timed
     }
 }
 
@@ -101,6 +109,7 @@ enum Event<'a> {
     HydrateReady(Prefs),
     Set(Kind, &'a str, bool),
     HideUntilReply(&'a str, i64),
+    HideUntil(&'a str, i64),
     ShowAgain(&'a str),
 }
 
@@ -123,7 +132,7 @@ impl State {
             }
             (
                 state @ (Self::Booted { .. } | Self::BootedDirty { .. } | Self::Ready { .. }),
-                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::ShowAgain(..)),
+                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..)),
             ) => {
                 let (mut prefs, mut generation, booted) = match state {
                     Self::Booted { prefs, generation } => (prefs, generation, Some(true)),
@@ -134,6 +143,7 @@ impl State {
                 let changed = match ev {
                     Event::Set(kind, k, on) => prefs.apply(kind, k, on),
                     Event::HideUntilReply(k, at) => prefs.hide_until_reply(k, at),
+                    Event::HideUntil(k, until) => prefs.hide_until(k, until),
                     Event::ShowAgain(k) => prefs.show_again(k),
                     Event::HydrateBoot(_) | Event::HydrateReady(_) => unreachable!(),
                 };
@@ -175,14 +185,18 @@ impl State {
     }
 
     fn hidden_at(&self, server: &str, id: &str) -> Option<i64> {
+        self.time_mark(server, id, |p| &p.hidden_until_reply)
+    }
+
+    fn time_mark(&self, server: &str, id: &str, map: impl Fn(&Prefs) -> &BTreeMap<String, i64>) -> Option<i64> {
         match self {
             Self::Waiting => None,
             Self::Booted { prefs, .. } | Self::BootedDirty { prefs, .. } | Self::Ready { prefs, .. } => {
-                if prefs.hidden_until_reply.is_empty() {
+                let map = map(prefs);
+                if map.is_empty() {
                     return None;
                 }
-                prefs
-                    .hidden_until_reply
+                map
                     .iter()
                     .find(|(k, _)| k.strip_prefix(server).and_then(|r| r.strip_prefix(SEP)) == Some(id))
                     .map(|(_, &at)| at)
@@ -328,7 +342,23 @@ pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: 
     }
 }
 
-/// Clears any Hide-until-reply mark on `(server, id)` (`showAgain`, `opencode#67795`).
+/// The time (ms) `(server, id)` is hidden until, if it was hidden for a while.
+pub fn hidden_until(server: &ServerKey, id: &str) -> Option<i64> {
+    PREFS.with_borrow(|state| state.time_mark(server.as_str(), id, |p| &p.hidden_until))
+}
+
+/// Hides `(server, id)` until `until_ms`.
+pub fn hide_until(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, until_ms: i64) {
+    poll(host);
+    let k = session_key(server.as_str(), id);
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntil(&k, until_ms))) {
+        host.storage_write_json(NAMESPACE, KEY, &value);
+        poll(host);
+        host.touch_peers();
+    }
+}
+
+/// Clears any Hide-until-reply or timed hide mark on `(server, id)` (`showAgain`, `opencode#67795`).
 pub fn show_again(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) {
     poll(host);
     let k = session_key(server.as_str(), id);

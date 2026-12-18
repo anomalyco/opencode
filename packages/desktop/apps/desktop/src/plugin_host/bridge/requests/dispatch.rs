@@ -188,7 +188,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             tx.instant();
         }
         Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),
-        Request::OpenPopover { id, anchor, trigger, side, align, gap, data, toggle } => {
+        Request::OpenPopover { id, anchor, point, offset, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
                 return;
@@ -198,7 +198,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             // even when a shortcut opened it, else what had focus.
             let back = trigger.or_else(|| tx.focused().map(str::to_owned));
             tx.focus(format!("plugin-popover-{plugin}.{id}"), tx.focus_visible());
-            app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, side, align, gap, data, flyout: Box::default(), back };
+            app.plugins.overlay = Overlay::Popover { plugin: plugin.clone(), id, anchor, point, offset, side, align, gap, data, flyout: Box::default(), back };
             if let Some(pill_key) = crate::plugin_host::ui::titlebar_pill::overlay_owner(&app.plugins) {
                 app.plugins.titlebar_popovers.insert(pill_key);
             }
@@ -215,13 +215,25 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             // rather than capturing a control inside the dialog that is about to unmount.
             let return_focus = if app.plugins.dialog.is_some() {
                 app.kernel.overlays.entries().iter().rev()
-                    .find(|entry| entry.id == "plugin.dialog")
+                    .find(|entry| entry.id == "plugin.dialog" || entry.id == "plugin.dialog.standard")
                     .and_then(|entry| entry.return_focus.clone())
             } else {
                 tx.focused().map(str::to_owned)
             };
+            let is_standard = app.plugins.listed().any(|(_, p)| {
+                p.half.id == *plugin
+                    && p.half.contribs.borrow().dialogs.iter().any(|c| {
+                        c.spec.id == id && c.spec.layer == Some(opencode_plugin_spec::DialogLayer::Standard)
+                    })
+            });
+            let (target_overlay, other_overlay) = if is_standard {
+                ("plugin.dialog.standard", "plugin.dialog")
+            } else {
+                ("plugin.dialog", "plugin.dialog.standard")
+            };
+            let _ = app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(other_overlay));
             app.plugins.dialog = Some(OpenDialog { plugin: plugin.clone(), id, data });
-            opencode_kernel::AppOverlays::on_overlay_opened(app, "plugin.dialog", return_focus);
+            opencode_kernel::AppOverlays::on_overlay_opened(app, target_overlay, return_focus);
         }
         // Only the drawer kind view of this plugin that the More drawer shows opens one.
         Request::DrawerView { title, data } => {
@@ -285,10 +297,11 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             tx.instant();
             app.open_settings();
             if let Some((page, target)) = page.as_deref().map(|s| s.split_once('#').unwrap_or((s, ""))).filter(|(p, _)| !p.is_empty()) {
-                let page = if page == "servers" {
-                    crate::settings::pages::Page::Servers
-                } else {
-                    crate::settings::pages::Page::Plugin(format!("{plugin}.{page}"))
+                let page = match crate::settings::pages::Page::parse(page) {
+                    crate::settings::pages::Page::Plugin(other) if !other.contains('.') => {
+                        crate::settings::pages::Page::Plugin(format!("{plugin}.{other}"))
+                    }
+                    parsed => parsed,
                 };
                 if !target.is_empty()
                     && let Some(entry) = crate::settings::search::index(app)
@@ -382,6 +395,22 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                         .flatten()
                     })
                     .unwrap_or(Data::Nil);
+                done.complete(result);
+            });
+        }
+        Request::ReadClipboardText { done } => {
+            let done = RefCell::new(Some(done));
+            let plugin = plugin.clone();
+            tx.read_clipboard(move |app: &mut App, content: &rune::ClipboardContent, _tx: &mut Tx| {
+                let Some(done) = done.borrow_mut().take() else { return };
+                const MAX_CLIPBOARD_TEXT_BYTES: usize = 4 << 20;
+                let still_running = app.plugins.find(&plugin).is_some_and(|i| app.plugins.list[i].running());
+                let text = still_running.then(|| content.text()).filter(|s| !s.is_empty());
+                let result = match text {
+                    Some(s) if s.len() <= MAX_CLIPBOARD_TEXT_BYTES => Data::String(s.to_owned()),
+                    Some(s) => Data::String(s[..s.floor_char_boundary(MAX_CLIPBOARD_TEXT_BYTES)].to_owned()),
+                    None => Data::Nil,
+                };
                 done.complete(result);
             });
         }

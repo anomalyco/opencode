@@ -191,6 +191,8 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn dismiss_suggestions(&mut self, _tx: &mut Tx) {}
     /// Current prompt attachments available for `@` mentioning (`opencode#68157`).
     fn mention_attachments(&self) -> Vec<AttachedItem> { Vec::new() }
+    /// Plugin-contributed `@` mention items for `query` (capped to 32 items by the host).
+    fn plugin_mention_items(&self, _query: &str) -> Vec<Item> { Vec::new() }
     /// Called after [`pick`] inserts a mention pill into the composer.
     fn on_mention_inserted(&mut self, _item: &Item) {}
 }
@@ -744,6 +746,10 @@ pub fn pick(host: &mut dyn MentionsHost, key: &str) {
         && let Some(att_id) = item.key.strip_prefix("attachment:")
     {
         insert_attachment_mention(composer, att_id, &item.label, Some(at..caret));
+    } else if item.key.starts_with("plugin:") {
+        composer.set_selection(at, caret);
+        composer.insert(&item.content);
+        composer.insert(" ");
     } else {
         composer.replace_with_pill(at..caret, item.key.clone(), &item.content);
         composer.insert(" ");

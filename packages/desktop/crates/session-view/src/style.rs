@@ -114,6 +114,7 @@ pub(crate) struct MarkdownExtras<H> {
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
+    pub selectable: bool,
 }
 
 fn code_links_key(links: Option<&HashMap<String, Option<String>>>) -> Option<u64> {
@@ -160,11 +161,12 @@ fn apply_markdown_core(
     wrap_scope: &Rc<str>,
     overflow_frame: Option<&str>,
     wrap_meta: (bool, usize),
+    selectable: bool,
 ) -> Markdown {
     let (wrap_default, code_index_offset) = wrap_meta;
     md.autolink_code(true)
         .style(style)
-        .selectable(true)
+        .selectable(selectable)
         .scroll_wide(true)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)
         // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
@@ -206,6 +208,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         code_links,
         code_wrap,
         link_opts,
+        selectable,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
@@ -231,6 +234,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         &wrap_scope,
         overflow_frame.as_deref(),
         (wrap_default, code_index_offset),
+        selectable,
     )
     .highlights(highlights)
     .code_frame({
@@ -607,6 +611,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
                 code_links,
                 code_wrap,
                 link_opts,
+                selectable: true,
             },
             split_opts.code_index_offset,
         );
@@ -622,6 +627,62 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
     } else {
         crate::table_fmt::with_enhanced_tables(raw_src, streaming, table_key, build)
     }
+}
+
+/// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid
+/// diagrams, and optional `on_link` interception before the host's default link handler.
+#[allow(clippy::too_many_arguments)]
+pub fn markdown_plugin<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+    p: &Pal,
+    src: &str,
+    streaming: bool,
+    style: MarkdownStyle,
+    highlights: Vec<H>,
+    selectable: bool,
+    has_on_link: bool,
+    on_link: Option<Rc<dyn Fn(&mut S, &str, &mut Tx)>>,
+) -> El {
+    let code_wrap = CodeWrap::default();
+    let has_fence = (src.contains("```") || src.contains("~~~")) && wrap::may_have_mermaid_diagram(src);
+    let base = outline::build_markdown_base(outline::MarkdownBaseSpec {
+        raw_src_len: src.len(),
+        md_src_len: src.len(),
+        streaming,
+        animate: false,
+        rewritten: false,
+        stream_key: None,
+        edit_state: crate::table_fmt::StreamEditState::Identity,
+        split: false,
+        scope: &code_wrap.scope,
+    });
+    let mut md = configure_markdown_offset::<S, H>(
+        p,
+        base,
+        MarkdownExtras {
+            style,
+            highlights,
+            copied: crate::copied::empty(),
+            tips: empty_tips(),
+            has_session_refs: false,
+            has_fence,
+            code_links: None,
+            code_wrap,
+            link_opts: MarkdownLinkOpts {
+                check_can_open_session: false,
+                instant_external: false,
+                session: None,
+                message: None,
+            },
+            selectable,
+        },
+        0,
+    );
+    if let Some(cb) = on_link {
+        md = md
+            .on_link_key((has_on_link, selectable))
+            .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| cb(s, url, tx));
+    }
+    outline::finish_markdown_el(p, md, src, false, 0.0, None, None)
 }
 
 /// `markdown_view` with its body text in `color`, its diagrams at most `width` points wide.

@@ -441,7 +441,7 @@ impl App {
 }
 
 fn needs_inbox_requests(s: &App) -> bool {
-    rune::Tracked::untracked(&s.settings).new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
+    rune::Tracked::untracked(&s.settings).new_navigation.recent_list()
 }
 
 fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {

@@ -284,6 +284,7 @@ fn assemble_tab_bar(
     strip: El,
     add_btn: El,
     compact: bool,
+    end_slots: Vec<El>,
     trailing: Option<El>,
 ) -> El {
     // Stationary edge-pinned gradient scrims over `p.bg_base` replace `ScrollFade::feather` so
@@ -342,6 +343,7 @@ fn assemble_tab_bar(
         .center_y()
         .window_drag()
         .child(strip)
+        .children(end_slots)
         .children(trailing)
 }
 
@@ -474,8 +476,9 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         None
     };
 
+    let end_slots = host.panel_end_slots(p, session_id, pane);
     assemble_tab_bar(
-        p, prep.slug, viewport, fades, strip, add_btn, compact, trailing,
+        p, prep.slug, viewport, fades, strip, add_btn, compact, end_slots, trailing,
     )
 }
 

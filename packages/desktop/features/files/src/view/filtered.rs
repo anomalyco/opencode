@@ -27,6 +27,19 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
     query: &str,
     kinds: Option<Rc<HashMap<String, String>>>,
 ) -> El {
+    filtered_files_view_with_pick(s, p, session_id, active_path, query, kinds, None)
+}
+
+/// Like [`filtered_files_view`], replacing row press handlers with `pick` when provided.
+pub fn filtered_files_view_with_pick<H: FilesHost + 'static>(
+    s: &H,
+    p: &Pal,
+    session_id: &str,
+    active_path: Option<&str>,
+    query: &str,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+) -> El {
     let Some((filtered, version)) = s
         .files()
         .sessions
@@ -112,10 +125,14 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                     .hover_motion(INSTANT, INSTANT)
                     .role("option")
                     .checked(highlighted)
-                    .on_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &click_p, true, tx))
-                    .on_double_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &dbl_p, false, tx))
                     .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
                     .child(label);
+                let r = if let Some(attach) = &pick {
+                    attach(r, click_p.to_string())
+                } else {
+                    r.on_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &click_p, true, tx))
+                        .on_double_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &dbl_p, false, tx))
+                };
                 let status = kinds.as_ref().and_then(|k| k.get(path.as_str())).and_then(|k| kind_status(k));
                 let r = r.children(status.map(|st| chrome::change_letter(&pal, st)));
                 attach_open_in_context::<H>(r, id)

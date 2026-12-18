@@ -20,6 +20,9 @@ pub fn popover_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || !app.plugins.overlay.is_open() {
         return false;
     }
+    if ui::slots::reconcile_pill_menu(app, tx) {
+        return false;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(&app.plugins.overlay, Overlay::Popover { plugin, id, .. } if &**plugin == "browser" && id == "site")
         && app.workspace_panes.browser.site_detailed
@@ -109,16 +112,25 @@ pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Esc closes the open plugin dialog, telling its plugin (yielding when another overlay sits above it).
-pub fn dialog_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn dialog_key_for(overlay_id: &str, app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != rune::Key::Escape || app.plugins.dialog.is_none() {
         return false;
     }
-    if app.kernel.overlays.top().is_some_and(|top| top.id != "plugin.dialog") {
+    if app.kernel.overlays.top().is_some_and(|top| top.id != overlay_id) {
         return false;
     }
     requests::dismiss_dialog(app, tx);
     true
+}
+
+/// Esc closes the open elevated plugin dialog, telling its plugin (yielding when another overlay sits above it).
+pub fn dialog_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    dialog_key_for("plugin.dialog", app, ev, tx)
+}
+
+/// Esc closes the open standard-layer plugin dialog, telling its plugin (yielding when another overlay sits above it).
+pub fn dialog_key_standard(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    dialog_key_for("plugin.dialog.standard", app, ev, tx)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -178,6 +190,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&services::app_meta::WINDOW_VISIBILITY);
         #[cfg(not(target_arch = "wasm32"))]
         builder.register_slot(&runtime::lifecycle::WINDOW_DISPOSE);
+        builder.register_slot(&runtime::boot::PLUGIN_ROOT_WATCHER);
         builder.register_slot(&runtime::lifecycle::BADGE_SCOPE_STAMP);
         builder.register_slot(&runtime::poll_state::PLUGIN_POLL_STATE);
         builder.register_slot(&runtime::sidecar::SIDECAR_GUI_SYNC);
@@ -186,6 +199,12 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&services::composer_state::COMPOSER_GHOST);
         builder.register_slot(&services::composer_state::COMPOSER_ATTACHMENTS);
         builder.register_slot(&services::comments::COMMENTS_BRIDGE);
+        builder.register_slot(&super::native::sidebar::PLUGIN_PANEL_SIDEBARS);
+        builder.register_slot(&super::native::tree::PLUGIN_TREE_HANDLES);
+        builder.register_slot(&services::session::owners::SESSION_OWNERS);
+        builder.register_slot(&services::mentions::PLUGIN_MENTIONS);
+        builder.register_slot(&services::shaders::PLUGIN_SHADERS);
+        builder.register_slot(&ui::widgets::CHART_HOVER);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&super::native::custom_diff::CUSTOM_DIFFS);
         builder.add_visibility("plugin_host.visibility", |s, shown, _tx| {
@@ -198,9 +217,10 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         });
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("plugin.window_overlay")
-                .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    window_overlay_slots(s, p)
+                    let (w, h) = cx.window_size();
+                    window_overlay_slots(s, p, [w, h])
                 }),
         );
         builder.register_overlay(
@@ -236,7 +256,9 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                     let p = &crate::palette::pal(s.dark(cx));
                     dialog_view_in(s, p, cx, opencode_plugin_spec::DialogLayer::Standard)
                 })
-                .above(crate::mcp::SIGN_IN_OVERLAY_ID),
+                .above(crate::mcp::SIGN_IN_OVERLAY_ID)
+                .with_key(dialog_key_standard)
+                .with_dismiss(requests::dismiss_dialog),
         );
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new(ui::inspector::OVERLAY_ID)

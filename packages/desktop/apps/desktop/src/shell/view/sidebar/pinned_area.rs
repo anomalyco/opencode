@@ -121,8 +121,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
         .role("group")
         .label_static(t!("sidebar.recent.pinned"))
         .w_full()
-        .gap(3.0)
-        .child(super::rows::section_title(p, "pinned-area-title", t!("sidebar.recent.pinned")));
+        .gap(3.0);
     if !divider {
         area = area.pb(16.0);
     }
@@ -225,7 +224,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
         let ink = if highlighted || d.status.is_some() { p.text } else { p.muted };
         let title_el = match editing {
             Some(field) => field,
-            None => text(d.title.clone()).font(UI).color(ink).grow(1.0).shrink().min_w(0.0).truncate_fade().dir(rune::Direction::Auto),
+            None => super::section_head::fade(text(d.title.clone()).font(UI).color(ink).grow(1.0).shrink().min_w(0.0), UI).dir(rune::Direction::Auto),
         };
         let (pin_click, pin_ctx, pin_close) = (r.clone(), r.clone(), r.clone());
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key.clone());
@@ -400,7 +399,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[String], ctx: Ver
         .hash(&mut h);
     let header_row = rune::memo(hdr_key.as_str(), h.finish(), || {
         let marker = group_marker(p, g.color, hidden, true, ctx.rtl);
-        let label_el = text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
+        let label_el = super::section_head::fade(text(g.name.clone()).font(UI_MED).color(p.text).shrink().min_w(0.0), UI_MED).dir(rune::Direction::Auto);
         let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
         let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
         let toggle_key = format!("pin-group-trigger-{}", g.id);
@@ -531,10 +530,8 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
     .flatten();
     let known = copy_sub.is_some();
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
-    let subagent = crate::servers::runtime::with_server(s, &server, |s| s.session(&id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
-        crate::session_menu::Line::Extra(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(known && !subagent && !regenerating)),
     ];
     lines.extend(pins::menu_lines(s, &server, &id));
     if let Some(read_line) = read {
@@ -620,8 +617,9 @@ fn open_group_menu(s: &mut App, group_id: &str, at: rune::PopupAnchor, align: ru
 fn seed_tabs_scene(s: &mut App, side: bool) {
     crate::scenes::open_scene(s);
     s.finish_stream();
-    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
-    s.settings.new_navigation.tab_position = if side { crate::settings::new_navigation::TabPosition::Side } else { crate::settings::new_navigation::TabPosition::Top };
+    use crate::settings::new_navigation::{NavMode, SidebarSort};
+    s.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+    s.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
     let server = crate::servers::runtime::active(s).clone();
     let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();

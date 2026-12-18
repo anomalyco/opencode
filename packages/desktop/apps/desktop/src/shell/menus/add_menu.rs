@@ -413,6 +413,10 @@ impl App {
         } else {
             tx.instant();
         }
+        let sub_sid = self.active_session_id().map(str::to_owned);
+        let sub_dir = self.composer_directory();
+        let sub_mode = if alternate { "alternate" } else { "default" };
+        crate::plugin_host::composer_submitted(self, sub_sid, sub_dir, sub_mode);
         self.composer.clear();
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         if self.fixture_run.stage.is_some() {
@@ -728,6 +732,39 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
                     })
                 }),
         );
+    }
+    let plugin_add = crate::plugin_host::commands::composer_add_menu_items(s);
+    if !plugin_add.is_empty() {
+        menu = menu.child(rune::hairline(p.border_muted).key("add-plugin-sep").my(4.0).mx(-2.0));
+        for (pkey, title, enabled, glyph) in plugin_add {
+            let mut r = row()
+                .key(format!("add-plugin-{pkey}"))
+                .role("menuitem")
+                .label(title.clone())
+                .disabled(!enabled)
+                .h(28.0)
+                .w_full()
+                .pl(12.0)
+                .pr(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(4.0);
+            if enabled {
+                let pkey_run = pkey.clone();
+                r = r.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    s.close_add_menu(Close::Picked, tx);
+                    crate::plugin_host::run_menu_item(s, &pkey_run, "", tx);
+                });
+            } else {
+                r = r.layer_opacity(0.5);
+            }
+            if let Some(g) = glyph {
+                r = r.child(icon(g, 16.0).color(p.icon_muted));
+            }
+            r = r.child(text(title).font(UI).color(if enabled { p.text } else { p.faint }).truncate().grow(1.0).shrink().min_w(0.0));
+            menu = menu.child(r);
+        }
     }
     let scrim = el().key("add-dismiss")
         .transition(rune::Transition::none())

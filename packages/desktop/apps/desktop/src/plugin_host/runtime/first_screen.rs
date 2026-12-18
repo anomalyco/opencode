@@ -77,7 +77,7 @@ fn session_slot_at_shown(app: &App, session: &str, at: Option<&str>) -> bool {
 fn slot_entry_shown(app: &App, e: &Entry) -> bool {
     let at = slot_at(e);
     match at {
-        Some("window.bottom" | "window.right" | "window.overlay") => return true,
+        Some("window.top" | "window.bottom" | "window.right" | "window.overlay" | "titlebar.end") => return true,
         Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => {
             return !app.window.is_settings();
         }
@@ -88,7 +88,7 @@ fn slot_entry_shown(app: &App, e: &Entry) -> bool {
     }
     match rune::Tracked::untracked(&app.route) {
         Route::Home | Route::Automations => at == Some("home.main"),
-        Route::Draft(_) => at == Some("new-session.composer.after"),
+        Route::Draft(_) => matches!(at, Some("new-session.composer.after" | "composer.before" | "composer.toolbar")),
         Route::Session { id: session, .. } => session_slot_at_shown(app, session, at),
     }
 }
@@ -110,7 +110,7 @@ pub(super) fn record_slot_shown_for_session(app: &App, id: &str, session: &str, 
     }
     record.window.get("slots").is_some_and(|es| {
         es.iter().any(|e| match slot_at(e) {
-            Some("window.bottom" | "window.right" | "window.overlay") => true,
+            Some("window.top" | "window.bottom" | "window.right" | "window.overlay" | "titlebar.end") => true,
             Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => !app.window.is_settings(),
             at => session_slot_at_shown(app, session, at),
         })

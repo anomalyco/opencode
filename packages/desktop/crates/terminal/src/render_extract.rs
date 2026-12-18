@@ -5,7 +5,7 @@
 use std::collections::{VecDeque, hash_map::Entry};
 use std::sync::Arc;
 
-use crate::core::{SnapshotDirty, VtCore};
+use crate::core::{CachedHyperlinks, SnapshotDirty, VtCore};
 use crate::ffi::{
     GHOSTTY_CELL_WIDE_SPACER_HEAD, GHOSTTY_CELL_WIDE_SPACER_TAIL, GHOSTTY_CELL_WIDE_WIDE,
     GHOSTTY_MODE_ANY_MOUSE, GHOSTTY_MODE_BRACKETED_PASTE, GHOSTTY_MODE_FOCUS_EVENT,
@@ -109,6 +109,13 @@ impl VtCore {
         let meta = frame.meta();
         let term_meta = self.term.snapshot_meta();
         let scroll_only = self.snapshot_dirty == SnapshotDirty::Clean;
+        let (mut hyperlinks_reusable, vt_written) = match &self.last_hyperlinks {
+            Some(cached) if cached.cols == meta.cols && cached.rows == meta.rows => {
+                (true, cached.written != self.written)
+            }
+            _ => (false, true),
+        };
+        let mut any_hyperlinks = false;
         let default_fg = Rgb::from_ffi(meta.colors.foreground);
         let mut screen_rows = Vec::with_capacity(usize::from(meta.rows));
         let mut scroll_delta: Option<isize> = None;
@@ -192,10 +199,31 @@ impl VtCore {
                     }
                 }
             };
+            let curr_linked = arc_row.has_hyperlinks;
+            any_hyperlinks |= curr_linked;
+            if hyperlinks_reusable {
+                // `extract_row` deduplicates `Arc<TerminalRow>` without hashing hyperlink URIs, so
+                // an in-place overwrite with identical text/flags and a new OSC 8 URI reuses the
+                // `Arc` while leaving `row_dirty == true`; require `!row_dirty` when VT bytes ran.
+                let prev_linked = self.last_viewport_rows.get(row_idx).filter(|r| r.has_hyperlinks);
+                hyperlinks_reusable = match (prev_linked, curr_linked) {
+                    (None, false) => true,
+                    (Some(prev), true) => prev.id == id && (!row_dirty || !vt_written),
+                    _ => false,
+                };
+            }
             screen_rows.push(arc_row);
             row_idx += 1;
         }
         frame.clean();
+        if hyperlinks_reusable
+            && self
+                .last_viewport_rows
+                .get(screen_rows.len()..)
+                .is_some_and(|tail| tail.iter().any(|r| r.has_hyperlinks))
+        {
+            hyperlinks_reusable = false;
+        }
 
         self.cells_scratch.clear();
         if self.cells_scratch.capacity() > MAX_CELLS_SCRATCH_CAP {
@@ -279,7 +307,24 @@ impl VtCore {
                 })
                 .collect()
         };
-        let hyperlinks = self.extract_hyperlinks(&screen_rows, meta.rows);
+        let hyperlinks = if !any_hyperlinks {
+            self.last_hyperlinks = None;
+            None
+        } else if hyperlinks_reusable
+            && let Some(cached) = self.last_hyperlinks.as_mut()
+        {
+            cached.written = self.written;
+            cached.view.as_ref().map(Arc::clone)
+        } else {
+            let view = self.extract_hyperlinks(&screen_rows, meta.rows);
+            self.last_hyperlinks = Some(CachedHyperlinks {
+                cols: meta.cols,
+                rows: meta.rows,
+                written: self.written,
+                view: view.as_ref().map(Arc::clone),
+            });
+            view
+        };
         let cursor_color = if meta.colors.cursor_has_value {
             Rgb::from_ffi(meta.colors.cursor)
         } else {
@@ -329,15 +374,12 @@ impl VtCore {
 
     /// Collects deduplicated, run-length-merged OSC 8 hyperlinks across the current viewport.
     ///
-    /// Returns `None` with zero allocations or FFI calls when no visible row contains a hyperlink.
+    /// Callers only invoke this when at least one row in `screen_rows` has `has_hyperlinks`.
     fn extract_hyperlinks(
         &self,
         screen_rows: &[Arc<TerminalRow>],
         rows: u16,
     ) -> Option<Arc<HyperlinkView>> {
-        if !screen_rows.iter().any(|r| r.has_hyperlinks) {
-            return None;
-        }
         let mut uris: Vec<Arc<str>> = Vec::new();
         let mut uri_index: rune_core::HashMap<Arc<str>, u32> = rune_core::HashMap::default();
         let mut spans: Vec<HyperlinkSpan> = Vec::new();
