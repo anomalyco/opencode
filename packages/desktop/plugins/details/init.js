@@ -60,8 +60,10 @@ const STACKED = Object.freeze({
     radius: 6,
     fill: "surface-1",
     shadow: "floating",
-    enter: "fade slide-up:8 scale:0.98 spring:0.26:0.06",
-    exit: "fade slide-down:6 scale:0.98 spring:0.18",
+    // The stacked card emerges from just under the primary card and slides down into place:
+    // in Rune, `slide-down` enters from above rest and `slide-up` exits upward.
+    enter: "fade slide-down:8 scale:0.98 spring:0.26:0.06",
+    exit: "fade slide-up:6 scale:0.98 spring:0.18",
 });
 const SERVER_ROW = Object.freeze({ w: "full", minH: 44, pl: 10, pr: 10, py: 6, gap: 8, align: "center" });
 const CAPTION = Object.freeze({
