@@ -9,6 +9,7 @@ members = [
     "features/annotations",
     "features/automations",
     "features/browser",
+    "features/cold-pack",
     "features/composer-input",
     "features/connect",
     "features/diag",

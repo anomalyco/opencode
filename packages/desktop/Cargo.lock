@@ -1010,6 +1010,7 @@ dependencies = [
  "opencode-feature-annotations",
  "opencode-feature-automations",
  "opencode-feature-browser",
+ "opencode-feature-cold-pack",
  "opencode-feature-composer-input",
  "opencode-feature-connect",
  "opencode-feature-diag",
@@ -1171,6 +1172,16 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "opencode-feature-cold-pack"
+version = "0.0.1"
+dependencies = [
+ "opencode-kit",
+ "rune",
+ "rustc-hash",
+ "session-view",
 ]
 
 [[package]]
