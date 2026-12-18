@@ -195,6 +195,10 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
     }
 
+    fn pin_menu_extra(&self, server: &ServerKey, id: &str) -> Vec<crate::session_menu::Line> {
+        crate::tabs::pins::menu_lines(self, server, id)
+    }
+
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
         crate::tabs::pins::run_menu(self, server, id, menu_id, tx)
     }
