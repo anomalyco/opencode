@@ -132,16 +132,21 @@ impl DesiredNativePopup {
 pub(super) enum StagedState {
     #[default]
     Idle,
-    Dirty(DesiredNativePopup),
+    Dirty(Box<DesiredNativePopup>),
     DirtyDismiss,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<StagedState>() <= 16);
 
 #[cfg(feature = "perf-monitor")]
 impl StagedState {
     pub(super) fn heap_bytes(&self) -> usize {
         match self {
             Self::Idle | Self::DirtyDismiss => 0,
-            Self::Dirty(d) => d.heap_bytes(),
+            Self::Dirty(d) => {
+                std::mem::size_of::<DesiredNativePopup>().saturating_add(d.heap_bytes())
+            }
         }
     }
 }
