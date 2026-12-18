@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
-use opencode_kit::model::{InternedDir, OptParentId, SharedStr};
+use opencode_kit::model::{InternedDir, OptParentId, OptTimestamp, SharedStr};
 use opencode_kit::servers::ServerKey;
 
 /// Copy-on-write `Rc`-backed container for `NavState` tables shared with [`ViewInput`].
@@ -137,6 +137,7 @@ pub struct NavSession {
     pub request_since: Option<i64>,
     pub run_since: Option<i64>,
     pub activity: i64,
+    pub idle: OptTimestamp,
     pub archived: bool,
     pub hidden: bool,
     pub hidden_at: Option<i64>,
@@ -162,6 +163,7 @@ impl Clone for NavSession {
             request_since: self.request_since,
             run_since: self.run_since,
             activity: self.activity,
+            idle: self.idle,
             archived: self.archived,
             hidden: self.hidden,
             hidden_at: self.hidden_at,
