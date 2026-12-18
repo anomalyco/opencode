@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use opencode_plugin_spec as spec;
+use rune_psychoscript::JsFn;
 use serde::{Deserialize, Serialize};
 
 use crate::contribs::{Contrib, Contribs};
@@ -337,20 +338,29 @@ macro_rules! kinds {
     };
 }
 
+fn push_entry(
+    out: &mut Vec<Entry>,
+    key: &str,
+    spec: Result<serde_json::Value, serde_json::Error>,
+    fns: &BTreeMap<&'static str, JsFn>,
+) {
+    let Ok(mut spec) = spec else {
+        return;
+    };
+    strip_nulls(&mut spec);
+    out.push(Entry {
+        key: key.to_owned(),
+        spec,
+        fns: fns.keys().map(|k| (*k).to_owned()).collect(),
+    });
+}
+
 /// `contribs`' kinds as record entries (`only`: just those kinds; empty: all).
 pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<Entry>> {
     fn entries<S: Serialize>(list: &[Contrib<S>]) -> Vec<Entry> {
         let mut out = Vec::with_capacity(list.len());
         for c in list {
-            let Ok(mut spec) = serde_json::to_value(&c.spec) else {
-                continue;
-            };
-            strip_nulls(&mut spec);
-            out.push(Entry {
-                key: c.key.to_owned(),
-                spec,
-                fns: c.fns.keys().map(|k| (*k).to_owned()).collect(),
-            });
+            push_entry(&mut out, c.key, serde_json::to_value(&c.spec), &c.fns);
         }
         out
     }
