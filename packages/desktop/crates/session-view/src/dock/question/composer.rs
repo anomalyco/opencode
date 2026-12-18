@@ -44,8 +44,7 @@ fn active_option<S: DockHost>(
     }
 }
 
-pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
-    let bound = BoundRequest::capture(s, &f.id, &f.session);
+pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundRequest>) -> Vec<El> {
     let (tab, _) = place(s, f);
     let (field, multi, k) = (&f.fields[tab], f.multi(tab), f.key(tab));
     let editing_here = editing(s, f, tab);
@@ -259,8 +258,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
 
 /// Composer question dock keys (`listKeys` + `nav`, `packages/app/src/session/requests/session-question-dock-classic.tsx:346-465,524-530`, `opencode#67989`, `opencode#68047`).
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(f) = asking(s) else { return false };
-    key_with(s, f, ev, tx)
+    let Some(bound) = s.dock().rendered_for(DockKind::Question) else { return false };
+    key_for(s, &bound, ev, tx)
 }
 
 fn key_for<S: DockHost>(s: &mut S, bound: &BoundRequest, ev: &KeyEvent, tx: &mut Tx) -> bool {

@@ -543,6 +543,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
     };
+    if s.settings_open() || !matches!(*s.route, Route::Session { .. }) {
+        if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
+    }
     let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
             Route::Home if home_needs_panel => home_region(

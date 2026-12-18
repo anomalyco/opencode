@@ -96,6 +96,21 @@ pub trait DockHost: ComposerHost {
     }
 }
 
+/// Which dock face variant owns a [`RenderedDock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DockKind {
+    Question,
+    Secret,
+    Permission,
+}
+
+/// Request currently rendered by the window's dock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenderedDock {
+    pub kind: DockKind,
+    pub bound: std::rc::Rc<BoundRequest>,
+}
+
 /// Identity of the rendered dock request, captured by handlers so a stale callback from another
 /// session, server, or request cannot act on the currently active request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +139,11 @@ impl BoundRequest {
 
 /// The composer's face while a request waits: the question's form, else the permission.
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p))
+    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    if shown.is_none() {
+        s.dock().clear_rendered();
+    }
+    shown
 }
 
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
@@ -149,6 +168,7 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     tx.motion_curve(knobs::morph(s.knobs()));
     tx.follow_edge();
     if shown(s).is_none() {
+        s.dock().clear_rendered();
         if s.dock_refocus() {
             s.composer_edit_mut().focused = true;
         }
