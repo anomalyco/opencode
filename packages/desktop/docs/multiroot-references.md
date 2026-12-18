@@ -261,16 +261,17 @@ Review: prefetch_vcs + diff-фетч per-рут (N запросов /api/vcs/dif
 | 0. Ветка + базлайн | ✅ готово | ветка `multiroot-references`; `guardrails.sh` 14/14 (baseline) |
 | 1. kit `references.rs` | ✅ готово | `list()` + `local_roots()` + `LocalRoot::label()` + `format/parse` + `ReferenceCatalog` (dirty-invalidate); `cargo check` rc=0 |
 | 2. Review фундамент | ✅ готово | `ReviewPane.refs` (каталог + refs_key/refs_asked/refs_fetch), `prefetch_references`/`apply_fetched_refs`/`note_references_updated` (engine/reads.rs), prefetch в `ensure_session_with_scope`, drain в poll; vtable + App-метод + плечо `"reference.updated"` в react.rs |
-| 3. Review срез 1 (мерж SummaryOnly) | ⬜ не начат | per-ref фетчи диффов + префикс `format()` перед `build_change_tree`; collapse/expand-all; i18n |
-| 4. Review срез 2 (Full hydration) | ⬜ не начат | см. §3.4 Q2 |
-| 5. Files: лес рутов | ⬜ не начат | неймспейс `@alias/rel` (§3.4 Q1), резолвер в трёх точках, per-рут `SessionFiles` |
+| 3. Review срез 1 — данные | ✅ готово | `DiffFetch { fetched, refs }`, `RefState` + `SessionReview.ref_states`; `review_refs` (вложенные в более ранний рут исключаются, Turn — без рефов), `fetch_with_refs` (main + per-ref `fetch_live_summary_only`, best-effort), `merge_ref_summary` (`format_reference_path` префикс, перестройка `build_change_tree`+`insert_folder_nodes`); `apply_fetched_refs` бампает `revision`+`Immediate` (перезапуск ensure с рефами); URI-проверка: tab-id `//`+`document_path` — плоские строки, `@alias/rel` round-trip ок |
+| 3б. Review срез 1 — UI | ⬜ не начат | **панель — JS-плагин**: кнопки collapse/expand-all по корням + строки ошибок рефов в `plugins/review/panel.js` (+ локали `plugins/review/locales`); merged-дерево с папками `@alias` панель получает через существующий контракт автоматически |
+| 4. Review срез 2 (Full hydration) | ⬜ не начат | inline-диффы рефов (§3.4 Q2) |
+| 5. Files: лес рутов | ⬜ не начат | неймспейс `@alias/rel` (§3.4 Q1), резолвер в трёх точках, per-рут `SessionFiles`, секции в `plugins/file/panel.js` |
 | 6. i18n + сторис + проверки | ⬜ не начат | en→ru, стори двух рутов, guardrails |
 
-**Текущий курсор (2026-12-18, заход 2):** фундамент сделан и уходит в PR для CI: kit
-(`format_reference_path`/`parse_reference_path`/`ReferenceCatalog`), Review-side каталог
-(prefetch/apply/note), плечо `reference.updated`. Следующий шаг — Review срез 1 (мерж на
-`SummaryOnly`), точка входа: `ensure_session_with_scope` (engine/reads.rs) + точка лендинга
-`apply_fetched_diffs`; перед мержем проверить URI-хелпер kit на `file://@alias/rel`.
+**Текущий курсор (2026-12-18, заход 3):** срез 1 по данным готов (компилируется, guardrails
+зелёные, закоммичено+запушено в форк, CI диспатчнут): per-ref summary-фетчи мержатся в дерево
+изменений с префиксом `@alias/` — панель Review получает синтетические корневые папки через
+существующий контракт. Осталось по срезу 1: JS-часть — кнопки collapse/expand-all по корням
+и строки ошибок/пустых рефов в `plugins/review/panel.js` + i18n. Затем срез 2 и Files.
 
 ### 3.4 Решение Асы (2026-12-18, architecture-decision) — канон
 
