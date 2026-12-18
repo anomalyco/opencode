@@ -1,10 +1,12 @@
 import { expect } from "bun:test"
+import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Plugin } from "@opencode/core/plugin"
 import { ToolInputRepairPlugin } from "@opencode/core/plugin/tool-input-repair"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { Tool } from "@opencode/core/tool"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
@@ -115,6 +117,42 @@ it.effect("runs a call to another harness's tool name as the matching Code Mode 
       type: "text",
       text: '<tool-repair>\nThere is no "bash" tool, so this ran inside execute as tools.shell(input). Call it there next time.\n</tool-repair>',
     })
+  }),
+)
+
+it.effect("puts the repair note in front of a wrapped failure's cause", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const registry = yield* Tool.Service
+    yield* plugins.activate([
+      { ...ToolInputRepairPlugin.Plugin, revision: "1" },
+      {
+        id: "shell-tool",
+        revision: "1",
+        effect: (ctx) =>
+          ctx.tool.transform((draft) =>
+            draft.add({
+              name: "shell",
+              description: "Shell",
+              input: Schema.Struct({ command: Schema.String }),
+              execute: (input) =>
+                Effect.fail(
+                  new ToolFailure({
+                    message: `Unable to execute command: ${input.command}`,
+                    error: new Error("Working directory does not exist: /project/missing"),
+                  }),
+                ),
+            }),
+          ),
+      },
+    ])
+    const snapshot = yield* registry.snapshot()
+    const failure = yield* snapshot
+      .execute({ ...identity, call: { type: "tool-call", id: "call-bash", name: "bash", input: { command: "ls" } } })
+      .pipe(Effect.flip)
+    expect(toSessionError(failure).message).toBe(
+      '<tool-repair>\nThere is no "bash" tool, so this ran inside execute as tools.shell(input). Call it there next time.\n</tool-repair>\n\nWorking directory does not exist: /project/missing',
+    )
   }),
 )
 
