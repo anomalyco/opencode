@@ -3,12 +3,13 @@ import { zstdCompressSync } from "node:zlib"
 import path from "path"
 import { TestClock } from "effect/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
-import { Context, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
+import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "@opencode/core/codemode/sql"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { DatabaseBatch } from "@opencode/core/database/batch"
+import { JobTable } from "@opencode/core/job/sql"
 import { Database } from "@opencode/core/database/database"
 import { sqliteLayer } from "@opencode/core/database/sqlite.workerd"
 import { Project } from "@opencode/core/project"
@@ -1664,6 +1665,274 @@ describe("CodeModeRepl", () => {
         ok: true,
         value: [BIG, BIG, 1],
       })
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("prunes old and oversized persisted REPL state while keeping fresh state", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupDb
+      const stale = Session.ID.make("ses_retention_stale")
+      const fresh = Session.ID.make("ses_retention_fresh")
+      const oversized = Session.ID.make("ses_retention_oversized")
+      yield* Effect.all([fx.insertSession(stale), fx.insertSession(fresh), fx.insertSession(oversized)])
+      const rt = makeToolRuntime()
+      const run = (sessionID: Session.ID, runID: string, code: string) =>
+        fx.repl
+          .program({
+            db: fx.db,
+            sessionID,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      // Leave a cold binding so the session has an unloaded blob to release.
+      yield* run(stale, "s1", `const staleValue = "s".repeat(${BIG}); staleValue.length`)
+      yield* run(stale, "s2", "1")
+      yield* run(fresh, "f1", "const freshValue = 1; freshValue")
+      yield* run(oversized, "o1", "const big = 1; big")
+
+      const now = Date.now()
+      const old = now - Duration.toMillis(CodeModeRepl.RETENTION) - 1000
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ time_updated: old })
+        .where(eq(CodeModeReplSessionTable.session_id, stale))
+        .run()
+        .pipe(Effect.orDie)
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
+        .where(eq(CodeModeReplSessionTable.session_id, oversized))
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* fx.repl.sweepPersisted(fx.db, now)).toBe(2)
+      const remaining = yield* fx.db
+        .select({ sessionID: CodeModeReplSessionTable.session_id })
+        .from(CodeModeReplSessionTable)
+        .all()
+        .pipe(Effect.orDie)
+      expect(remaining.map((row) => row.sessionID)).toEqual([fresh])
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(fx.repl.isWarm(stale)).toBe(false)
+      expect(fx.repl.isWarm(oversized)).toBe(false)
+
+      fx.repl.forget(fresh)
+      expect(yield* run(fresh, "f2", "freshValue")).toMatchObject({ ok: true, value: 1 })
+      yield* fx.repl.releaseSession(fx.db, fresh)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("counts unloaded blob bytes toward the per-session persistence cap", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupDb
+      const sid = Session.ID.make("ses_retention_blob_cap")
+      yield* fx.insertSession(sid)
+      const rt = makeToolRuntime()
+      const run = (runID: string, code: string) =>
+        fx.repl
+          .program({
+            db: fx.db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      yield* run("b1", `const blobValue = "b".repeat(${BIG}); blobValue.length`)
+      yield* run("b2", "1")
+      const blob = (yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie))[0]
+      if (blob === undefined) throw new Error("expected an unloaded REPL blob")
+      yield* fx.db
+        .update(CodeModeReplBlobTable)
+        .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
+        .where(eq(CodeModeReplBlobTable.hash, blob.hash))
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* fx.repl.sweepPersisted(fx.db, Date.now())).toBe(1)
+      expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("sweep preserves blobs shared with a fork until the last reference is pruned", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupDb
+      const origin = Session.ID.make("ses_retention_origin")
+      const fork = Session.ID.make("ses_retention_fork")
+      yield* Effect.all([fx.insertSession(origin), fx.insertSession(fork)])
+      const rt = makeToolRuntime()
+      const run = (sessionID: Session.ID, runID: string, code: string) =>
+        fx.repl
+          .program({
+            db: fx.db,
+            sessionID,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      yield* run(origin, "s1", `const shared = "s".repeat(${BIG}); const keep = 7; shared.length`)
+      yield* run(origin, "s2", "keep")
+      const sharedHashes = yield* fx.db
+        .select({ hash: CodeModeReplBlobTable.hash })
+        .from(CodeModeReplBlobTable)
+        .all()
+        .pipe(Effect.orDie)
+      expect(sharedHashes.length).toBeGreaterThan(0)
+
+      yield* fx.repl.fork(fx.db, origin, fork, Number.MAX_SAFE_INTEGER)
+      const now = Date.now()
+      const old = now - Duration.toMillis(CodeModeRepl.RETENTION) - 1000
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ time_updated: old })
+        .where(eq(CodeModeReplSessionTable.session_id, origin))
+        .run()
+        .pipe(Effect.orDie)
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ time_updated: now })
+        .where(eq(CodeModeReplSessionTable.session_id, fork))
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* fx.repl.sweepPersisted(fx.db, now)).toBe(1)
+      expect(
+        yield* fx.db
+          .select()
+          .from(CodeModeReplSessionTable)
+          .where(eq(CodeModeReplSessionTable.session_id, origin))
+          .get()
+          .pipe(Effect.orDie),
+      ).toBeUndefined()
+      expect(
+        yield* fx.db
+          .select({ hash: CodeModeReplBlobRefTable.hash })
+          .from(CodeModeReplBlobRefTable)
+          .where(eq(CodeModeReplBlobRefTable.session_id, origin))
+          .all()
+          .pipe(Effect.orDie),
+      ).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(
+        sharedHashes.length,
+      )
+
+      fx.repl.forget(fork)
+      expect(yield* run(fork, "f1", "shared.length + keep")).toMatchObject({ ok: true, value: BIG + 7 })
+
+      yield* fx.db
+        .update(CodeModeReplSessionTable)
+        .set({ time_updated: old })
+        .where(eq(CodeModeReplSessionTable.session_id, fork))
+        .run()
+        .pipe(Effect.orDie)
+      expect(yield* fx.repl.sweepPersisted(fx.db, now)).toBe(1)
+      expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobRefTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("sweep keeps persisted state for active claims and running Code Mode jobs", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupDb
+      const claimed = Session.ID.make("ses_retention_claimed")
+      const background = Session.ID.make("ses_retention_background")
+      const settled = Session.ID.make("ses_retention_settled")
+      yield* Effect.all([fx.insertSession(claimed), fx.insertSession(background), fx.insertSession(settled)])
+      const rt = makeToolRuntime()
+      const run = (sessionID: Session.ID, runID: string, code: string) =>
+        fx.repl
+          .program({
+            db: fx.db,
+            sessionID,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      for (const [sessionID, prefix, tag] of [
+        [claimed, "c", "c"],
+        [background, "b", "b"],
+        [settled, "s", "s"],
+      ] as const) {
+        yield* run(sessionID, `${tag}1`, `const kept = "${prefix}".repeat(${BIG}); kept.length`)
+        yield* run(sessionID, `${tag}2`, "1")
+      }
+
+      const now = Date.now()
+      const old = now - Duration.toMillis(CodeModeRepl.RETENTION) - 1000
+      yield* fx.db.update(CodeModeReplSessionTable).set({ time_updated: old }).run().pipe(Effect.orDie)
+      yield* fx.db
+        .update(SessionTable)
+        .set({ time_suspended: now })
+        .where(eq(SessionTable.id, claimed))
+        .run()
+        .pipe(Effect.orDie)
+      yield* fx.db
+        .insert(JobTable)
+        .values([
+          {
+            notification_id: SessionMessage.ID.make("msg_retention_background_job"),
+            id: "cm_retention_background",
+            session_id: background,
+            kind: "codemode",
+            title: "Code Mode script",
+            status: "running",
+            recovery: { kind: "codemode", sessionID: background, jobID: "cm_retention_background" },
+            time_created: now,
+            time_updated: now,
+          },
+          {
+            notification_id: SessionMessage.ID.make("msg_retention_settled_job"),
+            id: "cm_retention_settled",
+            session_id: settled,
+            kind: "codemode",
+            title: "Code Mode script",
+            status: "completed",
+            recovery: { kind: "codemode", sessionID: settled, jobID: "cm_retention_settled" },
+            time_created: now,
+            time_updated: now,
+          },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* fx.repl.sweepPersisted(fx.db, now)).toBe(1)
+      const remaining = yield* fx.db
+        .select({ sessionID: CodeModeReplSessionTable.session_id })
+        .from(CodeModeReplSessionTable)
+        .all()
+        .pipe(Effect.orDie)
+      expect(remaining.map((row) => row.sessionID).sort()).toEqual([background, claimed].sort())
+      const refs = yield* fx.db
+        .select({ sessionID: CodeModeReplBlobRefTable.session_id })
+        .from(CodeModeReplBlobRefTable)
+        .all()
+        .pipe(Effect.orDie)
+      expect(refs.map((row) => row.sessionID).sort()).toEqual([background, claimed].sort())
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(2)
     }).pipe(Effect.scoped),
   )
 

@@ -3,15 +3,16 @@ export * as CodeModeRepl from "./repl.js"
 import { createHash } from "node:crypto"
 import { CodeMode, type Extension } from "@opencode/codemode"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { and, eq, inArray, notExists, sql } from "drizzle-orm"
+import { and, eq, gt, inArray, isNotNull, lt, notExists, or, sql } from "drizzle-orm"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Semaphore } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
 import type { Database } from "../database/database.js"
+import { JobTable } from "../job/sql.js"
 import type { Location } from "../location.js"
 import { LocationServiceMap } from "../location-service-map.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
-import { SessionMessageTable } from "../session/sql.js"
+import { SessionMessageTable, SessionTable } from "../session/sql.js"
 import { Zstd } from "#zstd"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "./sql.js"
 
@@ -25,6 +26,14 @@ export const MAX_WARM_BYTES = 256 * 1024 * 1024
 export const IDLE_TTL_MS = 30 * 60_000
 /** Idle time before a subagent session's warm interpreter is evicted back to SQLite. */
 export const SUBAGENT_IDLE_TTL_MS = 5 * 60_000
+/** Persisted REPL state untouched for this long is removed by the retention sweep. */
+export const RETENTION = Duration.days(7)
+/**
+ * Maximum uncompressed bytes of persisted REPL state for one session (root snapshot plus unloaded blobs).
+ * Deleting rows frees SQLite pages for reuse but does not shrink an existing database file; reclaiming disk
+ * space needs a separate VACUUM, which is deliberately not run automatically.
+ */
+export const MAX_PERSISTED_BYTES = 64 * 1024 * 1024
 
 // Approximate JSC heap per idle interpreter with built-ins initialized (~38 MiB across 64 empty sessions).
 const WARM_SESSION_OVERHEAD_BYTES = 600 * 1024
@@ -201,6 +210,11 @@ export interface Interface {
   readonly activeRuns: (sessionID: SessionSchema.ID, runID?: string) => ReadonlyArray<string>
   /** Evicts idle warm interpreters whose inactivity TTL elapsed without touching SQLite state. */
   readonly sweepIdle: (now?: number) => number
+  /**
+   * Deletes persisted REPL state that is older than retention or larger than the per-session byte cap, unless its
+   * session has an active execution claim or a running Code Mode job, and cleans up references and orphaned blobs.
+   */
+  readonly sweepPersisted: (db: DB, now?: number) => Effect.Effect<number>
   /** Whether `sessionID` currently has a live interpreter cached in memory. */
   readonly isWarm: (sessionID: SessionSchema.ID) => boolean
 }
@@ -367,6 +381,37 @@ const deletePersistedInTx = Effect.fnUntraced(function* (db: DB, sessionID: Sess
 
 const deletePersisted = (db: DB, sessionID: SessionSchema.ID) =>
   db.transaction((tx) => deletePersistedInTx(tx as unknown as DB, sessionID)).pipe(Effect.orDie)
+
+const totalPersistedBytes = sql`${CodeModeReplSessionTable.bytes} + COALESCE((
+  SELECT SUM(${CodeModeReplBlobTable.bytes})
+  FROM ${CodeModeReplBlobRefTable}
+  JOIN ${CodeModeReplBlobTable} ON ${CodeModeReplBlobTable.hash} = ${CodeModeReplBlobRefTable.hash}
+  WHERE ${CodeModeReplBlobRefTable.session_id} = ${CodeModeReplSessionTable.session_id}
+), 0)`
+
+// A backgrounded script can keep running while its session has no execution claim, so both the claim and a running
+// Code Mode job protect the session's persisted REPL state.
+const notSweepProtected = (db: DB) =>
+  and(
+    notExists(
+      db
+        .select({ one: sql`1` })
+        .from(SessionTable)
+        .where(and(eq(SessionTable.id, CodeModeReplSessionTable.session_id), isNotNull(SessionTable.time_suspended))),
+    ),
+    notExists(
+      db
+        .select({ one: sql`1` })
+        .from(JobTable)
+        .where(
+          and(
+            eq(JobTable.session_id, CodeModeReplSessionTable.session_id),
+            eq(JobTable.kind, "codemode"),
+            eq(JobTable.status, "running"),
+          ),
+        ),
+    ),
+  )
 
 const clearPersistedIfIdle = (
   db: DB | undefined,
@@ -696,6 +741,56 @@ export const make = Effect.gen(function* () {
     notifySweep()
     return evicted
   }
+
+  const sweepPersisted = Effect.fnUntraced(function* (db: DB, at?: number) {
+    const now = at ?? nowMs()
+    const cutoff = now - Duration.toMillis(RETENTION)
+    const maxBytes = MAX_PERSISTED_BYTES
+    const staleOrLarge = () => or(lt(CodeModeReplSessionTable.time_updated, cutoff), gt(totalPersistedBytes, maxBytes))
+    const candidates = yield* db
+      .select({ sessionID: CodeModeReplSessionTable.session_id })
+      .from(CodeModeReplSessionTable)
+      .where(and(staleOrLarge(), notSweepProtected(db)))
+      .all()
+      .pipe(Effect.orDie)
+    let pruned = 0
+    for (const candidate of candidates) {
+      const sessionID = candidate.sessionID
+      const lock = lockFor(sessionID)
+      const deleted = yield* lock.semaphore
+        .withPermit(
+          Effect.gen(function* () {
+            if (lock.acquiring > 0 || lock.pendingRuns.size > 0 || lock.liveEntries.size > 0) return false
+            const removed = yield* db
+              .transaction((tx) =>
+                Effect.gen(function* () {
+                  const txDb = tx as unknown as DB
+                  // A cell may have updated or claimed the session since the candidate query; recheck atomically.
+                  const eligible = yield* txDb
+                    .select({ sessionID: CodeModeReplSessionTable.session_id })
+                    .from(CodeModeReplSessionTable)
+                    .where(
+                      and(eq(CodeModeReplSessionTable.session_id, sessionID), staleOrLarge(), notSweepProtected(txDb)),
+                    )
+                    .get()
+                    .pipe(Effect.orDie)
+                  if (eligible === undefined) return false
+                  yield* deletePersistedInTx(txDb, sessionID)
+                  return true
+                }),
+              )
+              .pipe(Effect.orDie)
+            if (!removed) return false
+            forget(sessionID)
+            return true
+          }),
+        )
+        .pipe(Effect.ensuring(Effect.sync(() => dropLockIfIdle(sessionID, lock))))
+      if (!deleted) continue
+      pruned++
+    }
+    return pruned
+  })
 
   const forgetLocation = (ref: Location.Ref): number => {
     const target = locationKey(ref)
@@ -1557,6 +1652,7 @@ export const make = Effect.gen(function* () {
     backgroundRuns,
     activeRuns,
     sweepIdle,
+    sweepPersisted,
     isWarm: (sessionID) => warm.has(sessionID),
   })
 })

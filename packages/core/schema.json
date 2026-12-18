@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "6814a1c8-6a05-4747-aee2-8518bfc79597",
-  "prevIds": ["3fcebf04-5dcd-46fb-806e-30a1ea45c6a4"],
+  "id": "2f5bd9f3-f585-4c54-bcc9-b1062405e031",
+  "prevIds": ["6814a1c8-6a05-4747-aee2-8518bfc79597"],
   "ddl": [
     {
       "name": "account_state",
@@ -3445,6 +3445,20 @@
       "name": "codemode_repl_blob_ref_hash_idx",
       "entityType": "indexes",
       "table": "codemode_repl_blob_ref"
+    },
+    {
+      "columns": [
+        {
+          "value": "time_updated",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "codemode_repl_session_time_updated_idx",
+      "entityType": "indexes",
+      "table": "codemode_repl_session"
     },
     {
       "columns": [
