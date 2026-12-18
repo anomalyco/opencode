@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use rustc_hash::FxHashMap;
 
 use super::{Fades, Handoff, LandingOwner, Working, fade, handoff::STALL};
-use crate::TimelineHost;
+use super::ops::WorkingOps;
 
 #[derive(Default)]
 pub(super) struct Landings {
@@ -106,11 +106,11 @@ impl Landings {
 }
 
 /// Whole-point rows: subpixel spring corrections don't restart the stall timer.
-pub(super) fn progress<S: TimelineHost>(s: &S, owner: &LandingOwner) -> Option<f32> {
+pub(super) fn progress(s: &dyn WorkingOps, owner: &LandingOwner) -> Option<f32> {
     s.ends().recall.marks(&owner.session).height(&owner.row_key).map(f32::round)
 }
 
-fn follows_session<S: TimelineHost>(s: &S, id: &str) -> bool {
+fn follows_session(s: &dyn WorkingOps, id: &str) -> bool {
     !(s.reduced_motion() || s.software_decorative_reduced())
         && s.active_session_id() == Some(id)
         && s.ends().at_end(id)
@@ -150,7 +150,7 @@ impl Working {
         Change::Replace { current, seal }
     }
 
-    pub(super) fn landings_due<S: TimelineHost>(&self, s: &S, now: f64) -> bool {
+    pub(super) fn landings_due(&self, s: &dyn WorkingOps, now: f64) -> bool {
         self.landings.sealed.iter().any(|item| {
             if !follows_session(s, &item.turn.session) || item.fades.due(now) { return true; }
             match item.phase {
@@ -166,7 +166,7 @@ impl Working {
         })
     }
 
-    pub(super) fn advance_landings<S: TimelineHost>(&mut self, s: &S, now: f64, change: Change) -> bool {
+    pub(super) fn advance_landings(&mut self, s: &dyn WorkingOps, now: f64, change: Change) -> bool {
         let pending = &mut self.landings;
         let transitions = &mut self.session_transitions;
         let mut changed = false;
@@ -274,7 +274,7 @@ impl Working {
         true
     }
 
-    pub(super) fn release_resting_sealed<S: TimelineHost>(&mut self, s: &S, now: f64) -> bool {
+    pub(super) fn release_resting_sealed(&mut self, s: &dyn WorkingOps, now: f64) -> bool {
         let transitions = &mut self.session_transitions;
         let mut any = false;
         for item in &mut self.landings.sealed {
