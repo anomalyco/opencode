@@ -680,9 +680,9 @@ fn fit_socket(path: PathBuf) -> Result<PathBuf, &'static str> {
     #[cfg(not(target_os = "linux"))]
     let candidate = tmp.join("opencode-browser");
     let dir = if candidate.as_os_str().len() + SHORT_SOCKET_LEAF <= SOCKET_PATH_MAX { candidate } else { short_socket_dir(&tmp) };
-    create_private_dir(&dir).map_err(|_| ERR)?;
     #[cfg(target_os = "linux")]
-    let dir = dir.canonicalize().unwrap_or(dir);
+    if !crate::socket_dir::is_symlink_free(&dir) { return Err(ERR); }
+    create_private_dir(&dir).map_err(|_| ERR)?;
     let short = dir.join(format!("s-{hash}.sock"));
     if short.as_os_str().len() > SOCKET_PATH_MAX { return Err(ERR); }
     Ok(short)

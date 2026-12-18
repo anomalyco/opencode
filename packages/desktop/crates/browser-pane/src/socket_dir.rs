@@ -137,11 +137,7 @@ fn try_xdg_runtime_socket(
         return Err("XDG_RUNTIME_DIR is unset or empty".to_owned());
     };
     let runtime_dir = PathBuf::from(raw);
-    if !runtime_dir.is_absolute()
-        || runtime_dir
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-    {
+    if !is_clean_absolute(&runtime_dir) {
         return Err(format!(
             "XDG_RUNTIME_DIR {} must be a clean absolute path",
             runtime_dir.display()
@@ -162,9 +158,37 @@ fn try_xdg_runtime_socket(
     let fitted = fit(candidate.clone()).map_err(str::to_owned)?;
     if fitted == candidate {
         Ok(candidate)
+    } else if !is_clean_absolute(&fitted) {
+        Err(format!(
+            "shortened socket path {} must be a clean absolute path",
+            fitted.display()
+        ))
     } else {
         validate(&fitted, uid)
     }
+}
+
+fn is_clean_absolute(path: &Path) -> bool {
+    path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Returns `true` when `path` is a clean absolute path (no `..`) whose existing components are
+/// all real directories (never symlinks, checked via `symlink_metadata`).
+pub(crate) fn is_symlink_free(path: &Path) -> bool {
+    if !is_clean_absolute(path) {
+        return false;
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component);
+        match prefix.symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => return false,
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 /// Returns `true` only when `gid` is a verified local User Private Group for `uid`:
