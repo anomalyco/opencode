@@ -30,7 +30,7 @@ impl PickerHost for App {
     fn composer_edit_mut(&mut self) -> &mut rune::TextEdit {
         &mut self.composer
     }
-    fn composer_docked_actions(&self) -> bool {
+    fn picker_docked_actions(&self) -> bool {
         <Self as session_view::composer::ComposerHost>::composer_docked_actions(self)
     }
     fn pickers(&self) -> &Pickers {
