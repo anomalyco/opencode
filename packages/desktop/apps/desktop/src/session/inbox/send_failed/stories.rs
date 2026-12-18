@@ -49,7 +49,7 @@ pub(crate) fn queued_long(s: &mut App) {
     s.settings.fold_user = true;
     let Route::Session { id: sid, .. } = (*s.route).clone() else { return };
     for (id, body) in [(FIRST, LONG), (SECOND, "Wait, I don't see the show source thing in the slide. Is it built into what I've been running?")] {
-        s.inboxes.entry(sid.clone()).or_default().upsert(opencode_kit::model::InboxItem { id: id.into(), text: body.into(), delivery: opencode_kit::model::Delivery::Steer, files: vec![] });
+        s.inboxes.entry(sid.clone()).or_default().upsert(opencode_kit::model::InboxItem { id: id.into(), text: body.into(), delivery: opencode_kit::model::Delivery::Steer, files: vec![], quick_reply: None });
     }
     let prompt = opencode_kit::client::Prompt { id: Some(FIRST.into()), text: LONG.into(), ..Default::default() };
     s.unsent.note(Sent::new(&sid, FIRST, Entry::of(&TextEdit::new(LONG)), vec![], vec![], true).with_prompt(&prompt));
@@ -64,6 +64,7 @@ fn slow(s: &mut App) {
     let body = "And then take the train on Sunday.";
     s.inboxes.entry(sid.clone()).or_default().upsert(opencode_kit::model::InboxItem {
         id: FIRST.into(), text: body.into(), delivery: opencode_kit::model::Delivery::Steer, files: vec![],
+        quick_reply: None,
     });
     let mut sent = Sent::new(&sid, FIRST, Entry::of(&TextEdit::new(body)), vec![], vec![], true);
     sent.journaled = true;

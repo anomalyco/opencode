@@ -199,6 +199,7 @@ impl RowSpec {
         let PromptLayout { above, below, top } = layout;
         let item = s.inbox_for(&t.session).and_then(|i| i.items.iter().find(|i| i.id == id))?;
         let label = s.pending_steer_label(item);
+        let quick_reply = item.quick_reply.as_ref().map(|reply| (reply.status.as_str(), reply.text.as_deref()));
         if !can_memo_prompt(s, id, &label) {
             return None;
         }
@@ -221,6 +222,7 @@ impl RowSpec {
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
             ((position != PromptPosition::PendingTail).then(|| s.user_status_version(id)), md_aux),
+            quick_reply,
         );
         Some(self.memo_row(p, shell, stamp_cache::TAG_PENDING, ver, || {
             let run = Place { above, below, top, fold: pf.fold };

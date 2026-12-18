@@ -34,7 +34,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let inbox = s.inboxes.entry(id).or_default();
     for (k, (text, files)) in ROWS.into_iter().enumerate() {
         let files = (0..files).map(|n| Attachment { mime: "image/png".into(), name: format!("shot-{n}.png"), bytes: Arc::from(Vec::new()), media: None }).collect();
-        inbox.upsert(InboxItem { id: format!("msg_zzwidth{k}"), text: text.into(), delivery: Delivery::Queue, files });
+        inbox.upsert(InboxItem { id: format!("msg_zzwidth{k}"), text: text.into(), delivery: Delivery::Queue, files, quick_reply: None });
     }
 }
 
@@ -104,6 +104,7 @@ fn seed_fly(s: &mut App) {
         text: PENDING_TEXT.into(),
         delivery: Delivery::Steer,
         files: Vec::new(),
+        quick_reply: None,
     });
 }
 
@@ -295,7 +296,7 @@ pub fn scene(s: &mut App, n: usize, ask: bool) {
     let crate::Route::Session { id, .. } = (*s.route).clone() else { return };
     let words = ["Then write up what changed in the PR description", "And keep the retry budget as it is", "Bump the version and tag it"];
     for k in 0..n {
-        let item = InboxItem { id: format!("msg_zzqueued{k}"), text: words[k % words.len()].into(), delivery: Delivery::Queue, files: Vec::new() };
+        let item = InboxItem { id: format!("msg_zzqueued{k}"), text: words[k % words.len()].into(), delivery: Delivery::Queue, files: Vec::new(), quick_reply: None };
         s.inboxes.entry(id.clone()).or_default().upsert(item);
     }
     if ask {

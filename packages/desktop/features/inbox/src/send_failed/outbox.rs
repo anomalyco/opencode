@@ -217,7 +217,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
             let delivery = s.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer);
             let has_steering = host.inboxes().get(&s.session).is_some_and(|i| i.steering().next().is_some());
             if s.inbox && (delivery == Delivery::Queue || has_steering || host.is_session_busy(&s.session)) {
-                let item = InboxItem { id: s.id.clone(), text: s.draft.text.clone(), files: s.files.clone(), delivery };
+                let item = InboxItem { id: s.id.clone(), text: s.draft.text.clone(), files: s.files.clone(), delivery, quick_reply: None };
                 let later_pos = (delivery == Delivery::Queue)
                     .then(|| {
                         host.inboxes().get(&s.session).and_then(|inbox| {

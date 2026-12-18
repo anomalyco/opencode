@@ -705,6 +705,7 @@ fn move_to_inbox(host: &mut dyn SendFailedHost, sent: &Sent, skip_existing: bool
         text: sent.draft.text.clone(),
         files: sent.files.clone(),
         delivery: sent.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer),
+        quick_reply: None,
     });
 }
 

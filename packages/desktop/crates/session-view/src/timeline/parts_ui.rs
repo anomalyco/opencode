@@ -138,6 +138,7 @@ pub(super) fn build_bubble_face(
 #[inline(never)]
 pub(super) fn wrap_bubble_row(
     face: El,
+    quick_reply: Option<El>,
     status: Option<El>,
     footer: Option<El>,
     over: f32,
@@ -151,6 +152,9 @@ pub(super) fn wrap_bubble_row(
         .self_end()
         .items_end()
         .child(face.max_w_frac(1.0));
+    if let Some(quick_reply) = quick_reply {
+        lane = lane.child(col().pt(4.0).child(quick_reply));
+    }
     // Use the existing space before the reply. The footer must not size the bubble or its row.
     if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
         lane = lane.child(footer);

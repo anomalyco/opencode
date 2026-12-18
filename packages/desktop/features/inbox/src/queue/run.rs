@@ -582,6 +582,7 @@ fn optimistic_steer_edit(host: &mut dyn QueueHost, session: &str, e: &EditOp, re
             text: e.text.clone(),
             delivery: Delivery::Steer,
             files: e.prompt.files.clone(),
+            quick_reply: None,
         });
         inbox.item_revision(id)
     };

@@ -44,6 +44,23 @@ impl Delivery {
     }
 }
 
+/// A short answer generated for a queued prompt while its turn is still running.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickReply {
+    pub status: String,
+    pub text: Option<String>,
+}
+
+fn parse_quick_reply(v: &Value) -> Option<QuickReply> {
+    if !v.is_object() {
+        return None;
+    }
+    Some(QuickReply {
+        status: v["status"].as_str()?.to_owned(),
+        text: v["text"].as_str().map(str::to_owned),
+    })
+}
+
 /// A prompt the server admitted but hasn't delivered yet (`GET /api/session/:id/inbox`). Its id
 /// becomes the user message's id once delivered.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +69,7 @@ pub struct InboxItem {
     pub text: String,
     pub delivery: Delivery,
     pub files: Vec<Attachment>,
+    pub quick_reply: Option<QuickReply>,
 }
 
 fn raw_inbox_item_id(v: &Value) -> Option<&str> {
@@ -95,7 +113,8 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
     if !mentions.is_empty() {
         attachment::store_user_files(&id, files.clone(), mentions);
     }
-    let item = InboxItem { id, text, delivery, files };
+    let quick_reply = parse_quick_reply(&item["quickReply"]);
+    let item = InboxItem { id, text, delivery, files, quick_reply };
     sync_steer_files(&item);
     Some(item)
 }
@@ -546,6 +565,18 @@ impl Inbox {
         changed
     }
 
+    pub fn set_quick_reply(&mut self, id: &str, quick_reply: Option<QuickReply>) -> bool {
+        let Some(at) = self.items.iter().position(|i| i.id == id) else {
+            return false;
+        };
+        if self.items[at].quick_reply == quick_reply {
+            return false;
+        }
+        self.items[at].quick_reply = quick_reply;
+        let _ = self.touch_item(id);
+        true
+    }
+
     /// Reconciles the complete inbox returned by the server unconditionally (when no newer local
     /// mutations have occurred since the listing started).
     pub fn replace(&mut self, rows: &[Value]) {
@@ -682,6 +713,7 @@ impl Inbox {
                 None => false,
             },
             "session.inbox.delivery.changed" => Delivery::parse(&d["delivery"]).is_some_and(|to| self.set_delivery(id, to)),
+            "session.inbox.quick_reply.updated" => self.set_quick_reply(id, parse_quick_reply(&d["quickReply"])),
             "session.inbox.cancelled" => self.remove(id).is_some(),
             "session.inbox.delivered" => {
                 forget_inbox_payload(id);

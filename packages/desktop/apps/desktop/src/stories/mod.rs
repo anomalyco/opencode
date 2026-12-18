@@ -449,7 +449,7 @@ mod enabled {
         let id = sid(s);
         s.running.insert(id.clone());
         let inbox = s.inboxes.entry(id).or_default();
-        let item = |id: &str, text: &str, delivery| InboxItem { id: id.into(), text: text.into(), delivery, files: vec![] };
+        let item = |id: &str, text: &str, delivery| InboxItem { id: id.into(), text: text.into(), delivery, files: vec![], quick_reply: None };
         inbox.upsert(item("msg_story_steer", STEER_TEXT, Delivery::Steer));
         inbox.upsert(item("msg_story_queue", QUEUED_TEXT, Delivery::Queue));
     }

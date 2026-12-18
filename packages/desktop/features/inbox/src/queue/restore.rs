@@ -78,7 +78,7 @@ pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
         return to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoredToComposer"), "");
     }
     let id = message_id();
-    let item = InboxItem { id: id.clone(), text: removed.text.clone(), delivery: removed.delivery, files: removed.files.clone() };
+    let item = InboxItem { id: id.clone(), text: removed.text.clone(), delivery: removed.delivery, files: removed.files.clone(), quick_reply: None };
     model::set_user_files(&id, removed.files.clone());
     put_back(host, session, item, removed.at);
     host.on_peer_touch();
