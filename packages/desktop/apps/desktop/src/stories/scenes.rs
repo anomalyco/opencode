@@ -17,6 +17,11 @@ pub(crate) fn open_scene(s: &mut App) {
 pub(crate) fn open_settled(s: &mut App) {
     open_scene(s);
     s.finish_stream();
+    // Fixture data marks background tabs running (e.g. `ses_fx0006`); clear them so settled
+    // scenes stay quiescent without background tab spinners (`busy_scene` re-inserts the open id).
+    if !s.running.is_empty() {
+        s.running.clear();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

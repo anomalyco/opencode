@@ -491,16 +491,22 @@ impl App {
         max_jobs: usize,
         budget: Duration,
         started: Instant,
-    ) -> (usize, bool) {
+    ) -> (usize, bool, bool) {
         // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll.
         if !self.snapshot_window_pending(bounded.then_some(max_jobs)) {
-            return (0, false);
+            return (0, false, false);
         }
         let mut ran = 0usize;
+        let mut changed = false;
         loop {
             let next = self.jobs.window_pending.borrow_mut().pop_front();
             let Some(apply) = next else { break };
+            // Scope `tx.live_only` per callback so a silent background job (e.g. deferred plugin
+            // recording) neither forces a poll commit nor leaks `stays_local` to sibling systems.
+            let outer_live = std::mem::take(&mut tx.live_only);
             apply(self, tx);
+            let job_live = std::mem::replace(&mut tx.live_only, outer_live);
+            changed |= !job_live;
             ran += 1;
             if bounded && (ran >= max_jobs || started.elapsed() >= budget) {
                 break;
@@ -515,7 +521,7 @@ impl App {
         if more {
             tx.wake_after(Duration::ZERO);
         }
-        (ran, more)
+        (ran, changed, more)
     }
 
     fn picker_sync_stamp(&self, active_srv: &opencode_kit::servers::ServerKey) -> crate::connect::SyncActiveStamp {
@@ -592,25 +598,25 @@ impl App {
                             }
                             true
                         } else if has_window || srv_ran > 0 {
-                            let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
+                            let (_, win_changed, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
                             if win_more {
                                 self.step_turn(QueueTurnEvent::DeferServer);
                             }
-                            srv_ran > 0 || win_ran > 0
+                            srv_ran > 0 || win_changed
                         } else {
                             false
                         }
                     }
                 }
                 QueueTurn::WindowFirst => {
-                    let (win_ran, win_more) = if has_window {
+                    let (win_ran, win_changed, win_more) = if has_window {
                         self.drain_window_jobs(tx, bounded, max_jobs, budget, started)
                     } else {
-                        (0, false)
+                        (0, false, false)
                     };
                     if win_more {
                         self.step_turn(QueueTurnEvent::DeferServer);
-                        win_ran > 0
+                        win_changed
                     } else {
                         let rem = max_jobs.saturating_sub(win_ran);
                         if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
@@ -618,10 +624,10 @@ impl App {
                                 self.step_turn(QueueTurnEvent::DeferServer);
                                 tx.wake_after(Duration::ZERO);
                             }
-                            true
+                            win_changed
                         } else if has_server || win_ran > 0 {
                             let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), budget, started);
-                            win_ran > 0 || srv_ran > 0
+                            win_changed || srv_ran > 0
                         } else {
                             false
                         }
