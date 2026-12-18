@@ -1,5 +1,5 @@
 //! Desktop host adapter implementing [`ColdPackHost`], native deferral slot ownership,
-//! `ParkedReadiness` conversion, and concrete `App` entrypoints for `session/pages/cold_pack*`.
+//! `ParkedReadiness` conversion, and concrete `App` entrypoints for `opencode-feature-cold-pack`.
 
 #![forbid(unsafe_code)]
 
@@ -7,6 +7,16 @@
 use std::cell::Cell;
 use std::time::Duration;
 
+use opencode_feature_cold_pack::cold_pack as core_pack;
+use opencode_feature_cold_pack::driver::Driver;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_cold_pack::host::NativePackGate;
+use opencode_feature_cold_pack::host::{
+    ColdPackHost, ColdPackReadiness, Fingerprint, PackGuard, PackRefs, PageAction,
+    ParkedFingerprint, RoutedSession, RunningWork, SessionGuard, UnpackSync,
+};
+#[cfg(feature = "perf-monitor")]
+use opencode_feature_cold_pack::inspect::ColdPackInspector;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::Slot;
 use opencode_kit::model::{JobKind, SessionInfo, Transcript};
@@ -14,15 +24,6 @@ use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tracked, Tx, Waker};
 
-use super::driver::Driver;
-#[cfg(not(target_arch = "wasm32"))]
-use super::host::NativePackGate;
-use super::host::{
-    ColdPackHost, ColdPackReadiness, Fingerprint, PackGuard, PackRefs, PageAction,
-    ParkedFingerprint, RoutedSession, RunningWork, SessionGuard, UnpackSync,
-};
-#[cfg(feature = "perf-monitor")]
-use super::inspect::ColdPackInspector;
 use super::super::machines::{History, HistoryEvent};
 use crate::tick::ParkedReadiness;
 use crate::{App, Route};
@@ -35,19 +36,18 @@ pub(crate) struct NativePackGateSlot(Cell<NativePackGate>);
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) static NATIVE_PACK_GATE: Slot<NativePackGateSlot> = Slot::new();
 
-impl Driver {
-    /// Non-swapping tri-state readiness probe mapped onto `crate::tick::ParkedReadiness` for
-    /// `session::pages` callers without leaking desktop tick types into `driver.rs`.
-    pub(in super::super) fn parked_readiness(
-        &self,
-        pfp: ParkedFingerprint,
-        now_inst: Instant,
-    ) -> ParkedReadiness {
-        match self.readiness(pfp, now_inst) {
-            ColdPackReadiness::Idle => ParkedReadiness::Idle,
-            ColdPackReadiness::ReadyNow => ParkedReadiness::ReadyNow,
-            ColdPackReadiness::DueAt(due) => ParkedReadiness::DueAt(due),
-        }
+/// Non-swapping tri-state readiness probe mapped onto `crate::tick::ParkedReadiness` for
+/// `session::pages` callers without leaking desktop tick types into `opencode-feature-cold-pack`
+/// (free function because `Driver` lives in the foreign feature crate, E0116).
+pub(in super::super) fn parked_readiness(
+    driver: &Driver,
+    pfp: ParkedFingerprint,
+    now_inst: Instant,
+) -> ParkedReadiness {
+    match driver.readiness(pfp, now_inst) {
+        ColdPackReadiness::Idle => ParkedReadiness::Idle,
+        ColdPackReadiness::ReadyNow => ParkedReadiness::ReadyNow,
+        ColdPackReadiness::DueAt(due) => ParkedReadiness::DueAt(due),
     }
 }
 
@@ -339,39 +339,39 @@ impl ColdPackHost for App {
 impl App {
     /// Unpacks every cold chunk for `id` (used for Ctrl+F, Jump to message, Fork, Rewind, nav).
     pub(crate) fn unpack_all_cold(&mut self, id: &str) -> bool {
-        super::unpack_all_cold(self, id)
+        core_pack::unpack_all_cold(self, id)
     }
 
     /// Unpacks the cold suffix needed for a staged/committed revert `boundary`.
     pub(crate) fn unpack_cold_for_revert(&mut self, id: &str, boundary: &str) -> bool {
-        super::unpack_cold_for_revert(self, id, boundary)
+        core_pack::unpack_cold_for_revert(self, id, boundary)
     }
 
     /// Unpacks local cold chunks within a 4 ms frame budget toward a saved scroll place, then
     /// reads older HTTP history a page at a time.
     pub(crate) fn read_toward_place(&mut self, id: &str, tx: &mut Tx) -> bool {
-        super::read_toward_place(self, id, tx)
+        core_pack::read_toward_place(self, id, tx)
     }
 
     /// Unpack one cold chunk first, then use the same older-page request for Find and scrolling.
     pub(crate) fn read_older(&mut self, id: &str, tx: &mut Tx) -> bool {
-        super::read_older(self, id, tx)
+        core_pack::read_older(self, id, tx)
     }
 
     /// A pinned page with nowhere to scroll still needs history.
     pub(in super::super) fn needs_history_fill(&self, id: &str, landed: bool) -> bool {
-        super::needs_history_fill(self, id, landed)
+        core_pack::needs_history_fill(self, id, landed)
     }
 
     /// Unpacks one local cold chunk first before sending an older HTTP history request when the
     /// open session's timeline nears the top (`NearTopState`).
     pub(in super::super) fn load_older(&mut self, tx: &mut Tx, landed_this_poll: bool) -> bool {
-        super::load_older(self, tx, landed_this_poll)
+        core_pack::load_older(self, tx, landed_this_poll)
     }
 
     /// Calm-tick incremental driver: packs at most one `~64 KiB` chunk of complete turns per poll.
     pub(in super::super) fn poll_cold_pack(&mut self, tx: &mut Tx) -> bool {
-        super::poll_cold_pack(self, tx)
+        core_pack::poll_cold_pack(self, tx)
     }
 
     /// Read-only cold-pack classification context for export-time transcript attribution.
