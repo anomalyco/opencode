@@ -404,7 +404,8 @@ impl binding::Service for ComposerServiceHost {
         cx::read(Dep::ComposerEmpty);
         with_app("Composer.IsEmpty", |app| {
             let empty_text = app.mention_wire().text.is_empty();
-            let no_attach = !app.composer_ext.attach.any();
+            let no_attach =
+                !app.composer_ext.attach.any() && !composer_state::has_pending_attachments(app);
             let no_quote = !app.kernel.slots.get(&crate::quote::QUOTE).any();
             Ok(empty_text && no_attach && no_quote)
         })

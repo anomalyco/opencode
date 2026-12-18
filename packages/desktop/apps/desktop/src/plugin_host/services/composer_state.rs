@@ -244,6 +244,29 @@ pub(crate) fn has_composer_text_observers(app: &App) -> bool {
     app.kernel.slots.try_untracked(&COMPOSER_GHOST).is_some_and(|s| s.has_text_observer.get())
 }
 
+/// Whether the active draft has in-flight file reads, remote uploads, or draft-blob hydration
+/// (matching `App::submit` in `session/inbox/send.rs`, scoped to the active server and draft).
+pub(crate) fn has_pending_attachments(app: &App) -> bool {
+    let active_draft = match &*app.route {
+        Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
+        Route::Home | Route::Automations => None,
+    };
+    let active_server = crate::servers::runtime::active(app);
+    app.composer_ext
+        .attach
+        .has_pending_reads_for(active_server, active_draft)
+        || app
+            .composer_ext
+            .attach
+            .has_pending_uploads_for(active_server, active_draft)
+        || active_draft.is_some_and(|key| {
+            app.kernel
+                .slots
+                .untracked(&crate::restore::RESTORE)
+                .has_pending_draft_blobs(key)
+        })
+}
+
 /// Eagerly recomputes `has_text_observer` after plugin lifecycle, signal registration, or
 /// surface/panel/titlebar/pill dependency-cache updates. Requires owning plugins to be currently
 /// running with a matching adopted VM so stale cache entries cannot leave the flag stuck `true`.
