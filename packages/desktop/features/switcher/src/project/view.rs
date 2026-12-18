@@ -84,17 +84,17 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
             list = list.child(dlg::compact_group_heading(p, "psw-other-heading", t!("session.new.location.otherProjects")));
             content_h += 32.0;
         }
-        // A hairline across the dialog before Add project, and between New worktree and the
+        // A hairline across the dialog after Open folder, and between New worktree and the
         // worktrees (`dialog.tsx:371-382`).
         let after_actions = idx > 0 && matches!(r.kind, RowKind::Worktree { main: false, .. }) && !matches!(list_rows[idx - 1].kind, RowKind::Worktree { main: false, .. });
-        if idx > 0 && (r.kind == RowKind::Add || after_actions) {
+        if idx > 0 && (list_rows[idx - 1].kind == RowKind::Add || after_actions) {
             // `new-session-location-action-divider`: a 1 pt rule at half its height, 2 above and below (`5 pt` + `2 pt` flex gap = `7 pt`).
             list = list.child(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
             content_h += 7.0;
         }
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
         let shortcut = match r.kind {
-            RowKind::Project { .. } if numbered => Bind::TABS.get(idx).copied(),
+            RowKind::Project { .. } if numbered => Bind::TABS.get(super::tab_slot(&list_rows, idx)).copied(),
             RowKind::NoProject => Some(Bind::NoProject),
             RowKind::Add => Some(Bind::OpenProject),
             _ => None,

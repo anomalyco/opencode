@@ -3,7 +3,7 @@
 //!
 //! Lists this client's recent/used projects first, then any other server projects (`Other projects`),
 //! a Git project's worktrees behind its chevron (its checkout, New worktree, then the server's
-//! inventory), and `+ Add project` (`⌘O`) last. Selecting a project updates the open draft's
+//! inventory), with `+ Open folder` (`⌘O`) on top. Selecting a project updates the open draft's
 //! folder on a New Session page, or opens a new session in that project from anywhere else.
 
 pub mod branches;
@@ -348,9 +348,21 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
     }
 }
 
+/// The lit row. Open folder sits on top but isn't the default, so Enter still picks the most
+/// recent project.
 pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<String> {
     let open = host.project_switcher().state.open_state()?;
-    open.active.resolve(rows.iter().map(|r| r.key.as_str()))
+    if let Highlight::Chosen { key, .. } = &open.active
+        && rows.iter().any(|r| &r.key == key)
+    {
+        return Some(key.clone());
+    }
+    rows.iter().find(|r| r.kind != RowKind::Add).or_else(|| rows.first()).map(|r| r.key.clone())
+}
+
+/// The ⌘1–⌘9 slot of row `idx`: counted from the first project, past Open folder.
+pub(crate) fn tab_slot(rows: &[SwitcherRow], idx: usize) -> usize {
+    idx - rows[..idx].iter().filter(|r| r.kind == RowKind::Add).count()
 }
 
 pub fn toggle(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
@@ -623,7 +635,9 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         }
         // Keep unused numbers in the picker rather than switching tabs behind it.
         if let Some(index) = Bind::tab_at(ev, tx) {
-            if let Some(row) = rows(host).get(index) && matches!(row.kind, RowKind::Project { .. }) {
+            let list = rows(host);
+            let first = list.iter().take_while(|r| r.kind == RowKind::Add).count();
+            if let Some(row) = list.get(index + first) && matches!(row.kind, RowKind::Project { .. }) {
                 choose(host, &row.key, tx);
             }
             return true;
