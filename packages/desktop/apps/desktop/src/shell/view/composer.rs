@@ -568,6 +568,32 @@ impl ComposerHost for App {
 }
 
 impl App {
+    /// Code-editor multi-caret keys: Ctrl/Cmd+D selects the next occurrence (seeding with the word
+    /// under the caret), Ctrl/Cmd+Alt+Up/Down adds a caret on the line above or below, and Escape
+    /// drops the extra carets before it closes a layer. Consumed keys return `true` even when the
+    /// caret set did not change.
+    fn composer_multi_caret_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        use std::sync::LazyLock;
+        static NEXT_OCCURRENCE: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+d"));
+        static ADD_CARET_ABOVE: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+alt+up"));
+        static ADD_CARET_BELOW: LazyLock<rune::Keybind> = LazyLock::new(|| rune::Keybind::new("mod+alt+down"));
+        let changed = if NEXT_OCCURRENCE.matches_tx(ev, tx) {
+            self.composer.add_next_occurrence()
+        } else if ADD_CARET_ABOVE.matches_tx(ev, tx) {
+            self.composer.add_caret_above(None)
+        } else if ADD_CARET_BELOW.matches_tx(ev, tx) {
+            self.composer.add_caret_below(None)
+        } else if ev.key == Key::Escape && self.composer.has_extra_carets() {
+            self.composer.clear_extra_carets()
+        } else {
+            return false;
+        };
+        if changed {
+            self.composer_on_change(tx);
+        }
+        true
+    }
+
     fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::tab_hints::key_down(self, ev, tx);
         if crate::keys::field_overlay_key(self, ev, tx) {
@@ -583,8 +609,15 @@ impl App {
             }
             return true;
         }
-        if self.suggest_key(ev, tx)
-            || crate::escape::secret(self, ev, tx)
+        if self.suggest_key(ev, tx) {
+            return true;
+        }
+        // Multi-caret editing sits ahead of the layer/global keys so Ctrl+D, Ctrl+Alt+Up/Down
+        // and Escape-to-collapse reach the field before a shortcut or overlay claims them.
+        if self.composer_multi_caret_key(ev, tx) {
+            return true;
+        }
+        if crate::escape::secret(self, ev, tx)
             // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
             || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
             || self.add_key(ev, tx)
