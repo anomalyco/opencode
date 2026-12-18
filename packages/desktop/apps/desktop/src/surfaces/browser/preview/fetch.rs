@@ -14,8 +14,8 @@ use opencode_kit::client::PreviewAbort;
 use opencode_servers::ServerKey;
 
 use super::PreviewTabBinding;
-use crate::App;
-use crate::surfaces::browser::preview_pool::PreviewFetchPool;
+use super::super::host::BrowserSurfaceHost;
+use super::super::preview_pool::PreviewFetchPool;
 
 struct BoundFetch {
     server_id: String,
@@ -42,164 +42,147 @@ fn tab_needs_preview_binding(host: &browser_pane::BrowserHost, tab_id: u64) -> b
     host.tab(tab_id).is_some_and(|t| !matches!(t.preview_spec, Some(PreviewSpec::Local { .. })))
 }
 
-impl App {
-    /// Whether queued preview proxy errors or stale/local/signed-out preview bindings require
-    /// `App::pump_preview_fetches` to run.
-    pub(crate) fn has_pending_preview_work(&self, b: &super::super::BrowserPane) -> bool {
-        b.visibility.cache.preview_errors_pending.load(Ordering::Acquire)
-            || b.preview_bindings.iter().any(|(&tab_id, bind)| {
-                !tab_needs_preview_binding(&b.host, tab_id)
-                    || crate::servers::runtime::live_server_for_key(self, &bind.server_key).is_none()
-            })
-    }
+/// Whether queued preview proxy errors or stale/local/signed-out preview bindings require
+/// `App::pump_preview_fetches` to run.
+pub fn has_pending_preview_work(app: &dyn BrowserSurfaceHost, b: &super::super::BrowserPane) -> bool {
+    b.visibility.cache.preview_errors_pending.load(Ordering::Acquire)
+        || b.preview_bindings.iter().any(|(&tab_id, bind)| {
+            !tab_needs_preview_binding(&b.host, tab_id)
+                || app.live_server_for_owner( &bind.server_key).is_none()
+        })
+}
 
-    #[allow(dead_code)]
-    pub(crate) fn bind_preview_tab(&mut self, tab_id: u64, sid: Option<&str>) {
-        self.bind_preview_tab_for(tab_id, None, sid);
-    }
+#[allow(dead_code)]
+pub fn bind_preview_tab(app: &mut dyn BrowserSurfaceHost, tab_id: u64, sid: Option<&str>) {
+    bind_preview_tab_for(app, tab_id, None, sid);
+}
 
-    /// Binds `tab_id` to explicit `owner` when supplied (never re-inferring from bare `sid`),
-    /// revoking any existing binding and skipping `tab_id` when it is missing, uses
-    /// `PreviewSpec::Local`, or `owner` has no live server handle.
-    pub(crate) fn bind_preview_tab_for(&mut self, tab_id: u64, owner: Option<&ServerKey>, sid: Option<&str>) {
-        self.revoke_preview_binding(tab_id);
-        if !tab_needs_preview_binding(&rune::Tracked::untracked(&self.workspace_panes.browser).host, tab_id) {
-            return;
+/// Binds `tab_id` to explicit `owner` when supplied (never re-inferring from bare `sid`),
+/// revoking any existing binding and skipping `tab_id` when it is missing, uses
+/// `PreviewSpec::Local`, or `owner` has no live server handle.
+pub fn bind_preview_tab_for(app: &mut dyn BrowserSurfaceHost, tab_id: u64, owner: Option<&ServerKey>, sid: Option<&str>) {
+    revoke_preview_binding(app, tab_id);
+    if !tab_needs_preview_binding(&app.browser_untracked().host, tab_id) {
+        return;
+    }
+    if let Some((server_key, server)) = super::preview_server_for_owner(app, owner, sid) {
+        insert_preview_binding(app, tab_id, server_key, server);
+    }
+}
+
+fn insert_preview_binding(app: &mut dyn BrowserSurfaceHost, tab_id: u64, server_key: ServerKey, server: opencode_kit::client::Server) {
+    let b = app.browser_mut();
+    b.next_preview_gen = b.next_preview_gen.wrapping_add(1).max(1);
+    let generation = b.next_preview_gen;
+    b.preview_bindings.insert(
+        tab_id,
+        PreviewTabBinding {
+            server_key,
+            server,
+            generation,
+            alive: Arc::new(AtomicBool::new(true)),
+            abort: PreviewAbort::new(),
+        },
+    );
+}
+
+pub fn revoke_preview_binding(app: &mut dyn BrowserSurfaceHost, tab_id: u64) {
+    if !app.browser_untracked()
+        .preview_bindings
+        .contains_key(&tab_id)
+    {
+        return;
+    }
+    if let Some(binding) = app.browser_mut().preview_bindings.remove(&tab_id) {
+        binding.alive.store(false, Ordering::Release);
+        binding.abort.abort();
+        app.browser().host.preview_responder().cancel_tab(tab_id);
+        PreviewFetchPool::global().revoke_tab(tab_id);
+    }
+}
+
+/// Drains `EngineMsg::PreviewFetch` items and schedules authenticated streaming readers on the
+/// bounded `PreviewFetchPool` using strictly the tab's bound owning session `Server`.
+pub fn pump_preview_fetches(app: &mut dyn BrowserSurfaceHost) -> bool {
+    let mut changed = false;
+    // Swap before draining all queued messages so any concurrent `send` + `Release` store
+    // either lands in this drain or leaves the flag set for the next poll.
+    let errs: Vec<(u64, u64, String)> = if app.browser_untracked()
+        .visibility
+        .cache
+        .preview_errors_pending
+        .swap(false, Ordering::AcqRel)
+    {
+        app.browser_untracked()
+            .preview_errors
+            .as_ref()
+            .map(|(_, rx)| std::iter::from_fn(|| rx.try_recv().ok()).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for (tab_id, generation, code) in errs {
+        let gen_ok = app.browser().preview_bindings
+            .get(&tab_id)
+            .is_some_and(|b| b.generation == generation);
+        if gen_ok {
+            app.browser_mut().host.set_tab_load_error(tab_id, Some(code));
+            changed = true;
         }
-        if let Some((server_key, server)) = self.preview_server_for_owner(owner, sid) {
-            self.insert_preview_binding(tab_id, server_key, server);
-        }
     }
-
-    fn insert_preview_binding(&mut self, tab_id: u64, server_key: ServerKey, server: opencode_kit::client::Server) {
-        self.workspace_panes.browser.next_preview_gen =
-            self.workspace_panes.browser.next_preview_gen.wrapping_add(1).max(1);
-        let generation = self.workspace_panes.browser.next_preview_gen;
-        self.workspace_panes.browser.preview_bindings.insert(
-            tab_id,
-            PreviewTabBinding {
-                server_key,
-                server,
-                generation,
-                alive: Arc::new(AtomicBool::new(true)),
-                abort: PreviewAbort::new(),
-            },
-        );
+    // Revoke bindings (and immediately close sockets) for closed tabs, local previews, or signed-out servers.
+    let dead_tabs: Vec<u64> = app.browser().preview_bindings
+        .iter()
+        .filter_map(|(&tab_id, b)| {
+            let live_tab = tab_needs_preview_binding(&app.browser().host, tab_id);
+            let live_srv = app.live_server_for_owner( &b.server_key).is_some();
+            (!(live_tab && live_srv)).then_some(tab_id)
+        })
+        .collect();
+    for tab_id in dead_tabs {
+        revoke_preview_binding(app, tab_id);
     }
-
-    pub(crate) fn revoke_preview_binding(&mut self, tab_id: u64) {
-        if !rune::Tracked::untracked(&self.workspace_panes.browser)
-            .preview_bindings
-            .contains_key(&tab_id)
-        {
-            return;
-        }
-        if let Some(binding) = self.workspace_panes.browser.preview_bindings.remove(&tab_id) {
-            binding.alive.store(false, Ordering::Release);
-            binding.abort.abort();
-            self.workspace_panes.browser.host.preview_responder().cancel_tab(tab_id);
-            PreviewFetchPool::global().revoke_tab(tab_id);
-        }
+    if !app.browser().host.has_preview_fetches() {
+        return changed;
     }
-
-    /// Drains `EngineMsg::PreviewFetch` items and schedules authenticated streaming readers on the
-    /// bounded `PreviewFetchPool` using strictly the tab's bound owning session `Server`.
-    pub(crate) fn pump_preview_fetches(&mut self) -> bool {
-        let mut changed = false;
-        // Swap before draining all queued messages so any concurrent `send` + `Release` store
-        // either lands in this drain or leaves the flag set for the next poll.
-        let errs: Vec<(u64, u64, String)> = if rune::Tracked::untracked(&self.workspace_panes.browser)
+    let err_tx = app.browser_mut().preview_errors
+        .get_or_insert_with(std::sync::mpsc::channel)
+        .0
+        .clone();
+    let err_pending = Arc::clone(
+        &app.browser_untracked()
             .visibility
             .cache
-            .preview_errors_pending
-            .swap(false, Ordering::AcqRel)
-        {
-            rune::Tracked::untracked(&self.workspace_panes.browser)
-                .preview_errors
-                .as_ref()
-                .map(|(_, rx)| std::iter::from_fn(|| rx.try_recv().ok()).collect())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        for (tab_id, generation, code) in errs {
-            let gen_ok = self
-                .workspace_panes
-                .browser
-                .preview_bindings
-                .get(&tab_id)
-                .is_some_and(|b| b.generation == generation);
-            if gen_ok {
-                self.workspace_panes.browser.host.set_tab_load_error(tab_id, Some(code));
-                changed = true;
-            }
-        }
-        // Revoke bindings (and immediately close sockets) for closed tabs, local previews, or signed-out servers.
-        let dead_tabs: Vec<u64> = self
-            .workspace_panes
-            .browser
-            .preview_bindings
-            .iter()
-            .filter_map(|(&tab_id, b)| {
-                let live_tab = tab_needs_preview_binding(&self.workspace_panes.browser.host, tab_id);
-                let live_srv = crate::servers::runtime::live_server_for_key(self, &b.server_key).is_some();
-                (!(live_tab && live_srv)).then_some(tab_id)
-            })
-            .collect();
-        for tab_id in dead_tabs {
-            self.revoke_preview_binding(tab_id);
-        }
-        if !self.workspace_panes.browser.host.has_preview_fetches() {
-            return changed;
-        }
-        let err_tx = self
-            .workspace_panes
-            .browser
-            .preview_errors
-            .get_or_insert_with(std::sync::mpsc::channel)
-            .0
-            .clone();
-        let err_pending = Arc::clone(
-            &rune::Tracked::untracked(&self.workspace_panes.browser)
-                .visibility
-                .cache
-                .preview_errors_pending,
+            .preview_errors_pending,
+    );
+    let fetches = app.browser_mut().host.drain_preview_fetches();
+    let responder = app.browser().host.preview_responder();
+    let waker = app.raw_waker();
+    for req in fetches {
+        let spec = app.browser().host
+            .tab(req.tab_id)
+            .and_then(|t| t.preview_spec.clone());
+        let bound = app.browser().preview_bindings
+            .get(&req.tab_id)
+            .filter(|b| b.alive.load(Ordering::Acquire))
+            .map(|b| BoundFetch {
+                server_id: b.server_key.as_str().to_owned(),
+                server: b.server.clone(),
+                generation: b.generation,
+                alive: Arc::clone(&b.alive),
+                abort: b.abort.clone(),
+            });
+        dispatch_preview_fetch(
+            req,
+            spec,
+            bound,
+            responder.clone(),
+            err_tx.clone(),
+            Arc::clone(&err_pending),
+            waker.clone(),
         );
-        let fetches = self.workspace_panes.browser.host.drain_preview_fetches();
-        let responder = self.workspace_panes.browser.host.preview_responder();
-        let waker = (*self.waker).clone();
-        for req in fetches {
-            let spec = self
-                .workspace_panes
-                .browser
-                .host
-                .tab(req.tab_id)
-                .and_then(|t| t.preview_spec.clone());
-            let bound = self
-                .workspace_panes
-                .browser
-                .preview_bindings
-                .get(&req.tab_id)
-                .filter(|b| b.alive.load(Ordering::Acquire))
-                .map(|b| BoundFetch {
-                    server_id: b.server_key.as_str().to_owned(),
-                    server: b.server.clone(),
-                    generation: b.generation,
-                    alive: Arc::clone(&b.alive),
-                    abort: b.abort.clone(),
-                });
-            dispatch_preview_fetch(
-                req,
-                spec,
-                bound,
-                responder.clone(),
-                err_tx.clone(),
-                Arc::clone(&err_pending),
-                waker.clone(),
-            );
-        }
-        true
     }
+    true
 }
 
 fn dispatch_preview_fetch(

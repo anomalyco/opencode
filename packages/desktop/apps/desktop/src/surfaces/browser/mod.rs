@@ -50,8 +50,11 @@ mod rpc_host;
 mod scene;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view;
+mod host_impl;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prompts::BrowserFeature;
+pub(crate) use host_impl::from_session_pane as pane_target;
+#[cfg(not(target_arch = "wasm32"))]
+pub use host_impl::{BrowserFeature, claims_app_shortcut_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub use rpc_host::BrowserRpcFeature;
 
@@ -192,7 +195,7 @@ mod native {
         pub(crate) restored_id_map: HashMap<u64, u64>,
     }
 
-    pub use super::keys::{claims_app_shortcut, claims_app_shortcut_for};
+    use super::keys::claims_app_shortcut;
 
     /// `url` when the default browser can open it: a credential-free `http:` or `https:` page,
     /// not `about:blank`, `chrome:`, `data:`, or embedded credentials.
@@ -764,6 +767,6 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{BrowserPane, PendingDevtools, claims_app_shortcut, claims_app_shortcut_for};
+pub use native::{BrowserPane, PendingDevtools};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::permission_store;

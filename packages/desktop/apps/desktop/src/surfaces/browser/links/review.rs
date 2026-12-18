@@ -2,6 +2,14 @@
 
 mod host;
 
+pub use self::host::{
+    clear_native_app_link_reviews, confirm_app_link_review, dismiss_app_link_review,
+    is_browser_tab_currently_selected_and_open, is_browser_tab_drawn_in_open_pane,
+    note_app_link_pointer, observe_app_link_review_layout, observe_app_link_target_box,
+    observe_app_link_target_text, observe_app_link_window_rect, poll_app_link_reviews,
+    queue_browser_app_link_review, queue_browser_app_link_review_for_tab, sync_app_link_reviews,
+};
+
 use std::time::Duration;
 
 use browser_policy::{AppSchemeAction, AppSchemeSource};

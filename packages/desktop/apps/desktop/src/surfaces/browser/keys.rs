@@ -2,13 +2,22 @@
 //! matching official `packages/gui-plugins/src/browser/keys.ts:34-97` (`pageShortcut`), and in-page
 //! zoom resolution against the active `Bind::Zoom*` bindings.
 
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
-use rune::{Key, KeyContext, KeyEvent, KeyPlatform::Mac, Keybind, StrokeRef, Tx};
-
-use crate::keymap::{
+use opencode_ui::keymap::{
     BROWSER_RELOAD_PAGE, Bind, PluginBind, TERMINAL_NEW, TERMINAL_TOGGLE, overrides,
 };
+use rune::{Key, KeyContext, KeyEvent, KeyPlatform::Mac, Keybind, StrokeRef, Tx};
+
+type ClaimsFn = fn(&KeyEvent, &Tx) -> bool;
+type ChannelFn = fn() -> &'static str;
+
+static HOOKS: OnceLock<(ClaimsFn, ChannelFn)> = OnceLock::new();
+
+/// Registers the host shell's browser shortcut predicate and build-channel lookup once at startup.
+pub fn configure(claims_from_browser: ClaimsFn, build_channel: ChannelFn) {
+    let _ = HOOKS.set((claims_from_browser, build_channel));
+}
 
 /// Resolves in-page browser zoom direction (`1` in, `-1` out, `0` reset) from the active
 /// `Bind::Zoom*` keymap entries so user overrides and `"none"` unbinds apply inside focused pages.
@@ -52,15 +61,6 @@ fn matches_override_or_default(id: &str, default: &Keybind, ev: &KeyEvent, tx: &
     }
 }
 
-/// Like [`claims_app_shortcut`], also claiming non-modifier continuation strokes while `s`'s own
-/// multi-stroke chord machine is pending.
-pub fn claims_app_shortcut_for(s: &crate::App, ev: &KeyEvent, tx: &Tx) -> bool {
-    if matches!(ev.key, Key::Modifier { .. }) {
-        return false;
-    }
-    crate::key_sequence::is_pending(s) || claims_app_shortcut(ev, tx)
-}
-
 pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
     if matches!(ev.key, Key::Modifier { .. }) {
         return false;
@@ -77,7 +77,7 @@ pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
     if ev.key == Key::Function(6) && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
         return true;
     }
-    if crate::shortcuts::claims_from_browser(ev, tx) {
+    if HOOKS.get().is_some_and(|(claims, _)| claims(ev, tx)) {
         return true;
     }
     let m = ev.mods;
@@ -118,7 +118,8 @@ fn matches_chord_override(ev: &KeyEvent, tx: &Tx) -> bool {
 }
 
 fn matches_default_command(ev: &KeyEvent, tx: &Tx) -> bool {
-    let is_dev = !matches!(crate::updater::build_channel(), "stable" | "prod" | "latest" | "beta");
+    let channel = HOOKS.get().map_or("stable", |(_, ch)| ch());
+    let is_dev = !matches!(channel, "stable" | "prod" | "latest" | "beta");
     DEFAULT_COMMANDS.iter().any(|cmd| {
         (!cmd.dev_only || is_dev)
             && overrides::bindings(cmd.id).is_none()
