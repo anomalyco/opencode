@@ -633,9 +633,10 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
             split,
             scope: &code_wrap.scope,
         });
+        // Offset reply headings under the session h1 and turn h2 without altering typography.
         let md = configure_markdown_offset::<S>(
             p,
-            base,
+            base.heading_level_offset(2),
             MarkdownExtras {
                 style,
                 highlights,
