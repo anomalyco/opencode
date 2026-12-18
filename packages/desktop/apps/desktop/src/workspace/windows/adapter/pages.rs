@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
 use crate::App;
 
 /// Removes any cached `Pages` weak handles for window `id` (on re-registration or removal).
