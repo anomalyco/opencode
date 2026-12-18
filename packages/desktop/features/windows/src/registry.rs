@@ -36,7 +36,7 @@ pub enum Kind {
 }
 
 /// Deterministic 64-bit FNV-1a hash of `bytes` for stable per-server browser window and cache keys.
-pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf29ce484222325;
     const PRIME: u64 = 0x100000001b3;
     let mut hash = OFFSET_BASIS;
@@ -58,7 +58,7 @@ fn first_saved_id() -> (String, bool) {
 /// - Browser (`wasm32`): per-tab `sessionStorage`-backed `browser.<fnv1a64>.<sub8>` ID seeded from
 ///   the server's last active window snapshot so sibling tabs never clobber each other; fixtures
 ///   and demos stay unsaved.
-pub(super) fn initial_window_id() -> (String, bool) {
+pub fn initial_window_id() -> (String, bool) {
     #[cfg(target_arch = "wasm32")]
     if let Some(canonical) = host::web_initial_server_base() {
         return (store_impl::web_tab_window_id(&canonical), false);
@@ -180,13 +180,13 @@ thread_local! {
 /// Current monotonic focus counter (bumped whenever any window focuses or registers).
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-pub(super) fn focus_gen() -> u64 {
+pub fn focus_gen() -> u64 {
     FOCUSES.with(Cell::get)
 }
 
 /// Records saved window `id` as opening before `register` runs (touches only `OPENING`).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn note_opening(id: &str) {
+pub fn note_opening(id: &str) {
     if id.is_empty() {
         return;
     }
@@ -202,7 +202,7 @@ pub(super) fn note_opening(id: &str) {
 
 /// Attaches the live `WindowHandle` for an in-flight saved window, clearing it if already closed or open.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn attach_opening_handle(id: &str, handle: WindowHandle) {
+pub fn attach_opening_handle(id: &str, handle: WindowHandle) {
     if id.is_empty() {
         return;
     }
@@ -303,13 +303,13 @@ pub(super) fn active_or_pending_ids() -> Vec<String> {
 /// Whether any window other than `exclude_id` is open, opening, kept for relaunch, or deferred at launch.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn has_other_windows(_exclude_id: &str) -> bool {
+pub fn has_other_windows(_exclude_id: &str) -> bool {
     false
 }
 
 /// Whether any window other than `exclude_id` is open, opening, kept for relaunch, or deferred at launch.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn has_other_windows(exclude_id: &str) -> bool {
+pub fn has_other_windows(exclude_id: &str) -> bool {
     active_or_pending_ids().iter().any(|id| id.as_str() != exclude_id)
 }
 
@@ -347,7 +347,7 @@ pub(super) fn step_pre_reg_id(id: &str, event: PreRegEvent) -> PreRegEffect {
 
 /// Window `id` is on screen: other windows can reach it from now on.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn register(id: &str, handle: WindowHandle, mut life: life::Life) {
+pub fn register(id: &str, handle: WindowHandle, mut life: life::Life) {
     clear_opening(id);
     let pre = step_pre_reg_id(id, PreRegEvent::Registered { life });
     let promoted = pre == PreRegEffect::PromoteOnRegister;
@@ -412,7 +412,7 @@ pub(super) fn open_handle(id: &str) -> Option<WindowHandle> {
 
 /// Whether `id` is registered as a live open window (excludes closed `Life::Kept` records).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn is_live_open(id: &str) -> bool {
+pub fn is_live_open(id: &str) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|w| w.id == id && w.life != life::Life::Kept))
 }
 
@@ -468,7 +468,7 @@ pub(super) fn front_other_saved_id(exclude_id: &str) -> Option<String> {
 
 /// Native handle of the live popped-out Settings window, if one is open.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn settings_window_handle() -> Option<WindowHandle> {
+pub fn settings_window_handle() -> Option<WindowHandle> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -479,7 +479,7 @@ pub(super) fn settings_window_handle() -> Option<WindowHandle> {
 
 /// Metadata entries for every live saved window whose id is not in `skip`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn saved_window_entries(skip: &[&str]) -> Vec<SavedWindowEntry> {
+pub fn saved_window_entries(skip: &[&str]) -> Vec<SavedWindowEntry> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -496,7 +496,7 @@ pub(super) fn saved_window_entries(skip: &[&str]) -> Vec<SavedWindowEntry> {
 
 /// Ids of every live window (excluding `Life::Kept`) other than `exclude_id`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn other_live_window_ids(exclude_id: &str) -> Vec<String> {
+pub fn other_live_window_ids(exclude_id: &str) -> Vec<String> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -508,7 +508,7 @@ pub(super) fn other_live_window_ids(exclude_id: &str) -> Vec<String> {
 
 /// Updates the cached tab-strip rect (in window points) for `id`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn set_strip(id: &str, strip: Option<[f32; 4]>) {
+pub fn set_strip(id: &str, strip: Option<[f32; 4]>) {
     OPEN.with(|o| o.borrow_mut().iter_mut().filter(|w| w.id == id).for_each(|w| w.strip = strip));
 }
 
@@ -524,7 +524,7 @@ fn focused(id: &str) {
 
 /// Records whether window `id` currently holds OS focus (`on_focus`).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn set_focused(id: &str, has_focus: bool) {
+pub fn set_focused(id: &str, has_focus: bool) {
     if has_focus {
         focused(id);
     }
@@ -544,7 +544,7 @@ fn any_focused() -> bool {
 /// visibility and `document.hasFocus()` on web). On Linux, `rune_notify::app_focused()` always
 /// returns `false` because Wayland has no process-wide foreground query, so we read the focus
 /// state tracked from each window's `on_focus` events.
-pub(super) fn app_focused(host: &dyn WindowsHost) -> bool {
+pub fn app_focused(host: &dyn WindowsHost) -> bool {
     #[cfg(target_os = "linux")]
     {
         let win = host.window_snapshot();
@@ -578,7 +578,7 @@ pub(super) fn is_torn(id: &str, local_life: life::Life) -> bool {
 /// without modifying `PRE_REG` to `PendingKept` if the preview is already closed or failed before
 /// registration, so the source window keeps its tab intact.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn keep_torn(id: &str, handle: &WindowHandle) -> bool {
+pub fn keep_torn(id: &str, handle: &WindowHandle) -> bool {
     if handle.is_closed() {
         step_pre_reg_id(id, PreRegEvent::Promote { handle_closed: true });
         return false;
@@ -677,7 +677,7 @@ pub(super) fn life(id: &str, event: life::LifeEvent) -> life::LifeEffect {
 /// its close (`Life::Kept`: the last window's close button or Alt+F4, which the app's quit
 /// follows), spawned in-flight windows, and deferred launch windows still queued in `open::REST`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn saved_ids() -> Vec<String> {
+pub fn saved_ids() -> Vec<String> {
     // Snapshot `REST` before `OPENING` (via `pending_saved_ids`) so a `REST -> OPENING` handoff is
     // never missed, without holding both locks or crossing into `PRE_REG`/`OPEN`.
     let rest = host::rest_ids();
@@ -720,7 +720,7 @@ pub(super) fn close_settings_window() {
 
 /// The most recently focused open main window (`Life::Open`): its id and native handle.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn focused_main() -> Option<(String, WindowHandle)> {
+pub fn focused_main() -> Option<(String, WindowHandle)> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -733,7 +733,7 @@ pub(super) fn focused_main() -> Option<(String, WindowHandle)> {
 /// Any live window's id (preferring the focused main window), used for process-wide quit consent
 /// requests such as update restarts.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn any_live_window_id() -> Option<String> {
+pub fn any_live_window_id() -> Option<String> {
     focused_main().map(|(id, _)| id).or_else(|| {
         OPEN.with(|o| o.borrow().iter().find(|w| w.life != life::Life::Kept).map(|w| w.id.clone()))
     })
@@ -742,7 +742,7 @@ pub(super) fn any_live_window_id() -> Option<String> {
 /// The window's view scale (`device_scale`) before or outside `view`: its live OS window's
 /// `scale_factor` (including a second monitor or after a monitor move), else the display it opened
 /// on (Wayland, or before `on_created`), else `--scale` (headless).
-pub(super) fn view_scale(host: &dyn WindowsHost) -> f32 {
+pub fn view_scale(host: &dyn WindowsHost) -> f32 {
     let snap = host.window_snapshot();
     let win = open_handle(snap.id)
         .and_then(|h| h.scale().map(|s| s as f32))

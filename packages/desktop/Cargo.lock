@@ -1040,6 +1040,7 @@ dependencies = [
  "opencode-feature-timeline-extras",
  "opencode-feature-tips",
  "opencode-feature-updater",
+ "opencode-feature-windows",
  "opencode-feature-workspace-tools",
  "opencode-i18n",
  "opencode-kernel",
@@ -1652,6 +1653,27 @@ dependencies = [
  "ureq",
  "url",
  "win-install",
+]
+
+[[package]]
+name = "opencode-feature-windows"
+version = "0.0.1"
+dependencies = [
+ "js-sys",
+ "opencode-i18n",
+ "opencode-kit",
+ "opencode-platform",
+ "opencode-runtime",
+ "opencode-servers",
+ "opencode-storage",
+ "rune",
+ "rune-notify",
+ "serde",
+ "serde_json",
+ "session-view",
+ "url",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
