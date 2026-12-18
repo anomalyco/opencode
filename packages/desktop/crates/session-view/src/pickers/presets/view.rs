@@ -124,6 +124,11 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     }
     let button = crate::composer::ghost_with(p, Kind::Model.key(), words, chevron, open);
     let mut button = crate::pickers::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
+        .has_popup(if s.picker_uses_drawer(Kind::Model) {
+            rune::HasPopup::Dialog
+        } else {
+            rune::HasPopup::Menu
+        })
         .expanded(open)
         .motion(Spring::NONE)
         .preserve_focus_on_press(true);

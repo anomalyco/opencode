@@ -327,7 +327,6 @@ pub fn file_actions(s: &App, p: &Pal, session: &str, file: session_view::Changed
         .role("button")
         .label(format!("{title}: {path}"))
         .help(title)
-        .has_popup(rune::HasPopup::Menu)
         .focusable(true)
         .focus_default(p)
         .size(24.0, 24.0)

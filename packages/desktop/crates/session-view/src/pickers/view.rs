@@ -383,7 +383,13 @@ fn wrap_button_face(
     button: El,
 ) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
-    let mut button = apply_trigger_label(button, kind.choose_label(), current).motion(Spring::NONE);
+    let mut button = apply_trigger_label(button, kind.choose_label(), current)
+        .has_popup(if kind == Kind::Model || uses_drawer {
+            rune::HasPopup::Dialog
+        } else {
+            rune::HasPopup::Menu
+        })
+        .motion(Spring::NONE);
     if kind != Kind::Model {
         button = button.expanded(open_here);
     }
@@ -423,9 +429,14 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) ->
 }
 
 #[inline(never)]
-fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
+fn agent_icon_face(p: &Pal, name: &str, open_here: bool, uses_drawer: bool) -> El {
     let choose = opencode_i18n::t!("ui.promptInput.chooseAgent");
     let b = apply_trigger_label(el().key(Kind::Agent.key()).role("button"), choose, name)
+        .has_popup(if uses_drawer {
+            rune::HasPopup::Dialog
+        } else {
+            rune::HasPopup::Menu
+        })
         .expanded(open_here)
         .size(28.0, 28.0)
         .radius(6.0)
@@ -450,7 +461,7 @@ fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
 /// The agent's picker folded to its mark; it still opens the agent list.
 pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
     let open_here = s.pickers().open() == Some(Kind::Agent);
-    agent_icon_face(p, name, open_here)
+    agent_icon_face(p, name, open_here, s.picker_uses_drawer(Kind::Agent))
         .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
 }
 
