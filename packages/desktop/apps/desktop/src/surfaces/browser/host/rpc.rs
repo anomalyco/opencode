@@ -46,7 +46,7 @@ pub trait BrowserRpcHost: BrowserSurfaceHost {
     // --- Express control-event subscription ---
 
     fn clear_express_subscription(&mut self);
-    fn poll_express_frames(&mut self) -> Vec<Value>;
+    fn poll_express_frames(&mut self) -> Option<Vec<Value>>;
 
     // --- Multi-server active + parked runtime queries ---
 

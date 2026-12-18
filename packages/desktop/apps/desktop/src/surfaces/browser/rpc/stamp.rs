@@ -11,10 +11,11 @@ use super::super::host::BrowserRpcHost;
 use super::workers::connected_bases_version;
 use super::BrowserRpcState;
 
+pub(crate) use poll::{cert_epochs, is_quiet_settled_poll, next_due_clock};
 pub(super) use poll::{
-    carry_forward_cdp_rpc_ver, cert_epochs, clear_browser_rpc_on_screen_for_deferred_route,
-    clear_browser_rpc_peeked_worker_msgs, finish_step4, is_dormant_poll, is_quiet_settled_poll,
-    next_due_clock, route_defer_eligible, step4_pre, step4_quiet, tabs_sync_stamp,
+    carry_forward_cdp_rpc_ver, clear_browser_rpc_on_screen_for_deferred_route,
+    clear_browser_rpc_peeked_worker_msgs, finish_step4, is_dormant_poll, route_defer_eligible,
+    step4_pre, step4_quiet, tabs_sync_stamp,
 };
 
 /// Bit in [`ReconcileStamp::flags`] tracking `active_sync_synced`.

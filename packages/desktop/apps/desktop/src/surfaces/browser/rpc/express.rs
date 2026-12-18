@@ -20,11 +20,14 @@ pub fn poll(s: &mut dyn BrowserRpcHost) {
         clear(s);
         return;
     }
-    let frames = s.poll_express_frames();
+    let Some(frames) = s.poll_express_frames() else {
+        return;
+    };
+    let active = s.active_server();
     if frames.is_empty() {
         return;
     }
-    let key = s.active_server().clone();
+    let key = active.clone();
     for data in &frames {
         super::on_control_event(s, &key, data);
     }
