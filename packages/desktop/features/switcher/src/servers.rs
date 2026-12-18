@@ -18,6 +18,7 @@ use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::upsert_latest;
 use rune::Tx;
 
@@ -289,10 +290,11 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     if remotes.is_empty() {
         return Vec::new();
     }
-    let needle = q.trim().to_lowercase();
+    let trimmed = q.trim();
+    let query = LowerQuery::new(trimmed);
     let exact_id = crate::parse_session_id(q);
-    let untitled = if needle.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
-    let limit = (if needle.is_empty() { RECENT_SESSIONS } else { MATCHES }).saturating_mul(remotes.len());
+    let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
+    let limit = (if trimmed.is_empty() { RECENT_SESSIONS } else { MATCHES }).saturating_mul(remotes.len());
     // Match only title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`),
     // borrowing `single_line_title` so non-matching rows never allocate titles or look up projects.
     let keep = |s: &SessionInfo| {
@@ -300,12 +302,12 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
         if !(listed.has(s.is_archived()) || exact) {
             return false;
         }
-        if needle.is_empty() {
+        if trimmed.is_empty() {
             return !is_automation(&s.title);
         }
         exact
-            || contains_fold(&opencode_ui::style::single_line_title(&s.title, untitled), &needle)
-            || contains_fold(s.id.as_str(), &needle)
+            || query.matches(&opencode_ui::style::single_line_title(&s.title, untitled))
+            || query.matches(s.id.as_str())
     };
     let cmp = |a: &(i64, &SessionInfo), b: &(i64, &SessionInfo)| b.0.cmp(&a.0).then_with(|| a.1.id.as_str().cmp(b.1.id.as_str()));
     let mut out = Vec::new();
@@ -559,17 +561,4 @@ fn project_of<'r>(
         map.get(ses.project.as_str()).copied()
     });
     (project.map(|p| p.id.clone()).unwrap_or_default(), project_or_dir(project, &ses.directory))
-}
-
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        hay.as_bytes()
-            .windows(needle_lower.len())
-            .any(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
-    } else {
-        hay.to_lowercase().contains(needle_lower)
-    }
 }
