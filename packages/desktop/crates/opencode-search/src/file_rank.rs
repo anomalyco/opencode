@@ -118,28 +118,94 @@ pub fn rank_file_query(paths: &[String], query: &str) -> Vec<String> {
     rank_file_query_with(paths, query, compare_names_natural)
 }
 
+/// [`rank_file_query`] capped to the highest-ranked `limit` paths without sorting or cloning
+/// matches past the cutoff.
+pub fn rank_file_query_top_k(paths: &[String], query: &str, limit: usize) -> Vec<String> {
+    rank_file_query_top_k_with(paths, query, limit, compare_names_natural)
+}
+
 /// [`rank_file_query`] with a caller-supplied tie-breaker (for example OS locale collation).
 pub fn rank_file_query_with(
     paths: &[String],
     query: &str,
+    tie_break: impl FnMut(&str, &str) -> Ordering,
+) -> Vec<String> {
+    rank_file_query_top_k_with(paths, query, usize::MAX, tie_break)
+}
+
+/// [`rank_file_query_with`] capped to the highest-ranked `limit` paths, preserving the exact
+/// prefix of [`rank_file_query_with`] while skipping full sorting and cloning past `limit`.
+pub fn rank_file_query_top_k_with(
+    paths: &[String],
+    query: &str,
+    limit: usize,
     mut tie_break: impl FnMut(&str, &str) -> Ordering,
 ) -> Vec<String> {
+    if limit == 0 || paths.is_empty() {
+        return Vec::new();
+    }
     let (clean, _) = parse_path_and_line(query);
     let needle = clean.trim().to_lowercase();
     if needle.is_empty() {
-        return paths.to_vec();
+        return paths[..paths.len().min(limit)].to_vec();
     }
     let mut scored: Vec<(i32, usize, &String)> = paths
         .iter()
         .enumerate()
         .filter_map(|(idx, p)| score_path(p, &needle).map(|sc| (sc, idx, p)))
         .collect();
-    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| tie_break(a.2, b.2)).then_with(|| a.1.cmp(&b.1)));
+    // Each entry carries its distinct input index `a.1`, so `cmp_scored` is a total order when
+    // `tie_break` is a strict weak ordering; selecting `limit` first preserves the exact
+    // top-`limit` prefix without sorting or cloning the discarded tail.
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, |a, b| cmp_scored(a, b, &mut tie_break));
+        scored.truncate(limit);
+    }
+    scored.sort_unstable_by(|a, b| cmp_scored(a, b, &mut tie_break));
     scored.into_iter().map(|(_, _, p)| p.clone()).collect()
 }
 
+#[inline]
+fn cmp_scored(
+    a: &(i32, usize, &String),
+    b: &(i32, usize, &String),
+    tie_break: &mut impl FnMut(&str, &str) -> Ordering,
+) -> Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| tie_break(a.2.as_str(), b.2.as_str()))
+        .then_with(|| a.1.cmp(&b.1))
+}
+
 fn contains_ascii_lower(hay: &[u8], needle_lower: &[u8]) -> bool {
-    needle_lower.is_empty() || hay.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
+    let Some((&first, tail)) = needle_lower.split_first() else {
+        return true;
+    };
+    if needle_lower.len() > hay.len() {
+        return false;
+    }
+    let lower = first.to_ascii_lowercase();
+    let upper = first.to_ascii_uppercase();
+    let end = hay.len() - tail.len();
+    let mut from = 0;
+    while from < end {
+        let found = if upper == lower {
+            memchr::memchr(lower, &hay[from..end])
+        } else {
+            memchr::memchr2(lower, upper, &hay[from..end])
+        };
+        let Some(rel) = found else {
+            return false;
+        };
+        if tail.is_empty() {
+            return true;
+        }
+        let next = from + rel + 1;
+        if hay[next..next + tail.len()].eq_ignore_ascii_case(tail) {
+            return true;
+        }
+        from = next;
+    }
+    false
 }
 
 /// Scores `path` against a pre-lowercased `needle_lower`: exact basename match > basename prefix >
@@ -166,6 +232,11 @@ pub fn score_path(path: &str, needle_lower: &str) -> Option<i32> {
             bytes.find(|&hc| hc.to_ascii_lowercase() == nc)?;
         }
         return Some(200 - path.len() as i32);
+    }
+    if path.is_ascii() {
+        // ASCII paths lowercase strictly to non-uppercase ASCII, so a non-ASCII or uppercase
+        // `needle_lower` cannot match; skip allocating `path.to_lowercase()`.
+        return None;
     }
     let hay = path.to_lowercase();
     let base = basename(&hay);
