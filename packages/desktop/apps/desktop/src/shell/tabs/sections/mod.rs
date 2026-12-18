@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayKind, OverlayRegistration, Slot};
 use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
+use rustc_hash::FxHashSet;
 
 pub use model::{Doc, Drop, Entry, Laid, Section};
 pub use ops::{
@@ -32,6 +33,7 @@ pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 
 use crate::App;
 use crate::tabs::Tab;
+use crate::tabs::pins::{self, PinItem, PinsDoc};
 
 /// A window's sections, its selection, the name being edited and the drag.
 #[derive(Default)]
@@ -271,15 +273,57 @@ pub fn in_recent(s: &App) -> bool {
     s.nav_surface() == crate::tabs::actions::NavSurface::Sessions
 }
 
+/// Borrowed pin lookup over `pins::PINS`: reads the reactive slot at most once on the first
+/// non-draft tab, skips allocation when empty or tiny, and indexes into a set for larger lists.
+enum Pinned<'a> {
+    Unloaded,
+    Empty,
+    Scan(&'a PinsDoc),
+    Set(FxHashSet<(&'a str, &'a str)>),
+}
+
+impl<'a> Pinned<'a> {
+    fn holds(&mut self, s: &'a App, tab: &Tab) -> bool {
+        if tab.is_draft() {
+            return false;
+        }
+        if matches!(self, Self::Unloaded) {
+            let doc = &pins::state(s).doc;
+            let count: usize = doc.items.iter().map(|item| match item {
+                PinItem::Session(_) => 1,
+                PinItem::Group(g) => g.sessions.len(),
+            }).sum();
+            *self = if count == 0 {
+                Self::Empty
+            } else if count <= 8 || rune::Tracked::untracked(&s.tabs).len() <= 4 {
+                Self::Scan(doc)
+            } else {
+                let mut set = FxHashSet::with_capacity_and_hasher(count, Default::default());
+                for r in doc.refs() {
+                    set.insert((r.server.as_str(), r.session_id.as_str()));
+                }
+                Self::Set(set)
+            };
+        }
+        match &*self {
+            Self::Unloaded | Self::Empty => false,
+            Self::Scan(doc) => doc.is_pinned_on(&tab.server, &tab.id),
+            Self::Set(set) => set.contains(&(tab.server.as_str(), tab.id.as_str())),
+        }
+    }
+}
+
 /// Every open unpinned tab's uid in tab order, including `STRIP_MOTION.coming` and hidden-server
 /// tabs so canonicalizing `Doc` and `s.tabs` never drops or displaces them.
 pub(crate) fn unpinned_uids(s: &App) -> Vec<String> {
-    s.tabs.iter().filter(|t| !crate::tabs::pins::holds(s, t)).map(Tab::uid).collect()
+    let mut pinned = Pinned::Unloaded;
+    s.tabs.iter().filter(|t| !pinned.holds(s, t)).map(Tab::uid).collect()
 }
 
 /// The tabs the list shows (a pinned one is in the pinned area): index and uid.
 pub fn shown(s: &App) -> Vec<(usize, String)> {
-    s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
+    let mut pinned = Pinned::Unloaded;
+    s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !pinned.holds(s, t)).map(|(i, t)| (i, t.uid())).collect()
 }
 
 pub fn laid(s: &App) -> Laid {
@@ -346,11 +390,12 @@ pub fn next_visible_after_closing(s: &App, uid: &str) -> Option<String> {
 
 /// Every open unpinned tab in section-canonical order, folded, `coming`, and hidden-server ones included.
 pub(crate) fn listed_uids(s: &App) -> Vec<String> {
+    let mut pinned = Pinned::Unloaded;
     let unpinned: Vec<(usize, String)> = s
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| !crate::tabs::pins::holds(s, t))
+        .filter(|(_, t)| !pinned.holds(s, t))
         .map(|(i, t)| (i, t.uid()))
         .collect();
     lay_in(s, &unpinned).all().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect()
