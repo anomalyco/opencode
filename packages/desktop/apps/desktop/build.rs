@@ -194,7 +194,7 @@ fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
 }
 
 /// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), parsed from
-/// `[workspace.dependencies]` in the workspace `Cargo.toml` without `toml_edit` so exported
+/// `[workspace.dependencies]` in the workspace `Cargo.toml` without `rune-toml` so exported
 /// `rune.perf.v1` traces stay in sync with the pinned Rune commit and `.psbc` cache keys
 /// invalidate on pin bumps even when `embed-plugins` is disabled.
 fn embed_rune_pin_commit(manifest_dir: &std::path::Path) -> Option<String> {

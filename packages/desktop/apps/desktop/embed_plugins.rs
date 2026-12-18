@@ -25,6 +25,39 @@ fn fnv1a_128_field(h: &mut u128, bytes: &[u8]) {
     }
 }
 
+fn toml_to_json(mut value: rune_toml::Value) -> Result<serde_json::Value, String> {
+    // `rune_toml::Value` implements iterative `Drop`, so move payloads out via `&mut`.
+    match &mut value {
+        rune_toml::Value::String(s) => Ok(serde_json::Value::String(std::mem::take(s))),
+        rune_toml::Value::Integer(n) => Ok(serde_json::Value::Number((*n).into())),
+        rune_toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| "non-finite float in manifest".to_owned()),
+        rune_toml::Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
+        rune_toml::Value::Datetime(_) => Err("unexpected datetime in manifest".to_owned()),
+        rune_toml::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.drain(..) {
+                out.push(toml_to_json(item)?);
+            }
+            Ok(serde_json::Value::Array(out))
+        }
+        rune_toml::Value::Table(entries) => {
+            let mut out = serde_json::Map::with_capacity(entries.len());
+            for (key, val) in entries.drain(..) {
+                out.insert(key, toml_to_json(val)?);
+            }
+            Ok(serde_json::Value::Object(out))
+        }
+    }
+}
+
+fn parse_manifest(src: &str) -> Result<opencode_plugin_spec::Manifest, String> {
+    let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
+    let json = toml_to_json(value)?;
+    serde_json::from_value(json).map_err(|e| e.to_string())
+}
+
 /// Computes a compiler identity combining the pinned `anomalyco/rune` revision with a probe `.psbc`
 /// module (whose header encodes `PSBC` magic, format version, and `bytecode_format_id()`, and whose
 /// body reflects `rune-psychoscript`'s transform/codegen). Returns `None` when the Rune pin is
@@ -183,7 +216,7 @@ fn embed_js_plugins(
         println!("cargo:rerun-if-changed={}", toml.display());
         let manifest_src = std::fs::read_to_string(&toml)
             .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
-        let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
+        let manifest = parse_manifest(&manifest_src)
             .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
         if wasm
             && !manifest.os.is_empty()
@@ -316,8 +349,8 @@ fn embed_js_plugins(
         writeln!(code, "    ({:?}, &[", bundle.id).ok();
         for (rel, path) in &bundle.files {
             // `plugin.toml` was already watched above and is replaced with its build-time
-            // serialized `plugin.manifest.json` on all targets so startup avoids `toml_edit`
-            // parsing (and `wasm32` omits `toml_edit` / `winnow` entirely).
+            // serialized `plugin.manifest.json` on all targets so startup avoids `rune-toml`
+            // parsing (and `wasm32` omits `rune-toml` entirely).
             if rel == "plugin.toml" {
                 continue;
             }

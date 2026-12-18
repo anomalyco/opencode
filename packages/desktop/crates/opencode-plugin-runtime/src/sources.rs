@@ -78,7 +78,7 @@ pub struct Found {
 }
 
 /// Build-time JSON form of `plugin.toml` embedded for built-in plugins so startup avoids
-/// `toml_edit` parsing on native targets (and `wasm32` omits `toml_edit` / `winnow` entirely).
+/// `rune-toml` parsing on native targets (and `wasm32` omits `rune-toml` entirely).
 pub const MANIFEST_JSON: &str = "plugin.manifest.json";
 
 fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
@@ -108,10 +108,40 @@ fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
     Ok(m)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_to_json(mut value: rune_toml::Value) -> Result<serde_json::Value, String> {
+    // `rune_toml::Value` implements iterative `Drop`, so move payloads out via `&mut`.
+    match &mut value {
+        rune_toml::Value::String(s) => Ok(serde_json::Value::String(std::mem::take(s))),
+        rune_toml::Value::Integer(n) => Ok(serde_json::Value::Number((*n).into())),
+        rune_toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .ok_or_else(|| "non-finite float in manifest".to_owned()),
+        rune_toml::Value::Bool(b) => Ok(serde_json::Value::Bool(*b)),
+        rune_toml::Value::Datetime(_) => Err("unexpected datetime in manifest".to_owned()),
+        rune_toml::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.drain(..) {
+                out.push(toml_to_json(item)?);
+            }
+            Ok(serde_json::Value::Array(out))
+        }
+        rune_toml::Value::Table(entries) => {
+            let mut out = serde_json::Map::with_capacity(entries.len());
+            for (key, val) in entries.drain(..) {
+                out.insert(key, toml_to_json(val)?);
+            }
+            Ok(serde_json::Value::Object(out))
+        }
+    }
+}
+
 /// Reads and checks a TOML manifest against the contract this host implements.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse(src: &str) -> Result<Manifest, String> {
-    let m: Manifest = toml_edit::de::from_str(src).map_err(|e| e.message().to_owned())?;
+    let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
+    let json = toml_to_json(value)?;
+    let m: Manifest = serde_json::from_value(json).map_err(|e| e.to_string())?;
     validate_manifest(m)
 }
 
