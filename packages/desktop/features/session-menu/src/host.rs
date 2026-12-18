@@ -120,6 +120,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn stage_active(&self) -> bool {
         false
     }
+    /// Whether the window is in narrow layout (inline header/tab rename fields are unmounted).
+    fn is_narrow(&self) -> bool {
+        false
+    }
 
     /// Server key the window is currently checked out on.
     fn active_server(&self) -> ServerKey {
