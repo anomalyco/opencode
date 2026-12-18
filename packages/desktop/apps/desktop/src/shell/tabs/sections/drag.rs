@@ -396,9 +396,15 @@ fn update_section_drag(spec: SectionDragSpec, raw_dy: f32, viewport: Option<[f32
     model::place_section(&mut end_items, &id, items.len() - 1);
     let last_top = model::measure(&end_items, end).visual_block_span(&id, end).map_or(before.total_h - sec_h, |s| s[0]).max(REACH);
     let (dy, hit_dy) = clamp_drag_dy(own[0], raw_dy, REACH, last_top, viewport, |vt, vb| sec_h.min((vb - vt - HEAD_H).max(HEAD_H)), reduced_motion);
-    // Project groups stay below a person's sections, in name order.
-    let limit = items.iter().rposition(|it| !matches!(it, Item::Section(s) if model::is_group(&s.id))).unwrap_or(0);
-    let slot = |dy: f32| section_slot(&before, end, from, own, dy).min(limit);
+    // Project groups stay below a person's sections: a section moves among the sections, a
+    // group among the groups.
+    let grouped = |it: &Item| matches!(it, Item::Section(s) if model::is_group(&s.id));
+    let (lo, hi) = if model::is_group(&id) {
+        (items.iter().position(grouped).unwrap_or(from), items.len() - 1)
+    } else {
+        (0, items.iter().rposition(|it| !grouped(it)).unwrap_or(0))
+    };
+    let slot = |dy: f32| section_slot(&before, end, from, own, dy).clamp(lo, hi.max(lo));
     let next_raw = slot(hit_dy);
     let raw_to = if next_raw != prev_raw
         && (slot(hit_dy - HYST) == prev_raw
