@@ -153,6 +153,14 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
     PreparedMentions { ranges, rewritten: Some(out), tips }
 }
 
+/// Bucketed timeline viewport width for `MarkdownStyle::text_width` inside user bubbles with
+/// code blocks or table pipes, keeping narrow-pane table and code-overflow sizing accurate
+/// without subscribing ordinary bubbles to pane resize drags.
+pub(crate) fn block_viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
+    let sid = (!session.is_empty()).then_some(session);
+    crate::genui::block_width_for(s, sid) + crate::style::sides()
+}
+
 fn memo_aux_with<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -189,6 +197,9 @@ fn memo_aux_with<S: TimelineHost>(
     }
     if scan.has_math() {
         super::row_height::math_row_version_tracked(row_key).hash(&mut h);
+    }
+    if scan.needs_block_width() {
+        block_viewport(s, session).to_bits().hash(&mut h);
     }
     h.finish().max(1)
 }
