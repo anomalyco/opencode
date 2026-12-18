@@ -120,7 +120,10 @@ impl<S: 'static> CodeViewer<S> {
         st.scroll.begin_build(overflow_w, pad_r, v_over, sticky_x);
         let path: Rc<str> = Rc::from(st.path());
         let a11y_active = opencode_ui::style::a11y_active();
-        let inner = Rc::new(Inner { look, pal: *p, v: self, sticky_x, path, a11y_active });
+        let (notes_version, quiet, pose_quiet) = self.notes.as_deref().map_or((0, false, true), |n| {
+            (n.version(s, &path), n.plus_quiet_on(s, &path), n.pose_quiet(s, &path))
+        });
+        let inner = Rc::new(Inner { look, pal: *p, v: self, sticky_x, path, a11y_active, notes_version, quiet, pose_quiet });
         let rows_get = inner.v.get.clone();
         let rows_mut = inner.v.get_mut.clone();
         let mut list = col()
@@ -168,13 +171,7 @@ impl<S: 'static> CodeViewer<S> {
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
         let view_get = inner.v.get.clone();
         let view_mut = inner.v.get_mut.clone();
-        let pose = inner.v.pose.certify(st, || {
-            inner
-                .v
-                .notes
-                .as_ref()
-                .is_none_or(|n| n.pose_quiet(s, st.path()))
-        });
+        let pose = inner.v.pose.certify(st, || inner.pose_quiet);
         let root = wrap_scroll(
             root_key, scroll_key, wrap, gutter_w, p, bar, list, view_get, view_mut, pose,
         );
@@ -486,6 +483,9 @@ struct Inner<S> {
     sticky_x: bool,
     path: Rc<str>,
     a11y_active: bool,
+    notes_version: u64,
+    quiet: bool,
+    pose_quiet: bool,
 }
 
 impl<S: 'static> Inner<S> {
@@ -552,12 +552,9 @@ impl<S: 'static> Inner<S> {
                 }
             }
         }
-        if can_coalesce
-            && let Some(notes) = &self.v.notes
-            && !notes.pose_quiet(s, &self.path)
-        {
+        if can_coalesce && !self.pose_quiet && let Some(notes) = &self.v.notes {
             for i in first..last {
-                if !notes.annotations(s, &self.pal, &self.path, Side::New, (i + 1) as u32).is_empty() {
+                if notes.has_annotations(s, &self.pal, &self.path, Side::New, (i + 1) as u32) {
                     can_coalesce = false;
                     break;
                 }
@@ -604,11 +601,10 @@ impl<S: 'static> Inner<S> {
         }
         // A commented line shows as selected (`[data-comment-selected]`, session-ui
         // `pierre/index.ts:180-196`).
-        // Rows build as they lay out, from the state then: the comments are read here.
-        let notes_version = self.v.notes.as_ref().map_or(0, |notes| notes.version(s, &self.path));
+        // Per-file `(notes_version, quiet)` come from `CodeViewer::build`; per-line flags run here.
+        let (notes_version, quiet) = (self.notes_version, self.quiet);
         let commented = self.v.notes.as_ref().is_some_and(|notes| notes.commented(s, &self.path, Side::New, n));
         let selected = st.selection().is_some_and(|sel| sel.contains(n)) || commented;
-        let quiet = self.v.notes.as_ref().is_some_and(|notes| notes.plus_quiet_on(s, &self.path));
         // Find lights rows by what each holds, so a key rebuilds only rows whose matches moved.
         let matches = row_matches_hash(st, n);
         let lid = st.line_id(n);
