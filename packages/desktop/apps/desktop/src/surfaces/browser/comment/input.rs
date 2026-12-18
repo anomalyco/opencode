@@ -2,9 +2,10 @@ use std::cell::Cell;
 
 use browser_pane::PickedElement;
 use opencode_feature_annotations::quote::QuoteHost as _;
-use opencode_feature_annotations::quote::comment::{self, Config, Field, FieldEffect, FieldEvent, Mention};
-use opencode_feature_annotations::quote::editor::{
-    dispatch_path_search, insert_mention, key_of, mod_only, prepare_path_search,
+use opencode_feature_annotations::quote::editor::prepare_path_search;
+use opencode_ui::compact_comment::{
+    self, Config, Field, FieldEffect, FieldEvent, FieldKey, Mention, dispatch_path_search, insert_mention,
+    key_of, mod_only,
 };
 use rune::{KeyEvent, Mods, TextEdit, Tx};
 
@@ -164,7 +165,7 @@ pub(super) fn step_field(app: &mut App, event: FieldEvent, tx: &mut Tx) -> bool 
             Overlay::Idle => return false,
             Overlay::Commenting { field, .. } | Overlay::Noting { field, .. } => field,
         };
-        comment::field_step(&mut ov.seq, f, event)
+        compact_comment::field_step(&mut ov.seq, f, event)
     };
     for effect in effects {
         match effect {
@@ -216,7 +217,7 @@ fn submit_overlay(app: &mut App, send: bool, tx: &mut Tx) {
         if app.send_comment(key, false, Some(from), tx).is_some() {
             app.quotes_mut().remove(key);
         }
-    } else if !session_view::style::touch_controls() {
+    } else if !opencode_ui::style::touch_controls() {
         app.composer.focused = true;
         app.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
     }
@@ -231,14 +232,14 @@ pub(super) fn on_edit_draft(app: &mut App) -> &mut TextEdit {
 }
 
 pub(super) fn on_input_change(app: &mut App, tx: &mut Tx) {
-    let token = app.workspace_panes.browser.overlay.draft().and_then(comment::token);
+    let token = app.workspace_panes.browser.overlay.draft().and_then(compact_comment::token);
     let now = tx.clock();
     step_field(app, FieldEvent::Synced { token, now }, tx);
 }
 
 pub(super) fn on_input_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let key = key_of(ev, tx);
-    if key == comment::FieldKey::Other {
+    if key == FieldKey::Other {
         return false;
     }
     tx.instant();
