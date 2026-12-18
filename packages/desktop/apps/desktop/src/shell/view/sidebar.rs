@@ -298,7 +298,12 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
 /// Tracked/Cx reads, not input hashes: the outer region must see gutter changes too.
 pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
     (
-        (p.theme, p.generation, p.dark),
+        (
+            p.theme,
+            p.generation,
+            p.dark,
+            opencode_ui::style::settled_software(),
+        ),
         chrome(),
         opencode_i18n::locale().id(),
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),

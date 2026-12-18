@@ -452,7 +452,11 @@ fn header_in_with_toggle(
         .pr(inset_end)
         .center_y()
         .window_drag()
-        .motion(crate::panels::view::SIDE_SPRING)
+        .motion(if session_view::style::settled_software() {
+            Spring::NONE
+        } else {
+            crate::panels::view::SIDE_SPRING
+        })
         .child(collapsed_slot(s))
         .child(crumbs)
         .child(actions)
