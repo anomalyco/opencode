@@ -538,10 +538,14 @@ pub(super) fn push_quoted_excerpt(out: &mut String, s: &str, max_chars: usize) {
 }
 
 /// `hay.to_lowercase().contains(lower_needle)` for an already lowercased needle without heap
-/// allocation except when a non-ASCII needle searches a haystack containing contextual `Σ`.
+/// allocation except for two narrow fallbacks: a `> 32 B` needle in a `> 128 B` haystack (linear
+/// Two-Way `str::contains`), or a non-ASCII needle searching a haystack containing contextual `Σ`.
 fn contains_folded(hay: &str, lower_needle: &str) -> bool {
     if lower_needle.is_empty() {
         return true;
+    }
+    if lower_needle.len() > 32 && hay.len() > 128 {
+        return hay.to_lowercase().contains(lower_needle);
     }
     if lower_needle.is_ascii() {
         // Only U+0130 (`İ` -> `i\u{0307}`) and U+212A (`K` -> `k`) lowercase from non-ASCII to ASCII.
