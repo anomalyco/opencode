@@ -291,14 +291,14 @@ const MAX_THEME_CACHE: usize = 16;
 pub(crate) type ThemeKey = (usize, bool, bool);
 pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool, crate::field_selection::SelectionKey);
 pub(crate) type KitKey = (usize, u64, bool, bool, bool);
-type GenMap<K, V> = RefCell<(u64, HashMap<K, V>)>;
+pub(crate) type GenMap<K, V> = RefCell<(u64, HashMap<K, V>)>;
 
 // Thread-local L1 caches avoid locking `THEMED`/`KITS` on steady-state hits; `THEMED`/`KITS` stay
 // shared L2 caches for `warm_launch_theme` cross-thread warming and `themes::estimated_bytes`.
 thread_local! {
     pub(crate) static THEMES: RefCell<(u64, HashMap<ThemeKey, Theme>)> = RefCell::new((0, HashMap::new()));
-    static LOCAL_THEMED: GenMap<PalKey, Arc<Pal>> = RefCell::new((0, HashMap::new()));
-    static LOCAL_KITS: GenMap<KitKey, Arc<Kit>> = RefCell::new((0, HashMap::new()));
+    pub(crate) static LOCAL_THEMED: GenMap<PalKey, Arc<Pal>> = RefCell::new((0, HashMap::new()));
+    pub(crate) static LOCAL_KITS: GenMap<KitKey, Arc<Kit>> = RefCell::new((0, HashMap::new()));
 }
 
 pub(crate) static PALS: [[[[crate::field_selection::PalSlot; 2]; 2]; 2]; 2] = [const { [const { [const { [const { crate::field_selection::PalSlot::new() }; 2] }; 2] }; 2] }; 2];
