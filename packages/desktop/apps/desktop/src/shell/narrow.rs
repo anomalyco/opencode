@@ -30,7 +30,33 @@ fn make_narrow_tab(s: &App, t: &crate::tabs::Tab, current: Option<&str>) -> Narr
     let mark = draft_or_tab_status(s, t);
     let active = current == Some(t.uid_str());
     let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(s, &t.server, &t.id, active);
-    NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), has_draft, status: mark }
+    let pinned = !t.is_draft() && crate::tabs::pins::holds(s, t);
+    NarrowTab {
+        uid: t.uid(),
+        title,
+        is_draft: t.is_draft(),
+        has_draft,
+        pinned,
+        status: mark,
+    }
+}
+
+/// Top-to-bottom visible tab UIDs for `NavSurface::Narrow`, matching `pinned_area::vertical`
+/// followed by unpinned open tabs in strip order.
+pub(crate) fn nav_order(s: &App) -> Vec<String> {
+    let mut out = crate::tabs::pins::visible_uids(s);
+    let pinned = out.len();
+    for t in s
+        .tabs
+        .iter()
+        .filter(|t| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t))
+    {
+        let uid = t.uid();
+        if !out[..pinned].contains(&uid) {
+            out.push(uid);
+        }
+    }
+    out
 }
 
 /// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `write_route_key`
@@ -104,9 +130,43 @@ impl NarrowHost for App {
         self.tab(uid).map(|t| make_narrow_tab(self, t, current))
     }
 
+    fn pin_icon(&self) -> Option<&'static rune::Icon> {
+        Some(&crate::shell::navigation::row_actions::PIN)
+    }
+
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
-        let current = if self.settings_open() { None } else { self.current_tab_str() };
-        self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(|t| make_narrow_tab(self, t, current)).collect()
+        let current = if self.settings_open() {
+            None
+        } else {
+            self.current_tab_str()
+        };
+        let open: Vec<&crate::tabs::Tab> =
+            self.tabs.iter().filter(|t| self.tab_in_strip(t)).collect();
+        let mut out = Vec::with_capacity(open.len());
+        let mut placed = vec![false; open.len()];
+        for uid in crate::tabs::pins::visible_uids(self) {
+            if let Some((i, t)) = open
+                .iter()
+                .enumerate()
+                .find(|(i, t)| !placed[*i] && t.uid_eq(&uid))
+            {
+                placed[i] = true;
+                out.push(make_narrow_tab(self, t, current));
+            }
+        }
+        // Keep any open pinned session whose group is folded above unpinned rows as well.
+        for (i, t) in open.iter().enumerate() {
+            if !placed[i] && !t.is_draft() && crate::tabs::pins::holds(self, t) {
+                placed[i] = true;
+                out.push(make_narrow_tab(self, t, current));
+            }
+        }
+        for (i, t) in open.iter().enumerate() {
+            if !placed[i] {
+                out.push(make_narrow_tab(self, t, current));
+            }
+        }
+        out
     }
 
     fn tab_avatar(&self, p: &Pal, uid: &str) -> El {
@@ -124,7 +184,15 @@ impl NarrowHost for App {
         });
         let active = !self.settings_open() && self.current_tab_str() == Some(t.uid_str());
         let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(self, &t.server, &t.id, active);
-        let tab = NarrowTab { uid: t.uid(), title: face.title, is_draft: t.is_draft(), has_draft, status: mark };
+        let pinned = !t.is_draft() && crate::tabs::pins::holds(self, t);
+        let tab = NarrowTab {
+            uid: t.uid(),
+            title: face.title,
+            is_draft: t.is_draft(),
+            has_draft,
+            pinned,
+            status: mark,
+        };
         Some((tab, avatar))
     }
 

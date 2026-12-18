@@ -83,7 +83,7 @@ pub(crate) fn actions_clear(count: usize) -> f32 {
 }
 
 /// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
-static PIN: rune::Icon = rune::Icon {
+pub(crate) static PIN: rune::Icon = rune::Icon {
     name: "pin",
     view: 16.0,
     body: r#"<path d="M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,

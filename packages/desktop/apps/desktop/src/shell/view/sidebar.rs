@@ -288,7 +288,7 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
     }
     use crate::tabs::actions::NavSurface;
     match s.nav_surface() {
-        NavSurface::Narrow => (1, super::tab_strip::open_tabs_sessions_stamp(s, false), 0),
+        NavSurface::Narrow => (1, super::tab_strip::open_tabs_sessions_stamp(s, true), 0),
         NavSurface::Tabs => (2, super::tab_strip::open_tabs_sessions_stamp(s, true), 0),
         NavSurface::Sessions => list_stamp::stamp(s),
     }
@@ -470,7 +470,30 @@ fn list(s: &App, p: &Pal) -> El {
     match s.nav_surface() {
         NavSurface::Sessions => crate::shell::navigation::list::view(s, p),
         NavSurface::Tabs => crate::shell::navigation::tabs::vertical(s, p),
-        NavSurface::Narrow => tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
+        NavSurface::Narrow => {
+            let pinned = pinned_area::vertical(s, p, true);
+            let rest: Vec<usize> = (0..s.tabs.len())
+                .filter(|&i| s.tab_in_strip(&s.tabs[i]) && !crate::tabs::pins::holds(s, &s.tabs[i]))
+                .collect();
+            let strip = super::tab_strip::tab_strip_filtered(
+                s,
+                p,
+                "tabs",
+                TabOrientation::Vertical,
+                None,
+                None,
+                &rest,
+                Default::default(),
+            );
+            col()
+                .key("narrow-sidebar-tabs")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .children(pinned)
+                .child(strip)
+        }
     }
 }
 
