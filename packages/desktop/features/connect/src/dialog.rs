@@ -14,7 +14,7 @@ use self::claude::claude;
 use opencode_kit::integration::CustomProviderInput;
 
 use self::connect::{connect_transition, finish, models};
-use crate::custom::{self, Effect as CustomEffect, Event as CustomEvent, Submit as CustomSubmit};
+use crate::custom::{self, Effect as CustomEffect, Event as CustomEvent, Step as CustomStep, Submit as CustomSubmit};
 use crate::machine::{self as conn, Effect as ConnEffect, Event as ConnEvent, State as Conn};
 
 pub use self::claude::claude_checking;
@@ -113,7 +113,7 @@ pub struct Provider {
 pub enum Mode {
     #[default]
     Picker,
-    Custom(CustomSubmit),
+    Custom { step: CustomStep, submit: CustomSubmit },
     Provider(Box<Provider>),
 }
 
@@ -143,7 +143,14 @@ impl Dialog {
 
     pub fn custom(&self) -> Option<&CustomSubmit> {
         match &self.mode {
-            Mode::Custom(s) => Some(s),
+            Mode::Custom { submit, .. } => Some(submit),
+            _ => None,
+        }
+    }
+
+    pub fn custom_step(&self) -> Option<CustomStep> {
+        match &self.mode {
+            Mode::Custom { step, .. } => Some(*step),
             _ => None,
         }
     }
@@ -176,6 +183,7 @@ pub enum Event {
     ClaudeConfirmed { session: u32, check: u32, problem: bool, has_models: bool },
     LinkCopied { session: u32, attempt_id: String, copied: bool },
     CustomOpened,
+    CustomStep(CustomStep),
     CustomSubmitted(Box<CustomProviderInput>),
     CustomSaveResult { session: u32, attempt: u32, result: Result<(), String> },
     CustomModelsLoaded { session: u32, attempt: u32 },
@@ -240,7 +248,7 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
         return same(wrap(*session, provider, effects));
     }
     if let Event::CustomSaveResult { session, result, .. } = &event
-        && (!matches!(d.mode, Mode::Custom(_)) || d.session != *session)
+        && (!matches!(d.mode, Mode::Custom { .. }) || d.session != *session)
     {
         return same(if result.is_ok() { vec![Effect::Sync] } else { vec![] });
     }
@@ -265,21 +273,27 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
     }
     match &d.mode {
         Mode::Picker => match event {
-            Event::CustomOpened => (Dialog { session: d.session + 1, group: None, mode: Mode::Custom(CustomSubmit::default()), ..d.clone() }, vec![]),
+            Event::CustomOpened => (Dialog { session: d.session + 1, group: None, mode: Mode::Custom { step: CustomStep::Endpoint, submit: CustomSubmit::default() }, ..d.clone() }, vec![]),
             Event::GroupSelected(group) => (Dialog { group: Some(group), ..d.clone() }, vec![]),
             // The header's root leads from a group back to every provider.
             Event::Navigate(BackTarget::Picker) => (Dialog { group: None, ..d.clone() }, vec![]),
             _ => same(vec![]),
         },
-        Mode::Custom(submit) => custom_transition(d, submit, event),
+        Mode::Custom { step, submit } => custom_transition(d, *step, submit, event),
         Mode::Provider(p) => provider_transition(d, p, event),
     }
 }
 
-fn custom_transition(d: &Dialog, submit: &CustomSubmit, event: Event) -> Transition {
+fn custom_transition(d: &Dialog, step: CustomStep, submit: &CustomSubmit, event: Event) -> Transition {
     let custom_event = match event {
         Event::Navigate(BackTarget::Picker) if !d.standalone => {
             return (Dialog { session: d.session + 1, group: None, mode: Mode::Picker, ..d.clone() }, vec![]);
+        }
+        Event::Navigate(BackTarget::CustomEndpoint) if step == CustomStep::Models && !submit.busy() => {
+            return (Dialog { mode: Mode::Custom { step: CustomStep::Endpoint, submit: submit.clone() }, ..d.clone() }, vec![]);
+        }
+        Event::CustomStep(next_step) if !submit.busy() && next_step != step => {
+            return (Dialog { mode: Mode::Custom { step: next_step, submit: submit.clone() }, ..d.clone() }, vec![]);
         }
         Event::CustomSubmitted(input) => CustomEvent::Submitted(input),
         Event::CustomSaveResult { session, attempt, result } if session == d.session => match result {
@@ -309,7 +323,7 @@ fn custom_transition(d: &Dialog, submit: &CustomSubmit, event: Event) -> Transit
         effects.extend(finish_effects);
         return (done, effects);
     }
-    (Dialog { mode: Mode::Custom(next_submit), ..d.clone() }, effects)
+    (Dialog { mode: Mode::Custom { step, submit: next_submit }, ..d.clone() }, effects)
 }
 
 fn provider_transition(d: &Dialog, p: &Provider, event: Event) -> Transition {
@@ -386,14 +400,18 @@ fn fresh(provider: &str, back: ReturnTo, connect: Conn) -> Step {
 pub enum BackTarget {
     Accounts,
     Methods,
+    CustomEndpoint,
     Group,
     Picker,
 }
 
 /// Where Back goes from the step; none when there's nowhere to go.
 pub fn back_target(d: &Dialog) -> Option<BackTarget> {
-    if matches!(d.mode, Mode::Custom(_)) {
-        return (!d.standalone).then_some(BackTarget::Picker);
+    if let Mode::Custom { step, submit } = &d.mode {
+        return match step {
+            CustomStep::Endpoint => (!d.standalone).then_some(BackTarget::Picker),
+            CustomStep::Models => (!submit.busy()).then_some(BackTarget::CustomEndpoint),
+        };
     }
     let p = d.provider()?;
     let picker = (!d.standalone).then_some(if d.group.is_some() { BackTarget::Group } else { BackTarget::Picker });

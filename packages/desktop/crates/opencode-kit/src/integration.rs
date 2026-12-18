@@ -531,18 +531,38 @@ impl Server {
 
     /// Connects (`enabled`) or disconnects an MCP server of a location
     /// (`MCP_TOGGLE_TIMEOUT_MS = 60_000`, `packages/app/src/providers/connect/mcp-machine.ts:2`).
+    /// Searches the server's bundled/cached models.dev catalog for chat model autocomplete
+    /// (`GET /api/experimental/model/catalog`).
+    pub async fn search_model_catalog(&self, query: &str) -> Result<Vec<CatalogModel>, String> {
+        let q = query.trim();
+        let path = if q.is_empty() {
+            "/api/experimental/model/catalog".to_owned()
+        } else {
+            format!("/api/experimental/model/catalog?q={}", encode_component(q))
+        };
+        let value = self.call("GET", &path, None).await?;
+        let Some(arr) = value.as_array() else { return Ok(Vec::new()) };
+        Ok(arr
+            .iter()
+            .filter_map(|item| {
+                Some(CatalogModel {
+                    id: item["id"].as_str()?.to_owned(),
+                    name: item["name"].as_str()?.to_owned(),
+                    provider: item["provider"].as_str()?.to_owned(),
+                    context: u32::try_from(item["context"].as_u64()?).ok()?,
+                    output: u32::try_from(item["output"].as_u64()?).ok()?,
+                    tools: item["tools"].as_bool().unwrap_or(false),
+                    images: item["images"].as_bool().unwrap_or(false),
+                    reasoning: item["reasoning"].as_bool().unwrap_or(false),
+                })
+            })
+            .collect())
+    }
+
     /// Adds a custom OpenAI- or Anthropic-compatible provider to global config and stores its
     /// optional API key as a credential (`POST /api/experimental/provider/custom`).
     pub async fn create_custom_provider(&self, dir: Option<&str>, input: &CustomProviderInput) -> Result<(), String> {
-        let models: Vec<Value> = input
-            .models
-            .iter()
-            .map(|m| match &m.name {
-                Some(name) => json!({ "id": m.id, "name": name }),
-                None => json!({ "id": m.id }),
-            })
-            .collect();
-        let mut body = serde_json::Map::with_capacity(7);
+        let mut body = serde_json::Map::with_capacity(8);
         body.insert("id".into(), Value::String(input.id.clone()));
         body.insert("name".into(), Value::String(input.name.clone()));
         body.insert("package".into(), Value::String(input.package.to_owned()));
@@ -557,7 +577,32 @@ impl Server {
             }
             body.insert("headers".into(), Value::Object(headers));
         }
-        body.insert("models".into(), Value::Array(models));
+        if let Some(discovery) = &input.discovery {
+            let mut obj = serde_json::Map::with_capacity(2);
+            obj.insert("format".into(), Value::String(discovery.format.to_owned()));
+            if let Some(path) = &discovery.path {
+                obj.insert("path".into(), Value::String(path.clone()));
+            }
+            body.insert("discovery".into(), Value::Object(obj));
+        }
+        if !input.models.is_empty() {
+            let models = input
+                .models
+                .iter()
+                .map(|m| {
+                    let mut obj = serde_json::Map::with_capacity(7);
+                    obj.insert("id".into(), Value::String(m.id.clone()));
+                    if let Some(name) = &m.name { obj.insert("name".into(), Value::String(name.clone())); }
+                    if let Some(v) = m.context { obj.insert("context".into(), Value::from(v)); }
+                    if let Some(v) = m.output { obj.insert("output".into(), Value::from(v)); }
+                    if let Some(v) = m.tools { obj.insert("tools".into(), Value::Bool(v)); }
+                    if let Some(v) = m.images { obj.insert("images".into(), Value::Bool(v)); }
+                    if let Some(v) = m.reasoning { obj.insert("reasoning".into(), Value::Bool(v)); }
+                    Value::Object(obj)
+                })
+                .collect();
+            body.insert("models".into(), Value::Array(models));
+        }
         let path = format!("/api/experimental/provider/custom{}", location_query(dir));
         self.call("POST", &path, Some(Value::Object(body))).await.map(|_| ())
     }
@@ -569,11 +614,36 @@ impl Server {
     }
 }
 
+/// One deduplicated chat model entry returned by [`Server::search_model_catalog`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub context: u32,
+    pub output: u32,
+    pub tools: bool,
+    pub images: bool,
+    pub reasoning: bool,
+}
+
+/// Gateway model discovery configuration for [`CustomProviderInput`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomDiscoveryInput {
+    pub format: &'static str,
+    pub path: Option<String>,
+}
+
 /// One model entry for [`Server::create_custom_provider`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomProviderModel {
     pub id: String,
     pub name: Option<String>,
+    pub context: Option<u32>,
+    pub output: Option<u32>,
+    pub tools: Option<bool>,
+    pub images: Option<bool>,
+    pub reasoning: Option<bool>,
 }
 
 /// Payload for `POST /api/experimental/provider/custom`.
@@ -585,5 +655,6 @@ pub struct CustomProviderInput {
     pub base_url: String,
     pub api_key: Option<String>,
     pub headers: Vec<(String, String)>,
+    pub discovery: Option<CustomDiscoveryInput>,
     pub models: Vec<CustomProviderModel>,
 }

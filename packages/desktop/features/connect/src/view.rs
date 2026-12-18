@@ -350,8 +350,17 @@ fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -
             None => build_picker_header(p, close),
         },
         Frame::Custom => {
-            let custom = text(opencode_i18n::t!("rune.connect.custom.title")).font(BODY_MED).color(p.text).key("connect-crumb-custom");
-            build_provider_header(p, vec![root_crumb((!open.dialog.standalone).then_some(BackTarget::Picker)), custom], None, close)
+            let custom_title = opencode_i18n::t!("rune.connect.custom.title");
+            let on_models = open.dialog.custom_step() == Some(crate::custom::Step::Models);
+            let busy = open.dialog.custom().is_some_and(crate::custom::Submit::busy);
+            let mut crumbs = vec![root_crumb((!open.dialog.standalone).then_some(BackTarget::Picker))];
+            if on_models {
+                crumbs.push(crumb::<H>(text(custom_title).font(TITLE).color(p.faint), "connect-crumb-custom", custom_title.into(), (!busy).then_some(BackTarget::CustomEndpoint)));
+                crumbs.push(text(opencode_i18n::t!("rune.connect.custom.models.label")).font(BODY_MED).color(p.text).key("connect-crumb-custom-models"));
+            } else {
+                crumbs.push(text(custom_title).font(BODY_MED).color(p.text).key("connect-crumb-custom"));
+            }
+            build_provider_header(p, crumbs, None, close)
         }
         Frame::Provider | Frame::Accounts => {
             let Some(provider) = open.dialog.provider() else { return row() };

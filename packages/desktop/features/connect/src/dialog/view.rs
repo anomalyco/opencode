@@ -18,7 +18,7 @@ pub enum Frame {
 pub fn frame(d: &Dialog) -> Frame {
     match &d.mode {
         super::Mode::Picker => Frame::Picker,
-        super::Mode::Custom(_) => Frame::Custom,
+        super::Mode::Custom { .. } => Frame::Custom,
         super::Mode::Provider(p) => match &p.step {
             Step::Models => Frame::Models,
             Step::Accounts { .. } => Frame::Accounts,
