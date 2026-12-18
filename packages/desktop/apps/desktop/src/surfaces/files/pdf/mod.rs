@@ -668,7 +668,7 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
         if let Some(pdfs) = app.kernel.slots.try_untracked(&PDF_PREVIEWS)
             && let Some(entry) = pdfs.get(sid, path)
         {
-            (entry.bytes_rev, entry.tab_id(), entry.error(), browser.host.tabs_seq()).hash(&mut h);
+            (entry.bytes_rev, entry.tab_id(), entry.error()).hash(&mut h);
             if let Some(tid) = entry.tab_id() {
                 if let Some(tab) = browser.host.tab(tid) {
                     (tab.loading, tab.load_error.as_deref()).hash(&mut h);
