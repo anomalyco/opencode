@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
-use opencode_kit::model::{Message, Part, SharedStr};
+use opencode_kit::model::{Message, Part, ProseText, SharedStr, Transcript};
 use rune::{El, Tx, col, el, icon, row};
 use rune_kit::MarkdownStyle;
 use rune_theme_opencode::icons as ic;
@@ -87,6 +88,8 @@ fn intern_scope(scope: &str) -> Rc<str> {
 
 /// Identifies the exact assistant text slice backing a streaming reply so `code_card` can resolve
 /// an open fenced block's text lazily on press instead of cloning the growing buffer every frame.
+/// Pinned to the part's [`opencode_kit::model::TextAppendProof`] epoch so any non-append rewrite
+/// between render and press is rejected instead of copying replaced text.
 #[derive(Clone)]
 pub(crate) struct CodeSourceRef {
     session: SharedStr,
@@ -94,17 +97,34 @@ pub(crate) struct CodeSourceRef {
     part: usize,
     start: usize,
     end: usize,
+    append_epoch: NonZeroU64,
 }
 
 impl CodeSourceRef {
-    pub(crate) fn new(session: &str, message: &str, part: usize, len: usize) -> Self {
-        Self {
+    /// Captures a lazy slice reference only when `(session, message, part)` still holds a live
+    /// `TextAppendProof` matching `expected_epoch` and covers at least `len` bytes.
+    pub(crate) fn for_part<S: TimelineHost>(
+        s: &S,
+        session: &str,
+        message: &str,
+        part: usize,
+        len: usize,
+        expected_epoch: u64,
+    ) -> Option<Self> {
+        let append_epoch = s
+            .with_transcript(session, |t| {
+                let (epoch, text) = assistant_part(t, message, part)?;
+                (epoch.get() == expected_epoch && text.len() >= len).then_some(epoch)
+            })
+            .flatten()?;
+        Some(Self {
             session: SharedStr::new(session),
             message: SharedStr::new(message),
             part,
             start: 0,
             end: len,
-        }
+            append_epoch,
+        })
     }
 
     pub(super) fn frame_key(&self) -> u64 {
@@ -114,14 +134,37 @@ impl CodeSourceRef {
             self.message.as_str(),
             self.part,
             self.start,
+            self.append_epoch,
         )
             .hash(&mut h);
         h.finish()
     }
 }
 
+fn assistant_part<'a>(
+    t: &'a Transcript,
+    message: &str,
+    part: usize,
+) -> Option<(NonZeroU64, &'a ProseText)> {
+    let (mi, Message::Assistant(a)) = t
+        .messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, m)| m.id() == message)?
+    else {
+        return None;
+    };
+    let proof = t.text_append_proof(mi, part)?;
+    let Part::Text { text } = a.parts.get(part)? else {
+        return None;
+    };
+    Some((proof.epoch, text))
+}
+
 /// Scopes `source` to `CodeWrap::of(_, scope)` calls on this thread for the duration of `f`
 /// (used around `stream_prefix::try_render_split`), restoring any prior value on drop.
+/// Passing `None` installs `None` so a nested call cannot inherit an outer scope's source.
 pub(crate) fn with_code_source<R>(
     scope: &str,
     source: Option<CodeSourceRef>,
@@ -141,18 +184,15 @@ pub(crate) fn with_code_source<R>(
             }
         }
     }
-    let Some(source) = source else {
-        return f();
-    };
-    let next = Some(ActiveCodeSource {
+    let next = source.map(|source| ActiveCodeSource {
         scope: intern_scope(scope),
         source,
     });
     let saved = ACTIVE_SOURCE
         .try_with(|cell| {
-            cell.try_borrow_mut()
-                .ok()
-                .map(|mut slot| std::mem::replace(&mut *slot, next))
+            cell.try_borrow_mut().ok().and_then(|mut slot| {
+                (next.is_some() || slot.is_some()).then(|| std::mem::replace(&mut *slot, next))
+            })
         })
         .ok()
         .flatten();
@@ -196,7 +236,8 @@ fn ensure_overrides_rest_hook() {
 
 /// Returns cached `<scope>:*` wrap overrides without scanning the global map on every rebuild.
 /// `for_each_code_wrap_row` indexes every `:` prefix (including `-m-`, `-v-`, and `-md-` scopes),
-/// so `(0, false)` means no direct override applies to `scope`.
+/// so `(0, false)` skips the scan (relying on the 64-bit `DefaultHasher` wrapping sum, where a
+/// non-empty all-wrapped row collides with `0` at `~2^-64`, matching `code_wrap_session_stamp`).
 fn scoped_wrap_overrides<S: TimelineHost>(
     s: &S,
     scope: &str,
@@ -680,17 +721,10 @@ fn resolve_open_code<S: TimelineHost>(
     expected_len: usize,
 ) -> Option<String> {
     s.with_transcript(src.session.as_str(), |t| {
-        let Message::Assistant(a) = t
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.id() == src.message.as_str())?
-        else {
+        let (epoch, text) = assistant_part(t, src.message.as_str(), src.part)?;
+        if epoch != src.append_epoch {
             return None;
-        };
-        let Part::Text { text } = a.parts.get(src.part)? else {
-            return None;
-        };
+        }
         text.with_str(|raw| {
             let slice = raw.get(src.start..src.end)?;
             let blocks = rune_kit::markdown::parse_with(slice, super::REPLY_DIALECT);

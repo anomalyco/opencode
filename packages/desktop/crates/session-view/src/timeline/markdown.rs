@@ -385,15 +385,22 @@ fn markdown_view_inner<S: TimelineHost>(
     };
     let src = src.as_ref();
     let src_len = src.len();
+    let expected_epoch = stream_key.filter(|k| k.len == src_len).map(|k| k.epoch);
     let code_source_meta = (streaming
         && !chip_rewritten
         && !session.is_empty()
         && scan.is_none_or(|sc| sc.has(row_height::FLAG_FENCE)))
-    .then(|| message.zip(text_part))
+    .then(|| message.zip(text_part).zip(expected_epoch))
     .flatten();
+    let code_source_cell: std::cell::OnceCell<Option<crate::style::CodeSourceRef>> =
+        std::cell::OnceCell::new();
     let make_code_source = || {
-        code_source_meta
-            .map(|(msg, part)| crate::style::CodeSourceRef::new(session, msg, part, src_len))
+        code_source_cell
+            .get_or_init(|| {
+                let ((msg, part), epoch) = code_source_meta?;
+                crate::style::CodeSourceRef::for_part(s, session, msg, part, src_len, epoch)
+            })
+            .clone()
     };
     let links = if !streaming && scan.is_none_or(|sc| sc.has(FLAG_TICK)) {
         s.code_links(session, src, false)
