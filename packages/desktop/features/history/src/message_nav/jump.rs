@@ -236,11 +236,11 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
     };
     let sid = open.session.as_str();
     let mut all: Vec<Prompt> = host.jump().machine.history().to_vec();
-    let shown = super::prompt_ids(host, sid);
+    let shown = super::prompt_list(host, sid);
     if let Some(t) = host.transcript(sid) {
         for m in &t.messages {
             if let Message::User { id, text } = m
-                && shown.contains(id)
+                && shown.iter().any(|(s, _)| s == id)
             {
                 let p = Prompt { id: id.clone(), text: text.as_cow().into_owned(), created: created(id) };
                 match all.iter_mut().find(|x| x.id == *id) {
@@ -504,10 +504,8 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         State::Opening { attempt, target, due, .. } => (*attempt, target.clone(), *due),
         _ => return false,
     };
-    let shown = super::prompt_ids(host, &sid).contains(&target);
-    let held = host
-        .transcript(&sid)
-        .is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id, .. } if *id == target)));
+    let shown = super::has_prompt(host, &sid, &target);
+    let held = !shown && host.transcript(&sid).is_some_and(|t| super::is_hot_user(t, &target));
     let event = if shown {
         Event::Opened { attempt }
     } else if held || host.clock() >= due || host.all_pages_loaded(&sid) {
