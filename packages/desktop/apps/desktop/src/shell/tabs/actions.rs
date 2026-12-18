@@ -380,21 +380,6 @@ impl App {
         true
     }
 
-    /// ⇧⌘B and the sidebar toggle. Top tabs have no sidebar, so it does nothing there.
-    pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) -> bool {
-        if !self.shows_sidebar() {
-            return false;
-        }
-        crate::view::sidebar::toggle_dock(self, tx);
-        *self.sidebar_open = !*self.sidebar_open;
-        let event = if *self.sidebar_open { crate::layout_state::PeekEvent::DockOpened } else { crate::layout_state::PeekEvent::DockClosed };
-        self.peek_event(event, *self.clock);
-        if self.peek_state().due().is_some() {
-            tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
-        }
-        true
-    }
-
     /// How wide the docked sidebar is: none for top tabs, or while it's closed.
     pub(crate) fn sidebar_shown_w(&self) -> f32 {
         if *self.sidebar_open && self.shows_sidebar() { crate::view::sidebar::effective_w(self) } else { 0.0 }

@@ -667,7 +667,7 @@ fn leader_view(s: &App, p: &Pal) -> Option<El> {
         (keymap::TERMINAL_TOGGLE.keycaps(), t!("desktop.menu.toggleTerminal").to_owned()),
         (Bind::TabClose.keycaps(), Bind::TabClose.binding().title()),
         (
-            if s.shows_sidebar() { Bind::Sidebar.keycaps() } else { Vec::new() },
+            if s.narrow() { Vec::new() } else { Bind::Sidebar.keycaps() },
             Bind::Sidebar.binding().title(),
         ),
     ];

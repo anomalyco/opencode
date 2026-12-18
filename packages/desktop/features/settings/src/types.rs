@@ -53,7 +53,7 @@ named_enum! {
 }
 
 impl TabLayout {
-    /// The side column has a sidebar; top tabs have none, so ⇧⌘B does nothing there.
+    /// Whether tabs are currently presented in the sidebar.
     pub fn has_sidebar(self) -> bool {
         self == Self::Vertical
     }

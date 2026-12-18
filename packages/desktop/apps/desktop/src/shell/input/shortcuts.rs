@@ -172,8 +172,7 @@ const TABLE: &[Entry] = &[
         true
     }),
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
-    // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
-    direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
+    direct(Bind::Sidebar, Phase::Global, false, App::toggle_sidebar),
     // Toggles Home, focusing its search on the way in.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
         if s.toggle_home(tx) {
@@ -289,7 +288,7 @@ pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
 }
 
 /// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`, `Bind::Knobs`), trying each matching entry
-/// in order so a disabled `Bind::Sidebar` on top tabs still lets `Bind::Home` match if overridden.
+/// in order so a disabled `Bind::Sidebar` in narrow windows still lets `Bind::Home` match if overridden.
 pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     for &entry in TABLE {
         if entry.phase == Phase::Global && entry.bind.matches_tx(ev, tx) && dispatch(s, entry, tx) {
