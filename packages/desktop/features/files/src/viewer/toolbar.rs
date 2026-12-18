@@ -264,7 +264,8 @@ fn open_artifact_menu(
 
 /// Desktop's `ArtifactToolbar`: 44 tall on `layer-01`, 20 in and 12 from the end, with no rule
 /// under it. The file's name (13 / 16 at 530); then, 12 apart, a picture's size line and the
-/// actions 8 apart: for a previewable file (`text`) its source / preview toggle and Copy
+/// actions 8 apart: for a previewable file (`text`) its source / preview toggle, Full width
+/// while rendered Markdown or HTML shows (`width`, the same for every file), and Copy
 /// content, then the `...` menu (Download, the toggle, Reveal in the file manager, Copy path and
 /// Open in).
 /// Folder prefix of `path` relative to `root` (without trailing separator), matching
@@ -294,6 +295,7 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
     source: bool,
     menu_open: bool,
     meta: Option<Vec<String>>,
+    width: Option<markdown::ReadWidth>,
 ) -> El {
     const NAME: TextStyle = UI_MED;
     let name = opencode_kit::path::basename(path).to_owned();
@@ -312,6 +314,18 @@ pub(super) fn artifact_toolbar<H: FilesHost + PopupHost + 'static>(
             if rendered { &ic::OUTLINE_CODE_BRACKETS } else { &ic::OUTLINE_EYE },
             mode_label,
             move |s: &mut H, tx: &mut Tx| markdown::toggle_rendered(s, &sid, &at, tx),
+        ));
+    }
+    if let Some(width) = width {
+        let label = opencode_i18n::t!("rune.files.fullWidth");
+        actions = actions.child(tool::<H>(
+            p,
+            "files-width-btn",
+            &markdown::FULL_WIDTH_ICON,
+            width == markdown::ReadWidth::Full,
+            label,
+            label,
+            |s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx),
         ));
     }
     if source {
