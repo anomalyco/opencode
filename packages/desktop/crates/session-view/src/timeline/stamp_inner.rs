@@ -1,7 +1,6 @@
 //! Non-generic context builders, dynamic hashers, and settled-row cache mechanics
 //! outlined from [`super`].
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{self, Message, Transcript};
@@ -174,7 +173,7 @@ pub(super) fn build_row_ctx(
 }
 
 pub(super) struct DynamicHashInputs<'a> {
-    pub(super) code_wrap_overrides: Option<&'a HashMap<String, bool>>,
+    pub(super) code_wrap_stamp: u64,
     pub(super) copied_stamp: u64,
     pub(super) diagram_open_id: Option<u64>,
     pub(super) media_store: &'a crate::images::MediaStore,
@@ -187,17 +186,7 @@ pub(super) struct DynamicHashInputs<'a> {
 #[inline(never)]
 pub(super) fn hash_dynamic(inp: DynamicHashInputs<'_>) -> u64 {
     let mut h = DefaultHasher::new();
-    if let Some(map) = inp.code_wrap_overrides.filter(|m| !m.is_empty()) {
-        let mut sum = 0u64;
-        for pair in map {
-            let mut one = DefaultHasher::new();
-            pair.hash(&mut one);
-            sum = sum.wrapping_add(one.finish());
-        }
-        (map.len(), sum).hash(&mut h);
-    } else {
-        0usize.hash(&mut h);
-    }
+    inp.code_wrap_stamp.hash(&mut h);
     inp.copied_stamp.hash(&mut h);
     (
         crate::diagram::shown_id(),

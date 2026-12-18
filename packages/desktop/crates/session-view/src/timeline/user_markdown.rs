@@ -174,7 +174,7 @@ fn memo_aux_with<S: TimelineHost>(
     let mut h = DefaultHasher::new();
     if scan.has_code_block() {
         s.wrap_code_blocks().hash(&mut h);
-        crate::timeline::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key).hash(&mut h);
+        s.code_wrap_row_info(row_key).0.hash(&mut h);
         crate::copied::stamp(s).hash(&mut h);
     }
     let has_tick = scan.has_tick();

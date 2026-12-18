@@ -4,7 +4,7 @@ use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col};
 
 use super::RowShell;
-use super::super::group_hash::{self, RowMemoContext};
+use super::super::group_hash::RowMemoContext;
 use super::super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK,
     FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
@@ -176,7 +176,7 @@ impl RowSpec {
         let line = (ctx.experiments_ver, paced);
         let has_fence = body_scan.has(FLAG_FENCE);
         let copied = has_fence.then(|| crate::copied::stamp(s));
-        let wrap = has_fence.then(|| (ctx.wrap_code, group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
+        let wrap = has_fence.then(|| (ctx.wrap_code, s.code_wrap_row_info(&self.key).0));
         let has_math = body_scan.has(FLAG_MATH);
         super::hold_math_if(s, has_math);
         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
