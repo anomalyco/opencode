@@ -21,6 +21,9 @@ pub(crate) const PREVIEW_CAP: usize = 256 * 1024;
 /// Window keys the first frame doesn't draw from (closed tabs, migration leftovers): they load
 /// with the rest.
 pub(crate) const LAZY_KEYS: [&str; 6] = ["tabs.closed", "rune.closedDrafts", "legacy", "side.rest", "browser.tabs.rest", "browser.tabs.icons"];
+/// Sentinel for an unoccupied slot in [`BootPacket::index`]. `BootPacket::parse` enforces
+/// `count <= len / 12` with `len: u32`, so every entry index is strictly less than `u32::MAX`.
+const EMPTY_SLOT: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -65,6 +68,15 @@ pub(crate) struct Entry {
 pub struct BootPacket {
     bytes: Vec<u8>,
     entries: Vec<Entry>,
+    /// Open-addressed hash table (power-of-two length, load factor `<= 0.5`, empty when unindexed)
+    /// mapping `(kind, a)` for single-key kinds (`Document`, `Window`) and `(kind, a, b)` for
+    /// two-key kinds (`State`, `Preview`, `PluginValue`, `Omitted`) to the first matching index in
+    /// `entries`, or [`EMPTY_SLOT`].
+    index: Vec<u32>,
+    /// Whether any `Kind::Covered` entry is present in `entries`.
+    plugins_covered: bool,
+    /// Byte ranges into `bytes` for every `Kind::Shown` entry's `a` field, in record order.
+    shown_ranges: Vec<Range<usize>>,
     /// Where the record came from: a raw read, SQLite, or nowhere (a new profile).
     pub source: BootSource,
     /// Nanoseconds from the open's start to the packet, and the parts.
@@ -113,7 +125,15 @@ impl BootPacket {
         if twox_hash::XxHash3_64::oneshot(payload) != sum {
             return None;
         }
+        let cap = if count == 0 {
+            0
+        } else {
+            count.checked_mul(2)?.max(8).checked_next_power_of_two()?
+        };
         let mut entries = Vec::with_capacity(count);
+        let mut index = vec![EMPTY_SLOT; cap];
+        let mut plugins_covered = false;
+        let mut shown_ranges = Vec::new();
         let mut at = HEAD;
         for _ in 0..count {
             let start = at.checked_add(12)?;
@@ -128,10 +148,30 @@ impl BootPacket {
             if v_end > end {
                 return None;
             }
-            entries.push(Entry { kind: h[0], a: start..a_end, b: a_end..b_end, value: b_end..v_end });
+            let kind = h[0];
+            let a_range = start..a_end;
+            let b_range = a_end..b_end;
+            if kind == Kind::Covered as u8 {
+                plugins_covered = true;
+            } else if kind == Kind::Shown as u8 {
+                shown_ranges.push(a_range.clone());
+            } else if let Some(uses_b) = indexed_kind(kind) {
+                let a_str = std::str::from_utf8(&bytes[a_range.clone()]).unwrap_or_default();
+                let b_str = uses_b
+                    .then(|| std::str::from_utf8(&bytes[b_range.clone()]).unwrap_or_default());
+                insert_index(&mut index, &bytes, &entries, kind, a_str, b_str);
+            }
+            entries.push(Entry { kind, a: a_range, b: b_range, value: b_end..v_end });
             at = v_end;
         }
-        (at == end).then_some(BootPacket { bytes, entries, ..BootPacket::default() })
+        (at == end).then_some(BootPacket {
+            bytes,
+            entries,
+            index,
+            plugins_covered,
+            shown_ranges,
+            ..BootPacket::default()
+        })
     }
 
     pub fn generation(&self) -> u32 {
@@ -155,14 +195,48 @@ impl BootPacket {
         self.entries.iter().filter(move |e| e.kind == kind as u8)
     }
 
+    fn find_entry(&self, kind: Kind, a: &str, b: Option<&str>) -> Option<&Entry> {
+        if self.index.is_empty() {
+            return None;
+        }
+        let kind = kind as u8;
+        let mask = self.index.len() - 1;
+        let mut slot = (hash_key(kind, a, b) as usize) & mask;
+        loop {
+            let cur = self.index[slot];
+            if cur == EMPTY_SLOT {
+                return None;
+            }
+            let e = &self.entries[cur as usize];
+            if entry_matches(&self.bytes, e, kind, a, b) {
+                return Some(e);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    /// `O(1)` first-match lookup for indexed two-key kinds (`State`, `Preview`, `PluginValue`,
+    /// `Omitted`).
+    pub(crate) fn find_pair(&self, kind: Kind, a: &str, b: &str) -> Option<&Entry> {
+        self.find_entry(kind, a, Some(b))
+    }
+
+    pub(crate) fn is_plugins_covered(&self) -> bool {
+        self.plugins_covered
+    }
+
+    pub(crate) fn has_shown(&self, session: &str) -> bool {
+        self.shown_ranges.iter().any(|r| bytes_str_eq(&self.bytes[r.clone()], session))
+    }
+
     /// A `state` value (JSON text) of a boot namespace.
     pub fn state(&self, name: &str, key: &str) -> Option<&str> {
-        self.of(Kind::State).find(|e| self.str_of(&e.a) == name && self.str_of(&e.b) == key).map(|e| self.str_of(&e.value))
+        self.find_entry(Kind::State, name, Some(key)).map(|e| self.str_of(&e.value))
     }
 
     /// Every `(key, value)` of namespace `name` in the record.
     pub fn namespace<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
-        self.of(Kind::State).filter(move |e| self.str_of(&e.a) == name).map(|e| (self.str_of(&e.b), self.str_of(&e.value)))
+        self.of(Kind::State).filter(move |e| bytes_str_eq(&self.bytes[e.a.clone()], name)).map(|e| (self.str_of(&e.b), self.str_of(&e.value)))
     }
 
     /// The `opencode.window.<id>.dat` namespaces in the record.
@@ -177,11 +251,11 @@ impl BootPacket {
         if let Some((_, text)) = self.overlay.iter().find(|(k, _)| k == key) {
             return Some(text);
         }
-        self.of(Kind::Document).find(|e| self.str_of(&e.a) == key).map(|e| self.str_of(&e.value))
+        self.find_entry(Kind::Document, key, None).map(|e| self.str_of(&e.value))
     }
 
     pub fn frame(&self, window: &str) -> Option<WindowFrame> {
-        self.of(Kind::Window).find(|e| self.str_of(&e.a) == window).and_then(|e| decode_frame(&self.bytes[e.value.clone()]))
+        self.find_entry(Kind::Window, window, None).and_then(|e| decode_frame(&self.bytes[e.value.clone()]))
     }
 
     pub fn frames(&self) -> impl Iterator<Item = (&str, WindowFrame)> {
@@ -199,7 +273,7 @@ impl BootPacket {
 
     /// The preview of the session a window shows: its `updated_at` and bytes, borrowed.
     pub fn preview(&self, server: &str, session: &str) -> Option<(i64, &[u8])> {
-        let e = self.of(Kind::Preview).find(|e| self.str_of(&e.a) == server && self.str_of(&e.b) == session)?;
+        let e = self.find_entry(Kind::Preview, server, Some(session))?;
         let v = &self.bytes[e.value.clone()];
         Some((i64::from_le_bytes(v.get(..8)?.try_into().ok()?), &v[8..]))
     }
@@ -254,6 +328,64 @@ impl BootPacket {
             .iter()
             .filter(|e| e.kind != Kind::Journal as u8 && e.kind != Kind::JournalOwner as u8)
             .map(|e| (e.kind, &self.bytes[e.a.clone()], &self.bytes[e.b.clone()], &self.bytes[e.value.clone()]))
+    }
+}
+
+/// Returns `Some(true)` for kinds indexed by `(kind, a, b)`, `Some(false)` for kinds indexed by
+/// `(kind, a)` alone (matching callers that ignore `e.b`), and `None` for unindexed kinds.
+fn indexed_kind(kind: u8) -> Option<bool> {
+    const STATE: u8 = Kind::State as u8;
+    const DOCUMENT: u8 = Kind::Document as u8;
+    const WINDOW: u8 = Kind::Window as u8;
+    const PREVIEW: u8 = Kind::Preview as u8;
+    const PLUGIN_VALUE: u8 = Kind::PluginValue as u8;
+    const OMITTED: u8 = Kind::Omitted as u8;
+    match kind {
+        STATE | PREVIEW | PLUGIN_VALUE | OMITTED => Some(true),
+        DOCUMENT | WINDOW => Some(false),
+        _ => None,
+    }
+}
+
+/// Domain-separated 64-bit hash for an indexed `(kind, a)` or `(kind, a, b)` lookup key.
+/// Uses `oneshot_with_seed` (available without `twox-hash`'s `alloc` feature) and mixes `kind`,
+/// `a.len()`, and `b.is_some()` into the seed so `("ab", "c")` and `("a", "bc")` stay separated.
+fn hash_key(kind: u8, a: &str, b: Option<&str>) -> u64 {
+    let a_len = (a.len() as u64) << 1;
+    let seed = (u64::from(kind) << 48) ^ a_len ^ u64::from(b.is_some());
+    let h = twox_hash::XxHash3_64::oneshot_with_seed(seed, a.as_bytes());
+    match b {
+        Some(b) => twox_hash::XxHash3_64::oneshot_with_seed(h ^ 0x9e37_79b9_7f4a_7c15, b.as_bytes()),
+        None => h,
+    }
+}
+
+/// Matches `std::str::from_utf8(raw).unwrap_or_default() == s` without UTF-8 validation on the
+/// common valid-UTF-8 path: because `s` is already valid UTF-8, byte equality implies UTF-8
+/// validity, and invalid UTF-8 only ever equals `""`.
+fn bytes_str_eq(raw: &[u8], s: &str) -> bool {
+    raw == s.as_bytes() || (s.is_empty() && std::str::from_utf8(raw).is_err())
+}
+
+fn entry_matches(bytes: &[u8], e: &Entry, kind: u8, a: &str, b: Option<&str>) -> bool {
+    e.kind == kind && bytes_str_eq(&bytes[e.a.clone()], a) && b.is_none_or(|key_b| bytes_str_eq(&bytes[e.b.clone()], key_b))
+}
+
+fn insert_index(index: &mut [u32], bytes: &[u8], entries: &[Entry], kind: u8, a: &str, b: Option<&str>) {
+    let entry_idx = entries.len() as u32;
+    let mask = index.len() - 1;
+    let mut slot = (hash_key(kind, a, b) as usize) & mask;
+    loop {
+        let cur = index[slot];
+        if cur == EMPTY_SLOT {
+            index[slot] = entry_idx;
+            return;
+        }
+        // Keep the first matching entry to preserve `Iterator::find` semantics on duplicates.
+        if entry_matches(bytes, &entries[cur as usize], kind, a, b) {
+            return;
+        }
+        slot = (slot + 1) & mask;
     }
 }
 
