@@ -175,14 +175,61 @@ impl PollOutcome {
     }
 }
 
+mod ops {
+    use rune::Tx;
+
+    use super::{Hold, PollOutcome, watch};
+    use crate::TimelineHost;
+    use crate::jump::Ends;
+
+    pub(super) trait LineRevealOps: 'static {
+        fn line_hold(&self) -> &Hold;
+        fn line_hold_mut(&mut self) -> &mut Hold;
+        fn is_timeline_visible(&self) -> bool;
+        fn active_session_id(&self) -> Option<&str>;
+        fn ends(&self) -> &Ends;
+        fn poll_watched(&self, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome;
+    }
+
+    const _: Option<&dyn LineRevealOps> = None;
+
+    impl<S: TimelineHost> LineRevealOps for S {
+        fn line_hold(&self) -> &Hold {
+            <S as TimelineHost>::line_hold(self)
+        }
+
+        fn line_hold_mut(&mut self) -> &mut Hold {
+            <S as TimelineHost>::line_hold_mut(self)
+        }
+
+        fn is_timeline_visible(&self) -> bool {
+            <S as TimelineHost>::is_timeline_visible(self)
+        }
+
+        fn active_session_id(&self) -> Option<&str> {
+            <S as TimelineHost>::active_session_id(self)
+        }
+
+        fn ends(&self) -> &Ends {
+            <S as TimelineHost>::ends(self)
+        }
+
+        fn poll_watched(&self, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
+            watch::poll_watched(self, sid, now, tx)
+        }
+    }
+}
+
 /// Retire the old cursor. The first poll after resync paints the entire snapshot settled.
+#[inline]
 pub fn settle<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
     let _ = reset_unwatched(s, tx);
 }
 
 /// Advances Adaptive Drip for the watched session's live turn with zero allocations on seen parts.
+#[inline]
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    poll_outcome(s, now, tx).changed()
+    poll_outcome_inner(s, now, tx).changed()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,7 +248,8 @@ fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, in
     }
 }
 
-fn reset_unwatched<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> PollOutcome {
+#[inline(never)]
+fn reset_unwatched(s: &mut dyn ops::LineRevealOps, tx: &mut Tx) -> PollOutcome {
     let retired = {
         let hold = s.line_hold();
         if hold.wake.get() == WakeState::Disarmed
@@ -227,13 +275,19 @@ fn drip_mut<'a>(drip: &'a mut DripMap, sid: &str, msg: &str, part: usize) -> Opt
 }
 
 /// Advances Adaptive Drip and reports whether unwatched drips retired or the watched tail stepped.
+#[inline]
 pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOutcome {
+    poll_outcome_inner(s, now, tx)
+}
+
+#[inline(never)]
+fn poll_outcome_inner(s: &mut dyn ops::LineRevealOps, now: f64, tx: &mut Tx) -> PollOutcome {
     let outcome = {
         let watched_sid = (tx.window_visible() && s.is_timeline_visible())
             .then(|| s.active_session_id())
             .flatten()
             .filter(|sid| !s.ends().is_far_untracked(sid));
-        watched_sid.map(|sid| watch::poll_watched(s, sid, now, tx))
+        watched_sid.map(|sid| s.poll_watched(sid, now, tx))
     };
     match outcome {
         Some(outcome) => {

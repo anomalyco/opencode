@@ -2,6 +2,7 @@
 //! up (`session/timeline/virtualizer.tsx`, `interaction.ts`). Pressing it glides to the end, and
 //! the timeline follows new content again once it lands.
 mod bytes;
+mod ops;
 pub mod styles;
 
 use std::collections::{HashMap, HashSet};
@@ -49,6 +50,7 @@ pub fn lane(pills: bool) -> f32 { if pills { chip_height() + GAP } else { 0.0 } 
 
 /// Resting clearance for the last row. While reading history the text can
 /// slide behind the floating buttons, right down to the composer.
+#[inline]
 pub fn fade<S: TimelineHost>(s: &S, lane: f32) -> f32 { lane + s.knobs().get(&crate::knobs::COMPOSER_FADE) }
 
 /// Where each session's timeline stands against its end.
@@ -372,23 +374,17 @@ impl Ends {
 /// from the last run) isn't settled: the change applies at once (`Tx::instant`) and the place is
 /// put back in the same commit, so neither the carry nor a row the commit hasn't laid out yet can
 /// take it to its end. Motion has a cause: the reader, never a change landing.
+#[inline]
 pub fn settle<S: TimelineHost>(s: &S, tx: &mut Tx) {
-    settle_held(tx, held(s).as_ref());
+    ops::settle(s, tx);
 }
 
 /// The displayed timeline's place a settle must keep: its session, its first row showing and where.
 /// A place read again within a point of the one kept last is that one, so holding it twice puts
 /// it on the same pixel (the drawn rect it's read from is snapped to pixels; the offset isn't).
+#[inline]
 pub fn held<S: TimelineHost>(s: &S) -> Option<(String, String, f32)> {
-    let id = s.displayed_session_id()?;
-    let (row, at) = s.ends().place(id)?;
-    let mut last = s.ends().held.borrow_mut();
-    let at = match last.get(id) {
-        Some((r, a)) if *r == row && (a - at).abs() < 1.0 => *a,
-        _ => at,
-    };
-    last.insert(id.to_owned(), (row.clone(), at));
-    Some((id.to_owned(), row, at))
+    ops::held(s)
 }
 
 /// [`settle`] with the place already read ([`held`]).
@@ -401,54 +397,22 @@ pub fn settle_held(tx: &mut Tx, held: Option<&(String, String, f32)>) {
     tx.scroll_key_to(row.clone(), *at);
 }
 
-/// How far below its place the button stands while hidden (`translate-y-1`); none under
-/// reduced motion.
-fn rise<S: TimelineHost>(s: &S) -> f32 {
-    if quiet(s) { 0.0 } else { s.knobs().get(&crate::knobs::JUMP_RISE) }
-}
-
-fn quiet<S: TimelineHost>(s: &S) -> bool {
-    s.reduced_motion() || s.software_decorative_reduced()
-}
-
-/// Moves session `id`'s button to `shown` through its [`Look`], if it's drawn.
-fn show_look<S: TimelineHost>(s: &S, id: &str, shown: bool) {
-    let settle = s.knobs().get(&crate::knobs::JUMP_IN).max(s.knobs().get(&crate::knobs::JUMP_OUT)) as f64;
-    if let Some(look) = s.ends().looks.borrow().get(id) {
-        look.show(shown, rise(s), quiet(s), || s.clock(), settle);
-    }
-}
-
 /// Records whether session `id`'s timeline stands far enough up to show the button, and shows
 /// or hides it through its [`Look`]. Showing or hiding builds the view around the timeline
 /// again, so the button's Tab stop and accessibility follow at once ([`over_scroll`]); the
 /// timeline's own region reads no `far` and is reused. A report that stops the timeline
 /// following its end builds too, for the composer and disclosures that read [`Ends::at_end`].
+#[inline]
 fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
-    move |s: &mut S, far| {
-        if let Some(changed) = s.ends().try_set_far_detached(&id, far) {
-            if changed {
-                show_look(s, &id, far);
-            }
-            return changed;
-        }
-        let (was_at_end, was_far) = (s.ends().at_end(&id), s.ends().far(&id));
-        s.ends_mut().set_far(&id, far);
-        let shown = s.ends().far(&id);
-        show_look(s, &id, shown);
-        shown != was_far || s.ends().at_end(&id) != was_at_end
-    }
+    move |s: &mut S, far| ops::on_far(s, &id, far)
 }
 
 /// Records whether session `id`'s timeline shows its end.
+#[inline]
 fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
-    move |s: &mut S, at| {
-        let moved = s.ends().moves(&id, Event::AtEnd(at));
-        if moved { s.ends_mut().set_at_end(&id, at); }
-        moved
-    }
+    move |s: &mut S, at| ops::on_at_end(s, &id, at)
 }
 
 /// The default arrow shares the activity capsule's surface and height.
@@ -461,48 +425,10 @@ pub fn face(p: &Pal, knobs: &rune_knobs::Knobs) -> El {
 #[derive(Clone, Copy, PartialEq)]
 enum Fit { Measuring, Beside, Above }
 
-fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32) -> f32) -> Fit {
-    let quant4 = |r: [f32; 4]| (r[2] * 0.25).ceil() * 4.0;
-    let pills = rune::memo::layout_with(pills_key, quant4);
-    let button = style.fixed_width()
-        .map(|w| (w * 0.25).ceil() * 4.0)
-        .or_else(|| rune::memo::layout_with("jump-latest", quant4));
-    let need = pills.zip(button).map(|(p, b)| required(p, b));
-    let crowded = rune::memo::layout_with("activity-lane", move |r| need.is_some_and(|w| w > quant4(r)));
-    match (need, crowded) {
-        (Some(_), Some(false)) => Fit::Beside,
-        (Some(_), Some(true)) => Fit::Above,
-        _ => Fit::Measuring,
-    }
-}
-
-/// `None` puts the button in the activity row; otherwise centre it at this lift.
-fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle, lift: f32) -> (Option<f32>, Fit) {
-    let align = s.lane_align();
-    let centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
-    let room = match pills_key {
-        None => Fit::Beside,
-        Some(_) if centre && align == Align::Center => Fit::Above,
-        Some(key) => fit(key, style, |pills, button| {
-            if centre {
-                2.0 * (pills + GAP) + button
-            } else if align == Align::Center {
-                pills + 2.0 * (GAP + button)
-            } else {
-                pills + GAP + button
-            }
-        }),
-    };
-    let offset = if room == Fit::Beside { centre.then_some(lift) } else { Some(lift.max(styles::crowded_lift())) };
-    (offset, room)
-}
-
 /// Eager timelines build the prompt before the overlay; virtual rows can build it after.
+#[inline]
 pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
-    let ends = s.ends();
-    let mut looks = ends.looks.borrow_mut();
-    if let Some(look) = looks.get(id) { return look.footer.clone(); }
-    looks.entry(id.to_owned()).or_insert_with(|| Look::new(ends.is_far_untracked(id), rise(s))).footer.clone()
+    ops::footer(s, id)
 }
 
 /// The opaque skirt must reach the composer even with stacked controls.
@@ -615,34 +541,17 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let shown = s.ends().is_far_untracked(id);
     // Timeline knobs: 0.15 s in, 0.11 s out, rising 4 pt as it shows (`translate-y-1`).
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
-    let init_rise = rise(s);
+    let init_rise = ops::rise(s);
     let look = s.ends().looks.borrow_mut().entry(id.to_owned()).or_insert_with(|| Look::new(shown, init_rise)).clone();
-    let quiet = quiet(s);
-    show_look(s, id, shown);
+    let quiet = ops::quiet(s);
+    ops::show_look(s, id, shown);
     let (target, session) = (format!("scroll-{id}"), id.to_owned());
     let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
     let executing = s.is_session_executing(id);
     let rim_attached = matches!(styles::placement(style), styles::Placement::ComposerRim { .. }) && s.composer_rim_card();
     let mut button = styles::face_styled(p, style, s.knobs(), executing, quiet, shown, rim_attached)
         .live_offset(look.rise_out.smooth_with(leave))
-    .on_press(move |s: &mut S, tx: &mut Tx| {
-        // Hidden, or fading out, it does nothing (`inert`, `virtualizer.tsx:1171`).
-        if !s.ends().far(&session) {
-            return;
-        }
-        // Instant snap under reduced motion (`virtualizer.tsx:1168`); keyboard activation
-        // moves focus to the composer before this button becomes inert (`virtualizer.tsx:1171`).
-        if s.reduced_motion() {
-            s.ends_mut().set_at_end(&session, true);
-            tx.instant();
-            tx.scroll_to_y(target.clone(), f32::MAX);
-        } else {
-            tx.scroll_to_bottom(target.clone());
-        }
-        if tx.by_keys() {
-            s.focus_composer(tx);
-        }
-    });
+        .on_press(move |s: &mut S, tx: &mut Tx| ops::press(s, &session, &target, tx));
     // Hidden, it leaves the Tab order, accessibility tree and hit testing (`inert`), so clicks
     // pass through to the timeline while fading out; [`far`] rebuilds when `shown` flips back.
     if !shown { button = button.inert(); }
@@ -670,7 +579,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     };
     let (activity, overlay, pills_bottom, centre_dy, room) = match styles::placement(style) {
         styles::Placement::Floating { lift } => {
-            let (offset, room) = floating_fit(s, has_pills.then_some(pills_key.as_str()), style, lift);
+            let (offset, room) = ops::floating_fit(s, has_pills.then_some(pills_key.as_str()), style, lift);
             if let Some(y) = offset {
                 let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                     .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);
@@ -685,7 +594,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
             } else if align == Align::End {
                 Fit::Above
             } else {
-                fit(&pills_key, style, |pills, button| {
+                ops::fit(&pills_key, style, |pills, button| {
                     let sides = if align == Align::Center { 2.0 } else { 1.0 };
                     pills + sides * (end_inset + button + GAP)
                 })

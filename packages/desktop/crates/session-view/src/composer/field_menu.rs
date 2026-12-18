@@ -103,9 +103,64 @@ fn build_menu(base: PopupMenu, can_undo: bool, can_redo: bool, has_text: bool) -
     out
 }
 
+mod ops {
+    use rune::{TextEdit, Tx};
+
+    use super::ComposerHost;
+    use super::paste_plain_text;
+
+    pub(super) trait FieldMenuOps: 'static {
+        fn composer_edit_mut(&mut self) -> &mut TextEdit;
+        fn composer_on_change(&mut self, tx: &mut Tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        fn composer_request_paste(&mut self, tx: &mut Tx);
+        fn read_clipboard_plain(&self, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn FieldMenuOps> = None;
+
+    impl<S: ComposerHost> FieldMenuOps for S {
+        fn composer_edit_mut(&mut self) -> &mut TextEdit {
+            <S as ComposerHost>::composer_edit_mut(self)
+        }
+
+        fn composer_on_change(&mut self, tx: &mut Tx) {
+            <S as ComposerHost>::composer_on_change(self, tx);
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        fn composer_request_paste(&mut self, tx: &mut Tx) {
+            <S as ComposerHost>::composer_request_paste(self, tx);
+        }
+
+        fn read_clipboard_plain(&self, tx: &mut Tx) {
+            tx.read_clipboard(|s: &mut S, content, tx| {
+                paste_plain_text(s, content.text(), tx);
+            });
+        }
+    }
+}
+
+#[inline(never)]
+fn paste_plain_text(s: &mut dyn ops::FieldMenuOps, text: &str, tx: &mut Tx) {
+    if !text.is_empty() {
+        let e = s.composer_edit_mut();
+        e.paste(text);
+        e.mark_edited();
+        tx.animated();
+        s.composer_on_change(tx);
+    }
+}
+
 /// Runs custom composer field-menu items; Rune handles Cut, Copy, Paste, Select All, and
 /// Spellcheck natively before delegating here.
+#[inline]
 pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext, tx: &mut Tx) {
+    pick_inner(s, id, tx);
+}
+
+#[inline(never)]
+fn pick_inner(s: &mut dyn ops::FieldMenuOps, id: &str, tx: &mut Tx) {
     match id {
         UNDO_ID => {
             let e = s.composer_edit_mut();
@@ -129,15 +184,7 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
             s.composer_request_paste(tx);
         }
         PASTE_PLAIN_ID => {
-            tx.read_clipboard(|s: &mut S, content, tx| {
-                if !content.text().is_empty() {
-                    let e = s.composer_edit_mut();
-                    e.paste(content.text());
-                    e.mark_edited();
-                    tx.animated();
-                    s.composer_on_change(tx);
-                }
-            });
+            s.read_clipboard_plain(tx);
         }
         _ => {}
     }

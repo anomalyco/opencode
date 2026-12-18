@@ -1,5 +1,7 @@
 //! Code-block wrapping state, hover toolbar cards, and shared Markdown style/scope caches.
 
+mod overrides;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -18,27 +20,12 @@ use crate::palette::Pal;
 
 const SCOPE_CACHE_LEN: usize = 4;
 const STYLE_CACHE_LEN: usize = 4;
-const OVERRIDES_CACHE_LEN: usize = 8;
 const CODE_COPY_PREFIX: &str = "code-copy-";
 const CODE_COPY_KEY_LEN: usize = CODE_COPY_PREFIX.len() + 16;
 
 struct StyleCacheEntry {
     key: (u64, u64),
     style: Rc<MarkdownStyle>,
-}
-
-struct OverridesCacheEntry {
-    scope: Rc<str>,
-    row_stamp: u64,
-    has_unwrap: bool,
-    map_len: usize,
-    map_ptr: usize,
-    overrides: Option<Rc<HashMap<String, bool>>>,
-}
-
-struct OverridesCache {
-    slots: [Option<OverridesCacheEntry>; OVERRIDES_CACHE_LEN],
-    next: usize,
 }
 
 struct ActiveCodeSource {
@@ -54,13 +41,6 @@ thread_local! {
     static STYLE_CACHE: RefCell<[Option<StyleCacheEntry>; STYLE_CACHE_LEN]> =
         const { RefCell::new([const { None }; STYLE_CACHE_LEN]) };
     static STYLE_NEXT: Cell<usize> = const { Cell::new(0) };
-    static OVERRIDES_CACHE: RefCell<OverridesCache> = const {
-        RefCell::new(OverridesCache {
-            slots: [const { None }; OVERRIDES_CACHE_LEN],
-            next: 0,
-        })
-    };
-    static OVERRIDES_REST_HOOK: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_SOURCE: RefCell<Option<ActiveCodeSource>> = const { RefCell::new(None) };
 }
 
@@ -103,6 +83,7 @@ pub(crate) struct CodeSourceRef {
 impl CodeSourceRef {
     /// Captures a lazy slice reference only when `(session, message, part)` still holds a live
     /// `TextAppendProof` matching `expected_epoch` and covers at least `len` bytes.
+    #[inline]
     pub(crate) fn for_part<S: TimelineHost>(
         s: &S,
         session: &str,
@@ -111,20 +92,7 @@ impl CodeSourceRef {
         len: usize,
         expected_epoch: u64,
     ) -> Option<Self> {
-        let append_epoch = s
-            .with_transcript(session, |t| {
-                let (epoch, text) = assistant_part(t, message, part)?;
-                (epoch.get() == expected_epoch && text.len() >= len).then_some(epoch)
-            })
-            .flatten()?;
-        Some(Self {
-            session: SharedStr::new(session),
-            message: SharedStr::new(message),
-            part,
-            start: 0,
-            end: len,
-            append_epoch,
-        })
+        overrides::code_source_for_part(s, session, message, part, len, expected_epoch)
     }
 
     pub(super) fn frame_key(&self) -> u64 {
@@ -213,98 +181,6 @@ fn active_code_source(scope: &str) -> Option<CodeSourceRef> {
         .flatten()
 }
 
-fn clear_overrides_cache_on_rest() {
-    OVERRIDES_CACHE
-        .try_with(|cell| {
-            if let Ok(mut cache) = cell.try_borrow_mut() {
-                cache.slots = [const { None }; OVERRIDES_CACHE_LEN];
-                cache.next = 0;
-            }
-        })
-        .ok();
-}
-
-fn ensure_overrides_rest_hook() {
-    OVERRIDES_REST_HOOK
-        .try_with(|done| {
-            if !done.replace(true) {
-                rune::register_thread_rest_hook(clear_overrides_cache_on_rest);
-            }
-        })
-        .ok();
-}
-
-/// Returns cached `<scope>:*` wrap overrides without scanning the global map on every rebuild.
-/// `for_each_code_wrap_row` indexes every `:` prefix (including `-m-`, `-v-`, and `-md-` scopes),
-/// so `(0, false)` skips the scan (relying on the 64-bit `DefaultHasher` wrapping sum, where a
-/// non-empty all-wrapped row collides with `0` at `~2^-64`, matching `code_wrap_session_stamp`).
-fn scoped_wrap_overrides<S: TimelineHost>(
-    s: &S,
-    scope: &str,
-    scope_rc: &Rc<str>,
-) -> Option<Rc<HashMap<String, bool>>> {
-    let m = s.code_wrap_overrides().filter(|m| !m.is_empty())?;
-    let (row_stamp, has_unwrap) = s.code_wrap_row_info(scope);
-    if row_stamp == 0 && !has_unwrap {
-        return None;
-    }
-    let map_len = m.len();
-    let map_ptr = std::ptr::from_ref(m).addr();
-    if let Some(hit) = OVERRIDES_CACHE
-        .try_with(|cell| {
-            cell.try_borrow().ok().and_then(|cache| {
-                cache.slots.iter().flatten().find_map(|e| {
-                    (e.row_stamp == row_stamp
-                        && e.has_unwrap == has_unwrap
-                        && e.map_len == map_len
-                        && e.map_ptr == map_ptr
-                        && e.scope.as_ref() == scope)
-                        .then(|| e.overrides.as_ref().map(Rc::clone))
-                })
-            })
-        })
-        .ok()
-        .flatten()
-    {
-        return hit;
-    }
-    let mut scoped = HashMap::new();
-    for (k, &on) in m {
-        if k.strip_prefix(scope).is_some_and(|r| r.starts_with(':')) {
-            scoped.insert(k.clone(), on);
-        }
-    }
-    let overrides = (!scoped.is_empty()).then(|| Rc::new(scoped));
-    ensure_overrides_rest_hook();
-    OVERRIDES_CACHE
-        .try_with(|cell| {
-            if let Ok(mut cache) = cell.try_borrow_mut() {
-                let idx = cache
-                    .slots
-                    .iter()
-                    .position(|slot| {
-                        slot.as_ref()
-                            .is_some_and(|e| e.map_ptr == map_ptr && e.scope.as_ref() == scope)
-                    })
-                    .unwrap_or_else(|| {
-                        let i = cache.next;
-                        cache.next = (i + 1) % OVERRIDES_CACHE_LEN;
-                        i
-                    });
-                cache.slots[idx] = Some(OverridesCacheEntry {
-                    scope: Rc::clone(scope_rc),
-                    row_stamp,
-                    has_unwrap,
-                    map_len,
-                    map_ptr,
-                    overrides: overrides.as_ref().map(Rc::clone),
-                });
-            }
-        })
-        .ok();
-    overrides
-}
-
 /// Per-markdown code-block wrapping state (`Settings › Timeline › Wrap code blocks` plus any
 /// per-block hover toggles keyed by `"{scope}:{index}"`).
 #[derive(Clone)]
@@ -331,16 +207,9 @@ impl Default for CodeWrap {
 }
 
 impl CodeWrap {
+    #[inline]
     pub fn of<S: TimelineHost>(s: &S, scope: &str) -> Self {
-        let scope_rc = intern_scope(scope);
-        let overrides = scoped_wrap_overrides(s, scope, &scope_rc);
-        Self {
-            default: s.wrap_code_blocks(),
-            scope: scope_rc,
-            overrides,
-            overflow_frame: None,
-            source: active_code_source(scope),
-        }
+        overrides::code_wrap_of(s, scope)
     }
 
     /// Stable non-empty Markdown identity scope without host wrap overrides (for reasoning parts).
@@ -714,25 +583,29 @@ fn nth_code_block(blocks: Vec<rune_kit::markdown::Block>, target: usize) -> Opti
     None
 }
 
-fn resolve_open_code<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn resolve_open_code(
+    s: &dyn overrides::ops::WrapOps,
     src: &CodeSourceRef,
     local_index: usize,
     expected_len: usize,
 ) -> Option<String> {
-    s.with_transcript(src.session.as_str(), |t| {
-        let (epoch, text) = assistant_part(t, src.message.as_str(), src.part)?;
+    let mut out = None;
+    s.visit_transcript(src.session.as_str(), &mut |t| {
+        let Some((epoch, text)) = assistant_part(t, src.message.as_str(), src.part) else {
+            return;
+        };
         if epoch != src.append_epoch {
-            return None;
+            return;
         }
-        text.with_str(|raw| {
+        out = text.with_str(|raw| {
             let slice = raw.get(src.start..src.end)?;
             let blocks = rune_kit::markdown::parse_with(slice, super::REPLY_DIALECT);
             let code = nth_code_block(blocks, local_index)?;
             (code.len() == expected_len).then_some(code)
-        })
-    })
-    .flatten()
+        });
+    });
+    out
 }
 
 /// The 24 pt ghost button that copies a code block, reusing `copied::icon_button_lazy` so

@@ -83,10 +83,27 @@ fn search_crossing(text: &str, icon: bool, font: rune::TextStyle, mut lo: f32, m
     hi
 }
 
+mod ops {
+    use crate::TimelineHost;
+
+    pub(super) trait UserQuotesOps: 'static {
+        fn timeline_frame(&self) -> Option<&'static str>;
+    }
+
+    const _: Option<&dyn UserQuotesOps> = None;
+
+    impl<S: TimelineHost> UserQuotesOps for S {
+        fn timeline_frame(&self) -> Option<&'static str> {
+            <S as TimelineHost>::timeline_frame(self)
+        }
+    }
+}
+
 /// Resolves a quote's line tier (`0`: `<= 1` line, `1`: `2..=3` lines, `2`: `> 3` lines) via a
 /// cached threshold predicate inside `memo::layout_with` so pane-resize drags trigger at most the
 /// 1-2 exact crossing pixels instead of rebuilding every 1 px.
-fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
+#[inline(never)]
+fn quote_tier(s: &dyn ops::UserQuotesOps, session: &str, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
     use std::hash::{Hash, Hasher};
     let def = crate::fold::default_viewport();
     let mut h = std::collections::hash_map::DefaultHasher::new();

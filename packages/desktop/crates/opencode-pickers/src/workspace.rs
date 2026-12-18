@@ -530,16 +530,65 @@ fn step_header_menu_arrow(menu: &mut HeaderMenu, accounts_len: usize, step: i64)
     }
 }
 
+mod ops {
+    use rune::Tx;
+
+    use super::{PickerHost, Pickers, WorkspaceHeaderInfo};
+
+    pub(super) trait WorkspaceMenuOps: 'static {
+        fn pickers(&self) -> &Pickers;
+        fn pickers_mut(&mut self) -> &mut Pickers;
+        fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo>;
+        fn picker_view_usage(&mut self, tx: &mut Tx);
+        fn picker_activate_account(&mut self, account_id: &str, label: &str, tx: &mut Tx);
+        fn picker_connect_opencode(&mut self, accounts: bool, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn WorkspaceMenuOps> = None;
+
+    impl<S: PickerHost> WorkspaceMenuOps for S {
+        fn pickers(&self) -> &Pickers {
+            <S as PickerHost>::pickers(self)
+        }
+
+        fn pickers_mut(&mut self) -> &mut Pickers {
+            <S as PickerHost>::pickers_mut(self)
+        }
+
+        fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
+            <S as PickerHost>::picker_workspace_header(self)
+        }
+
+        fn picker_view_usage(&mut self, tx: &mut Tx) {
+            <S as PickerHost>::picker_view_usage(self, tx);
+        }
+
+        fn picker_activate_account(&mut self, account_id: &str, label: &str, tx: &mut Tx) {
+            <S as PickerHost>::picker_activate_account(self, account_id, label, tx);
+        }
+
+        fn picker_connect_opencode(&mut self, accounts: bool, tx: &mut Tx) {
+            <S as PickerHost>::picker_connect_opencode(self, accounts, tx);
+        }
+    }
+}
+
 /// Keyboard handling while an OpenCode header menu (Account switcher or Go usage popover) is open.
 /// Escape closes only this menu, never the model picker underneath (`data-owns-escape=""`).
+#[inline]
 pub(super) fn header_menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    header_menu_key_inner(s, ev, tx)
+}
+
+#[inline(never)]
+fn header_menu_key_inner(s: &mut dyn ops::WorkspaceMenuOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.pickers().header_menu.is_open() {
         return false;
     }
     let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
     match &ev.key {
         Key::Escape => {
-            dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
+            dispatch_header_menu_inner(s.pickers_mut(), HeaderMenuEvent::Close, tx);
             true
         }
         Key::Down | Key::Up if ev.mods == Default::default() => {
@@ -589,7 +638,8 @@ fn resolve_account_menu_pick(info: &WorkspaceHeaderInfo, idx: usize) -> AccountM
     }
 }
 
-fn activate_lit_menu_item<S: PickerHost>(s: &mut S, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn activate_lit_menu_item(s: &mut dyn ops::WorkspaceMenuOps, tx: &mut Tx) -> bool {
     match s.pickers().header_menu {
         HeaderMenu::Closed => false,
         HeaderMenu::GoUsage { active } => {
@@ -607,7 +657,7 @@ fn activate_lit_menu_item<S: PickerHost>(s: &mut S, tx: &mut Tx) -> bool {
             };
             match resolve_account_menu_pick(&info, idx) {
                 AccountMenuPick::Activate { id, label, changed } => {
-                    dispatch_header_menu(s, HeaderMenuEvent::Close, tx);
+                    dispatch_header_menu_inner(s.pickers_mut(), HeaderMenuEvent::Close, tx);
                     if changed {
                         s.picker_activate_account(&id, &label, tx);
                     }

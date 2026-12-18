@@ -310,8 +310,29 @@ fn pane_inner_bits(r: [f32; 4]) -> u32 {
     ((w / TABLE_STEP).floor() * TABLE_STEP).to_bits()
 }
 
-fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static>(
-    s: &S,
+mod ops {
+    use crate::TimelineHost;
+
+    pub(super) trait GenUiOps: 'static {
+        fn timeline_frame(&self) -> Option<&'static str>;
+        fn active_session_id(&self) -> Option<&str>;
+    }
+
+    const _: Option<&dyn GenUiOps> = None;
+
+    impl<S: TimelineHost> GenUiOps for S {
+        fn timeline_frame(&self) -> Option<&'static str> {
+            <S as TimelineHost>::timeline_frame(self)
+        }
+
+        fn active_session_id(&self) -> Option<&str> {
+            <S as TimelineHost>::active_session_id(self)
+        }
+    }
+}
+
+fn timeline_layout_bits<F: Fn([f32; 4]) -> u32 + Copy + 'static>(
+    s: &dyn ops::GenUiOps,
     session: Option<&str>,
     f: F,
 ) -> Option<u32> {
@@ -326,30 +347,52 @@ fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static
 /// Full inner width of the timeline pane (`pane_w - sides`), floor-bucketed to [`TABLE_STEP`] and
 /// unclamped above `content_w` for wide-table bleed modes (`TableWidth::BleedRight`,
 /// `TableWidth::BleedSymmetric`).
+#[inline]
 pub(crate) fn pane_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
+    pane_width_for_inner(s, session)
+}
+
+#[inline(never)]
+fn pane_width_for_inner(s: &dyn ops::GenUiOps, session: Option<&str>) -> f32 {
     let col_w = crate::style::content_w().max(0.0);
     timeline_layout_bits(s, session, pane_inner_bits).map_or(col_w, f32::from_bits)
 }
 
 /// Layout key of the timeline column container (`timeline_frame` when exposed, else `scroll-{id}`).
+#[inline]
 pub(crate) fn column_frame_key_for<S: TimelineHost>(
     s: &S,
+    session: Option<&str>,
+) -> Option<std::rc::Rc<str>> {
+    column_frame_key_for_inner(s, session)
+}
+
+#[inline(never)]
+fn column_frame_key_for_inner(
+    s: &dyn ops::GenUiOps,
     session: Option<&str>,
 ) -> Option<std::rc::Rc<str>> {
     match s.timeline_frame() {
         Some(frame) => Some(std::rc::Rc::from(frame)),
         None => session
             .or_else(|| s.active_session_id())
-            .map(|id| std::rc::Rc::from(format!("scroll-{id}"))),
+            .map(|id| with_prefixed_key("scroll-", id, |k| std::rc::Rc::from(k))),
     }
 }
 
+#[inline]
 pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str>> {
-    column_frame_key_for(s, None)
+    column_frame_key_for_inner(s, None)
 }
 
 /// Like [`width`], preferring `session` over `active_session_id` when `timeline_frame` is absent.
+#[inline]
 pub(crate) fn width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
+    width_for_inner(s, session)
+}
+
+#[inline(never)]
+fn width_for_inner(s: &dyn ops::GenUiOps, session: Option<&str>) -> f32 {
     timeline_layout_bits(s, session, clamped_column_bits)
         .map_or_else(crate::style::content_w, f32::from_bits)
 }
@@ -360,19 +403,33 @@ pub(crate) fn width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
 /// (which forces `settle_layout_reads` to discard Pass 1 and run a second full view pass) and
 /// side-pane resizes while the chat pane stays wider than `content_w + sides` invalidate zero
 /// row memos. Layout rects are in the zoomed shell's points already.
-pub fn width<S: TimelineHost>(s: &S) -> f32 { width_for(s, None) }
+#[inline]
+pub fn width<S: TimelineHost>(s: &S) -> f32 { width_for_inner(s, None) }
 
 /// Like [`width_for`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid sizing.
+#[inline]
 pub(crate) fn diagram_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
+    diagram_width_for_inner(s, session)
+}
+
+#[inline(never)]
+fn diagram_width_for_inner(s: &dyn ops::GenUiOps, session: Option<&str>) -> f32 {
     timeline_layout_bits(s, session, bucketed_diagram_bits)
         .map_or_else(crate::style::content_w, f32::from_bits)
 }
 
 /// Like [`width`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid diagram sizing.
-pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 { diagram_width_for(s, None) }
+#[inline]
+pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 { diagram_width_for_inner(s, None) }
 
 /// Like [`width_for`], floor-bucketed to [`TABLE_STEP`] below `content_w` for table sizing.
+#[inline]
 pub(crate) fn block_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
+    block_width_for_inner(s, session)
+}
+
+#[inline(never)]
+fn block_width_for_inner(s: &dyn ops::GenUiOps, session: Option<&str>) -> f32 {
     timeline_layout_bits(s, session, bucketed_block_bits)
         .map_or_else(crate::style::content_w, f32::from_bits)
 }
