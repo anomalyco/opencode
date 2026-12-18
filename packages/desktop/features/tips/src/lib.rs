@@ -15,6 +15,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 use rune::Tx;
+use serde::Deserialize;
 
 pub use queue::Tip;
 use queue::{Effect, Event, History, Poll};
@@ -110,7 +111,7 @@ fn load(host: &dyn TipsHost) -> History {
     {
         return history.clone();
     }
-    let history: History = host.read_json(GLOBAL, KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let history = host.read_json(GLOBAL, KEY).and_then(|v| History::deserialize(&v).ok()).unwrap_or_default();
     *host.tips().history.borrow_mut() = Some((version, history.clone()));
     history
 }

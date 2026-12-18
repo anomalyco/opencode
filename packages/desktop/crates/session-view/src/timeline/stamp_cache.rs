@@ -12,7 +12,9 @@ mod inner;
 #[path = "sig.rs"]
 mod sig;
 
-pub(super) use sig::{is_subagent_running, spec_sig, turn_tail_ver_hash, user_mentions_hash};
+pub(super) use sig::{
+    files_steps_wrap, is_subagent_running, spec_sig, turn_tail_ver_hash, user_mentions_hash,
+};
 
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -63,6 +65,7 @@ pub(super) const TAG_TURN_DIFF: u8 = 13;
 pub(super) const TAG_TURN_DIVIDER: u8 = 14;
 pub(super) const TAG_COMPACTION: u8 = 15;
 pub(super) const TAG_NOTICE: u8 = 16;
+pub(super) const TAG_FORK_ORIGIN: u8 = 17;
 
 /// Snapshot of table and user-markdown thread-local knob settings captured once per `timeline()`
 /// call and re-applied before deferred row builds so concurrent timelines cannot cross-contaminate.
@@ -202,6 +205,7 @@ impl TimelineRowCtx {
                 assistive: s.assistive(),
                 springing: crate::disclosure::springing(s),
                 transcript_media: s.transcript_media(),
+                sources_enabled: s.sources_enabled(),
                 has_more_above: s.more_above(session),
                 dynamic_hash,
                 sticky,

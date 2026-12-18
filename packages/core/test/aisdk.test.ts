@@ -417,6 +417,24 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
   }),
 )
 
+it.effect("preserves cache write lifetimes from AI SDK usage for idle compaction", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const raw = { cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } }
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { ...usage, raw } }]),
+      }
+    })
+    const resolved = yield* aisdk.model(model("@ai-sdk/anthropic"))
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Hello" }))
+      .pipe(Stream.runCollect, Effect.provide(client))
+    expect(Array.from(events).find((event) => event.type === "finish")?.usage?.native?.anthropic).toEqual(raw)
+  }),
+)
+
 it.effect("closes the open AI SDK reasoning part when the next one starts", () =>
   Effect.gen(function* () {
     // AI SDK OpenAI Responses can start summary part 1 before part 0 ends, then end both at item completion (#50662).

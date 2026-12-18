@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use opencode_storage::{BootPacket, Lookup, plugin_namespace};
 use rune::Tx;
+use serde::Deserialize;
 
 use crate::App;
 
@@ -137,7 +138,7 @@ fn stored_order(ns: &str, name: &str, index: &str) -> Vec<String> {
         .into_iter()
         .filter(|k| k.strip_prefix(name).is_some_and(|rest| rest.starts_with('@')))
         .collect();
-    let mut list: Vec<String> = crate::storage::json(ns, index).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let mut list = crate::storage::json(ns, index).and_then(|v| Vec::<String>::deserialize(&v).ok()).unwrap_or_default();
     list.retain(|k| keys.contains(k));
     // Keep the unlisted rows in place and move them over, so no second `Vec` is built.
     keys.retain(|k| !list.contains(k));

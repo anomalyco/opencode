@@ -20,6 +20,17 @@ pub fn basename(path: &str) -> &str {
     path[root..].rsplit(SEPARATORS).next().unwrap_or(path)
 }
 
+/// Draft tabs persist only their directory. Recognize the managed scratch layout on
+/// either server OS, including on restore before the session and project lists load.
+pub fn is_scratch(path: &str) -> bool {
+    let name = basename(path);
+    name.len() == 36 && name.bytes().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        14 => b == b'4',
+        _ => b.is_ascii_hexdigit(),
+    }) && basename(parent(path)) == "scratch" && basename(parent(parent(path))) == "opencode"
+}
+
 /// Movie types the desktop file viewer and chat recognize (util/src/artifact.ts).
 const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "m4v", "webm", "mov", "ogv", "mkv"];
 
@@ -147,6 +158,46 @@ pub fn absolute(directory: &str, path: &str) -> String {
         return path.to_owned();
     }
     format!("{}/{path}", directory.trim_end_matches(SEPARATORS))
+}
+
+/// Joins `path` under `directory` using `directory`'s own separator (`\` for backslash-formatted
+/// Windows paths or bare drive roots, otherwise `/`). When `\` is chosen, `/` inside `path` is
+/// converted to `\`; on POSIX directories, `path` is kept verbatim so literal backslashes stay
+/// intact. Returns `path` unchanged when already absolute or `directory` is empty, and `directory`
+/// (with trailing non-root separators trimmed) when `path` is empty.
+pub fn join(directory: &str, path: &str) -> String {
+    if is_absolute(path) || directory.is_empty() {
+        return path.to_owned();
+    }
+    let use_backslash = !directory.starts_with('/')
+        && (directory.as_bytes().contains(&b'\\') || (windows(directory) && !directory.as_bytes().contains(&b'/')));
+    let trimmed = if use_backslash {
+        trim(directory)
+    } else {
+        let t = directory.trim_end_matches('/');
+        let root = root_len(directory);
+        if t.len() < root { &directory[..root] } else { t }
+    };
+    if path.is_empty() {
+        return trimmed.to_owned();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 1 + path.len());
+    out.push_str(trimmed);
+    let has_sep = if use_backslash { trimmed.ends_with(SEPARATORS) } else { trimmed.ends_with('/') };
+    if !has_sep {
+        out.push(if use_backslash { '\\' } else { '/' });
+    }
+    if use_backslash {
+        for (i, seg) in path.split('/').enumerate() {
+            if i > 0 {
+                out.push('\\');
+            }
+            out.push_str(seg);
+        }
+    } else {
+        out.push_str(path);
+    }
+    out
 }
 
 /// `encodeFilePath`: each segment percent-encoded as `encodeURIComponent` does, `/` kept, and

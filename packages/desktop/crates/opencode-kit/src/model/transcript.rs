@@ -10,6 +10,7 @@ mod tool_events;
 pub(crate) use self::streaming::store_bytes as streaming_store_bytes;
 
 pub use self::append_proof::TextAppendProof;
+pub use self::order::message_created;
 pub(super) use self::append_proof::{AppendEvent, TextAppendTracker};
 pub(super) use self::retained::shrink_messages_slack;
 
@@ -89,10 +90,16 @@ impl Transcript {
 
     /// Verified append-only lineage proof for `Part::Reasoning` at `(message, part)`.
     pub fn reasoning_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
+        self.reasoning_append_lineage(message, part).map(|(proof, _)| proof)
+    }
+
+    /// Verified append proof and the byte length *before* this epoch for `Part::Reasoning`.
+    /// Unlike `prev_len`, that boundary survives several appends between paints.
+    pub fn reasoning_append_lineage(&self, message: usize, part: usize) -> Option<(TextAppendProof, usize)> {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Reasoning { text, .. }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
-        self.append_proofs.proof_for(&a.id, part, part_gen, text.len()).map(|(proof, _)| proof)
+        self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
     }
 
     /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (including the final delivery).
@@ -569,8 +576,12 @@ impl Transcript {
                     }
                 }
             }
-            "session.step.first-token" => self.with_assistant_mut(&mid, |a| a.first_token = OptTimestamp::some(now)),
-            "session.step.streamed" => self.with_assistant_mut(&mid, |a| a.streamed = OptTimestamp::some(now)),
+            "session.step.first-token" => self.with_assistant_mut(&mid, |a| {
+                a.first_token = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
+            }),
+            "session.step.streamed" => self.with_assistant_mut(&mid, |a| {
+                a.streamed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
+            }),
             "session.retry.scheduled" => self.with_assistant_mut(&mid, |a| a.set_retry(Retry::parse(d))),
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 // The run ends, as the idle message the server records says (a shutdown resumes it).
@@ -581,7 +592,7 @@ impl Transcript {
                 self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
                 if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
-                let pushed_idle = ending && self.apply_idle(d);
+                let pushed_idle = ending && self.apply_idle(d, ty == "session.execution.failed");
                 let mut low = pushed_idle.then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
                     if ending { a.shrink_settled(); }
@@ -665,7 +676,7 @@ impl Transcript {
                 (applied || unpacked).then_some(0)
             }
             "session.revert.committed" => {
-                let Some(to) = d["to"].as_str() else { return None };
+                let to = d["to"].as_str()?;
                 let unpacked = self.has_cold() && self.unpack_to_id_for_revert(to) > 0;
                 // Message IDs do not sort in transcript order, so cut only at the boundary itself;
                 // an unloaded boundary is replaced on the next head read (`opencode#68219`).

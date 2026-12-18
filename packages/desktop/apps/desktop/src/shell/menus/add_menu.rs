@@ -221,7 +221,11 @@ impl App {
     pub fn has_composer(&self) -> bool {
         match &*self.route {
             Route::Draft(_) => true,
-            Route::Session { id, .. } => self.session(id).is_none_or(|i| i.parent.is_none()),
+            Route::Session { server, id } => {
+                (!self.live()
+                    || crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self)))
+                    && self.session(id).is_none_or(|i| i.parent.is_none())
+            }
             Route::Home | Route::Automations => false,
         }
     }
@@ -409,6 +413,10 @@ impl App {
         } else {
             tx.instant();
         }
+        let sub_sid = self.active_session_id().map(str::to_owned);
+        let sub_dir = self.composer_directory();
+        let sub_mode = if alternate { "alternate" } else { "default" };
+        crate::plugin_host::composer_submitted(self, sub_sid, sub_dir, sub_mode);
         self.composer.clear();
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         if self.fixture_run.stage.is_some() {
@@ -476,15 +484,45 @@ impl App {
             return false;
         };
         crate::status_toast::from_wire(self, error.clone());
-        if exec.server != *crate::servers::runtime::active(self) || exec.target.is_empty() {
+        if exec.target.is_empty() {
             return true;
         }
+        let is_draft = exec.target.starts_with("draft_");
+        let same_srv = |other: &opencode_kit::servers::ServerKey| {
+            crate::servers::runtime::same_peer_key(other, &exec.server)
+        };
+        let draft_tab_ok = !self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target && !same_srv(&t.server));
+        let (shown_key_matches, shown_srv_matches) = {
+            let r = self.kernel.slots.get(&crate::restore::RESTORE);
+            let draft_owner_ok = draft_tab_ok && r.draft_owner(&exec.target).is_none_or(same_srv);
+            match r.shown.as_deref() {
+                Some(shown) if shown == exec.target.as_str() => {
+                    let srv_ok = match r.shown_server() {
+                        Some(sv) => same_srv(sv) && (!is_draft || draft_owner_ok),
+                        None if is_draft => draft_owner_ok,
+                        None => matches!(
+                            &*self.route,
+                            Route::Session { server: route_srv, id }
+                                if *id == exec.target && same_srv(route_srv)
+                        ),
+                    };
+                    (true, srv_ok)
+                }
+                Some(_) => (false, false),
+                None => match &*self.route {
+                    Route::Session { server: route_srv, id } if *id == exec.target => (true, same_srv(route_srv)),
+                    Route::Draft(id) if *id == exec.target => (true, draft_owner_ok),
+                    _ => (false, false),
+                },
+            }
+        };
         let mut restored = false;
-        if self.composer_holds(&exec.target) {
+        if shown_key_matches && shown_srv_matches {
             let composer_empty = self.composer.text.is_empty()
                 && !self.composer_ext.attach.any()
-                && !self.has_any_draft_blobs()
-                && !self.kernel.slots.get(&crate::quote::QUOTE).any();
+                && !self.kernel.slots.get(&crate::restore::RESTORE).has_any_draft_blobs(&exec.target)
+                && !self.kernel.slots.get(&crate::quote::QUOTE).any()
+                && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
             if composer_empty {
                 if exec.shell {
                     self.composer_mode(Event::Shell);
@@ -496,24 +534,55 @@ impl App {
                 }
                 restored = true;
             }
-        } else if self.capture_draft(&exec.target).is_empty() {
-            if exec.shell {
-                self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), Mode::Shell);
+        } else if !shown_key_matches {
+            let draft_open = !is_draft
+                || (draft_tab_ok
+                    && self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target && same_srv(&t.server)));
+            let can_park = draft_open
+                && {
+                    let r = self.kernel.slots.get(&crate::restore::RESTORE);
+                    let owner_ok = match r.draft_owner(&exec.target) {
+                        Some(owner) => same_srv(owner),
+                        None => {
+                            !self
+                                .tabs
+                                .iter()
+                                .any(|t| t.is_draft() == is_draft && t.id == exec.target && !same_srv(&t.server))
+                                && !matches!(
+                                    &*self.route,
+                                    Route::Session { server: route_srv, id }
+                                        if !is_draft && *id == exec.target && !same_srv(route_srv)
+                                )
+                        }
+                    };
+                    owner_ok
+                        && r.drafts.get(&exec.target).is_none_or(crate::restore::DraftText::is_empty)
+                        && r.parked.get(&exec.target).is_none_or(crate::restore::Parked::is_empty)
+                        && !r.has_any_draft_blobs(&exec.target)
+                }
+                && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
+            if can_park {
+                if exec.shell {
+                    self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), Mode::Shell);
+                }
+                let caret = exec.draft.text.len();
+                let parked = crate::restore::Parked::from_parts(
+                    exec.draft.pills.clone(),
+                    Some(caret),
+                    exec.files,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                if !is_draft {
+                    self.kernel
+                        .slots
+                        .get_mut(&crate::restore::RESTORE)
+                        .set_draft_owner(exec.target.clone(), exec.server);
+                }
+                self.park_draft(exec.target, exec.draft.text.clone(), parked);
+                restored = true;
             }
-            let caret = exec.draft.text.len();
-            self.apply_draft(
-                &exec.target,
-                crate::rewind::SavedDraft {
-                    entry: exec.draft.clone(),
-                    caret,
-                    files: exec.files,
-                    dehydrated: Vec::new(),
-                    paths: Vec::new(),
-                    context: Vec::new(),
-                    quotes: Vec::new(),
-                },
-            );
-            restored = true;
         }
         if restored {
             self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&exec.draft, exec.shell);
@@ -663,6 +732,39 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
                     })
                 }),
         );
+    }
+    let plugin_add = crate::plugin_host::commands::composer_add_menu_items(s);
+    if !plugin_add.is_empty() {
+        menu = menu.child(rune::hairline(p.border_muted).key("add-plugin-sep").my(4.0).mx(-2.0));
+        for (pkey, title, enabled, glyph) in plugin_add {
+            let mut r = row()
+                .key(format!("add-plugin-{pkey}"))
+                .role("menuitem")
+                .label(title.clone())
+                .disabled(!enabled)
+                .h(28.0)
+                .w_full()
+                .pl(12.0)
+                .pr(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(4.0);
+            if enabled {
+                let pkey_run = pkey.clone();
+                r = r.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    s.close_add_menu(Close::Picked, tx);
+                    crate::plugin_host::run_menu_item(s, &pkey_run, "", tx);
+                });
+            } else {
+                r = r.layer_opacity(0.5);
+            }
+            if let Some(g) = glyph {
+                r = r.child(icon(g, 16.0).color(p.icon_muted));
+            }
+            r = r.child(text(title).font(UI).color(if enabled { p.text } else { p.faint }).truncate().grow(1.0).shrink().min_w(0.0));
+            menu = menu.child(r);
+        }
     }
     let scrim = el().key("add-dismiss")
         .transition(rune::Transition::none())

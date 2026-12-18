@@ -437,6 +437,12 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     api: "responses",
     auth: "api-key",
   },
+  "@opencode/ai/providers/meta/videos": {
+    load: () => import("@opencode/ai/providers/meta/videos"),
+    provider: "meta",
+    api: "meta-video",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/minimax": {
     load: () => import("@opencode/ai/providers/minimax"),
     provider: "minimax",

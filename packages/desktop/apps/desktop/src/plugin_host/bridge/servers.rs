@@ -67,9 +67,9 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     for s in fresh {
         app.plugins.checking.insert(s.key.clone());
         let deliver = app.deliverer();
-        crate::plugin_host::tasks::run_health(move || {
+        crate::plugin_host::tasks::run_health_async(async move {
             let server = opencode_kit::client::Server::new(&s.rec.url).with_password(&s.rec.password);
-            let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
+            let version = server.get_json_with("/api/info", parse_info_version_bytes).await.ok().flatten();
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
                 app.plugins.checking.remove(&s.key);
                 let still = all(app).into_iter().any(|c| c.key == s.key && c.rec.url == s.rec.url && c.rec.state == ServerState::Ready);
@@ -122,8 +122,8 @@ pub fn read_own_version(app: &mut App) {
         server.clone()
     };
     let deliver = app.deliverer();
-    crate::plugin_host::tasks::run_health(move || {
-        let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
+    crate::plugin_host::tasks::run_health_async(async move {
+        let version = server.get_json_with("/api/info", parse_info_version_bytes).await.ok().flatten();
         deliver(Box::new(move |app: &mut App, _: &mut Tx| {
             if let Some(v) = version {
                 set_own_version(app, &v);
@@ -607,6 +607,7 @@ pub fn dialog_shows(app: &App) -> bool {
         || app.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_some()
         || app.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
         || app.kernel.slots.get(&crate::mcp::MCP).open.is_some()
+        || crate::connect::has_pending_modal(app)
         || crate::servers::dialog::is_open(app)
         || app.kernel.slots.get(&crate::projects::REMOTE_PICKER).is_open()
 }

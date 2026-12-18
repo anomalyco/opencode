@@ -214,6 +214,54 @@ impl binding::Service for ImagesHost {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn update_rgba_rect(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        image: spec::ImageId,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        bytes: Vec<u8>,
+    ) -> JsResult<bool> {
+        let x = non_neg_u32_i64(x, 2)?;
+        let y = non_neg_u32_i64(y, 3)?;
+        let width = non_neg_u32_i64(width, 4)?;
+        let height = non_neg_u32_i64(height, 5)?;
+        with_app("Images.UpdateRgbaRect", |app| {
+            Ok(app.plugins.shared.images.borrow_mut().update_rgba_rect(
+                &self.vmx.half.id,
+                image.0,
+                x,
+                y,
+                width,
+                height,
+                &bytes,
+            ))
+        })
+    }
+
+    fn update_encoded_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        image: spec::ImageId,
+        bytes: Vec<u8>,
+        done: opencode_plugin_runtime::bindings::TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        let vm_id = Some(self.vmx.vm.get());
+        with_app("Images.UpdateEncodedAsync", |app| {
+            app.plugins.shared.images.borrow_mut().update_encoded_async(
+                &self.vmx.half.id,
+                vm_id,
+                image.0,
+                bytes,
+                done.into_raw(),
+            );
+            Ok(())
+        })
+    }
+
     fn release(&self, _ctx: &mut HostCtx<'_>, image: spec::ImageId) -> JsResult<()> {
         with_app("Images.Release", |app| {
             app.plugins.shared.images.borrow_mut().remove(&self.vmx.half.id, image.0);

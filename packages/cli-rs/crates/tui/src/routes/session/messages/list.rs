@@ -97,6 +97,8 @@ struct Inner {
     limits: errors::LimitWatch,
     tui: Weak<Tui>,
     this: Weak<Inner>,
+    /// A refit waits for the end of this layout round.
+    refit_queued: Cell<bool>,
     renderers: CodeBlockRenderers,
     claims: ToolClaims,
     groups: Rc<grouping::Settings>,
@@ -208,6 +210,10 @@ struct Model {
     /// The oldest loaded message at the last group-boundary page request, while a turn is cut.
     boundary: Option<String>,
     width: Option<u16>,
+    /// The width the rows lay out in once laid out: the content view less its right padding.
+    rows: Option<u16>,
+    /// The right padding `session.scrollbar` puts on the scroll box's wrapper and content.
+    padding: u16,
     /// Counts the renders.
     revision: u64,
     /// Number of preceding messages at this window start and revision.
@@ -447,6 +453,7 @@ impl Transcript {
             limits: errors::LimitWatch::default(),
             tui: tui.weak(),
             this: this.clone(),
+            refit_queued: Cell::new(false),
             renderers: crate::plugins::host::code_blocks(tui),
             claims: crate::plugins::host::tool_claims(tui),
             groups: grouping::Settings::new(&tui.settings.info()),
@@ -554,6 +561,14 @@ impl Transcript {
 
     pub fn scroll(&self) -> &ScrollBox {
         &self.0.scroll
+    }
+
+    /// Pads the scroll box's wrapper and content on the right by `padding`, room for `session.scrollbar`, which the
+    /// rows' width leaves out.
+    pub fn pad_for_scrollbar(&self, padding: u16) {
+        self.0.scroll.content_view().padding_edge(Edge::Right, padding);
+        self.0.scroll.wrapper_view().padding_edge(Edge::Right, padding);
+        self.0.model.borrow_mut().padding = padding;
     }
 
     /// The row under the transcript that holds the history hint.
@@ -1062,6 +1077,11 @@ impl Model {
         self.width.unwrap_or_else(|| tui.app.size().0.saturating_sub(tui.frame.rail_width(tui)).saturating_sub(4))
     }
 
+    /// Before the first layout, the content less both paddings; the scrollbar itself takes a column more.
+    fn rows_width(&self, tui: &Tui) -> u16 {
+        self.rows.unwrap_or_else(|| self.content_width(tui).saturating_sub(2 * self.padding))
+    }
+
     /// The window's start, fixed at its first row while it follows the tail.
     fn held(&self) -> Start {
         match self.start {
@@ -1489,14 +1509,9 @@ impl Inner {
             let width = rect.width as u16;
             let same = inner.model.borrow().content_width(&tui) == width;
             inner.model.borrow_mut().width = Some(width);
-            if same {
-                return;
+            if !same {
+                inner.queue_refit(cx);
             }
-            cx.defer(bind!(inner.this.clone(), |inner, _| {
-                if let Some(tui) = inner.tui.upgrade() {
-                    inner.refit(&tui);
-                }
-            }));
         }));
         // Before the layout, while the rows have their old places: away from the bottom (or before the window reaches
         // the newest row), anchor the reader's top row through layout and refit (see `ResizePin`). A resize while one
@@ -1530,6 +1545,7 @@ impl Inner {
         self.hooks.borrow_mut().resize = Some(resize);
         let weak = self.this.clone();
         self.scroll.content_view().on_resize(bind!(weak, |inner, cx, rect| {
+            inner.rows_resized(cx, rect.width);
             let mut model = inner.model.borrow_mut();
             let Some(pin) = model.pin.take() else { return };
             // Only the frames that lay the new rows out move the view.
@@ -1863,6 +1879,33 @@ impl Inner {
         })
     }
 
+    /// Refits the rows once after this layout round, however many of the widths they read changed in it.
+    fn queue_refit(&self, cx: &mut Cx<'_>) {
+        if self.refit_queued.replace(true) {
+            return;
+        }
+        cx.defer(bind!(self.this.clone(), |inner, _| {
+            inner.refit_queued.set(false);
+            if let Some(tui) = inner.tui.upgrade() {
+                inner.refit(&tui);
+            }
+        }));
+    }
+
+    /// The content view's width less its right padding is the rows' width: the scrollbar showing or going, and the
+    /// terminal's width, change it.
+    fn rows_resized(&self, cx: &mut Cx<'_>, width: f32) {
+        let Some(tui) = self.tui.upgrade() else { return };
+        let mut model = self.model.borrow_mut();
+        let rows = (width as u16).saturating_sub(model.padding);
+        let before = model.rows_width(&tui);
+        model.rows = Some(rows);
+        drop(model);
+        if before != rows {
+            self.queue_refit(cx);
+        }
+    }
+
     /// Renders the window at a new width. A row's spec does not depend on the width, so while the store holds nothing
     /// the transcript has not seen and the window is the one mounted, the rows update in place; otherwise the
     /// transcript renders.
@@ -1975,6 +2018,7 @@ impl Inner {
             mode: tui.theme.borrow().mode(),
             width: tui.app.size().0,
             content: model.content_width(tui),
+            rows: model.rows_width(tui),
             session_agent: info.and_then(|info| info.agent.as_ref()).map(|agent| agent.as_str()),
             lookup: visible.lookup,
             legacy,
@@ -2559,6 +2603,8 @@ pub struct Context<'a> {
     pub width: u16,
     /// The session pane's width less its padding (`contentWidth`).
     pub content: u16,
+    /// What the rows lay out in: `content` less the scrollbar and its padding.
+    pub rows: u16,
     pub session_agent: Option<&'a str>,
     /// The location's agents, hidden ones included.
     pub agents: &'a [AgentInfo],
@@ -2573,6 +2619,11 @@ pub struct Context<'a> {
 impl Context<'_> {
     pub fn content_width(&self) -> usize {
         usize::from(self.content)
+    }
+
+    /// The rows' laid-out width (`content_width` less the scrollbar).
+    pub fn rows_width(&self) -> usize {
+        usize::from(self.rows)
     }
 
     pub fn message(&self, key: MessageKey) -> Option<&SessionMessageInfo> {

@@ -100,6 +100,8 @@ pub struct Tabs {
     routed: RefCell<Option<String>>,
     /// Where the viewed session's tab last sat (`currentTab`), kept by [`track`].
     viewed: RefCell<Option<(String, usize)>>,
+    /// OSC 7501 belongs to this terminal, even when the tab strip is shared.
+    pub(crate) program_sessions: RefCell<HashSet<String>>,
     focused: Cell<Option<bool>>,
     acknowledged: RefCell<HashMap<String, f64>>,
     retry: Cell<Option<opentui::prelude::TimerId>>,
@@ -242,6 +244,7 @@ pub fn install(tui: &Rc<Tui>) {
             }
         }));
     }
+    tui.settings.on_change(crate::features::attention::program_status::sync);
     // Shortcuts go through the keymap before keyboard focus tracking; typed text marks the session viewed.
     let weak = tui.weak();
     tui.app.on_key_capture(move |_, key| {
@@ -249,11 +252,13 @@ pub fn install(tui: &Rc<Tui>) {
             && key.modifiers.without_locks().bits() & !Modifiers::SHIFT.bits() == 0;
         if let Some(tui) = weak.upgrade().filter(|tui| typed && tui.tabs.focused.get() != Some(true)) {
             tui.tabs.focused.set(Some(true));
+            crate::features::attention::program_status::sync(&tui);
             acknowledge(&tui);
         }
     });
     tui.app.on_terminal_focus(bind!(tui, |tui, _, focused| {
         tui.tabs.focused.set(Some(focused));
+        crate::features::attention::program_status::sync(&tui);
         acknowledge(&tui);
     }));
     install_commands(tui);

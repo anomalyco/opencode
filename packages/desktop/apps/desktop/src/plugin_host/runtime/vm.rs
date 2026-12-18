@@ -14,6 +14,7 @@ use rune_psychoscript::{CompletionLimits, Data, Host, JsError, JsFn, JsObj, JsRe
 pub use opencode_plugin_runtime::theme::palette;
 use opencode_plugin_runtime::theme::shadows;
 
+use super::engine::as_script;
 use super::plugin::{Contribs, Half, Kind};
 use crate::App;
 use crate::plugin_host::{bridge, console, cx, requests, surfaces, ui};
@@ -61,7 +62,7 @@ pub fn invoke_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String>
         app.plugins
             .list
             .iter()
-            .find_map(|p| p.script().filter(|s| s.vm_id() == Some(vm_id)))
+            .find_map(|p| p.script().and_then(as_script).filter(|s| s.vm_id() == Some(vm_id)))
             .map(|script| script.eval_fn(f, args).map_err(|e| e.message))
     })
     .flatten()
@@ -170,7 +171,7 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
             .list
             .iter()
             .find(|p| Rc::ptr_eq(&p.half, half))
-            .and_then(|p| p.script())
+            .and_then(|p| p.script().and_then(as_script))
             .filter(|s| s.vm_id() == Some(old_vm))
         {
             script
@@ -183,10 +184,10 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
     .unwrap_or(false);
     if !fired_window
         && let Some(app_half) = super::app_half::find(&half.id)
-        && app_half.script.vm_id() == Some(old_vm)
+        && let Some(script) = as_script(&*app_half.script)
+        && script.vm_id() == Some(old_vm)
     {
-        app_half
-            .script
+        script
             .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
             .ok();
     }

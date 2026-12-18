@@ -26,7 +26,7 @@ mod parse;
 mod reveal;
 
 use file::open_file_link;
-pub(crate) use file::finish_file_link;
+pub(crate) use file::{finish_file_link, open_workspace_directory};
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;
 use reveal::reveal_reply_file;
@@ -77,6 +77,10 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
         let raw = href.split_once('#').map_or(href, |(path, _)| path);
         let (raw, lines) = split_line_suffix(raw);
         return Link::Skill { path: format!("skill://{}", collapse(&format!("{skill}/{}", decode(raw)))), lines };
+    }
+    // `artifact_create` gives its view route relative to the server: a web page, not a file.
+    if browser_policy::preview::artifact_link(href, "").is_some() {
+        return Link::Web(href.to_owned());
     }
     // `lnx:/home/kit/a.md:12` reads as a scheme, so a machine's file is told apart first.
     if !file_url && let Some(link) = machine(href, base) {
@@ -146,54 +150,20 @@ pub(crate) fn is_bare_word(path: &str) -> bool {
         && !path.contains(char::is_whitespace)
 }
 
+/// Whether `path` equals the session's workspace root `dir` or its pinned physical root `phys`.
+pub(crate) fn is_workspace_root(path: &str, dir: &str, phys: Option<&str>) -> bool {
+    let target = opencode_kit::path::trim(path);
+    let matches_root =
+        |root: &str| !root.is_empty() && opencode_kit::path::same(target, opencode_kit::path::trim(root));
+    matches_root(dir) || phys.is_some_and(matches_root)
+}
+
 /// The folder links in session `sid` resolve against.
 pub fn link_directory(host: &dyn FilesHost, sid: &str) -> String {
     host.session_directory(sid)
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| host.draft_directory())
         .to_owned()
-}
-
-/// Opens a link inside the session folder through its canonical absolute path when it follows a
-/// local symlink out of the workspace's physical root (for example `xy-service/...` in a repo
-/// that links a sibling checkout). The server confines relative reads to the location's real
-/// root, so the symlinked spelling returns 404; an absolute path is read from its own folder, as
-/// any other outside link is.
-fn local_symlink_link(host: &dyn FilesHost, sid: &str, link: Link) -> Link {
-    let Link::Inside { path, lines, heading } = link else {
-        return link;
-    };
-    match local_escaped_symlink_target(host, sid, &path) {
-        Some(path) => Link::Outside { path, lines, heading },
-        None => Link::Inside { path, lines, heading },
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn local_escaped_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
-    let _ = (host, sid, path);
-    None
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn local_escaped_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
-    if path.is_empty() || crate::data::is_virtual(path) || browser_policy::is_raw_unc_href(path) {
-        return None;
-    }
-    let server = host.live_server()?;
-    if !server.is_local() {
-        return None;
-    }
-    let dir = link_directory(host, sid);
-    if dir.is_empty() {
-        return None;
-    }
-    let root = host
-        .session_physical_directory(sid)
-        .or_else(|| browser_policy::resolve_local_root(&dir).ok().map(|v| v.path))?;
-    let candidate = opencode_kit::path::absolute(&dir, path);
-    let verified = browser_policy::verify_local_regular_file(&candidate).ok()?;
-    (verified.is_file && !opencode_kit::path::contains(&root, &verified.path)).then_some(verified.path)
 }
 
 /// What a left click on a file link in the timeline does (Settings › Timeline › Open file links
@@ -309,24 +279,20 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let mut classified = classify(href, base, &dir, &home);
-    if matches!(classified, Link::Outside { .. })
-        && let Some(phys) = host.session_physical_directory(sid)
-        && phys != dir
-    {
-        let phys_link = classify(href, base, &phys, &home);
-        if matches!(phys_link, Link::Inside { .. }) {
-            classified = phys_link;
-        }
-    }
-    let classified = local_symlink_link(host, sid, classified);
-    match classified {
-        Link::Web(url) => {
-            let m = tx.mods();
-            let plain = !m.shift && !m.ctrl && !m.cmd && !m.alt && !m.logo;
-            if !(plain && host.try_open_artifact_link(sid, &url)) {
-                open_web(host, Some(sid), href, from.is_some(), tx);
+    let mut phys = None;
+    if matches!(classified, Link::Outside { .. }) {
+        phys = host.session_physical_directory(sid);
+        if let Some(ref p) = phys
+            && p != &dir
+        {
+            let phys_link = classify(href, base, p, &home);
+            if matches!(phys_link, Link::Inside { .. }) {
+                classified = phys_link;
             }
         }
+    }
+    match classified {
+        Link::Web(_) => open_web(host, Some(sid), href, from.is_some(), tx),
         Link::Heading(h) => {
             if let Some(f) = from {
                 markdown::scroll_to_heading(host, sid, f, &h, tx);
@@ -346,6 +312,9 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
             if !is_absolute(&path) || browser_policy::is_unc_or_device_path_for(&path, drive) {
                 host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), path);
                 return;
+            }
+            if is_workspace_root(&path, &dir, phys.as_deref()) {
+                return open_workspace_directory(host, sid, "", tx);
             }
             // packages/gui-plugins/src/file/renderer.tsx rejects even readable temp reports.
             // Preview just the clicked document; a line reference always goes to source.

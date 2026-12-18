@@ -150,7 +150,8 @@ mod native {
         if let Some(dir) = arg("--media-dir") {
             s.view.media.set_fetch(std::sync::Arc::new(move |hash| {
                 // Only content hashes are accepted by the attachment parser.
-                std::fs::read(std::path::Path::new(&dir).join(hash)).map_err(|e| e.to_string())
+                let path = std::path::Path::new(&dir).join(hash);
+                Box::pin(async move { std::fs::read(path).map_err(|e| e.to_string()) })
             }));
         }
     }

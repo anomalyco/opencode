@@ -82,7 +82,7 @@ pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bo
                 if let Ok(Some(path)) = answer
                     && let Err(e) = std::fs::write(&path, &bytes)
                 {
-                    eprintln!("save image: {e}");
+                    std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save image: {e}\n")).ok();
                 }
             });
         }
@@ -223,7 +223,7 @@ pub fn reveal_with_system(path: &Path) -> bool {
     match harness_log::reveal(&path.to_string_lossy()) {
         Ok(_) => true,
         Err(e) => {
-            eprintln!("reveal {}: {e}", path.display());
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("reveal {}: {e}\n", path.display())).ok();
             false
         }
     }

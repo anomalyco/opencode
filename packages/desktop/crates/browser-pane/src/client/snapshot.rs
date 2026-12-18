@@ -98,7 +98,9 @@ impl BrowserHost {
             if engine_fav_changed || (!url_changed && !snap.loading) {
                 cache_url_favicon(url_favs, &snap.url, resolved_favicon.as_ref());
             }
+            let audio_changed = t.audio.on_snapshot(snap.document, snap.playback, snap.muted);
             let non_cursor_changed = url_changed
+                || audio_changed
                 || t.title != resolved_title
                 || t.loading != snap.loading
                 || t.audible != snap.audible
@@ -184,6 +186,10 @@ impl BrowserHost {
             for id in cancel_auth {
                 self.send(HostMsg::AnswerAuth { tab_id: snap.tab_id, id, username: None, password: None });
             }
+            if first_confirm {
+                self.apply_agent_mute(snap.tab_id);
+            }
+            self.sync_tab_mute(snap.tab_id);
             self.sync_has_tabs();
             self.note_tab_confirmed();
             return changed;
@@ -218,12 +224,16 @@ impl BrowserHost {
         }
         super::note_claimed_tab_id(snap.tab_id);
         let residency = self.initial_residency(snap.tab_id);
+        let tab_id = snap.tab_id;
+        let mut audio = crate::audio::TabAudio::default();
+        audio.on_snapshot(snap.document, snap.playback, snap.muted);
         self.tabs.push(BrowserTab {
             id: snap.tab_id,
             url: snap.url,
             title: snap.title,
             loading: snap.loading,
             audible: snap.audible,
+            audio,
             can_go_back: snap.can_go_back,
             can_go_forward: snap.can_go_forward,
             zoom: if is_site { want_zoom } else { snap.zoom },
@@ -253,6 +263,8 @@ impl BrowserHost {
             engine_confirmed: true,
             residency,
         });
+        self.apply_agent_mute(tab_id);
+        self.sync_tab_mute(tab_id);
         self.sync_has_tabs();
         self.note_tab_confirmed();
         true

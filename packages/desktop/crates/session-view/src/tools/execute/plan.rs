@@ -11,7 +11,7 @@ use opencode_kit::json::lenient::{
 };
 use opencode_kit::model::ToolPayload;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Number, value::RawValue};
+use serde_json::{Number, Value, value::RawValue};
 
 use super::{FlatCall, FlatCallsPlan};
 use crate::tools::plain::one_line_prefix;
@@ -111,7 +111,6 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
         .collect();
     let total = valid.len();
     let hidden = total.saturating_sub(limit);
-    let last_error = valid.iter().rposition(|(_, st, _)| *st == CallStatus::Error);
     let visible = valid
         .into_iter()
         .skip(hidden)
@@ -133,7 +132,7 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
         })
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    FlatCallsPlan { total, hidden, last_error, visible }
+    FlatCallsPlan { hidden, visible }
 }
 
 const FLAT_CALLS_CAP: usize = 8;
@@ -354,4 +353,9 @@ impl<'de> Deserialize<'de> for InputSummary {
         }
         d.deserialize_any(V)
     }
+}
+
+/// `[k=v, …]` of `input`'s scalar fields, for a call already parsed as a [`Value`].
+pub(in crate::tools) fn call_args_summary(input: &Value) -> Option<String> {
+    InputSummary::deserialize(input).ok()?.summary
 }

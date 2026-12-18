@@ -212,9 +212,18 @@ pub fn mcp_tools_generation() -> u64 {
 }
 
 /// Runs a plugin's MCP tool, or hands `call` back when no plugin has one by its name.
-/// `session` is the session the call came from.
+/// `session` is the open or routed session handling the call (the caller may be a subagent).
 pub fn mcp_call(app: &mut App, session: &str, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
-    let directory = if call.directory.is_empty() { app.session(session).map(|s| s.directory.clone()).unwrap_or_default() } else { call.directory.clone() };
+    let caller = call.session_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(session);
+    let directory = if call.directory.is_empty() {
+        app.session(caller)
+            .filter(|s| !s.directory.is_empty())
+            .or_else(|| app.session(session))
+            .map(|s| s.directory.clone())
+            .unwrap_or_default()
+    } else {
+        call.directory.clone()
+    };
     super::commands::mcp_call(app, call, session, &directory, tx)
 }
 

@@ -19,6 +19,7 @@ mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
+mod staging;
 #[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;
@@ -240,15 +241,27 @@ pub(crate) fn bundled_probe_version() -> Option<String> {
     if reuse || isolated { None } else { cli::bundled_probe_version() }
 }
 
+/// Registration `service.json` path from the cached login-shell env (never spawns a shell).
+pub(crate) fn registration_file_cached() -> Option<PathBuf> {
+    let (reuse, isolated) = server_flags();
+    registration_file(reuse, isolated, Some(&shell_env::cached_service_env(isolated)))
+}
+
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
     let Some(required) = bundled_probe_version() else { return true };
-    let (reuse, isolated) = server_flags();
-    registration_file(reuse, isolated, None)
+    registration_file_cached()
         .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
+}
+
+/// Whether a managed sidecar connect or reconnect attempt is currently in flight.
+pub(crate) fn is_starting() -> bool {
+    let Some(m) = MANAGER.get() else { return false };
+    let inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    inner.active && matches!(inner.state, machine::State::Connecting { .. } | machine::State::Reconnecting { .. })
 }
 
 /// Latest published local background service, if any (non-blocking).
@@ -653,7 +666,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
     let (reuse, isolated) = server_flags();
-    let file = registration_file(reuse, isolated, None)?;
+    let file = registration_file_cached()?;
     let required = bundled_probe_version();
     let found = service::discover(&file, required.as_deref())?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;
@@ -687,8 +700,7 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
     let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
-    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|v| v == "local");
-    let name = if local { "service-local.json" } else { "service.json" };
+    let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }
 
@@ -774,15 +786,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         .ok_or_else(|| format!("Invalid background service URL: {}", discovered.endpoint.url))?;
 
     let running_version = discovered.version.or_else(|| service::read_info(&file).and_then(|i| i.version));
-    if mode == ConnectMode::Initial
-        && let (Some(staged), Some(bundled_ver)) = (resolved.staged_binary.clone(), resolved.version.clone())
-        && let Some(running_ver) = running_version.as_deref()
-    {
-        let keep = cli::kept_stages(&bundled_ver, Some(running_ver));
-        let _ = std::thread::Builder::new()
-            .name("opencode-cli-clean".into())
-            .spawn(move || cli::clean_stages(&staged, &keep));
-    }
+    cli::spawn_clean_stages(mode, &resolved, running_version.as_deref(), discovered.pid, discovered.adopted_existing);
 
     let adopted = running_version.map(|version| version_notice::AdoptedService {
         pid: Some(discovered.pid),

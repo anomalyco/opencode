@@ -1,6 +1,6 @@
 //! Keyboard, IME, and Wayland/X11 host-clipboard input routing for [`BrowserHost`].
 
-use rune::{Ime, Key, KeyEvent};
+use rune::{Ime, Key, KeyEvent, Tx};
 
 use crate::keys::{is_shell_shortcut, named_key_str, page_zoom_dir};
 use crate::protocol::{HostMsg, pack_mods};
@@ -127,7 +127,7 @@ impl BrowserHost {
         }
     }
 
-    pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool) -> KeyForward {
+    pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
             return KeyForward::Ignored;
         }
@@ -147,7 +147,7 @@ impl BrowserHost {
             }
             return KeyForward::Forwarded;
         }
-        if self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev), |f| f(ev)) {
+        if self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx)) {
             return KeyForward::Ignored;
         }
         if let Some(dir) = page_zoom_dir(ev) {

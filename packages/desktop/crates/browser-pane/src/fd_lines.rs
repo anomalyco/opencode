@@ -233,7 +233,7 @@ impl FdLines {
             self.fds.push_back((at..at.saturating_add(n as u64), fds));
         }
         if msg.msg_flags & libc::MSG_CTRUNC != 0 {
-            eprintln!("browser: the engine sent more descriptors than one read takes; some were lost");
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser: the engine sent more descriptors than one read takes; some were lost\n")).ok();
         }
         Ok(n)
     }

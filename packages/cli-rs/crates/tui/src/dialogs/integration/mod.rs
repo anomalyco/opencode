@@ -1506,16 +1506,10 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         };
         local.toasts.show(ToastOptions::new(Variant::Success, message));
         match &flow.on_connected {
-            Some(on_connected) => {
-                // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
-                // the model picker that follows lists all of them rather than the first.
-                let has_provider = local.providers(|providers| {
-                    providers.iter().any(|provider| {
-                        provider.integration_id.as_ref() == Some(&integration.id) || provider.id.0 == integration.id.0
-                    })
-                });
-                on_connected(local, has_provider.then(|| integration.id.0.clone()));
-            }
+            // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
+            // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no
+            // provider until it discovers its models, so the picker decides once they have had time to arrive.
+            Some(on_connected) => on_connected(local, Some(integration.id.0.clone())),
             None => local.dialogs.clear(),
         }
     });

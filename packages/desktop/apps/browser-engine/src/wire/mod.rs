@@ -8,6 +8,16 @@ pub mod device;
 mod types;
 pub use types::*;
 
+/// Chromium reports starts even for sources without a corresponding stop signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    #[default]
+    Idle,
+    Started,
+    Playing,
+}
+
 pub const MOD_SHIFT: u8 = 1 << 0;
 pub const MOD_CTRL: u8 = 1 << 1;
 pub const MOD_ALT: u8 = 1 << 2;
@@ -82,6 +92,11 @@ pub struct TabSnapshot {
     /// `TabMediaGate`) or active camera/microphone capture (`DisplayHandler::on_media_access_change`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
+    #[serde(default)]
+    pub playback: Playback,
+    /// Whether the engine mutes the page's sound (`HostMsg::SetAudioMuted`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +221,10 @@ pub enum HostMsg {
     },
     Stop { tab_id: u64 },
     SetZoom { tab_id: u64, factor: f64 },
+    /// Mutes or unmutes the page's sound output (`CefBrowserHost::SetAudioMuted`); the page keeps
+    /// playing and its media elements stay unmuted. Kept across navigations, not across a new
+    /// browser (hibernation), so the app sends it again when `TabSnapshot::muted` differs.
+    SetAudioMuted { tab_id: u64, muted: bool },
     SetColorScheme { dark: bool },
     SetFrameRate {
         #[serde(default)]

@@ -278,7 +278,42 @@ pub unsafe extern "C" fn RunWinMain(
     run_browser(sandbox_info, Some(main_args))
 }
 
+/// Runs `f` inside a fresh macOS Objective-C autorelease pool so autoreleased AppKit objects
+/// (including synthetic `NSEvent`s returned by `-[OpenCodeCefApplication currentEvent]`) drain
+/// promptly instead of accumulating on the main thread across sustained IPC input.
+#[cfg(target_os = "macos")]
+#[inline]
+fn in_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| f())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+fn in_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+/// Runs `f` with synthetic macOS `-[OpenCodeCefApplication currentEvent]` enabled while outside
+/// AppKit's `sendEvent:` and drained in an inner autorelease pool; no-op on other platforms.
+#[cfg(target_os = "macos")]
+pub(crate) use mac_app::with_synthetic_current_event;
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn with_synthetic_current_event<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 pub fn run_browser(
+    sandbox_info: *mut std::ffi::c_void,
+    main_args_override: Option<cef::MainArgs>,
+) -> i32 {
+    // Keep an outer pool over startup and shutdown (`CefRuntime::initialize` / `Drop`), while the
+    // loop below creates and drains inner pools around each dispatched event and pump step.
+    in_autorelease_pool(|| run_browser_inner(sandbox_info, main_args_override))
+}
+
+fn run_browser_inner(
     sandbox_info: *mut std::ffi::c_void,
     main_args_override: Option<cef::MainArgs>,
 ) -> i32 {
@@ -525,7 +560,7 @@ pub fn run_browser(
     // One event: false when the engine should stop.
     macro_rules! dispatch {
         ($event:expr) => {
-            match $event {
+            in_autorelease_pool(|| match $event {
                 Event::Connected { id, writer } => {
                     if active_conn_id != 0 {
                         manager.on_host_disconnected();
@@ -620,7 +655,7 @@ pub fn run_browser(
                     manager.on_web_navigation(sig);
                     true
                 }
-            }
+            })
         };
     }
 
@@ -638,7 +673,7 @@ pub fn run_browser(
                 Err(mpsc::TryRecvError::Disconnected) => break 'run,
             }
         }
-        if manager.poll_extensions() {
+        if in_autorelease_pool(|| manager.poll_extensions()) {
             let now = Instant::now();
             step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
             pump_at = Some(now);
@@ -659,7 +694,7 @@ pub fn run_browser(
             }
             last_pump = now;
             #[cfg(not(windows))]
-            cef::do_message_loop_work();
+            in_autorelease_pool(cef::do_message_loop_work);
             // A person's print dialog keeps this call until it closes: meanwhile its loop runs
             // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
             #[cfg(windows)]
@@ -678,12 +713,14 @@ pub fn run_browser(
                     break 'run;
                 }
             }
-            manager.poll_picks();
-            manager.release_passkey_held();
+            in_autorelease_pool(|| {
+                manager.poll_picks();
+                manager.release_passkey_held();
+            });
         }
         #[cfg(target_os = "macos")]
-        let run_loop_hit_cap = mac_app::drain_run_loop(MAX_DRAIN);
-        manager.poll_frames();
+        let run_loop_hit_cap = in_autorelease_pool(|| mac_app::drain_run_loop(MAX_DRAIN));
+        in_autorelease_pool(|| manager.poll_frames());
 
         let connected = client_writer.lock().unwrap().is_some();
         client = client.step(connected, now);

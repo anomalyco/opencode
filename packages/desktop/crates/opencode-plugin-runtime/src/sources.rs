@@ -63,6 +63,7 @@ pub enum Origin {
 }
 
 /// A plugin folder, or why it doesn't read as one.
+#[derive(Clone)]
 pub struct Found {
     pub manifest: Manifest,
     pub origin: Origin,
@@ -259,7 +260,8 @@ pub fn placeholder_manifest(id: &str, name: &str) -> Manifest {
         "version": "0.0.0",
         "contract": ContractVersion::HOST.to_string(),
     });
-    serde_json::from_value(json).unwrap_or_else(|_| unreachable_manifest())
+    // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
+    serde_json::from_str(&json.to_string()).unwrap_or_else(|_| unreachable_manifest())
 }
 
 fn placeholder(id: &str) -> Manifest {
@@ -298,6 +300,24 @@ impl Origin {
         match self {
             Origin::Embedded { files, psbc, .. } => {
                 script_sources_with_psbc(files.iter().copied(), psbc, true, folder, entry)
+            }
+            Origin::Dir { files, .. } => script_sources(files, folder, entry),
+        }
+    }
+
+    /// Like [`Self::own_scripts`], attaching dynamically fetched `.psbc` modules for embedded
+    /// built-ins whose bytecode is externalized into lazy `plugins/<id>.psbcpack` files on
+    /// `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn own_scripts_with_psbc(
+        &self,
+        folder: &str,
+        entry: &str,
+        extra_psbc: &[(Box<str>, Box<[u8]>)],
+    ) -> rune_psychoscript::Sources {
+        match self {
+            Origin::Embedded { files, psbc, .. } => {
+                script_sources_with_extra_psbc(files.iter().copied(), psbc, extra_psbc, true, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
         }
@@ -579,11 +599,14 @@ pub fn kept(rel: &str) -> bool {
     if parts.iter().any(|d| skipped_dir_name(d)) {
         return false;
     }
-    let under = |dir: &str, ext: &str| parts.last() == Some(&dir) && name.ends_with(ext);
+    let is_icon = parts.first() == Some(&"icons") && parts.len() <= 3 && name.ends_with(".svg");
     is_script(name)
         || name == "plugin.toml"
         || name.ends_with(".json")
-        || under("icons", ".svg")
+        || name.ends_with(".html")
+        || name.ends_with(".css")
+        || name.ends_with(".wgsl")
+        || is_icon
 }
 
 /// Sanitizes and interns plugin `plugin`'s `icons/<name>.svg` files as its icons, replacing any
@@ -600,7 +623,8 @@ fn intern_icons_iter<'a>(
         .into_iter()
         .filter_map(|(path, svg)| {
             let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            (!name.is_empty() && !name.contains('/')).then_some((name, svg))
+            let segs = name.split('/').count();
+            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
         })
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
@@ -633,6 +657,17 @@ fn script_sources_with_psbc<'a>(
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
+    script_sources_with_extra_psbc(files, psbc, &[], embedded, folder, entry)
+}
+
+fn script_sources_with_extra_psbc<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    psbc: &'static [(&'static str, &'static [u8])],
+    extra_psbc: &[(Box<str>, Box<[u8]>)],
+    embedded: bool,
+    folder: &str,
+    entry: &str,
+) -> rune_psychoscript::Sources {
     const DEFAULT_ENTRIES: [&str; 4] = [
         rune_psychoscript::ENTRY,
         rune_psychoscript::ENTRY_TS,
@@ -640,7 +675,9 @@ fn script_sources_with_psbc<'a>(
         rune_psychoscript::ENTRY_JSX,
     ];
     let has = |p: &str| {
-        files.clone().any(|(path, _)| path == p) || psbc.iter().any(|(path, _)| *path == p)
+        files.clone().any(|(path, _)| path == p)
+            || psbc.iter().any(|(path, _)| *path == p)
+            || extra_psbc.iter().any(|(path, _)| path.as_ref() == p)
     };
     let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
         DEFAULT_ENTRIES
@@ -651,15 +688,7 @@ fn script_sources_with_psbc<'a>(
     } else {
         entry
     };
-    let entry_is_ts =
-        entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
-    let keep_script = |p: &str| {
-        if entry_is_ts {
-            is_script(p)
-        } else {
-            p.ends_with(".js") || p.ends_with(".jsx")
-        }
-    };
+    let keep_script = is_script;
     let mut sources = files
         .filter(|(p, _)| {
             let skip_manifest = embedded && *p == MANIFEST_JSON;
@@ -672,6 +701,11 @@ fn script_sources_with_psbc<'a>(
     for &(path, bytes) in psbc {
         if keep_script(path) {
             sources.insert_psbc(path, bytes);
+        }
+    }
+    for (path, bytes) in extra_psbc {
+        if keep_script(path) {
+            sources.insert_psbc(path.as_ref(), std::borrow::Cow::Owned(bytes.to_vec()));
         }
     }
     sources

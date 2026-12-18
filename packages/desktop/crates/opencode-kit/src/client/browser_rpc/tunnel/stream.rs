@@ -497,19 +497,30 @@ impl TransportController {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         lock(&self.grants).insert(key.clone(), gate.clone());
         let ctrl = self.clone();
-        std::thread::Builder::new()
+        let spawn_key = key.clone();
+        let spawn_gate = gate.clone();
+        if std::thread::Builder::new()
             .name("browser-tunnel-grant".into())
             .spawn(move || {
                 ctrl.endpoint.grant(&target, &extra_ports);
-                let (done_lock, cv) = &*gate;
+                let (done_lock, cv) = &*spawn_gate;
                 *lock(done_lock) = true;
                 cv.notify_all();
                 let mut map = lock(&ctrl.grants);
-                if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &gate)) {
-                    map.remove(&key);
+                if map.get(&spawn_key).is_some_and(|cur| Arc::ptr_eq(cur, &spawn_gate)) {
+                    map.remove(&spawn_key);
                 }
             })
-            .ok();
+            .is_err()
+        {
+            let (done_lock, cv) = &*gate;
+            *lock(done_lock) = true;
+            cv.notify_all();
+            let mut map = lock(&self.grants);
+            if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &gate)) {
+                map.remove(&key);
+            }
+        }
     }
 
     fn wait_pending_grant(&self, target: &TunnelTarget, abort: &AbortHandle) {

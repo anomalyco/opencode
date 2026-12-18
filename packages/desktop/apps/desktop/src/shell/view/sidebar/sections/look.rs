@@ -1,4 +1,4 @@
-//! Settled styling for Sidebar sections (#2707): 12 pt spacing between sections, faint neutral
+//! Settled styling for side tab sections (#2707): 12 pt spacing between sections, faint neutral
 //! wash and strong hairline ring on picked tab pills, and fixture scenes for adjacent sections and
 //! multi-picked tabs.
 
@@ -11,11 +11,13 @@ pub(crate) fn section_style(_s: &App) -> SectionStyle {
 }
 
 /// Where a row stands in the list: `over` flies above the others (its section was just made);
-/// `hidden` hides the in-list slot while the `SURFACE_POPOVER` drag/settle overlay draws it.
+/// `hidden` hides the in-list slot while the `SURFACE_POPOVER` drag/settle overlay draws it;
+/// `bare` drops the project avatar under a project group's header, which already names it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Place {
     pub over: bool,
     pub hidden: bool,
+    pub bare: bool,
 }
 
 /// A picked tab's neutral wash colour.
@@ -50,9 +52,6 @@ fn sections_scene(s: &mut App, picks: bool) {
     crate::scenes::open_scene(s);
     s.finish_stream();
     crate::scenes::side_tabs(s);
-    s.settings.sidebar_organize = crate::settings::Organize::List;
-    s.settings.tab_groups = Some(false);
-    s.settings.sidebar_sections = Some(true);
     let tabs: Vec<_> = s.sessions.iter().filter(|i| i.parent.is_none()).take(12).map(|i| crate::tabs::Tab::session(i.id.clone(), i.title.clone(), i.directory.clone())).collect();
     *s.tabs = tabs;
     if let Some(t) = s.tabs.first() {

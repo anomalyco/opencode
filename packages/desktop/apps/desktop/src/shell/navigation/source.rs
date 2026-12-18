@@ -15,8 +15,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(crate) use branches::branch_dirs;
 
-use super::groups::{GroupsDoc, nav_key};
-use super::view_model::{NavDraft, NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, ViewInput};
+use super::nav_key;
+use super::view_model::{NavDraft, NavProject, NavServer, NavSession, SharedSlice, Status, SubagentView, UserSection, ViewInput};
 use crate::tabs::pins::{self, PinItem};
 use crate::{App, Route, TabStatus};
 
@@ -41,8 +41,6 @@ pub(crate) struct SessionCache {
     servers: FxHashMap<ServerKey, ServerSessionCache>,
     all_projects_key: Vec<(ServerKey, ProjectStamp)>,
     all_projects: Option<Rc<[NavProject]>>,
-    groups_ver: (u64, u64),
-    groups_doc: Option<Rc<GroupsDoc>>,
     subagents_ver: (u64, u64),
     subagents_map: Option<Rc<HashMap<String, SubagentView>>>,
     empty_subagents: Option<Rc<HashMap<String, SubagentView>>>,
@@ -92,9 +90,6 @@ impl SessionCache {
         let mut total = nav_projects_rc_bytes(self.all_projects.as_ref(), seen_bytes)
             .saturating_add(self.all_projects_key.capacity().saturating_mul(std::mem::size_of::<(ServerKey, ProjectStamp)>()))
             .saturating_add(self.servers.capacity().saturating_mul(std::mem::size_of::<ServerKey>() + std::mem::size_of::<ServerSessionCache>() + 1));
-        if let Some(doc) = &self.groups_doc {
-            total = total.saturating_add(super::groups_doc_rc_bytes(doc, seen_bytes));
-        }
         if let Some(map) = &self.subagents_map {
             total = total.saturating_add(super::subagents_rc_bytes(map, seen_bytes));
         }
@@ -172,6 +167,7 @@ fn resolve_project_in<'a>(
     proj_by_id: &FxHashMap<&'a str, &'a Project>,
     dir_cache: &mut FxHashMap<(&'a str, &'a str), Option<&'a Project>>,
 ) -> Option<&'a Project> {
+    if info.is_projectless() { return None; }
     let dir = path::trim(info.directory.trim());
     if !info.project.is_empty()
         && info.project != "global"
@@ -244,7 +240,9 @@ fn collect_server<'a>(
         Route::Session { server, id } if server == snap.server => Some(id.as_str()),
         _ => None,
     };
-    let need_index = !snap.running.is_empty()
+    let mut working_jobs = s.working_jobs_on(snap.server).peekable();
+    let need_index = working_jobs.peek().is_some()
+        || !snap.running.is_empty()
         || !snap.inboxes.is_empty()
         || !snap.pending.is_empty()
         || !snap.requests.is_empty()
@@ -266,6 +264,8 @@ fn collect_server<'a>(
         FxHashMap::with_capacity_and_hasher(snap.running.len(), Default::default());
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
+    let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
+    busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(index.root_of(rid));
@@ -293,7 +293,11 @@ fn collect_server<'a>(
     let mut requests_by_id: FxHashMap<&str, (bool, bool)> = FxHashMap::default();
     let mut family_attention_ids: FxHashSet<&str> = FxHashSet::default();
     if !snap.requests.is_empty() {
-        let sent = s.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+        let sent = s
+            .kernel
+            .slots
+            .untracked(&crate::permission::PERMISSION_SENT)
+            .for_server(snap.server);
         for (session, req_id) in snap.requests {
             let (form, required) = match snap.pending.iter().find(|p| p.id() == req_id) {
                 Some(Pending::Form { .. }) => (true, false),
@@ -385,10 +389,18 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
-        let run_since = (st == Status::Working).then_some(info.updated);
+        // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
+        // stops and starts again. Never `updated`: that moves with every change and would reorder.
+        let run_since = (st == Status::Working).then(|| {
+            crate::inbox_model::working_since(info)
+                .or_else(|| starts.get(info.id.as_str()).copied().flatten())
+                .or_else(|| info.busy.get())
+                .unwrap_or(info.created)
+        });
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
-        let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id);
+        let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id)
+            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some_and(|until| until > s.now_minute_ms());
         let hidden_at = crate::session_menu::preferences::hidden_at(snap.server, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
         let branch_str = snap.branches.get(snap.server, &info.directory);
@@ -441,17 +453,22 @@ fn collect_server<'a>(
             });
             map.get(p.id.as_str()).and_then(|&idx| list.get(idx))
         });
+        let projectless = info.is_projectless();
         let project_id: Option<Rc<str>> = nav_proj
             .map(|np| Rc::clone(&np.id))
             .or_else(|| project.map(|p| Rc::from(p.id.as_str())))
-            .or_else(|| (!info.project.is_empty() && info.project != "global").then(|| Rc::from(info.project.as_str())));
+            .or_else(|| (!projectless && !info.project.is_empty() && info.project != "global").then(|| Rc::from(info.project.as_str())));
         if project_id.as_deref().is_some_and(is_closed) && current_root_id != Some(info.id.as_str()) {
             continue;
         }
         let project_name: Rc<str> = nav_proj
             .map(|np| Rc::clone(&np.name))
             .or_else(|| project.map(|p| Rc::from(p.name.as_str())))
-            .unwrap_or_else(|| Rc::from(path::basename(&info.directory)));
+            .unwrap_or_else(|| Rc::from(if projectless {
+                opencode_i18n::t!("navigation.section.noProject")
+            } else {
+                path::basename(&info.directory)
+            }));
         let worktree: Option<Rc<str>> = project
             .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
             .map(|_| Rc::from(info.directory.as_str()));
@@ -660,20 +677,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             built
         }
     };
-    let groups: Rc<GroupsDoc> = match &cache.groups_doc {
-        Some(doc) if cache.groups_ver == new_nav_ver => Rc::clone(doc),
-        Some(doc) if **doc == nav_state.groups.doc => {
-            let reused = Rc::clone(doc);
-            cache.groups_ver = new_nav_ver;
-            reused
-        }
-        _ => {
-            let built = Rc::new(nav_state.groups.doc.clone());
-            cache.groups_ver = new_nav_ver;
-            cache.groups_doc = Some(Rc::clone(&built));
-            built
-        }
-    };
     let subagents: Rc<HashMap<String, SubagentView>> = if !show_subagents {
         Rc::clone(cache.empty_subagents.get_or_insert_with(|| Rc::new(HashMap::new())))
     } else {
@@ -690,13 +693,13 @@ pub fn collect_input(s: &App) -> ViewInput {
     };
     drop(cache);
 
-    let drafts: Vec<NavDraft> = crate::view::inbox::draft_ids(s)
+    let drafts: Vec<NavDraft> = super::drafts::draft_ids(s)
         .into_iter()
         .filter_map(|id| {
             let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
             if !server_included(&t.server) { return None; }
             // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-            let preview = crate::tabs::draft_title(s.draft_text(&t.id).as_deref());
+            let preview = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &t.id));
             Some(NavDraft {
                 key: format!("draft:{}", t.id).into_boxed_str(),
                 uid: t.uid().into_boxed_str(),
@@ -726,17 +729,28 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     let selected = resolve_selected_with(s, &here, show_subagents, &server_included);
 
+    sessions.retain(|row| !crate::plugin_host::services::session::owners::is_hidden(s, &row.id));
+    for row in &mut sessions {
+        if let Some(badge) = crate::plugin_host::services::session::owners::badge_of(s, &row.id) {
+            let next = format!("{} [{badge}]", row.title);
+            Rc::make_mut(row).title = next.into_boxed_str();
+        }
+    }
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
         pins: SharedSlice::from(pin_keys),
-        groups,
         selected,
         now: s.now_minute_ms(),
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
-        expanded: nav_state.expanded.share(),
         subagents,
+        user_sections: crate::tabs::sections::state(s)
+            .doc
+            .sections
+            .iter()
+            .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
+            .collect(),
     }
 }

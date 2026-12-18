@@ -340,7 +340,7 @@ fn map_request_error(err: RequestError) -> Fault {
 /// A request's failure: refused, an error status, or why the server was out of reach.
 pub(crate) fn request_fault(url: &str, err: ureq::Error) -> Fault {
     // The transport's own words, for the log a user can send.
-    eprintln!("browser engine: {url}: {err}");
+    std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: {url}: {err}\n")).ok();
     map_request_error(classify_request_error(url, err))
 }
 

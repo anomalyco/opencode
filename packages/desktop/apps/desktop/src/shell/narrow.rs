@@ -3,16 +3,42 @@
 pub use opencode_feature_narrow::*;
 
 use opencode_kernel::{Feature, KernelBuilder};
+use opencode_kit::servers::ServerKey;
 use opencode_plugin_spec::PanelMobileKind;
 use rune::{El, PointerPress, Tx};
 use session_view::palette::Pal;
 
+use crate::servers::runtime::{active, same_peer_key};
 use crate::{App, Route};
 
-fn make_narrow_tab(s: &App, t: &crate::tabs::Tab) -> NarrowTab {
+fn draft_or_tab_status(s: &App, t: &crate::tabs::Tab) -> Option<NarrowTabStatus> {
+    if t.is_draft() {
+        if same_peer_key(&t.server, active(s)) {
+            s.tab_status(&t.id)
+        } else {
+            s.checkout.snap(&t.server, &t.id)
+        }
+    } else {
+        s.tab_status_of(t)
+    }
+}
+
+fn make_narrow_tab(s: &App, t: &crate::tabs::Tab, current: Option<&str>) -> NarrowTab {
     let title = crate::view::tab_strip::face(s, t).title;
-    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
-    NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), status: mark }
+    let mark = draft_or_tab_status(s, t);
+    let active = current == Some(t.uid_str());
+    let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(s, &t.server, &t.id, active);
+    NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), has_draft, status: mark }
+}
+
+/// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `route_key`
+/// stays identical across equivalent sidecar aliases without closing drawers.
+fn canonical_route_server(key: &ServerKey) -> &str {
+    #[cfg(target_arch = "wasm32")]
+    if !key.is_sidecar() && same_peer_key(key, &ServerKey::sidecar()) {
+        return ServerKey::SIDECAR;
+    }
+    key.as_str()
 }
 
 impl NarrowHost for App {
@@ -36,8 +62,25 @@ impl NarrowHost for App {
         App::settings_open(self)
     }
 
-    fn is_home_route(&self) -> bool {
-        self.route == Route::Home && !App::settings_open(self)
+    fn active_server_key(&self) -> String {
+        active(self).as_str().to_owned()
+    }
+
+    fn same_server_key(&self, a: &str, b: &str) -> bool {
+        a == b || same_peer_key(&ServerKey::new(a), &ServerKey::new(b))
+    }
+
+    fn route_key(&self) -> String {
+        let srv = canonical_route_server(self.checkout.active_untracked());
+        match rune::Tracked::untracked(&self.route) {
+            Route::Home => format!("{}:{}:h", srv.len(), srv),
+            Route::Automations => format!("{}:{}:a", srv.len(), srv),
+            Route::Draft(id) => format!("{}:{}:d:{id}", srv.len(), srv),
+            Route::Session { server, id } => {
+                let rsrv = canonical_route_server(server);
+                format!("{}:{}:s:{}:{}:{id}", srv.len(), srv, rsrv.len(), rsrv)
+            }
+        }
     }
 
     fn chrome(&self) -> NarrowChrome {
@@ -54,11 +97,13 @@ impl NarrowHost for App {
     }
 
     fn narrow_tab(&self, uid: &str) -> Option<NarrowTab> {
-        self.tab(uid).map(|t| make_narrow_tab(self, t))
+        let current = if self.settings_open() { None } else { self.current_tab_str() };
+        self.tab(uid).map(|t| make_narrow_tab(self, t, current))
     }
 
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
-        self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(|t| make_narrow_tab(self, t)).collect()
+        let current = if self.settings_open() { None } else { self.current_tab_str() };
+        self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(|t| make_narrow_tab(self, t, current)).collect()
     }
 
     fn tab_avatar(&self, p: &Pal, uid: &str) -> El {
@@ -70,11 +115,13 @@ impl NarrowHost for App {
     fn narrow_tab_with_avatar(&self, p: &Pal, uid: &str) -> Option<(NarrowTab, Option<El>)> {
         let t = self.tab(uid)?;
         let face = crate::view::tab_strip::face(self, t);
-        let mark = if t.is_draft() { self.tab_status(&t.id) } else { self.tab_status_of(t) };
+        let mark = draft_or_tab_status(self, t);
         let avatar = (!t.is_draft()).then(|| {
             crate::icons::badge(self, p, face.project, &crate::view::project_or_dir(face.project, face.dir))
         });
-        let tab = NarrowTab { uid: t.uid(), title: face.title, is_draft: t.is_draft(), status: mark };
+        let active = !self.settings_open() && self.current_tab_str() == Some(t.uid_str());
+        let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(self, &t.server, &t.id, active);
+        let tab = NarrowTab { uid: t.uid(), title: face.title, is_draft: t.is_draft(), has_draft, status: mark };
         Some((tab, avatar))
     }
 
@@ -112,6 +159,7 @@ impl NarrowHost for App {
         let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
         let popup_open = self.popup.open_at(crate::view::location::TRIGGER);
         let mut h = DefaultHasher::new();
+        active(self).hash(&mut h);
         (
             session_id,
             crate::session_cost::sessions_structural_version(self),
@@ -134,7 +182,7 @@ impl NarrowHost for App {
             .hash(&mut h);
         if let Some(info) = self.session_untracked(session_id) {
             let project = self.project_for_session(info);
-            let name = crate::view::project_or_dir(project, &info.directory);
+            let name = (!opencode_kit::path::is_scratch(&info.directory)).then(|| crate::view::project_or_dir(project, &info.directory));
             let worktree = info
                 .parent
                 .is_none()
@@ -155,7 +203,7 @@ impl NarrowHost for App {
                         pr.icon.color.as_str(),
                     )
                 }),
-                name.as_str(),
+                name.as_deref(),
                 worktree.as_deref(),
             )
                 .hash(&mut h);
@@ -168,14 +216,14 @@ impl NarrowHost for App {
     fn location_trigger(&self, p: &Pal, session_id: &str) -> Option<El> {
         let info = self.session_untracked(session_id)?;
         let project = self.project_for_session(info);
-        let name = crate::view::project_or_dir(project, &info.directory);
+        let name = (!opencode_kit::path::is_scratch(&info.directory)).then(|| crate::view::project_or_dir(project, &info.directory));
         let worktree = info
             .parent
             .is_none()
             .then(|| crate::view::location::worktree_name(self, project, &info.directory))
             .flatten();
         let collapse = if info.parent.is_some() { 2 } else { 0 };
-        Some(crate::view::location::trigger(self, p, project, &name, worktree.as_deref(), collapse, false))
+        Some(crate::view::location::trigger(self, p, project, name.as_deref(), worktree.as_deref(), collapse, false))
     }
 
     fn render_narrow_panel(
@@ -247,11 +295,8 @@ impl NarrowHost for App {
     }
 
     fn sync_narrow_review_wrap(&mut self) {
-        let wrap = self.settings.mobile_diff_wrap;
-        if self.kernel.slots.get(&crate::review::REVIEW).sessions.values().any(|sr| sr.narrow.wraps_otherwise(wrap)) {
-            for sr in self.kernel.slots.get_mut(&crate::review::REVIEW).sessions.values_mut() {
-                sr.narrow.set_wrap(wrap);
-            }
+        if let Some(m) = crate::files::split::ready_module(self) {
+            (m.sync_narrow_review_wrap)(self);
         }
     }
 
@@ -263,8 +308,8 @@ impl NarrowHost for App {
         App::new_session(self, tx);
     }
 
-    fn toggle_home(&mut self, tx: &mut Tx) {
-        App::toggle_home(self, tx);
+    fn open_session_search(&mut self, tx: &mut Tx) {
+        App::open_session_search(self, tx);
     }
 
     fn select_tab(&mut self, uid: &str, tx: &mut Tx) {

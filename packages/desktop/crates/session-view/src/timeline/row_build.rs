@@ -50,6 +50,19 @@ pub(super) struct RowShell<'a> {
 }
 
 impl RowSpec {
+    /// Shared by the fast settled stamp lookup and the ordinary row memo, including closed groups.
+    pub(super) fn host_version<S: TimelineHost>(&self, s: &S, session: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let find = s.find_row_version(&self.key);
+        if !matches!(&self.content, RowContent::Turn { detail, .. } if detail.has_mcp_app) {
+            return find;
+        }
+        let mut h = DefaultHasher::new();
+        let enabled = s.mcp_apps_enabled(session);
+        (find, enabled, enabled.then(|| s.mcp_apps_stamp(session))).hash(&mut h);
+        h.finish()
+    }
+
     /// An inter-turn gap's drawn height: its own space plus the seam divider beside it.
     pub(super) fn gap_height<S: TimelineHost>(s: &S, height: f32, divider: Option<crate::compaction::Beside>) -> f32 {
         (height + divider.map_or(0.0, |beside| crate::compaction::side(s, beside))).max(0.0).round()
@@ -124,19 +137,13 @@ impl RowSpec {
         let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
         let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
         let fold_user = ctx.fold_user;
-        let past = fold_user && open && crate::fold::is_past(&t.session, id);
         let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, text.len());
         let viewport = if needs_vp {
             crate::fold::viewport_for_prose(s, &t.session, text, scan)
         } else {
             crate::fold::default_viewport()
         };
-        let fold = crate::fold::Fold { viewport, past };
-        let clearance = if fold_user && (open || shutting) {
-            crate::jump::prompt_clearance(s, &t.session).to_bits()
-        } else {
-            0
-        };
+        let fold = crate::fold::Fold { viewport };
         let quotes = expanded.stamp_parts("quote-open:", id, ":");
         let fold_spring = (fold_user || prompt_present || quotes != 0)
             .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
@@ -155,11 +162,11 @@ impl RowSpec {
             mentions_h,
             (
                 [above, below, ctx.smooth_timeline, ctx.assistive],
-                [past, fold_user, prompt_present, open, shutting, ctx.springing],
+                [fold_user, prompt_present, open, shutting, ctx.springing],
             ),
             (quotes, fold_spring),
-            [fold.viewport.to_bits(), top.to_bits(), clearance],
-            (s.user_status_version(id), md_aux),
+            [fold.viewport.to_bits(), top.to_bits()],
+            (s.user_status_version(id), md_aux, super::parts::footer_stamp(s, t, id)),
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
@@ -227,7 +234,7 @@ impl RowSpec {
             return Self::gap_el(s, *height, *divider);
         }
         let fade = ctx.fade;
-        let find_ver = cache.map_or_else(|| s.find_row_version(&self.key), |c| c.find_ver);
+        let find_ver = cache.map_or_else(|| self.host_version(s, &t.session), |c| c.find_ver);
         let cx = RowMemoContext { base: ctx.base(&t.session, find_ver, self.streaming) };
         if !eager {
             match &self.content {
@@ -325,6 +332,13 @@ impl RowSpec {
                         self.wrap(s, interrupted_divider(s, p, *run))
                     });
                 }
+                RowContent::ForkOrigin(run) => {
+                    let source = s.fork_source(&t.session);
+                    let ver = (cx.base, *run, s.can_open_session(), &source);
+                    return self.memo_row(p, shell, stamp_cache::TAG_FORK_ORIGIN, ver, || {
+                        self.wrap(s, super::fork_origin::view(s, p, source.as_ref(), *run))
+                    });
+                }
                 RowContent::Compaction { message, piece, run } => {
                     if let Message::Compaction(c) = &t.messages[*message as usize]
                         && c.status != model::CompactionStatus::Running
@@ -380,6 +394,7 @@ impl RowSpec {
             }
             RowContent::Error { message, pt } => match &t.messages[*message] {
                 Message::Assistant(a) => crate::turn_errors::error(s, p, a).pt(*pt),
+                Message::Notice(n) => crate::turn_errors::step_error(s, p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
                 _ => unreachable!(),
             },
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {
@@ -389,6 +404,10 @@ impl RowSpec {
             RowContent::PendingFooter => parts::pending_footer_row(s, p, parts::pending_tail(proj)),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => interrupted_divider(s, p, *run),
+            RowContent::ForkOrigin(run) => {
+                let source = s.fork_source(&t.session);
+                super::fork_origin::view(s, p, source.as_ref(), *run)
+            }
             RowContent::TurnDiff { from, detail: diff } => {
                 crate::turn_diff::view(s, p, &t.session, t.messages[diff.idle as usize].id(), from, &diff.files, diff.pt)
             }
@@ -423,7 +442,7 @@ impl RowSpec {
                 attachments::tool_images(s, p, &t.messages[start..end], tools)
             }
             RowContent::TurnText { message, part, live, pt } => {
-                return self.build_turn_text_unmemoized(s, p, t, fade, (*message, *part, *live, *pt));
+                return self.build_turn_text_unmemoized(s, p, t, proj, fade, (*message, *part, *live, *pt));
             }
             RowContent::Turn { start, end, pt, detail: row } => {
                 let span = turn::TurnSpan { start: *start, end: *end, pt: *pt };

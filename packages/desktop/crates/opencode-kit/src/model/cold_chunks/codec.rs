@@ -135,9 +135,7 @@ pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_
     }
     w.f(*cost); write_tokens(w, full_tokens.as_ref()); w.os(error.as_deref());
     w.b(failure.is_some());
-    if let Some(StepError { kind, message, status, retry_after_ms, body }) = failure {
-        w.s(kind); w.s(message); w.oi(status.map(i64::from)); w.oi(*retry_after_ms); w.os(body.as_deref());
-    }
+    if let Some(f) = failure { write_step_error(w, f); }
     w.b(retry.is_some());
     if let Some(Retry { attempt, at, message }) = retry { w.u64(u64::from(*attempt)); w.i(*at); w.s(message); }
     w.i(*created); w.oi(first_token.get()); w.oi(streamed.get());
@@ -169,18 +167,7 @@ pub(in crate::model) fn read_assistant_core(
     let raw_tokens = read_tokens(r)?;
     if preview_version == Some(3) { r.oi()?; }
     let error = r.os()?;
-    let failure = if r.b()? {
-        let (kind, message, raw_status) = (r.s()?, r.s()?, r.oi()?);
-        let status = match raw_status {
-            Some(s) => match u16::try_from(s).ok() {
-                Some(v) => Some(v),
-                None if preview_version.is_some() => None,
-                None => return None,
-            },
-            None => None,
-        };
-        Some(StepError { kind, message, status, retry_after_ms: r.oi()?, body: r.os()? })
-    } else { None };
+    let failure = if r.b()? { Some(read_step_error(r, preview_version.is_some())?) } else { None };
     let retry = if r.b()? {
         Some(Retry { attempt: u32::try_from(r.u64()?).ok()?, at: r.i()?, message: r.s()? })
     } else { None };
@@ -268,6 +255,23 @@ fn read_part_core(
     })
 }
 
+fn write_step_error(w: &mut W, StepError { kind, message, status, retry_after_ms, body }: &StepError) {
+    w.s(kind); w.s(message); w.oi(status.map(i64::from)); w.oi(*retry_after_ms); w.os(body.as_deref());
+}
+
+fn read_step_error(r: &mut R<'_>, lenient_status: bool) -> Option<StepError> {
+    let (kind, message, raw_status) = (r.s()?, r.s()?, r.oi()?);
+    let status = match raw_status {
+        Some(s) => match u16::try_from(s).ok() {
+            Some(v) => Some(v),
+            None if lenient_status => None,
+            None => return None,
+        },
+        None => None,
+    };
+    Some(StepError { kind, message, status, retry_after_ms: r.oi()?, body: r.os()? })
+}
+
 pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notice, lossless_cold: bool) {
     w.s(id);
     match kind {
@@ -283,7 +287,8 @@ pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notic
             w.os(data.as_deref()); w.b(*required); w.os(shell.as_deref()); w.os(child.as_deref());
         }
         NoticeKind::Text(t) => { w.push(6); w.s(t); }
-        NoticeKind::Idle => w.push(7),
+        NoticeKind::Idle(None) => w.push(7),
+        NoticeKind::Idle(Some(pair)) => { w.push(13); write_step_error(w, &pair.0); w.i(pair.1); }
         NoticeKind::Job { id, description, script, required, body } if lossless_cold => {
             w.push(8); w.s(id); w.s(description);
             w.push(match script {
@@ -321,7 +326,8 @@ pub(in crate::model) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> 
             data: r.os()?, required: r.b()?, shell: r.os()?, child: r.os()?,
         }),
         6 => NoticeKind::Text(r.s()?),
-        7 => NoticeKind::Idle,
+        7 => NoticeKind::Idle(None),
+        13 => NoticeKind::Idle(Some(Box::new((read_step_error(r, !lossless_cold)?, r.i()?)))),
         8 if lossless_cold => {
             let (id, description) = (r.s()?, r.s()?);
             let script = match r.u8()? {

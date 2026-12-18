@@ -5,10 +5,11 @@
 //! the window, sized to fit; closing springs it back there before it goes. Mouse wheels, pinches,
 //! trackpad scrolls and drags move or zoom it at once, on the fingers.
 
+use opencode_ui::widgets::file_diagram_key;
 use rune::{Cx, Drag, El, Phase as Pointer, Spring, SpringPair, Transition, Tx, WheelEvent, el};
 use rune_kit::image_zoom::math::wheel_zoom_factor;
 
-use super::{Gesture, Open, Phase};
+use super::{Gesture, Open, Origin, Phase};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -84,7 +85,9 @@ fn contain(box_: [f32; 2], size: [f32; 2]) -> f32 {
 
 /// The flight out and back: the image viewer's spring (its knob).
 pub(super) fn flight<S: TimelineHost>(s: &S) -> Spring {
-    Spring::new(s.knobs().get(&crate::knobs::IMAGE_FLIGHT), 0.0)
+    let secs = s.knobs().get(&crate::knobs::IMAGE_FLIGHT);
+    let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+    Spring::try_new(secs, 0.0).unwrap_or(Spring::NONE)
 }
 
 /// Scales the open diagram by `by` about `(x, y)`, which stays under the pointer.
@@ -235,16 +238,19 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let Some(o) = &s.diagrams().open else { return Vec::new() };
     let shell = cx.layout("zoomed").or_else(|| cx.layout("window")).unwrap_or([0.0, 0.0, 1280.0, 820.0]);
     let win = [shell[2], shell[3]];
-    let Some(drawing) = rune_kit::mermaid::drawing(&o.seen.source, &o.seen.style, room(win)[0]) else { return Vec::new() };
+    let Some(drawing) = rune_kit::mermaid::drawing(&o.drawing.source, &o.drawing.style, room(win)[0]) else { return Vec::new() };
     let fit = Fit { k: fit_scale(win, drawing.size), win, size: drawing.size };
     s.diagrams().fit.set(fit);
-    let (card, k) = match o.phase {
-        Phase::Open => (fit.card(o.zoom, o.pan), fit.place(o.zoom, o.pan).0),
-        // Over its card in the reply, the drawing fitted inside it.
-        Phase::Opening | Phase::Closing { .. } => {
-            let [x, y, w, h] = o.seen.rect;
-            ([x - shell[0], y - shell[1], w, h], contain([w, h], drawing.size))
-        }
+    // Read the card at both ends of the flight. Rune keeps its layout across
+    // rebuilds but doesn't fire layout callbacks again for an unchanged rect.
+    let target = match (o.phase, o.origin) {
+        (Phase::Open, _) => None,
+        (_, Origin::Reply(id)) => s.diagrams().seen.get(&id).map(|v| v.rect),
+        (_, Origin::File(id)) => cx.window_layout(&file_diagram_key(id)),
+    };
+    let (card, k) = match target {
+        Some([x, y, w, h]) => ([x - shell[0], y - shell[1], w, h], contain([w, h], drawing.size)),
+        None => (fit.card(o.zoom, o.pan), fit.place(o.zoom, o.pan).0),
     };
     let inset = |i: usize| (card[2 + i] - k * drawing.size[i]) / 2.0;
     let spring = flight(s);
@@ -260,12 +266,15 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .clip_rounded(6.0)
         .motion(spring)
         .transition(Transition::none())
-        .on_layout_tx(|s: &mut S, _, tx| match &mut s.diagrams_mut().open {
-            Some(Open { phase, .. }) if *phase == Phase::Opening => {
-                *phase = Phase::Open;
-                tx.animated();
+        .on_layout_tx(|s: &mut S, _, tx| {
+            if !s.diagrams().open.as_ref().is_some_and(|o| o.phase == Phase::Opening) {
+                tx.live_only();
+                return;
             }
-            _ => tx.live_only(),
+            if let Some(Open { phase, .. }) = &mut s.diagrams_mut().open {
+                *phase = Phase::Open;
+            }
+            tx.animated();
         })
         .child(
             el().key("diagram-lightbox-drawing")

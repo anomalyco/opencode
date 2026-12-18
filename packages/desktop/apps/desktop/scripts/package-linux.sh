@@ -193,7 +193,8 @@ MimeType=x-scheme-handler/$scheme;
 EOF
 chmod 0644 "$root/usr/$desktop"
 # Electron's stable launcher was `opencode-desktop.desktop`: pins that name it keep working. Hidden,
-# and without the scheme, so the menu shows one OpenCode and the one visible file claims the links.
+# without the scheme, and without StartupWMClass so the menu shows one OpenCode, only the visible
+# file claims links, and desktops (notably GNOME <= 42) bind windows to `$desktop`.
 compat_desktop=share/applications/opencode-desktop.desktop
 compat_rpm_install=""
 compat_rpm_files=""
@@ -204,7 +205,6 @@ Type=Application
 Name=$app_name
 Exec=/usr/bin/$slug %u
 Icon=$slug
-StartupWMClass=$wm_class
 Categories=Development;
 Terminal=false
 NoDisplay=true
@@ -582,6 +582,7 @@ done
 if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
   grep -Fxq "NoDisplay=true" "$work/installed/usr/$compat_desktop"
   if grep -q "^MimeType=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim the scheme" >&2; exit 1; fi
+  if grep -q "^StartupWMClass=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim StartupWMClass" >&2; exit 1; fi
   grep -Fxq "Exec=/usr/bin/$slug %u" "$work/installed/usr/$compat_desktop"
 fi
 if [[ -n $compat_relaunch_link ]]; then

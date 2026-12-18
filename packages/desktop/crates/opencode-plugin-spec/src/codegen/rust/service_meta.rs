@@ -86,7 +86,7 @@ fn escape_str(s: &str) -> String {
 pub fn service_meta(c: &Contract) -> Result<String, String> {
     let mut o = Out::default();
     head(&mut o, "Static service, method, signal, and field descriptors for every contract service.");
-    o.line("use crate::{FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};");
+    o.line("use crate::{Capability, FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};");
     o.blank();
     for s in &c.services {
         let fields: Vec<String> = s
@@ -180,6 +180,32 @@ pub fn service_meta(c: &Contract) -> Result<String, String> {
         }
     }
     o.line("        }");
+    o.line("    }");
+    o.blank();
+    o.line("    /// Capability declared in `contract.json` for acquiring this service, if any.");
+    o.line("    pub fn required_capability(self) -> Option<Capability> {");
+    o.line("        match self {");
+    for s in c.services.iter().filter(|s| s.capability.is_some()) {
+        let cap = s.capability.as_deref().unwrap_or_default();
+        o.line(&format!("            Self::{} => Some(Capability::{}),", s.name, pascal(cap)));
+    }
+    o.line("            _ => None,");
+    o.line("        }");
+    o.line("    }");
+    o.blank();
+    o.line("    /// Whether acquiring this service requires a built-in/privileged plugin tier.");
+    o.line("    pub fn requires_builtin_tier(self) -> bool {");
+    let tiered: Vec<String> = c
+        .services
+        .iter()
+        .filter(|s| matches!(s.tier.as_deref(), Some("bundled" | "privileged")))
+        .map(|s| format!("Self::{}", s.name))
+        .collect();
+    if tiered.is_empty() {
+        o.line("        false");
+    } else {
+        o.line(&format!("        matches!(self, {})", tiered.join(" | ")));
+    }
     o.line("    }");
     o.blank();
     o.line("    /// Static read-only field property names on this service.");

@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 
 use super::ModelPrefs;
 
-fn strip_ascii_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+pub(super) fn strip_ascii_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let split = s.len().checked_sub(suffix.len())?;
     let (head, tail) = s.split_at_checked(split)?;
     tail.eq_ignore_ascii_case(suffix).then_some(head)

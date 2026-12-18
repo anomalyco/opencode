@@ -59,11 +59,25 @@ fn hash_draft_tab_key(
         (0u8, key).hash(h);
         return;
     }
-    let r = route.get_or_insert_with(|| host.route());
-    let srv = match r {
-        RestoreRoute::Session { server: s, id } if id == key => s,
-        _ => server.get_or_insert_with(|| host.current_server()),
-    };
+    if let Some(tab) = host.tabs().into_iter().find(|t| t.id == key) {
+        (1u8, &tab.server, key).hash(h);
+        return;
+    }
+    let r = &*route.get_or_insert_with(|| host.route());
+    if let RestoreRoute::Session { server: s, id } = r && id.as_str() == key {
+        (1u8, s, key).hash(h);
+        return;
+    }
+    let restore = host.restore();
+    if let Some(s) = restore.draft_owner(key) {
+        (1u8, s, key).hash(h);
+        return;
+    }
+    if restore.shown.as_deref() == Some(key) && let Some(s) = restore.shown_server() {
+        (1u8, s, key).hash(h);
+        return;
+    }
+    let srv = server.get_or_insert_with(|| host.active_server());
     (1u8, srv, key).hash(h);
 }
 
@@ -316,7 +330,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
             host,
             DraftEntry {
                 key: k,
-                explicit_server: None,
+                explicit_server: Some(&owner),
                 text_len,
                 text_blank,
                 text_hash,

@@ -8,8 +8,6 @@ use std::rc::Rc;
 use opencode_kit::model::{InternedDir, OptParentId, SharedStr};
 use opencode_kit::servers::ServerKey;
 
-use super::groups::{GroupsDoc, NavGroup};
-
 /// Copy-on-write `Rc`-backed container for `NavState` tables shared with [`ViewInput`].
 ///
 /// Reads deref directly; mutations copy-on-write via [`Rc::make_mut`] only when a cached
@@ -204,19 +202,26 @@ pub struct NavProject {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<NavProject>() <= 48);
 
+/// A person's own section (`tabs::sections`): its sessions by uid (`NavSession::uid`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserSection {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct ViewInput {
     pub sessions: SharedSlice<Rc<NavSession>>,
     pub drafts: SharedSlice<NavDraft>,
     pub pins: SharedSlice<String>,
-    pub groups: Rc<GroupsDoc>,
     pub selected: Option<String>,
     pub now: i64,
     pub servers: SharedSlice<NavServer>,
     pub projects: Rc<[NavProject]>,
     pub collapsed: Rc<HashSet<String>>,
-    pub expanded: Rc<HashMap<String, usize>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
+    pub user_sections: Rc<[UserSection]>,
 }
 
 #[inline]
@@ -236,9 +241,8 @@ impl ViewInput {
             && (self.drafts.ptr_eq(&other.drafts) || self.drafts == other.drafts)
             && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
             && rc_eq(&self.collapsed, &other.collapsed)
-            && rc_eq(&self.expanded, &other.expanded)
             && rc_eq(&self.subagents, &other.subagents)
-            && rc_eq(&self.groups, &other.groups)
+            && (Rc::ptr_eq(&self.user_sections, &other.user_sections) || self.user_sections == other.user_sections)
             && (self.sessions.ptr_eq(&other.sessions)
                 || self.sessions.iter().zip(other.sessions.iter()).all(|(a, b)| Rc::ptr_eq(a, b)))
     }
@@ -248,6 +252,8 @@ impl ViewInput {
 pub enum SectionKind {
     Drafts,
     Pinned,
+    /// A person's own section, right under the pins.
+    User,
     Group,
     Main,
     Working,
@@ -256,18 +262,46 @@ pub enum SectionKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusBucket {
-    Attention,
+    NeedsYou,
     Running,
-    Recent,
+    Idle,
+}
+
+/// Group by Date's sections: calendar days by last activity, from local midnight, with the week
+/// starting where the system's region says. Empty ones don't show (`DATE_SECTIONS`, `opencode#69418`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateSection {
+    Today,
+    Yesterday,
+    Week,
+    LastWeek,
+    Month,
+    Older,
+}
+
+impl DateSection {
+    pub const ALL: [Self; 6] = [Self::Today, Self::Yesterday, Self::Week, Self::LastWeek, Self::Month, Self::Older];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Yesterday => "yesterday",
+            Self::Week => "week",
+            Self::LastWeek => "lastWeek",
+            Self::Month => "month",
+            Self::Older => "older",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum SectionHeading {
-    Pinned,
     Status(StatusBucket),
+    Date(DateSection),
     Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
     Server { name: String },
-    Group(NavGroup),
+    /// A person's own section (`tabs::sections`), drawn with side tabs' header.
+    User { id: String, name: String },
     Running,
     Archived,
 }
@@ -431,19 +465,18 @@ impl Row {
     }
 }
 
-/// One virtualized line inside `nav-sessions-scroll` (header, row, or Show more).
+/// One virtualized line inside `nav-sessions-scroll` (header or row).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavLine {
     Header { sec: u32 },
     Row { sec: u32, row: u32, pos: u32, size: u32 },
-    More { sec: u32 },
 }
 
 impl NavLine {
     #[inline]
     pub fn sec(self) -> u32 {
         match self {
-            Self::Header { sec } | Self::Row { sec, .. } | Self::More { sec } => sec,
+            Self::Header { sec } | Self::Row { sec, .. } => sec,
         }
     }
 }
@@ -452,13 +485,15 @@ impl NavLine {
 pub struct Section {
     pub id: String,
     pub vhdr_key: String,
-    pub vmore_key: String,
     pub kind: SectionKind,
     pub heading: Option<SectionHeading>,
+    /// Whether its header folds it: every headed section but Group by Date's Today.
+    pub collapsible: bool,
     pub collapsed: bool,
     pub rows: Vec<Row>,
-    pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
+    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
+    pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,
     pub read: Rc<[(ServerKey, SharedStr)]>,
@@ -476,6 +511,11 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
+    /// Index of the `SectionKind::Pinned` section, rendered above the Sessions bar instead of
+    /// in the virtualized lines.
+    pub pinned_idx: Option<usize>,
+    /// Rows that changed list section since the previous view (`view_model::relocated`).
+    pub relocated: HashSet<String>,
 }
 
 impl ListView {
@@ -493,6 +533,5 @@ pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, em
             let section = &sections[sec as usize];
             section.rows[row as usize].emit_vkey(&section.id, emit);
         }
-        NavLine::More { sec } => emit(&sections[sec as usize].vmore_key),
     }
 }

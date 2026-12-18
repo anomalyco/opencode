@@ -252,7 +252,7 @@ impl App {
         let p = Tracked::untracked(&self.plugins);
         !p.asked.get() && p.titlebar_focus.as_deref() == focused_pill
             && p.dormant.asked.borrow().is_empty() && p.events.borrow().is_empty()
-            && p.pending_requests.borrow().is_empty() && p.watcher.as_ref().is_none_or(|w| !w.has_ready())
+            && p.pending_requests.borrow().is_empty() && p.watcher.as_ref().is_none_or(|w| !w.has_ready()) && !crate::plugin_host::runtime::engine::needs_poll(self)
     }
 }
 

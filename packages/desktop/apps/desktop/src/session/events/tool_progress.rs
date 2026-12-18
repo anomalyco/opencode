@@ -157,7 +157,6 @@ struct ToolWantsKey {
     settings_pages_ver: u64,
     home_state_ver: u64,
     servers_ver: u64,
-    project_navigation: bool,
 }
 
 /// Per-window cached flags for whether a running/dormant plugin or fixture recorder wants full
@@ -216,7 +215,6 @@ impl ToolWantsKey {
                 settings_pages_ver: 0,
                 home_state_ver: 0,
                 servers_ver: 0,
-                project_navigation: false,
             };
         }
         let running_events_len = rune::Tracked::untracked(&app.plugins)
@@ -237,7 +235,6 @@ impl ToolWantsKey {
             settings_pages_ver: app.kernel.slots.version(&crate::settings::SETTINGS_PAGES),
             home_state_ver: app.kernel.slots.version(&crate::projects::HOME_STATE),
             servers_ver: crate::servers::runtime::version(),
-            project_navigation: app.project_navigation(),
         }
     }
 }
@@ -444,7 +441,7 @@ impl App {
         keep_step_data: bool,
     ) -> Heard {
         let ty = step.event_type();
-        let now = *self.now_ms;
+        let streamed = step.event_created.unwrap_or(*self.now_ms);
         let is_running = rune::Tracked::untracked(&self.running).contains(&step.session_id);
         let (transcript, child_summary) = self
             .transcript_edits
@@ -458,7 +455,7 @@ impl App {
                     let dirty = t.apply_step_streamed_direct(
                         &step.session_id,
                         &step.assistant_message_id,
-                        now,
+                        streamed,
                     );
                     (dirty, dirty.is_some())
                 },

@@ -1,6 +1,6 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
@@ -72,6 +72,16 @@ export interface Interface {
     readonly sessionID: Session.ID
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
+  /**
+   * The final completed, error-free assistant message of each turn (idle-delimited)
+   * above the sequence bound, oldest first. Intermediate tool-calling narration in a
+   * turn is skipped. Switching to every assistant message is a one-line change in the
+   * reducer below.
+   */
+  readonly turnFinalAssistantsAfter: (input: {
+    readonly sessionID: Session.ID
+    readonly afterSeq?: number
+  }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
   readonly message: (
     messageID: SessionMessage.ID,
   ) => Effect.Effect<{ readonly sessionID: Session.ID; readonly message: SessionMessage.Info } | undefined>
@@ -259,6 +269,35 @@ const layer = Layer.effect(
           if (rows.length < 20) return undefined
           cursorSeq = rows[rows.length - 1]!.seq
         }
+      }),
+      turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              inArray(SessionMessageTable.type, ["assistant", "idle"]),
+              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
+        const finals: SessionMessage.Assistant[] = []
+        let last: SessionMessage.Assistant | undefined
+        for (const message of messages) {
+          if (message.type === "assistant") {
+            last = message
+            continue
+          }
+          if (message.type !== "idle") continue
+          if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
+          last = undefined
+        }
+        if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
+        return finals
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)

@@ -407,6 +407,15 @@ pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: 
     nested_wrap(gap, nested_rail(p, gap + ink, ink, collapse), content)
 }
 
+/// Row-scoped key for an inactive Find highlight (`Tx::read_highlights_after_layout`).
+pub fn find_hit_key(row_key: &str, i: usize) -> String {
+    if !row_key.contains(['/', '%']) {
+        return format!("find-hit:{row_key}:{i}");
+    }
+    let escaped = row_key.replace('%', "%25").replace('/', "%2F");
+    format!("find-hit:{escaped}:{i}")
+}
+
 /// Match `i` of a row in plain text, as `text_highlights` paints it (`::highlight(timeline-search-hit*)`:
 /// square corners, no horizontal pad, tight vertical bounds matching Blink `index.css:163-181`).
 pub fn text_mark(p: &Pal, r: Range<usize>, i: usize, active: bool) -> TextHighlight {
@@ -417,12 +426,30 @@ pub fn text_mark(p: &Pal, r: Range<usize>, i: usize, active: bool) -> TextHighli
     }
 }
 
+/// Like [`text_mark`], keying inactive highlights with [`find_hit_key`] for row-scoped queries.
+pub fn text_mark_in(p: &Pal, r: Range<usize>, row_key: &str, i: usize, active: bool) -> TextHighlight {
+    if active {
+        text_mark(p, r, i, true)
+    } else {
+        TextHighlight::new(r, hit_bg(p)).pad(0.0).radius(0.0).vpad(0.5).key(find_hit_key(row_key, i))
+    }
+}
+
 /// Match `i` of a row in Markdown, as `markdown_highlights` paints it (`::highlight(timeline-search-hit*)`).
 pub fn markdown_mark(p: &Pal, i: usize, active: bool) -> rune_kit::Highlight {
     if active {
         rune_kit::Highlight::new().bg(p.accent).fg(p.bg_deep).pad(0.0).radius(0.0).vpad(0.5).key(ACTIVE_KEY)
     } else {
         rune_kit::Highlight::new().bg(hit_bg(p)).pad(0.0).radius(0.0).vpad(0.5).key(format!("find-hit-{i}"))
+    }
+}
+
+/// Like [`markdown_mark`], keying inactive highlights with [`find_hit_key`] for row-scoped queries.
+pub fn markdown_mark_in(p: &Pal, row_key: &str, i: usize, active: bool) -> rune_kit::Highlight {
+    if active {
+        markdown_mark(p, i, true)
+    } else {
+        rune_kit::Highlight::new().bg(hit_bg(p)).pad(0.0).radius(0.0).vpad(0.5).key(find_hit_key(row_key, i))
     }
 }
 

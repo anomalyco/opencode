@@ -176,8 +176,10 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::list_worktrees(self, project);
     }
 
-    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) {
+    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) -> bool {
+        let pid = project.clone();
         opencode_feature_workspace_tools::new_worktree::worktrees_listed(self, project, directories, managed);
+        crate::projects::home::note_worktrees_listed(self, &pid, true)
     }
 
     /// The worktrees OpenCode made for `project` (Settings > Worktrees).
@@ -214,25 +216,40 @@ impl App {
         if !first && !(force && !known) {
             return;
         }
-        self.job(move |srv| {
+        self.job_async(move |srv| async move {
             let body = serde_json::json!({ "projectID": pid });
-            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).is_ok() {
+            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).await.is_ok() {
                 srv.get_json_with(
                     &format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)),
                     |bytes| opencode_kit::project::parse_worktrees_pair_bytes(bytes, &root),
                 )
+                .await
                 .ok()
             } else {
                 None
             };
-            Box::new(move |s: &mut App, _tx: &mut Tx| {
+            Box::new(move |s: &mut App, tx: &mut Tx| {
                 if let Some((directories, managed)) = listed {
                     crate::servers::runtime::with_server(s, &key, |s| {
-                        s.worktrees_listed(pid, directories, managed);
+                        if s.worktrees_listed(pid, directories, managed) {
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
                     });
                 }
             }) as crate::jobs::Apply
         });
+    }
+
+    pub(crate) fn ensure_project_worktrees(&mut self, pid: &str) {
+        if !opencode_kit::model::project_git(pid) || self.new_worktree().is_listed(pid) {
+            return;
+        }
+        let key = crate::servers::runtime::active(self).clone();
+        let target = format!("list:{pid}");
+        if !self.new_worktree().has_refreshed(key.as_str(), &target) {
+            self.new_worktree_mut().mark_refreshed(key.as_str(), &target);
+            self.list_worktrees(pid);
+        }
     }
 
     /// Resolves an active `Route::Draft`'s owning project via `/api/location` when its directory is
@@ -248,26 +265,20 @@ impl App {
             return;
         }
         let srv_key = crate::servers::runtime::active(self);
+        // Write::OpenProject already resolves this directory and returns the project list.
+        if self.project_state.state_untracked().registering(srv_key, dir) {
+            return;
+        }
         if let Some(pid) = self
             .projects
             .iter()
             .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir) || self.has_worktree_at(p, dir))
             .map(|p| p.id.as_str())
         {
-            if pid == "global" || !opencode_kit::model::project_git(pid) {
+            if pid == "global" || self.new_worktree().is_listed(pid) || !opencode_kit::model::project_git(pid) {
                 return;
             }
-            let nw = self.kernel.slots.untracked(&NEW_WORKTREE);
-            if nw.is_listed(pid) {
-                return;
-            }
-            let list_key = format!("list:{pid}");
-            if nw.has_refreshed(srv_key.as_str(), &list_key) {
-                return;
-            }
-            let (srv_str, pid) = (srv_key.as_str().to_owned(), pid.to_owned());
-            self.new_worktree_mut().mark_refreshed(&srv_str, &list_key);
-            self.list_worktrees(&pid);
+            self.ensure_project_worktrees(&pid.to_owned());
             return;
         }
         if self.kernel.slots.untracked(&NEW_WORKTREE).has_refreshed(srv_key.as_str(), dir) {
@@ -277,8 +288,8 @@ impl App {
         let dir_owned = raw_dir.trim().to_owned();
         let dir_key = dir.to_owned();
         self.new_worktree_mut().mark_refreshed(key.as_str(), &dir_key);
-        self.job(move |srv| {
-            let resolved = srv.resolve_location(&dir_owned).ok();
+        self.job_async(move |srv| async move {
+            let resolved = srv.resolve_location(&dir_owned).await.ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some(loc) = resolved else { return };
                 crate::servers::runtime::with_server(s, &key, |s| {
@@ -291,8 +302,8 @@ impl App {
                     }
                     if s.project(&loc.project_id).is_none() {
                         s.send_request(Request::Projects);
-                    } else if opencode_kit::model::project_git(&loc.project_id) && !s.new_worktree().is_listed(&loc.project_id) {
-                        s.list_worktrees(&loc.project_id);
+                    } else {
+                        s.ensure_project_worktrees(&loc.project_id);
                     }
                     if matches!(*s.route, Route::Draft(_))
                         && opencode_kit::path::same(opencode_kit::path::trim(s.draft_dir()), opencode_kit::path::trim(&dir_owned))

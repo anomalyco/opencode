@@ -15,7 +15,7 @@ mod parts;
 mod samples;
 pub mod source;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod story;
+pub(super) mod story;
 pub mod view;
 
 use std::collections::BTreeMap;
@@ -121,6 +121,23 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     }
     *s.route = Route::Automations;
     tx.instant();
+}
+
+/// Opens /automations on automation `id` (Session details' Automations list), the active
+/// server's first; an empty `id` opens the page as it was.
+pub fn open_by_id(s: &mut App, id: &str, tx: &mut Tx) {
+    if !id.is_empty() {
+        let active = crate::servers::runtime::active(s).clone();
+        let state = s.kernel.slots.get(&AUTOMATIONS);
+        let has = |srv: &ServerState| srv.rows.iter().any(|r| r.id == id);
+        let server = if state.servers.get(&active).is_some_and(has) {
+            active
+        } else {
+            state.servers.iter().find(|(_, srv)| has(srv)).map_or(active, |(k, _)| k.clone())
+        };
+        s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(source::entry_key(&server, id));
+    }
+    open(s, tx);
 }
 
 /// Opens the session referenced by an automation (model.ts:openSession).
@@ -238,8 +255,6 @@ impl Feature<App> for AutomationsFeature {
                 })
                 .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
         );
-        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
-            source::poll(s, now, tx)
-        });
+        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| source::poll(s, now, tx));
     }
 }

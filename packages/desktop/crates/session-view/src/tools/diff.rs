@@ -44,7 +44,8 @@ static COLLAPSE_GAP: Icon = Icon {
 /// unchanged lines around each change while keeping source-backed lines for expandable gaps.
 /// Normal narrow-context patches, pure-add/pure-delete files, and bare `@@ ` hunks stay intact.
 pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -> FileDiff {
-    let trimmed = patch.trim_start();
+    let clean = rune_kit::diff::strip_ansi(patch);
+    let trimmed = clean.trim_start();
     let parsed = if trimmed.starts_with("@@ ") {
         let old_hdr = if added {
             Cow::Borrowed("/dev/null")
@@ -61,7 +62,7 @@ pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -
             .into_iter()
             .next()
     } else {
-        rune_kit::diff::parse_folded(patch, super::TEXT_CONTEXT)
+        rune_kit::diff::parse_folded(&clean, super::TEXT_CONTEXT)
             .into_iter()
             .next()
     };

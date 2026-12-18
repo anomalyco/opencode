@@ -1,10 +1,14 @@
-//! Experimental › Sidebar sections' saved shape (`sidebar.sections`, one row per window): named,
-//! collapsible sections of side tabs, each tab in at most one.
+//! Sections' saved shape (`sidebar.sections`, one doc every window shares): named, collapsible sections
+//! of sessions (`tabs::session_uid`, the uid of a session's tab) and drafts, each in at most one.
+//! Side tabs and the Recent sidebar share them: Recent lists a section's sessions whether or not
+//! they're open, so a session keeps its section while its tab is closed; a draft's goes with it.
 //!
-//! The list is one order: tabs in no section and sections stand anywhere in it, a section where
+//! In side tabs the list is one order: tabs in no section and sections stand anywhere in it, a section where
 //! its first tab is in the window's tab order. Every change writes the tab order back as the list
-//! shows it (`items`, then `split`), so a section's tabs stay together and ⌘1–9, Ctrl+Tab and the
-//! setting turned off keep the order a person sees.
+//! shows it (`items`, then `split`), so a section's tabs stay together and ⌘1–9, Ctrl+Tab and top
+//! tabs keep the order a person sees.
+
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -12,7 +16,8 @@ use serde_json::{Value, json};
 pub const ROW_H: f32 = 28.0;
 pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
-pub const HEAD_H: f32 = 26.0;
+/// A header's height: the sidebar's one header look (`view::sidebar::section_head::H`).
+pub const HEAD_H: f32 = crate::view::sidebar::section_head::H;
 pub const SECTION_GAP: f32 = 12.0;
 
 /// Settled section framing: 12 pt clear spacing around Whisper headers (#2707), shared by the
@@ -105,11 +110,11 @@ impl Doc {
         self.sections.retain(|s| !s.members.is_empty());
     }
 
-    /// Keeps only the tabs still open; whether anything went.
+    /// Keeps the sessions and the drafts still open; whether anything went.
     pub fn retain_open(&mut self, open: &[String]) -> bool {
         let before = self.clone();
         for s in &mut self.sections {
-            s.members.retain(|m| open.contains(m));
+            s.members.retain(|m| lasting(m) || open.contains(m));
         }
         self.sections.retain(|s| !s.members.is_empty());
         *self != before
@@ -135,6 +140,32 @@ impl Doc {
             });
         }
         self.sections.retain(|s| !s.members.is_empty());
+    }
+}
+
+/// Whether member `uid` stays in its section when its tab closes: a session does, a draft doesn't.
+pub fn lasting(uid: &str) -> bool {
+    !uid.starts_with("draft_")
+}
+
+/// Puts back into `doc` (from `split`, which only saw the `listed` tabs) every member of
+/// `before` that wasn't listed, a closed session's tab say. A section only they hold stays where
+/// it stood among the sections, unless it's `dropped`.
+pub fn keep_unlisted(doc: &mut Doc, before: &Doc, listed: &[String], dropped: Option<&str>) {
+    for (n, sec) in before.sections.iter().enumerate() {
+        if dropped == Some(sec.id.as_str()) {
+            continue;
+        }
+        let unlisted: Vec<String> = sec.members.iter().filter(|m| !listed.contains(m) && doc.section_of(m).is_none()).cloned().collect();
+        if unlisted.is_empty() {
+            continue;
+        }
+        if let Some(kept) = doc.get_mut(&sec.id) {
+            kept.members.extend(unlisted);
+            continue;
+        }
+        let at = before.sections[..n].iter().rev().find_map(|prev| doc.sections.iter().position(|s| s.id == prev.id)).map_or(0, |i| i + 1);
+        doc.sections.insert(at, Section { members: unlisted, ..sec.clone() });
     }
 }
 
@@ -193,13 +224,15 @@ pub fn items(doc: &Doc, order: &[String]) -> Vec<Item> {
     out
 }
 
-/// `items` back to a doc (sections in list order, an empty one gone) and the tab order.
+/// `items` back to a doc (sections in list order, an empty one gone, a project's group only its
+/// tabs) and the tab order.
 pub fn split(items: Vec<Item>) -> (Doc, Vec<String>) {
     let mut doc = Doc::default();
     let mut order = Vec::new();
     for it in items {
         match it {
             Item::Tab(u) => order.push(u),
+            Item::Section(s) if is_group(&s.id) => order.extend(s.members),
             Item::Section(s) if !s.members.is_empty() => {
                 order.extend(s.members.iter().cloned());
                 doc.sections.push(s);
@@ -311,6 +344,57 @@ pub fn place_section(items: &mut Vec<Item>, id: &str, to: usize) {
         let sec = items.remove(from);
         items.insert(to.min(items.len()), sec);
     }
+}
+
+/// Group by Project's group ids: this, then `<server>\0<project id>`; bare for tabs with no project.
+pub const GROUP: &str = "project:";
+
+/// Whether section `id` is a project's group (Group by Project), not one a person made.
+pub fn is_group(id: &str) -> bool {
+    id.starts_with(GROUP)
+}
+
+/// Group by Project in side tabs: the tabs no section holds go under a header per project, in tab
+/// order, after the sections; the groups by name. Empty when off.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Grouping {
+    /// Each open tab's group (`Tab::uid` to group id).
+    pub of: HashMap<String, String>,
+    /// Every group, id and name, in the order they show.
+    pub groups: Vec<(String, String)>,
+    /// The groups folded.
+    pub folded: Vec<String>,
+}
+
+impl Grouping {
+    /// Tab `uid`'s group.
+    pub fn group_of(&self, uid: &str) -> &str {
+        self.of.get(uid).map_or(GROUP, String::as_str)
+    }
+}
+
+/// The tabs no section holds (loose, or in a project's group) into their projects' groups, after
+/// the sections, each group's tabs in list order.
+pub fn regroup(items: &mut Vec<Item>, g: &Grouping) {
+    if g.groups.is_empty() {
+        return;
+    }
+    let mut loose = Vec::new();
+    let mut kept = Vec::with_capacity(items.len() + g.groups.len());
+    for it in std::mem::take(items) {
+        match it {
+            Item::Tab(u) => loose.push(u),
+            Item::Section(s) if is_group(&s.id) => loose.extend(s.members),
+            sec => kept.push(sec),
+        }
+    }
+    for (id, name) in &g.groups {
+        let members: Vec<String> = loose.iter().filter(|u| g.group_of(u) == id).cloned().collect();
+        if !members.is_empty() {
+            kept.push(Item::Section(Section { id: id.clone(), name: name.clone(), collapsed: g.folded.contains(id), members }));
+        }
+    }
+    *items = kept;
 }
 
 /// One visible tab's resting position in `sidebar-sections-items` points.
@@ -471,6 +555,22 @@ impl Laid {
             Entry::Section(_, t) => t.as_slice(),
         }).copied()
     }
+}
+
+/// Lays `items` (from `shown`'s uids) out as `shown`'s indices.
+pub fn lay_items(items: Vec<Item>, shown: &[(usize, String)]) -> Laid {
+    let at = |uid: &str| shown.iter().find(|(_, u)| u == uid).map(|(i, _)| *i);
+    let entries = items
+        .into_iter()
+        .filter_map(|it| match it {
+            Item::Tab(u) => at(&u).map(Entry::Tab),
+            Item::Section(sec) => {
+                let tabs = sec.members.iter().filter_map(|m| at(m)).collect();
+                Some(Entry::Section(sec, tabs))
+            }
+        })
+        .collect();
+    Laid { entries }
 }
 
 /// Lays `shown` (the tabs the sidebar lists: their index and uid, in tab order) out by `doc`.

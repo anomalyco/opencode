@@ -48,7 +48,7 @@ impl HomeSearchHost for App {
     }
 
     fn search_archived(&self) -> bool {
-        self.settings.new_navigation_enabled() && self.settings.new_navigation.archived
+        self.settings.new_navigation.archived
     }
 
     fn home_server(&self) -> ServerKey {
@@ -271,8 +271,8 @@ mod story {
             .max_h(680.0)
             .radius(10.0)
             .fill(p.bg_base)
-            .box_shadow(Pal::ring_out(p.ring))
             .shadow(1.0, 2.0, p.shadow)
+            .box_shadow(Pal::ring_out(p.ring))
             .clip_soft(0.0)
             .child(crate::view::home(s, p, [920.0, 0.0], [0.0, 0.0]))
     }

@@ -1,0 +1,158 @@
+//! Split-aware background job dispatch for Connect and MCP requests.
+//!
+//! Frame-0 catalog/picker reads (`SyncCatalogs`, `PickerRead`) and MCP server listing
+//! (`McpRequest::ListServers`) run directly in `main.wasm`. Dialog and credential-mutation jobs
+//! wait for the lazy `connect` chunk before executing.
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_feature_connect::execute_request as connect_execute_request;
+use opencode_feature_connect::{ConnectJob, ConnectReply, ConnectRequest, run};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_feature_mcp::execute_request as mcp_execute_request;
+use opencode_feature_mcp::{McpJob, McpReply, McpRequest, apply_list_reply_on, execute_list_request};
+use opencode_kit::client::Server;
+use opencode_kit::servers::ServerKey;
+use rune::Tx;
+
+use super::pending::{PendingConnectAction, capture_server_token};
+use super::split;
+use crate::App;
+use crate::jobs::Apply;
+
+fn connect_job_needs_module(job: &ConnectJob) -> bool {
+    !matches!(
+        job,
+        ConnectJob::Server { request: ConnectRequest::SyncCatalogs { .. } | ConnectRequest::PickerRead { .. }, .. }
+            | ConnectJob::Timer { reply: ConnectReply::None, .. }
+            | ConnectJob::Defer { reply: ConnectReply::None }
+    )
+}
+
+async fn execute_connect_request_split(srv: &Server, request: ConnectRequest) -> ConnectReply {
+    match run::execute_catalog_request(srv, request).await {
+        Ok(reply) => reply,
+        Err(other) => {
+            if let Some(m) = split::loaded_module() {
+                (m.execute_connect_request)(srv, other).await
+            } else {
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                { connect_execute_request(srv, other).await }
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                { ConnectReply::None }
+            }
+        }
+    }
+}
+
+fn apply_connect_reply_split(s: &mut App, target: &ServerKey, reply: ConnectReply, tx: &mut Tx) {
+    let Some(remaining) = run::apply_catalog_reply_on(s, target, reply, tx) else { return };
+    if let Some(m) = split::ready_or_loaded(s) {
+        (m.apply_connect_reply_on)(s, target, remaining, tx);
+    } else {
+        let server_token = capture_server_token(s, target);
+        split::enqueue_deferred(s, PendingConnectAction::ConnectReply { server: target.clone(), server_token, reply: remaining });
+    }
+}
+
+pub(crate) fn spawn_connect_job_on(s: &mut App, server: &ServerKey, job: ConnectJob) {
+    let Some(target) = s.checkout.resolve_server(server) else { return };
+    if connect_job_needs_module(&job) && split::ready_or_loaded(s).is_none() {
+        let server_token = capture_server_token(s, &target);
+        split::enqueue_deferred(s, PendingConnectAction::ConnectJob { server: target, server_token, job });
+        return;
+    }
+    match job {
+        ConnectJob::Server { delay, request } => {
+            let key = target.clone();
+            crate::servers::runtime::with_server_no_snap(s, &key, |s| {
+                s.job_after_async(delay, move |srv| async move {
+                    let reply = execute_connect_request_split(&srv, request).await;
+                    Box::new(move |s: &mut App, tx: &mut Tx| apply_connect_reply_split(s, &target, reply, tx)) as Apply
+                });
+            });
+        }
+        ConnectJob::Timer { delay, reply } => {
+            let key = target.clone();
+            crate::servers::runtime::with_server_no_snap(s, &key, |s| {
+                s.job_after(delay, move |_| {
+                    Box::new(move |s: &mut App, tx: &mut Tx| apply_connect_reply_split(s, &target, reply, tx)) as Apply
+                });
+            });
+        }
+        ConnectJob::Defer { reply } => {
+            let Some(token) = crate::servers::runtime::with_server_no_snap(s, &target, |s| s.server_jobs_token()) else {
+                return;
+            };
+            s.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if token.strong_count() == 0 { return; }
+                crate::servers::runtime::with_server(s, &target, |s| apply_connect_reply_split(s, &target, reply, tx));
+            }) as Apply);
+        }
+    }
+}
+
+fn mcp_job_needs_module(job: &McpJob) -> bool {
+    !matches!(
+        job,
+        McpJob::Server { request: McpRequest::ListServers { .. }, .. }
+            | McpJob::Timer { reply: McpReply::None, .. }
+            | McpJob::Defer { reply: McpReply::None }
+    )
+}
+
+async fn execute_mcp_request_split(srv: &Server, request: McpRequest) -> McpReply {
+    match execute_list_request(srv, request).await {
+        Ok(reply) => reply,
+        Err(other) => {
+            if let Some(m) = split::loaded_module() {
+                (m.execute_mcp_request)(srv, other).await
+            } else {
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                { mcp_execute_request(srv, other).await }
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                { McpReply::None }
+            }
+        }
+    }
+}
+
+fn apply_mcp_reply_split(s: &mut App, target: &ServerKey, reply: McpReply, tx: &mut Tx) {
+    let Some(remaining) = apply_list_reply_on(s, target, reply, tx) else { return };
+    if let Some(m) = split::ready_or_loaded(s) {
+        (m.apply_mcp_reply_on)(s, target, remaining, tx);
+    } else {
+        let server_token = capture_server_token(s, target);
+        split::enqueue_deferred(s, PendingConnectAction::McpReply { server: target.clone(), server_token, reply: remaining });
+    }
+}
+
+pub(crate) fn spawn_mcp_job_on(s: &mut App, server: &ServerKey, job: McpJob) {
+    if mcp_job_needs_module(&job) && split::ready_or_loaded(s).is_none() {
+        let server_token = capture_server_token(s, server);
+        split::enqueue_deferred(s, PendingConnectAction::McpJob { server: server.clone(), server_token, job });
+        return;
+    }
+    let target = server.clone();
+    match job {
+        McpJob::Server { delay, request } => {
+            crate::servers::runtime::with_server_no_snap(s, server, |s| {
+                s.job_after_async(delay, move |srv| async move {
+                    let reply = execute_mcp_request_split(&srv, request).await;
+                    Box::new(move |s: &mut App, tx: &mut Tx| apply_mcp_reply_split(s, &target, reply, tx)) as Apply
+                });
+            });
+        }
+        McpJob::Timer { delay, reply } => {
+            crate::servers::runtime::with_server_no_snap(s, server, |s| {
+                s.job_after(delay, move |_| {
+                    Box::new(move |s: &mut App, tx: &mut Tx| apply_mcp_reply_split(s, &target, reply, tx)) as Apply
+                });
+            });
+        }
+        McpJob::Defer { reply } => {
+            s.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                crate::servers::runtime::with_server(s, &target, |s| apply_mcp_reply_split(s, &target, reply, tx));
+            }) as Apply);
+        }
+    }
+}

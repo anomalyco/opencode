@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::Waker;
-use rune_core::task::Queue;
+use crate::async_task::AsyncQueue;
 use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
@@ -528,7 +528,8 @@ impl EventHub {
         let stream = match start_events(&server, idle, &events, &wake) {
             Ok(stream) => Some(stream),
             Err(e) => {
-                eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
                 close_fan(&fan);
                 None
             }
@@ -693,7 +694,7 @@ fn drain_fan(fan: &Mutex<Fan>) {
 /// [`super::connect_with_idle`] for one window of several: its own serial fetch and write queues
 /// (zero dedicated idle threads), answering into the receiver; the event stream comes from its
 /// server's [`EventHub`].
-pub fn connect_workers(server: Server, wake: Waker) -> (Queue<Request>, Queue<Write>, Receiver<Incoming>) {
+pub fn connect_workers(server: Server, wake: Waker) -> (AsyncQueue<Request>, AsyncQueue<Write>, Receiver<Incoming>) {
     let (inbox_tx, inbox) = channel();
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     (req_tx, write_tx, inbox)

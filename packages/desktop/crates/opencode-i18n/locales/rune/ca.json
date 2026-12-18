@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Voleu enganxar {{count}} línies al terminal?",
   "rune.terminal.paste.titleOne": "Voleu enganxar caràcters de control al terminal?",
   "rune.textRendering.default.mac": "Per defecte (amb antialiàsing)",
+  "rune.tips.mobile.description": "Accedeix a OpenCode des del mòbil des de qualsevol lloc del món.",
+  "rune.tips.mobile.title": "Continua al mòbil",
   "rune.toast.renameFailed": "No s'ha pogut canviar el nom de la sessió",
   "rune.toast.renameNoAnswer": "El servidor no ha confirmat el títol nou a temps, així que ha tornat l'últim títol que va acceptar. Torneu-ho a provar d'aquí a un moment.",
   "rune.tool.failed": "{{tool}} ha fallat",
@@ -256,7 +258,7 @@
   "rune.updater.applyFailed": "No s'ha pogut instal·lar l'actualització {{version}} ({{why}}).",
   "rune.updater.checkFailed": "No s'han pogut comprovar les actualitzacions. Torneu-ho a provar més tard.",
   "rune.web.loading": "Carregant…",
-  "rune.web.needsJspi": "Actualitzeu el navegador per utilitzar OpenCode: Chrome o Edge 137, Firefox 153, Safari 27 o posterior. A l'iPhone i l'iPad, tots els navegadors necessiten iOS 27.",
+  "rune.web.needsWasm": "Actualitzeu el navegador per utilitzar OpenCode: Chrome o Edge 114, Firefox 112, Safari 17.4 o posterior. A l'iPhone i l'iPad, tots els navegadors necessiten iOS 17.4.",
   "rune.web.signOut": "Tanca la sessió",
   "session.markRead": "Marca com a llegit",
   "session.markUnread": "Marca com a no llegit",
@@ -308,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "El procés del servidor ha finalitzat inesperadament",
   "rune.sidecar.startTimedOut": "S'ha esgotat el temps d'espera per iniciar el servei en segon pla",
   "rune.sidecar.competing": "És possible que una altra instància d'OpenCode estigui competint pel servei local en segon pla.",
-  "rune.sidecar.retrying": "S'està tornant a intentar iniciar el servei local en segon pla (intent #{{attempt}}). És possible que una altra instància d'OpenCode l'estigui substituint."
+  "rune.sidecar.retrying": "S'està tornant a intentar iniciar el servei local en segon pla (intent #{{attempt}}). És possible que una altra instància d'OpenCode l'estigui substituint.",
+  "rune.settings.shortcuts.recordKeys": "Enregistra tecles",
+  "rune.settings.shortcuts.stopRecording": "Atura l'enregistrament"
 }

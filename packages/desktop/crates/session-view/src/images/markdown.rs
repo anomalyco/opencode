@@ -25,9 +25,9 @@ use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, di
 const MAX_READERS: usize = 4;
 
 /// Reads a file through the server: `(directory, path)` to its bytes.
-pub type FileFetch = Arc<dyn Fn(&str, &str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type FileFetch = Arc<dyn Fn(&str, &str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 /// Fetches a URL from the web.
-pub type WebFetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type WebFetch = Arc<dyn Fn(&str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 
 /// What a source is fetched from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -515,7 +515,7 @@ impl MdStore {
         #[cfg(target_arch = "wasm32")]
         let worker_vis = self.worker_visibility.clone();
         let pool_w = pool.clone();
-        if rune::task::spawn("markdown-media-read", move || {
+        if opencode_kit::async_task::spawn_async("markdown-media-read", async move {
             let mut active = ActiveGuard { pool: pool_w.clone(), armed: true };
             loop {
                 let next = {
@@ -533,8 +533,8 @@ impl MdStore {
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { continue; }
                 let bytes = match &source {
-                    Source::File { directory, path } => (fetch.files)(directory, path),
-                    Source::Web(url) => (fetch.web)(url),
+                    Source::File { directory, path } => (fetch.files)(directory, path).await,
+                    Source::Web(url) => (fetch.web)(url).await,
                 };
                 #[cfg(target_arch = "wasm32")]
                 if *worker_vis.lock().unwrap_or_else(|e| e.into_inner()) == VisibilityMode::Hidden { drop(bytes); continue; }
@@ -573,6 +573,12 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
     let raw = src.trim();
     if raw.is_empty() || browser_policy::is_raw_unc_href(raw) {
         return None;
+    }
+    // Keep artifact view routes intact. An empty server URL matches only relative routes.
+    let artifact = browser_policy::preview::artifact_link(raw, "")
+        .or_else(|| browser_policy::preview::artifact_address(raw).map(|_| raw.to_owned()));
+    if let Some(path) = artifact {
+        return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });
     }
     // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
     if let Some(path) = percent_decode_path(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {

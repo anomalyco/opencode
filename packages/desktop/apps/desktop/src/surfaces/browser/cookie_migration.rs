@@ -55,21 +55,21 @@ fn build_claim_payload(now_ms: i64) -> String {
     .to_string()
 }
 
+fn is_recoverable_key_unavailable(val: &serde_json::Value) -> bool {
+    if val.get("status").and_then(|s| s.as_str()) != Some("key_unavailable") { return false; }
+    if matches!(val.get("stage").and_then(|s| s.as_str()), Some("keychain_locked" | "suppress_failed")) { return true; }
+    val.get("app_version").and_then(|s| s.as_str()) != Some(crate::updater::build_version())
+}
+
 fn classify_marker(raw: Option<&str>, now_ms: i64, current_pid: u32) -> MarkerStatus {
-    let Some(raw) = raw else {
-        return MarkerStatus::Claimable;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return MarkerStatus::Settled;
-    };
+    let Some(raw) = raw else { return MarkerStatus::Claimable };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else { return MarkerStatus::Settled };
     if val.get("status").and_then(|s| s.as_str()) != Some("in_progress") {
-        return MarkerStatus::Settled;
+        return if is_recoverable_key_unavailable(&val) { MarkerStatus::Claimable } else { MarkerStatus::Settled };
     }
     let pid = val.get("pid").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok());
     let at = val.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
-    if pid == Some(current_pid) {
-        return MarkerStatus::InProgressOther;
-    }
+    if pid == Some(current_pid) { return MarkerStatus::InProgressOther; }
     if opencode_storage::holds_profile() == Some(true) || now_ms.saturating_sub(at) >= CLAIM_STALE_MS {
         MarkerStatus::Claimable
     } else {
@@ -78,13 +78,9 @@ fn classify_marker(raw: Option<&str>, now_ms: i64, current_pid: u32) -> MarkerSt
 }
 
 fn is_marker_settled(raw: Option<&str>) -> bool {
-    let Some(raw) = raw else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return true;
-    };
-    val.get("status").and_then(|s| s.as_str()) != Some("in_progress")
+    let Some(raw) = raw else { return false };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else { return true };
+    val.get("status").and_then(|s| s.as_str()) != Some("in_progress") && !is_recoverable_key_unavailable(&val)
 }
 
 /// Worker-thread output after read, silent decryption, `prepare_for_import`, and exact JSON batching.
@@ -97,7 +93,7 @@ pub(super) enum PreparedElectronRead {
         skipped: u32,
     },
     NoSource,
-    KeyUnavailable,
+    KeyUnavailable { source_dir: PathBuf, os_status: Option<i32>, stage: &'static str },
     Failed,
 }
 
@@ -258,6 +254,8 @@ pub(super) enum Effect {
         failed: u32,
         protected: u32,
         skipped: u32,
+        os_status: Option<i32>,
+        stage: Option<&'static str>,
     },
     ReleaseClaim(String),
     InvalidateCookieCount,
@@ -265,14 +263,7 @@ pub(super) enum Effect {
 }
 
 fn settle_empty(reason: SettleReason) -> Effect {
-    Effect::PersistSettled {
-        reason,
-        source_dir: None,
-        imported: 0,
-        failed: 0,
-        protected: 0,
-        skipped: 0,
-    }
+    Effect::PersistSettled { reason, source_dir: None, imported: 0, failed: 0, protected: 0, skipped: 0, os_status: None, stage: None }
 }
 
 fn defer_with_release(claim: String, tag: &'static str) -> (State, Vec<Effect>) {
@@ -291,6 +282,8 @@ fn settle_sending(s: SendingState, reason: SettleReason) -> (State, Vec<Effect>)
         failed: s.failed,
         protected: s.protected,
         skipped: s.skipped,
+        os_status: None,
+        stage: None,
     });
     (State::Settled, effects)
 }
@@ -323,11 +316,7 @@ pub(super) fn step(state: &mut State, event: Event) -> Vec<Effect> {
             if persist_marker {
                 effects.push(Effect::PersistSettled {
                     reason: if imported > 0 { SettleReason::Imported } else { SettleReason::Preempted },
-                    source_dir,
-                    imported,
-                    failed,
-                    protected,
-                    skipped,
+                    source_dir, imported, failed, protected, skipped, os_status: None, stage: None,
                 });
             }
             (State::Settled, effects)
@@ -376,7 +365,14 @@ pub(super) fn step(state: &mut State, event: Event) -> Vec<Effect> {
 
         (State::Reading { claim, .. }, Event::ReadFinished { result, now }) => match result {
             PreparedElectronRead::NoSource => (State::Settled, vec![settle_empty(SettleReason::NoSource)]),
-            PreparedElectronRead::KeyUnavailable => (State::Settled, vec![settle_empty(SettleReason::KeyUnavailable)]),
+            PreparedElectronRead::KeyUnavailable { source_dir, os_status, stage } => (
+                State::Settled,
+                vec![Effect::PersistSettled {
+                    reason: SettleReason::KeyUnavailable,
+                    source_dir: Some(source_dir), imported: 0, failed: 0, protected: 0, skipped: 0,
+                    os_status, stage: Some(stage),
+                }],
+            ),
             PreparedElectronRead::Failed => (State::Settled, vec![settle_empty(SettleReason::ReadFailed)]),
             PreparedElectronRead::Ready { source_dir, batches, failed, protected, skipped } => {
                 if batches.is_empty() {
@@ -384,11 +380,8 @@ pub(super) fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         State::Settled,
                         vec![Effect::PersistSettled {
                             reason: SettleReason::EmptySource,
-                            source_dir: Some(source_dir),
-                            imported: 0,
-                            failed,
-                            protected,
-                            skipped,
+                            source_dir: Some(source_dir), imported: 0, failed, protected, skipped,
+                            os_status: None, stage: None,
                         }],
                     )
                 } else {
@@ -695,7 +688,9 @@ impl App {
                             let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
                             let prepared = match read_electron_cookies_silent(&official_dirs, &scratch) {
                                 SilentElectronRead::NoSource => PreparedElectronRead::NoSource,
-                                SilentElectronRead::KeyUnavailable => PreparedElectronRead::KeyUnavailable,
+                                SilentElectronRead::KeyUnavailable { source_dir, os_status, stage } => {
+                                    PreparedElectronRead::KeyUnavailable { source_dir, os_status, stage }
+                                }
                                 SilentElectronRead::Failed(_) => PreparedElectronRead::Failed,
                                 SilentElectronRead::Read { source_dir, read } => {
                                     let (valid, dropped) = prepare_for_import(&read.cookies, now_secs);
@@ -741,21 +736,20 @@ impl App {
                     self.workspace_panes.browser.cookies.mark_count_stale();
                     changed = true;
                 }
-                Effect::PersistSettled { reason, source_dir, imported, failed, protected, skipped } => {
-                    let source = source_dir
-                        .as_deref()
-                        .and_then(|p| p.file_name())
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("");
-                    let payload = serde_json::json!({
+                Effect::PersistSettled { reason, source_dir, imported, failed, protected, skipped, os_status, stage } => {
+                    let source = source_dir.as_deref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+                    let mut payload = serde_json::json!({
                         "status": reason.as_str(),
                         "source": source,
                         "imported": imported,
                         "failed": failed,
                         "protected": protected,
                         "skipped": skipped,
+                        "app_version": crate::updater::build_version(),
                         "at": crate::wall_ms(),
                     });
+                    if let Some(code) = os_status { payload["os_status"] = serde_json::json!(code); }
+                    if let Some(stage) = stage { payload["stage"] = serde_json::json!(stage); }
                     crate::storage::set_and_commit(MARKER_NAMESPACE, MARKER_KEY, payload.to_string());
                     super::rpc::diag_log::log_page_event(
                         self.persists(),

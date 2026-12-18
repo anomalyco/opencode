@@ -50,6 +50,8 @@ fn capability_label(cap: Capability) -> &'static str {
             opencode_i18n::t!("rune.plugins.trust.capabilities.clipboardRead")
         }
         Capability::Power => opencode_i18n::t!("rune.plugins.trust.capabilities.power"),
+        Capability::ServerRpc => opencode_i18n::t!("rune.plugins.trust.capabilities.serverRpc"),
+        Capability::Shaders => opencode_i18n::t!("rune.plugins.trust.capabilities.shaders"),
     }
 }
 
@@ -104,8 +106,8 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .center()
                 .radius(999.0)
                 .fill(p.layer2)
-                .border(0.5, p.border)
-                .child(text(plugin.tier.label()).font(BADGE_TEXT).color(p.muted)),
+                .border(0.5, if is_override { p.warning } else { p.border })
+                .child(text(plugin.tier.label()).font(BADGE_TEXT).color(if is_override { p.warning } else { p.muted })),
         );
 
     let source_meta = match provenance {
@@ -177,13 +179,23 @@ pub fn dialog(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
                 .gap(8.0)
                 .child(el().size(6.0, 6.0).mt(5.0).radius(999.0).fill(p.warning))
                 .child(
-                    text(opencode_i18n::t!("rune.plugins.trust.overrideFullAccess"))
-                        .font(UI_SMALL)
-                        .color(p.muted)
-                        .wrap()
+                    col()
+                        .gap(4.0)
                         .grow(1.0)
                         .shrink()
-                        .min_w(0.0),
+                        .min_w(0.0)
+                        .child(
+                            text(opencode_i18n::t!("rune.plugins.trust.overrideFullAccess"))
+                                .font(UI_SMALL)
+                                .color(p.text)
+                                .wrap(),
+                        )
+                        .child(
+                            text(opencode_i18n::t!("rune.plugins.trust.overrideNotice"))
+                                .font(UI_SMALL)
+                                .color(p.muted)
+                                .wrap(),
+                        ),
                 ),
         );
     } else if declared.is_empty() {

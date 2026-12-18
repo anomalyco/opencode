@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 browser-policy = { path = "../browser-policy" }
 harness-log = { path = "../harness-log" }
-pulldown-cmark = { version = "0.13", default-features = false }
 opencode-i18n = { path = "../opencode-i18n" }
 opencode-kit = { path = "../opencode-kit" }
 opencode-runtime = { path = "../opencode-runtime" }
@@ -18,6 +17,7 @@ opencode-ui = { path = "../opencode-ui" }
 rune.workspace = true
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 rune-knobs.workspace = true
+rune-markdown.workspace = true
 rune-parts = { path = "../rune-parts", features = ["view"] }
 rune-theme-opencode.workspace = true
 serde_json.workspace = true

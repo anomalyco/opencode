@@ -95,7 +95,7 @@ pub fn run() {
     let scope = rune_drive::TurnScope { enter: crate::servers::runtime::enter, leave: crate::servers::runtime::leave };
     drive.run(rt, scope, |rt| {
         rt.update_if(|s, tx| {
-            s.hydrate_deferred_launch(tx);
+            s.hydrate_deferred_launch();
             crate::storage::presented();
             super::ready(s, tx)
         });

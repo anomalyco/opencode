@@ -7,7 +7,7 @@ use opencode_ui::keymap::Bind;
 use rune::{Key, KeyEvent, Phase, PointerEvent, TextEdit, Tx};
 
 use crate::{
-    Action, OVERLAY_ID, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied, servers, shown,
+    Action, OVERLAY_ID, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers, shown,
     step_list_nav, title_of,
 };
 
@@ -123,8 +123,36 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     if matches!(host.switcher().restore, Restore::Restoring { .. }) {
         return;
     }
+    let restore = host.switcher().mode == SwitcherMode::Archived;
+    // An archived session is restored on its own server first, and opens once that server has
+    // (`session-search-machine.ts`): the dialog waits without switching the active server early.
+    if restore {
+        let target = match &action {
+            Action::Session(id) => Some((
+                host.active_server(),
+                id.clone(),
+                host.switcher().loaded.iter().find(|s| s.id == *id).cloned().map(Box::new),
+            )),
+            Action::RemoteSession { server, id } => Some((
+                server.clone(),
+                id.clone(),
+                host.switcher().remotes.iter().find(|r| r.server == *server).and_then(|r| r.session(id).cloned()).map(Box::new),
+            )),
+            _ => None,
+        };
+        if let Some((target_server, id, fallback)) = target {
+            let due = tx.clock() + RESTORE_TIMEOUT;
+            host.switcher_mut().restore = Restore::Restoring { server: target_server.clone(), session: id.clone(), due, fallback };
+            tx.wake_at(due);
+            let stage = host.is_stage();
+            if !host.unarchive_session_on(&target_server, id.clone()) || stage {
+                restore_replied_on(host, &target_server, id, stage, "", tx);
+            }
+            return;
+        }
+    }
     // Another server's session: the window works against its server from here on, and it
-    // opens (or restores) there as one of its own.
+    // opens there as one of its own.
     if let Action::RemoteSession { server, id } = action {
         let found = host.switcher().remotes.iter().find(|r| r.server == server).and_then(|r| r.session(&id).cloned());
         host.switch_server(&server);
@@ -133,21 +161,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         }
         return run_action(host, Action::Session(id), tx);
     }
-    let restore = host.switcher().mode == SwitcherMode::Archived;
     let line = parse_path_and_line(host.switcher().query()).1;
-    // An archived session is restored first, and opens once the server has
-    // (`session-search-machine.ts`): the dialog waits for it.
-    if let (true, Action::Session(id)) = (restore, &action) {
-        let due = tx.clock() + RESTORE_TIMEOUT;
-        let fallback = host.switcher().loaded.iter().find(|s| s.id == *id).cloned().map(Box::new);
-        host.switcher_mut().restore = Restore::Restoring { session: id.clone(), due, fallback };
-        tx.wake_at(due);
-        let stage = host.is_stage();
-        if !host.unarchive_session(id.clone()) || stage {
-            restore_replied(host, id.clone(), stage, "", tx);
-        }
-        return;
-    }
     // A session only its messages matched opens with Find on the query, so what matched
     // lights in its timeline (a draft's words are in its composer).
     let q = host.switcher().query().trim().to_owned();
@@ -245,7 +259,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if host.switcher().search.is_composing() {
         return false;
     }
-    if let Some(mv) = move_for(ev) {
+    if let Some(mv) = move_for(ev, tx) {
         let rows = entries(host);
         let lit = active(host, &rows);
         if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "sw-", |e| &e.key, |e| e.group, tx) {

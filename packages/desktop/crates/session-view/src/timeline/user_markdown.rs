@@ -134,10 +134,13 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
             .filter(|t| !t.trim().is_empty())
             .map(str::to_owned)
             .or_else(|| s.session_title(sid));
-        let shown = title.as_deref().unwrap_or_else(|| short_session_id(sid));
+        let shown = title
+            .as_deref()
+            .map(crate::session_chips::short_session_label)
+            .unwrap_or_else(|| std::borrow::Cow::Borrowed(short_session_id(sid)));
         let url = session_link(sid);
         out.push_str("[@");
-        crate::session_chips::escape_into(&mut out, shown);
+        crate::session_chips::escape_into(&mut out, &shown);
         out.push_str("](");
         out.push_str(&url);
         out.push(')');
@@ -310,7 +313,7 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     let md = configure_markdown::<S, _>(
         p,
         Markdown::new(md_src).dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts },
+        MarkdownExtras { style, highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts, selectable: true },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),

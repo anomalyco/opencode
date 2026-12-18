@@ -3,6 +3,7 @@
 //! - `packages/ai/test/google-interactions-video.test.ts`
 //! - `packages/ai/test/minimax-video.test.ts`
 //! - `packages/ai/test/openrouter-video.test.ts`
+//! - `packages/ai/test/meta-video.test.ts`
 //! - `packages/ai/test/seedance-video.test.ts`
 
 use std::collections::BTreeMap;
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use opencode_ai::providers::{byteplus, google, minimax, openrouter, volcengine, xai};
+use opencode_ai::providers::{byteplus, google, meta, minimax, openrouter, volcengine, xai};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource, PollConfig,
@@ -1411,4 +1412,178 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
     ));
     let sens = client.video().result(&volc, "cgt-1").await.unwrap_err();
     assert!(matches!(sens.reason(), AiErrorReason::ContentFilter));
+}
+
+// ===========================================================================
+// 6. meta-video.test.ts
+// ===========================================================================
+
+#[tokio::test]
+async fn meta_video_references_gateway_billing_and_failures() {
+    let model = meta::Meta::from_env()
+        .api_key("test")
+        .base_url("https://meta.test/v1")
+        .video("muse-video-2.0");
+
+    let t = ScriptedTransport::new(|req, _| {
+        if req.method == "POST" {
+            // OpenCode's create answer carries only the id and status.
+            json_resp(
+                200,
+                json!({ "type": "video", "id": "video_abc", "object": "video", "status": "queued" }),
+            )
+        } else if req.url.ends_with("/content") {
+            bytes_resp(200, "video/mp4", &[1, 2, 3])
+        } else if req.url.ends_with("/video_abc") {
+            json_resp(
+                200,
+                json!({ "id": "video_abc", "status": "completed", "completed_at": 1797478488, "usage": { "cost": 0.32, "opencode": { "tier": "pay" }, "is_byok": false } }),
+            )
+        } else if req.url.ends_with("/metered") {
+            json_resp(
+                200,
+                json!({ "id": "metered", "model": "muse-video-2.0", "status": "completed", "size": "720x1280", "seconds": "6", "usage": { "output_video_seconds": 6, "input_video_seconds": 5, "input_images": 0 } }),
+            )
+        } else {
+            let code = req.url.rsplit('/').next().unwrap().to_owned();
+            json_resp(
+                200,
+                json!({ "id": code, "status": "failed", "error": { "code": code, "message": "Nope", "retryable": false } }),
+            )
+        }
+    });
+    let client = Client::builder()
+        .transport(Arc::new(t.clone()))
+        .build()
+        .unwrap();
+
+    // 1. The start image leads the reference images; each kind goes in its own list.
+    let job = client
+        .video()
+        .start(
+            VideoRequest::new(model.clone(), "x")
+                .start(MediaAsset::from_data_url("data:image/png;base64,AQID").unwrap())
+                .reference(MediaAsset::from_url("https://example.test/bar.png"))
+                .reference(
+                    MediaAsset::from_provider_ref("meta", "file-img").media_type("image/png"),
+                )
+                .reference(
+                    MediaAsset::from_url("https://example.test/motion.mp4").media_type("video/mp4"),
+                )
+                .reference(
+                    MediaAsset::from_provider_ref("meta", "video_prev").media_type("video/mp4"),
+                )
+                .reference(
+                    MediaAsset::from_url("https://example.test/voice.mp3").media_type("audio/mpeg"),
+                )
+                .duration(Duration::from_secs(6))
+                .aspect("9:16")
+                .resolution("720p")
+                .provider_options(meta::MetaVideoOptions {
+                    previous_video: Some(json!({ "video_id": "video_before" })),
+                    safety_identifier: Some("user-1".into()),
+                    ..Default::default()
+                }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(job.id, "video_abc");
+    let calls = t.calls();
+    assert_eq!(calls[0].url, "https://meta.test/v1/videos");
+    assert_eq!(calls[0].headers["authorization"], "Bearer test");
+    let body: Value = serde_json::from_str(&calls[0].body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "model": "muse-video-2.0",
+            "prompt": "x",
+            "reference_images": [
+                { "image_url": "data:image/png;base64,AQID" },
+                { "image_url": "https://example.test/bar.png" },
+                { "file_id": "file-img" },
+            ],
+            "reference_videos": [{ "video_url": "https://example.test/motion.mp4" }, { "video_id": "video_prev" }],
+            "reference_audios": [{ "audio_url": "https://example.test/voice.mp3" }],
+            "duration": 6,
+            "ratio": "9:16",
+            "resolution": "720p",
+            "previous_video": { "video_id": "video_before" },
+            "safety_identifier": "user-1",
+        })
+    );
+
+    // 2. An end frame and a silent video are rejected before sending.
+    for request in [
+        VideoRequest::new(model.clone(), "x")
+            .end(MediaAsset::from_url("https://example.test/last.png")),
+        VideoRequest::new(model.clone(), "x").sound(false),
+    ] {
+        let err = client.video().start(request).await.unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::Unsupported { .. }));
+    }
+    assert_eq!(t.calls().len(), 1);
+
+    // 3. The content path downloads with the API key; OpenCode's billing becomes the cost.
+    let response = client.video().result(&model, "video_abc").await.unwrap();
+    assert!(matches!(
+        &response.videos[0].source,
+        MediaSource::Url { url } if url == "https://meta.test/v1/videos/video_abc/content"
+    ));
+    assert_eq!(
+        response.videos[0].expires_at,
+        Some((1_797_478_488 + 30 * 24 * 60 * 60) * 1000)
+    );
+    let cost = response.usage.as_ref().unwrap().cost.as_ref().unwrap();
+    assert!((cost.usd - 0.32).abs() < 1e-9);
+    assert_eq!(cost.source, UsageCostSource::Provider);
+    assert_eq!(
+        client.media().bytes(&response.videos[0]).await.unwrap(),
+        Bytes::from_static(&[1, 2, 3])
+    );
+    let download = t.calls().last().unwrap().clone();
+    assert_eq!(
+        download.url,
+        "https://meta.test/v1/videos/video_abc/content"
+    );
+    assert_eq!(download.headers["authorization"], "Bearer test");
+
+    // 4. Meta's metered seconds and the clip's size and length.
+    let metered = client.video().result(&model, "metered").await.unwrap();
+    let info = metered.videos[0].info.as_ref().unwrap();
+    assert_eq!(
+        (info.width, info.height, info.duration_seconds),
+        (Some(720), Some(1280), Some(6.0))
+    );
+    let video = metered.usage.as_ref().unwrap().video.as_ref().unwrap();
+    assert_eq!(video.input.as_ref().unwrap().seconds, Some(5.0));
+    assert_eq!(video.output.as_ref().unwrap().seconds, Some(6.0));
+    assert!(metered.usage.as_ref().unwrap().image.is_none());
+    assert_eq!(metered.native.as_ref().unwrap()["meta"]["seconds"], 6);
+
+    // 5. Failure codes map to their reasons.
+    let policy = client
+        .video()
+        .result(&model, "content_policy_violation")
+        .await
+        .unwrap_err();
+    assert!(matches!(policy.reason(), AiErrorReason::ContentFilter));
+    assert_eq!(
+        policy.message(),
+        "Meta Video generation failed (content_policy_violation): Nope"
+    );
+    let invalid = client
+        .video()
+        .result(&model, "invalid_request")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        invalid.reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+    let busy = client
+        .video()
+        .result(&model, "service_overloaded")
+        .await
+        .unwrap_err();
+    assert!(matches!(busy.reason(), AiErrorReason::Provider { .. }));
 }

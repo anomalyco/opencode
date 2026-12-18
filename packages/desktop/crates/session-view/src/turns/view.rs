@@ -116,13 +116,25 @@ pub fn group<S: TimelineHost>(
             extra_after,
             &[],
         ));
-        return planned_group(s, p, session, key, &plan, turn, live, fade);
+        let row = draw_group(s, p, session, key, &plan.heading, Some(&plan), turn, live, fade);
+        return with_apps(s, p, session, row, steps);
     }
     let heading = Heading::new(
         steps,
         activity::activity_with(steps, s.full_codemode(session)),
     );
-    draw_group(s, p, session, key, &heading, None, turn, live, fade)
+    let row = draw_group(s, p, session, key, &heading, None, turn, live, fade);
+    with_apps(s, p, session, row, steps)
+}
+
+// Keep the frames beside the disclosure so folding the steps never unmounts a live app.
+fn with_apps<S: TimelineHost>(s: &S, p: &Pal, session: &str, mut row: El, steps: &[Step]) -> El {
+    let mut apps = steps.iter().filter_map(call).filter(|c| c.summary().has_mcp_app())
+        .filter_map(|c| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, &c)).flatten());
+    if let Some(first) = apps.next() {
+        row = row.child(first).children(apps).pb(TRIGGER_INSET);
+    }
+    row
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -132,11 +144,15 @@ pub(crate) fn planned_group<S: TimelineHost>(
     session: &str,
     key: &str,
     plan: &Rc<GroupPlan>,
+    messages: &[opencode_kit::model::Message],
     turn: std::ops::Range<usize>,
     live: bool,
     fade: f32,
 ) -> El {
-    draw_group(
+    let apps = plan.deps.mcp_apps.then(|| {
+        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()], s.full_codemode(session))
+    }).flatten();
+    let row = draw_group(
         s,
         p,
         session,
@@ -146,7 +162,11 @@ pub(crate) fn planned_group<S: TimelineHost>(
         turn,
         live,
         fade,
-    )
+    );
+    match apps {
+        Some(steps) => with_apps(s, p, session, row, &steps),
+        None => row,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -188,9 +208,14 @@ fn draw_group<S: TimelineHost>(
         });
         trigger_anchor = Some(anc);
         trigger = tracked;
+    } else {
+        // Match the open header's backing before the first rows slide under it.
+        // Starting transparent lets them show through the heading mid-fold.
+        trigger = trigger.fill(p.bg_base);
     }
     let words = match heading {
-        Heading::Activity(a) => activity_words(s, p, session, key, a, live),
+        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
+        Heading::Notice(n) => n.words(p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
     trigger = chrome::finish_group_trigger(p, trigger, words, open);
@@ -223,7 +248,7 @@ fn draw_group<S: TimelineHost>(
                 s.diagrams().open_id(),
                 crate::diagram::shown_id(),
                 rune_kit::mermaid::web_ready_generation(),
-                crate::genui::diagram_width(s).to_bits(),
+                crate::genui::diagram_width_for(s, Some(session)).to_bits(),
             )
         });
         let version = chrome::hash_group_rows_version(
@@ -234,7 +259,7 @@ fn draw_group<S: TimelineHost>(
             plan.deps.media_stamp(s, session),
             diagram_ver,
             plan.deps.fallback.then(|| s.script_file_version(session)),
-            plan.deps.text_stamp(s),
+            plan.deps.text_stamp(s, session),
         );
         let (count, session, p, group_key) = (keys.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span, items) = (plan.clone(), turn, plan.clone());

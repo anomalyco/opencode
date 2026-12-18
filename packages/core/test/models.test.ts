@@ -22,7 +22,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v8:catalog"
+const cacheKey = "models-dev:v9:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -829,6 +829,44 @@ describe("ModelsDev Service", () => {
       // Saved as "oci-priority" before speeds, still "oci-priority" with them.
       expect(yield* ids(false)).toEqual(["oci", "oci-priority"])
       expect(yield* ids(true)).toEqual(["oci", "oci-priority"])
+    }),
+  )
+
+  it.effect("only advertises a declared default when the API offers that variant, including on speeds", () =>
+    Effect.gen(function* () {
+      const model = (id: string, reasoning: Record<string, unknown>) =>
+        sourceModel(id, {
+          capabilities: {
+            tools: { supported: true },
+            reasoning: { supported: true, ...reasoning },
+            service_tier: ["priority"],
+          },
+        })
+      const effort = ["low", "medium", "high"]
+      const models = {
+        precise: model("precise", { effort, default: { type: "effort", value: "high" } }),
+        toggle: {
+          ...model("toggle", { toggle: true, default: { type: "toggle", value: false } }),
+          api: {
+            "chat-completions": {
+              base_url: "https://api.acme.test/v1",
+              sdk: { opencodeai: "@opencode/ai/providers/deepseek" },
+            },
+          },
+        },
+        unavailable: model("unavailable", { effort, default: { type: "effort", value: "max" } }),
+        unknown: model("unknown", { effort }),
+      }
+      const snapshots = yield* ModelsDev.decodeSnapshot(JSON.stringify({ acme: { ...fixture.acme, models } }))
+      const listed = ModelsDev.view(snapshots, true)[0]!.models
+      const defaults: Record<string, string | undefined> = Object.fromEntries(
+        listed.map((m) => [m.id, m.experimental?.defaultVariant]),
+      )
+      expect(defaults.precise).toBe("high")
+      expect(defaults["precise-fast"]).toBe("high")
+      expect(defaults.toggle).toBe("none")
+      expect(defaults.unavailable).toBeUndefined()
+      expect(defaults.unknown).toBeUndefined()
     }),
   )
 

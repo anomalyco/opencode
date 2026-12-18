@@ -6,6 +6,7 @@ use browser_pane::{
     BrowserHost, BrowserTab, ContextKind, DownloadState, PermissionKind, SiteSetting, TabDriver,
     destination_origin,
 };
+use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
 
 use super::super::BROWSER_RPC;
@@ -169,11 +170,13 @@ pub(in super::super) fn drain_pending_close_tabs(
     if att.pending_close_tabs.is_empty() {
         return false;
     }
+    let server = att.server_key.clone();
     let sid = att.session_id.clone();
     let mut closed = false;
     for item in std::mem::take(&mut att.pending_close_tabs) {
         closed |= close_failed_open_if_eligible(
             app,
+            &server,
             &sid,
             att.frames.get(&item.host_id),
             &item,
@@ -188,13 +191,14 @@ pub(in super::super) fn drain_pending_close_tabs(
 /// before closing a `close_on_fail` tab. Returns `true` when the tab was closed.
 pub(in super::super) fn close_failed_open_if_eligible(
     app: &mut App,
+    server: &ServerKey,
     sid: &str,
     frames: Option<&TabFrameState>,
     item: &PendingCloseTab,
     reason: Option<&str>,
     tx: Option<&mut Tx>,
 ) -> bool {
-    if !can_close_failed_open(app, sid, frames, item) {
+    if !can_close_failed_open(app, server, sid, frames, item) {
         return false;
     }
     if let Some(r) = reason {
@@ -203,18 +207,19 @@ pub(in super::super) fn close_failed_open_if_eligible(
             item.host_id
         );
     }
-    close_silent_agent_tab(app, sid, item.host_id, tx);
+    close_silent_agent_tab(app, server, sid, item.host_id, tx);
     true
 }
 
 fn can_close_failed_open(
     app: &App,
+    server: &ServerKey,
     sid: &str,
     frames: Option<&TabFrameState>,
     item: &PendingCloseTab,
 ) -> bool {
     let tab_id = item.host_id;
-    if app.browser_tab_session(tab_id) != Some(sid) {
+    if app.browser_tab_owner(tab_id) != Some((server, sid)) {
         return false;
     }
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
@@ -292,15 +297,16 @@ fn remove_tab_from_strip(
 
 /// Closes `tab_id` from its strip and browser host without recording a Recently Closed (`⇧⌘T`)
 /// entry and without moving keyboard focus.
-pub(super) fn close_silent_agent_tab(app: &mut App, sid: &str, tab_id: u64, tx: Option<&mut Tx>) {
+pub(super) fn close_silent_agent_tab(app: &mut App, server: &ServerKey, sid: &str, tab_id: u64, tx: Option<&mut Tx>) {
     let composer_focused = app.composer.focused;
     let (side_focus, active_pane_focus) = {
         let side = app.kernel.slots.untracked(&SIDE);
         (side.focus.mode(), side.active_pane_focus)
     };
     let shared = app.settings.shared_side_panel;
-    let active_panel = app.panel_session_id().map(str::to_owned);
-    let root = app.panel_root(sid).to_owned();
+    let on_active = *server == *crate::servers::runtime::active(app);
+    let active_panel = on_active.then(|| app.panel_session_id().map(str::to_owned)).flatten();
+    let root = if on_active { app.panel_root(sid).to_owned() } else { crate::session_state::tab_root_of(app, server, sid).into_owned() };
     let key = panel_key(PLUGIN, &tab_id.to_string());
     let ctx = StripClose { shared, active_panel: active_panel.as_deref(), key: &key };
 
@@ -327,9 +333,6 @@ pub(super) fn close_silent_agent_tab(app: &mut App, sid: &str, tab_id: u64, tx: 
     }
 
     app.forget_browser_tab(tab_id);
-    if app.workspace_panes.browser.session_tabs.get(sid).is_some_and(Vec::is_empty) {
-        app.workspace_panes.browser.session_tabs.remove(sid);
-    }
 
     app.composer.focused = composer_focused;
     let panels_closed = !app.side_open() && !app.bottom_open();
@@ -341,7 +344,7 @@ pub(super) fn close_silent_agent_tab(app: &mut App, sid: &str, tab_id: u64, tx: 
         side.active_pane_focus = active_pane_focus;
     }
 
-    if app.panel_shows(sid) {
+    if app.browser_panel_shows(server, sid) {
         app.sync_visible_browser_tabs();
         if let Some(tx) = tx {
             tx.request_cold_trim();

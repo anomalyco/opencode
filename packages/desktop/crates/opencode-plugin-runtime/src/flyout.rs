@@ -186,6 +186,8 @@ pub enum Overlay {
         plugin: std::rc::Rc<str>,
         id: String,
         anchor: String,
+        point: Option<[f32; 2]>,
+        offset: f32,
         side: rune::Side,
         align: rune::Align,
         gap: f32,
@@ -197,6 +199,8 @@ pub enum Overlay {
         plugin: std::rc::Rc<str>,
         id: String,
         anchor: String,
+        /// Route-aware composer scope (`session_id` on `Route::Session`, `"draft:<id>"` on `Route::Draft`).
+        scope: String,
         data: Data,
     },
 }

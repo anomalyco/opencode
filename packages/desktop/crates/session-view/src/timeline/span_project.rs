@@ -24,6 +24,18 @@ fn has_sources(sources_enabled: bool, t: &Transcript, index: usize) -> bool {
     sources_enabled && crate::sources_chip::of(t, index).is_some()
 }
 
+fn last_run_step_has_error(before: &[Message]) -> bool {
+    for m in before.iter().rev() {
+        match m {
+            Message::Assistant(a) => return a.has_error() && !a.failure().is_some_and(|f| interrupted(&f.kind)),
+            Message::User { .. } => return false,
+            Message::Notice(n) if n.is_idle() => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[inline(never)]
 pub(super) fn project_inner(
     host: &ProjectHost<'_>,
@@ -36,7 +48,8 @@ pub(super) fn project_inner(
     let base = range.start > 0;
     let older = inp.older() || base;
     let mut out = SpanBuilder::new(inp.timeline_tiles(), older);
-    let shown = inp.shown;
+    let shown = inp.shown();
+    let fork_at = inp.fork_at();
     let messages = &t.messages[..shown];
     let detail = &inp.detail;
     let script_diffs = inp.full_codemode();
@@ -44,7 +57,7 @@ pub(super) fn project_inner(
     let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
-    let mut run = if base { run_at(t, range.start) } else { None };
+    let mut run = if base { run_at(t, range.start, fork_at) } else { None };
     let mut open = Open {
         turn: messages
             .get(range.start)
@@ -60,6 +73,13 @@ pub(super) fn project_inner(
         .map(|(i, m)| (range.start + i, m))
         .peekable();
     while let Some((mi, m)) = at.next() {
+        if fork_at == Some(mi) {
+            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs);
+            seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
+            out.push(RowSpec { key: super::super::fork_origin::ROW_KEY.to_owned(), content: RowContent::ForkOrigin(Run::default()), streaming: false });
+            open = Open { turn: Box::from(m.id()), first: u32::try_from(out.len()).unwrap_or(u32::MAX), reply: None, last_step: None, aborted: false };
+            run = None;
+        }
         match m {
             Message::Assistant(a) => {
                 // A reply doesn't join a shell command's turn.
@@ -141,21 +161,33 @@ pub(super) fn project_inner(
                     open.aborted = false;
                 }
             }
-            // A run ends: with Changed files on, the files it changed list after its work.
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => {
-                match run.take().filter(|r| turn_diffs && !r.1.is_empty()) {
-                    Some((from, files)) => {
-                        turn_build.flush(
-                            &host.cache,
-                            t,
-                            &mut out,
-                            mi,
-                            false,
-                            detail,
-                            script_diffs,
-                            flatten_cm,
-                            turn_diffs,
-                        );
+            // A run ends: surface any failed-idle error that no assistant step in this run
+            // already reported (e.g. provider.no-route before creating an assistant message), and
+            // with Changed files on, list the files it changed after its work.
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => {
+                let is_failed_idle = n.idle_error().is_some_and(|e| !interrupted(&e.kind));
+                let has_idle_err = is_failed_idle && !last_run_step_has_error(&messages[..mi]);
+                let diff = run.take().filter(|r| turn_diffs && !r.1.is_empty());
+                if is_failed_idle || diff.is_some() {
+                    turn_build.flush(
+                        &host.cache,
+                        t,
+                        &mut out,
+                        mi,
+                        false,
+                        detail,
+                        script_diffs,
+                        flatten_cm,
+                        turn_diffs,
+                    );
+                    if has_idle_err {
+                        out.push(RowSpec {
+                            key: format!("e-{}", n.id),
+                            content: RowContent::Error { message: mi, pt: 24.0 },
+                            streaming: false,
+                        });
+                    }
+                    if let Some((from, files)) = diff {
                         out.push(RowSpec {
                             key: format!("td-{}", n.id),
                             content: RowContent::TurnDiff {
@@ -169,7 +201,8 @@ pub(super) fn project_inner(
                             streaming: false,
                         });
                     }
-                    None => turn_build.push_if_open(Entry::Idle),
+                } else {
+                    turn_build.push_if_open(Entry::Idle);
                 }
             }
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => {
@@ -236,13 +269,14 @@ pub(super) fn project_inner(
             }
             Message::User { id, .. } => {
                 run.get_or_insert_with(|| (id.clone(), Default::default()));
-                let end = delivery::end(
+                let mut end = delivery::end(
                     turn_build.prefix_range(),
                     turn_build.steps(),
                     messages,
                     mi,
                     detail,
                 );
+                if let Some(fk) = fork_at && fk > mi && fk < end { end = fk; }
                 let extra = if turn_build.is_open() {
                     entries_for(t, shown, &messages[mi..end], detail)
                 } else {
@@ -269,7 +303,7 @@ pub(super) fn project_inner(
                     mi..end,
                     older,
                     detail,
-                    inp.pending.first().copied().filter(|_| !inp.runs_off()),
+                    inp.pending.first().copied().filter(|_| !inp.runs_off() && fork_at != Some(shown)),
                 );
                 // The turn is its last prompt's: a steer joining a run of prompts opens its own.
                 let turn = messages[mi..end].iter().rev().find_map(|m| match m {
@@ -340,13 +374,13 @@ pub(super) fn project_inner(
     }
     if !last {
         // The next span's first prompt ends this span's turn, as it would mid-transcript.
-        let end = delivery::end(
-            turn_build.prefix_range(),
-            turn_build.steps(),
-            messages,
-            range.end,
-            detail,
-        );
+        let end = if fork_at == Some(range.end) {
+            range.end
+        } else {
+            let mut end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, range.end, detail);
+            if let Some(fk) = fork_at && fk > range.end && fk < end { end = fk; }
+            end
+        };
         let extra = if turn_build.is_open() {
             entries_for(t, shown, &messages[range.end..end], detail)
         } else {
@@ -409,7 +443,7 @@ pub(super) fn project_inner(
                 || host.has_host_waiting;
             let assistant_settled = !has_pending_work
                 && matches!(&messages[last], Message::Assistant(a) if {
-                    let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if n.kind == model::NoticeKind::Idle));
+                    let idle_after = messages[last + 1..].iter().any(|m| matches!(m, Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_))));
                     idle_after || !assistant_step_live(a, inp.executing())
                 });
             let tail_busy = inp.busy() && inp.revert.is_none() && !assistant_settled;
@@ -417,6 +451,7 @@ pub(super) fn project_inner(
                 t,
                 open.first as usize,
                 open.reply.is_none() && open.last_step.is_none(),
+                tail_busy,
             );
             let reports = notices.len();
             out.bump_shells(at, reports + 1);
@@ -443,7 +478,7 @@ pub(super) fn project_inner(
                         reply: open.reply.map(MsgIx::get_u32),
                         anchor: last_ix.get_u32(),
                         detail: Box::new(TurnTailDetail {
-                            run: run_key(t, shown, &open.turn).into_boxed_str(),
+                            run: run_key(t, shown, &open.turn, fork_at).into_boxed_str(),
                             tail: if prompt_lead == rhythm::PromptLead::None {
                                 tail
                             } else {
@@ -482,6 +517,9 @@ pub(super) fn project_inner(
             out.pending.extend(notices);
         }
     }
+    if fork_at == Some(shown) {
+        out.push(RowSpec { key: super::super::fork_origin::ROW_KEY.to_owned(), content: RowContent::ForkOrigin(Run::default()), streaming: false });
+    }
     if let Some(id) = inp.queued {
         out.push(RowSpec {
             key: format!("cmpq-{id}"),
@@ -490,7 +528,9 @@ pub(super) fn project_inner(
         });
     }
     let mut prev_has_text = match messages.last() {
-        Some(Message::User { text, .. }) if !had_open_turn && !inp.runs_off() && !waits => {
+        Some(Message::User { text, .. })
+            if !had_open_turn && !inp.runs_off() && !waits && fork_at != Some(shown) =>
+        {
             !text.is_blank()
         }
         _ => false,
@@ -551,7 +591,7 @@ fn seal(
     if open.reply.is_none() && !open.aborted && !fading {
         return;
     }
-    let at = out.tail_at(t, open.first as usize, false);
+    let at = out.tail_at(t, open.first as usize, open.reply.is_none() && open.last_step.is_none(), false);
     out.bump_shells(at, 1);
     let anchor = open.reply.or(open.last_step).map_or(0, MsgIx::get_u32);
     let sources = !open.aborted
@@ -578,3 +618,4 @@ fn seal(
         },
     );
 }
+

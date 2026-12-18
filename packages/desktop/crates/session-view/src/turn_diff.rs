@@ -114,6 +114,21 @@ impl TurnDiffFile {
     pub fn header_deletions(&self) -> u64 {
         if self.flags & FLAG_DEL_U64 != 0 { self.deletions } else { 0 }
     }
+
+    /// Whether this entry qualifies as a changed-file row (`tools::files::changed`).
+    #[inline]
+    pub(crate) fn is_changed(&self) -> bool {
+        let Some((additions, deletions)) = self.additions_count().zip(self.deletions_count()) else {
+            return false;
+        };
+        self.file.as_deref().is_some_and(|p| !p.is_empty())
+            && self.patch().is_some()
+            && matches!(
+                self.status,
+                Some(TurnDiffStatus::Added | TurnDiffStatus::Deleted | TurnDiffStatus::Modified)
+            )
+            && (additions > 0 || deletions > 0)
+    }
 }
 
 /// Strictly validating numeric diff-line counter: records `(rules::count, is_u64)` for JSON
@@ -285,6 +300,8 @@ pub enum State<'a> {
 
 /// How many files show until Show all (`turnDiffFileLimit`).
 const LIMIT: usize = 5;
+/// Inline capacity for counting distinct changed paths without heap allocation.
+const INLINE_SEEN: usize = 32;
 /// "N Changed files": 14 at 530, tabular (`text-14-medium`).
 const TITLE: TextStyle = TextStyle::new(14.0, 530.0).lh(21.0);
 /// Retry and Show all: 14 at 440 in the accent.
@@ -305,7 +322,84 @@ pub(crate) fn gap_stamp(expanded: &crate::disclosure::Disclosures, session: &str
     })
 }
 
-/// Allocation-free content stamp of a [`State`] for `RowContent::TurnDiff` memoization.
+struct ChangedSummary<'a> {
+    unique: usize,
+    adds: u64,
+    dels: u64,
+    first: [&'a str; LIMIT],
+    first_len: usize,
+    /// Index just past the last changed entry whose path belongs to `first_paths()`.
+    first_end: usize,
+    /// Whether a changed entry outside `first_paths()` appeared before `first_end`.
+    first_split: bool,
+}
+
+impl<'a> ChangedSummary<'a> {
+    fn first_paths(&self) -> &[&'a str] {
+        &self.first[..self.first_len]
+    }
+
+    fn includes_first(&self, f: &TurnDiffFile) -> bool {
+        f.is_changed() && f.file.as_deref().is_some_and(|p| self.first_paths().contains(&p))
+    }
+}
+
+fn summarize_changed(files: &[TurnDiffFile]) -> ChangedSummary<'_> {
+    let mut seen = [""; INLINE_SEEN];
+    let mut seen_len = 0usize;
+    let mut extra: Option<rustc_hash::FxHashSet<&str>> = None;
+    let mut first = [""; LIMIT];
+    let mut first_len = 0usize;
+    let mut first_end = 0usize;
+    let mut first_split = false;
+    let mut saw_other = false;
+    let mut adds = 0u64;
+    let mut dels = 0u64;
+
+    for (idx, f) in files.iter().enumerate() {
+        if !f.is_changed() {
+            continue;
+        }
+        let Some(path) = f.file.as_deref() else {
+            continue;
+        };
+        adds = adds.saturating_add(f.header_additions());
+        dels = dels.saturating_add(f.header_deletions());
+        if first[..first_len].contains(&path) {
+            first_end = idx + 1;
+            if saw_other {
+                first_split = true;
+            }
+            continue;
+        }
+        if first_len < LIMIT {
+            first[first_len] = path;
+            first_len += 1;
+            first_end = idx + 1;
+            if seen_len < INLINE_SEEN {
+                seen[seen_len] = path;
+                seen_len += 1;
+            }
+            continue;
+        }
+        saw_other = true;
+        if seen[..seen_len].contains(&path) {
+            continue;
+        }
+        if seen_len < INLINE_SEEN {
+            seen[seen_len] = path;
+            seen_len += 1;
+        } else {
+            extra.get_or_insert_with(rustc_hash::FxHashSet::default).insert(path);
+        }
+    }
+
+    let unique = seen_len + extra.as_ref().map_or(0, rustc_hash::FxHashSet::len);
+    ChangedSummary { unique, adds, dels, first, first_len, first_end, first_split }
+}
+
+/// Content stamp of a [`State`] for `RowContent::TurnDiff` memoization (allocation-free up to
+/// `INLINE_SEEN` unique changed paths).
 pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
@@ -313,15 +407,18 @@ pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
         State::Loading => 0u8.hash(&mut h),
         State::Failed => 1u8.hash(&mut h),
         State::Ready(d) => {
-            (2u8, d.len()).hash(&mut h);
-            // The header totals additions and deletions across all files even when collapsed.
-            let (adds, dels) = d.iter().fold((0u64, 0u64), |(a, r), f| {
-                (a.saturating_add(f.header_additions()), r.saturating_add(f.header_deletions()))
-            });
-            (adds, dels).hash(&mut h);
-            let shown = if all_or_shutting { *d } else { &d[..d.len().min(LIMIT)] };
-            shown.len().hash(&mut h);
-            for f in shown {
+            let summary = summarize_changed(d);
+            // The header totals additions and deletions across all changed files even when collapsed.
+            (2u8, summary.unique, summary.adds, summary.dels).hash(&mut h);
+            let include_all = all_or_shutting || summary.unique <= LIMIT;
+            let scan = if include_all { *d } else { &d[..summary.first_end] };
+            let mut shown_len = 0usize;
+            for f in scan {
+                let keep = if include_all { f.is_changed() } else { summary.includes_first(f) };
+                if !keep {
+                    continue;
+                }
+                shown_len += 1;
                 (
                     f.file.as_deref(),
                     f.status,
@@ -332,6 +429,7 @@ pub(crate) fn state_stamp(state: &State<'_>, all_or_shutting: bool) -> u64 {
                 )
                     .hash(&mut h);
             }
+            shown_len.hash(&mut h);
         }
     }
     h.finish()
@@ -347,11 +445,11 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str
 /// Like [`view`], reusing an already-fetched [`State`] so a memo miss avoids a second lookup.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, from: &str, files: &[String], pt: f32, state: State<'_>) -> El {
-    let diffs = match state {
-        State::Ready(d) => Some(d),
-        _ => None,
+    let ready = match state {
+        State::Ready(d) => Some((d, summarize_changed(d))),
+        State::Loading | State::Failed => None,
     };
-    let count = diffs.map_or(files.len(), <[TurnDiffFile]>::len);
+    let count = ready.as_ref().map_or(files.len(), |(_, summary)| summary.unique);
     if count == 0 {
         return col();
     }
@@ -363,9 +461,7 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     let shutting = crate::disclosure::is_shutting(s, &show_all);
     let all = s.expanded().contains(&show_all);
     let failed = matches!(state, State::Failed);
-    let (adds, dels) = diffs.into_iter().flatten().fold((0u64, 0u64), |(a, d), f| {
-        (a.saturating_add(f.header_additions()), d.saturating_add(f.header_deletions()))
-    });
+    let (adds, dels) = ready.as_ref().map_or((0, 0), |(_, summary)| (summary.adds, summary.dels));
     let mut head = row().key("turn-diff-head").w_full().h(24.0).gap(8.0).center_y()
         .child(text(opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).font(TITLE.features("'tnum' 1")).color(p.text));
     if adds > 0 || dels > 0 {
@@ -376,7 +472,7 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     if failed {
         head = head.child(text(opencode_i18n::t!("ui.sessionTurn.diffs.failed")).key("turn-diff-error").font(NOTE).color(p.faint).truncate().shrink().min_w(0.0));
     }
-    let overflow = count > LIMIT;
+    let overflow = ready.as_ref().is_some_and(|(_, summary)| summary.unique > LIMIT);
     if failed || overflow {
         let (session, from) = (session.to_owned(), from.to_owned());
         let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)
@@ -391,11 +487,20 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
         head = head.child(rune::spacer()).child(row().gap(12.0).center_y().children(retry).children(more));
     }
     let mut c = col().key("session-turn-diffs").w_full().gap(8.0).pt(pt).child(head);
-    if let Some(d) = diffs {
-        // The first five files always stand. Shutting, only the ones past them fold away, in a
+    if let Some((d, summary)) = ready {
+        // The first five unique changed files always stand (keeping any later duplicate-path
+        // entries for those five merged). Shutting, only the ones past them fold away, in a
         // wrapper of no height under the row's clip: the row springs from N files to five rather
         // than collapsing to none and springing back.
-        let slice = if all || shutting { d } else { &d[..d.len().min(LIMIT)] };
+        let filtered: Vec<TurnDiffFile>;
+        let slice = if all || shutting || !overflow {
+            d
+        } else if !summary.first_split {
+            &d[..summary.first_end]
+        } else {
+            filtered = d[..summary.first_end].iter().filter(|f| summary.includes_first(f)).cloned().collect();
+            &filtered
+        };
         let call_id = format!("turn-diff-{id}");
         let cx = crate::tools::Ctx { session, live: false, sticky: crate::style::sticky_top() };
         c = c.child(crate::tools::shut_files(s, p, cx, &call_id, slice, LIMIT, shutting && !all));

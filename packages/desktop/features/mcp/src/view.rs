@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 
 use opencode_kit::integration::{McpServer, McpStatus};
+use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::{self as dlg, DialogSize};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::scroller::{Bar, scroller};
@@ -23,9 +24,10 @@ const ACTION: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).tracking(0.05);
 
 /// The dialog's servers as listed: by name, a search narrowing them by name or status.
 pub fn rows(host: &dyn McpHost) -> Vec<McpServer> {
-    let Some(open) = &host.mcp().open else { return Vec::new() };
+    let mcp = host.mcp();
+    let Some(open) = &mcp.open else { return Vec::new() };
     let query = lower(open.search.text.trim());
-    let mut list: Vec<McpServer> = crate::servers(host, &open.dir).unwrap_or_default().to_vec();
+    let mut list: Vec<McpServer> = mcp.servers_on(&open.server, &open.dir).unwrap_or_default().to_vec();
     list.sort_by(|a, b| rune::text::compare_names(&a.name, &b.name));
     list.retain(|m| query.is_empty() || subsequence(&query, &lower(&m.name)) || subsequence(&query, m.status.name()));
     list
@@ -76,11 +78,11 @@ pub fn list_key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Activates server `name` in the open dialog: opens its error view when failed, else toggles it.
 pub fn select(host: &mut dyn McpHost, name: &str, tx: &mut Tx) {
     tx.instant();
-    let Some(dir) = host.mcp().open.as_ref().map(|o| o.dir.clone()) else { return };
-    let status = crate::servers(host, &dir).and_then(|l| l.iter().find(|m| m.name == name)).map(|m| m.status.clone());
+    let Some((server, dir)) = host.mcp().open.as_ref().map(|o| (o.server.clone(), o.dir.clone())) else { return };
+    let status = host.mcp().servers_on(&server, &dir).and_then(|l| l.iter().find(|m| m.name == name)).map(|m| m.status.clone());
     match status {
         Some(McpStatus::Failed(_)) => crate::open_detail(host, name),
-        st => crate::toggle_server(host, &dir, name, st != Some(McpStatus::Connected)),
+        st => crate::toggle_server_on(host, server, &dir, name, st != Some(McpStatus::Connected)),
     }
 }
 
@@ -97,7 +99,7 @@ pub fn layer<H: McpHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
 pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2], hover_none: bool) -> Vec<El> {
     let Some(open) = &s.mcp().open else { return Vec::new() };
     let body = match &open.detail {
-        Detail::Open { name, error, copied, .. } => detail(s, p, &open.dir, name, error, copied.as_deref() == Some(error.as_str())),
+        Detail::Open { name, error, copied, .. } => detail(s, p, &open.server, &open.dir, name, error, copied.as_deref() == Some(error.as_str())),
         // `max-width: 639px`: each row stands at least 44 tall, 8 in above and below (`search-list.css:291-297`).
         _ => list(s, p, open, win[0] < 640.0 || hover_none),
     };
@@ -118,11 +120,11 @@ fn list<H: McpHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
         .on_input_change(|s: &mut H, tx: &mut Tx| crate::clear_active(s, tx))
         .on_input_key(|s: &mut H, ev, tx| crate::key(s, ev, tx));
     let servers = rows(s);
-    let total = crate::servers(s, &open.dir).map_or(0, <[McpServer]>::len);
+    let total = s.mcp().servers_on(&open.server, &open.dir).map_or(0, <[McpServer]>::len);
     let active = open.active.clone().or_else(|| servers.first().map(|m| m.name.clone()));
     let row_els: Vec<El> = servers
         .iter()
-        .map(|m| server_row(s, p, &open.dir, m, active.as_deref() == Some(m.name.as_str()), tall))
+        .map(|m| server_row(s, p, &open.server, &open.dir, m, active.as_deref() == Some(m.name.as_str()), tall))
         .collect();
     let results = build_list_results(p, total, row_els);
     // `SearchList`'s `MenuScroll` (`mcp-dialog.tsx:231`, `search-list.tsx:319`).
@@ -130,9 +132,9 @@ fn list<H: McpHost + 'static>(s: &H, p: &Pal, open: &Dialog, tall: bool) -> El {
     build_list_frame(p, search_input, scroll)
 }
 
-fn server_row<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer, active: bool, tall: bool) -> El {
+fn server_row<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer, active: bool, tall: bool) -> El {
     let (name, hover) = (m.name.clone(), m.name.clone());
-    server_row_shell(p, m, active, tall, trailing(s, p, dir, m))
+    server_row_shell(p, m, active, tall, trailing_on(s, p, server, dir, m))
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| crate::set_active_on_hover(s, &hover, inside, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| select(s, &name, tx))
 }
@@ -140,18 +142,23 @@ fn server_row<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer, ac
 /// The switch or Sign in a server row ends with, and View error before it when it failed; the
 /// Settings page's rows end the same.
 pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) -> El {
-    let busy = crate::busy(s, dir, &m.name);
+    let server = s.active_server();
+    trailing_on(s, p, &server, dir, m)
+}
+
+fn trailing_on<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, m: &McpServer) -> El {
+    let busy = s.mcp().is_busy_on(server, dir, &m.name);
     let view_error = matches!(m.status, McpStatus::Failed(_)).then(|| {
-        let (name, dir2) = (m.name.clone(), dir.to_owned());
+        let (srv, name, dir2) = (server.clone(), m.name.clone(), dir.to_owned());
         action_shell(p, "mcp-view-error", opencode_i18n::t!("dialog.mcp.error.view"), &opencode_i18n::t!("dialog.mcp.error.viewLabel", name = m.name), false)
-            .on_press(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &dir2, &name, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| crate::open_error_from_row(s, &srv, &dir2, &name, tx))
     });
-    let (dir, name) = (dir.to_owned(), m.name.clone());
+    let (srv, dir, name) = (server.clone(), dir.to_owned(), m.name.clone());
     if matches!(m.status, McpStatus::NeedsAuth(_)) && m.integration.is_some() {
         let label = if busy { opencode_i18n::t!("dialog.mcp.signingIn") } else { opencode_i18n::t!("dialog.mcp.signIn") };
         let mut sign_in_btn = action_shell(p, "mcp-sign-in", label, &opencode_i18n::t!("dialog.mcp.signIn.open", name = m.name), busy);
         if !busy {
-            sign_in_btn = sign_in_btn.on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &dir, &name, true, tx));
+            sign_in_btn = sign_in_btn.on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, true, tx));
         }
         // `.mcp-status-action:last-child`: the label lines up with the switches above and below it.
         return build_trailing(view_error, sign_in_btn.mr(-5.0));
@@ -166,18 +173,18 @@ pub fn trailing<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, m: &McpServer) 
         .label(m.name.clone())
         .hide_label()
         .disabled(pending)
-        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &dir, &name, !on, tx))
+        .on_toggle_tx(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &srv, &dir, &name, !on, tx))
         .build(&kit(p))
         .key("mcp-switch");
     build_trailing(view_error, row().key("mcp-switch-root").pl(8.0).center_y().child(switch))
 }
 
-fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &str, copied: bool) -> El {
-    let busy = crate::detail_busy(s, dir, name);
+fn detail<H: McpHost + 'static>(s: &H, p: &Pal, server: &ServerKey, dir: &str, name: &str, error: &str, copied: bool) -> El {
+    let busy = crate::detail_busy(s, server, dir, name);
     let back = dlg::dialog_back_button(p, "mcp-back").on_press(|s: &mut H, tx: &mut Tx| crate::close_detail_from_ui(s, tx));
     let close = dlg::dialog_close_button(p, "mcp-close").mt(-2.0).mr(-2.0).on_press(|s: &mut H, tx: &mut Tx| { crate::close_dialog(s, tx); tx.animated(); });
     let details = opencode_i18n::t!("dialog.mcp.error.details", name = name, error = error);
-    let (d1, n1, d2, n2) = (dir.to_owned(), name.to_owned(), dir.to_owned(), name.to_owned());
+    let (s1, d1, n1, s2, d2, n2) = (server.clone(), dir.to_owned(), name.to_owned(), server.clone(), dir.to_owned(), name.to_owned());
     let error_text = error.to_owned();
     let copy_btn = button(
         if copied { opencode_i18n::t!("common.copied") } else { opencode_i18n::t!("dialog.mcp.error.copy") },
@@ -188,11 +195,11 @@ fn detail<H: McpHost + 'static>(s: &H, p: &Pal, dir: &str, name: &str, error: &s
     .build(&kit(p));
     let disable_btn = button(opencode_i18n::t!("dialog.mcp.error.disable"), ButtonVariant::Ghost)
         .disabled(busy)
-        .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d1, &n1, false, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &s1, &d1, &n1, false, tx))
         .build(&kit(p));
     let retry_btn = button(opencode_i18n::t!("common.retry"), ButtonVariant::Neutral)
         .disabled(busy)
-        .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &d2, &n2, true, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| crate::toggle_from_ui(s, &s2, &d2, &n2, true, tx))
         .build(&kit(p));
     build_detail_layout::<H>(p, name, error, DetailButtons { back, close, copy_btn, disable_btn, retry_btn })
 }

@@ -430,54 +430,84 @@ module.exports = plugin.defineApp((ctx) => {
             failure: null,
         };
         sidecars[attempt] = side;
-        const [out, err] = await wsl(runtime.sh(runtime.DISCOVER_SCRIPT, distro), runtime.TIMEOUT);
-        // A stop that came before the process had started: it's gone now.
-        if (side.stops.length > 0) {
-            delete sidecars[attempt];
-            stopped(side);
-            return;
-        }
-        if (!out) {
-            failStart(attempt, err || "");
-            return;
-        }
-        const path = runtime.firstLine(out.stdout);
-        if (!path) {
-            failStart(attempt, I18n.T("error.opencodeNotInstalled", { distro }));
-            return;
-        }
-        const port = System.FreePort();
-        if (port === null || port === undefined) {
-            failStart(attempt, I18n.T("error.failedPort"));
-            return;
-        }
-        side.password = System.RandomId();
-        side.url = `http://127.0.0.1:${port}`;
-        const process = Process.Spawn({
-            program,
-            args: runtime.inDistro(["bash", "-se"], distro),
-            stdin: runtime.sidecarScript(path, side.password, port, packaged),
-            env: { WSL_UTF8: "1" },
-        });
-        side.process = process;
-        process.Output.Connect((stream, text) => {
-            for (const line of text.split(/[\r\n]+/)) {
-                if (/\S/.test(line)) {
-                    side.tail.push(`[${stream}] ${line}`);
-                    if (side.tail.length > 12) {
-                        side.tail.shift();
-                    }
-                    log(false, `wsl sidecar ${distro} ${stream}: ${line}`);
-                }
+        try {
+            const [out, err] = await wsl(runtime.sh(runtime.DISCOVER_SCRIPT, distro), runtime.TIMEOUT);
+            // A stop that came before the process had started: it's gone now.
+            if (side.stops.length > 0) {
+                delete sidecars[attempt];
+                stopped(side);
+                return;
             }
-        });
-        process.Exited.Connect((exit) => {
-            onExit(attempt, exit);
-        });
-        // Start the 30 s `/api/info` health budget after `DISCOVER_SCRIPT` and process spawn so
-        // WSL cold-boot discovery does not eat into the server startup deadline.
-        side.started = System.Now();
-        await healthCheck(attempt);
+            if (!out) {
+                failStart(attempt, err || "");
+                return;
+            }
+            if (!out.ok) {
+                failStart(attempt, runtime.failed(out, I18n.T("error.executeDistro")));
+                return;
+            }
+            const path = runtime.firstLine(out.stdout);
+            if (!path) {
+                failStart(attempt, I18n.T("error.opencodeNotInstalled", { distro }));
+                return;
+            }
+            const marker = System.RandomId();
+            const [cfg, cfgErr] = await wsl(
+                runtime.sh(runtime.serviceConfigScript(packaged, marker), distro),
+                runtime.SERVICE_CONFIG_TIMEOUT
+            );
+            if (side.stops.length > 0) {
+                delete sidecars[attempt];
+                stopped(side);
+                return;
+            }
+            let serviceEnv = null;
+            if (!cfg) {
+                log(true, `wsl service config skipped for ${distro}: ${cfgErr || "unknown error"}`);
+            } else if (!cfg.ok) {
+                log(true, `wsl service config skipped for ${distro}: ${runtime.failed(cfg, "non-zero exit")}`);
+            } else {
+                serviceEnv = runtime.parseServiceEnv(cfg.stdout, marker);
+            }
+            const port = System.FreePort();
+            if (port === null || port === undefined) {
+                failStart(attempt, I18n.T("error.failedPort"));
+                return;
+            }
+            side.password = System.RandomId();
+            side.url = `http://127.0.0.1:${port}`;
+            const process = Process.Spawn({
+                program,
+                args: runtime.inDistro(["bash", "-se"], distro),
+                stdin: runtime.sidecarScript(path, side.password, port, packaged, serviceEnv),
+                env: { WSL_UTF8: "1" },
+            });
+            side.process = process;
+            process.Output.Connect((stream, text) => {
+                for (const line of text.split(/[\r\n]+/)) {
+                    if (/\S/.test(line)) {
+                        side.tail.push(`[${stream}] ${line}`);
+                        if (side.tail.length > 12) {
+                            side.tail.shift();
+                        }
+                        log(stream === "stderr", `wsl sidecar ${distro} ${stream}: ${line}`);
+                    }
+                }
+            });
+            process.Exited.Connect((exit) => {
+                onExit(attempt, exit);
+            });
+            // Start the 30 s `/api/info` health budget after `DISCOVER_SCRIPT`, optional
+            // `service.json` read, and process spawn so WSL cold-boot discovery does not eat into
+            // the server startup deadline.
+            side.started = System.Now();
+            await healthCheck(attempt);
+        } catch (err) {
+            if (side.process) {
+                side.process.Kill();
+            }
+            failStart(attempt, String(err && err.message ? err.message : err));
+        }
     }
 
     // Stops start `server`'s server; `server.stopped` (with `attempt`) follows once it's gone.

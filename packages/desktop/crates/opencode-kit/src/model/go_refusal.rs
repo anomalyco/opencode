@@ -379,12 +379,15 @@ pub fn parse_iso_ms(t: &str) -> Option<i64> {
                 }
                 (h_part, m_part)
             } else if hm.len() == 4 {
-                (&hm[..2], &hm[2..4])
+                (hm.get(..2)?, hm.get(2..4)?)
             } else if hm.len() == 2 {
                 (hm, "00")
             } else {
                 return None;
             };
+            if !oh_s.bytes().all(|c| c.is_ascii_digit()) || !om_s.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
             let (oh, om) = (oh_s.parse::<i64>().ok()?, om_s.parse::<i64>().ok()?);
             if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
                 return None;

@@ -141,7 +141,7 @@ pub(super) fn list_plugins(att: &SessionAttachment, attempt: u64, tx: Sender<Wor
     let tx_err = tx.clone();
     let wake_err = wake.clone();
     if rune::task::spawn("browser-rpc-plugins", move || {
-        let any = matches!(server.list_plugins(Some(&directory)), Ok(PluginEndpoint::Supported(plugins)) if !plugins.is_empty());
+        let any = matches!(opencode_kit::async_task::block_on_fast(server.list_plugins(Some(&directory))), Ok(PluginEndpoint::Supported(plugins)) if !plugins.is_empty());
         drop(tx.send(WorkerMsg::PluginsListed {
             server_key,
             session_id,

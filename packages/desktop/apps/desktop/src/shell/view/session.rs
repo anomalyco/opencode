@@ -1,4 +1,4 @@
-mod host;
+pub(crate) mod host;
 pub(crate) mod pose;
 pub(crate) mod stamps;
 
@@ -21,7 +21,7 @@ pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, co
 }
 
 pub(super) use stamps::session_chrome_stamp;
-use stamps::{running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
+use stamps::{fork_origin_stamp, running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
 
 #[inline]
 pub(in crate::shell::view) fn stack_region_key<'a>(
@@ -133,9 +133,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let shown_extras = displayed.map(|shown| {
         (
             {
-                // A landed link check redraws its reply; a landed media check shows or drops a clip's tile.
-                let files = s.kernel.slots.untracked(&crate::files::FILES);
-                (files.reply_version(shown), files.reply_media_version(shown))
+                let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| { let (a, b) = (m.reply_versions)(s, shown); (a.wrapping_add(1), b.wrapping_add(1)) });
+                (rv, rmv, crate::session::media::version(s, shown))
             },
             session_view::TimelineHost::script_file_version(s, shown),
             running_shells_stamp(s, shown),
@@ -144,6 +143,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
             s.session_executing(shown),
             session_view::TimelineHost::full_codemode(s, shown),
+            session_view::TimelineHost::mcp_apps_enabled(s, shown),
+            session_view::TimelineHost::mcp_apps_stamp(s, shown),
+            fork_origin_stamp(s, shown),
         )
     });
     let header_target = displayed.unwrap_or(id);
@@ -233,7 +235,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 (rune::Tracked::id(&s.appearance_state.reduced_motion), rune::Tracked::version(&s.appearance_state.reduced_motion)),
                 (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs)),
                 (s.kernel.slots.cell_id(&crate::subagents::SHELLS), s.kernel.slots.version(&crate::subagents::SHELLS)),
-                (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
+                (s.kernel.slots.cell_id(&crate::pill_menu::PILL_MENU), s.kernel.slots.version(&crate::pill_menu::PILL_MENU)),
             ),
         );
         let pills_inputs = (native_pills_inputs, plugin_pills_hash);
@@ -333,7 +335,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .shrink()
         .min_h(0.0)
         .w_full()
-        .child(timeline);
+        .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Timeline, timeline));
     // Keep the header first in Tab order and above the independently cached timeline.
     let header_overlay = with_header.then(|| {
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);
@@ -486,11 +488,11 @@ fn pills_region(
         (n, &native_pills_inputs, plugin_pills_hash).hash(&mut sh);
         sh.finish().max(1)
     };
-    // Keep enclosing `page` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty
+    // Keep enclosing `page` subscribed to `SHELLS` and `PILL_MENU` even on cached-empty
     // early returns so pill openings/toggles always invalidate.
     let _ = (
         s.kernel.slots.get(&crate::subagents::SHELLS),
-        s.kernel.slots.get(&crate::todos::TODO_OPEN),
+        s.kernel.slots.get(&crate::pill_menu::PILL_MENU),
     );
     let mut h = DefaultHasher::new();
     pills_inputs.hash(&mut h);
@@ -531,14 +533,14 @@ fn pills_region(
     if count > 0 { (count, vec![region_el], rev) } else { (0, Vec::new(), 0) }
 }
 
-/// The pills over the composer: the subagent capsule, then the todo pill beside it.
+/// The pills over the composer: the subagent capsule, then the todo pill.
 fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     // Background activity's Hidden takes the running work's capsule away (`activity-chips.tsx`).
     let capsule = (s.settings.background_activity != crate::settings::BackgroundActivity::Off).then(|| crate::subagents::capsule(s, p, id)).flatten();
-    let gap = if capsule.is_some() { crate::jump::GAP } else { 0.0 };
     // The timeline's edge rises over their row first, so a pill fades in only once nothing is
     // under it, and goes at once so the edge can come back down (t1129).
     let enter = |pill: El| pill.transition(rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())).enter_delay(PILL_WAIT);
+    let gap = if capsule.is_some() { crate::jump::GAP } else { 0.0 };
     let todo = crate::todos::pill(s, p, id).map(|t| t.ml(gap));
     let plugin_pills = crate::plugin_host::pill_views(s, p, id);
     let own_count = usize::from(capsule.is_some()) + usize::from(todo.is_some());
