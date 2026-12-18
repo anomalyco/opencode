@@ -143,9 +143,6 @@ impl Drop for Notifier {
     }
 }
 
-/// Clicks from any thread, for whichever window they're for ([`actions::take`]), paired with
-/// their retry [`WaitState`] so orphaned clicks keep their deadline across windows.
-pub(crate) static CLICKS: Mutex<Vec<actions::QueuedClick>> = Mutex::new(Vec::new());
 /// Live window wakers as weak references, pruned on [`Notifier::drop`] and during wakeups so
 /// closed windows never retain strong wakers or accumulate entries.
 static WAKERS: Mutex<Vec<(u64, WeakWaker)>> = Mutex::new(Vec::new());
@@ -276,7 +273,7 @@ impl Notifier {
 
     /// A click on a notification, from any thread: it waits for its window's poll.
     fn click(click: rune_notify::Click) {
-        CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(actions::QueuedClick::new(click));
+        actions::push_queued(actions::QueuedClick::new(click));
         wake_all();
     }
 
@@ -577,7 +574,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
                 continue;
             }
             actions::Outcome::Wait => {
-                CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(queued);
+                actions::push_queued(queued);
                 waiting = true;
                 continue;
             }
