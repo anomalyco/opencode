@@ -1,5 +1,6 @@
 //! The one-line Rune element that shows a tab's frames and forwards its input.
 
+mod drag;
 mod ime;
 mod viewport;
 
@@ -15,6 +16,8 @@ use crate::client::{BrowserHost, KeyForward};
 use crate::frame::{self, TabSurface};
 use crate::protocol::{HostMsg, PointerBtn, pack_mods};
 
+pub(crate) use self::drag::DragSlot;
+use self::drag::{ActiveDrag, SecondaryUpStamp};
 use self::ime::WheelZoom;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -24,7 +27,7 @@ struct HoveredCursor {
     applied: Option<Cursor>,
 }
 
-const HOVER_CAP: usize = 32;
+pub(super) const HOVER_CAP: usize = 32;
 
 thread_local! {
     /// Per-host hovered browser tab and last cursor applied via `Tx::set_cursor` so cursor-only
@@ -130,22 +133,24 @@ impl<S> Clone for OsrTarget<S> {
 
 /// Wires an OSR [`TabSurface`] onto `node` with shared pointer, drag, wheel, and key forwarding
 /// for both main browser tabs (`OsrTarget::Tab`) and anchored extension popups (`OsrTarget::Popup`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     node: El,
     surface: &TabSurface,
+    surface_id: u64,
     tab_id: u64,
     z: f32,
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
 ) -> El {
-    wire_osr_pointer_and_keys_inner(node, surface, None, tab_id, z, None, access, target, true)
+    wire_osr_pointer_and_keys_inner(node, surface, surface_id, tab_id, z, None, access, target, true)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn wire_osr_pointer_and_keys_inner<S: 'static>(
     node: El,
     surface: &TabSurface,
-    surface_id: Option<u64>,
+    surface_id: u64,
     tab_id: u64,
     z: f32,
     read: Option<fn(&S) -> &BrowserHost>,
@@ -154,6 +159,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
     capture_wheel: bool,
 ) -> El {
     let is_popup = matches!(target, OsrTarget::Popup);
+    let slot = if is_popup { DragSlot::Popup(surface_id) } else { DragSlot::Tab(surface_id) };
     frame::draw(node, surface)
         .surface_anchor(Align::Start, Align::Start)
         .surface_unscaled(!surface.is_downscaled())
@@ -164,16 +170,15 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
             };
             if !is_popup {
                 if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
-                    if let Some(sid) = surface_id {
-                        clear_hovered_cursor(host, sid, None, tx);
-                    }
+                    clear_hovered_cursor(host, surface_id, None, tx);
                     return;
                 }
-                if let Some(sid) = surface_id {
-                    note_hovered_tab(host, sid, tab_id, tx);
-                }
+                note_hovered_tab(host, surface_id, tab_id, tx);
             }
-            host.send_mouse_move(tab_id, p.x * z, p.y * z, pack_mods(tx.mods()), false);
+            // `on_drag(Phase::Move)` already forwards every move while this surface holds a drag.
+            if !drag::is_dragging(host, slot, tab_id) {
+                host.send_mouse_move(tab_id, p.x * z, p.y * z, pack_mods(tx.mods()), false);
+            }
             tx.live_only();
         })
         .on_hover_change(move |s: &mut S, inside: bool, tx| {
@@ -182,14 +187,14 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 None => access(s),
             };
             if inside {
-                if !is_popup && let Some(sid) = surface_id {
-                    note_hovered_tab(host, sid, tab_id, tx);
+                if !is_popup {
+                    note_hovered_tab(host, surface_id, tab_id, tx);
                 }
             } else {
                 let mods = if is_popup { 0 } else { pack_mods(tx.mods()) };
                 host.send_mouse_move(tab_id, -1.0, -1.0, mods, true);
-                if !is_popup && let Some(sid) = surface_id {
-                    clear_hovered_cursor(host, sid, None, tx);
+                if !is_popup {
+                    clear_hovered_cursor(host, surface_id, None, tx);
                 }
             }
             tx.live_only();
@@ -202,12 +207,10 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 };
                 !is_popup && host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal())
             };
-            if modal {
-                return;
-            }
-            let (mods, btn) = (pack_mods(tx.mods()), PointerBtn::from(tx.button()));
+            let (mods, btn, x, y) = (pack_mods(tx.mods()), PointerBtn::from(tx.button()), d.x * z, d.y * z);
             match d.phase {
                 Phase::Down => {
+                    if modal { return; }
                     match target {
                         OsrTarget::Tab { pressed } => pressed(s, tab_id),
                         OsrTarget::Popup => access(s).set_popup_focused(true),
@@ -216,17 +219,24 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                     if !is_popup && let Some(t) = host.tab_mut(tab_id) {
                         t.prompts.record_document_input();
                     }
-                    if matches!(btn, PointerBtn::Primary) {
+                    if matches!(btn, PointerBtn::Primary | PointerBtn::Secondary) {
                         host.set_surface_ime_anchor(tab_id, d.x, d.y);
                     }
-                    host.send_mouse_button(tab_id, d.x * z, d.y * z, btn, false, d.clicks, mods);
+                    // Pinned Rune holds only one `pointer.press` at a time, so `prev` only occurs
+                    // after a lost release (not independent chording); release its original tab.
+                    if let Some(prev) = drag::begin(host, slot, ActiveDrag { tab_id, button: btn, x, y, mods }) {
+                        host.send_mouse_button(prev.tab_id, prev.x, prev.y, prev.button, true, 1, prev.mods);
+                    }
+                    host.send_mouse_button(tab_id, x, y, btn, false, d.clicks, mods);
                 }
                 Phase::Move => {
                     let host: &BrowserHost = match read {
                         Some(r) => r(s),
                         None => access(s),
                     };
-                    host.send_mouse_move(tab_id, d.x * z, d.y * z, mods, false);
+                    if !modal && drag::move_to(host, slot, tab_id, x, y, mods) {
+                        host.send_mouse_move(tab_id, x, y, mods, false);
+                    }
                     tx.live_only();
                 }
                 Phase::Up => {
@@ -234,7 +244,16 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                         Some(r) => r(s),
                         None => access(s),
                     };
-                    host.send_mouse_button(tab_id, d.x * z, d.y * z, btn, true, d.clicks, mods);
+                    // Always release a button we previously pressed, even if a modal opened mid-drag.
+                    let stamp = (!d.cancelled()).then(|| SecondaryUpStamp::from_drag(d, tx));
+                    if let Some(held) = drag::finish(host, slot, tab_id, btn, stamp) {
+                        let (rx, ry, rmods, clicks) = if held.tab_id == tab_id {
+                            (x, y, mods, d.clicks)
+                        } else {
+                            (held.x, held.y, held.mods, 1)
+                        };
+                        host.send_mouse_button(held.tab_id, rx, ry, held.button, true, clicks, rmods);
+                    }
                     tx.live_only();
                 }
             }
@@ -501,13 +520,15 @@ impl BrowserHost {
         pressed: fn(&mut S, u64),
         capture_wheel: bool,
     ) -> El {
-        let z = view_zoom.max(0.01);
+        let (z, slot) = (view_zoom.max(0.01), DragSlot::Tab(surface_id));
+        self.retarget_surface_drag(slot, tab_id);
         if retarget_hovered_surface(self, surface_id, tab_id)
             && let Some(w) = &self.waker
         {
             w();
         }
         let Some(tab) = self.tab(tab_id) else {
+            self.release_surface_drag(slot);
             return el().key(key_str);
         };
         let drawn_rect = self.bind_surface_drawn_rect(tab_id, scale, z);
@@ -528,12 +549,12 @@ impl BrowserHost {
             .cursor(tab.cursor.to_rune())
             // The engine takes the primary, middle and secondary buttons (CEF has no others): a
             // Back or Forward press would reach the page as a primary click on what's under it.
-            .pointer_buttons([PointerButton::Middle])
+            .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
             .children(ime_child);
         wire_osr_pointer_and_keys_inner(
             page,
             &tab.surface,
-            Some(surface_id),
+            surface_id,
             tab_id,
             z,
             read,
@@ -549,6 +570,7 @@ impl BrowserHost {
                     Some(r) => r(s),
                     None => access(s),
                 };
+                host.release_surface_drag(slot);
                 let require_tab = tx.is_hovered(&unmount_key).then_some(tab_id);
                 clear_hovered_cursor(host, surface_id, require_tab, tx);
                 tx.live_only();
@@ -564,6 +586,17 @@ impl BrowserHost {
                 viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, (tab_id, scale, z, true), rect, tx);
             })
             .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
+                let stamp = SecondaryUpStamp::from_pointer(&p, tx);
+                if tx.press_clicks() > 0 && {
+                    let host: &BrowserHost = match read {
+                        Some(r) => r(s),
+                        None => access(s),
+                    };
+                    drag::consume_secondary_up(host, slot, tab_id, stamp)
+                } {
+                    tx.live_only();
+                    return;
+                }
                 if access(s).tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                     return;
                 }
@@ -574,6 +607,8 @@ impl BrowserHost {
                     t.prompts.record_document_input();
                 }
                 host.set_surface_ime_anchor(tab_id, p.x, p.y);
+                // Reaches here for Menu/Shift+F10, Windows `DismissRepost`, and chorded clicks
+                // where pinned Rune rejected `secondary_drag_down` while another button was held.
                 for up in [false, true] {
                     host.send_mouse_button(tab_id, p.x * z, p.y * z, PointerBtn::Secondary, up, 1, mods);
                 }
@@ -614,6 +649,24 @@ impl BrowserHost {
 
     fn send_mouse_move(&self, tab_id: u64, x: f32, y: f32, mods: u8, leave: bool) {
         self.send(HostMsg::MouseMove { tab_id, x, y, mods, leave });
+    }
+
+    /// Stable per-host key for scoping process-wide thread-local surface state across windows.
+    #[inline]
+    pub fn host_key(&self) -> usize {
+        self.viewport_host_key()
+    }
+
+    pub(crate) fn retarget_surface_drag(&self, slot: DragSlot, tab_id: u64) {
+        if let Some(held) = drag::retarget(self, slot, tab_id) {
+            self.send_mouse_button(held.tab_id, held.x, held.y, held.button, true, 1, held.mods);
+        }
+    }
+
+    pub(crate) fn release_surface_drag(&self, slot: DragSlot) {
+        if let Some(held) = drag::release(self, slot) {
+            self.send_mouse_button(held.tab_id, held.x, held.y, held.button, true, 1, held.mods);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

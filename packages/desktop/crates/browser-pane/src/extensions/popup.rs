@@ -7,7 +7,7 @@ use rune::{El, PointerButton, el};
 use crate::client::BrowserHost;
 use crate::frame::TabSurface;
 use crate::protocol::{ContextKind, HostMsg};
-use crate::surface::{OsrTarget, wire_osr_pointer_and_keys};
+use crate::surface::{DragSlot, OsrTarget, wire_osr_pointer_and_keys};
 
 /// Chrome's minimum and maximum extension popup dimensions in CSS points (`popup.ts:5-7`).
 pub const POPUP_MIN_W: u32 = 25;
@@ -308,6 +308,7 @@ impl BrowserHost {
     pub fn popup_surface_el<S: 'static>(
         &self,
         key: impl Into<String>,
+        surface_id: u64,
         scale: f32,
         view_zoom: f32,
         access: fn(&mut S) -> &mut BrowserHost,
@@ -315,12 +316,13 @@ impl BrowserHost {
         if !matches!(self.extensions.popup, PopupState::Open { .. }) {
             return None;
         }
-        self.popup_surface_el_inner(key.into(), scale, view_zoom, access)
+        self.popup_surface_el_inner(key.into(), surface_id, scale, view_zoom, access)
     }
 
     fn popup_surface_el_inner<S: 'static>(
         &self,
         key: String,
+        surface_id: u64,
         scale: f32,
         view_zoom: f32,
         access: fn(&mut S) -> &mut BrowserHost,
@@ -329,17 +331,22 @@ impl BrowserHost {
             return None;
         };
         let (tab_id, w_pt, h_pt) = self.popup_layout_size()?;
-        let z = view_zoom.max(0.01);
+        let (z, slot) = (view_zoom.max(0.01), DragSlot::Popup(surface_id));
+        self.retarget_surface_drag(slot, tab_id);
         let node = el()
             .key(key)
             .w(w_pt)
             .h(h_pt)
             .focusable(true)
-            .pointer_buttons([PointerButton::Middle]);
+            .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
         Some(
-            wire_osr_pointer_and_keys(node, surface, tab_id, z, access, OsrTarget::Popup)
+            wire_osr_pointer_and_keys(node, surface, surface_id, tab_id, z, access, OsrTarget::Popup)
                 .on_focus_change(move |s: &mut S, focused: bool, _tx| {
                     access(s).set_popup_focused(focused);
+                })
+                .on_unmount(move |s: &mut S, tx| {
+                    access(s).release_surface_drag(slot);
+                    tx.live_only();
                 })
                 .on_layout_tx(move |s: &mut S, [_, _, w, h], tx| {
                     let width_pt = (w * z).max(POPUP_MIN_W as f32);

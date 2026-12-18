@@ -75,7 +75,7 @@ impl Drop for SurfaceRenderGuard {
     }
 }
 
-/// Scopes deterministic per-render ordinals for unkeyed browser and embed surface instances.
+/// Scopes deterministic per-render ordinals for unkeyed surfaces without a per-item identity.
 pub fn begin_surface_render() -> SurfaceRenderGuard {
     SurfaceRenderGuard(SURFACE_RENDER_SEQ.replace(Some(0)))
 }
@@ -134,6 +134,12 @@ pub fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<
         Some(k) => {
             1u8.hash(&mut h);
             k.hash(&mut h);
+        }
+        None if !item.is_empty() => {
+            // Non-empty `item` (e.g. `embed_id`) already matches the node's own `El::key`; skip
+            // the shared render ordinal so an earlier sibling transitioning loading -> live cannot
+            // shift a mounted surface's identity mid-drag (or mid-hover).
+            0u8.hash(&mut h);
         }
         None => {
             let seq = match SURFACE_RENDER_SEQ.get() {
@@ -217,6 +223,7 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
                 .host
                 .popup_surface_el(
                     "browser-ext-popup",
+                    surface_id,
                     scale / zoom,
                     zoom,
                     |app: &mut H| &mut app.browser_mut().host,
