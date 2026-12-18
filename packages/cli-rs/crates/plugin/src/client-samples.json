@@ -70,6 +70,7 @@
 "experimental.voice.session":{"model":"s0","session":{"key":"any"},"transport":{"type":"webrtc","sdp":"s2","dcid":1.5}},
 "provider.list":{"location":{"directory":"s3"}},
 "provider.get":{"providerID":"s0","location":{"directory":"s3"}},
+"experimental.provider.custom.create":{"location":{"directory":"s3"},"id":"s0","name":"s0","package":"@opencode/ai/providers/openai-compatible","baseURL":"s0","apiKey":"s0","headers":{"key":"s1"},"models":[{"id":"s2","name":"s2"}]},
 "integration.list":{"location":{"directory":"s3"}},
 "integration.get":{"integrationID":"s0","location":{"directory":"s3"}},
 "integration.connect.key":{"integrationID":"s0","location":{"directory":"s3"},"key":"s0","answer":{"key":"s3"},"label":"s1"},

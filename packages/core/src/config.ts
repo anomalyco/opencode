@@ -7,6 +7,7 @@ import { isRecord } from "@opencode/util/record"
 import { applyEdits, modify, type ParseError, parse } from "jsonc-parser"
 import { Context, Effect, FiberHandle, FiberMap, Layer, Option, PubSub, Ref, Schema, Semaphore, Stream } from "effect"
 import { Directory, Document, Info, type Patch, type Entry, Event } from "@opencode/schema/config"
+import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { App } from "./app.js"
 import { Credential } from "./credential.js"
 import { FlagResolve } from "./flag/resolve.js"
@@ -65,6 +66,14 @@ export interface Interface {
   readonly changes: () => Stream.Stream<Watcher.Update>
   /** Updates supported global config fields while preserving unrelated JSONC content. */
   readonly update?: (patch: Patch) => Effect.Effect<void, FSUtil.Error>
+  /**
+   * Writes one provider into the highest-precedence global config document while preserving unrelated JSONC content.
+   * Config has reloaded when it returns.
+   */
+  readonly provider?: (
+    providerID: string,
+    provider: typeof ConfigProvider.Info.Encoded,
+  ) => Effect.Effect<void, FSUtil.Error>
   /**
    * Replaces, or clears with `undefined`, the document an integration connection contributes. It loads right after
    * managed policies: its settings layer below remote, user, and project config, while its policies outrank theirs.
@@ -563,15 +572,15 @@ export const layer = (options?: Options) =>
       yield* syncWellknownPoll
       yield* reloadLock.withPermit(reconcile(sources))
 
-      const update = Effect.fn("Config.update")(
-        function* (patch: Patch) {
+      const writeGlobal = Effect.fn("Config.writeGlobal")(
+        function* (edit: (text: string) => string) {
           const directory = initial.global ?? AbsolutePath.make(globalService.config)
           const candidates = ConfigDiscovery.names.map((name) => path.join(directory, name))
           const filepath =
             (yield* Effect.filter(candidates, fs.isFile)).at(-1) ?? path.join(directory, "opencode.jsonc")
           const text = (yield* fs.readFileStringSafe(filepath)) ?? "{}\n"
           const updated = yield* Effect.try({
-            try: () => applyPatch(text, patch),
+            try: () => edit(text),
             catch: (cause) => new FSUtil.FileSystemError({ method: "config.update", cause }),
           })
           yield* fs.writeWithDirs(filepath, updated.endsWith("\n") ? updated : `${updated}\n`)
@@ -581,6 +590,13 @@ export const layer = (options?: Options) =>
           )
         },
         (effect) => updateLock.withPermit(effect),
+      )
+
+      const update = Effect.fn("Config.update")((patch: Patch) => writeGlobal((text) => applyPatch(text, patch)))
+
+      const provider = Effect.fn("Config.provider")(
+        (providerID: string, info: typeof ConfigProvider.Info.Encoded) =>
+          writeGlobal((text) => editConfigJson(text, ["providers", providerID], info)),
       )
 
       return Service.of({
@@ -594,6 +610,7 @@ export const layer = (options?: Options) =>
           }),
         changes: () => Stream.fromPubSub(updates),
         update,
+        provider,
         integration: Effect.fn("Config.integration")(
           function* (integrationID, document) {
             if (!isDeepStrictEqual(integrations.get(integrationID), document)) {

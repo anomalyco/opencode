@@ -936,6 +936,28 @@ pub fn provider_get(input: &ProviderGetInput) -> Call<ProviderGetOutput> {
     call
 }
 
+/// `POST /api/experimental/provider/custom` (`custom.create`)
+pub fn experimental_provider_custom_create(input: &ExperimentalProviderCustomCreateInput) -> Call<()> {
+    let mut call =
+        Call::new("POST", "/api/experimental/provider/custom".to_owned(), Reply::Empty, 204, &[400, 401, 404, 409]);
+    call.object();
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.field("id", &input.id);
+    call.field("name", &input.name);
+    call.field("package", &input.package);
+    call.field("baseURL", &input.base_url);
+    if let Some(value) = &input.api_key {
+        call.field("apiKey", value);
+    }
+    if let Some(value) = &input.headers {
+        call.field("headers", value);
+    }
+    call.field("models", &input.models);
+    call
+}
+
 /// `GET /api/integration` (`list`)
 pub fn integration_list(input: &IntegrationListInput) -> Call<IntegrationListOutput> {
     let mut call = Call::new("GET", "/api/integration".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -3070,6 +3092,19 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(provider_get(&ProviderGetInput {
                 provider_id: field(input, "providerID")?,
                 location: field(input, "location")?,
+            })
+            .cast())
+        })()),
+        "experimental.provider.custom.create" => Some((|| {
+            Ok(experimental_provider_custom_create(&ExperimentalProviderCustomCreateInput {
+                location: field(input, "location")?,
+                id: field(input, "id")?,
+                name: field(input, "name")?,
+                package: field(input, "package")?,
+                base_url: field(input, "baseURL")?,
+                api_key: field(input, "apiKey")?,
+                headers: field(input, "headers")?,
+                models: field(input, "models")?,
             })
             .cast())
         })()),

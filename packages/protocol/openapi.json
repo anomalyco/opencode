@@ -6799,6 +6799,97 @@
         "summary": "Get provider"
       }
     },
+    "/api/experimental/provider/custom": {
+      "post": {
+        "tags": ["provider"],
+        "operationId": "experimental.provider.custom.create",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Add an OpenAI- or Anthropic-compatible provider to the global configuration and store its API key as a credential. Experimental: may change without compatibility guarantees.",
+        "summary": "Create custom provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Provider.Custom"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/integration": {
       "get": {
         "tags": ["integration"],
@@ -28368,6 +28459,62 @@
           }
         },
         "additionalProperties": false
+      },
+      "Provider.Custom": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-_]*$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "package": {
+            "$ref": "#/components/schemas/Provider.CustomPackage"
+          },
+          "baseURL": {
+            "type": "string",
+            "pattern": "^https?:\\/\\/[^\\s]+$"
+          },
+          "apiKey": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Provider.CustomModel"
+            },
+            "minItems": 1
+          }
+        },
+        "required": ["id", "name", "package", "baseURL", "models"],
+        "additionalProperties": false
+      },
+      "Provider.CustomModel": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "Provider.CustomPackage": {
+        "type": "string",
+        "enum": ["@opencode/ai/providers/openai-compatible", "@opencode/ai/providers/anthropic-compatible"]
       },
       "Provider.Encoding": {
         "type": "string",

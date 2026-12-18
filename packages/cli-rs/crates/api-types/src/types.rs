@@ -7049,6 +7049,34 @@ pub struct ProviderGetOutput {
     pub data: ProviderInfo,
 }
 
+literal_enum! {
+/// `Provider.CustomPackage`
+ProviderCustomPackage {
+    OpencodeAiProvidersOpenaiCompatible => "@opencode/ai/providers/openai-compatible",
+    OpencodeAiProvidersAnthropicCompatible => "@opencode/ai/providers/anthropic-compatible",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ProviderCustomModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Input of `Client::experimental_provider_custom_create`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentalProviderCustomCreateInput {
+    pub location: Option<LocationQueryInput>,
+    pub id: String,
+    pub name: String,
+    pub package: ProviderCustomPackage,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub headers: Option<IndexMap<String, String>>,
+    pub models: Vec<ProviderCustomModel>,
+}
+
 /// Input of `Client::integration_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct IntegrationListInput {

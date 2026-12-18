@@ -97,6 +97,7 @@ impl Client {
     endpoint!(" `POST /api/experimental/voice/session` (`session`)", experimental_voice_session, experimental_voice_session_call, data, ExperimentalVoiceSessionOutput, input: ExperimentalVoiceSessionInput);
     endpoint!(" `GET /api/provider` (`list`)", provider_list, provider_list_call, json, ProviderListOutput, input: ProviderListInput);
     endpoint!(" `GET /api/provider/:providerID` (`get`)", provider_get, provider_get_call, json, ProviderGetOutput, input: ProviderGetInput);
+    endpoint!(" `POST /api/experimental/provider/custom` (`custom.create`)", experimental_provider_custom_create, experimental_provider_custom_create_call, empty, (), input: ExperimentalProviderCustomCreateInput);
     endpoint!(" `GET /api/integration` (`list`)", integration_list, integration_list_call, json, IntegrationListOutput, input: IntegrationListInput);
     endpoint!(" `GET /api/integration/:integrationID` (`get`)", integration_get, integration_get_call, json, IntegrationGetOutput, input: IntegrationGetInput);
     endpoint!(" `POST /api/integration/:integrationID/connect/key` (`connect.key`)", integration_connect_key, integration_connect_key_call, empty, (), input: IntegrationConnectKeyInput);
