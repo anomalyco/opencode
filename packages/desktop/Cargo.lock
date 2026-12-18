@@ -1888,6 +1888,7 @@ name = "opencode-kit"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "flate2",
  "getrandom 0.4.3",
  "js-sys",
  "net-trust",

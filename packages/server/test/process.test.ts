@@ -101,6 +101,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
     )
     expect(event.status).toBe(200)
     expect(event.headers.get("content-encoding")).toBeNull()
+    expect(event.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
     const body = event.body
     if (!body) return yield* Effect.die(new Error("Event response has no body"))
     const reader = body.getReader()
@@ -110,6 +111,47 @@ it.live("authenticates API requests behind the frontend transform while allowing
     yield* server.updated("2.0.0")
     yield* Effect.promise(() => readUntil(reader, "installation.updated"))
     yield* Effect.promise(() => reader.cancel())
+
+    const eventGzip = yield* Effect.promise(() =>
+      fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
+        headers: {
+          "accept-encoding": "gzip",
+          authorization: `Basic ${btoa("opencode:secret")}`,
+        },
+      }),
+    )
+    expect(eventGzip.status).toBe(200)
+    expect(eventGzip.headers.get("content-encoding")).toBe("gzip")
+    expect(eventGzip.headers.get("cache-control")?.toLowerCase()).toContain("no-transform")
+    expect(eventGzip.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+    const gzipBody = eventGzip.body
+    if (!gzipBody) return yield* Effect.die(new Error("Gzip event response has no body"))
+    const gzipReader = gzipBody.getReader()
+    yield* Effect.promise(() => readUntil(gzipReader, "server.connected"))
+    yield* server.updateAvailable("2.0.1")
+    yield* Effect.promise(() => readUntil(gzipReader, "installation.update-available"))
+    yield* Effect.promise(() => gzipReader.cancel())
+
+    yield* Effect.forEach(["gzip;q=0", "*"], (acceptEncoding) =>
+      Effect.gen(function* () {
+        const plainEvent = yield* Effect.promise(() =>
+          fetch(new URL("/api/event", HttpServer.formatAddress(server.address)), {
+            headers: {
+              "accept-encoding": acceptEncoding,
+              authorization: `Basic ${btoa("opencode:secret")}`,
+            },
+          }),
+        )
+        expect(plainEvent.status).toBe(200)
+        expect(plainEvent.headers.get("content-encoding")).toBeNull()
+        expect(plainEvent.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
+        const plainBody = plainEvent.body
+        if (!plainBody) return yield* Effect.die(new Error("Plain event response has no body"))
+        const plainReader = plainBody.getReader()
+        yield* Effect.promise(() => readUntil(plainReader, "server.connected"))
+        yield* Effect.promise(() => plainReader.cancel())
+      }),
+    )
 
     const missing = yield* Effect.promise(() =>
       fetch(new URL("/missing", HttpServer.formatAddress(server.address)), {
