@@ -36,6 +36,7 @@ pub(super) fn render_row(
     s: &App,
     p: &Pal,
     r: &Row,
+    selected: bool,
     next_depth: Option<usize>,
     pos: usize,
     size: usize,
@@ -47,9 +48,9 @@ pub(super) fn render_row(
     fly: bool,
 ) -> El {
     let el = match r {
-        Row::Draft(d) => render_draft_row(s, p, d, pos, size),
+        Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size),
         Row::Session(sr) => {
-            let row_el = render_session_row(s, p, sr, next_depth, pos, size, shown, servers, under_project, under_server, actions);
+            let row_el = render_session_row(s, p, sr, selected, next_depth, pos, size, shown, servers, under_project, under_server, actions);
             if sr.more.is_empty() {
                 row_el
             } else {
@@ -77,10 +78,12 @@ pub(super) fn render_row(
     el.matched(["nav-fly-", r.uid()].concat()).matched_crop().matched_motion(GrowthSpec::default().spring)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_section_rows(
     s: &App,
     p: &Pal,
     sec: &Section,
+    selected: Option<&str>,
     shown: Shown,
     servers: &[NavServer],
     actions: &[RowAction],
@@ -95,7 +98,8 @@ pub(super) fn render_section_rows(
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        let row_el = render_row(s, p, r, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, !relocated.contains(r.uid()));
+        let row_selected = selected == Some(r.selection_key());
+        let row_el = render_row(s, p, r, row_selected, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, !relocated.contains(r.uid()));
         list = list.child(slot(el().key(["nav-slot-", r.uid()].concat()).w_full().child(row_el)));
     }
     list
@@ -109,10 +113,10 @@ pub(super) fn slot(wrap: El) -> El {
     wrap.fold_glide(GrowthSpec::default().spring)
 }
 
-fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
+fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, size: usize) -> El {
     // Keep the fixed-height wrapper on both selected and inactive rows so `nav-draft-{id}` keeps one path.
     let wrap = col().key(format!("nav-draft-wrap-{}", d.draft.id)).w_full().h(28.0);
-    if d.selected
+    if selected
         && !s.settings_open()
         && let Some(slot) = s.kernel.slots.try_untracked(&crate::view::COMPOSER_EDITOR_REGION)
     {
@@ -126,7 +130,7 @@ fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, pos: usize, size: usize) -> 
         });
     }
     let title = crate::tabs::draft_title(Some(&d.draft.preview));
-    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, d.selected, pos, size))
+    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, selected, pos, size))
 }
 
 fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
@@ -237,6 +241,7 @@ fn render_session_row(
     s: &App,
     p: &Pal,
     sr: &SessionRow,
+    selected: bool,
     next_depth: Option<usize>,
     pos: usize,
     size: usize,
@@ -255,7 +260,7 @@ fn render_session_row(
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
     let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
-    let has_draft = crate::view::sidebar::pins::session_has_draft(s, &info.server, &info.id, sr.selected);
+    let has_draft = crate::view::sidebar::pins::session_has_draft(s, &info.server, &info.id, selected);
     let sel_key = format!("nav:{}", sr.session.key);
     let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
     let hover_none = session_view::style::hover_none();
@@ -288,7 +293,7 @@ fn render_session_row(
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
-            (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
+            (sr.status, sr.depth, sr.subagents, sr.pinned, selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
             (design, actions, server_label.as_deref(), age_label.as_deref()),
@@ -322,7 +327,7 @@ fn render_session_row(
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
         let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
-        let highlighted = sr.selected || multi_selected;
+        let highlighted = selected || multi_selected;
         // As side tabs: the text colour while current, faint otherwise; unread a step brighter.
         let unread = sr.status == Status::Unread;
         let title_color = match () {
@@ -400,7 +405,7 @@ fn render_session_row(
             .key(row_key.clone())
             .role("button")
             .label(title)
-            .focus_selected(sr.selected)
+            .focus_selected(selected)
             .position_in_set(pos, size)
             .w_full()
             .min_h(h)

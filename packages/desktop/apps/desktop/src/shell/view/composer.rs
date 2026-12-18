@@ -60,6 +60,18 @@ fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
     }
 }
 
+/// Checks whether `id` is currently editing a queued prompt without reading `&*app.route`.
+#[inline]
+pub(super) fn queue_editing_for_session(app: &App, id: &str) -> bool {
+    app.kernel
+        .slots
+        .get(&crate::queue::QUEUE_OPS)
+        .for_server(app.checkout.active_untracked())
+        .get(id)
+        .and_then(|q| q.editing())
+        .is_some()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
 
@@ -411,9 +423,19 @@ impl ComposerHost for App {
         chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return Vec::new();
+        }
         crate::session::composer::secrets::chips(self, p)
     }
     fn composer_secret_editor(&self, p: &Pal) -> Option<El> {
+        if attach_queue_untracked()
+            && self.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS) == 0
+        {
+            return None;
+        }
         crate::session::composer::secrets::bar_view(self, p)
     }
     fn composer_has_extra_payload(&self) -> bool {
@@ -449,7 +471,11 @@ impl ComposerHost for App {
         matches!(*rune::Tracked::untracked(&self.route), Route::Session { .. })
     }
     fn composer_editing(&self) -> bool {
-        self.queue_editing().is_some()
+        if attach_queue_untracked() {
+            matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if queue_editing_for_session(self, id))
+        } else {
+            self.queue_editing().is_some()
+        }
     }
     fn composer_face(&self, p: &Pal) -> Option<Vec<El>> {
         session_view::dock::face(self, p)

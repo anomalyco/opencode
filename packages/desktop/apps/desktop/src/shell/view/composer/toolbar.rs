@@ -176,7 +176,7 @@ impl ToolbarModelMeta {
 /// The leading items and spacer (`room`) before the trailing cluster in the bar under the editor,
 /// cached inside its own `region_with`.
 pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
-    let editing_ready = s.queue_editing().is_some() && session_view::composer::ready(s);
+    let editing_ready = super::ComposerHost::composer_editing(s) && session_view::composer::ready(s);
     let app_ptr = std::ptr::from_ref(s) as usize;
     let meta = PENDING_META
         .with_borrow_mut(|slot| {
