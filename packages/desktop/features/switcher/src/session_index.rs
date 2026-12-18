@@ -34,6 +34,35 @@ pub fn parse_session_id(text: &str) -> Option<&str> {
     None
 }
 
+/// Per-id entries from `Switcher::loaded` keeping only the strictly increasing `updated`
+/// prefix-maxima in original slice order. Any later duplicate with `updated <= prev.updated`
+/// can never win `sw.loaded.iter().find(|x| x.id == s.id && x.updated >= s.updated)`, so
+/// `partition_point` reproduces that scan exactly without allocating in the unique-id case.
+enum LoadedSlot<'a> {
+    One(&'a SessionInfo),
+    Many(Vec<&'a SessionInfo>),
+}
+
+impl<'a> LoadedSlot<'a> {
+    fn push(&mut self, s: &'a SessionInfo) {
+        match self {
+            Self::One(first) if s.updated > first.updated => {
+                let prev = *first;
+                *self = Self::Many(vec![prev, s]);
+            }
+            Self::Many(list) if list.last().is_none_or(|last| s.updated > last.updated) => list.push(s),
+            Self::One(_) | Self::Many(_) => {}
+        }
+    }
+
+    fn first_at_least(&self, updated: i64) -> Option<&'a SessionInfo> {
+        match self {
+            Self::One(first) => (first.updated >= updated).then_some(*first),
+            Self::Many(list) => list.get(list.partition_point(|x| x.updated < updated)).copied(),
+        }
+    }
+}
+
 /// The palette's sessions for `q`: the loaded roots from the shared index
 /// (`search_index`), and the sessions the server found that aren't loaded, in one
 /// order (score, then newest); a session in both shows its newer copy. `listed`: which of them,
@@ -50,18 +79,18 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         Listed::Both => Scope::Sessions,
     };
     let cached_hits = search_index::find_sessions_cached(host, scope, q, limit);
-    let mut loaded_by_id: HashMap<&str, &SessionInfo> = HashMap::new();
+    let mut loaded_by_id: HashMap<&str, LoadedSlot<'_>> = HashMap::new();
     if !cached_hits.is_empty() && !sw.loaded.is_empty() {
         loaded_by_id.reserve(sw.loaded.len());
         for s in &sw.loaded {
-            loaded_by_id.entry(s.id.as_str()).or_insert(s);
+            loaded_by_id.entry(s.id.as_str()).and_modify(|slot| slot.push(s)).or_insert(LoadedSlot::One(s));
         }
     }
     let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::with_capacity(cached_hits.len());
     let mut hit_ids: HashSet<&str> = HashSet::with_capacity(cached_hits.len());
     for (score, updated, id) in cached_hits.iter() {
         let Some(s) = search_index::search_session(host, id) else { continue };
-        let s = loaded_by_id.get(s.id.as_str()).copied().filter(|x| x.updated >= s.updated).unwrap_or(s);
+        let s = loaded_by_id.get(s.id.as_str()).and_then(|slot| slot.first_at_least(s.updated)).unwrap_or(s);
         // The newer copy may be listed otherwise now (unarchived from its row, or archived).
         if !titles && !listed.has(s.is_archived()) {
             continue;
