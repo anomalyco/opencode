@@ -85,8 +85,11 @@ fn pane_enter_target(
     pane: SessionPane,
 ) -> Option<(PanelRegistration, String)> {
     let r = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(sid) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let act_key = r.pane_active(pane, stored)?;
     if shown_new_tab(host, sid, pane, Some(act_key.as_str())).is_some() {
         return None;
@@ -217,8 +220,11 @@ pub fn open_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane) -> String
     };
     host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);
     let over = resolve_side_region(host).and_then(|reg| {
-        let empty = SessionTabs::default();
-        let stored = host.side().sessions.get(&sid).map_or(&empty, |s| &s.tab_state.tabs);
+        let stored = if let Some(s) = host.side().sessions.get(&sid) {
+            &s.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         reg.pane_active(pane, stored)
     });
     let shared = host.shared_side_panel();
