@@ -11,33 +11,9 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation};
 use crate::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString,
-    StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
-    strict_drain_seq, strict_map,
+    StrictLenientU64, StrictSeq, StrictStringItem, strict_map,
 };
 use crate::model::{EnvSecretScope, SecretRequestMeta};
-
-struct NonEmptySeq(bool);
-
-impl<'de> Deserialize<'de> for NonEmptySeq {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(NonEmptySeq, NonEmptySeq(false));
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<NonEmptySeq, A::Error> {
-                strict_drain_map(map)?;
-                Ok(NonEmptySeq(false))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NonEmptySeq, A::Error> {
-                let non_empty = seq.next_element::<StrictIgnored>()?.is_some();
-                if non_empty {
-                    strict_drain_seq(seq)?;
-                }
-                Ok(NonEmptySeq(non_empty))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // `/api/session/:id/permission`
@@ -159,7 +135,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
     let mut resources = Vec::new();
     let mut message = String::new();
     let mut meta = PermissionMeta::default();
-    let mut can_save = false;
+    let mut save = Vec::new();
 
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
@@ -169,7 +145,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
             "resources" => resources = map.next_value::<StrictSeq<StrictStringItem>>()?.0,
             "message" => message = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "metadata" => meta = map.next_value::<PermissionMeta>()?,
-            "save" => can_save = map.next_value::<NonEmptySeq>()?.0,
+            "save" => save = map.next_value::<StrictSeq<StrictStringItem>>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -186,7 +162,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
         resources,
         message,
         input: meta.input,
-        can_save,
+        save,
         automation: meta.automation.filter(|_| meta.unattended).map(|name| {
             PermissionAutomation {
                 name,
