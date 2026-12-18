@@ -1,9 +1,10 @@
 //! Experimental write-only environment secret metadata and name helpers
 //! (`packages/schema/src/env-secret.ts`, `packages/app/src/secrets/name.ts`, `opencode#68325`).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use rustc_hash::FxHashMap;
 use serde::de::MapAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -254,19 +255,25 @@ pub fn parse_attached_secrets(metadata: &Value) -> Vec<AttachedSecret> {
         .collect()
 }
 
-static USER_SECRETS_STORE: OnceLock<Mutex<HashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
+static USER_SECRETS_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[AttachedSecret]>>>> = OnceLock::new();
+static USER_SECRETS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_SECRETS: OnceLock<Arc<[AttachedSecret]>> = OnceLock::new();
 
-fn user_secrets_store() -> &'static Mutex<HashMap<String, Arc<[AttachedSecret]>>> {
+fn user_secrets_store() -> &'static RwLock<FxHashMap<String, Arc<[AttachedSecret]>>> {
     USER_SECRETS_STORE.get_or_init(Default::default)
 }
 
+fn empty_secrets() -> Arc<[AttachedSecret]> {
+    Arc::clone(EMPTY_SECRETS.get_or_init(|| Arc::from([])))
+}
+
 pub(crate) fn has_entries() -> bool {
-    USER_SECRETS_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+    USER_SECRETS_COUNT.load(Ordering::Acquire) > 0
 }
 
 pub(crate) fn store_bytes() -> usize {
     let Some(lock) = USER_SECRETS_STORE.get() else { return 0 };
-    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = lock.read().unwrap_or_else(PoisonError::into_inner);
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<String>() + size_of::<Arc<[AttachedSecret]>>() + 1);
@@ -285,27 +292,38 @@ pub(crate) fn store_bytes() -> usize {
 
 /// Attached secrets recorded in `metadata.secrets` for user message `id`.
 pub fn user_secrets(id: &str) -> Arc<[AttachedSecret]> {
+    if USER_SECRETS_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_secrets();
+    }
     user_secrets_store()
-        .lock()
+        .read()
         .unwrap_or_else(PoisonError::into_inner)
         .get(id)
         .cloned()
-        .unwrap_or_else(|| Arc::from([]))
+        .unwrap_or_else(empty_secrets)
 }
 
 /// Records attached secrets for user message `id` (removing any entry when empty).
 pub fn set_user_secrets(id: &str, secrets: Vec<AttachedSecret>) {
-    let mut store = user_secrets_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if secrets.is_empty() && USER_SECRETS_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = user_secrets_store().write().unwrap_or_else(PoisonError::into_inner);
     if secrets.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), Arc::from(secrets));
     }
+    USER_SECRETS_COUNT.store(store.len(), Ordering::Release);
 }
 
 pub(crate) fn retain_user_secrets(keep: &dyn Fn(&str) -> bool) {
-    let mut store = user_secrets_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if USER_SECRETS_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = user_secrets_store().write().unwrap_or_else(PoisonError::into_inner);
     store.retain(|id, _| keep(id));
+    USER_SECRETS_COUNT.store(store.len(), Ordering::Release);
     if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
         store.shrink_to_fit();
     }

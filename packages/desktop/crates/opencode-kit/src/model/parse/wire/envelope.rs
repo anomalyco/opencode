@@ -355,13 +355,11 @@ fn hydrate_user_message<'de>(
         );
         crate::mention::set_user_mentions(&id, mentions);
     }
-    if let Some(at) = time.created_opt() {
-        crate::mention::set_user_created(&id, at);
-    }
     if let Some(items) = path_refs {
         crate::mention::set_user_path_attachments(&id, items);
     }
-    if let Some(at) = time.created {
+    // `mention::user_created` shares `USER_CREATED_STORE` (filtering `> 0`), so write once.
+    if let Some(at) = time.created.or_else(|| time.created_opt().filter(|&at| at > 0)) {
         set_user_created(&id, at);
     }
 

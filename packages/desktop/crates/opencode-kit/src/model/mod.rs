@@ -3,8 +3,10 @@
 //! kept current by the same events `/api/event` streams.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 mod assistant;
@@ -303,10 +305,11 @@ pub(super) fn model_of(v: &Value) -> Option<Arc<ModelRef>> {
     (!m.id.is_empty() || !m.provider.is_empty()).then(|| intern_model(m))
 }
 
-pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<FxHashMap<String, i64>>> = OnceLock::new();
+static USER_CREATED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
-fn user_created_store() -> &'static Mutex<HashMap<String, i64>> { USER_CREATED_STORE.get_or_init(Default::default) }
+fn user_created_store() -> &'static Mutex<FxHashMap<String, i64>> { USER_CREATED_STORE.get_or_init(Default::default) }
 
 /// Whether any process-global user-message metadata store (`USER_FILES`, `USER_CREATED_STORE`,
 /// mentions/paths, comments, secrets, or inbox payloads) currently holds entries. Callers may
@@ -314,9 +317,7 @@ fn user_created_store() -> &'static Mutex<HashMap<String, i64>> { USER_CREATED_S
 /// directly.
 pub fn has_user_message_entries() -> bool {
     attachment::has_user_files()
-        || USER_CREATED_STORE
-            .get()
-            .is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        || USER_CREATED_COUNT.load(Ordering::Acquire) > 0
         || crate::mention::has_entries()
         || crate::quote::has_entries()
         || secret::has_entries()
@@ -329,10 +330,11 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
     let keep_live = |id: &str| keep(id) || cold_chunks::is_live_user_id(id);
     let evicted = attachment::retain_user_files_detached(&keep_live);
     let mut dropped = !evicted.is_empty();
-    {
+    if USER_CREATED_COUNT.load(Ordering::Acquire) > 0 {
         let mut created = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
         let before = created.len();
         created.retain(|id, _| keep_live(id));
+        USER_CREATED_COUNT.store(created.len(), Ordering::Release);
         if created.capacity() > created.len().saturating_mul(2).saturating_add(64) { created.shrink_to_fit(); }
         dropped |= created.len() != before;
     }
@@ -351,12 +353,19 @@ pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) { drop(retain_user_mess
 
 /// When user message `id` was sent (ms), once known: a reply's duration runs from it.
 pub fn user_created(id: &str) -> Option<i64> {
+    if USER_CREATED_COUNT.load(Ordering::Acquire) == 0 { return None; }
     user_created_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied()
 }
 
 /// Records when user message `id` was sent (ms).
 pub fn set_user_created(id: &str, at: i64) {
-    user_created_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), at);
+    let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(slot) = store.get_mut(id) {
+        *slot = at;
+        return;
+    }
+    store.insert(id.to_owned(), at);
+    USER_CREATED_COUNT.store(store.len(), Ordering::Release);
 }
 
 /// Seeds `id`'s send time (ms) from a preview without overwriting an existing entry.
@@ -364,6 +373,7 @@ pub(crate) fn restore_user_created(id: &str, at: i64) {
     let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
     if store.contains_key(id) { return; }
     store.insert(id.to_owned(), at);
+    USER_CREATED_COUNT.store(store.len(), Ordering::Release);
 }
 
 #[allow(clippy::large_enum_variant)]
