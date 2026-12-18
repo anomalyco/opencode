@@ -221,9 +221,11 @@ impl BrowserHost {
         self.cdp_response_order.clear();
         self.cancelled_cdp.clear();
         self.clear_cdp_events();
+        let profile = profile::for_spawn(self.profile_dir.as_deref());
         let sock = match installer::socket_path_or_fault(self.socket_override.as_deref()) {
             Ok(path) => path,
             Err(fault) => {
+                crate::engine_log::log(profile.as_deref(), &format!("browser socket rejected: {fault}"));
                 self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::LinkStatus {
                     generation,
                     status: EngineStatus::Failed(fault.into()),
@@ -231,7 +233,6 @@ impl BrowserHost {
                 return;
             }
         };
-        let profile = profile::for_spawn(self.profile_dir.as_deref());
         let mux_key = MuxKey::new(&sock, profile.as_deref());
         self.record_launched_extensions();
         let extension_args = self.startup_extension_args();
