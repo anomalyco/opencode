@@ -30,6 +30,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{Icon, TextEdit, Tx};
 
 pub use adapter::AutomationsFeature;
+#[cfg(any(target_arch = "wasm32", feature = "stories"))]
 pub(crate) use adapter::AUTOMATIONS;
 pub use host::{AutomationsHost, ListedServer, PollInputs, SharedCommand};
 use source::{BgResult, MutatePhase, Operation, ServerState};

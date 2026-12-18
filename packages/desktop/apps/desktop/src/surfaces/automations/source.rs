@@ -445,20 +445,33 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
 
     // Inspect untracked first so idle polls never bump the Tracked slot or allocate collections.
     let (unlisted_keys, drop_delete, drop_mutate, drop_edit, needs_item_mut) = {
+        let st = s.automations_untracked();
         let is_listed =
             |k: &ServerKey| listed.iter().any(|l| !l.signed_out && s.same_peer_key(&l.key, k));
-        let st = s.automations_untracked();
         let unlisted: Vec<ServerKey> =
             st.servers.keys().filter(|k| !is_listed(k)).cloned().collect();
+        let is_replaced_peer = |server: &ServerKey| {
+            listed.iter().filter(|l| !l.signed_out).any(|item| {
+                st.servers
+                    .get(&item.key)
+                    .and_then(|srv| srv.server.as_ref())
+                    .is_some_and(|cur| {
+                        cur.base != item.server.base
+                            || cur.auth_header() != item.server.auth_header()
+                    })
+                    && s.same_peer_key(server, &item.key)
+            })
+        };
+        let drop_server = |server: &ServerKey| !is_listed(server) || is_replaced_peer(server);
         let drop_delete = matches!(
             &st.delete_modal,
-            super::DeleteModal::Confirm { server, .. } if !is_listed(server)
+            super::DeleteModal::Confirm { server, .. } if drop_server(server)
         );
         let drop_mutate = matches!(
             &st.mutate,
-            MutatePhase::Pending { server, .. } if !is_listed(server)
+            MutatePhase::Pending { server, .. } if drop_server(server)
         );
-        let drop_edit = st.edit.server().is_some_and(|server| !is_listed(server));
+        let drop_edit = st.edit.server().is_some_and(drop_server);
         let needs_item_mut = unlisted.is_empty()
             && !drop_delete
             && !drop_mutate
@@ -482,7 +495,7 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
         !unlisted_keys.is_empty() || drop_delete || drop_mutate || drop_edit || needs_item_mut;
 
     let mut close_delete_overlay = false;
-    let (mut to_fetch, mut to_check_cmd, mut replaced_keys) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut to_fetch, mut to_check_cmd) = (Vec::new(), Vec::new());
     if needs_mut {
         let st = s.automations_mut();
         if !unlisted_keys.is_empty() {
@@ -519,7 +532,6 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
                 srv.commands.clear();
                 st.rows_version = st.rows_version.wrapping_add(1);
                 changed = true;
-                replaced_keys.push(item.key.clone());
             }
             if item.key == active_srv && let (Some(dir), Some(offer)) = (shared_dir, cached.as_ref())
                 && srv.commands.get(dir) != Some(offer)
@@ -535,32 +547,6 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
                 let token = ProbeToken::new();
                 srv.commands.insert(d.clone(), CmdOffer::Pending(token.clone()));
                 to_check_cmd.push((item.key.clone(), item.server.clone(), d, token));
-            }
-        }
-    }
-    if !replaced_keys.is_empty() {
-        let (clear_mut, clear_del, clear_ed) = {
-            let st = s.automations_untracked();
-            let was_replaced = |server: &ServerKey| {
-                replaced_keys.iter().any(|k| s.same_peer_key(server, k))
-            };
-            (
-                matches!(&st.mutate, MutatePhase::Pending { server, .. } if was_replaced(server)),
-                matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if was_replaced(server)),
-                st.edit.server().is_some_and(was_replaced),
-            )
-        };
-        if clear_mut || clear_del || clear_ed {
-            let st = s.automations_mut();
-            if clear_mut {
-                st.mutate = MutatePhase::Idle;
-            }
-            if clear_del {
-                st.delete_modal = super::DeleteModal::Closed;
-                close_delete_overlay = true;
-            }
-            if clear_ed {
-                st.edit = super::edit::Edit::Closed;
             }
         }
     }
