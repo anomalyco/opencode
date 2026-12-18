@@ -2,6 +2,7 @@
 //! reason to run the view again. Only an answer that turns plain code into a link is one.
 //! The same store holds a reply's media checks (`media.rs`), asked with their own resolver.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -132,9 +133,10 @@ impl Paths {
 
     fn reset_negative(
         &mut self,
-        clear_entry: impl Fn(&str) -> bool,
+        clear_entry: impl Fn(&str, &str, &str) -> bool,
         clear_parent: impl Fn(&str) -> bool,
     ) -> bool {
+        let (dir, home) = (self.directory.as_str(), self.home.as_str());
         let mut changed = self.missing_location_at.take().is_some();
         self.missing_parents.retain(|key, _| {
             if clear_parent(key) {
@@ -145,20 +147,24 @@ impl Paths {
                 true
             }
         });
-        self.entries.retain(|key, c| {
-            if matches!(c, Check::Answer { result: None, .. }) && clear_entry(key) {
+        let mut matched_checking = false;
+        self.entries.retain(|key, c| match c {
+            Check::Answer { result: None, .. } if clear_entry(key, dir, home) => {
                 self.bytes = self.bytes.saturating_sub(key.len());
                 changed = true;
                 false
-            } else {
+            }
+            Check::Checking { .. } if !changed && !matched_checking => {
+                matched_checking = clear_entry(key, dir, home);
                 true
             }
+            _ => true,
         });
         if changed {
             self.rev = self.rev.wrapping_add(1);
             self.dirty = true;
         }
-        if changed || self.entries.values().any(|c| matches!(c, Check::Checking { .. })) {
+        if changed || matched_checking {
             self.neg_gen = self.neg_gen.wrapping_add(1);
         }
         changed
@@ -196,21 +202,70 @@ fn answer_bytes(sid: &str, entries: &Vec<AnswerEntry>, missing_parents: &Vec<Str
     missing_parents.iter().fold(with_entries, |acc, p| acc.saturating_add(p.capacity()))
 }
 
-fn code_may_match_created(code: &str, rel_cmp: &str, fold: bool) -> bool {
+struct CreatedPath<'a> {
+    rel_cmp: &'a str,
+    rel: &'a str,
+    file: &'a str,
+    fold: bool,
+}
+
+fn normalize_slashes(s: &str) -> Cow<'_, str> {
+    if s.contains('\\') { Cow::Owned(s.replace('\\', "/")) } else { Cow::Borrowed(s) }
+}
+
+fn expand_tilde<'a>(norm: &'a str, home: &str) -> Option<Cow<'a, str>> {
+    let Some(rest) = norm.strip_prefix("~/").or((norm == "~").then_some("")) else {
+        return Some(Cow::Borrowed(norm));
+    };
+    if home.is_empty() {
+        return None;
+    }
+    let home_norm = normalize_slashes(home);
+    let base = home_norm.trim_end_matches('/');
+    let expanded = if rest.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}/{rest}")
+    };
+    if expanded.is_empty()
+        || expanded.starts_with('~')
+        || expanded.starts_with("//")
+        || browser_policy::is_raw_unc_href(&expanded)
+        || (!is_absolute_link(&expanded) && opencode_kit::path::is_absolute(&expanded))
+    {
+        return None;
+    }
+    Some(Cow::Owned(expanded))
+}
+
+fn code_may_match_created(code: &str, created: &CreatedPath<'_>, directory: &str, home: &str) -> bool {
     let (raw, _) = file_link(code);
-    let trimmed = raw.replace('\\', "/");
+    let trimmed = normalize_slashes(&raw);
     let norm = trimmed.trim_end_matches('/');
-    if norm.is_empty() || norm.starts_with("~/") || norm == "~" || is_absolute_link(norm) {
-        return true;
+    if norm.is_empty() {
+        return false;
+    }
+    if norm.starts_with("~/") || norm == "~" || is_absolute_link(norm) {
+        let Some(target) = expand_tilde(norm, home) else {
+            return false;
+        };
+        if opencode_kit::path::is_absolute(created.file) {
+            return opencode_kit::path::contains(&target, created.file);
+        }
+        if opencode_kit::path::is_absolute(directory) {
+            let abs = opencode_kit::path::absolute(directory, created.rel);
+            return opencode_kit::path::contains(&target, &abs);
+        }
+        return false;
     }
     let stripped = strip_parent_prefix(norm);
     let matches_norm = |n: &str| {
         !n.is_empty()
-            && (rel_cmp == n
-                || rel_cmp.strip_prefix(n).is_some_and(|r| r.starts_with('/'))
-                || rel_cmp.strip_suffix(n).is_some_and(|l| l.ends_with('/')))
+            && (created.rel_cmp == n
+                || created.rel_cmp.strip_prefix(n).is_some_and(|r| r.starts_with('/'))
+                || created.rel_cmp.strip_suffix(n).is_some_and(|l| l.ends_with('/')))
     };
-    if fold {
+    if created.fold && stripped.bytes().any(|b| b.is_ascii_uppercase()) {
         matches_norm(&stripped.to_ascii_lowercase())
     } else {
         matches_norm(stripped)
@@ -272,7 +327,7 @@ impl Replies {
             {
                 continue;
             }
-            if paths.reset_negative(|_| true, |_| true) && shown == Some(sid.as_str()) {
+            if paths.reset_negative(|_, _, _| true, |_| true) && shown == Some(sid.as_str()) {
                 shown_changed = true;
             }
         }
@@ -306,10 +361,12 @@ impl Replies {
                 continue;
             }
             let fold = opencode_kit::path::windows(&paths.directory);
-            let rel_cmp = if fold { rel.to_ascii_lowercase() } else { rel };
+            let rel_cmp: Cow<'_, str> =
+                if fold { Cow::Owned(rel.to_ascii_lowercase()) } else { Cow::Borrowed(&rel) };
+            let created = CreatedPath { rel_cmp: &rel_cmp, rel: &rel, file, fold };
             if paths.reset_negative(
-                |code| code_may_match_created(code, &rel_cmp, fold),
-                |parent| rel_cmp == parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/')),
+                |code, dir, home| code_may_match_created(code, &created, dir, home),
+                |parent| *rel_cmp == *parent || rel_cmp.strip_prefix(parent).is_some_and(|r| r.starts_with('/')),
             ) && shown == Some(sid.as_str())
             {
                 shown_changed = true;

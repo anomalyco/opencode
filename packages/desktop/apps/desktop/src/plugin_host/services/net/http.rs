@@ -12,6 +12,8 @@ use super::super::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, map, j
 const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
 const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_arch = "wasm32"))]
+const POOL_IDLE_AGE: Duration = Duration::from_secs(15);
 const MIN_HTTP_TIMEOUT_S: f64 = 0.1;
 const MAX_HTTP_TIMEOUT_S: f64 = 3600.0;
 
@@ -69,6 +71,10 @@ fn pooled_agent(url: &str) -> &'static ureq::Agent {
         LOOPBACK_HTTP.get_or_init(|| {
             net_trust::build_agent(
                 net_trust::with_external_buffers(net_trust::agent_config_for("http://127.0.0.1"))
+                    .max_idle_connections(1)
+                    .max_idle_connections_per_host(1)
+                    .max_idle_age(POOL_IDLE_AGE)
+                    .timeout_global(Some(DEFAULT_HTTP_TIMEOUT))
                     .proxy(None)
                     .http_status_as_error(false)
                     .build(),
@@ -78,6 +84,10 @@ fn pooled_agent(url: &str) -> &'static ureq::Agent {
         LOOPBACK_HTTPS.get_or_init(|| {
             net_trust::build_agent(
                 net_trust::with_external_buffers(net_trust::agent_config())
+                    .max_idle_connections(1)
+                    .max_idle_connections_per_host(1)
+                    .max_idle_age(POOL_IDLE_AGE)
+                    .timeout_global(Some(DEFAULT_HTTP_TIMEOUT))
                     .proxy(None)
                     .http_status_as_error(false)
                     .build(),
@@ -87,6 +97,10 @@ fn pooled_agent(url: &str) -> &'static ureq::Agent {
         EXTERNAL.get_or_init(|| {
             net_trust::build_agent(
                 net_trust::with_external_buffers(net_trust::agent_config())
+                    .max_idle_connections(2)
+                    .max_idle_connections_per_host(2)
+                    .max_idle_age(POOL_IDLE_AGE)
+                    .timeout_global(Some(DEFAULT_HTTP_TIMEOUT))
                     .http_status_as_error(false)
                     .build(),
             )
@@ -155,7 +169,11 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let req = agent.configure_request(req).timeout_global(Some(timeout)).build();
+            let req = if timeout == DEFAULT_HTTP_TIMEOUT {
+                req
+            } else {
+                agent.configure_request(req).timeout_global(Some(timeout)).build()
+            };
             Ok(agent.run(req))
         }
     }
