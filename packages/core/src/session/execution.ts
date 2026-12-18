@@ -43,8 +43,9 @@ export interface Interface {
   readonly poke: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /**
    * Interrupt active work owned by this process, silencing its doorbell even when idle. Nothing
-   * revives afterwards unless `resume` finds steering work to pick up. Resolves once the interruption is
-   * accepted; cleanup settles asynchronously in the execution fiber. Returns whether an active
+   * revives afterwards unless `resume` finds control work to continue and rings the doorbell; once
+   * rung, queued prompts drain in normal order after that work finishes. Resolves once the interruption
+   * is accepted; cleanup settles asynchronously in the execution fiber. Returns whether an active
    * execution was interrupted. Compose with `awaitIdle` when settlement matters.
    */
   readonly interrupt: (
@@ -122,9 +123,15 @@ export const layer = Layer.effect(
     // stop: it rolls back and publishes nothing.
     // A start that a stop overtook (`live` is false) takes nothing: the doorbell belongs to the
     // stop, and settlement reads it for any successor.
-    const claimOnCommit = (sessionID: SessionSchema.ID, force: boolean, live: () => boolean) => ({
+    const claimOnCommit = (sessionID: SessionSchema.ID, force: boolean, live: () => boolean, continued: boolean) => ({
       commit: () =>
         Effect.gen(function* () {
+          // Continuing an interrupted turn keeps any doorbell admitted after the crash so a failed
+          // Continue does not strand queued work behind a parked prompt.
+          if (continued) {
+            yield* store.claim(sessionID)
+            return
+          }
           if (!live()) {
             if (!force) return yield* Effect.fail(new Silenced())
             yield* store.claim(sessionID)
@@ -188,13 +195,12 @@ export const layer = Layer.effect(
     )
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
-    // Stops a running execution as a user's stop, silencing its doorbell without resuming steering.
+    // Stops a running execution as a user's stop, silencing its doorbell without resuming control work.
     const stop = (sessionID: SessionSchema.ID, reason: InterruptReason) =>
       db
         .transaction(() =>
           Effect.gen(function* () {
             yield* SessionDoorbell.silence(db, sessionID)
-            if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
             return yield* coordinator.interrupt(sessionID, reason)
           }),
         )
@@ -248,13 +254,13 @@ export const layer = Layer.effect(
             )
             .pipe(Effect.orDie),
       },
-      started: (sessionID, force, live) =>
+      started: (sessionID, force, live, continued) =>
         Effect.gen(function* () {
           // Bind before the started publication yields to SQLite so a cancel arriving during
           // that window still matches this generation.
           const before = yield* jobs.currentGeneration(sessionID)
           const event = yield* bus
-            .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, live))
+            .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, live, continued))
             .pipe(Effect.catchTag("Silenced", () => Effect.succeed(undefined)))
           if (event === undefined) return "silenced" as const
           const bound = before?.running ? before : yield* jobs.currentGeneration(sessionID)
@@ -272,7 +278,7 @@ export const layer = Layer.effect(
           const reach = SessionRunner.reach(at, true, "input")
           const before = yield* SessionInbox.boundary(db, sessionID, reach)
           const exit = yield* drain(sessionID, at).pipe(Effect.exit)
-          if (Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)) {
+          if (Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)) {
             // A failed drain that consumed work can leave a control item or a queued prompt behind
             // with no ring of its own, so settlement would end the busy period and strand it. Ring
             // for it; an untouched head would only repeat what just failed. Serialized with stop
@@ -344,19 +350,16 @@ export const layer = Layer.effect(
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
-          // The user stops the doorbell along with the current execution, so work recorded before
-          // the stop never revives the Session and later work rings afresh.
-          const interrupted = yield* stop(sessionID, "user")
-          if (!options?.resume) return interrupted
-          // `resume` keeps steering input and between-turn control work from the interrupted intent
-          // ringing. Queued next-turn prompts stay parked: a control boundary cannot see past one.
-          const resumable = yield* db
+          const { interrupted, resumable } = yield* db
             .transaction(() =>
               Effect.gen(function* () {
-                const next = yield* SessionInbox.boundary(db, sessionID, "control")
-                if (next._tag !== "Control" && next._tag !== "Promote") return false
-                yield* SessionDoorbell.ring(db, sessionID)
-                return true
+                // `resume` checks the control boundary to decide whether to ring. Once rung, the
+                // boolean doorbell drains queued prompts in order after the control work finishes.
+                const next = options?.resume ? yield* SessionInbox.boundary(db, sessionID, "control") : undefined
+                const resumable = next?._tag === "Control" || next?._tag === "Promote"
+                yield* SessionDoorbell.silence(db, sessionID)
+                if (resumable) yield* SessionDoorbell.ring(db, sessionID)
+                return { interrupted: yield* coordinator.interrupt(sessionID, "user"), resumable }
               }),
             )
             .pipe(Effect.orDie)

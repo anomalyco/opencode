@@ -84,7 +84,7 @@ export const claimAndTake = Effect.fnUntraced(function* (
 ) {
   const taken = yield* db
     .update(SessionTable)
-    .set({ time_suspended: time, doorbell: false, ...pinned })
+    .set({ time_suspended: sql`coalesce(${SessionTable.time_suspended}, ${time})`, doorbell: false, ...pinned })
     .where(ringing(sessionID))
     .returning({ id: SessionTable.id })
     .get()

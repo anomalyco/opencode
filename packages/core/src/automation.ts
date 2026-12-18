@@ -997,7 +997,7 @@ const layer = Layer.effect(
       .from(AutomationTable)
       .innerJoin(SessionInboxTable, eq(SessionInboxTable.id, AutomationTable.last_message_id))
       .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
-      .where(isNull(SessionTable.revert))
+      .where(and(isNull(SessionTable.revert), isNull(SessionTable.time_suspended)))
       .all()
       .pipe(
         Effect.orDie,

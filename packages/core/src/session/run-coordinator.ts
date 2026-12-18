@@ -70,6 +70,7 @@ type Execution<E, Reason> = {
   readonly done: Deferred.Deferred<void, E>
   owner?: Fiber.Fiber<void>
   stopping: boolean
+  silenced: boolean
   interruptionReason?: Reason
   recheck: boolean
   interruptEpoch: number
@@ -93,7 +94,7 @@ export const make = <Key, E, Reason = never>(options: {
    * must take the doorbell: return `true`, or `"silenced"` when it no longer rings. Once `live`
    * is false an interrupt overtook the start, and the doorbell belongs to it: take nothing.
    */
-  readonly started?: (key: Key, force: boolean, live: () => boolean) => Effect.Effect<Started>
+  readonly started?: (key: Key, force: boolean, live: () => boolean, continued: boolean) => Effect.Effect<Started>
   /**
    * Runs in the execution fiber for every exit of an execution that drained, including
    * interruption, after the final drain and before the execution settles (waiters resolve after
@@ -136,20 +137,27 @@ export const make = <Key, E, Reason = never>(options: {
         Effect.andThen(
           Effect.suspend(() => {
             if (execution.stopping) return Effect.void
-            return doorbell.take(key, () => !execution.stopping).pipe(
-              Effect.flatMap((next) => {
-                // A doorbell taken just before a stop belongs to the stopped intent.
-                if (execution.stopping || !next) return Effect.void
-                // Trampoline so drains that complete synchronously cannot grow the stack.
-                return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false, false)))
-              }),
-            )
+            return doorbell
+              .take(key, () => !execution.stopping)
+              .pipe(
+                Effect.flatMap((next) => {
+                  // A doorbell taken just before a stop belongs to the stopped intent.
+                  if (execution.stopping || !next) return Effect.void
+                  // Trampoline so drains that complete synchronously cannot grow the stack.
+                  return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false, false)))
+                }),
+              )
           }),
         ),
       )
 
-    const begin = (key: Key, execution: Execution<E, Reason>, force: boolean): Effect.Effect<boolean> =>
-      (options.started?.(key, force, () => !execution.stopping) ?? Effect.succeed<Started>(undefined)).pipe(
+    const begin = (
+      key: Key,
+      execution: Execution<E, Reason>,
+      force: boolean,
+      continued: boolean,
+    ): Effect.Effect<boolean> =>
+      (options.started?.(key, force, () => !execution.stopping, continued) ?? Effect.succeed<Started>(undefined)).pipe(
         Effect.flatMap((started): Effect.Effect<boolean> => {
           if (started === "silenced" || started === false) return Effect.succeed(false)
           if (started === true) return Effect.succeed(true)
@@ -162,6 +170,7 @@ export const make = <Key, E, Reason = never>(options: {
       const execution: Execution<E, Reason> = {
         done: Deferred.makeUnsafe<void, E>(),
         stopping: false,
+        silenced: false,
         recheck: false,
         interruptEpoch: 0,
       }
@@ -179,10 +188,14 @@ export const make = <Key, E, Reason = never>(options: {
         Effect.uninterruptibleMask((restore) =>
           Effect.yieldNow.pipe(
             Effect.andThen(
-              begin(key, execution, force).pipe(
+              begin(key, execution, force, continued).pipe(
                 Effect.flatMap((started) => {
-                  // Silenced by an interrupt: let it land so waiters see the interrupt exit.
-                  if (!started) return execution.stopping ? restore(Effect.void) : Effect.void
+                  // Silenced by an interrupt: let it land so waiters see the interrupt exit. Otherwise a
+                  // stop silenced the doorbell, so joiners re-enter run after this execution settles.
+                  if (!started) {
+                    if (!execution.stopping) execution.silenced = true
+                    return execution.stopping ? restore(Effect.void) : Effect.void
+                  }
                   return restore(loop(key, execution, force, continued)).pipe(
                     Effect.onExit((exit) =>
                       Effect.sync(() => {
@@ -272,7 +285,9 @@ export const make = <Key, E, Reason = never>(options: {
           // successor a late doorbell starts.
           if (execution.stopping || execution.owner === undefined)
             return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
-          return Deferred.await(execution.done)
+          return Deferred.await(execution.done).pipe(
+            Effect.flatMap(() => (execution.silenced ? run(key, runOptions) : Effect.void)),
+          )
         }
         return Deferred.await(start(key, true, runOptions?.continued).done)
       })

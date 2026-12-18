@@ -381,7 +381,9 @@ describe("SessionExecution lifecycle", () => {
       )
       yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
       yield* Context.get(restarted, SessionExecution.Service).awaitIdle(parent)
-      expect(drained).toEqual([parent])
+      // The recovered report rang the doorbell while the parent was suspended; continuing its
+      // interrupted turn keeps that doorbell, so a follow-up drain takes it.
+      expect(drained).toEqual([parent, parent])
       expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
         { payload: { text: expect.stringContaining("Subagent cancelled"), metadata: { state: "cancelled" } } },
       ])
@@ -2347,7 +2349,9 @@ describe("SessionRestart background recovery", () => {
         expect(yield* restarted.pendingBackground).toEqual([])
         yield* restart.resumeSuspendedSessions
         yield* execution.awaitIdle(parent)
-        expect(drained).toHaveLength(resumeAttempts < 2 ? 1 : 0)
+        // A resumed turn preserves a doorbell rung by reports recovered while suspended, so its
+        // successful follow-up drain takes it once more.
+        expect(drained).toHaveLength(resumeAttempts < 2 ? 2 : 0)
       }),
     )
   }
@@ -2608,6 +2612,33 @@ describe("SessionDoorbell", () => {
     }),
   )
 
+  it.effect("a failed continued drain keeps a queued prompt ringing and starts a successor", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_failed_continue_ringing")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now(), doorbell: true })
+      yield* seedInbox(database, sessionID, ["queue"])
+      const failure = new AIError({
+        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
+      })
+      const drains: Array<SessionRunner.Position | undefined> = []
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.suspend(() => {
+          drains.push(input.at)
+          return drains.length === 1 ? Effect.fail(failure) : Effect.void
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore)
+      yield* execution.awaitIdle(sessionID)
+      expect(drains).toEqual([
+        { _tag: "Continue", step: 1 },
+        { _tag: "Fresh", forced: false },
+      ])
+      expect(yield* doorbell(database, sessionID)).toBe(false)
+    }),
+  )
+
   it.effect("queueing an item does not add a drain to an active execution", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -2704,7 +2735,7 @@ describe("SessionDoorbell", () => {
 })
 
 describe("SessionExecution interrupt continuation", () => {
-  it.effect("resumes only steering input after an interrupt with continue", () =>
+  it.effect("resumes input after an interrupt with continue", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const sessionID = Session.ID.make("ses_continue_steer")

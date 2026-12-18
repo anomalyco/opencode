@@ -1431,6 +1431,7 @@ export const layer = (options?: Options) =>
               if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
               if (!active.has(recovery.childSessionID) && !children.has(recovery.childSessionID)) {
                 yield* SessionDoorbell.abandon(db, recovery.childSessionID)
+                yield* cleanupDeadWorker(recovery.childSessionID)
                 suspended.delete(recovery.childSessionID)
               }
             }
