@@ -1834,6 +1834,65 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.live("keeps saved state while an older interpreter is busy, then resets once the oversized REPL is idle", () =>
+    Effect.gen(function* () {
+      const fx = yield* setupDb
+      const sid = Session.ID.make("ses_persist_size_cap_busy")
+      yield* fx.insertSession(sid)
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<string>()
+      const rt = makeToolRuntime({
+        wait: Tool.make({
+          description: "wait",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: Tool.idempotent(() => Effect.promise(() => (entered.resolve(), gate.promise))),
+        }),
+      })
+      const run = (runID: string, code: string) =>
+        fx.repl
+          .program({
+            db: fx.db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+      yield* run("c1", `const big = "x".repeat(${BIG}); big.length`)
+      yield* run("c2", "1")
+      const blob = (yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie))[0]
+      if (blob === undefined) throw new Error("expected an unloaded REPL blob")
+
+      // An older interpreter keeps running across the reset and may still fault in the saved blob.
+      const blocked = yield* run("blocked", "await tools.wait({})").pipe(Effect.forkChild)
+      yield* Effect.promise(() => entered.promise)
+      fx.repl.forget(sid)
+      yield* fx.db
+        .update(CodeModeReplBlobTable)
+        .set({ bytes: CodeModeRepl.MAX_PERSISTED_BYTES + 1 })
+        .where(eq(CodeModeReplBlobTable.hash, blob.hash))
+        .run()
+        .pipe(Effect.orDie)
+
+      expect(yield* run("c3", "const next = 3; next")).toMatchObject({ ok: true, value: 3 })
+      expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(1)
+      expect(fx.repl.isWarm(sid)).toBe(true)
+
+      gate.resolve("ok")
+      yield* Fiber.join(blocked)
+      expect(yield* run("c4", "next + 1")).toMatchObject({ ok: true, value: 4 })
+      expect(yield* fx.db.select().from(CodeModeReplSessionTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(yield* fx.db.select().from(CodeModeReplBlobTable).all().pipe(Effect.orDie)).toHaveLength(0)
+      expect(fx.repl.isWarm(sid)).toBe(false)
+      expect(yield* fx.repl.isEmpty(fx.db, sid, "full:plain")).toBe(true)
+    }).pipe(Effect.scoped),
+  )
   it.live("sweep preserves blobs shared with a fork until the last reference is pruned", () =>
     Effect.gen(function* () {
       const fx = yield* setupDb

@@ -121,8 +121,6 @@ interface WarmEntry {
   epoch: number
   dirty: boolean
   persisted: boolean
-  /** Persistence is disabled for this warm entry after an oversized snapshot, while another live entry owns the session. */
-  persistenceDisabled: boolean
   /** Started in place of state that could not be kept, so the session must still be told its REPL is empty. */
   replaced: boolean
   pendingCleanup: boolean
@@ -469,19 +467,16 @@ const saveRow = Effect.fnUntraced(function* (
   const saved = yield* db
     .transaction(
       Effect.fnUntraced(function* (tx) {
-        let totalBytes = input.raw.byteLength
-        if (totalBytes <= MAX_PERSISTED_BYTES) {
-          const stored = new Map<string, number>()
-          for (const batch of DatabaseBatch.batches([...nextKeys], 1)) {
-            const rows = yield* tx
-              .select({ hash: CodeModeReplBlobTable.hash, bytes: CodeModeReplBlobTable.bytes })
-              .from(CodeModeReplBlobTable)
-              .where(inArray(CodeModeReplBlobTable.hash, batch))
-              .all()
-              .pipe(Effect.orDie)
-            for (const row of rows) stored.set(row.hash, row.bytes)
-          }
-          for (const hash of nextKeys) totalBytes += input.store.pending.get(hash)?.bytes ?? stored.get(hash) ?? 0
+        let totalBytes = stagedBlobs.reduce((sum, blob) => sum + blob.bytes, input.raw.byteLength)
+        const storedKeys = [...nextKeys].filter((hash) => !input.store.pending.has(hash))
+        for (const batch of DatabaseBatch.batches(storedKeys, 1)) {
+          const stored = yield* tx
+            .select({ bytes: sql<number>`COALESCE(SUM(${CodeModeReplBlobTable.bytes}), 0)` })
+            .from(CodeModeReplBlobTable)
+            .where(inArray(CodeModeReplBlobTable.hash, batch))
+            .get()
+            .pipe(Effect.orDie)
+          totalBytes += stored?.bytes ?? 0
         }
         if (totalBytes > MAX_PERSISTED_BYTES) return { status: "too_large" as const, bytes: totalBytes }
 
@@ -623,7 +618,6 @@ export const make = Effect.gen(function* () {
     readonly epoch: number
     readonly dirty?: boolean
     readonly persisted?: boolean
-    readonly persistenceDisabled?: boolean
     readonly replaced?: boolean
     readonly maxVisibleSeq?: number
   }): WarmEntry => ({
@@ -642,7 +636,6 @@ export const make = Effect.gen(function* () {
     epoch: init.epoch,
     dirty: init.dirty ?? false,
     persisted: init.persisted ?? false,
-    persistenceDisabled: init.persistenceDisabled ?? false,
     replaced: init.replaced ?? false,
     pendingCleanup: false,
     maxVisibleSeq: init.maxVisibleSeq ?? 0,
@@ -770,16 +763,14 @@ export const make = Effect.gen(function* () {
     const now = at ?? nowMs()
     const cutoff = now - Duration.toMillis(RETENTION)
     const idle = now - IDLE_TTL_MS
-    const maxBytes = MAX_PERSISTED_BYTES
-    const staleOrLarge = () =>
-      or(
-        lt(CodeModeReplSessionTable.time_updated, cutoff),
-        and(lt(CodeModeReplSessionTable.time_updated, idle), gt(totalPersistedBytes, maxBytes)),
-      )
+    const staleOrLarge = or(
+      lt(CodeModeReplSessionTable.time_updated, cutoff),
+      and(lt(CodeModeReplSessionTable.time_updated, idle), gt(totalPersistedBytes, MAX_PERSISTED_BYTES)),
+    )
     const candidates = yield* db
       .select({ sessionID: CodeModeReplSessionTable.session_id })
       .from(CodeModeReplSessionTable)
-      .where(and(staleOrLarge(), notSweepProtected(db)))
+      .where(and(staleOrLarge, notSweepProtected(db)))
       .all()
       .pipe(Effect.orDie)
     let pruned = 0
@@ -789,7 +780,7 @@ export const make = Effect.gen(function* () {
       const deleted = yield* lock.semaphore
         .withPermit(
           Effect.gen(function* () {
-            if (lock.acquiring > 0 || lock.pendingRuns.size > 0 || lock.liveEntries.size > 0) return false
+            if (lock.acquiring > 0 || lock.liveEntries.size > 0) return false
             const removed = yield* db
               .transaction((tx) =>
                 Effect.gen(function* () {
@@ -799,7 +790,7 @@ export const make = Effect.gen(function* () {
                     .select({ sessionID: CodeModeReplSessionTable.session_id })
                     .from(CodeModeReplSessionTable)
                     .where(
-                      and(eq(CodeModeReplSessionTable.session_id, sessionID), staleOrLarge(), notSweepProtected(txDb)),
+                      and(eq(CodeModeReplSessionTable.session_id, sessionID), staleOrLarge, notSweepProtected(txDb)),
                     )
                     .get()
                     .pipe(Effect.orDie)
@@ -809,14 +800,12 @@ export const make = Effect.gen(function* () {
                 }),
               )
               .pipe(Effect.orDie)
-            if (!removed) return false
-            forget(sessionID)
-            return true
+            if (removed) forget(sessionID)
+            return removed
           }),
         )
         .pipe(Effect.ensuring(Effect.sync(() => dropLockIfIdle(sessionID, lock))))
-      if (!deleted) continue
-      pruned++
+      if (deleted) pruned++
     }
     return pruned
   })
@@ -903,13 +892,6 @@ export const make = Effect.gen(function* () {
       evictIfNeeded(input.sessionID)
       return
     }
-    if (entry.db !== undefined && entry.persistenceDisabled) {
-      entry.dirty = false
-      entry.pendingMessageIDs.clear()
-      if (isCurrent()) touchWarm(input.sessionID, entry)
-      evictIfNeeded(input.sessionID)
-      return
-    }
     if (entry.db !== undefined) {
       yield* unloadCold(input.sessionID, entry)
       if (!isCurrent()) return
@@ -977,20 +959,15 @@ export const make = Effect.gen(function* () {
           bytes: persisted.value.bytes,
           max: MAX_PERSISTED_BYTES,
         })
-        entry.dirty = false
-        entry.pendingMessageIDs.clear()
-        entry.bytes = Math.max(entry.bytes, persisted.value.bytes)
-        const otherBusy = [...input.lock.liveEntries].some((other) => other !== entry && entryBusy(other))
-        if (otherBusy) {
-          entry.persistenceDisabled = true
+        // Another live interpreter may still fault in the saved blobs, so keep this one warm and dirty, like a
+        // failed save, and retry after its next cell.
+        if ([...input.lock.liveEntries].some((other) => other !== entry && entryBusy(other))) {
+          entry.bytes = WARM_SESSION_OVERHEAD_BYTES + raw.byteLength
           if (isCurrent()) touchWarm(input.sessionID, entry)
           evictIfNeeded(input.sessionID)
           return
         }
-        entry.store.pending.clear()
         yield* deletePersisted(db, input.sessionID)
-        entry.store.committedRefs = undefined
-        entry.persisted = false
         forget(input.sessionID)
         return
       }
@@ -1485,7 +1462,6 @@ export const make = Effect.gen(function* () {
                       epoch,
                       dirty: cached.dirty,
                       persisted: cached.persisted,
-                      persistenceDisabled: cached.persistenceDisabled,
                       maxVisibleSeq: cached.maxVisibleSeq,
                     })
                     for (const id of cached.pendingMessageIDs) next.pendingMessageIDs.add(id)
