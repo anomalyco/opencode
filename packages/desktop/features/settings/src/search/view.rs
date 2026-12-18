@@ -197,7 +197,7 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .child(
             opencode_ui::scroller::scroller("settings-results-scroll")
                 .bar(opencode_ui::scroller::Bar::MenuScroll)
-                .build::<H>(p, col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 24.0), body),
+                .build::<H>(p, col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 24.0).scroll_margin(24.0), body),
         )
         .children(footer)
 }

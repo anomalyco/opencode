@@ -333,8 +333,8 @@ fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold, fade: bool) -> El {
         viewport.inert().child(stack)
     } else {
         crate::scroller::scroller("scroll").hidden(
-            viewport.focusable(true).tab_index(-1).no_focus_ring().role("region")
-                .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel")),
+            viewport.focusable(true).tab_index(-1).no_focus_ring().role("group")
+                .label_static(opencode_i18n::t!("ui.tool.execute.output")),
             stack,
         )
     };
@@ -743,8 +743,8 @@ pub fn capped(content: El) -> El {
             .focusable(true)
             .tab_index(-1)
             .no_focus_ring()
-            .role("region")
-            .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel")),
+            .role("group")
+            .label_static(opencode_i18n::t!("ui.tool.execute.output")),
         content,
     )
 }
