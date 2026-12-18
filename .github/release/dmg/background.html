@@ -1,9 +1,10 @@
 <!doctype html>
 <!-- The macOS installer window's background, 660x400 pt. render.sh draws it
-     at 1x and 2x; dmgbuild joins the two into the DMG's .background.tiff.
-     Finder draws the icons and their (always black) labels on top, at the
-     positions in layout.py: the app at (170, 178), Applications at (490, 178),
-     128 pt. The look follows opencode.ai: its light page and OpenMono. -->
+     at 1x and 2x for each channel (?app=OpenCode, ?app=OpenCode%20Dev) and
+     joins them into background.tiff and background-dev.tiff. Finder draws the
+     icons and their labels (always black over a background picture) on top,
+     at the positions in layout.py: the app at (170, 178), Applications at
+     (490, 178), 128 pt. -->
 <html><head><meta charset="utf-8"><style>
   @font-face{font-family:"OpenMono";src:url(../../../packages/desktop/apps/desktop/assets/fonts/OpenMono-Regular.ttf)}
   html,body{margin:0;width:660px;height:400px;overflow:hidden}
@@ -18,5 +19,8 @@
     <path d="M383 169 L392 178 L383 187"/>
   </g>
 </svg>
-<div class="line">Drag <b>OpenCode</b> to <b>Applications</b></div>
+<div class="line">Drag <b id="app">OpenCode</b> to <b>Applications</b></div>
+<script>
+  document.getElementById("app").textContent = new URLSearchParams(location.search).get("app") ?? "OpenCode"
+</script>
 </body></html>

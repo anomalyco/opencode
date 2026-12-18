@@ -1,15 +1,16 @@
-# dmgbuild settings for the macOS installer window, used by sign-macos-bundle.sh.
-# background.png and background@2x.png (from render.sh) become one HiDPI
-# .background.tiff. Finder measures window_rect from the bottom of the screen,
-# and its height includes the title bar.
+# dmgbuild settings for the installer window. render.sh builds a throwaway DMG
+# with these only to take its .DS_Store; the release DMG copies that file and
+# the background in beside the app and the Applications link
+# (sign-macos-bundle.sh). The .DS_Store finds the background by the volume
+# name (OpenCode or OpenCode Dev) and its path, /.background.tiff. Finder
+# measures window_rect from the bottom of the screen, and its height includes
+# the title bar.
 import os.path
 
 app = defines["app"]
 files = [app]
 symlinks = {"Applications": "/Applications"}
 background = defines["background"]
-filesystem = "APFS"
-format = "ULFO"
 window_rect = ((200, 368), (660, 432))
 default_view = "icon-view"
 show_status_bar = False
