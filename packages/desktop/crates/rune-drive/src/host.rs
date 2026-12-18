@@ -113,14 +113,12 @@ struct Host {
 }
 
 impl Host {
-    /// One turn: what woke the loop and every message already queued behind it. A wake (or a timer
-    /// the elapsed wall time reached, or an animation) is due a frame, run before the next request
-    /// is answered or, when none follows, at the end; a pure idle timeout advances only the wall
-    /// clock, so nothing is stepped, rendered or recorded. Each wake taken clears `pending`, so
-    /// the app's next wake sends a message again.
+    /// One turn: what woke the loop and every message already queued behind it. A wake (or the
+    /// timer) is due a frame, run before the next request is answered or, when none follows, at the
+    /// end; each wake taken clears `pending`, so the app's next wake sends a message again.
     fn turn<S: 'static>(&mut self, rt: &mut Runtime<S>, first: Option<Msg>, mut next: impl FnMut() -> Option<Msg>, pending: &AtomicBool) {
-        let mut due = first.is_some() || self.timeout_due(rt);
-        let idle = !due;
+        // Time passed while the loop slept: a timer's, an animation's or the first request's frame.
+        let mut due = true;
         let mut msg = first;
         while let Some(current) = msg.take() {
             match current {
@@ -145,8 +143,6 @@ impl Host {
         }
         if due {
             self.frame(rt);
-        } else if idle {
-            self.idle(rt);
         }
     }
 
@@ -156,25 +152,6 @@ impl Host {
         }
         rt.wake_deadline()
             .map_or(IDLE_WAKE, |at| Duration::from_secs_f64((at - rt.clock).clamp(0.0, IDLE_WAKE.as_secs_f64())))
-    }
-
-    /// Whether a timeout woke a frame: an animation is running, or the elapsed wall time reached a
-    /// timer deadline.
-    fn timeout_due<S: 'static>(&self, rt: &Runtime<S>) -> bool {
-        if rt.animating {
-            return true;
-        }
-        let elapsed = self.last.elapsed().as_secs_f64();
-        rt.wake_deadline().is_some_and(|deadline| deadline <= rt.clock + elapsed)
-    }
-
-    /// A pure idle timeout: advance the runtime wall clock by the elapsed sleep without stepping,
-    /// rendering or recording a frame.
-    fn idle<S: 'static>(&mut self, rt: &mut Runtime<S>) {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last).as_secs_f64();
-        rt.clock += elapsed;
-        self.last = now;
     }
 
     /// One frame at the wall clock's time since the last. What a window would open (links,
