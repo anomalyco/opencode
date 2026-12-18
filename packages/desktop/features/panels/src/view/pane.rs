@@ -67,8 +67,11 @@ fn launchers_fill(reg: &ResolvedRegion, pane: SessionPane) -> bool {
 }
 
 pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> bool {
-    let empty_tabs = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = host.side().sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let held = closing_side_entry(host, reg, pane);
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     if shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()).is_some() {
@@ -101,9 +104,12 @@ pub(super) fn hash_side_region_stamp(
     body_w: f32,
 ) -> u64 {
     let side = host.side();
-    let empty_tabs = SessionTabs::default();
     let stored_state = side.sessions.get(&reg.session_id);
-    let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = stored_state {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let mut h = DefaultHasher::new();
     (
@@ -174,9 +180,12 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
 ) -> El {
     let (reserve_toggle, pane_visible, in_strip, unlisted) = flags;
     let side = host.side_untracked();
-    let empty_tabs = SessionTabs::default();
     let stored_state = side.sessions.get(&reg.session_id);
-    let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = stored_state {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     let (shown_new, live_new) = {
