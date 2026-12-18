@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} از {{total}}",
   "rune.queue.restoreFailed": "بازگرداندن آن به صف ممکن نشد",
   "rune.queue.restoredToComposer": "جلسه به پایان رسید، بنابراین به کادر نوشتن بازگشت",
-  "rune.sections.archive": "بایگانی {{count}} جلسه",
   "rune.sections.clearSelection": "لغو انتخاب",
   "rune.sections.close": "بستن {{count}} زبانه",
   "rune.sections.closeAll.one": "بستن زبانه",

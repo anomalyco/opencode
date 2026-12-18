@@ -50,7 +50,7 @@ fn batch(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) {
     menu = menu.separator().item(Item::new("sec:close", t!("rune.sections.close", count = n)));
     if sessions > 0 {
         menu = menu
-            .item(Item::new("sec:archive", t!("rune.sections.archive", count = sessions)))
+            .submenu("sec:hide", t!("rune.navigation.rowAction.hide"), crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false))
             .item(Item::new("sec:delete", t!("rune.sections.delete", count = sessions)).danger(true));
     }
     menu = menu.separator().item(Item::new("sec:clear", t!("rune.sections.clearSelection")));
@@ -69,9 +69,10 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     let Some(t) = s.tab(uid).cloned() else { return };
     let target = crate::view::tab_strip::target(s, &t);
     let mut lines = session_menu::lines(s, &target);
-    // The session's own menu has no Archive on a tab; with several at hand it's one press away.
+    // The session's own menu has no Hide on a tab; in the sidebar it's one press away.
     if !t.is_draft() && matches!(lines.last(), Some(Line::Item(i)) if i.id == "delete") {
-        lines.insert(lines.len() - 2, Line::Extra(Item::new("archive", t!("common.archive"))));
+        let hide = crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false);
+        lines.insert(lines.len() - 2, Line::Sub { id: "hide".into(), title: t!("rune.navigation.rowAction.hide").into(), menu: hide });
     }
     if lines.is_empty() {
         return;
@@ -82,8 +83,12 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     popup::open(s, session_menu::menu(&lines), at, tx, move |s: &mut App, picked, tx| {
         s.kernel.slots.get_mut(&session_menu::MENUS).on = None;
         tx.instant();
-        if let Some(id) = picked {
-            session_menu::run(s, &target, id, tx);
+        match picked {
+            Some(hide) if hide.starts_with("hide:") => {
+                crate::shell::navigation::apply_hide(s, &target.server, &target.id, 0, hide, tx);
+            }
+            Some(id) => session_menu::run(s, &target, id, tx),
+            None => {}
         }
     });
 }
@@ -158,7 +163,7 @@ fn run(s: &mut App, uids: &[String], id: &str, at: PopupAnchor, tx: &mut Tx) {
         "sec:new" => sec::create(s, uids, tx),
         "sec:out" => sec::ungroup(s, uids),
         "sec:close" => sec::close_tabs(s, uids, tx),
-        "sec:archive" => sec::archive(s, uids, tx),
+        hide if hide.starts_with("hide:") => sec::hide(s, uids, hide, tx),
         "sec:delete" => confirm_delete(s, uids.to_vec(), at, tx),
         "sec:clear" => sec::clear_selection(s),
         _ => {

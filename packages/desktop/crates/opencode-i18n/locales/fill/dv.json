@@ -1001,7 +1001,6 @@
   "rune.queue.restoredToComposer": "ސެޝަން ނިމިފައިވާތީ, އަލުން ކޮމްޕޯޒަރަށް ގެނެވިއްޖެ",
   "rune.review.readFailed": "ބަދަލުތައް ކިޔޭ ގޮތެއް ނުވި",
   "rune.review.scope": "ރިވިއު ސްކޯޕް ބަދަލުކުރޭ",
-  "rune.sections.archive": "{{count}} ސެޝަން އާކައިވްކުރޭ",
   "rune.sections.clearSelection": "ހޮވުން ސާފުކޮށްލާ",
   "rune.sections.close": "{{count}} ޓެބް ލައްޕާލާ",
   "rune.sections.closeAll.one": "ޓެބް ލައްޕާލާ",

@@ -18,7 +18,7 @@ use rune_kit::shell::TabItemStatus;
 pub(super) const SLOT: f32 = 20.0;
 pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;
-const TITLE_FADE: f32 = 16.0;
+const TITLE_FADE: f32 = super::super::section_head::FADE;
 /// Row horizontal chrome: 8 pt start pad + 16 pt avatar + 8 pt gap + 8 pt end pad.
 const ROW_CHROME_W: f32 = 8.0 + 16.0 + 8.0 + 8.0;
 /// Conservative slack so shaped titles near the hover close boundary always keep the dual-node pair.

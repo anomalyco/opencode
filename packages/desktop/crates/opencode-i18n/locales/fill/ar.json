@@ -1270,7 +1270,6 @@
   "rune.permission.queue": "{{current}} من {{total}}",
   "rune.queue.restoreFailed": "تعذّرت الإعادة إلى قائمة الانتظار",
   "rune.queue.restoredToComposer": "انتهت الجلسة، لذا أُعيدت المطالبة إلى مربع الكتابة",
-  "rune.sections.archive": "أرشفة {{count}} من الجلسات",
   "rune.sections.clearSelection": "مسح التحديد",
   "rune.sections.close": "إغلاق {{count}} من علامات التبويب",
   "rune.sections.closeAll.one": "إغلاق علامة التبويب",

@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} из {{total}}",
   "rune.queue.restoreFailed": "Не удалось вернуть в очередь",
   "rune.queue.restoredToComposer": "Сессия завершилась, поэтому сообщение возвращено в поле ввода",
-  "rune.sections.archive": "Архивировать сессии ({{count}})",
   "rune.sections.clearSelection": "Снять выделение",
   "rune.sections.close": "Закрыть вкладки ({{count}})",
   "rune.sections.closeAll.one": "Закрыть вкладку",

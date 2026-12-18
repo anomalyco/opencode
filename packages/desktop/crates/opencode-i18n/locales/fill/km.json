@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} ក្នុងចំណោម {{total}}",
   "rune.queue.restoreFailed": "មិនអាចដាក់វាចូលទៅក្នុងជួរវិញបានទេ",
   "rune.queue.restoredToComposer": "វគ្គបានបញ្ចប់ ដូច្នេះវាត្រូវបានដាក់ត្រឡប់ទៅក្នុងប្រអប់សរសេរវិញ",
-  "rune.sections.archive": "ទុកវគ្គ {{count}} ក្នុងប័ណ្ណសារ",
   "rune.sections.clearSelection": "សម្អាតការជ្រើសរើស",
   "rune.sections.close": "បិទផ្ទាំង {{count}}",
   "rune.sections.closeAll.one": "បិទផ្ទាំង",

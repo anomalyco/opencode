@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{total}} ခုအနက် {{current}} ခုမြောက်",
   "rune.queue.restoreFailed": "တန်းစီစာရင်းထဲသို့ ပြန်မထည့်နိုင်ပါ",
   "rune.queue.restoredToComposer": "ဆက်ရှင် ပြီးဆုံးသွားပြီဖြစ်၍ စာရေးကွက်ထဲသို့ ပြန်ရောက်လာသည်",
-  "rune.sections.archive": "ဆက်ရှင် {{count}} ခုကို သိမ်းဆည်းရန်",
   "rune.sections.clearSelection": "ရွေးချယ်မှု ရှင်းလင်းရန်",
   "rune.sections.close": "တက်ဘ် {{count}} ခု ပိတ်ရန်",
   "rune.sections.closeAll.one": "တက်ဘ် ပိတ်ရန်",

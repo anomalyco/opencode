@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} di {{total}}",
   "rune.queue.restoreFailed": "Impossibile rimetterlo in coda",
   "rune.queue.restoredToComposer": "La sessione è terminata, quindi è di nuovo nell'editor",
-  "rune.sections.archive": "Archivia {{count}} sessioni",
   "rune.sections.clearSelection": "Cancella selezione",
   "rune.sections.close": "Chiudi {{count}} schede",
   "rune.sections.closeAll.one": "Chiudi scheda",

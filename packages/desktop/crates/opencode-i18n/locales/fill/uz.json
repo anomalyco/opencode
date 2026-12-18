@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "Navbatga qaytarib qoʻyib boʻlmadi",
   "rune.queue.restoredToComposer": "Seans yakunlandi, shuning uchun u yozish maydoniga qaytarildi",
-  "rune.sections.archive": "{{count}} ta seansni arxivlash",
   "rune.sections.clearSelection": "Tanlovni tozalash",
   "rune.sections.close": "{{count}} ta yorliqni yopish",
   "rune.sections.closeAll.one": "Yorliqni yopish",

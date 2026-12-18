@@ -1245,7 +1245,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "대기열에 다시 넣을 수 없습니다",
   "rune.queue.restoredToComposer": "세션이 종료되어 입력창으로 돌아왔습니다",
-  "rune.sections.archive": "세션 {{count}}개 보관",
   "rune.sections.clearSelection": "선택 해제",
   "rune.sections.close": "탭 {{count}}개 닫기",
   "rune.sections.closeAll.one": "탭 닫기",

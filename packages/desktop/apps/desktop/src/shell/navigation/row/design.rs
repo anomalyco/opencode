@@ -7,6 +7,7 @@ use rune::{Color, El, TextStyle, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::items::SUB_META;
+use crate::view::sidebar::section_head::fade;
 
 /// The gap between a two-line row's lines: 3 pt more than the review's mocks, so the lines read apart.
 const LINE_GAP: f32 = 3.0;
@@ -159,7 +160,7 @@ pub(super) fn server_tag(p: &Pal, name: &str) -> El {
         .radius(4.0)
         .fill(p.hover)
         .child(icon(&ic::SERVER, 12.0).color(p.icon_muted))
-        .child(text(name.to_owned()).font(SUB_META).color(p.muted).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto))
+        .child(fade(text(name.to_owned()).font(SUB_META).color(p.muted).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto))
 }
 
 fn host(p: &Pal, name: &str, glyph: bool, color: Color) -> El {
@@ -168,9 +169,9 @@ fn host(p: &Pal, name: &str, glyph: bool, color: Color) -> El {
         .center_y()
         .min_w(0.0)
         .children(glyph.then(|| icon(&ic::SERVER, 12.0).color(p.icon_muted)))
-        .child(text(name.to_owned()).font(SUB_META).color(color).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto))
+        .child(fade(text(name.to_owned()).font(SUB_META).color(color).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto))
 }
 
 fn meta_text(s: &str, color: Color) -> El {
-    text(s.to_owned()).font(SUB_META).color(color).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto)
+    fade(text(s.to_owned()).font(SUB_META).color(color).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto)
 }

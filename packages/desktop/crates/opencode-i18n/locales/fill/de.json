@@ -1250,7 +1250,6 @@
   "rune.permission.queue": "{{current}} von {{total}}",
   "rune.queue.restoreFailed": "Konnte nicht wieder in die Warteschlange aufgenommen werden",
   "rune.queue.restoredToComposer": "Die Sitzung wurde beendet und ist daher wieder im Eingabefeld",
-  "rune.sections.archive": "{{count}} Sitzungen archivieren",
   "rune.sections.clearSelection": "Auswahl aufheben",
   "rune.sections.close": "{{count}} Tabs schließen",
   "rune.sections.closeAll.one": "Tab schließen",

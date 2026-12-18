@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} от {{total}}",
   "rune.queue.restoreFailed": "Неуспешно връщане в опашката",
   "rune.queue.restoredToComposer": "Сесията завърши, затова е върнато в полето за въвеждане",
-  "rune.sections.archive": "Архивиране на {{count}} сесии",
   "rune.sections.clearSelection": "Изчистване на избора",
   "rune.sections.close": "Затваряне на {{count}} раздела",
   "rune.sections.closeAll.one": "Затваряне на раздела",

@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} dari {{total}}",
   "rune.queue.restoreFailed": "Tidak dapat mengembalikannya ke antrean",
   "rune.queue.restoredToComposer": "Sesi telah selesai, jadi dikembalikan ke komposer",
-  "rune.sections.archive": "Arsipkan {{count}} sesi",
   "rune.sections.clearSelection": "Hapus pilihan",
   "rune.sections.close": "Tutup {{count}} tab",
   "rune.sections.closeAll.one": "Tutup tab",

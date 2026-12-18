@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} z {{total}}",
   "rune.queue.restoreFailed": "Nie udało się przywrócić do kolejki",
   "rune.queue.restoredToComposer": "Sesja się zakończyła, więc polecenie wróciło do pola edycji",
-  "rune.sections.archive": "Zarchiwizuj sesje ({{count}})",
   "rune.sections.clearSelection": "Wyczyść zaznaczenie",
   "rune.sections.close": "Zamknij karty ({{count}})",
   "rune.sections.closeAll.one": "Zamknij kartę",

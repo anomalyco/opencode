@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} sur {{total}}",
   "rune.queue.restoreFailed": "Impossible de le remettre dans la file d’attente",
   "rune.queue.restoredToComposer": "La session est terminée ; elle est donc de retour dans le compositeur",
-  "rune.sections.archive": "Archiver {{count}} sessions",
   "rune.sections.clearSelection": "Effacer la sélection",
   "rune.sections.close": "Fermer {{count}} onglets",
   "rune.sections.closeAll.one": "Fermer l’onglet",

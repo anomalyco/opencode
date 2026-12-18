@@ -915,7 +915,6 @@
   "rune.permission.queue": "{{current}} iš {{total}}",
   "rune.queue.restoreFailed": "Nepavyko grąžinti į eilę",
   "rune.queue.restoredToComposer": "Seansas baigėsi, todėl grąžinta į įvesties laukelį",
-  "rune.sections.archive": "Archyvuoti {{count}} seansus",
   "rune.sections.clearSelection": "Panaikinti žymėjimą",
   "rune.sections.close": "Uždaryti {{count}} skirtukus",
   "rune.sections.closeAll.one": "Uždaryti skirtuką",

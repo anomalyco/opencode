@@ -439,16 +439,19 @@ impl Feature<App> for SessionMenuFeature {
             .section("session")
             .when(|s| s.active_session_id().is_some()),
         );
-        // Archive session (`use-session-commands.tsx` `session.archive`, opencode#65428): the open root
-        // session; its tab closes, as archiving it from the sidebar does. It toggles, so the one
-        // shortcut archives a session and brings an archived one back (opencode#66327).
+        // Hide until reply, where Desktop archives (`use-session-commands.tsx` `session.archive`,
+        // opencode#65428): the open root session leaves the sidebar until it replies, on this
+        // machine only. An archived one is brought back (opencode#66327).
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.archive",
-                opencode_i18n::key!("command.session.archive"),
+                opencode_i18n::key!("rune.navigation.hide.verb.reply"),
                 crate::commands::order::SESSION_ARCHIVE,
                 |s, tx| match s.open_root_archived() {
-                    Some((id, false)) => App::archive_session(s, &id, tx),
+                    Some((id, false)) => {
+                        let server = crate::servers::runtime::active(s).clone();
+                        crate::shell::navigation::apply_hide(s, &server, &id, 0, "hide:reply", tx);
+                    }
                     Some((id, true)) => App::unarchive_session(s, &id),
                     None => {}
                 },

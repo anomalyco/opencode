@@ -563,11 +563,12 @@ pub fn session_count(s: &App, uids: &[String]) -> usize {
     sessions_of(s, uids).len()
 }
 
-/// Archive each session (each tab closes; the last archive's toast offers its session back).
-pub fn archive(s: &mut App, uids: &[String], tx: &mut Tx) {
+/// Hide each session, `picked` a Hide menu choice (`hide:<choice>`): for a while, until it
+/// replies or for good. Its tab stays open.
+pub fn hide(s: &mut App, uids: &[String], picked: &str, tx: &mut Tx) {
     clear_selection(s);
     for (server, id) in sessions_of(s, uids) {
-        crate::session_menu::SessionMenuHost::archive_session(s, &server, &id, tx);
+        crate::shell::navigation::apply_hide(s, &server, &id, 0, picked, tx);
     }
 }
 

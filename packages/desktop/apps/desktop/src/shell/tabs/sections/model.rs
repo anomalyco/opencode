@@ -1,4 +1,4 @@
-//! Sections' saved shape (`sidebar.sections`, one row per window): named, collapsible sections
+//! Sections' saved shape (`sidebar.sections`, one doc every window shares): named, collapsible sections
 //! of sessions (`tabs::session_uid`, the uid of a session's tab) and drafts, each in at most one.
 //! Side tabs and the Recent sidebar share them: Recent lists a section's sessions whether or not
 //! they're open, so a session keeps its section while its tab is closed; a draft's goes with it.
@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 pub const ROW_H: f32 = 28.0;
 pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
-pub const HEAD_H: f32 = 26.0;
+/// A header's height: the sidebar's one header look (`view::sidebar::section_head::H`).
+pub const HEAD_H: f32 = crate::view::sidebar::section_head::H;
 pub const SECTION_GAP: f32 = 12.0;
 
 /// Settled section framing: 12 pt clear spacing around Whisper headers (#2707), shared by the

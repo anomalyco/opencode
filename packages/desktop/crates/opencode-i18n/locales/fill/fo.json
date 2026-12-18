@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} av {{total}}",
   "rune.queue.restoreFailed": "Bar ikki til at seta í bíðirøðina aftur",
   "rune.queue.restoredToComposer": "Setan er liðug, so boðini eru aftur í skriviteiginum",
-  "rune.sections.archive": "Skjalagoym {{count}} setur",
   "rune.sections.clearSelection": "Strika valið",
   "rune.sections.close": "Lat {{count}} flipar aftur",
   "rune.sections.closeAll.one": "Lat flipan aftur",

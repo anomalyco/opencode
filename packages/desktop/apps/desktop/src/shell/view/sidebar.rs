@@ -14,6 +14,7 @@ mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
 pub(crate) mod rows;
+pub(crate) mod section_head;
 pub(crate) mod sections;
 pub(crate) mod selection;
 
@@ -46,8 +47,9 @@ pub(super) const FADE_FLOOR: f32 = 0.5;
 /// keyboard focus (`titlebar.tsx` SidebarAction, `recently-closed-tabs-menu.tsx`).
 pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, keys: Vec<String>, pressed: bool) -> El {
     let ink = if pressed { p.text } else { p.faint };
-    // `text-[13px] leading-[var(--line-height-compact)]` (no negative tracking), `min-w-0 truncate`.
-    let name = || text(label).font(TextStyle::new(13.0, 440.0).lh(16.0)).color(ink).group_color(p.text).truncate();
+    // `text-[13px] leading-[var(--line-height-compact)]` (no negative tracking), fading out where it doesn't fit.
+    let font = TextStyle::new(13.0, 440.0).lh(16.0);
+    let name = || section_head::fade(text(label).font(font).color(ink).group_color(p.text), font);
     let r = row()
         .key(key)
         .role("button")

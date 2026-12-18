@@ -1245,7 +1245,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "無法放回佇列",
   "rune.queue.restoredToComposer": "工作階段已結束，因此已放回輸入框",
-  "rune.sections.archive": "封存 {{count}} 個工作階段",
   "rune.sections.clearSelection": "清除選取",
   "rune.sections.close": "關閉 {{count}} 個分頁",
   "rune.sections.closeAll.one": "關閉分頁",

@@ -1255,7 +1255,6 @@
   "rune.permission.queue": "{{current}} מתוך {{total}}",
   "rune.queue.restoreFailed": "לא ניתן היה להחזיר לתור",
   "rune.queue.restoredToComposer": "ההפעלה הסתיימה, לכן ההודעה הוחזרה לתיבת הכתיבה",
-  "rune.sections.archive": "העברת {{count}} הפעלות לארכיון",
   "rune.sections.clearSelection": "ניקוי הבחירה",
   "rune.sections.close": "סגירת {{count}} כרטיסיות",
   "rune.sections.closeAll.one": "סגירת כרטיסייה",

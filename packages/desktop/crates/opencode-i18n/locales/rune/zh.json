@@ -319,7 +319,6 @@
   "rune.scale.tooLarge": "内容太大，无法在这里显示 ({{size}})",
   "rune.search.draft": "草稿",
   "rune.search.partial": "正在为历史记录创建索引，仅显示部分结果",
-  "rune.sections.archive": "归档 {{count}} 个会话",
   "rune.sections.clearSelection": "清除选择",
   "rune.sections.close": "关闭 {{count}} 个标签页",
   "rune.sections.closeAll.one": "关闭标签页",

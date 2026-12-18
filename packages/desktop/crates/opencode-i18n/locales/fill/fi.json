@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.queue.restoreFailed": "Palauttaminen jonoon epäonnistui",
   "rune.queue.restoredToComposer": "Istunto päättyi, joten viesti palautettiin kirjoituskenttään",
-  "rune.sections.archive": "Arkistoi {{count}} istuntoa",
   "rune.sections.clearSelection": "Tyhjennä valinta",
   "rune.sections.close": "Sulje {{count}} välilehteä",
   "rune.sections.closeAll.one": "Sulje välilehti",

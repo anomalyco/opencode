@@ -916,7 +916,6 @@
   "rune.permission.queue": "{{current}} av {{total}}",
   "rune.queue.restoreFailed": "Det gick inte att lägga tillbaka posten i kön",
   "rune.queue.restoredToComposer": "Sessionen är klar, så posten är tillbaka i skrivfältet",
-  "rune.sections.archive": "Arkivera {{count}} sessioner",
   "rune.sections.clearSelection": "Avmarkera alla",
   "rune.sections.close": "Stäng {{count}} flikar",
   "rune.sections.closeAll.one": "Stäng fliken",
