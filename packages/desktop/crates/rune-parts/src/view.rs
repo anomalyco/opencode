@@ -4,7 +4,7 @@
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row, spacer, text};
 
 use crate::catalog::Tone;
-use crate::outline::Node;
+use crate::outline::{Node, line_key};
 
 mod flow;
 pub use flow::{PANE_MAX, PANE_MIN, Pane, plan_row};
@@ -192,7 +192,8 @@ fn tone_of(t: &PartsTheme, word: Option<&str>) -> Option<Color> {
 impl Ctx<'_> {
     fn node(&self, n: &Node, width: f32) -> El {
         let (t, p) = (self.t, &n.part);
-        let key = n.key();
+        let key = line_key(n.line);
+        let key = key.as_str();
         let Some(spec) = n.spec() else {
             if n.kids.is_empty() {
                 let words = format!("{} {}", p.name, n.words());
@@ -299,7 +300,7 @@ impl Ctx<'_> {
 
     fn arrow(&self, n: &Node, down: bool) -> El {
         let g = if down { Glyph::ArrowDown } else { Glyph::Arrow };
-        row().key(n.key()).self_center().child(self.r.glyph(g, ARROW_SIZE, self.t.faint))
+        row().key(line_key(n.line).as_str()).self_center().child(self.r.glyph(g, ARROW_SIZE, self.t.faint))
     }
 
     /// Side by side when every pane fits without crushing its words; otherwise stacked, its
@@ -312,7 +313,7 @@ impl Ctx<'_> {
                 "phone" => self.node(k, width).self_center(),
                 _ => self.node(k, width),
             });
-            return col().key(n.key()).w_full().gap(ROW_GAP).children(kids);
+            return col().key(line_key(n.line).as_str()).w_full().gap(ROW_GAP).children(kids);
         };
         let mut widths = widths.into_iter();
         let kids = n.kids.iter().map(|k| {
@@ -324,12 +325,12 @@ impl Ctx<'_> {
             let w = widths.next().unwrap_or(0.0);
             self.node(k, w).grow(w).shrink()
         });
-        row().key(n.key()).w_full().gap(ROW_GAP).items_stretch().children(kids)
+        row().key(line_key(n.line).as_str()).w_full().gap(ROW_GAP).items_stretch().children(kids)
     }
 
     /// The quiet panel loose lines share at the top of an outline.
     fn panel(&self, kids: &[Node], width: f32) -> El {
-        let key = kids.first().map_or_else(|| "panel".into(), |k| format!("panel{}", k.key()));
+        let key = kids.first().map_or_else(|| "panel".into(), |k| format!("panel{}", line_key(k.line).as_str()));
         col().key(key).w_full().px(FRAME_X).py(FRAME_Y + 2.0).radius(RADIUS).fill(self.t.text.alpha(FILL))
             .children(self.stack(kids, width - 2.0 * FRAME_X))
     }
@@ -339,7 +340,7 @@ impl Ctx<'_> {
         // `box 1 · You dictate` is all title: the ` · ` split is for leaves.
         let title = if kind.is_empty() { n.part.name.clone() } else { n.words() };
         let inner = width - 2.0 * FRAME_X;
-        let mut c = col().key(n.key()).px(FRAME_X).py(FRAME_Y).radius(if phone { 22.0 } else { RADIUS }).fill(t.text.alpha(FILL));
+        let mut c = col().key(line_key(n.line).as_str()).px(FRAME_X).py(FRAME_Y).radius(if phone { 22.0 } else { RADIUS }).fill(t.text.alpha(FILL));
         if kind == "screen" {
             let dot = || el().w(7.0).h(7.0).radius(3.5).fill(t.text.alpha(0.12));
             let mut bar = row().key("bar").w_full().gap(5.0).pb(10.0).center_y().child(dot()).child(dot()).child(dot());
@@ -370,7 +371,7 @@ impl Ctx<'_> {
             }
             let bubble = col().max_w((width * 0.78).min(380.0)).shrink().min_w(0.0).px(13.0).py(8.0).radius(16.0).fill(t.bubble)
                 .child(self.r.inline(&p.text, BODY, t.text));
-            return col().key(n.key()).w_full().gap(3.0).child(tag).child(row().w_full().child(spacer()).child(bubble));
+            return col().key(line_key(n.line).as_str()).w_full().gap(3.0).child(tag).child(row().w_full().child(spacer()).child(bubble));
         }
         let mut head = row().gap(6.0).center_y()
             .child(if spoken { self.r.glyph(Glyph::Voice, 11.0, t.muted) } else { mark(t.muted) })
@@ -378,7 +379,7 @@ impl Ctx<'_> {
         if !how.is_empty() {
             head = head.child(text(how).font(QUIET).color(t.faint).truncate().shrink().min_w(0.0));
         }
-        let mut c = col().key(n.key()).w_full().gap(3.0).child(head);
+        let mut c = col().key(line_key(n.line).as_str()).w_full().gap(3.0).child(head);
         if !tools.is_empty() {
             c = c.child(text(format!("Used {}", tools.join(", "))).font(QUIET).color(t.faint).wrap());
         }

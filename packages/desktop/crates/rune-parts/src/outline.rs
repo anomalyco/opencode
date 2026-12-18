@@ -3,44 +3,38 @@
 //! The parser never fails. A line it can't place still becomes a node, so a half-written
 //! outline draws while it streams; [`crate::check`] is where mistakes become errors.
 
-use std::fmt;
-
 use crate::catalog::{PartSpec, spec};
 
-/// Inline `L{line}` key (`L` plus up to 20 decimal digits for `u64::MAX`), avoiding heap
-/// allocations during both `parse_outline` (memo-hit re-parses, `check`) and render.
+/// Stack-resident `L{line}` key (`L` plus up to 20 decimal digits for `u64::MAX`), avoiding heap
+/// allocations during render without caching a field on `Node` that could go stale if `line` is
+/// mutated.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct LineKey {
+pub(crate) struct LineKey {
     buf: [u8; 21],
     start: u8,
 }
 
 impl LineKey {
-    fn new(mut line: usize) -> Self {
-        let mut buf = [0u8; 21];
-        let mut start = buf.len();
-        loop {
-            start -= 1;
-            buf[start] = b'0' + (line % 10) as u8;
-            line /= 10;
-            if line == 0 {
-                break;
-            }
-        }
-        start -= 1;
-        buf[start] = b'L';
-        Self { buf, start: start as u8 }
-    }
-
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[usize::from(self.start)..]).unwrap_or("")
     }
 }
 
-impl fmt::Debug for LineKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.as_str(), f)
+/// Formats `L{line}` into a stack-resident [`LineKey`] without heap allocation.
+pub(crate) fn line_key(mut line: usize) -> LineKey {
+    let mut buf = [0u8; 21];
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (line % 10) as u8;
+        line /= 10;
+        if line == 0 {
+            break;
+        }
     }
+    start -= 1;
+    buf[start] = b'L';
+    LineKey { buf, start: start as u8 }
 }
 
 /// One line's part: its name and the words after it, split the way the name asks.
@@ -67,7 +61,6 @@ pub struct Node {
     /// The line's own hash: a view may reuse what it drew for an unchanged `(line, hash)`.
     pub hash: u64,
     pub kids: Vec<Node>,
-    key: LineKey,
 }
 
 impl Node {
@@ -76,8 +69,8 @@ impl Node {
     }
 
     /// A stable key within its outline: `L{line}`.
-    pub fn key(&self) -> &str {
-        self.key.as_str()
+    pub fn key(&self) -> String {
+        line_key(self.line).as_str().to_owned()
     }
 
     /// Every word the line shows, for counting and for plain text.
@@ -174,7 +167,7 @@ pub fn parse_outline(src: &str) -> Vec<Node> {
                 Some(&(_, next, _)) if next > indent => take(lines, at, next),
                 _ => Vec::new(),
             };
-            out.push(Node { part: parse_part(raw), line, indent, hash: hash(raw), kids, key: LineKey::new(line) });
+            out.push(Node { part: parse_part(raw), line, indent, hash: hash(raw), kids });
         }
         out
     }
