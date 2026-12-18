@@ -18,7 +18,7 @@ import { HttpApiSchema } from "effect/http-api"
 import { locationErrors, requestRef, response } from "../location"
 import { missingSession } from "./session-error"
 
-/** `artifacts.*` in the `server.experimental` group. Every route needs experimental.artifacts in the resolved Location. */
+/** `artifacts.*` in the `server.experimental` group. */
 export const makeArtifact = Effect.gen(function* () {
   const locations = yield* LocationServiceMap.Service
   const sessions = yield* Session.Service

@@ -399,6 +399,7 @@ export function fromPromise(plugin: Plugin) {
                     callback({
                       add: (definition) => {
                         const read = definition.read
+                        const resolve = definition.resolve
                         editor.add({
                           ...definition,
                           destination: (target) => attempt((signal) => definition.destination(target, { signal })),
@@ -406,6 +407,7 @@ export function fromPromise(plugin: Plugin) {
                           read: read && ((id, receipt) => attempt((signal) => read(id, receipt, { signal }))),
                           update: (id, input) => attempt((signal) => definition.update(id, input, { signal })),
                           delete: (id, receipt) => attempt((signal) => definition.delete(id, receipt, { signal })),
+                          resolve: resolve && ((reference) => attempt((signal) => resolve(reference, { signal }))),
                         })
                       },
                       remove: editor.remove,

@@ -22,7 +22,7 @@ import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
-const it = testEffect(PluginTestLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "artifacts,console_watches"))))
+const it = testEffect(PluginTestLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "console_watches"))))
 
 /** Console's artifact routes, in-process: it stores blobs by digest and answers `prepare` with the ones it lacks. */
 function fakeConsole() {
@@ -40,6 +40,9 @@ function fakeConsole() {
     visibilities: new Map<string, unknown>(),
     deleted: new Array<string>(),
     gone: false,
+    // What `/api/artifacts/resolve` answers for each ref, and the refs it was asked for.
+    resolvable: new Map<string, Record<string, unknown>>(),
+    resolves: new Array<string>(),
   }
   const server = Bun.serve({
     port: 0,
@@ -57,6 +60,12 @@ function fakeConsole() {
             },
           },
         )
+      }
+      if (url.pathname === "/api/artifacts/resolve") {
+        const ref = url.searchParams.get("ref") ?? ""
+        state.resolves.push(ref)
+        const resolved = state.resolvable.get(ref)
+        return resolved ? Response.json(resolved) : new Response("Not found", { status: 404 })
       }
       if (url.pathname === "/api/artifacts/prepare") {
         const body = (await request.json()) as { files: { sha256: string }[]; serverFiles?: { sha256: string }[] }
@@ -76,7 +85,9 @@ function fakeConsole() {
       // Lists the last published revision, inlining only index.html so other files download as blobs.
       if (url.pathname.endsWith("/files")) {
         if (state.gone) return new Response("Not found", { status: 404 })
-        const published = state.published.at(-1)?.body as { files: { path: string; sha256: string }[] }
+        const published = state.published.findLast((item) => item.slug === url.pathname.split("/").at(-2))?.body as {
+          files: { path: string; sha256: string }[]
+        }
         return Response.json({
           revision: state.published.length,
           files: published.files.map((file) => ({
@@ -144,6 +155,31 @@ const defaultProvider = Effect.gen(function* () {
 })
 
 const files = { "index.html": "<h1>Hi</h1>", "app.js": "console.log(1)" }
+const logo = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff])
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
+const teamNotes = {
+  slug: "team-notes",
+  title: "Team notes",
+  url: "https://opencode.ai/console/org_1/artifacts/team-notes",
+  originUrl: "https://team-notes.artifacts.test/",
+  visibility: "public",
+}
+
+/** A teammate's artifact in Console, which this OpenCode didn't publish, found by each of `refs`. */
+function seed(
+  console: ReturnType<typeof fakeConsole>,
+  resolved: { readonly slug: string } & Record<string, unknown>,
+  published: Record<string, string | Uint8Array>,
+  refs: readonly string[],
+) {
+  const listed = Object.entries(published).map(([path, content]) => {
+    const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content
+    console.state.blobs.set(sha256(bytes), bytes)
+    return { path, sha256: sha256(bytes) }
+  })
+  console.state.published.push({ slug: resolved.slug, body: { files: listed } })
+  for (const ref of refs) console.state.resolvable.set(ref, resolved)
+}
 /** What a workspace with artifact apps and public publishing advertises, with a capability this OpenCode doesn't know. */
 const apps = JSON.stringify({
   capabilities: ["static", "spa", "server-code", "sqlite", "kv", "blob", "teleport"],
@@ -479,6 +515,91 @@ describe("OpencodePlugin artifacts", () => {
         yield* artifacts.update(created.id, { files })
         const row = yield* database.db.select().from(ArtifactTable).where(eq(ArtifactTable.id, created.id)).get()
         expect(row?.destination).toBe(`console:${console.server.url.host}:org_1`)
+      }),
+    ),
+  )
+
+  it.effect("opens a teammate's artifact by name or link, adopting it once with Console's metadata", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        const database = yield* Database.Service
+        yield* start(console)
+        const refs = [
+          "team-notes",
+          "https://share.artifacts.test/k3x9?rev=2#intro",
+          "https://opencode.ai/console/org_1/artifacts/team-notes",
+          "https://team-notes.artifacts.test/",
+        ]
+        seed(console, teamNotes, { "index.html": "<h1>Notes</h1>", "logo.png": logo }, refs)
+        const read = yield* Effect.forEach(refs, (ref) => artifacts.get(ref))
+        expect(console.state.resolves).toEqual(refs)
+        expect(new Set(read.map((content) => content.info.id)).size).toBe(1)
+        expect(read[0]).toMatchObject({
+          info: { provider: "console", title: "Team notes", url: teamNotes.originUrl, visibility: "public" },
+          files: { "index.html": "<h1>Notes</h1>" },
+          omitted: { "logo.png": logo.length },
+          source: "live",
+        })
+        expect(
+          yield* database.db.select().from(ArtifactTable).where(eq(ArtifactTable.id, read[0]!.info.id)).get(),
+        ).toMatchObject({
+          destination: `console:${console.server.url.host}:org_1`,
+          receipt: { slug: "team-notes", adopted: true },
+        })
+
+        // One it published itself is the artifact it already has.
+        const created = yield* artifacts.create({ title: "Report", files })
+        const slug = console.state.published.at(-1)?.slug ?? ""
+        console.state.resolvable.set(slug, { slug, title: "Report", url: created.url, visibility: "private" })
+        expect((yield* artifacts.get(slug)).info.id).toBe(created.id)
+
+        const missing = yield* Effect.flip(artifacts.get("https://share.artifacts.test/gone"))
+        expect(missing.message).toContain("OpenCode Console has no artifact named https://share.artifacts.test/gone")
+      }),
+    ),
+  )
+
+  it.effect(
+    "updates a teammate's artifact by link, keeping the binary files a read leaves out, but never deletes it",
+    () =>
+      withConsole((console) =>
+        Effect.gen(function* () {
+          console.state.advertised = apps
+          const artifacts = yield* Artifact.Service
+          const database = yield* Database.Service
+          yield* start(console)
+          const link = "https://share.artifacts.test/k3x9"
+          seed(console, teamNotes, { "index.html": "<h1>Notes</h1>", "logo.png": logo }, [link])
+          const updated = yield* artifacts.update(link, { files: { "index.html": "<h1>v2</h1>" } })
+          expect(console.state.prepared).toEqual([expect.objectContaining({ slug: "team-notes", replace: true })])
+          expect(console.state.published.at(-1)).toMatchObject({
+            slug: "team-notes",
+            body: { files: expect.arrayContaining([{ path: "logo.png", sha256: sha256(logo) }]) },
+          })
+          expect(
+            (yield* database.db.select().from(ArtifactTable).where(eq(ArtifactTable.id, updated.id)).get())?.receipt,
+          ).toMatchObject({ slug: "team-notes", adopted: true })
+
+          const refused = yield* Effect.flip(artifacts.remove(updated.id))
+          expect(refused.message).toContain("npx @opencode/console artifact delete team-notes")
+          expect(console.state.deleted).toEqual([])
+        }),
+      ),
+  )
+
+  it.effect("refuses a partial update of a teammate's app, whose server code Console doesn't send back", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        console.state.advertised = apps
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const manifest = { assets: "dist", spa: false, server: "server.js", bindings: [], crons: [] }
+        seed(console, { ...teamNotes, slug: "notes-app", manifest }, { "index.html": "<h1>App</h1>" }, ["notes-app"])
+        const refused = yield* Effect.flip(artifacts.update("notes-app", { files: { "index.html": "<h1>v2</h1>" } }))
+        expect(refused).toBeInstanceOf(Artifact.InvalidError)
+        expect(refused.message).toContain("artifact.json")
+        expect(console.state.prepared).toEqual([])
       }),
     ),
   )

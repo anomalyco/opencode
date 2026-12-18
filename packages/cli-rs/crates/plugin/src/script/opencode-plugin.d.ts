@@ -1472,10 +1472,10 @@ declare module "opencode:plugin" {
     experimental?: {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
+      artifacts?: boolean
       all_flags?: boolean
       todo?: boolean
       media_blob?: boolean
-      artifacts?: boolean
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean

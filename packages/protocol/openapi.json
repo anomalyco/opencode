@@ -14398,7 +14398,7 @@
             }
           }
         },
-        "description": "Return active artifact providers and default. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "Return active artifact providers and default. Experimental: may change without notice.",
         "summary": "List artifact providers"
       }
     },
@@ -14530,7 +14530,7 @@
             }
           }
         },
-        "description": "List published artifacts, newest update first. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "List published artifacts, newest update first. Experimental: may change without notice.",
         "summary": "List artifacts"
       },
       "post": {
@@ -14644,7 +14644,7 @@
             }
           }
         },
-        "description": "Publish a new artifact through the selected or default artifact provider. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "Publish a new artifact through the selected or default artifact provider. Experimental: may change without notice.",
         "summary": "Create artifact",
         "requestBody": {
           "content": {
@@ -14778,7 +14778,7 @@
             }
           }
         },
-        "description": "Read an artifact's metadata and file contents. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "Read an artifact's metadata and file contents. Experimental: may change without notice.",
         "summary": "Read artifact"
       },
       "patch": {
@@ -14903,7 +14903,7 @@
             }
           }
         },
-        "description": "Replace an artifact's files at the same ID and URL. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "Replace an artifact's files at the same ID and URL. Experimental: may change without notice.",
         "summary": "Update artifact",
         "requestBody": {
           "content": {
@@ -15018,7 +15018,7 @@
             }
           }
         },
-        "description": "Remove an artifact and its stored files. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "Remove an artifact and its stored files. Experimental: may change without notice.",
         "summary": "Delete artifact"
       }
     },
@@ -15133,7 +15133,7 @@
             }
           }
         },
-        "description": "Serve HTML and static files from the local provider. Experimental: needs experimental.artifacts in the Location's config and may change without notice.",
+        "description": "Serve HTML and static files from the local provider. Experimental: may change without notice.",
         "summary": "View local artifact"
       }
     },
@@ -21401,6 +21401,9 @@
               "codemode_vm": {
                 "type": "boolean"
               },
+              "artifacts": {
+                "type": "boolean"
+              },
               "all_flags": {
                 "type": "boolean"
               },
@@ -21408,9 +21411,6 @@
                 "type": "boolean"
               },
               "media_blob": {
-                "type": "boolean"
-              },
-              "artifacts": {
                 "type": "boolean"
               },
               "console_watches": {

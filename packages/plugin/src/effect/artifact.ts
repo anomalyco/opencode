@@ -37,6 +37,17 @@ export interface ArtifactPublished {
   readonly receipt?: Schema.Json
 }
 
+/** An artifact a provider found by name or link, which may have been published from somewhere else. */
+export interface ArtifactResolved {
+  /** What names it at the provider, the same as `key` reads from the receipt of a publish here. */
+  readonly key: string
+  readonly title: string
+  readonly url: string
+  readonly visibility: Artifact.Visibility
+  readonly manifest?: Artifact.Manifest
+  readonly receipt?: Schema.Json
+}
+
 export interface ArtifactProviderDefinition {
   readonly id: string
   readonly name: string
@@ -57,6 +68,10 @@ export interface ArtifactProviderDefinition {
     receipt?: Schema.Json,
   ) => Effect.Effect<Readonly<Record<string, Uint8Array>>, unknown>
   readonly delete: (id: Artifact.ID, receipt?: Schema.Json) => Effect.Effect<void, unknown>
+  /** Finds an artifact by name or link, so `artifact_read` and `artifact_update` take more than an ID. */
+  readonly resolve?: (reference: string) => Effect.Effect<ArtifactResolved, unknown>
+  /** The `key` of an artifact published here, from its receipt, so `resolve` finds the artifact it already has. */
+  readonly key?: (receipt: Schema.Json | undefined) => string | undefined
 }
 
 export interface ArtifactEditor {

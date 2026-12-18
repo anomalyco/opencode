@@ -29,7 +29,6 @@ import { Clock, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { ArtifactTable } from "./artifact/sql.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
-import { Flag } from "./flag.js"
 import { Location } from "./location.js"
 import { Mime } from "./mime.js"
 import { Session } from "./session.js"
@@ -169,12 +168,13 @@ export interface Interface extends State.Transformable<Editor> {
     input: Omit<CreateInput, "files"> & { readonly files: Files },
     options?: PublishOptions<E>,
   ) => Effect.Effect<Info, Error | E>
+  /** `ref` is an ID, or a name or link the selected provider finds, which adopts that artifact here. */
   readonly get: (
-    id: ID,
-  ) => Effect.Effect<Content, DisabledError | NotFoundError | ProviderNotFoundError | ProviderError>
+    ref: string,
+  ) => Effect.Effect<Content, DisabledError | NotFoundError | InvalidError | ProviderNotFoundError | ProviderError>
   readonly info: (id: ID) => Effect.Effect<Info, DisabledError | NotFoundError>
   readonly update: <E = never>(
-    id: ID,
+    ref: string,
     input: Omit<UpdateInput, "files"> & { readonly files: Files },
     options?: UpdateOptions<E>,
   ) => Effect.Effect<Info, Error | E>
@@ -220,7 +220,6 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const flags = yield* Flag.Service
     const global = yield* Global.Service
     const db = (yield* Database.Service).db
     const location = yield* Location.Service
@@ -300,7 +299,7 @@ const layer = Layer.effect(
       notify: State.changes(snapshotProviders, () => bus.publish(Event.Updated, {}).pipe(Effect.asVoid)),
     })
 
-    const isEnabled = Effect.fn("Artifact.enabled")(() => flags.enabled("artifacts"))
+    const isEnabled = Effect.fn("Artifact.enabled")(() => Effect.succeed(true))
 
     const requireEnabled = () =>
       isEnabled().pipe(Effect.flatMap((on) => (on ? Effect.void : Effect.fail(new DisabledError()))))
@@ -395,7 +394,55 @@ const layer = Layer.effect(
       })
     })
 
-    return Service.of({
+    // An ID names this project's own artifact. A name or link is found by the selected provider, and adopted here the
+    // first time, unless it's one this project already has there.
+    const resolveRecord = Effect.fnUntraced(function* (ref: string) {
+      if (Schema.is(ID)(ref)) return yield* requireRecord(ref)
+      const provider = yield* resolveProvider()
+      if (!provider.resolve)
+        return yield* new InvalidError({
+          reason: `${ref} isn't an artifact ID (art_…), and provider ${provider.id} doesn't find artifacts by name or link`,
+          field: "id",
+        })
+      const resolved = yield* call(provider, provider.resolve(ref))
+      const id = ID.create()
+      const destination = yield* destinationOf(provider, { id, title: resolved.title })
+      const rows = yield* db
+        .select()
+        .from(ArtifactTable)
+        .where(
+          and(
+            eq(ArtifactTable.project_id, location.project.id),
+            eq(ArtifactTable.provider, provider.id),
+            eq(ArtifactTable.destination, destination),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      const found = rows.find((row) => provider.key?.(row.receipt ?? undefined) === resolved.key)
+      if (found) return found
+      const now = yield* Clock.currentTimeMillis
+      const row: typeof ArtifactTable.$inferSelect = {
+        id,
+        project_id: location.project.id,
+        session_id: null,
+        directory: location.directory,
+        provider: provider.id,
+        title: resolved.title,
+        entry: "index.html",
+        url: resolved.url,
+        visibility: resolved.visibility,
+        destination,
+        manifest: resolved.manifest ?? { spa: false, bindings: [], crons: [] },
+        receipt: resolved.receipt ?? null,
+        time_created: now,
+        time_updated: now,
+      }
+      yield* db.insert(ArtifactTable).values(row).run().pipe(Effect.orDie)
+      return row
+    })
+
+    const service = Service.of({
       transform: state.transform,
       reload: state.reload,
       enabled: isEnabled,
@@ -489,9 +536,10 @@ const layer = Layer.effect(
         yield* requireEnabled()
         return toInfo(yield* requireRecord(id))
       }),
-      get: Effect.fn("Artifact.get")(function* (id) {
+      get: Effect.fn("Artifact.get")(function* (ref) {
         yield* requireEnabled()
-        const existing = yield* requireRecord(id)
+        const existing = yield* resolveRecord(ref)
+        const id = existing.id
         const provider = state.get().providers.get(existing.provider)
         // A live copy pinned elsewhere is another artifact, so read the snapshot instead.
         const read =
@@ -529,23 +577,37 @@ const layer = Layer.effect(
         })
       }),
       update: <E = never>(
-        id: ID,
+        ref: string,
         input: Omit<UpdateInput, "files"> & { readonly files: Files },
         options?: UpdateOptions<E>,
       ) =>
         Effect.gen(function* () {
           yield* requireEnabled()
           yield* checkSession(input.sessionID)
-          const existing = yield* requireRecord(id)
+          const existing = yield* resolveRecord(ref)
+          const id = existing.id
           const title = input.title === undefined ? existing.title : input.title.trim()
           if (!title) return yield* new InvalidError({ reason: "Artifact title must not be empty", field: "title" })
           const supplied = yield* normalizeFiles(input.files)
+          // One adopted by name or link has no copy here until it's read, so read it first to keep what a read leaves out.
+          if (!options?.complete && state.get().providers.get(existing.provider)?.read && !(yield* snapshotExists(id)))
+            yield* service.get(id)
           // Files a read leaves out (binary, or past its limits) can't be sent back, so they stay unless replaced. Only
           // public assets carry over, and only into the same layout, so a private file never becomes public.
           const previous = options?.complete ? {} : yield* lockFor(id).withPermit(readDirectoryFiles(itemDir(id)))
           const omitted = inlineFiles(previous, snapshotEntry(existing)).omitted
           const assets = existing.manifest.assets
           const manifest = supplied[manifestFile]
+          // A provider may not send back an app's artifact.json and server code, and files alone would replace the app.
+          if (
+            !options?.complete &&
+            (assets !== undefined || existing.manifest.server !== undefined) &&
+            !(manifestFile in previous) &&
+            manifest === undefined
+          )
+            return yield* invalid(
+              `${existing.title} is an app whose artifact.json and server code aren't stored here, so send artifact.json (${JSON.stringify(existing.manifest)}) and the files it declares`,
+            )
           const sameLayout =
             manifest === undefined
               ? !(manifestFile in previous)
@@ -628,13 +690,14 @@ const layer = Layer.effect(
         return { bytes, mime: detectFileMime(requested, bytes) }
       }),
     })
+    return service
   }),
 )
 
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, Database.node, Flag.node, Global.node, Location.node, Session.node],
+  deps: [Bus.node, Database.node, Global.node, Location.node, Session.node],
 })
 
 function toInfo(row: typeof ArtifactTable.$inferSelect) {

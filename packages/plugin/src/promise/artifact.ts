@@ -1,9 +1,15 @@
 import type { Artifact } from "@opencode/schema/artifact"
 import type { Schema } from "effect"
-import type { ArtifactPublished, ArtifactPublishInput, ArtifactTarget } from "../effect/artifact.js"
+import type { ArtifactPublished, ArtifactPublishInput, ArtifactResolved, ArtifactTarget } from "../effect/artifact.js"
 import type { Transform } from "./registration.js"
 
-export type { ArtifactFile, ArtifactPublished, ArtifactPublishInput, ArtifactTarget } from "../effect/artifact.js"
+export type {
+  ArtifactFile,
+  ArtifactPublished,
+  ArtifactPublishInput,
+  ArtifactResolved,
+  ArtifactTarget,
+} from "../effect/artifact.js"
 
 type Signal = { readonly signal: AbortSignal }
 
@@ -23,6 +29,8 @@ export interface ArtifactProviderDefinition {
     context: Signal,
   ) => Promise<Readonly<Record<string, Uint8Array>>>
   readonly delete: (id: Artifact.ID, receipt: Schema.Json | undefined, context: Signal) => Promise<void>
+  readonly resolve?: (reference: string, context: Signal) => Promise<ArtifactResolved>
+  readonly key?: (receipt: Schema.Json | undefined) => string | undefined
 }
 
 export interface ArtifactEditor {

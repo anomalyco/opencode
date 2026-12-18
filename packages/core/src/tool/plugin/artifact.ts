@@ -9,7 +9,6 @@ import { Effect, Schema, Stream } from "effect"
 import { Artifact } from "../../artifact.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { Location } from "../../location.js"
 import { Permission } from "../../permission.js"
 
@@ -38,12 +37,15 @@ export const CreateToolInput = Schema.Struct({
   }),
 })
 
-export const ReadToolInput = Schema.Struct({
-  id: Artifact.ID.annotate({ description: "Artifact ID (art_...) to read." }),
+const Ref = Schema.String.annotate({
+  description:
+    "Artifact ID (art_...), or the artifact's name or link at the default provider, such as an OpenCode Console share link.",
 })
 
+export const ReadToolInput = Schema.Struct({ id: Ref })
+
 export const UpdateToolInput = Schema.Struct({
-  id: Artifact.ID.annotate({ description: "Artifact ID (art_...) to update." }),
+  id: Ref,
   title: Schema.String.pipe(optional).annotate({ description: "Updated title, or omit to keep the current title." }),
   files: Files.annotate({
     description: "Replacement UTF-8 file map keyed by relative path. Pass this or directory, not both.",
@@ -82,8 +84,6 @@ export const Plugin = {
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    const flags = yield* Flag.Service
-    const enabled = () => flags.current().artifacts.enabled
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
 
     // The given files, or a folder's, which are the whole artifact.
@@ -199,8 +199,6 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled()) return
-
         editor.add({
           name: "artifact_create",
           description: promptSnapshot.text,
@@ -248,7 +246,12 @@ export const Plugin = {
                   .join(", ")
                 return {
                   output: content,
-                  content: `${content.info.title} (${content.info.id} · ${Object.keys(content.files).length} files)${omitted ? `; omitted: ${omitted}` : ""}`,
+                  content: [
+                    `${content.info.title} (${content.info.id} · ${Object.keys(content.files).length} files)${omitted ? `; omitted: ${omitted}` : ""}`,
+                    ...Object.entries(content.files).map(
+                      ([filePath, text]) => `<file path="${filePath}">\n${text}\n</file>`,
+                    ),
+                  ].join("\n\n"),
                 }
               }),
               Effect.mapError(failure),
