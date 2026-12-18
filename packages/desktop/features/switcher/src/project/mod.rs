@@ -321,10 +321,36 @@ pub(super) fn rows_slice(host: &dyn ProjectSwitcherHost) -> branches::CachedRows
     branches::CachedRows::Owned(rows)
 }
 
-/// `sameDirectory` (`packages/util/src/path.ts`): trims trailing non-root separators and matches
-/// separators plus ASCII case on Windows/UNC paths while keeping POSIX paths case-sensitive.
+/// `sameDirectory` (`packages/util/src/path.ts:51-74`, matching `opencode_servers::home::same_directory_key`):
+/// zero-allocation for POSIX and ASCII Windows/UNC paths; preserves literal POSIX trailing `\`,
+/// appends `/` to bare ASCII drive roots, and folds case only on Windows drive (`^[a-z]:/`) and UNC (`//`).
 pub(super) fn same_directory(a: &str, b: &str) -> bool {
-    opencode_kit::path::same(opencode_kit::path::trim(a), opencode_kit::path::trim(b))
+    fn parse(path: &str) -> (&str, bool, bool, bool) {
+        let sep = path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\");
+        let trimmed = if sep { path.trim_end_matches(['/', '\\']) } else { path.trim_end_matches('/') };
+        let root = trimmed.is_empty() && (path.starts_with('/') || (sep && path.starts_with('\\')));
+        let tb = trimmed.as_bytes();
+        let (body, slash) = if root { ("/", false) } else { (trimmed, tb.len() == 2 && tb[0].is_ascii_alphabetic() && tb[1] == b':') };
+        let bb = body.as_bytes();
+        let is_sep = |c: u8| c == b'/' || (sep && c == b'\\');
+        let drive = bb.len() >= 2 && bb[0].is_ascii_alphabetic() && bb[1] == b':' && (slash || bb.get(2).copied().is_some_and(is_sep));
+        (body, slash, sep, drive || (bb.len() >= 2 && is_sep(bb[0]) && is_sep(bb[1])))
+    }
+    fn at(s: &[u8], i: usize, sep: bool, fold: bool) -> u8 {
+        let c = match s.get(i).copied().unwrap_or(b'/') { b'\\' if sep => b'/', other => other };
+        if fold { c.to_ascii_lowercase() } else { c }
+    }
+    fn norm(s: &str, slash: bool, sep: bool, fold: bool) -> String {
+        let mut out = if sep { s.replace('\\', "/") } else { s.to_owned() };
+        if slash { out.push('/'); }
+        if fold { out.to_lowercase() } else { out }
+    }
+    let ((ab, aslash, asep, afold), (bb, bslash, bsep, bfold)) = (parse(a), parse(b));
+    if (!afold || ab.is_ascii()) && (!bfold || bb.is_ascii()) {
+        let len = ab.len() + usize::from(aslash);
+        return len == bb.len() + usize::from(bslash) && (0..len).all(|i| at(ab.as_bytes(), i, asep, afold) == at(bb.as_bytes(), i, bsep, bfold));
+    }
+    norm(ab, aslash, asep, afold) == norm(bb, bslash, bsep, bfold)
 }
 
 fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<SwitcherRow> {
@@ -404,8 +430,8 @@ pub fn open_with_focus(host: &mut dyn ProjectSwitcherHost, return_focus: Option<
         return;
     }
     let restore = host.before_project_switcher_open();
-    let listed = host.read_listed_servers(None);
-    let servers_stamp = host.listed_servers_stamp(None);
+    let pre = host.listed_servers_stamp(None);
+    let (listed, servers_stamp) = servers::read_stamped(host, None, pre);
     {
         let ps = host.project_switcher_mut();
         ps.state.step(LifecycleEvent::Open { restore_composer: restore, servers: listed, servers_stamp });

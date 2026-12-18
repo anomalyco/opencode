@@ -88,6 +88,14 @@ pub fn read(host: &mut dyn ProjectSwitcherHost) -> Vec<Listed> {
     host.read_listed_servers(drilled.as_deref())
 }
 
+/// Reads listed servers and returns a cached stamp only when the pre- and post-read stamps agree,
+/// so a concurrent update (for example from a background worker) forces the next poll to refresh.
+pub(super) fn read_stamped(host: &mut dyn ProjectSwitcherHost, drilled: Option<&str>, pre: Option<u64>) -> (Vec<Listed>, Option<u64>) {
+    let next = host.read_listed_servers(drilled);
+    let post = host.listed_servers_stamp(drilled);
+    (next, pre.filter(|_| pre == post))
+}
+
 /// Each poll while the dialog is open: what each server lists now.
 pub fn poll(host: &mut dyn ProjectSwitcherHost) -> bool {
     let drilled = {
@@ -96,12 +104,11 @@ pub fn poll(host: &mut dyn ProjectSwitcherHost) -> bool {
         };
         drilled_project(&open.mode).map(str::to_owned)
     };
-    let stamp = host.listed_servers_stamp(drilled.as_deref());
-    if stamp.is_some() && host.project_switcher().state.open_state().is_some_and(|open| open.servers_stamp.get() == stamp) {
+    let pre = host.listed_servers_stamp(drilled.as_deref());
+    if pre.is_some() && host.project_switcher().state.open_state().is_some_and(|open| open.servers_stamp.get() == pre) {
         return false;
     }
-    let next = host.read_listed_servers(drilled.as_deref());
-    let next_stamp = host.listed_servers_stamp(drilled.as_deref());
+    let (next, next_stamp) = read_stamped(host, drilled.as_deref(), pre);
     if next.as_slice() == host.project_switcher().servers() {
         if let Some(open) = host.project_switcher().state.open_state() {
             open.servers_stamp.set(next_stamp);
