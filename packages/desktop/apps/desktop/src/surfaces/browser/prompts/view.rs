@@ -10,10 +10,10 @@ use browser_pane::prompts::DialogGate;
 use browser_pane::DialogKind;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Elevate;
 use rune::{El, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
-use session_view::palette::Elevate;
 
 use super::keys::handle_modal_key;
 use super::{
@@ -58,7 +58,7 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             } else {
                 // Scrollable bounded page text (`prompts.tsx:434`: `max-h-[160px] overflow-y-auto`).
                 body = body.child(
-                    session_view::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
+                    opencode_ui::scroller::scroller(pane_modal_key("browser-prompt-msg", tab_id))
                         .build::<App>(
                             p,
                             col().w_full().max_h(160.0),

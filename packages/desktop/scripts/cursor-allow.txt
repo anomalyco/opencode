@@ -54,7 +54,6 @@ crates/browser-pane/src/surface.rs | dynamic | 1 | the web page's own cursor, as
 apps/desktop/src/surfaces/browser/comment.rs | Default | 1 | a page note's editor, over the page's cursor
 
 # not-allowed on a disabled control: Desktop's reset is `:not(:disabled)`, so official's `cursor: not-allowed` stays
-crates/session-view/src/composer/mod.rs | NotAllowed | 1 | a disabled Send: packages/ui/src/actions/submit.css:79
 crates/opencode-ui/src/widgets.rs | NotAllowed | 1 | `not_allowed`, for a disabled button-v2 that is not loading: packages/ui/src/actions/button/button.css:112-344, submit.css:79 (a loading one keeps the arrow, button.css:232)
 crates/session-view/src/dock/mod.rs | NotAllowed | 1 | a dock's disabled button (button-v2): packages/ui/src/actions/button/button.css:112-344, submit.css:79
 apps/desktop/src/session/composer/location_missing/view.rs | NotAllowed | 1 | the disabled moving button in the location dock footer (matching session_view::dock::button): packages/app/src/session/composer/location-missing.tsx:165,176 disabled
