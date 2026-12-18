@@ -7,11 +7,11 @@
 //! align vertically down lists. Multi-character labels (`Esc`, `Tab`, `Ctrl`, `Shift`, `F12`, or
 //! multi-stroke tokens like `⌘K`) expand horizontally with symmetric padding.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
 
 use rune::{Color, Direction, El, Family, OpticalSize, TextStyle, row, text};
 
+use crate::metrics_cache::StampCache;
 use crate::palette::Pal;
 
 /// Label typography for [`Size::Md`] (`18×18`): 11 pt weight 530, tabular/lining figures.
@@ -98,7 +98,6 @@ impl From<TextStyle> for StyleKey {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct OpticalKey {
-    stamp: (u64, u64),
     ch: char,
     scale_bits: u32,
     style: StyleKey,
@@ -110,19 +109,12 @@ thread_local! {
     /// Bounded cache of resolved single-glyph [`optical_offset`] shifts keyed on Rune's active
     /// measurement stamp (which already tracks font collection, fallbacks, and text language),
     /// glyph, display scale, and canonicalized [`TextStyle`].
-    static OPTICAL_CACHE: RefCell<HashMap<OpticalKey, (f32, f32)>> = RefCell::new(HashMap::new());
-    static OPTICAL_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+    static OPTICAL_CACHE: StampCache<OpticalKey, (f32, f32), OPTICAL_CACHE_CAP> =
+        const { StampCache::new() };
 }
 
 fn clear_optical_cache_on_rest() {
-    OPTICAL_CACHE
-        .try_with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                map.clear();
-                map.shrink_to_fit();
-            }
-        })
-        .ok();
+    OPTICAL_CACHE.try_with(StampCache::clear).ok();
 }
 
 /// Records the window's backing pixel scale for baseline-accurate optical glyph centering.
@@ -279,47 +271,19 @@ pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
         return (0.0, 0.0);
     };
     let scale = SCALE.get();
-    let Some(stamp) = rune::text::metrics_stamp() else {
-        return measured_optical_offset(upper, style, scale).0;
-    };
     let key = OpticalKey {
-        stamp,
         ch,
         scale_bits: canon_f32_bits(scale),
         style: StyleKey::from(style),
     };
-    if let Ok(Some(hit)) = OPTICAL_CACHE.try_with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|map| map.get(&key).copied())
-    }) {
-        return hit;
-    }
-    let (offset, both_ink_present) = measured_optical_offset(upper, style, scale);
-    if !both_ink_present || rune::text::metrics_stamp() != Some(stamp) {
-        return offset;
-    }
-    OPTICAL_REST_HOOK
-        .try_with(|done| {
-            if !done.replace(true) {
-                rune::register_thread_rest_hook(clear_optical_cache_on_rest);
-            }
-        })
-        .ok();
     OPTICAL_CACHE
-        .try_with(|cell| {
-            if let Ok(mut map) = cell.try_borrow_mut() {
-                if map.len() >= OPTICAL_CACHE_CAP && !map.contains_key(&key) {
-                    map.retain(|k, _| k.stamp == stamp);
-                    if map.len() >= OPTICAL_CACHE_CAP {
-                        map.clear();
-                    }
-                }
-                map.insert(key, offset);
-            }
+        .try_with(|cache| {
+            cache.get_or_measure(key, clear_optical_cache_on_rest, || {
+                Some(measured_optical_offset(upper, style, scale))
+            })
         })
-        .ok();
-    offset
+        .unwrap_or_else(|_| Some(measured_optical_offset(upper, style, scale).0))
+        .unwrap_or((0.0, 0.0))
 }
 
 fn fallback_offset(upper: &str, ratio: f32) -> (f32, f32) {
