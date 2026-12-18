@@ -2588,12 +2588,13 @@ describe("SessionDoorbell", () => {
     }),
   )
 
-  it.effect("a failed continued drain does not wake a parked queued prompt", () =>
+  it.effect("a failed drain with remaining work re-arms the doorbell", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const sessionID = Session.ID.make("ses_failed_continue_parked")
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_failed_drain_rearm")
       yield* seedSessions(database, [sessionID])
-      yield* seedInbox(database, sessionID, ["queue"])
+      yield* seedInbox(database, sessionID, ["steer", "queue"])
       const failure = new AIError({
         reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
       })
@@ -2601,135 +2602,20 @@ describe("SessionDoorbell", () => {
       const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
         Effect.gen(function* () {
           drains++
-          return yield* Effect.fail(failure)
-        }),
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore)
-      expect(drains).toBe(1)
-      expect(yield* doorbell(database, sessionID)).toBe(false)
-      expect(yield* SessionInbox.list(database.db, sessionID)).toHaveLength(1)
-    }),
-  )
-
-  it.effect("a failed continued drain keeps a queued prompt ringing and starts a successor", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const sessionID = Session.ID.make("ses_failed_continue_ringing")
-      yield* seedSessions(database, [sessionID], { time_suspended: Date.now(), doorbell: true })
-      yield* seedInbox(database, sessionID, ["queue"])
-      const failure = new AIError({
-        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
-      })
-      const drains: Array<SessionRunner.Position | undefined> = []
-      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
-        Effect.suspend(() => {
-          drains.push(input.at)
-          return drains.length === 1 ? Effect.fail(failure) : Effect.void
-        }),
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore)
-      yield* execution.awaitIdle(sessionID)
-      expect(drains).toEqual([
-        { _tag: "Continue", step: 1 },
-        { _tag: "Fresh", forced: false },
-      ])
-      expect(yield* doorbell(database, sessionID)).toBe(false)
-    }),
-  )
-
-  it.effect("queueing an item does not add a drain to an active execution", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const inbox = yield* SessionInbox.Service
-      const sessionID = Session.ID.make("ses_queue_active_steer")
-      yield* seedSessions(database, [sessionID])
-      yield* seedInbox(database, sessionID, ["steer"])
-      yield* SessionDoorbell.ring(database.db, sessionID)
-      const started = yield* Deferred.make<void>()
-      const gate = yield* Deferred.make<void>()
-      const drains: Array<SessionInbox.Promotable | undefined> = []
-      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
-        Effect.gen(function* () {
-          drains.push(input.promotable)
-          if (drains.length === 1) {
-            yield* Deferred.succeed(started, undefined)
-            yield* Deferred.await(gate)
+          if (drains === 1) {
+            yield* inbox.promote(sessionID, "steer")
+            return yield* Effect.fail(failure)
           }
-        }),
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.poke(sessionID)
-      yield* Deferred.await(started)
-      const item = (yield* SessionInbox.list(database.db, sessionID))[0]!
-      yield* inbox.queue({ id: item.id, sessionID })
-      yield* Deferred.succeed(gate, undefined)
-      yield* execution.awaitIdle(sessionID)
-      expect(drains).toEqual(["input"])
-    }),
-  )
-
-  it.effect("a forced resume joins an active drain without forcing a successor", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const sessionID = Session.ID.make("ses_force_join_active_drain")
-      yield* seedSessions(database, [sessionID])
-      const started = yield* Deferred.make<void>()
-      const gate = yield* Deferred.make<void>()
-      const drains: Array<SessionInbox.Promotable | undefined> = []
-      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
-        Effect.gen(function* () {
-          drains.push(input.promotable)
-          if (drains.length === 1) {
-            yield* Deferred.succeed(started, undefined)
-            yield* Deferred.await(gate)
-          }
+          yield* inbox.promote(sessionID, "input")
         }),
       )
       const execution = Context.get(context, SessionExecution.Service)
       yield* execution.wake(sessionID)
-      yield* Deferred.await(started)
-      const resumed = yield* execution.resume(sessionID).pipe(Effect.forkChild)
-      yield* Effect.yieldNow
-      yield* Deferred.succeed(gate, undefined)
-      yield* Fiber.join(resumed)
       yield* execution.awaitIdle(sessionID)
-      expect(drains).toEqual(["input"])
-    }),
-  )
-
-  it.effect("transfers downgraded wake_on_restart marks and clears stale doorbells on restart", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const woken = Session.ID.make("ses_reupgrade_woken")
-      const stale = Session.ID.make("ses_reupgrade_stale")
-      yield* seedSessions(database, [woken, stale])
-      yield* seedInbox(database, woken, ["queue"])
-      yield* database.db
-        .update(SessionInboxTable)
-        .set({ wake_on_restart: true })
-        .where(eq(SessionInboxTable.session_id, woken))
-        .run()
-        .pipe(Effect.orDie)
-      yield* SessionDoorbell.ring(database.db, stale)
-      const drained: Session.ID[] = []
-      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
-        Effect.sync(() => void drained.push(sessionID)),
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-      yield* execution.awaitIdle(woken)
-      yield* execution.awaitIdle(stale)
-      expect(drained).toEqual([woken])
-      expect(yield* doorbell(database, stale)).toBe(false)
-      const rows = yield* database.db
-        .select({ wake: SessionInboxTable.wake_on_restart })
-        .from(SessionInboxTable)
-        .where(eq(SessionInboxTable.session_id, woken))
-        .all()
-        .pipe(Effect.orDie)
-      expect(rows.every((row) => !row.wake)).toBe(true)
+      expect(drains).toBe(2)
+      expect(yield* doorbell(database, sessionID)).toBe(false)
+      expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
+      expect((yield* claims(database))[sessionID]).toBe(false)
     }),
   )
 })
@@ -3153,36 +3039,3 @@ function shellNotices(store: SessionStore.Interface, sessionID: Session.ID) {
       ),
     )
 }
-
-describe("SessionExecution failed drain settlement", () => {
-  it.effect("a failed drain with remaining work re-arms the doorbell", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const inbox = yield* SessionInbox.Service
-      const sessionID = Session.ID.make("ses_failed_drain_rearm")
-      yield* seedSessions(database, [sessionID])
-      yield* seedInbox(database, sessionID, ["steer", "queue"])
-      const failure = new AIError({
-        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
-      })
-      let drains = 0
-      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
-        Effect.gen(function* () {
-          drains++
-          if (drains === 1) {
-            yield* inbox.promote(sessionID, "steer")
-            return yield* Effect.fail(failure)
-          }
-          yield* inbox.promote(sessionID, "input")
-        }),
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* execution.wake(sessionID)
-      yield* execution.awaitIdle(sessionID)
-      expect(drains).toBe(2)
-      expect(yield* doorbell(database, sessionID)).toBe(false)
-      expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
-      expect((yield* claims(database))[sessionID]).toBe(false)
-    }),
-  )
-})

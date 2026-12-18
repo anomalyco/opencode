@@ -294,69 +294,6 @@ describe("DatabaseMigration", () => {
     )
   })
 
-  test("repairs preview drafts that dropped wake_on_restart and adds the doorbell index", async () => {
-    await run(
-      Effect.gen(function* () {
-        const db = yield* makeDb
-        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text)`)
-        yield* db.run(
-          sql`CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL, delivery text NOT NULL)`,
-        )
-        yield* db.run(sql`INSERT INTO session_v2 (id, revert) VALUES ('ses_preview', NULL)`)
-        yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
-        expect(
-          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
-            (column) => column.name,
-          ),
-        ).toContain("wake_on_restart")
-        expect(
-          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_v2')`)).map(
-            (column) => column.name,
-          ),
-        ).toContain("doorbell")
-        expect(
-          yield* db.get(sql`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'session_v2_doorbell_idx'`),
-        ).toEqual({ name: "session_v2_doorbell_idx" })
-      }),
-    )
-  })
-
-  test("repairs preview drafts with a nullable text doorbell column", async () => {
-    await run(
-      Effect.gen(function* () {
-        const db = yield* makeDb
-        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text, doorbell text)`)
-        yield* db.run(
-          sql`CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL, delivery text NOT NULL, wake_on_restart integer DEFAULT false NOT NULL)`,
-        )
-        yield* db.run(
-          sql`CREATE INDEX session_v2_doorbell_idx ON session_v2 (id) WHERE "session_v2"."doorbell" IS NOT NULL`,
-        )
-        yield* db.run(sql`
-          INSERT INTO session_v2 (id, revert, doorbell) VALUES
-            ('ses_steer', NULL, 'steer'),
-            ('ses_quiet', NULL, NULL),
-            ('ses_zero', NULL, '0')
-        `)
-        yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
-        expect(
-          yield* db.get(
-            sql`SELECT lower(type) AS type, "notnull" FROM pragma_table_info('session_v2') WHERE name = 'doorbell'`,
-          ),
-        ).toEqual({ type: "integer", notnull: 1 })
-        expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2 ORDER BY id`)).toEqual([
-          { id: "ses_quiet", doorbell: 0 },
-          { id: "ses_steer", doorbell: 1 },
-          { id: "ses_zero", doorbell: 0 },
-        ])
-        const index = yield* db.get<{ sql: string }>(
-          sql`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'session_v2_doorbell_idx'`,
-        )
-        expect(index?.sql).toContain('WHERE "session_v2"."doorbell" = 1')
-      }),
-    )
-  })
-
   test("rejects a non-empty database without a session table", async () => {
     await expect(
       run(

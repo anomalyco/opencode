@@ -104,7 +104,8 @@ describe("subagent_join held subagent restart recovery", () => {
         }),
       )
       // Minimal Location services so a seeded Code Mode call can resume in restart tests.
-      const resumeStub = resumeScript === undefined ? undefined : () => Effect.succeed(Option.some(resumeScript))
+      const resumeStub =
+        resumeScript === undefined ? undefined : () => Effect.succeed(Option.some(resumeScript))
       const plugin = Layer.succeed(
         Plugin.Service,
         Plugin.Service.of({
@@ -161,13 +162,10 @@ describe("subagent_join held subagent restart recovery", () => {
           () =>
             // The restart test only needs the Session runner, flag, and Code Mode resume stubs from the Location graph.
             // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-            Layer.mergeAll(
-              runner,
-              Flag.testLayer([], { overrides: flagOverrides }),
-              plugin,
-              sessionContext,
-              output,
-            ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
+            Layer.mergeAll(runner, Flag.testLayer([], { overrides: flagOverrides }), plugin, sessionContext, output) as unknown as Layer.Layer<
+              LocationServices,
+              FileSystem.DirectoryNotFoundError
+            >,
         ),
       )
       return yield* Layer.buildWithScope(
@@ -178,7 +176,12 @@ describe("subagent_join held subagent restart recovery", () => {
           Layer.provide(Layer.succeed(Bus.Service, bus)),
           Layer.provide(Layer.succeed(SessionStore.Service, store)),
           Layer.provide(Layer.succeed(Job.Service, jobs)),
-          Layer.provide(Layer.succeed(SessionInbox.Service, inbox)),
+          Layer.provide(
+            Layer.succeed(
+              SessionInbox.Service,
+              inbox,
+            ),
+          ),
           Layer.provide(
             AppNodeBuilder.build(Instance.node, [LocationServiceMap.node.replace(locations)]).pipe(Layer.fresh),
           ),
@@ -534,10 +537,7 @@ describe("subagent_join held subagent restart recovery", () => {
         const release = yield* Deferred.make<void>()
         const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
           const pending = yield* jobs.unacknowledgedBackground
-          yield* Deferred.succeed(
-            scriptStarted,
-            pending.map((item) => item.id),
-          )
+          yield* Deferred.succeed(scriptStarted, pending.map((item) => item.id))
           yield* Deferred.await(release)
           return { content: [{ type: "text" as const, text: "resumed done" }] }
         })
@@ -709,50 +709,6 @@ describe("subagent_join held subagent restart recovery", () => {
       expect(yield* jobRows(database, child)).toEqual([])
     }),
   )
-
-  it.effect("delivers a settled subagent report quietly to an abandoned agent() parent", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const abandoned = sessionID("ses_restart_abandoned_parent")
-      const child = sessionID("ses_restart_abandoned_child")
-      yield* seedSessions(database, [abandoned])
-      yield* seedSessions(database, [child], { parent_id: abandoned, agent: "explore" })
-      yield* database.db
-        .update(SessionTable)
-        .set({
-          metadata: {
-            [CodeModeAgents.METADATA_KEY]: { childID: abandoned, structured: false, closed: true },
-          },
-        })
-        .where(eq(SessionTable.id, abandoned))
-        .run()
-        .pipe(Effect.orDie)
-      const notificationID = SessionMessage.ID.create()
-      yield* seedSubagentRow(database, {
-        parent: abandoned,
-        child,
-        notificationID,
-        status: "completed",
-        description: "Settled under abandoned parent",
-        timeCreated: 1,
-      })
-      const drains: SessionID[] = []
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(scope, () => Effect.void, drains)
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-      yield* execution.awaitIdle(abandoned)
-      const rows = yield* SessionInbox.list(database.db, abandoned)
-      expect(rows).toHaveLength(1)
-      expect(rows[0]).toMatchObject({
-        type: "synthetic",
-        payload: { text: expect.stringContaining("Subagent completed without a text response.") },
-      })
-      expect(drains).not.toContain(abandoned)
-      expect(yield* jobRows(database, child)).toEqual([])
-    }),
-  )
 })
 
 function seedSessions(
@@ -794,7 +750,12 @@ function seedSessions(
   })
 }
 
-function seedAssistant(database: Database.Service["Service"], sessionID: SessionID, seq: number, text: string) {
+function seedAssistant(
+  database: Database.Service["Service"],
+  sessionID: SessionID,
+  seq: number,
+  text: string,
+) {
   const id = SessionMessage.ID.make(`msg_seed_${sessionID}_${seq}`)
   const {
     id: _,

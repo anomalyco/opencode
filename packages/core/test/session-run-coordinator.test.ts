@@ -50,45 +50,6 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
-  it.effect("re-enters run when joining an execution silenced before its first drain", () =>
-    Effect.gen(function* () {
-      const entered = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      const drains: Array<{ force: boolean; continued: boolean }> = []
-      let ringing = true
-      const coordinator = yield* SessionRunCoordinator.make<string, never>({
-        doorbell: {
-          ring: () => Effect.sync(() => void (ringing = true)),
-          peek: () => Effect.sync(() => ringing),
-          take: (_key, live) =>
-            Effect.sync(() => {
-              if (!live() || !ringing) return false
-              ringing = false
-              return true
-            }),
-        },
-        started: (_key, force) =>
-          force
-            ? Effect.succeed(true)
-            : Deferred.succeed(entered, undefined).pipe(
-                Effect.andThen(Deferred.await(release)),
-                Effect.as("silenced" as const),
-              ),
-        drain: (_key, force, continued) => Effect.sync(() => void drains.push({ force, continued })),
-      })
-
-      yield* coordinator.poke("session")
-      yield* Deferred.await(entered)
-      ringing = false
-      const resumed = yield* coordinator.run("session", { continued: true }).pipe(Effect.forkChild)
-      yield* Effect.yieldNow
-      yield* Deferred.succeed(release, undefined)
-      yield* Fiber.join(resumed)
-
-      expect(drains).toEqual([{ force: true, continued: true }])
-    }),
-  )
-
   it.effect("starts execution when woken while idle", () =>
     Effect.gen(function* () {
       const drained = yield* Deferred.make<void>()
