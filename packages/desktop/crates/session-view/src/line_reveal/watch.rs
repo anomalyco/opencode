@@ -546,12 +546,76 @@ fn finish_poll(
     apply_wake(&hold.wake, wake_event, tx);
 }
 
+mod ops {
+    use opencode_kit::model::Transcript;
+    use rune_knobs::Knobs;
+
+    use super::Hold;
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::disclosure::Disclosures;
+
+    pub(super) trait WatchOps: 'static {
+        fn is_session_stopped(&self, session: &str) -> bool;
+        fn is_session_live(&self, session: &str) -> bool;
+        fn reduced_motion(&self) -> bool;
+        fn knobs(&self) -> &Knobs;
+        fn software_decorative_reduced(&self) -> bool;
+        fn timeline_detail(&self) -> Detail;
+        fn expanded(&self) -> &Disclosures;
+        fn is_session_executing(&self, session: &str) -> bool;
+        fn transcript_version(&self, session: &str) -> Option<u64>;
+        fn line_hold(&self) -> &Hold;
+        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize>;
+        fn display_hz(&self) -> Option<f64>;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+    }
+
+    const _: Option<&dyn WatchOps> = None;
+
+    impl<S: TimelineHost> WatchOps for S {
+        fn is_session_stopped(&self, session: &str) -> bool {
+            <S as TimelineHost>::is_session_stopped(self, session)
+        }
+        fn is_session_live(&self, session: &str) -> bool {
+            <S as TimelineHost>::is_session_live(self, session)
+        }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn software_decorative_reduced(&self) -> bool {
+            <S as TimelineHost>::software_decorative_reduced(self)
+        }
+        fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn is_session_executing(&self, session: &str) -> bool {
+            <S as TimelineHost>::is_session_executing(self, session)
+        }
+        fn transcript_version(&self, session: &str) -> Option<u64> {
+            <S as TimelineHost>::transcript_version(self, session)
+        }
+        fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
+        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
+            <S as TimelineHost>::transcript_changed_from(self, session, since)
+        }
+        fn display_hz(&self) -> Option<f64> { <S as TimelineHost>::display_hz(self) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+    }
+}
+
+#[inline]
 pub(super) fn poll_watched<S: TimelineHost>(
     s: &S,
     sid: &str,
     now: f64,
     tx: &mut Tx,
 ) -> PollOutcome {
+    poll_watched_inner(s, sid, now, tx)
+}
+
+#[inline(never)]
+fn poll_watched_inner(s: &dyn ops::WatchOps, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
     let instant = s.reduced_motion() || !crate::experiments::drip(s.knobs());
@@ -596,7 +660,7 @@ pub(super) fn poll_watched<S: TimelineHost>(
     let mut next = f64::INFINITY;
     let mut checked = None;
     let mut tail_stepped = false;
-    s.with_transcript(sid, |t| {
+    s.visit_transcript(sid, &mut |t| {
         let (len, wake_next, stepped) = step_transcript(
             hold,
             sid,

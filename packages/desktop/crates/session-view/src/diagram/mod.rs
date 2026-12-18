@@ -184,33 +184,80 @@ impl Diagrams {
     }
 }
 
+mod ops {
+    use rune::Tx;
+
+    use super::{Diagrams, lightbox};
+    use crate::TimelineHost;
+
+    pub(super) trait DiagramOps: 'static {
+        fn diagrams(&self) -> &Diagrams;
+        fn diagrams_mut(&mut self) -> &mut Diagrams;
+        fn reduced_motion(&self) -> bool;
+        fn clock(&self) -> f64;
+        fn flight_duration(&self) -> f64;
+        fn zoom_step(&mut self, by: f32, tx: &mut Tx);
+        fn fit(&mut self, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn DiagramOps> = None;
+
+    impl<S: TimelineHost> DiagramOps for S {
+        fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
+        fn diagrams_mut(&mut self) -> &mut Diagrams { <S as TimelineHost>::diagrams_mut(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn clock(&self) -> f64 { <S as TimelineHost>::clock(self) }
+        fn flight_duration(&self) -> f64 { f64::from(lightbox::flight(self).duration) }
+        fn zoom_step(&mut self, by: f32, tx: &mut Tx) { lightbox::zoom_step(self, by, tx); }
+        fn fit(&mut self, tx: &mut Tx) { lightbox::fit(self, tx); }
+    }
+}
+
 /// Opens diagram `id` full size, from where the reply last laid it out. False when no card of
 /// it has been laid out.
-pub fn open<S: TimelineHost>(s: &mut S, id: u64, tx: &mut Tx) -> bool {
-    let Some(seen) = s.diagrams().seen.get(&id) else { return false };
-    show(s, Origin::Reply(id), seen.drawing.clone(), tx);
+#[inline]
+pub fn open<S: TimelineHost>(s: &mut S, id: u64, tx: &mut Tx) -> bool { open_inner(s, id, tx) }
+
+#[inline(never)]
+fn open_inner(s: &mut dyn ops::DiagramOps, id: u64, tx: &mut Tx) -> bool {
+    let Some(drawing) = s.diagrams().seen.get(&id).map(|seen| seen.drawing.clone()) else {
+        return false;
+    };
+    show(s, Origin::Reply(id), drawing, tx);
     true
 }
 
 /// Keep a file drawing only for the lifetime of its lightbox.
+#[inline]
 pub fn open_file<S: TimelineHost>(s: &mut S, id: u64, source: Rc<str>, style: Rc<MarkdownStyle>, tx: &mut Tx) {
     show(s, Origin::File(id), Drawing { source, style }, tx);
 }
 
-fn show<S: TimelineHost>(s: &mut S, origin: Origin, drawing: Drawing, tx: &mut Tx) {
+#[inline(never)]
+fn show(s: &mut dyn ops::DiagramOps, origin: Origin, drawing: Drawing, tx: &mut Tx) {
     tx.instant();
     let phase = if s.reduced_motion() { Phase::Open } else { Phase::Opening };
     s.diagrams_mut().open = Some(Open { origin, drawing, phase, zoom: 1.0, pan: [0.0, 0.0], gesture: Gesture::Idle });
 }
 
 /// Opens the diagram whose source is `source` (the storybook's and motion gate's way in).
+#[inline]
 pub fn open_source<S: TimelineHost>(s: &mut S, source: &str, tx: &mut Tx) -> bool {
+    open_source_inner(s, source, tx)
+}
+
+#[inline(never)]
+fn open_source_inner(s: &mut dyn ops::DiagramOps, source: &str, tx: &mut Tx) -> bool {
     let id = s.diagrams().seen.iter().find(|(_, v)| v.drawing.source.trim() == source.trim()).map(|(id, _)| *id);
-    id.is_some_and(|id| open(s, id, tx))
+    id.is_some_and(|id| open_inner(s, id, tx))
 }
 
 /// Shrinks the open diagram back into its card.
-pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+#[inline]
+pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) { close_inner(s, tx); }
+
+#[inline(never)]
+fn close_inner(s: &mut dyn ops::DiagramOps, tx: &mut Tx) {
     if s.reduced_motion() {
         if s.diagrams().open.is_some() {
             s.diagrams_mut().open = None;
@@ -232,11 +279,12 @@ pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 
 /// [`close`] without a transaction (the modal's dismiss): the seconds until it lands, or
 /// `None` when it was already on its way.
-fn close_later<S: TimelineHost>(s: &mut S) -> Option<f64> {
+#[inline(never)]
+fn close_later(s: &mut dyn ops::DiagramOps) -> Option<f64> {
     if !s.diagrams().open.as_ref().is_some_and(|o| !matches!(o.phase, Phase::Closing { .. })) {
         return None;
     }
-    let left = f64::from(lightbox::flight(s).duration) * 1.6;
+    let left = s.flight_duration() * 1.6;
     let until = s.clock() + left;
     if !left.is_finite() || !until.is_finite() {
         return Some(f64::INFINITY);
@@ -248,7 +296,11 @@ fn close_later<S: TimelineHost>(s: &mut S) -> Option<f64> {
 }
 
 /// Drops the diagram that has flown back, once it has landed.
-pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+#[inline]
+pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool { poll_inner(s, now, tx) }
+
+#[inline(never)]
+fn poll_inner(s: &mut dyn ops::DiagramOps, now: f64, tx: &mut Tx) -> bool {
     let Some(Open { phase: Phase::Closing { until }, .. }) = &s.diagrams().open else { return false };
     let until = *until;
     if until.is_finite()
@@ -265,17 +317,25 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
 
 /// Space opens the diagram under the pointer; while one is open, Esc and Space close it and
 /// ⌘+, ⌘− and ⌘0 zoom it rather than the app.
-pub fn key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+#[inline]
+pub fn key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool { key_inner(s, ev, tx) }
+
+#[inline(never)]
+fn key_inner(s: &mut dyn ops::DiagramOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let space = matches!(&ev.key, Key::Text(t) if t == " ") && !(ev.mods.cmd || ev.mods.alt || ev.mods.ctrl);
     if s.diagrams().open.is_none() {
-        return space && tx.focused().is_none() && s.diagrams().hovered.is_some_and(|id| open(s, id, tx));
+        if !space || tx.focused().is_some() {
+            return false;
+        }
+        let Some(id) = s.diagrams().hovered else { return false };
+        return open_inner(s, id, tx);
     }
     match &ev.key {
-        Key::Escape => close(s, tx),
-        _ if space => close(s, tx),
-        _ if Bind::ZoomIn.matches_tx(ev, tx) => lightbox::zoom_step(s, 1.25, tx),
-        _ if Bind::ZoomOut.matches_tx(ev, tx) => lightbox::zoom_step(s, 0.8, tx),
-        _ if Bind::ZoomReset.matches_tx(ev, tx) => lightbox::fit(s, tx),
+        Key::Escape => close_inner(s, tx),
+        _ if space => close_inner(s, tx),
+        _ if Bind::ZoomIn.matches_tx(ev, tx) => s.zoom_step(1.25, tx),
+        _ if Bind::ZoomOut.matches_tx(ev, tx) => s.zoom_step(0.8, tx),
+        _ if Bind::ZoomReset.matches_tx(ev, tx) => s.fit(tx),
         _ => return false,
     }
     true
