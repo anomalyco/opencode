@@ -201,9 +201,14 @@ impl EngineManager {
                     "mode": "searchForNode",
                     "highlightConfig": {
                         "showInfo": true,
+                        "showStyles": true,
+                        "showAccessibilityInfo": true,
+                        "colorFormat": "hex",
+                        "contrastAlgorithm": "aa",
                         "contentColor": { "r": 56, "g": 189, "b": 248, "a": 0.24 },
                         "paddingColor": { "r": 52, "g": 211, "b": 153, "a": 0.18 },
-                        "borderColor": { "r": 251, "g": 191, "b": 36, "a": 0.90 }
+                        "borderColor": { "r": 251, "g": 191, "b": 36, "a": 0.90 },
+                        "marginColor": { "r": 246, "g": 178, "b": 107, "a": 0.24 }
                     }
                 }),
             );
