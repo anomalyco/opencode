@@ -234,6 +234,14 @@ pub enum Dep {
     Route,
     /// Plugin shader registry or compilation status (`Shaders.Status`).
     Shaders,
+    /// Open N-to-1 plugin registry (`Contracts.List`).
+    Registry(String),
+    /// Selected composer agent name (`Composer.Agent`).
+    ComposerAgent,
+    /// Composer caret/selection byte range (`Composer.Selection`).
+    ComposerSelection,
+    /// Composer empty/attachment/quote state (`Composer.IsEmpty`).
+    ComposerEmpty,
     Sessions,
     Model(String, String),
     /// The full model and provider catalog (`Models:List`).

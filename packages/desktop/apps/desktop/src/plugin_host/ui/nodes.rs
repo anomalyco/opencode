@@ -288,4 +288,3 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
 fn dialog_header(a: &mut NodeArgs) -> Result<El, String> {
     ui_nodes::dialog_header(a, |close| close.on_press(|s: &mut App, tx: &mut Tx| requests::dismiss_dialog(s, tx)))
 }
-

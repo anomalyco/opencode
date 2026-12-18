@@ -144,15 +144,8 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         .press_focuses_below()
         .on_secondary_press(|s: &mut App, _: rune::PointerPress, tx: &mut Tx| requests::close_popover(s, tx));
     let scrim = if crate::popup::PRESS_ON_DOWN { scrim.press_on_down() } else { scrim };
-    if let Overlay::PillMenu { anchor, .. } = &app.plugins.overlay {
-        let menu_sid = match data {
-            Data::Map(m) => match m.get("sessionId") {
-                Some(Data::String(s)) => Some(s.as_str()),
-                _ => None,
-            },
-            _ => None,
-        };
-        if menu_sid.is_some() && menu_sid != app.active_session_id() {
+    if let Overlay::PillMenu { anchor, scope, .. } = &app.plugins.overlay {
+        if !super::slots::pills::composer_scope_matches(app, scope) {
             return Vec::new();
         }
         let pill = half.contribs.borrow().composer_pills.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("renderMenu").cloned(), c.f("show").cloned()));
@@ -161,7 +154,7 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             return Vec::new();
         };
         let pl = &app.plugins.list[i];
-        let sid = menu_sid.unwrap_or("");
+        let sid = scope.as_str();
         let dir = app.composer_pill_directory(sid);
         let cached = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, menu.is_none(), || show)).map(|(_, v)| v);
         let Some(cached) = cached else {

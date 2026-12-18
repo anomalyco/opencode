@@ -59,7 +59,7 @@ fn emit_service_file(c: &Contract, s: &Service) -> Result<String, String> {
     let mut o = Out::default();
     head(&mut o, &format!("Typed host bindings for the `{}` service.", s.name));
     o.line("#![forbid(unsafe_code)]");
-    o.line("#![allow(dead_code, unused_imports)]");
+    o.line("#![allow(dead_code, unused_imports, clippy::too_many_arguments)]");
     o.blank();
     o.line("use std::collections::BTreeMap;");
     o.line("use std::rc::Rc;");

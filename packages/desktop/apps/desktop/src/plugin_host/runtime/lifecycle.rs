@@ -225,7 +225,7 @@ pub fn reload_plugin(app: &mut App, i: usize) {
 /// matches `expected_hash`, preserving `ctx.BindHotState`. Falls back to full sidecar teardown
 /// when the digest changed on disk concurrently so SHA-256 re-trust is never bypassed.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn reload_package_same_digest(app: &mut App, i: usize, expected_hash: String) {
+pub(super) fn reload_package_same_digest(app: &mut App, i: usize, expected_hash: String, target_ver: u64) {
     let Some(p) = app.plugins.list.get(i) else { return };
     if p.tier != crate::plugin_host::Tier::Package || !p.running() || !p.trust.allows() {
         return;
@@ -247,7 +247,10 @@ pub(super) fn reload_package_same_digest(app: &mut App, i: usize, expected_hash:
                 return;
             };
             match prepared {
-                Ok(prep) if prep.hash == expected_hash => reload_inner(app, i, Some(prep), true),
+                Ok(prep) if prep.hash == expected_hash => {
+                    reload_inner(app, i, Some(prep), true);
+                    super::sidecar::commit_applied_version(app, &id, target_ver);
+                }
                 Ok(_) => super::sidecar::request_package_reload(app, &id, origin_dir),
                 Err(e) => console::push(&id, LogLevel::Error, &e),
             }
@@ -343,7 +346,6 @@ fn reload_inner(app: &mut App, i: usize, prepared: Option<hot::Prepared>, allow_
     let p = &app.plugins.list[i];
     let Some(script) = p.script().and_then(engine::as_script) else { return };
     let half = p.half.clone();
-    #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
     let prev_vm = half.adopted_vm.get();
     let result = cx::enter(app, || script.reload_compiled(prepared.sources, prepared.compiled, prepared.compile));
     let vm = script.vm_id();
@@ -353,14 +355,18 @@ fn reload_inner(app: &mut App, i: usize, prepared: Option<hot::Prepared>, allow_
             half.adopt(vm);
             reap::finish_adopted(app, i, vm, None);
             console::reloaded(&id, report);
-            let reload_app = (crate::flag("--plugin-hot")
+            let allow_app_reconcile = crate::flag("--plugin-hot")
                 || app.plugins.list[i].tier == crate::plugin_host::Tier::Dev
-                || cfg!(debug_assertions))
-                && app.plugins.list[i].manifest.app.is_some()
-                && super::app_half::runs(&id);
-            if reload_app {
-                super::app_half::stop(&id);
-                let _ = start::start_app_half(app, &id);
+                || cfg!(debug_assertions);
+            if allow_app_reconcile {
+                let wants_app = app.plugins.list[i].manifest.app.is_some();
+                let running_app = super::app_half::runs(&id);
+                if running_app {
+                    super::app_half::stop(&id);
+                }
+                if wants_app {
+                    let _ = start::start_app_half(app, &id);
+                }
             }
             Ok(())
         }
@@ -368,6 +374,13 @@ fn reload_inner(app: &mut App, i: usize, prepared: Option<hot::Prepared>, allow_
             half.made.borrow_mut().take();
             #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
             services::office::reap(&half, prev_vm);
+            if let Some(failed_vm) = vm
+                && vm != prev_vm
+            {
+                services::shaders::reap_plugin(app, &id, prev_vm);
+                services::session::owners::reap_plugin(app, &id, prev_vm);
+                services::store::withdraw_vm(&id, plugin::Kind::Window, failed_vm);
+            }
             Err(e.message)
         }
     };

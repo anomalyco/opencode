@@ -87,10 +87,8 @@ fn apply_edge(cell: &Cell<EdgeState>, event: EdgeEvent) {
 /// and `window.right`, stored in [`opencode_kernel::StateSlots`] so `struct App` gains zero fields.
 #[derive(Default)]
 pub(crate) struct WindowSlotRegions {
-    top: RetainedRegion,
     bottom: RetainedRegion,
     right: RetainedRegion,
-    top_state: Cell<EdgeState>,
     bottom_state: Cell<EdgeState>,
     right_state: Cell<EdgeState>,
 }
@@ -98,7 +96,6 @@ pub(crate) struct WindowSlotRegions {
 impl WindowSlotRegions {
     fn edge(&self, at: SlotName) -> Option<(&RetainedRegion, &Cell<EdgeState>)> {
         match at {
-            SlotName::WindowTop => Some((&self.top, &self.top_state)),
             SlotName::WindowBottom => Some((&self.bottom, &self.bottom_state)),
             SlotName::WindowRight => Some((&self.right, &self.right_state)),
             _ => None,

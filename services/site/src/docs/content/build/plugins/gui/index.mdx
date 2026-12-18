@@ -143,7 +143,7 @@ export default plugin.defineWindow((ctx) => {
 `AddCommand`, `AddPanel`, `AddSetting`, `AddSettingsPage`, `AddMenuItem`, `AddMenubarItem` (app half),
 `AddTitlebarItem` (supports `alwaysInTitlebar: true` across Top-Tabs and Side-Tabs), `AddComposerPill`, `AddSlot`,
 `AddDialog`, `AddPopover`, `AddWindow`, `AddCodeBlock`, `AddCodeBlockAction`, `AddFileViewer`, `AddLinkHandler`,
-`AddTheme`, `AddMentionProvider` (synchronous `@` mentions, up to 32 items, 500 ms TTL cache), `AddServerSource`, and
+`AddTheme`, `AddMentionProvider` (synchronous `@` mentions, 32-item aggregate cap, 500 ms inter-callback budget and context-keyed TTL cache), `AddServerSource`, and
 `AddMcpTool`.
 
 ### Slots and menus
@@ -163,15 +163,13 @@ hoist reactive host service reads above `view.Memo` so cache hits keep invalidat
 - **Layout & borders:** `ui.box`, `ui.row`, and `ui.col` draw borders inset over their fill. Use `ui.frame` when
   borders must take layout space (device-pixel snapped). `ui.frame` also supports `stickyTop` (with opaque `bg-base`
   fallback) and native `onFileDrop`.
-- **Widgets:** `ui.progressBar`, `ui.tabs`, `ui.collapsible`, `ui.slider`, `ui.table` (sticky header, sorting, row
-  selection), `ui.tree`, `ui.chart` (`line`, single-series `bar` plotting `series[0]`, `sparkline`), plus `ui.segmented`
+- **Widgets:** `ui.progressBar`, `ui.tabs`, `ui.collapsible`, `ui.slider` (`onChange` emits `{ numberValue, committed }`), `ui.table` (controlled: caller-owned sorting, sticky header, row selection), `ui.tree`, `ui.chart` (`line`, single-series `bar` plotting `series[0]`, `sparkline`; `onHover` on `line`/`bar` only), plus `ui.segmented`
   (`showLabels`), `ui.badge` (semantic variants/icons), `ui.icon` (`spin` / `essential` at 30 fps), `ui.surface`
   (`captureKeys`), `ui.field` (multiline auto-grow, `onPaste`), `ui.virtualList`, and `ui.markdown`.
 - **Native views:** `ui.terminalSurface`, `ui.browserSurface`, `ui.codeView`, `ui.diffView`, `ui.fileTree`, and
   `ui.genUi`.
 - **2D vector graphics (`ui.canvas`):** GPU-rendered lines, polylines, polygons, rounded rects, circles/arcs, and SVG
-  paths with gradients, dashes, pointer/scroll callbacks, and overlay children (capped at 2,048 shapes, 16,384
-  vertices, 32 KiB per SVG `d` string).
+  paths with gradients, dashes, pointer/scroll callbacks, and overlay children (capped at 2,048 shapes, 16,384-unit estimated complexity budget, 32 KiB per SVG `d` string).
 - **Overlays:** `Popover.Open` accepts `{ x, y, offset }` without `anchorKey`. `Menu.OpenAsync` renders `icon`,
   `shortcut` (or `keys`), `keybind`, `detail`, `checked`, `danger`, and nested submenus.
 
@@ -204,8 +202,7 @@ Shaders.SetUniforms(u, [0.4]) // updates the GPU with zero view rebuilds
 - **Prelude helpers:** `u_rune.{size, pixel_size, layer_offset, layer_size, scale, time, param_count, srgb_blend}`,
   `rune_sample`, `rune_sample_srgb`, `rune_to_srgb`, `rune_from_srgb`, `rune_param(0..63)`, `rune_tex0..3`,
   `rune_tex0_srgb..3`, and `rune_tex_size`.
-- **Caps & caveats:** Max 64 KiB source, 16 shaders and 64 uniform blocks per plugin, 64 floats per block, and 4
-  auxiliary textures. Leave `clock: false` for static shaders so the window goes idle. Highest `order` wins per target
+- **Caps & caveats:** Max 64 KiB source, 16 shaders, 64 uniform blocks, and 16 active window shaders/filters per plugin, 64 floats per block, and 4 indexed auxiliary textures. `ColorFilterSpec.matrix` requires exactly 20 finite numbers. Leave `clock: false` for static shaders so the window goes idle. Highest `order` wins per target
   (`window`, `content`, `sidebar`, `timeline`). Active window shaders survive dormant VM sleep and reap on `Withdraw()`,
   `Release()`, reload, disable, or window close. Hit-testing remains in unwarped layout coordinates. On `wasm32`,
   `ui.shader` renders children unshaded while still applying `filter`.
@@ -216,8 +213,7 @@ Shaders.SetUniforms(u, [0.4]) // updates the GPU with zero view rebuilds
   `Server.OnEvent(type, { allServers: true })` receives events across all servers with `event.server`.
 - **State & storage:** `Store.Value`, `Store.SessionValue` (`[[stores]]`), `Store.Memory` (in-memory reactive),
   `ctx.BindHotState`, `ctx.CreateEditor` (UTF-8 `Selection` + UTF-16 `SelectionUtf16`/`SetSelectionUtf16`), and confined
-  `App.*DataFileAsync` (64 MiB quota, no extra capability). `Workspace` reads fall back to `/api/fs/*` on remote
-  servers and `wasm32`.
+  `App.*DataFileAsync` (serialized combined 64 MiB quota across persistent and temporary roots, no extra capability). `Workspace` reads fall back to `/api/fs/*` on remote servers and `wasm32` (`size`/`modified` reported as `0`).
 - **System & media:** `Process` binary mode (`encoding: "bytes"`, `WriteBytes`, `OutputBytes`),
   `Images.UpdateEncodedAsync`, `Images.UpdateRgbaRect`, `Audio.SetVolume`, `System.ClipboardTextAsync`,
   `Windows.{Displays,ParentBounds}`, `Contracts.Use("browser")`, `Theme.{Scheme,SetScheme}`, `App.{Route,RouteChanged}`,

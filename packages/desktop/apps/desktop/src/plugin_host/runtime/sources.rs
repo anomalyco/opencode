@@ -380,17 +380,37 @@ pub fn signals(id: &str) -> &'static [&'static str] {
 /// Whether `tier` participates in cached zero-wake `DormantStore` snapshots (`Tier::Dev` stays live).
 #[inline]
 pub fn supports_dormancy(tier: Tier) -> bool {
-    matches!(tier, Tier::Bundled | Tier::User | Tier::Package | Tier::Override)
+    tier == Tier::Bundled
+}
+
+fn cached_dir_hash(files: &std::sync::Arc<[(String, String)]>) -> String {
+    use std::cell::RefCell;
+    use std::sync::Weak;
+    thread_local! {
+        static CACHE: RefCell<Vec<(Weak<[(String, String)]>, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    let needle = std::sync::Arc::as_ptr(files);
+    CACHE.with_borrow_mut(|entries| {
+        if let Some((_, digest)) = entries.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), needle) && w.strong_count() > 0) {
+            return digest.clone();
+        }
+        entries.retain(|(w, _)| w.strong_count() > 0);
+        let digest = content_hash(files);
+        entries.push((std::sync::Arc::downgrade(files), digest.clone()));
+        digest
+    })
 }
 
 pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
+    if !supports_dormancy(tier) {
+        return None;
+    }
     let base = match origin {
         #[cfg(not(disk_builtins))]
         Origin::Embedded { .. } => embedded::HASHES.iter().find(|(p, _)| *p == id).map(|(_, h)| (*h).to_owned()),
         #[cfg(disk_builtins)]
         Origin::Embedded { .. } => None,
-        Origin::Dir { files, .. } if supports_dormancy(tier) => Some(content_hash(files)),
-        Origin::Dir { .. } => None,
+        Origin::Dir { files, .. } => Some(cached_dir_hash(files)),
     }?;
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that
     // adds or removes the engine source invalidates its dormant contribution record.

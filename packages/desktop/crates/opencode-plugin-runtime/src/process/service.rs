@@ -491,19 +491,22 @@ fn run(
     let held = control.clone();
     let launched = launch(spec, move |event| match event {
         Event::Output { stream: 2, text } => {
-            if let Ok(mut o) = out.lock() {
+            let guard = out.lock();
+            if let Ok(mut o) = guard {
                 let limit = MAX_OUTPUT_BYTES.saturating_sub(o.stdout.len());
                 push_bounded(&mut o.stderr, &text, limit);
             }
         }
         Event::Output { text, .. } => {
-            if let Ok(mut o) = out.lock() {
+            let guard = out.lock();
+            if let Ok(mut o) = guard {
                 let limit = MAX_OUTPUT_BYTES.saturating_sub(o.stderr.len());
                 push_bounded(&mut o.stdout, &text, limit);
             }
         }
         Event::OutputBytes { stream, bytes } => {
-            if let Ok(mut o) = out.lock() {
+            let guard = out.lock();
+            if let Ok(mut o) = guard {
                 let used = o.stdout_b.len().saturating_add(o.stderr_b.len());
                 let avail = MAX_OUTPUT_BYTES.saturating_sub(used);
                 let take = bytes.len().min(avail);

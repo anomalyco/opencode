@@ -372,10 +372,13 @@ static SERVER_OPTIONS: OnceLock<Mutex<ServerOptions>> = OnceLock::new();
 #[derive(Default)]
 struct CachedLocalOptions {
     stamp: u64,
+    rev: u64,
     values: BTreeMap<String, Value>,
     dirty: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+static LOCAL_OPTIONS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 #[cfg(not(target_arch = "wasm32"))]
 static LOCAL_OPTIONS: Mutex<Option<CachedLocalOptions>> = Mutex::new(None);
 
@@ -383,6 +386,7 @@ static LOCAL_OPTIONS: Mutex<Option<CachedLocalOptions>> = Mutex::new(None);
 pub fn invalidate_local_options() {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        LOCAL_OPTIONS_REV.fetch_add(1, std::sync::atomic::Ordering::Release);
         let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cached) = guard.as_mut() {
             cached.dirty = true;
@@ -458,17 +462,29 @@ pub fn plugin_options(plugin_id: &str) -> Value {
     let mut merged = Map::new();
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let need_check = guard.as_ref().is_none_or(|c| c.dirty);
+        let (need_check, prev_stamp, rev) = {
+            let guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                guard.as_ref().is_none_or(|c| c.dirty),
+                guard.as_ref().map(|c| c.stamp),
+                LOCAL_OPTIONS_REV.load(std::sync::atomic::Ordering::Acquire),
+            )
+        };
         if need_check {
+            // Compute filesystem mtimes and parse JSON strictly off-lock.
             let stamp = local_options_stamp();
-            let reload = guard.as_ref().is_none_or(|c| c.stamp != stamp);
-            if reload {
-                *guard = Some(CachedLocalOptions { stamp, values: load_all_local_options(), dirty: false });
-            } else if let Some(c) = guard.as_mut() {
-                c.dirty = false;
+            let reloaded = if prev_stamp != Some(stamp) { Some(load_all_local_options()) } else { None };
+            let cur_rev = LOCAL_OPTIONS_REV.load(std::sync::atomic::Ordering::Acquire);
+            let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let still_fresh = cur_rev == rev && guard.as_ref().is_none_or(|c| c.rev <= rev);
+            if still_fresh {
+                match reloaded {
+                    Some(values) => *guard = Some(CachedLocalOptions { stamp, rev, values, dirty: false }),
+                    None => if let Some(c) = guard.as_mut() { c.rev = rev; c.dirty = false; },
+                }
             }
         }
+        let guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(obj) = guard.as_ref().and_then(|c| c.values.get(plugin_id)).and_then(Value::as_object) {
             merged.clone_from(obj);
         }

@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -84,7 +84,7 @@ pub trait Service: 'static {
     fn read_data_file_async(&self, ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()>;
     /// Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true).
     fn read_data_bytes_async(&self, ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Bytes>>) -> JsResult<()>;
-    /// Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), subject to a 64 MiB per-plugin quota.
+    /// Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), serialized per plugin under a combined 64 MiB quota across both persistent and temporary roots.
     fn write_data_file_async(&self, ctx: &mut HostCtx<'_>, rel_path: String, content: Vec<u8>, options: Option<spec::DataFileOptions>, done: TypedCompleter<spec::WriteFileResult>) -> JsResult<()>;
     /// Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`).
     fn list_data_dir_async(&self, ctx: &mut HostCtx<'_>, rel_path: Option<String>, options: Option<spec::DataFileOptions>, done: TypedCompleter<Option<Vec<spec::DirEntry>>>) -> JsResult<()>;

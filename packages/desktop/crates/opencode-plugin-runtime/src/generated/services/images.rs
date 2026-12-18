@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -62,7 +62,7 @@ pub trait Service: 'static {
     fn create_surface(&self, ctx: &mut HostCtx<'_>, width: i64, height: i64) -> JsResult<Option<spec::ImageId>>;
     /// Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success.
     fn update_rgba(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId, pixels: Vec<u8>, width: i64, height: i64) -> JsResult<bool>;
-    /// Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface without allocating a new ID.
+    /// Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable.
     fn update_rgba_rect(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId, x: i64, y: i64, width: i64, height: i64, bytes: Vec<u8>) -> JsResult<bool>;
     /// Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`.
     fn update_encoded_async(&self, ctx: &mut HostCtx<'_>, image: spec::ImageId, bytes: Vec<u8>, done: TypedCompleter<bool>) -> JsResult<()>;

@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -43,7 +43,7 @@ pub trait Service: 'static {
     fn r#use(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<HostHandle<spec::Live>>;
     /// Every contract id this half sees, with its state.
     fn summary(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<BTreeMap<String, spec::LiveState>>>;
-    /// Appends a deep-frozen data snapshot into open N-to-1 registry `registryId`, automatically withdrawn on `Withdraw()`, hot-reload, or VM reap.
+    /// Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap.
     fn register(&self, ctx: &mut HostCtx<'_>, registry_id: String, item: Val) -> JsResult<HostHandle<spec::Contribution>>;
     /// Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry.
     fn registry_changed(&self, ctx: &mut HostCtx<'_>, registry_id: String) -> JsResult<HostHandle<spec::Signal>>;

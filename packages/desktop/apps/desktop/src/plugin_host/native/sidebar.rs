@@ -82,6 +82,21 @@ pub struct PluginPanelSidebars {
 pub static PLUGIN_PANEL_SIDEBARS: opencode_kernel::Slot<PluginPanelSidebars> =
     opencode_kernel::Slot::new();
 
+pub fn reap_plugin(app: &mut App, plugin: &str) {
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_PANEL_SIDEBARS) else { return };
+    let prefix = format!("{plugin}:");
+    slot.map.retain(|k, _| !k.starts_with(&prefix));
+}
+
+pub fn estimated_bytes(app: &App) -> usize {
+    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_PANEL_SIDEBARS) else { return 0 };
+    let mut total = slot.map.capacity().saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<PanelSidebar>() + 1);
+    for k in slot.map.keys() {
+        total = total.saturating_add(k.capacity());
+    }
+    total
+}
+
 fn with_sidebar_mut<R>(app: &mut App, custom_key: Option<&str>, f: impl FnOnce(&mut PanelSidebar, bool) -> R) -> R {
     match custom_key {
         Some(key) => {
@@ -89,7 +104,7 @@ fn with_sidebar_mut<R>(app: &mut App, custom_key: Option<&str>, f: impl FnOnce(&
             let entry = slot.map.entry(key.to_owned()).or_default();
             f(entry, false)
         }
-        None => f(&mut *app.workspace_panes.panel_sidebar, true),
+        None => f(&mut app.workspace_panes.panel_sidebar, true),
     }
 }
 

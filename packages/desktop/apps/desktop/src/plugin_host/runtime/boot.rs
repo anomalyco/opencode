@@ -4,7 +4,7 @@
 mod later;
 #[cfg(target_arch = "wasm32")]
 mod page_later;
-mod watch;
+pub(crate) mod watch;
 
 pub(crate) use watch::PLUGIN_ROOT_WATCHER;
 #[cfg(not(target_arch = "wasm32"))]
@@ -752,19 +752,6 @@ pub(super) fn adopt_one(
     if !matches!(first, LifeEvent::Load) {
         app.plugins.dormant.catch_up.remove(&id);
     }
-    let record = record.or_else(|| {
-        (matches!(first, LifeEvent::Load)
-            && !crate::flag("--plugins-eager")
-            && !crate::headless()
-            && sources::supports_dormancy(app.plugins.list[i].tier)
-            && app.plugins.list[i].tier != Tier::Bundled)
-        .then(|| {
-            let p = &app.plugins.list[i];
-            sources::files_hash(&id, &p.origin, p.tier)
-        })
-        .flatten()
-        .and_then(|h| app.plugins.dormant.record(&id, &h))
-    });
     match (first, record) {
         (LifeEvent::Load, Some(record)) => dormant::doze(app, i, record, background(&id)),
         (first, _) => drive(app, i, first),

@@ -496,6 +496,17 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Routed => app.active_session_id().hash(&mut h),
         Dep::Route => app::route_hash(app).hash(&mut h),
         Dep::Shaders => shaders::version(app).hash(&mut h),
+        Dep::Registry(id) => store::registry_generation(id).hash(&mut h),
+        Dep::ComposerAgent => {
+            use crate::pickers::PickerHost as _;
+            app.selection().agent.hash(&mut h);
+        }
+        Dep::ComposerSelection => app.composer.range().hash(&mut h),
+        Dep::ComposerEmpty => (
+            app.composer.text.is_empty(),
+            app.composer_ext.attach.any(),
+            app.kernel.slots.get(&crate::quote::QUOTE).any(),
+        ).hash(&mut h),
         Dep::Sessions => return watch::sessions_dep_hash(app),
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),

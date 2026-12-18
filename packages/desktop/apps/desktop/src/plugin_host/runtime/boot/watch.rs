@@ -17,6 +17,14 @@ use crate::plugin_host::{Life, Tier};
 use crate::plugin_host::{services, tasks};
 
 /// Per-window watcher state over parent plugin root directories (`--plugin-hot` / debug).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ScanState {
+    #[default]
+    Idle,
+    Scanning { rescan_pending: bool },
+}
+
 #[derive(Default)]
 pub struct PluginRootWatcher {
     #[cfg(not(target_arch = "wasm32"))]
@@ -24,7 +32,24 @@ pub struct PluginRootWatcher {
     #[cfg(not(target_arch = "wasm32"))]
     watcher: Option<DirResyncWatcher>,
     #[cfg(not(target_arch = "wasm32"))]
-    scanning: bool,
+    state: ScanState,
+}
+
+pub(crate) fn estimated_bytes(app: &App) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        0
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_ROOT_WATCHER) else { return 0 };
+        let mut total = slot.roots.capacity().saturating_mul(std::mem::size_of::<PathBuf>());
+        for r in &slot.roots {
+            total = total.saturating_add(r.capacity());
+        }
+        total
+    }
 }
 
 /// Kernel state slot for parent plugin-root directory watching (zero `struct App` fields).
@@ -93,37 +118,63 @@ fn refresh_root_watcher(app: &mut App) {
 /// Polls parent plugin-root watcher; when dirty, schedules an off-thread rescan to pick up
 /// newly dropped plugin folders or previously `Refused` folders whose manifest was fixed.
 #[cfg(not(target_arch = "wasm32"))]
-pub(in crate::plugin_host::runtime) fn poll_root_watcher(app: &mut App) -> bool {
-    let dirty = app
-        .kernel
-        .slots
-        .try_untracked(&PLUGIN_ROOT_WATCHER)
-        .is_some_and(|s| !s.scanning && s.watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty));
-    if !dirty {
-        return false;
-    }
-    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) else {
-        return false;
-    };
-    if !slot.watcher.as_ref().is_some_and(DirResyncWatcher::take_dirty) || slot.scanning {
-        return false;
-    }
-    slot.scanning = true;
+fn start_root_scan(app: &mut App) {
     services::app_meta::invalidate_local_options();
     let deliver = app.deliverer();
     tasks::run(move || {
         let found = sources::folders();
         deliver(Box::new(move |app: &mut App, tx: &mut rune::Tx| {
-            if let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) {
-                slot.scanning = false;
-            }
+            let rescan = if let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) {
+                let pending = matches!(slot.state, ScanState::Scanning { rescan_pending: true })
+                    || slot.watcher.as_ref().is_some_and(DirResyncWatcher::take_dirty);
+                if pending {
+                    slot.state = ScanState::Scanning { rescan_pending: false };
+                    true
+                } else {
+                    slot.state = ScanState::Idle;
+                    false
+                }
+            } else {
+                false
+            };
             if adopt_rescanned(app, found) {
                 refresh_watcher(app);
                 tx.instant();
             }
+            if rescan {
+                start_root_scan(app);
+            }
         }));
     });
-    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plugin_host::runtime) fn poll_root_watcher(app: &mut App) -> bool {
+    let has_dirty = app
+        .kernel
+        .slots
+        .try_untracked(&PLUGIN_ROOT_WATCHER)
+        .is_some_and(|s| s.watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty));
+    if !has_dirty {
+        return false;
+    }
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_ROOT_WATCHER) else {
+        return false;
+    };
+    if !slot.watcher.as_ref().is_some_and(DirResyncWatcher::take_dirty) {
+        return false;
+    }
+    match slot.state {
+        ScanState::Scanning { .. } => {
+            slot.state = ScanState::Scanning { rescan_pending: true };
+            false
+        }
+        ScanState::Idle => {
+            slot.state = ScanState::Scanning { rescan_pending: false };
+            start_root_scan(app);
+            true
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

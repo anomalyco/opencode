@@ -137,11 +137,31 @@ function writeUtf8Lf(filePath, content) {
   writeFileSync(filePath, normalized.endsWith("\n") ? normalized : `${normalized}\n`, "utf8");
 }
 
-function findInstalledGuiTypes(startDir) {
+function installedSchemaSupportsContract(schemaPath, required) {
+  try {
+    const raw = readFileSync(schemaPath, "utf8");
+    const parsed = JSON.parse(raw);
+    const pat = parsed?.properties?.contract?.pattern ?? "";
+    const enumVals = parsed?.properties?.contract?.enum;
+    if (Array.isArray(enumVals) && !enumVals.includes(required)) return false;
+    if (pat && !new RegExp(pat).test(required)) return false;
+    const dtsPath = join(dirname(schemaPath), "opencode.d.ts");
+    if (!existsSync(dtsPath)) return false;
+    const dtsHead = readFileSync(dtsPath, "utf8").slice(0, 512);
+    const m = dtsHead.match(/contract\s+(\d+)\.(\d+)/i);
+    if (!m) return false;
+    const [reqMaj, reqMin] = required.split(".").map(Number);
+    return Number(m[1]) === reqMaj && Number(m[2]) >= reqMin;
+  } catch {
+    return false;
+  }
+}
+
+function findInstalledGuiTypes(startDir, contractVersion) {
   let cur = resolve(startDir);
   while (true) {
     const candidate = join(cur, "node_modules", "@opencode", "plugin", "gui-experimental", "plugin.schema.json");
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate) && installedSchemaSupportsContract(candidate, contractVersion)) return candidate;
     const parent = dirname(cur);
     if (parent === cur) return null;
     cur = parent;
@@ -666,7 +686,7 @@ function main() {
       rmSync(join(targetDir, stale), { force: true });
     }
   }
-  const installedSchema = findInstalledGuiTypes(targetDir);
+  const installedSchema = findInstalledGuiTypes(targetDir, contractVersion);
   const usePackage = installedSchema !== null;
   const schemaRef = usePackage ? relative(targetDir, installedSchema).replace(/\\/g, "/") : "./plugin.schema.json";
   writeUtf8Lf(join(targetDir, "plugin.toml"), makeManifest(opts.name, title, entry, contractVersion, schemaRef));

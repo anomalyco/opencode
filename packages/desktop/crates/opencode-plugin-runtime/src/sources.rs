@@ -63,6 +63,7 @@ pub enum Origin {
 }
 
 /// A plugin folder, or why it doesn't read as one.
+#[derive(Clone)]
 pub struct Found {
     pub manifest: Manifest,
     pub origin: Origin,

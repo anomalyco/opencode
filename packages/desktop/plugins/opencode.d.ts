@@ -646,8 +646,8 @@ interface UiEvent {
     checked?: boolean;
     /** A `select` event: the picked path. */
     path?: string;
-    /** A `change` event of `ui.segmented`/`ui.tabs` (id string) or `ui.slider` (numeric value). */
-    value?: string | number;
+    /** A `change` event of `ui.segmented`/`ui.tabs`/`ui.select`: the picked item's id. */
+    value?: string;
     /** A `visible-rows` event: the first visible row (0-based). */
     first?: number;
     /** A `visible-rows` event: the last visible row. */
@@ -803,6 +803,11 @@ interface UiEvent {
      * @since 1.22
      */
     expanded?: boolean;
+    /**
+     * Numeric value emitted by `ui.slider` `onChange` (preserves `value?: string` for 1.21 compatibility).
+     * @since 1.22
+     */
+    numberValue?: number;
     /**
      * True when a `ui.slider` `onChange` finishes a drag or keyboard step.
      * @since 1.22
@@ -2418,7 +2423,7 @@ interface ColorFilterSpec {
      */
     opacity?: number;
     /**
-     * Raw 20-element 4x5 row-major sRGB color matrix (applied after named adjustments).
+     * Raw 20-element 4x5 row-major sRGB color matrix (must contain exactly 20 finite numbers; applied after named adjustments).
      * @since 1.22
      */
     matrix?: number[];
@@ -2997,7 +3002,7 @@ interface UiCanvasProps {
      */
     viewBox?: number[];
     /**
-     * Declarative vector draw commands (capped at 2,048 ops and 16,384 vertices).
+     * Declarative vector draw commands (capped at 2,048 ops and a 16,384-unit estimated complexity budget; paths cost `max(8, d.len / 8)` and arcs cost 32 units).
      * @since 1.22
      */
     shapes?: CanvasOp[];
@@ -3842,7 +3847,7 @@ interface UiFieldProps {
     /** Runs on Enter with the text in `event.text`. */
     onSubmit?: UiHandler;
     /**
-     * Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion.
+     * Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Not wired on the native-window `filter` variant.
      * @since 1.22
      */
     onPaste?: UiHandler;
@@ -5759,7 +5764,7 @@ interface UiSliderProps {
      */
     size?: "small" | "normal" | "large";
     /**
-     * Runs on drag or commit, with `{ value, committed }`.
+     * Runs on drag or commit, with `{ numberValue, committed }`.
      * @since 1.22
      */
     onChange?: UiHandler;
@@ -5783,7 +5788,7 @@ interface UiTableColumn {
     sortable?: boolean;
 }
 
-/** `ui.table` props: themed data table with optional sticky header, sorting, and row selection. */
+/** `ui.table` props: controlled themed data table with optional sticky header and row selection. Sorting is caller-owned (`onSort` requests a change; rows render in the supplied order). */
 interface UiTableProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
     key?: string;
@@ -6152,7 +6157,7 @@ interface UiChartProps {
      */
     height?: number;
     /**
-     * Runs on hover change with `{ index }` (`null` when cleared).
+     * Runs on hover change for `line` and `bar` charts with `{ index }` (`null` when cleared). Not emitted by `sparkline`.
      * @since 1.22
      */
     onHover?: UiHandler;
@@ -8222,52 +8227,76 @@ interface ServerEvent<T = any> {
 /** Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContract.experimental.open`. */
 type ExperimentalBrowserTab = string;
 
+/** Session reference accepted by `BrowserContract` methods (in addition to a bare session id or `<server>\n<id>` key string). */
+interface BrowserSessionRef {
+    /**
+     * Session id.
+     * @since 1.22
+     */
+    id?: string;
+    /**
+     * Alternate session id field.
+     * @since 1.22
+     */
+    sessionID?: string;
+    /**
+     * Composite `<server>\n<id>` session key.
+     * @since 1.22
+     */
+    key?: string;
+    /**
+     * Optional server key.
+     * @since 1.22
+     */
+    server?: string;
+}
+
 /** Per-consumer experimental browser tab lifecycle on `BrowserContract`. */
 interface BrowserContractExperimental {
     /**
-     * Opens a URL in a new consumer-owned browser tab.
+     * Synchronously allocates a revocable consumer-owned handle and schedules opening `url` in the session's browser pane.
      * @capability embeds
      * @platform desktop
      * @since 1.22
      */
-    open(session: string, url: string): Promise<ExperimentalBrowserTab>;
+    open(session: string | BrowserSessionRef, url: string): ExperimentalBrowserTab;
     /**
-     * Closes a previously opened consumer-owned browser tab.
+     * Synchronously checks ownership and schedules closing a previously opened consumer-owned browser tab; returns `false` if released or taken over.
      * @capability embeds
      * @platform desktop
      * @since 1.22
      */
-    close(tab: ExperimentalBrowserTab): Promise<boolean>;
+    close(tab: ExperimentalBrowserTab): boolean;
 }
 
 /** Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires capability `"embeds"` on desktop. */
 interface BrowserContract {
     /**
-     * Whether the session currently has an attached browser tab.
+     * Whether `session` is currently the window's routed, browser-eligible session (does not guarantee an open tab exists).
      * @platform desktop
      * @since 1.22
      */
-    attached(session: string): boolean;
+    attached(session: string | BrowserSessionRef): boolean;
     /**
      * Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing).
      * @platform desktop
      * @since 1.22
      */
-    canOpen(session: string, path?: string): boolean;
+    canOpen(session: string | BrowserSessionRef, path?: string): boolean;
     /**
      * Opens `url` in the session's browser pane.
      * @capability embeds
      * @platform desktop
      * @since 1.22
      */
-    open(session: string, url: string): void;
+    open(session: string | BrowserSessionRef, url: string): void;
     /**
      * Opens a workspace file in the session's browser pane.
      * @capability embeds
      * @platform desktop
      * @since 1.22
      */
-    openFile(session: string, path: string): void;
+    openFile(session: string | BrowserSessionRef, path: string): void;
     /**
      * Experimental consumer-owned browser tab controls.
      * @since 1.22
@@ -9851,17 +9880,22 @@ interface SessionMessageMenuItemSpec extends MenuItemSpecBase {
     run: (messageId: string, context?: MessageMenuContext) => void;
 }
 
-interface GenericMenuItemSpec extends MenuItemSpecBase {
-    menu: Exclude<MenuName, "session.panel" | "server.add" | "server.row" | "session.message">;
-    description?: string;
-    detail?: string | ((target: string) => string | null | undefined);
-    when?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;
-    enabled?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;
-    run: (target?: string, context?: MessageMenuContext) => void;
+interface SessionRowMenuItemSpec extends MenuItemSpecBase {
+    menu: "session.row";
+    when?: (sessionId: string) => boolean | null | undefined;
+    enabled?: (sessionId: string) => boolean | null | undefined;
+    run: (sessionId: string) => void;
+}
+
+interface ComposerAddMenuItemSpec extends MenuItemSpecBase {
+    menu: "composer.add";
+    when?: () => boolean | null | undefined;
+    enabled?: () => boolean | null | undefined;
+    run: () => void;
 }
 
 /** An item of a host menu. Desktop's plugin API calls it `MenuItem`. */
-type MenuItemSpec = SessionPanelMenuItemSpec | ServerAddMenuItemSpec | ServerRowMenuItemSpec | SessionMessageMenuItemSpec | GenericMenuItemSpec;
+type MenuItemSpec = SessionPanelMenuItemSpec | ServerAddMenuItemSpec | ServerRowMenuItemSpec | SessionMessageMenuItemSpec | SessionRowMenuItemSpec | ComposerAddMenuItemSpec;
 
 /** An item of the app menu bar. Desktop's plugin API calls it `MenubarItem`. */
 interface MenubarItemSpec {
@@ -9975,7 +10009,7 @@ interface ComposerSubmittedEvent {
      */
     directory?: string;
     /**
-     * Submit mode (`"default"`, `"alternate"`, or `"in-place"`).
+     * Submit mode (`"default"`, `"alternate"`, `"in-place"`, or `"queue-first"`).
      * @since 1.22
      */
     mode: string;
@@ -10047,7 +10081,7 @@ interface MentionProviderSpec {
      */
     prefix?: string;
     /**
-     * Synchronous callback returning up to 32 matching items; results are cached for 500 ms per query.
+     * Synchronous callback returning matching items. Combined output is capped at 32 items aggregate across all providers, with a 500 ms inter-callback time budget and a 500 ms context-keyed TTL cache.
      * @since 1.22
      */
     query: (text: string, context: MentionProviderContext) => MentionItem[];
@@ -10912,7 +10946,7 @@ interface DiffSummary {
     dirty: boolean;
 }
 
-/** An editor's active selection range in 0-based UTF-8 byte offsets. */
+/** An active selection range: 0-based UTF-8 byte offsets for `Editor.Selection`/`SetSelection`, and 0-based UTF-16 code-unit offsets for `Editor.SelectionUtf16`/`SetSelectionUtf16` and `Composer.Selection`/`SetSelection`. */
 interface EditorSelection {
     /**
      * 0-based start UTF-8 byte offset (inclusive).
@@ -11073,7 +11107,7 @@ interface DirEntry {
     modified: number;
 }
 
-/** Metadata returned by `Workspace.StatAsync`. */
+/** Metadata returned by `Workspace.StatAsync`. On remote/`wasm32` `/api/fs/list` fallback, `size` and `modified` are unavailable and reported as `0`. */
 interface StatResult {
     /**
      * True when the path exists inside the active workspace.
@@ -12262,6 +12296,7 @@ interface ServerService {
     RequestAsync<T = any>(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse<T>>;
     /** A GET of `path`, cached until `version` changes. Safe in a render: it is synchronous, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options object as the 3rd argument) with `server` to target any connected server. */
     Resource<T = any>(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource<T>;
+    Resource<T = any>(path: string, version: MemoVersion, options?: ServerResourceOptions): Resource<T>;
     /** Drops this plugin's cached reads whose path starts with `prefix`. */
     Invalidate(prefix: string): void;
     /** A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers. */
@@ -12361,7 +12396,7 @@ interface ContractsService {
     /** Every contract id this half sees, with its state. */
     Summary(): Record<string, LiveState>;
     /**
-     * Appends a deep-frozen data snapshot into open N-to-1 registry `registryId`, automatically withdrawn on `Withdraw()`, hot-reload, or VM reap.
+     * Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap.
      * @since 1.22
      */
     Register<T = any>(registryId: string, item: T): Contribution;
@@ -12687,7 +12722,7 @@ interface AppService {
      */
     ReadDataBytesAsync(relPath: string, options?: DataFileOptions): Promise<Uint8Array | null>;
     /**
-     * Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), subject to a 64 MiB per-plugin quota. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), serialized per plugin under a combined 64 MiB quota across both persistent and temporary roots. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @platform desktop
      * @since 1.22
      */
@@ -13267,7 +13302,7 @@ interface ImagesService {
      */
     UpdateRgba(image: ImageId, pixels: Uint8Array | string, width: number, height: number): boolean;
     /**
-     * Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface without allocating a new ID.
+     * Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable.
      * @since 1.22
      */
     UpdateRgbaRect(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array | string): boolean;

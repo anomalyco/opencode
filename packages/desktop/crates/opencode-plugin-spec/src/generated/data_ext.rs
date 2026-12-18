@@ -203,7 +203,7 @@ pub struct ComposerSubmittedEvent {
     pub session_id: Option<String>,
     /// Workspace directory of the composer.
     pub directory: Option<String>,
-    /// Submit mode (`"default"`, `"alternate"`, or `"in-place"`).
+    /// Submit mode (`"default"`, `"alternate"`, `"in-place"`, or `"queue-first"`).
     pub mode: String,
 }
 impl_record!(ComposerSubmittedEvent, ["sessionId", "directory", "mode"], [], []);
@@ -501,7 +501,7 @@ pub struct DiffSummary {
 }
 impl_record!(DiffSummary, ["sessionId", "status", "source", "files", "added", "removed", "dirty"], [], []);
 
-/// An editor's active selection range in 0-based UTF-8 byte offsets.
+/// An active selection range: 0-based UTF-8 byte offsets for `Editor.Selection`/`SetSelection`, and 0-based UTF-16 code-unit offsets for `Editor.SelectionUtf16`/`SetSelectionUtf16` and `Composer.Selection`/`SetSelection`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorSelection {
@@ -561,7 +561,7 @@ pub struct DirEntry {
 }
 impl_record!(DirEntry, ["name", "path", "isDir", "size", "modified"], [], []);
 
-/// Metadata returned by `Workspace.StatAsync`.
+/// Metadata returned by `Workspace.StatAsync`. On remote/`wasm32` `/api/fs/list` fallback, `size` and `modified` are unavailable and reported as `0`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StatResult {

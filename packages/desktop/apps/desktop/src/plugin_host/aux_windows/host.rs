@@ -22,6 +22,16 @@ pub struct AuxHostSlot {
     pub config: Option<AuxHostConfig>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for AuxHostSlot {
+    fn drop(&mut self) {
+        if let Some(cfg) = &self.config {
+            let mk = cfg.mailbox_key;
+            let _ok = PENDING_AUX_SUBMIT.try_with(|m| m.borrow_mut().retain(|_, (k, _)| *k != mk));
+        }
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct AuxHostConfig {
     pub mailbox_key: u64,
@@ -65,7 +75,7 @@ thread_local! {
     static PENDING_FORWARD: RefCell<FxHashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>> =
         RefCell::new(FxHashMap::default());
     #[cfg(not(target_arch = "wasm32"))]
-    static PENDING_AUX_SUBMIT: RefCell<FxHashMap<u64, rune_psychoscript::Press>> =
+    static PENDING_AUX_SUBMIT: RefCell<FxHashMap<u64, (u64, rune_psychoscript::Press)>> =
         RefCell::new(FxHashMap::default());
 }
 
@@ -93,12 +103,14 @@ pub fn get_or_seed_aux_editor<'a>(
         AuxEditorEntry { edit, last_parent_text: seed_text.to_owned(), seed_ver }
     });
     if entry.seed_ver != seed_ver {
+        let a_seed = seed_text.floor_char_boundary(seed_anchor.min(seed_text.len()));
+        let b_seed = seed_text.floor_char_boundary(seed_focus.min(seed_text.len()));
         if seed_text != entry.last_parent_text && seed_text != entry.edit.text {
             entry.edit.text.clear();
             entry.edit.text.push_str(seed_text);
-            let a = entry.edit.text.floor_char_boundary(seed_anchor.min(entry.edit.text.len()));
-            let b = entry.edit.text.floor_char_boundary(seed_focus.min(entry.edit.text.len()));
-            entry.edit.set_selection(a, b);
+            entry.edit.set_selection(a_seed, b_seed);
+        } else if seed_text == entry.edit.text && (entry.edit.anchor != a_seed || entry.edit.focus != b_seed) {
+            entry.edit.set_selection(a_seed, b_seed);
         }
         entry.last_parent_text.clear();
         entry.last_parent_text.push_str(seed_text);
@@ -138,14 +150,15 @@ pub fn submit_aux_editor_to_parent(
 ) {
     sync_aux_editor_to_parent(aux, plugin, index);
     let Some(parent) = parent_app(aux) else { return };
+    let mailbox_key = aux.kernel.slots.try_untracked(&AUX_HOST).and_then(|s| s.config.as_ref().map(|c| c.mailbox_key)).unwrap_or(0);
     let submit_id = on_submit.map(|cb| {
         let id = NEXT_AUX_SUBMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        PENDING_AUX_SUBMIT.with(|m| m.borrow_mut().insert(id, cb));
+        PENDING_AUX_SUBMIT.with(|m| m.borrow_mut().insert(id, (mailbox_key, cb)));
         id
     });
     let plugin = plugin.to_owned();
     parent.update(move |parent_app: &mut App, tx: &mut Tx| {
-        let cb = submit_id.and_then(|id| PENDING_AUX_SUBMIT.with(|m| m.borrow_mut().remove(&id)));
+        let cb = submit_id.and_then(|id| PENDING_AUX_SUBMIT.with(|m| m.borrow_mut().remove(&id).map(|(_, cb)| cb)));
         crate::plugin_host::ui::nodes::field::fire_submit(parent_app, &plugin, index, cb.as_ref(), tx);
         let _ = super::sync_renders(parent_app, tx);
     });

@@ -27,6 +27,7 @@ use crate::js::{call_fn_val, data_to_val, method};
 #[derive(Clone, Copy)]
 pub struct Hooks {
     pub on_read: fn(&str),
+    pub on_registry_read: fn(&str),
     pub on_change: fn(),
     pub trace_on: fn() -> bool,
     pub trace_call: fn(&str, &str, &str, u64),
@@ -63,13 +64,17 @@ pub fn registry_generation(registry_id: &str) -> u64 {
 
 /// Forgets what plugin `owner`'s `kind` half provided from any VM but `keep`. Returns `true`
 /// when at least one contract was removed.
-pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) -> bool {
+pub fn withdraw_owner(owner: &str, kind: Kind, scope: u64, keep: Option<u64>) -> bool {
     let c_changed = CONTRACTS.with_borrow_mut(|c| {
         let before = c.len();
         c.retain(|_, p| &*p.owner != owner || p.kind != kind || Some(p.vm) == keep);
         before != c.len()
     });
-    c_changed | registries::withdraw_owner(owner, kind, keep)
+    c_changed | registries::withdraw_owner(owner, kind, scope, keep)
+}
+
+pub fn registries_estimated_bytes(seen_bytes: &mut std::collections::HashSet<usize>, data_bytes: fn(&Data) -> usize) -> usize {
+    registries::estimated_bytes(seen_bytes, data_bytes)
 }
 
 /// Forgets what plugin `owner`'s `kind` half provided specifically from `vm`, leaving sibling
@@ -92,6 +97,7 @@ pub fn owns_any_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
 struct ContractsHost<M> {
     owner: Rc<str>,
     kind: Kind,
+    scope: u64,
     get_vm: Rc<dyn Fn() -> u64>,
     make_signal: M,
     hooks: Hooks,
@@ -163,7 +169,8 @@ impl<M: Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static> binding::Service
     ) -> JsResult<HostHandle<spec::Contribution>> {
         let snapshot = Data::from_val(ctx, item);
         let vm = (self.get_vm)();
-        let entry_id = registries::register(&registry_id, self.owner.clone(), self.kind, vm, snapshot)
+        let scope = self.scope;
+        let entry_id = registries::register(&registry_id, self.owner.clone(), self.kind, scope, vm, snapshot)
             .map_err(JsError::runtime)?;
         (self.hooks.on_change)();
         let handle = ctx.new_object(2);
@@ -172,7 +179,7 @@ impl<M: Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static> binding::Service
         let kind = self.kind;
         let on_change = self.hooks.on_change;
         method(ctx, handle, contrib_keys::KEY_WITHDRAW.as_str(), move |_, _| {
-            if registries::unregister(&gone, &owner, kind, entry_id) {
+            if registries::unregister(&gone, &owner, kind, scope, entry_id) {
                 on_change();
             }
             Ok(Val::UNDEFINED)
@@ -191,11 +198,13 @@ impl<M: Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static> binding::Service
 }
 
 /// Populates the `Contracts` service object (`Provide`, `Use`, `Summary`).
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     owner: Rc<str>,
     kind: Kind,
+    scope: u64,
     get_vm: impl Fn() -> u64 + Clone + 'static,
     make_signal: impl Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static,
     hooks: Hooks,
@@ -209,12 +218,12 @@ pub fn build(
         ctx,
         obj,
         half,
-        Rc::new(ContractsHost { owner, kind, get_vm, make_signal, hooks }),
+        Rc::new(ContractsHost { owner, kind, scope, get_vm, make_signal, hooks }),
     )?;
     method(ctx, obj, binding::KEY_LIST.as_str(), move |ctx, args| {
         let id = crate::js::arg_str(ctx, args, 0)?;
-        (hooks.on_read)(&format!("registry:{id}"));
-        let vals: Vec<Val> = registries::list(&id).iter().map(|d| data_to_val(ctx, d)).collect();
+        (hooks.on_registry_read)(&id);
+        let vals: Vec<Val> = registries::list(&id, scope).iter().map(|d| data_to_val(ctx, d)).collect();
         Ok(ctx.new_array_from(&vals))
     });
     Ok(())

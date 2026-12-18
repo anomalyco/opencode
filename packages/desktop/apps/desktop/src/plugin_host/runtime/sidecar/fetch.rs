@@ -16,6 +16,7 @@ use rune_psychoscript::LogLevel;
 use super::super::sources;
 use crate::plugin_host::{Origin, Tier, console, tasks};
 
+#[derive(Clone)]
 pub(super) struct FetchedPackage {
     pub(super) entry: SidecarGuiEntry,
     pub(super) found: sources::Found,
@@ -26,6 +27,7 @@ pub(super) enum FetchOutcome {
         attempt: u64,
         sidecar_gen: u64,
         packages: Vec<FetchedPackage>,
+        incomplete: bool,
     },
     Unsupported {
         attempt: u64,
@@ -187,9 +189,15 @@ async fn fetch_on_worker(
             Some((id.to_owned(), home_dir.to_owned(), format_provenance(p, id)))
         })
         .collect();
-    for dir in project_dirs {
-        let Ok(PluginEndpoint::Supported(list)) = server.list_plugins(Some(dir.as_str())).await else {
-            continue;
+    let mut incomplete = false;
+    for dir in project_dirs.into_iter().take(64) {
+        let list = match server.list_plugins(Some(dir.as_str())).await {
+            Ok(PluginEndpoint::Supported(list)) => list,
+            Ok(PluginEndpoint::Unsupported) => continue,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
         };
         for p in list.iter().filter(|p| p.features.gui && matches!(p.state, PluginState::Active)) {
             let Some(id) = p.id.as_deref().filter(|s| !s.is_empty()) else { continue };
@@ -261,6 +269,7 @@ async fn fetch_on_worker(
             }
             Err(err) => {
                 if !is_home {
+                    incomplete = true;
                     continue;
                 }
                 return FetchOutcome::Failed {
@@ -275,6 +284,7 @@ async fn fetch_on_worker(
         attempt,
         sidecar_gen,
         packages,
+        incomplete,
     }
 }
 

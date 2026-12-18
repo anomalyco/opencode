@@ -401,8 +401,7 @@ impl binding::Service for ComposerServiceHost {
     }
 
     fn is_empty(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
-        cx::read(Dep::ComposerText);
-        cx::read(Dep::Composer);
+        cx::read(Dep::ComposerEmpty);
         with_app("Composer.IsEmpty", |app| {
             let empty_text = app.mention_wire().text.is_empty();
             let no_attach = !app.composer_ext.attach.any();
@@ -412,7 +411,7 @@ impl binding::Service for ComposerServiceHost {
     }
 
     fn agent(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
-        cx::read(Dep::Composer);
+        cx::read(Dep::ComposerAgent);
         with_app("Composer.Agent", |app| {
             use crate::pickers::PickerHost as _;
             let a = app.selection().agent;
@@ -439,7 +438,7 @@ impl binding::Service for ComposerServiceHost {
     }
 
     fn selection(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>> {
-        cx::read(Dep::ComposerText);
+        cx::read(Dep::ComposerSelection);
         with_app("Composer.Selection", |app| {
             let (s, e) = app.composer.range();
             let start = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, s) as i64;
@@ -451,10 +450,14 @@ impl binding::Service for ComposerServiceHost {
     fn set_selection(&self, _ctx: &mut HostCtx<'_>, anchor: i64, focus: i64) -> JsResult<bool> {
         let a = usize::try_from(anchor.max(0)).unwrap_or(usize::MAX);
         let b = usize::try_from(focus.max(0)).unwrap_or(usize::MAX);
-        edit_composer_later("Composer.SetSelection", false, move |s| {
+        composer_later("Composer.SetSelection", move |s, tx| {
             let ba = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, a);
             let bb = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, b);
-            s.composer.set_selection(ba, bb);
+            if s.composer.anchor != ba || s.composer.focus != bb {
+                s.composer.set_selection(ba, bb);
+                tx.instant();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
+            }
         })?;
         Ok(true)
     }
@@ -462,7 +465,8 @@ impl binding::Service for ComposerServiceHost {
     fn reveal_caret(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         composer_later("Composer.RevealCaret", |s, tx| {
             focus_composer(s, tx);
-            tx.scroll_into_view("composer-input");
+            tx.focus("prompt", false);
+            tx.scroll_into_view("prompt");
         })
     }
 }

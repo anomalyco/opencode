@@ -184,7 +184,7 @@ pub(super) fn table(a: &mut NodeArgs) -> Result<El, String> {
         .map(|c| TableCol {
             key: c.get("key").as_str().unwrap_or_default().to_owned(),
             title: c.get("title").as_str().unwrap_or_default().to_owned(),
-            width: parse_col_width(&c.get("width")),
+            width: parse_col_width(c.get("width")),
             min_w: c.get("minW").as_f64().or_else(|| c.get("minW").as_i64().map(|v| v as f64)).map(|v| v.max(0.0) as f32),
             align: match c.get("align").as_str() {
                 Some("center") => ColAlign::Center,

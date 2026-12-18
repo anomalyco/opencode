@@ -38,6 +38,7 @@ impl CapabilitySet {
     }
 
     /// Builds a capability set from an iterator of [`Capability`] values.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_iter(caps: impl IntoIterator<Item = Capability>) -> Self {
         let mut set = Self::EMPTY;
         for cap in caps {

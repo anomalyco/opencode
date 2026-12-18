@@ -40,7 +40,7 @@ pub(super) fn ts_member_override(owner: &str, name: &str) -> Option<&'static str
             "RpcAsync<T = any, TInput = any>(rpcId: string, method: string, input?: TInput, options?: ServerRequestOptions): Promise<ServerResponse<T>>;",
         ),
         ("ServerService", "Resource") => Some(
-            "Resource<T = any>(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource<T>;",
+            "Resource<T = any>(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource<T>;\n    Resource<T = any>(path: string, version: MemoVersion, options?: ServerResourceOptions): Resource<T>;",
         ),
         ("ServerService", "OnEvent") => Some(
             "OnEvent<T = any>(prefix: string, options?: ServerEventOptions): Signal<[ServerEvent<T>]>;",
@@ -201,7 +201,21 @@ pub(super) fn emit_menu_item_spec(o: &mut Out, c: &Contract, t: &TypeDef) {
     o.line("    run: (messageId: string, context?: MessageMenuContext) => void;");
     o.line("}");
     o.blank();
-    let known = ["session.panel", "server.add", "server.row", "session.message"];
+    o.line("interface SessionRowMenuItemSpec extends MenuItemSpecBase {");
+    o.line("    menu: \"session.row\";");
+    o.line("    when?: (sessionId: string) => boolean | null | undefined;");
+    o.line("    enabled?: (sessionId: string) => boolean | null | undefined;");
+    o.line("    run: (sessionId: string) => void;");
+    o.line("}");
+    o.blank();
+    o.line("interface ComposerAddMenuItemSpec extends MenuItemSpecBase {");
+    o.line("    menu: \"composer.add\";");
+    o.line("    when?: () => boolean | null | undefined;");
+    o.line("    enabled?: () => boolean | null | undefined;");
+    o.line("    run: () => void;");
+    o.line("}");
+    o.blank();
+    let known = ["session.panel", "server.add", "server.row", "session.message", "session.row", "composer.add"];
     let has_extra = c
         .enum_def("MenuName")
         .is_some_and(|e| e.values.iter().any(|v| !known.contains(&v.value.as_str())));
@@ -210,10 +224,12 @@ pub(super) fn emit_menu_item_spec(o: &mut Out, c: &Contract, t: &TypeDef) {
         "ServerAddMenuItemSpec",
         "ServerRowMenuItemSpec",
         "SessionMessageMenuItemSpec",
+        "SessionRowMenuItemSpec",
+        "ComposerAddMenuItemSpec",
     ];
     if has_extra {
         o.line("interface GenericMenuItemSpec extends MenuItemSpecBase {");
-        o.line("    menu: Exclude<MenuName, \"session.panel\" | \"server.add\" | \"server.row\" | \"session.message\">;");
+        o.line("    menu: Exclude<MenuName, \"session.panel\" | \"server.add\" | \"server.row\" | \"session.message\" | \"session.row\" | \"composer.add\">;");
         o.line("    description?: string;");
         o.line("    detail?: string | ((target: string) => string | null | undefined);");
         o.line("    when?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;");

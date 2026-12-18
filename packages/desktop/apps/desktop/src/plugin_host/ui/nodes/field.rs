@@ -483,16 +483,28 @@ fn filter_field(a: &NodeArgs, edit: &TextEdit, plugin: String, index: usize, see
         let on_edit = plugin.clone();
         let on_change = plugin.clone();
         let on_submit_cb = a.press_later("onSubmit");
-        return rune_kit::TextInput::new(edit)
+        let disabled = a.flag("disabled");
+        let read_only = a.flag("readOnly");
+        let mut ti = rune_kit::TextInput::new(edit)
             .placeholder(placeholder)
             .width(None)
             .height(28.0)
-            .selection_style(pal.field_selection)
-            .on_edit(move |app: &mut App| edit_target(app, &on_edit, index, Some(&aux_seed)))
-            .on_change(move |app: &mut App, tx: &mut Tx| notify_aux_or_changed(app, &on_change, index, tx))
-            .on_submit(move |app: &mut App, tx: &mut Tx| notify_aux_or_submit(app, &plugin, index, on_submit_cb.as_ref(), tx))
-            .build(&kit(&pal))
-            .key(key);
+            .disabled(disabled)
+            .read_only(read_only)
+            .selection_style(pal.field_selection);
+        if !disabled && !read_only {
+            ti = ti
+                .on_edit(move |app: &mut App| edit_target(app, &on_edit, index, Some(&aux_seed)))
+                .on_change(move |app: &mut App, tx: &mut Tx| notify_aux_or_changed(app, &on_change, index, tx))
+                .on_submit(move |app: &mut App, tx: &mut Tx| notify_aux_or_submit(app, &plugin, index, on_submit_cb.as_ref(), tx));
+            if let Some(on_paste) = a.press_later("onPaste") {
+                ti = ti.on_input_paste(move |app: &mut App, content: &rune::ClipboardContent, tx: &mut Tx| {
+                    on_paste.run(app, tx, paste_fields(content));
+                    false
+                });
+            }
+        }
+        return ti.build(&kit(&pal)).key(key);
     }
     let (key_sub, key_clear, key_k) = (key.clone(), key.clone(), key.clone());
     let (on_edit, on_submit, on_key, on_clear) = (plugin.clone(), plugin.clone(), plugin.clone(), plugin);

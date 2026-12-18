@@ -4,6 +4,7 @@
 //! steps it, so a render only reads it.
 
 pub mod load;
+mod surface;
 mod trim;
 
 use std::cell::Cell;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rune::{Image, ImageCache, Pixels};
 
 use load::{Load, LoadEffect, LoadEvent, Source};
+use surface::PendingSurfaceDecode;
 use trim::SourceTrimPin;
 
 /// Maximum concurrent plugin image fetch+decode tasks.
@@ -137,14 +139,6 @@ pub struct Images {
     pending_surface_decodes: Vec<PendingSurfaceDecode>,
 }
 
-struct PendingSurfaceDecode {
-    plugin: String,
-    vm: Option<u64>,
-    id: u32,
-    image: Image,
-    done: rune_psychoscript::Completer,
-}
-
 /// An image's id and what a reader read for it: its picture, decoding, and its bytes.
 type Fetched = (u32, Result<(Image, Arc<[u8]>), String>);
 
@@ -167,6 +161,7 @@ struct Entry {
     last_used: Cell<u64>,
     last_used_gen: Cell<u64>,
     last_used_at: Cell<rune::time::Instant>,
+    revision: u64,
 }
 
 impl Images {
@@ -347,12 +342,22 @@ impl Images {
     /// wakes the host on the next tick for upgrades, resizes, or background callers). Larger frames
     /// (up to `8192` px) fall back to `ImageCache::rgba_into` so 4096-limit GPUs downscale via mips.
     pub fn update_rgba(&mut self, plugin: &str, vm: Option<u64>, id: u32, bytes: Vec<u8>, width: u32, height: u32) -> bool {
+        self.update_rgba_inner(plugin, vm, id, None, bytes, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update_rgba_if_rev(&mut self, plugin: &str, vm: Option<u64>, id: u32, expected_rev: u64, bytes: Vec<u8>, width: u32, height: u32) -> bool {
+        self.update_rgba_inner(plugin, vm, id, Some(expected_rev), bytes, width, height)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_rgba_inner(&mut self, plugin: &str, vm: Option<u64>, id: u32, expected_rev: Option<u64>, bytes: Vec<u8>, width: u32, height: u32) -> bool {
         let StoreState::Started { cache, .. } = &self.state else { return false };
         let Some(needed) = Self::valid_surface_bytes(width, height) else { return false };
         if bytes.len() != needed {
             return false;
         }
-        let Some(entry) = self.entry_for(plugin, id).filter(|e| e.source_key.is_none()) else {
+        let Some(entry) = self.entry_for(plugin, id).filter(|e| e.source_key.is_none() && expected_rev.is_none_or(|r| e.revision == r)) else {
             return false;
         };
         let is_surface = matches!(entry.load, Load::Surface { .. });
@@ -392,6 +397,10 @@ impl Images {
                 true
             }
         };
+        if expected_rev.is_none() {
+            entry.revision = entry.revision.wrapping_add(1).max(1);
+            self.settle_pending_surface_decodes(|p| p.plugin == plugin && p.id == id);
+        }
         if structural {
             self.surface_notify = SurfaceNotify::Changed;
             if let StoreState::Started { waker, .. } = &self.state {
@@ -399,92 +408,6 @@ impl Images {
             }
         }
         true
-    }
-
-    /// Patches a sub-rectangle `[x, y, rw, rh]` of RGBA8 bytes into an existing surface.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_rgba_rect(
-        &mut self,
-        plugin: &str,
-        id: u32,
-        x: u32,
-        y: u32,
-        rw: u32,
-        rh: u32,
-        bytes: &[u8],
-    ) -> bool {
-        let Some(needed) = checked_rgba_bytes(rw, rh) else { return false };
-        if rw == 0 || rh == 0 || bytes.len() != needed {
-            return false;
-        }
-        if self.entry_for(plugin, id).filter(|e| e.source_key.is_none()).is_none() {
-            return false;
-        }
-        let Some(entry) = self.map.get_mut(&id) else { return false };
-        let Load::Surface { pixels, size: [sw, sh], .. } = &mut entry.load else { return false };
-        if x.saturating_add(rw) > *sw || y.saturating_add(rh) > *sh {
-            return false;
-        }
-        let (w, h) = (*sw, *sh);
-        let Some(full_len) = checked_rgba_bytes(w, h) else { return false };
-        let mut buf = match pixels.to_rgba() {
-            Some((pw, ph, existing)) if pw == w && ph == h && existing.len() == full_len => existing,
-            _ => vec![0u8; full_len],
-        };
-        let row_bytes = (rw as usize) * 4;
-        let stride = (w as usize) * 4;
-        for row_idx in 0..(rh as usize) {
-            let src_off = row_idx * row_bytes;
-            let dst_off = ((y as usize) + row_idx) * stride + (x as usize) * 4;
-            buf[dst_off..dst_off + row_bytes].copy_from_slice(&bytes[src_off..src_off + row_bytes]);
-        }
-        pixels.set(w, h, buf);
-        true
-    }
-
-    /// Decodes encoded image bytes off the UI thread via Rune's `ImageCache` and uploads the
-    /// RGBA8 frame into existing surface `id` when ready.
-    pub fn update_encoded_async(
-        &mut self,
-        plugin: &str,
-        vm: Option<u64>,
-        id: u32,
-        bytes: Vec<u8>,
-        done: rune_psychoscript::Completer,
-    ) {
-        let valid_target = self
-            .entry_for(plugin, id)
-            .is_some_and(|e| e.source_key.is_none());
-        let Some(cache) = valid_target.then(|| self.cache().cloned()).flatten() else {
-            done.complete(rune_psychoscript::Data::Bool(false));
-            return;
-        };
-        let image = cache.load(Arc::<[u8]>::from(bytes));
-        if image.is_ready() {
-            let ok = image
-                .pixels()
-                .to_rgba()
-                .is_some_and(|(w, h, rgba)| self.update_rgba(plugin, vm, id, rgba, w, h));
-            done.complete(rune_psychoscript::Data::Bool(ok));
-            return;
-        }
-        if image.error().is_some() {
-            done.complete(rune_psychoscript::Data::Bool(false));
-            return;
-        }
-        if self.pending_surface_decodes.len() >= 128
-            && let Some(pos) = self.pending_surface_decodes.iter().position(|p| p.id == id && p.plugin == plugin)
-        {
-            let old = self.pending_surface_decodes.remove(pos);
-            old.done.complete(rune_psychoscript::Data::Bool(false));
-        }
-        self.pending_surface_decodes.push(PendingSurfaceDecode {
-            plugin: plugin.to_owned(),
-            vm,
-            id,
-            image,
-            done,
-        });
     }
 
     /// Pure read-only dependency stamp for `Dep::Image`: changes on status, dimension, or
@@ -557,6 +480,7 @@ impl Images {
             last_used: Cell::new(now),
             last_used_gen: Cell::new(self.frame_gen.get()),
             last_used_at: Cell::new(rune::time::Instant::now()),
+            revision: 0,
         });
         self.next
     }
@@ -700,29 +624,7 @@ impl Images {
                 apply(self, id, LoadEvent::Decoded);
             }
         }
-        if !self.pending_surface_decodes.is_empty() {
-            let pending = std::mem::take(&mut self.pending_surface_decodes);
-            let mut keep = Vec::new();
-            for item in pending {
-                if item.image.is_ready() {
-                    let ok = item
-                        .image
-                        .pixels()
-                        .to_rgba()
-                        .is_some_and(|(w, h, rgba)| self.update_rgba(&item.plugin, item.vm, item.id, rgba, w, h));
-                    if ok && std::mem::take(&mut self.surface_notify) == SurfaceNotify::Changed {
-                        changed = true;
-                        only_plugin &= !plugin.is_empty() && item.plugin == plugin;
-                    }
-                    item.done.complete(rune_psychoscript::Data::Bool(ok));
-                } else if item.image.error().is_some() || !item.done.is_live() {
-                    item.done.complete(rune_psychoscript::Data::Bool(false));
-                } else {
-                    keep.push(item);
-                }
-            }
-            self.pending_surface_decodes = keep;
-        }
+        self.drain_pending_surface_decodes(plugin, &mut changed, &mut only_plugin);
         (changed, changed && only_plugin)
     }
 
@@ -769,7 +671,7 @@ impl Images {
     }
 
     pub fn remove(&mut self, plugin: &str, id: u32) {
-        self.pending_surface_decodes.retain(|p| !(p.plugin == plugin && p.id == id));
+        self.settle_pending_surface_decodes(|p| p.plugin == plugin && p.id == id);
         if self.entry_for(plugin, id).is_some() {
             self.remove_entry(id);
             self.by_source.retain(|_, v| *v != id);
@@ -778,13 +680,13 @@ impl Images {
 
     /// Releases live RGBA surfaces created by older VMs of `plugin` (hot reload cleanup).
     pub fn reap_vm(&mut self, plugin: &str, keep_vm: Option<u64>) {
-        self.pending_surface_decodes.retain(|p| !(p.plugin == plugin && p.vm.is_some() && p.vm != keep_vm));
+        self.settle_pending_surface_decodes(|p| p.plugin == plugin && p.vm.is_some() && p.vm != keep_vm);
         self.retain_entries(|e| !(e.plugin == plugin && e.vm.is_some() && e.vm != keep_vm));
     }
 
     /// Forgets everything plugin `plugin` handed over or loaded (it stopped).
     pub fn forget(&mut self, plugin: &str) {
-        self.pending_surface_decodes.retain(|p| p.plugin != plugin);
+        self.settle_pending_surface_decodes(|p| p.plugin == plugin);
         self.retain_entries(|e| e.plugin != plugin);
         self.by_source.retain(|(p, _, _), _| p != plugin);
     }

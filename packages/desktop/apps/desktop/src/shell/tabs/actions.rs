@@ -168,6 +168,7 @@ impl App {
     pub(crate) fn tab_visible(&self, tab: &Tab) -> bool {
         !(tab.server.is_sidecar() && crate::servers::local_server_disabled())
             && !crate::servers::registry::is_hidden(self, &tab.server)
+            && (tab.is_draft() || !crate::plugin_host::services::session::owners::is_hidden(self, &tab.id))
     }
 
     /// Updates server visibility and immediately leaves any session/draft/preview on a hidden

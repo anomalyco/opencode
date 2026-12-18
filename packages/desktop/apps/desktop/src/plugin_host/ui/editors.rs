@@ -435,15 +435,24 @@ pub fn sync_from_aux(
     focus: usize,
     focused: bool,
 ) -> bool {
-    let edit = app.plugins.editors.get_mut().get_or_insert_mut(plugin, index);
+    let Some(edit) = app.plugins.editors.get_mut().get_mut_existing(plugin, index) else {
+        return false;
+    };
     let text_changed = edit.text != text;
+    let a = text.floor_char_boundary(anchor.min(text.len()));
+    let b = text.floor_char_boundary(focus.min(text.len()));
+    let sel_changed = edit.anchor != a || edit.focus != b;
+    let focus_changed = edit.focused != focused;
+    if !text_changed && !sel_changed && !focus_changed {
+        return false;
+    }
     if text_changed {
         edit.text.clear();
         edit.text.push_str(text);
     }
-    let a = edit.text.floor_char_boundary(anchor.min(edit.text.len()));
-    let b = edit.text.floor_char_boundary(focus.min(edit.text.len()));
-    edit.set_selection(a, b);
+    if text_changed || sel_changed {
+        edit.set_selection(a, b);
+    }
     edit.focused = focused;
     bump();
     text_changed

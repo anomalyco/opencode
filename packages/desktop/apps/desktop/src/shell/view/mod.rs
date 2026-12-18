@@ -182,11 +182,12 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     session_view::style::set_safe_area(safe);
     opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
     opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
-    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
-    if crate::plugin_host::has_running_slot(s, opencode_plugin_spec::SlotName::WindowTop) {
-        if let Some([_, h]) = cx.layout_size("plugin-window-top") {
-            chrome::set_top_slot_h(h.round().max(0.0));
-        }
+    let reserve_row = crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
+    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
+    if crate::plugin_host::has_running_slot(s, opencode_plugin_spec::SlotName::WindowTop)
+        && let Some([_, h]) = cx.layout_size("plugin-window-top")
+    {
+        chrome::set_top_slot_h(h.round().max(0.0));
     }
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
@@ -658,11 +659,23 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         .children(right.elements);
     let top_slot = window_slots::resolve_window_top(s, p, cx, true);
     if !top_slot.elements.is_empty() {
-        let top_y = if chrome().bottom { 0.0 } else { chrome().row_h };
+        let ch = chrome();
+        let at_window_top = ch.bottom || ch.row_h <= 0.0;
+        let top_y = if at_window_top { 0.0 } else { ch.row_h };
+        let (mut left_excl, mut right_excl) = if at_window_top { ch.physical_chrome_insets() } else { (0.0, 0.0) };
+        if at_window_top && ch.sidebar_header() && !ch.bottom {
+            let toggle_w = 36.0;
+            if ui_direction() == rune::Direction::Rtl {
+                right_excl += toggle_w;
+            } else {
+                left_excl += toggle_w;
+            }
+        }
         body = body.child(
             col()
                 .key("plugin-window-top-pin")
-                .pin(Some(0.0), Some(top_y), Some(0.0), None)
+                .pin(Some(left_excl), Some(top_y), Some(right_excl), None)
+                .unmirrored()
                 .no_window_drag()
                 .children(top_slot.elements),
         );

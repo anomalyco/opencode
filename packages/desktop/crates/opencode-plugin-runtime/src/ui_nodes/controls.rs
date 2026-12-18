@@ -205,11 +205,18 @@ pub(super) fn collapsible<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
 pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     let pal = p(a);
     let k = kit(&pal);
-    let min = a.number("min").unwrap_or(0.0) as f32;
-    let max_raw = a.number("max").unwrap_or(100.0) as f32;
-    let max = if max_raw > min { max_raw } else { min + 1.0 };
-    let value = (a.number("value").unwrap_or(f64::from(min)) as f32).clamp(min, max);
-    let step = a.number("step").filter(|s| s.is_finite() && *s > 0.0).map(|s| s as f32);
+    let finite_f32 = |v: f64| { let f = v as f32; f.is_finite().then_some(f) };
+    let min_raw = a.number("min").and_then(finite_f32).unwrap_or(0.0);
+    let max_raw = a.number("max").and_then(finite_f32).unwrap_or(100.0);
+    let (min, max) = if max_raw > min_raw {
+        (min_raw, max_raw)
+    } else if (min_raw + 1.0).is_finite() && min_raw + 1.0 > min_raw {
+        (min_raw, min_raw + 1.0)
+    } else {
+        (0.0, 1.0)
+    };
+    let value = a.number("value").and_then(finite_f32).unwrap_or(min).clamp(min, max);
+    let step = a.number("step").and_then(finite_f32).filter(|s| *s > 0.0);
     let disabled = a.flag("disabled");
     let key = a.string("key").unwrap_or("slider").to_owned();
     let label = a.string("label").map(str::to_owned);
@@ -233,7 +240,7 @@ pub(super) fn slider<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
             cb.run(
                 state,
                 tx,
-                vec![("value", Data::Number(f64::from(v))), ("committed", Data::Bool(committed))],
+                vec![("numberValue", Data::Number(f64::from(v))), ("committed", Data::Bool(committed))],
             );
         });
     }

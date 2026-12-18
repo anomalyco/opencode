@@ -1,15 +1,12 @@
 //! `Shaders` host service & per-window WGSL shader / `ColorMatrix` filter registry (`W9`, `#71573`).
 //!
 //! State lives in `PLUGIN_SHADERS: Slot<RefCell<ShaderStore>>` (zero `struct App` fields).
-//! - Custom WGSL fragment shaders (`Create`, `Load`, `Release`, `Status`, `SetWindowShader`) require
-//!   the high-impact `shaders` capability and run on desktop targets (`#[cfg(not(target_arch = "wasm32"))]`).
-//! - `ColorMatrix` filters (`SetWindowFilter`, `ui.shader({ filter })`) require no extra capability
-//!   and work identically on native desktop and `wasm32`.
-//! - Active window shaders/filters survive dormant VM sleep so a CRT shader stays on at 0 MB VM
-//!   heap, and are reaped on `Withdraw()`, `Release()`, plugin reload, disable, or window close.
+//! Parsing and indexed texture helpers live in `shaders/parse.rs`.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
+
+mod parse;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,16 +14,20 @@ use std::sync::Arc;
 
 use opencode_kernel::Slot;
 use opencode_plugin_runtime::bindings::services as svc_bindings;
-use crate::plugin_host::images::load::Load;
 use opencode_plugin_runtime::sources::Origin;
 use opencode_plugin_spec as spec;
 use rune::{
-    ColorMatrix, El, ElementShader, Live, MAX_SHADER_TEXTURES, MAX_SHADER_UNIFORM_FLOATS, Pixels,
-    ShaderPending, ShaderSpec, ShaderStatus, ShaderUniforms, SurfaceFit,
+    ColorMatrix, El, ElementShader, Live, MAX_SHADER_TEXTURES, MAX_SHADER_UNIFORM_FLOATS,
+    ShaderPending, ShaderSpec, ShaderStatus, ShaderUniforms,
 };
 use rune_psychoscript::Data;
 use rustc_hash::FxHashMap;
 
+pub(crate) use self::parse::{
+    ResolvedTexture, TextureSlotRef, parse_color_filter, parse_pending, parse_texture_refs,
+    parse_uniform_vec, resolve_texture_refs,
+};
+use self::parse::{normalize_rel_path, parse_target, sanitize_f32, valid_entry_point};
 use super::{HostCtx, JsError, JsResult, Val, arg_opt_f64, arg_val, method, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
@@ -36,7 +37,8 @@ const MAX_WGSL_BYTES: usize = 65_536;
 const MAX_ENTRY_LEN: usize = 128;
 const MAX_SHADERS_PER_PLUGIN: usize = 16;
 const MAX_UNIFORMS_PER_PLUGIN: usize = 64;
-const UNIFORM_LANES: usize = MAX_SHADER_UNIFORM_FLOATS / 4; // 16 vec4<f32> = 64 floats
+const MAX_WINDOW_EFFECTS_PER_PLUGIN: usize = 16;
+const UNIFORM_LANES: usize = MAX_SHADER_UNIFORM_FLOATS / 4;
 
 /// Kernel slot owning all per-window plugin shaders, live uniform blocks, and target overrides.
 pub(crate) static PLUGIN_SHADERS: Slot<RefCell<ShaderStore>> = Slot::new();
@@ -81,11 +83,11 @@ impl UniformBlock {
             for vi in first_vec..=last_vec {
                 let mut cur = self.slots[vi].get();
                 let base = vi * 4;
-                for lane in 0..4 {
+                for (lane, slot_val) in cur.iter_mut().enumerate() {
                     let idx = base + lane;
                     if idx >= offset && idx < end {
                         let v = values[idx - offset];
-                        cur[lane] = if v.is_finite() { v } else { 0.0 };
+                        *slot_val = if v.is_finite() { v } else { 0.0 };
                     }
                 }
                 self.slots[vi].set(cur);
@@ -106,12 +108,6 @@ impl UniformBlock {
 }
 
 #[derive(Clone)]
-pub(crate) struct ResolvedTexture {
-    pub pixels: Pixels,
-    pub fit: Option<SurfaceFit>,
-}
-
-#[derive(Clone)]
 struct WindowShaderEntry {
     handle: u64,
     plugin: String,
@@ -120,7 +116,8 @@ struct WindowShaderEntry {
     shader_id: String,
     uniforms: Option<Vec<f32>>,
     uniform_id: Option<String>,
-    textures: Vec<ResolvedTexture>,
+    /// Retained indexed texture references, re-resolved on apply so pending images rebind automatically.
+    texture_refs: Vec<Option<TextureSlotRef>>,
     clock: bool,
     pending: ShaderPending,
     order: f64,
@@ -169,35 +166,21 @@ impl ShaderStore {
     fn count_uniforms(&self, plugin: &str) -> usize {
         self.uniforms.values().filter(|e| e.plugin == plugin).count()
     }
-}
 
-#[inline]
-pub(crate) fn sanitize_f32(v: f64) -> f32 {
-    if v.is_finite() { v as f32 } else { 0.0 }
-}
-
-fn valid_entry_point(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_ENTRY_LEN
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !name.as_bytes()[0].is_ascii_digit()
-}
-
-fn normalize_rel_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().replace('\\', "/");
-    let stripped = trimmed.strip_prefix("./").unwrap_or(&trimmed);
-    if stripped.is_empty() || stripped.starts_with('/') {
-        return None;
+    fn count_window_shaders(&self, plugin: &str) -> usize {
+        self.window_shaders.iter().filter(|e| e.plugin == plugin).count()
     }
-    let parts: Vec<&str> = stripped.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() || parts.iter().any(|&p| p == "." || p == "..") {
-        return None;
+
+    fn count_window_filters(&self, plugin: &str) -> usize {
+        self.window_filters.iter().filter(|e| e.plugin == plugin).count()
     }
-    Some(parts.join("/"))
 }
 
 fn read_plugin_file(app: &App, plugin_id: &str, rel_path: &str) -> Option<String> {
     let norm = normalize_rel_path(rel_path)?;
+    if !norm.ends_with(".wgsl") {
+        return None;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let pl = plugins.list.iter().find(|p| p.manifest.id == plugin_id)?;
     match &pl.origin {
@@ -285,19 +268,20 @@ pub(crate) fn apply(app: &App, target: spec::ShaderTarget, mut el: El) -> El {
                     .then_with(|| a.plugin.cmp(&b.plugin))
                     .then_with(|| a.handle.cmp(&b.handle))
             });
-        if let Some(entry) = best
-            && let Some(shader) = build_element_shader(
+        if let Some(entry) = best {
+            let textures = resolve_texture_refs(app, &entry.plugin, &entry.texture_refs, false);
+            if let Some(shader) = build_element_shader(
                 &store,
                 &entry.plugin,
                 &entry.shader_id,
                 entry.uniforms.as_deref(),
                 entry.uniform_id.as_deref(),
-                &entry.textures,
+                &textures,
                 entry.clock,
                 entry.pending,
-            )
-        {
-            el = el.shader(shader);
+            ) {
+                el = el.shader(shader);
+            }
         }
     }
 
@@ -385,141 +369,30 @@ pub(crate) fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
     }
 }
 
-pub(crate) fn parse_color_filter(d: &Data) -> Option<ColorMatrix> {
-    if !matches!(d, Data::Map(_)) {
-        return None;
+pub(crate) fn estimated_bytes(app: &App) -> usize {
+    let Some(cell) = app.kernel.slots.try_untracked(&PLUGIN_SHADERS) else { return 0 };
+    let store = cell.borrow();
+    let mut total = store.shaders.capacity().saturating_mul(std::mem::size_of::<(String, ShaderEntry)>() + 1)
+        + store.uniforms.capacity().saturating_mul(std::mem::size_of::<(String, UniformBlock)>() + 1)
+        + store.window_shaders.capacity().saturating_mul(std::mem::size_of::<WindowShaderEntry>())
+        + store.window_filters.capacity().saturating_mul(std::mem::size_of::<WindowFilterEntry>());
+    for (k, e) in &store.shaders {
+        total = total
+            .saturating_add(k.capacity())
+            .saturating_add(e.plugin.capacity())
+            .saturating_add(e.spec.source().len())
+            .saturating_add(e.spec.entry_point().len());
     }
-    let f = |key: &str| {
-        d.get(key)
-            .as_f64()
-            .or_else(|| d.get(key).as_i64().map(|n| n as f64))
-            .filter(|n| n.is_finite())
-            .map(|n| n as f32)
-    };
-    let mut m = ColorMatrix::IDENTITY;
-    if let Some(v) = f("grayscale") {
-        m = m.then(ColorMatrix::grayscale(v.clamp(0.0, 1.0)));
+    for (k, u) in &store.uniforms {
+        total = total.saturating_add(k.capacity()).saturating_add(u.plugin.capacity());
     }
-    if let Some(v) = f("sepia") {
-        m = m.then(ColorMatrix::sepia(v.clamp(0.0, 1.0)));
-    }
-    if let Some(v) = f("saturate") {
-        m = m.then(ColorMatrix::saturate(v.max(0.0)));
-    }
-    if let Some(v) = f("contrast") {
-        m = m.then(ColorMatrix::contrast(v.max(0.0)));
-    }
-    if let Some(v) = f("brightness") {
-        m = m.then(ColorMatrix::brightness(v.max(0.0)));
-    }
-    if let Some(v) = f("invert") {
-        m = m.then(ColorMatrix::invert(v.clamp(0.0, 1.0)));
-    }
-    if let Some(v) = f("hueRotate") {
-        m = m.then(ColorMatrix::hue_rotate_deg(v));
-    }
-    if let Some(v) = f("opacity") {
-        m = m.then(ColorMatrix::opacity(v.clamp(0.0, 1.0)));
-    }
-    if let Data::List(arr) = d.get("matrix")
-        && arr.len() >= 20
-    {
-        let mut raw = [0.0_f32; 20];
-        let mut ok = true;
-        for (dst, item) in raw.iter_mut().zip(arr.iter().take(20)) {
-            if let Some(n) = item.as_f64().or_else(|| item.as_i64().map(|x| x as f64)).filter(|x| x.is_finite()) {
-                *dst = n as f32;
-            } else {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            let mat = ColorMatrix::from_array(raw);
-            if mat.is_finite() {
-                m = m.then(mat);
-            }
-        }
-    }
-    (!m.is_identity()).then_some(m.canonicalize())
-}
-
-pub(crate) fn parse_pending(d: &Data) -> ShaderPending {
-    if d.as_str() == Some("hidden") {
-        ShaderPending::Hidden
-    } else {
-        ShaderPending::Unshaded
-    }
-}
-
-pub(crate) fn parse_uniform_vec(d: &Data) -> Option<Vec<f32>> {
-    let Data::List(items) = d else { return None };
-    let out: Vec<f32> = items
-        .iter()
-        .take(MAX_SHADER_UNIFORM_FLOATS)
-        .map(|v| {
-            v.as_f64()
-                .or_else(|| v.as_i64().map(|n| n as f64))
-                .map_or(0.0, sanitize_f32)
-        })
-        .collect();
-    Some(out)
-}
-
-fn parse_image_id(d: &Data) -> Option<u32> {
-    d.as_i64()
-        .and_then(|n| u32::try_from(n).ok())
-        .or_else(|| {
-            d.as_f64()
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .map(|n| n as u32)
-        })
-        .or_else(|| d.as_str().and_then(|s| s.parse::<u32>().ok()))
-}
-
-pub(crate) fn resolve_textures(app: &App, plugin: &str, d: &Data, track_dep: bool) -> Vec<ResolvedTexture> {
-    let Data::List(items) = d else { return Vec::new() };
-    let mut out = Vec::with_capacity(items.len().min(MAX_SHADER_TEXTURES));
-    let mut images = app.plugins.shared.images.borrow_mut();
-    for item in items.iter().take(MAX_SHADER_TEXTURES) {
-        let (img_id, fit) = match item {
-            Data::Map(_) => {
-                let id = parse_image_id(item.get("image"));
-                let fit = match item.get("fit").as_str() {
-                    Some("fit") => Some(SurfaceFit::Fit),
-                    Some("fill") => Some(SurfaceFit::Fill),
-                    Some("stretch") => Some(SurfaceFit::Stretch),
-                    _ => None,
-                };
-                (id, fit)
-            }
-            other => (parse_image_id(other), None),
-        };
-        let Some(id) = img_id else { continue };
-        if track_dep {
-            cx::read(Dep::Image(Rc::from(plugin), id));
-        }
-        if let Some(pixels) = images.get(plugin, id).and_then(Load::pixels).cloned() {
-            out.push(ResolvedTexture { pixels, fit });
-        }
-    }
-    out
-}
-
-fn parse_target(raw: &str) -> JsResult<spec::ShaderTarget> {
-    match raw {
-        "window" => Ok(spec::ShaderTarget::Window),
-        "content" => Ok(spec::ShaderTarget::Content),
-        "sidebar" => Ok(spec::ShaderTarget::Sidebar),
-        "timeline" => Ok(spec::ShaderTarget::Timeline),
-        other => Err(JsError::runtime(format!("Shaders: invalid target {other:?}"))),
-    }
+    total
 }
 
 fn make_contribution(ctx: &mut HostCtx<'_>, handle: u64, is_shader: bool) -> JsResult<Val> {
     let obj = ctx.new_object(2);
     method(ctx, obj, "Withdraw", move |_, _| {
-        let _ = with_app("Shaders.Withdraw", |app| {
+        let _ok = with_app("Shaders.Withdraw", |app| {
             let cell = app.kernel.slots.untracked(&PLUGIN_SHADERS);
             let mut store = cell.borrow_mut();
             let removed = if is_shader {
@@ -556,11 +429,10 @@ fn create_shader(app: &App, plugin: &str, vm: Option<u64>, source: String, entry
             return None;
         }
         let entry = entry_point.unwrap_or_else(|| "fs_main".to_owned());
-        if !valid_entry_point(&entry) {
+        if !valid_entry_point(&entry, MAX_ENTRY_LEN) {
             return None;
         }
-        let cell = app.kernel.slots.untracked(&PLUGIN_SHADERS);
-        let mut store = cell.borrow_mut();
+        let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
         if store.count_shaders(plugin) >= MAX_SHADERS_PER_PLUGIN {
             return None;
         }
@@ -607,10 +479,8 @@ impl svc_bindings::shaders::Service for ShadersHost {
         self.0.half.require(spec::Capability::Shaders, "Shaders.Release")?;
         let plugin = self.0.half.id.as_ref();
         with_app("Shaders.Release", |app| {
-            let cell = app.kernel.slots.untracked(&PLUGIN_SHADERS);
-            let mut store = cell.borrow_mut();
-            let owned = store.shaders.get(&id).is_some_and(|e| e.plugin == plugin);
-            if !owned {
+            let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
+            if !store.shaders.get(&id).is_some_and(|e| e.plugin == plugin) {
                 return Ok(false);
             }
             store.shaders.remove(&id);
@@ -630,30 +500,29 @@ impl svc_bindings::shaders::Service for ShadersHost {
         cx::read(Dep::Shaders);
         let plugin = self.0.half.id.as_ref();
         with_app("Shaders.Status", |app| {
-            let cell = app.kernel.slots.untracked(&PLUGIN_SHADERS);
-            let store = cell.borrow();
+            let store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow();
             let Some(entry) = store.shaders.get(&id).filter(|e| e.plugin == plugin) else {
                 return Ok(spec::ShaderStatus::Missing);
             };
-            let st = match store.statuses.get(&entry.spec.content_hash()).copied() {
+            Ok(match store.statuses.get(&entry.spec.content_hash()).copied() {
                 Some(ShaderStatus::Ready) => spec::ShaderStatus::Ready,
                 Some(ShaderStatus::Failed) => spec::ShaderStatus::Failed,
                 _ => spec::ShaderStatus::Pending,
-            };
-            Ok(st)
+            })
         })
     }
 
     fn release_uniforms(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
         let plugin = self.0.half.id.as_ref();
         with_app("Shaders.ReleaseUniforms", |app| {
-            let cell = app.kernel.slots.untracked(&PLUGIN_SHADERS);
-            let mut store = cell.borrow_mut();
-            let owned = store.uniforms.get(&id).is_some_and(|b| b.plugin == plugin);
-            if !owned {
+            let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
+            if !store.uniforms.get(&id).is_some_and(|b| b.plugin == plugin) {
                 return Ok(false);
             }
             store.uniforms.remove(&id);
+            store.bump();
+            drop(store);
+            schedule_slot_touch(app);
             Ok(true)
         })
     }
@@ -707,26 +576,35 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         }
         let uniforms = parse_uniform_vec(spec_data.get("uniforms"));
         let uniform_id = spec_data.get("uniformId").as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        let texture_refs = parse_texture_refs(spec_data.get("textures"));
         let clock = spec_data.get("clock").as_bool() == Some(true);
         let pending = parse_pending(spec_data.get("pending"));
-        let order = spec_data.get("order").as_f64().or_else(|| spec_data.get("order").as_i64().map(|n| n as f64)).filter(|n| n.is_finite()).unwrap_or(0.0);
+        let order = spec_data
+            .get("order")
+            .as_f64()
+            .or_else(|| spec_data.get("order").as_i64().map(|n| n as f64))
+            .map_or(0.0, |n| f64::from(sanitize_f32(n)));
         let plugin = v_ws.half.id.to_string();
         let vm = (v_ws.vm.get() != 0).then(|| v_ws.vm.get());
         let handle = with_app("Shaders.SetWindowShader", |app| {
-            let textures = resolve_textures(app, &plugin, spec_data.get("textures"), false);
             let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
+            if store.count_window_shaders(&plugin) >= MAX_WINDOW_EFFECTS_PER_PLUGIN {
+                return Err(JsError::runtime(format!(
+                    "Shaders.SetWindowShader: per-plugin cap ({MAX_WINDOW_EFFECTS_PER_PLUGIN}) exceeded"
+                )));
+            }
             let h = store.alloc_handle();
             #[cfg(not(target_arch = "wasm32"))]
             if store.shaders.get(&shader_id).is_some_and(|e| e.plugin == plugin) {
                 store.window_shaders.push(WindowShaderEntry {
-                    handle: h, plugin, vm, target, shader_id, uniforms, uniform_id, textures, clock, pending, order,
+                    handle: h, plugin, vm, target, shader_id, uniforms, uniform_id, texture_refs, clock, pending, order,
                 });
                 store.bump();
                 drop(store);
                 schedule_slot_touch(app);
             }
             #[cfg(target_arch = "wasm32")]
-            let _ = (textures, target, shader_id, uniforms, uniform_id, clock, pending, order, plugin, vm);
+            let _ = (target, shader_id, uniforms, uniform_id, texture_refs, clock, pending, order, plugin, vm);
             Ok(h)
         })?;
         make_contribution(ctx, handle, true)
@@ -736,12 +614,17 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "SetWindowFilter", move |ctx, args| {
         let target = parse_target(&super::arg_str(ctx, args, 0)?)?;
         let filter_data = super::val_to_data(ctx, arg_val(args, 1))?;
-        let order = arg_opt_f64(args, 2)?.filter(|n| n.is_finite()).unwrap_or(0.0);
-        let matrix = parse_color_filter(&filter_data);
+        let order = arg_opt_f64(args, 2)?.map_or(0.0, |n| f64::from(sanitize_f32(n)));
+        let matrix = parse_color_filter(&filter_data).map_err(JsError::runtime)?;
         let plugin = v_wf.half.id.to_string();
         let vm = (v_wf.vm.get() != 0).then(|| v_wf.vm.get());
         let handle = with_app("Shaders.SetWindowFilter", |app| {
             let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
+            if store.count_window_filters(&plugin) >= MAX_WINDOW_EFFECTS_PER_PLUGIN {
+                return Err(JsError::runtime(format!(
+                    "Shaders.SetWindowFilter: per-plugin cap ({MAX_WINDOW_EFFECTS_PER_PLUGIN}) exceeded"
+                )));
+            }
             let h = store.alloc_handle();
             if let Some(matrix) = matrix {
                 store.window_filters.push(WindowFilterEntry { handle: h, plugin, vm, target, matrix, order });

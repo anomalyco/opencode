@@ -20,7 +20,7 @@ use crate::plugin_host::{SurfaceScope, cx, dormant, scope_epoch, slot_scope_epoc
 use crate::route::Route;
 
 mod panel_slots;
-mod pills;
+pub(crate) mod pills;
 
 pub use self::panel_slots::{
     composer_before_slots, composer_toolbar_slots, location_menu_slots, panel_end_slots,

@@ -441,4 +441,3 @@ fn jsdoc_gated(o: &mut Out, indent: usize, text: &str, since: Option<&str>, depr
     }
     o.line(&format!("{pad} */"));
 }
-

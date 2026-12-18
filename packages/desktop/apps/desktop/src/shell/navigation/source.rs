@@ -731,9 +731,7 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     sessions.retain(|row| !crate::plugin_host::services::session::owners::is_hidden(s, &row.id));
     for row in &mut sessions {
-        if let Some((_, owner)) = crate::plugin_host::services::session::owners::owner_of(s, &row.id)
-            && let Some(badge) = owner.badge.as_deref()
-        {
+        if let Some(badge) = crate::plugin_host::services::session::owners::badge_of(s, &row.id) {
             let next = format!("{} [{badge}]", row.title);
             Rc::make_mut(row).title = next.into_boxed_str();
         }

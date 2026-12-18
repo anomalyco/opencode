@@ -120,7 +120,7 @@ pub fn message_menu_items(app: &App, session: &str, message_id: &str, role: &str
             {
                 continue;
             }
-            let enabled = enabled_fn.map_or(true, |f| cx::enter(app, || eval_bool(script, &f, &args, true)));
+            let enabled = enabled_fn.is_none_or(|f| cx::enter(app, || eval_bool(script, &f, &args, true)));
             let icon = spec.icon.as_deref().map(|name| crate::plugin_host::icons::resolve(plugin_id, name));
             out.push((spec.order.unwrap_or(0), MessageMenuItem { key, title: spec.title, icon, enabled }));
         }
@@ -157,7 +157,7 @@ pub fn server_row_menu_items(app: &App, server_key: &str) -> Vec<(String, String
             {
                 continue;
             }
-            let enabled = enabled_fn.map_or(true, |f| cx::enter(app, || eval_bool(script, &f, &args, true)));
+            let enabled = enabled_fn.is_none_or(|f| cx::enter(app, || eval_bool(script, &f, &args, true)));
             out.push((spec.order.unwrap_or(0), (key.to_owned(), spec.title, enabled)));
         }
     }
@@ -246,7 +246,44 @@ pub fn session_row_menu_items(app: &App, session_id: &str) -> Vec<(String, Strin
             {
                 continue;
             }
-            let enabled = enabled_fn.map_or(true, |f| cx::enter(app, || eval_bool(script, &f, &args, true)));
+            let enabled = enabled_fn.is_none_or(|f| cx::enter(app, || eval_bool(script, &f, &args, true)));
+            let icon = spec.icon.as_deref().map(|n| crate::plugin_host::icons::resolve(pid, n));
+            out.push((spec.order.unwrap_or(0), (key.to_owned(), spec.title, enabled, icon)));
+        }
+    }
+    out.sort_by_key(|(order, _)| *order);
+    out.into_iter().map(|(_, item)| item).collect()
+}
+
+/// Plugin `composer.add` menu items honoring `when`, `enabled`, and stable `order` sorting.
+pub fn composer_add_menu_items(app: &App) -> Vec<(String, String, bool, Option<rune::IconSource>)> {
+    let mut out = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        let entries: Vec<_> = p
+            .half
+            .contribs
+            .borrow()
+            .menu_items
+            .iter()
+            .filter(|c| c.spec.menu == opencode_plugin_spec::MenuName::ComposerAdd)
+            .map(|c| (c.key, c.spec.clone(), c.f("when").cloned(), c.f("enabled").cloned()))
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        if !p.running() {
+            dormant::want_now(app, &p.manifest.id);
+            continue;
+        }
+        let Some(script) = app.plugins.list[i].adopted_script() else { continue };
+        let pid = app.plugins.list[i].manifest.id.as_str();
+        for (key, spec, when, enabled_fn) in entries {
+            if let Some(f) = when
+                && !cx::enter(app, || eval_bool(script, &f, &[], false))
+            {
+                continue;
+            }
+            let enabled = enabled_fn.is_none_or(|f| cx::enter(app, || eval_bool(script, &f, &[], true)));
             let icon = spec.icon.as_deref().map(|n| crate::plugin_host::icons::resolve(pid, n));
             out.push((spec.order.unwrap_or(0), (key.to_owned(), spec.title, enabled, icon)));
         }

@@ -325,10 +325,11 @@ impl MentionsHost for App {
     }
 
     fn on_mention_inserted(&mut self, item: &Item) {
-        if item.key.starts_with("plugin:") {
-            let key = item.key.clone();
+        if item.key.starts_with("plugin:")
+            && let Some(note) = crate::plugin_host::services::mentions::take_note(self, &item.key)
+        {
             self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                crate::plugin_host::services::mentions::on_inserted(s, &key, tx);
+                crate::plugin_host::services::mentions::attach_note(s, note, tx);
             }));
         }
     }

@@ -19,10 +19,8 @@ const MAX_SVG_PATH_BYTES: usize = 32 * 1024;
 const MAX_DASH_LEN: usize = 32;
 
 fn as_f32(d: &Data) -> Option<f32> {
-    d.as_f64()
-        .or_else(|| d.as_i64().map(|n| n as f64))
-        .filter(|n| n.is_finite())
-        .map(|n| n as f32)
+    let f = d.as_f64().or_else(|| d.as_i64().map(|n| n as f64))? as f32;
+    f.is_finite().then_some(f)
 }
 
 fn parse_point(d: &Data) -> Option<[f32; 2]> {
@@ -80,10 +78,10 @@ fn parse_fill_rule(d: &Data) -> FillRule {
 }
 
 fn parse_stroke_style(item: &Data) -> Option<StrokeStyle> {
-    let cap = parse_cap(&item.get("cap"));
-    let join = parse_join(&item.get("join"));
-    let miter = as_f32(&item.get("miterLimit"));
-    let dash_offset = as_f32(&item.get("dashOffset"));
+    let cap = parse_cap(item.get("cap"));
+    let join = parse_join(item.get("join"));
+    let miter = as_f32(item.get("miterLimit"));
+    let dash_offset = as_f32(item.get("dashOffset"));
     let dashes: Vec<f32> = match item.get("dash") {
         Data::List(list) => list
             .iter()
@@ -119,8 +117,8 @@ fn parse_gradient(d: &Data, dark: bool) -> Option<Gradient> {
     let Data::List(raw_stops) = d.get("stops") else { return None };
     let mut stops = Vec::with_capacity(raw_stops.len().min(32));
     for st in raw_stops.iter().take(32) {
-        let offset = as_f32(&st.get("offset")).unwrap_or(0.0).clamp(0.0, 1.0);
-        if let Some(color) = parse_color(&st.get("color"), dark) {
+        let offset = as_f32(st.get("offset")).unwrap_or(0.0).clamp(0.0, 1.0);
+        if let Some(color) = parse_color(st.get("color"), dark) {
             stops.push((offset, color));
         }
     }
@@ -129,16 +127,16 @@ fn parse_gradient(d: &Data, dark: bool) -> Option<Gradient> {
     }
     match d.get("kind").as_str() {
         Some("radial") => {
-            let center = parse_point(&d.get("center")).unwrap_or([0.0, 0.0]);
-            let r = as_f32(&d.get("radius")).filter(|n| *n > 0.0)?;
+            let center = parse_point(d.get("center")).unwrap_or([0.0, 0.0]);
+            let r = as_f32(d.get("radius")).filter(|n| *n > 0.0)?;
             Some(Gradient::radial(center, r, stops))
         }
         _ => {
-            if let Some(angle) = as_f32(&d.get("angle")) {
+            if let Some(angle) = as_f32(d.get("angle")) {
                 Some(Gradient::linear_angle(angle, stops))
             } else {
-                let start = parse_point(&d.get("from")).unwrap_or([0.0, 0.0]);
-                let end = parse_point(&d.get("to")).unwrap_or([1.0, 0.0]);
+                let start = parse_point(d.get("from")).unwrap_or([0.0, 0.0]);
+                let end = parse_point(d.get("to")).unwrap_or([1.0, 0.0]);
                 Some(Gradient::linear(start, end, stops))
             }
         }
@@ -168,21 +166,22 @@ fn build_shape(a: &NodeArgs) -> Shape {
         let Some(kind) = op.get("kind").as_str() else { continue };
         match kind {
             "line" => {
-                let (Some(from), Some(to)) = (parse_point(&op.get("from")), parse_point(&op.get("to"))) else {
+                let (Some(from), Some(to)) = (parse_point(op.get("from")), parse_point(op.get("to"))) else {
                     continue;
                 };
-                let Some(color) = parse_color(&op.get("color"), dark) else { continue };
-                let width = as_f32(&op.get("width")).unwrap_or(1.0).max(0.0);
-                points_used = points_used.saturating_add(2);
+                let Some(color) = parse_color(op.get("color"), dark) else { continue };
+                if points_used.saturating_add(2) > MAX_CANVAS_POINTS { break; }
+                let width = as_f32(op.get("width")).unwrap_or(1.0).max(0.0);
+                points_used += 2;
                 shape = if let Some(style) = parse_stroke_style(op) {
                     shape.stroke_styled(vec![from, to], false, width, style, color)
                 } else {
-                    shape.segment(from, to, width, parse_cap(&op.get("cap")), color)
+                    shape.segment(from, to, width, parse_cap(op.get("cap")), color)
                 };
             }
             "polyline" => {
                 let Data::List(raw_pts) = op.get("points") else { continue };
-                let Some(color) = parse_color(&op.get("color"), dark) else { continue };
+                let Some(color) = parse_color(op.get("color"), dark) else { continue };
                 let budget = MAX_CANVAS_POINTS.saturating_sub(points_used);
                 let pts: Vec<[f32; 2]> = raw_pts.iter().take(budget).filter_map(parse_point).collect();
                 if pts.len() < 2 {
@@ -190,11 +189,11 @@ fn build_shape(a: &NodeArgs) -> Shape {
                 }
                 points_used = points_used.saturating_add(pts.len());
                 let closed = op.get("closed").as_bool() == Some(true);
-                let width = as_f32(&op.get("width")).unwrap_or(1.0).max(0.0);
+                let width = as_f32(op.get("width")).unwrap_or(1.0).max(0.0);
                 shape = if let Some(style) = parse_stroke_style(op) {
                     shape.stroke_styled(pts, closed, width, style, color)
                 } else {
-                    shape.stroke_with(pts, closed, width, parse_cap(&op.get("cap")), color)
+                    shape.stroke_with(pts, closed, width, parse_cap(op.get("cap")), color)
                 };
             }
             "polygon" => {
@@ -205,19 +204,20 @@ fn build_shape(a: &NodeArgs) -> Shape {
                     continue;
                 }
                 points_used = points_used.saturating_add(pts.len());
-                if let Some(grad) = parse_gradient(&op.get("gradient"), dark) {
+                if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
                     shape = shape.fill_gradient(pts.clone(), grad);
-                } else if let Some(fill) = parse_color(&op.get("fill"), dark) {
+                } else if let Some(fill) = parse_color(op.get("fill"), dark) {
                     shape = if crisp { shape.fill_crisp(pts.clone(), fill) } else { shape.fill(pts.clone(), fill) };
                 }
-                if let Some(stroke) = parse_color(&op.get("stroke"), dark) {
-                    let sw = as_f32(&op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
-                    shape = shape.stroke_with(pts, true, sw, parse_cap(&op.get("cap")), stroke);
+                if let Some(stroke) = parse_color(op.get("stroke"), dark) {
+                    let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
+                    shape = shape.stroke_with(pts, true, sw, parse_cap(op.get("cap")), stroke);
                 }
             }
             "rect" => {
-                let Some(rect) = parse_rect(&op.get("rect")) else { continue };
-                points_used = points_used.saturating_add(4);
+                let Some(rect) = parse_rect(op.get("rect")) else { continue };
+                if points_used.saturating_add(4) > MAX_CANVAS_POINTS { break; }
+                points_used += 4;
                 let radii = match op.get("radius") {
                     Data::List(r) if r.len() >= 4 => [
                         as_f32(&r[0]).unwrap_or(0.0),
@@ -226,43 +226,45 @@ fn build_shape(a: &NodeArgs) -> Shape {
                         as_f32(&r[3]).unwrap_or(0.0),
                     ],
                     other => {
-                        let v = as_f32(&other).unwrap_or(0.0);
+                        let v = as_f32(other).unwrap_or(0.0);
                         [v; 4]
                     }
                 };
-                if let Some(grad) = parse_gradient(&op.get("gradient"), dark) {
+                if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
                     shape = shape.rounded_rect_corners_gradient(rect, radii, grad);
-                } else if let Some(fill) = parse_color(&op.get("fill"), dark) {
+                } else if let Some(fill) = parse_color(op.get("fill"), dark) {
                     shape = shape.rounded_rect_corners(rect, radii, fill);
                 }
-                if let Some(stroke) = parse_color(&op.get("stroke"), dark) {
-                    let sw = as_f32(&op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
+                if let Some(stroke) = parse_color(op.get("stroke"), dark) {
+                    let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
                     let pts = rune::shape::rounded_rect_points(rect, radii);
-                    shape = shape.stroke_with(pts, true, sw, parse_cap(&op.get("cap")), stroke);
+                    shape = shape.stroke_with(pts, true, sw, parse_cap(op.get("cap")), stroke);
                 }
             }
             "circle" | "arc" => {
-                let Some(center) = parse_point(&op.get("center")) else { continue };
-                let Some(radius) = as_f32(&op.get("radius")).filter(|r| *r > 0.0) else { continue };
-                let start = as_f32(&op.get("startAngle")).unwrap_or(0.0);
-                let end = as_f32(&op.get("endAngle")).unwrap_or(std::f32::consts::TAU);
+                let Some(center) = parse_point(op.get("center")) else { continue };
+                let Some(radius) = as_f32(op.get("radius")).filter(|r| *r > 0.0) else { continue };
+                let start = as_f32(op.get("startAngle")).unwrap_or(0.0);
+                let end = as_f32(op.get("endAngle")).unwrap_or(std::f32::consts::TAU);
                 let full_circle = kind == "circle" || (end - start).abs() >= std::f32::consts::TAU - 1e-4;
+                // Fixed complexity budget of 32 units per arc/circle (not exact triangulated vertex count).
+                if points_used.saturating_add(32) > MAX_CANVAS_POINTS { break; }
+                points_used += 32;
                 let mut path = Path::arc(center, radius, start, end);
                 if full_circle {
                     path = path.close();
                 }
-                points_used = points_used.saturating_add(32);
-                if let Some(grad) = parse_gradient(&op.get("gradient"), dark) {
+                if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
                     shape = shape.fill_path_gradient(&path, grad);
-                } else if let Some(fill) = parse_color(&op.get("fill"), dark) {
+                } else if let Some(fill) = parse_color(op.get("fill"), dark) {
                     shape = if crisp { shape.fill_path_crisp(&path, fill) } else { shape.fill_path(&path, fill) };
                 }
-                if let Some(stroke) = parse_color(&op.get("stroke"), dark) {
-                    let sw = as_f32(&op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
+                if let Some(stroke) = parse_color(op.get("stroke"), dark) {
+                    let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
                     shape = if let Some(style) = parse_stroke_style(op) {
                         shape.stroke_path_styled(&path, sw, &style, stroke)
                     } else {
-                        shape.stroke_path(&path, sw, parse_cap(&op.get("cap")), stroke)
+                        shape.stroke_path(&path, sw, parse_cap(op.get("cap")), stroke)
                     };
                 }
             }
@@ -270,24 +272,27 @@ fn build_shape(a: &NodeArgs) -> Shape {
                 let Some(d) = op.get("d").as_str().filter(|s| !s.is_empty() && s.len() <= MAX_SVG_PATH_BYTES) else {
                     continue;
                 };
+                // Complexity budget estimate (d.len() / 8, min 8) reserved before parsing SVG path data.
+                let cost = (d.len() / 8).max(8);
+                if points_used.saturating_add(cost) > MAX_CANVAS_POINTS { break; }
+                points_used += cost;
                 let path = Path::from_svg(d);
-                points_used = points_used.saturating_add((d.len() / 8).max(8));
-                let rule = parse_fill_rule(&op.get("fillRule"));
-                if let Some(grad) = parse_gradient(&op.get("gradient"), dark) {
+                let rule = parse_fill_rule(op.get("fillRule"));
+                if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
                     shape = shape.fill_path_gradient_with(&path, rule, grad);
-                } else if let Some(fill) = parse_color(&op.get("fill"), dark) {
+                } else if let Some(fill) = parse_color(op.get("fill"), dark) {
                     shape = if crisp {
                         shape.fill_path_crisp_with(&path, rule, fill)
                     } else {
                         shape.fill_path_with(&path, rule, fill)
                     };
                 }
-                if let Some(stroke) = parse_color(&op.get("stroke"), dark) {
-                    let sw = as_f32(&op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
+                if let Some(stroke) = parse_color(op.get("stroke"), dark) {
+                    let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
                     shape = if let Some(style) = parse_stroke_style(op) {
                         shape.stroke_path_styled(&path, sw, &style, stroke)
                     } else {
-                        shape.stroke_path(&path, sw, parse_cap(&op.get("cap")), stroke)
+                        shape.stroke_path(&path, sw, parse_cap(op.get("cap")), stroke)
                     };
                 }
             }

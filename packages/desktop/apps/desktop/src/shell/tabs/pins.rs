@@ -494,14 +494,14 @@ pub fn visible_items(s: &App) -> Vec<PinItem> {
     let mut out = Vec::new();
     for item in &doc.items {
         match item {
-            PinItem::Session(r) if !crate::servers::registry::is_hidden(s, &r.server) => {
+            PinItem::Session(r) if !crate::servers::registry::is_hidden(s, &r.server) && !crate::plugin_host::services::session::owners::is_hidden(s, &r.session_id) => {
                 out.push(PinItem::Session(r.clone()));
             }
             PinItem::Group(g) => {
                 let sessions: Vec<PinRef> = g
                     .sessions
                     .iter()
-                    .filter(|r| !crate::servers::registry::is_hidden(s, &r.server))
+                    .filter(|r| !crate::servers::registry::is_hidden(s, &r.server) && !crate::plugin_host::services::session::owners::is_hidden(s, &r.session_id))
                     .cloned()
                     .collect();
                 if !sessions.is_empty() {

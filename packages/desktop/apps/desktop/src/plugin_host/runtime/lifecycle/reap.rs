@@ -28,6 +28,11 @@ pub(super) fn reap_plugin_surfaces(
     crate::plugin_host::services::composer_state::reap_plugin(app, id, keep_vm);
     crate::plugin_host::native::custom_diff::reap_plugin(app, id, keep_vm);
     services::session::owners::reap_plugin(app, id, keep_vm);
+    services::mentions::clear_plugin(app, id);
+    crate::plugin_host::native::tree::reap_plugin(app, id, keep_vm);
+    if keep_vm.is_none() {
+        crate::plugin_host::native::sidebar::reap_plugin(app, id);
+    }
 }
 
 pub(super) fn clear_transient_ui(
@@ -61,7 +66,8 @@ pub(super) fn reap_vm_resources(
     app.plugins.shared.videos.borrow_mut().reap_vm(id, vm);
     app.plugins.shared.audio.borrow_mut().reap_vm(id, vm);
     services::shaders::reap_plugin(app, id, vm);
-    services::store::withdraw_owner(id, plugin::Kind::Window, vm);
+    let scope = services::store::window_scope(app);
+    services::store::withdraw_owner(id, plugin::Kind::Window, scope, vm);
 }
 
 /// Completes host-side cleanup after `half.adopt(vm)` installed a new VM's contributions.

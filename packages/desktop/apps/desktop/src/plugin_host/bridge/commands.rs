@@ -17,7 +17,7 @@ mod menus;
 pub use menus::{
     hover_menu_item, link_handler_exists, menu_items,
     message_menu_items, panel_menu_items, run_menu_item, run_message_menu_item,
-    server_row_menu_items, session_row_menu_items,
+    composer_add_menu_items, server_row_menu_items, session_row_menu_items,
 };
 
 use super::cx;

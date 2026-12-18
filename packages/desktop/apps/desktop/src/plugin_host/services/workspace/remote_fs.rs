@@ -113,7 +113,7 @@ pub(in crate::plugin_host::services) fn try_list_dir(rel: &str, done: TypedCompl
         url.push_str(&encode_component(&rel));
     }
     crate::plugin_host::tasks::run_async(async move {
-        let out = fetch_dir_entries(&srv, &url).await.unwrap_or_default();
+        let out = fetch_dir_entries(&srv, &url, Some(1024)).await.unwrap_or_default();
         done.resolve(out);
     });
     Ok(())
@@ -139,9 +139,9 @@ pub(in crate::plugin_host::services) fn try_stat(path: &str, done: TypedComplete
         url.push_str(&encode_component(&parent));
     }
     crate::plugin_host::tasks::run_async(async move {
-        let stat = fetch_dir_entries(&srv, &url)
+        let stat = fetch_dir_entries(&srv, &url, None)
             .await
-            .and_then(|list| list.into_iter().find(|e| e.name == name))
+            .and_then(|list| list.into_iter().find(|e| e.name == name || e.path == rel))
             .map_or_else(missing_stat, |e| spec::StatResult {
                 exists: true,
                 is_dir: e.is_dir,
@@ -157,16 +157,34 @@ fn missing_stat() -> spec::StatResult {
     spec::StatResult { exists: false, is_dir: false, size: 0.0, modified: 0.0 }
 }
 
-async fn fetch_dir_entries(srv: &opencode_kit::client::Server, url: &str) -> Option<Vec<spec::DirEntry>> {
+async fn fetch_dir_entries(
+    srv: &opencode_kit::client::Server,
+    url: &str,
+    limit: Option<usize>,
+) -> Option<Vec<spec::DirEntry>> {
     let v = srv.get(url).await.ok()?;
     let arr = v["data"].as_array().or_else(|| v.as_array())?;
-    let mut out = Vec::with_capacity(arr.len().min(1024));
-    for item in arr.iter().take(1024) {
-        let name = item["name"].as_str().unwrap_or_default().to_owned();
+    let cap = limit.map_or(arr.len(), |n| arr.len().min(n));
+    let mut out = Vec::with_capacity(cap);
+    for item in arr.iter().take(cap) {
+        // `FileSystem.Entry` in the server protocol defines only `path` and `type` (no `name`).
+        let raw_path = item["path"].as_str().unwrap_or_default().trim();
+        let norm = if raw_path.is_empty() {
+            String::new()
+        } else {
+            crate::files::data::normalize_path(raw_path).trim_matches('/').to_owned()
+        };
+        let explicit_name = item["name"].as_str().unwrap_or_default().trim();
+        let derived = norm.rsplit('/').next().unwrap_or_default();
+        let name = if !explicit_name.is_empty() {
+            explicit_name.to_owned()
+        } else {
+            derived.to_owned()
+        };
         if name.is_empty() {
             continue;
         }
-        let path = item["path"].as_str().map(crate::files::data::normalize_path).unwrap_or_else(|| name.clone());
+        let path = if norm.is_empty() { name.clone() } else { norm };
         let is_dir = item["type"].as_str() == Some("directory");
         let size = item["size"].as_f64().unwrap_or(0.0);
         let modified = item["modified"].as_f64().unwrap_or(0.0);

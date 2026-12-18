@@ -235,7 +235,7 @@ Typed values plugins share. A plugin may provide only ids under its own id. Halv
 | `.Provide` | `(id: string, value: any) => Contribution` | Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. |
 | `.Use` | `(id: string) => Live<any>` | Follows a contract another plugin provides. Keep working while it is not active. |
 | `.Summary` | `() => Record<string, LiveState>` | Every contract id this half sees, with its state. |
-| `.Register` | `(registryId: string, item: any) => Contribution` | Appends a deep-frozen data snapshot into open N-to-1 registry `registryId`, automatically withdrawn on `Withdraw()`, hot-reload, or VM reap. Since 1.22. |
+| `.Register` | `(registryId: string, item: any) => Contribution` | Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap. Since 1.22. |
 | `.List` | `(registryId: string) => any[]` | Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders. Since 1.22. |
 | `.RegistryChanged` | `(registryId: string) => Signal<[string]>` | Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry. Since 1.22. |
 
@@ -398,7 +398,7 @@ The running app. Halves: window, app.
 | `.TempDir` | `() => string` | Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit. Since 1.15. |
 | `.ReadDataFileAsync` | `(relPath: string, options?: DataFileOptions) => Promise<string \| null>` | Reads a UTF-8 file confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async (`Promise`). Since 1.22. Desktop only. |
 | `.ReadDataBytesAsync` | `(relPath: string, options?: DataFileOptions) => Promise<Uint8Array \| null>` | Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async (`Promise`). Since 1.22. Desktop only. |
-| `.WriteDataFileAsync` | `(relPath: string, content: string \| Uint8Array, options?: DataFileOptions) => Promise<WriteFileResult>` | Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), subject to a 64 MiB per-plugin quota. Async (`Promise`). Since 1.22. Desktop only. |
+| `.WriteDataFileAsync` | `(relPath: string, content: string \| Uint8Array, options?: DataFileOptions) => Promise<WriteFileResult>` | Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), serialized per plugin under a combined 64 MiB quota across both persistent and temporary roots. Async (`Promise`). Since 1.22. Desktop only. |
 | `.ListDataDirAsync` | `(relPath?: string, options?: DataFileOptions) => Promise<DirEntry[] \| null>` | Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`). Async (`Promise`). Since 1.22. Desktop only. |
 | `.DeleteDataFileAsync` | `(relPath: string, options?: DataFileOptions) => Promise<boolean>` | Deletes a file or empty directory confined inside this plugin's `PluginDataDir` (or `TempDir`). Async (`Promise`). Since 1.22. Desktop only. |
 | `.SetBadge` | `(count?: number) => void` | Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null \| undefined` or <= 0. Safe no-op on unsupported platforms. Since 1.15. |
@@ -631,7 +631,7 @@ Images for `ui.image`: loaded from a source or handed over, decoded off the UI t
 | `.FromRgba` | `(pixels: Uint8Array \| string, width: number, height: number) => ImageId \| null` | Straight-alpha RGBA8 pixels. |
 | `.CreateSurface` | `(width: number, height: number) => ImageId \| null` | Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images.UpdateRgba`). `null \| undefined` when refused. Since 1.14. |
 | `.UpdateRgba` | `(image: ImageId, pixels: Uint8Array \| string, width: number, height: number) => boolean` | Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success. Since 1.14. |
-| `.UpdateRgbaRect` | `(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array \| string) => boolean` | Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface without allocating a new ID. Since 1.22. |
+| `.UpdateRgbaRect` | `(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array \| string) => boolean` | Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable. Since 1.22. |
 | `.UpdateEncodedAsync` | `(image: ImageId, bytes: Uint8Array \| string) => Promise<boolean>` | Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`. Async (`Promise`). Since 1.22. |
 | `.Release` | `(image: ImageId) => void` | Frees an image once nothing draws it. |
 
@@ -2088,7 +2088,7 @@ What a handler receives.
 | `text` | `string \| undefined` | A `submit` event: the field's text. |
 | `checked` | `boolean \| undefined` | A `change` event: the new state. |
 | `path` | `string \| undefined` | A `select` event: the picked path. |
-| `value` | `string \| number \| undefined` | A `change` event of `ui.segmented`/`ui.tabs` (id string) or `ui.slider` (numeric value). |
+| `value` | `string \| undefined` | A `change` event of `ui.segmented`/`ui.tabs`/`ui.select`: the picked item's id. |
 | `first` | `number \| undefined` | A `visible-rows` event: the first visible row (0-based). |
 | `last` | `number \| undefined` | A `visible-rows` event: the last visible row. |
 | `shift` | `boolean \| undefined` | Shift was held. |
@@ -2123,6 +2123,7 @@ What a handler receives.
 | `id` | `string \| undefined` | Node identifier for `ui.tree` `onSelect` and `onToggle`. Since 1.22. |
 | `open` | `boolean \| undefined` | Next open state for `ui.collapsible` `onToggle`. Since 1.22. |
 | `expanded` | `boolean \| undefined` | Next expanded state for `ui.tree` `onToggle`. Since 1.22. |
+| `numberValue` | `number \| undefined` | Numeric value emitted by `ui.slider` `onChange` (preserves `value?: string` for 1.21 compatibility). Since 1.22. |
 | `committed` | `boolean \| undefined` | True when a `ui.slider` `onChange` finishes a drag or keyboard step. Since 1.22. |
 | `dir` | `string \| undefined` | Next sort direction (`"asc"` or `"desc"`) for `ui.table` `onSort`. Since 1.22. |
 | `index` | `number \| undefined` | Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`). Since 1.22. |
@@ -2582,7 +2583,7 @@ Composable sRGB color-matrix filter (zero offscreen layer; works on desktop and 
 | `invert` | `number \| undefined` | Inversion amount in `0..=1`. Since 1.22. |
 | `hueRotate` | `number \| undefined` | Hue rotation angle in degrees. Since 1.22. |
 | `opacity` | `number \| undefined` | Opacity multiplier in `0..=1`. Since 1.22. |
-| `matrix` | `number[] \| undefined` | Raw 20-element 4x5 row-major sRGB color matrix (applied after named adjustments). Since 1.22. |
+| `matrix` | `number[] \| undefined` | Raw 20-element 4x5 row-major sRGB color matrix (must contain exactly 20 finite numbers; applied after named adjustments). Since 1.22. |
 
 ### UiShaderProps
 
@@ -2609,7 +2610,7 @@ Also takes every field of [`UiBoxProps`](#uiboxprops).
 | Field | Type | Description |
 |---|---|---|
 | `viewBox` | `number[] \| undefined` | Logical coordinate space `[width, height]` scaled to the element bounds. Since 1.22. |
-| `shapes` | `CanvasOp[] \| undefined` | Declarative vector draw commands (capped at 2,048 ops and 16,384 vertices). Since 1.22. |
+| `shapes` | `CanvasOp[] \| undefined` | Declarative vector draw commands (capped at 2,048 ops and a 16,384-unit estimated complexity budget; paths cost `max(8, d.len / 8)` and arcs cost 32 units). Since 1.22. |
 | `crisp` | `boolean \| undefined` | Disable polygon/path edge antialiasing when true. Since 1.22. |
 | `onPointerDown` | `UiHandler \| undefined` | Fires on pointer press with normalized `{ x, y, nx, ny, inside, button, buttons, shift, ctrl, alt, meta, mod }`. Since 1.22. |
 | `onPointerMove` | `UiHandler \| undefined` | Fires on pointer move with normalized coordinates. Since 1.22. |
@@ -2765,7 +2766,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `focusDown` | `string \| undefined` | The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only. Since 1.7. |
 | `keys` | `string[] \| undefined` | Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`). |
 | `onSubmit` | `UiHandler \| undefined` | Runs on Enter with the text in `event.text`. |
-| `onPaste` | `UiHandler \| undefined` | Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Since 1.22. |
+| `onPaste` | `UiHandler \| undefined` | Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Not wired on the native-window `filter` variant. Since 1.22. |
 
 ### UiSegmentedItem
 
@@ -3006,7 +3007,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `showValue` | `boolean \| undefined` | Show formatted tabular numeric readout beside the track. Since 1.22. |
 | `disabled` | `boolean \| undefined` | Disable interaction. Since 1.22. |
 | `size` | `"small" \| "normal" \| "large" \| undefined` | Control size preset. Since 1.22. |
-| `onChange` | `UiHandler \| undefined` | Runs on drag or commit, with `{ value, committed }`. Since 1.22. |
+| `onChange` | `UiHandler \| undefined` | Runs on drag or commit, with `{ numberValue, committed }`. Since 1.22. |
 
 ### UiTableColumn
 
@@ -3024,7 +3025,7 @@ Column definition for `ui.table`.
 
 ### UiTableProps
 
-`ui.table` props: themed data table with optional sticky header, sorting, and row selection.
+`ui.table` props: controlled themed data table with optional sticky header and row selection. Sorting is caller-owned (`onSort` requests a change; rows render in the supplied order).
 
 Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 
@@ -3096,7 +3097,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `horizontal` | `boolean \| undefined` | Render `bar` charts horizontally. Since 1.22. |
 | `hoveredIndex` | `number \| undefined` | Controlled hovered data point index. Since 1.22. |
 | `height` | `number \| undefined` | Chart height in points (defaults to 180, or 28 for sparkline). Since 1.22. |
-| `onHover` | `UiHandler \| undefined` | Runs on hover change with `{ index }` (`null` when cleared). Since 1.22. |
+| `onHover` | `UiHandler \| undefined` | Runs on hover change for `line` and `bar` charts with `{ index }` (`null` when cleared). Not emitted by `sparkline`. Since 1.22. |
 
 ### UiDialogHeaderProps
 
@@ -3603,14 +3604,25 @@ Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContra
 
 `type ExperimentalBrowserTab = string`
 
+### BrowserSessionRef
+
+Session reference accepted by `BrowserContract` methods (in addition to a bare session id or `<server>\n<id>` key string).
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string \| undefined` | Session id. Since 1.22. |
+| `sessionID` | `string \| undefined` | Alternate session id field. Since 1.22. |
+| `key` | `string \| undefined` | Composite `<server>\n<id>` session key. Since 1.22. |
+| `server` | `string \| undefined` | Optional server key. Since 1.22. |
+
 ### BrowserContractExperimental
 
 Per-consumer experimental browser tab lifecycle on `BrowserContract`.
 
 | Member | Type | Description |
 |---|---|---|
-| `.open` | `(session: string, url: string) => Promise<ExperimentalBrowserTab>` | Opens a URL in a new consumer-owned browser tab. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
-| `.close` | `(tab: ExperimentalBrowserTab) => Promise<boolean>` | Closes a previously opened consumer-owned browser tab. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.open` | `(session: string \| BrowserSessionRef, url: string) => ExperimentalBrowserTab` | Synchronously allocates a revocable consumer-owned handle and schedules opening `url` in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.close` | `(tab: ExperimentalBrowserTab) => boolean` | Synchronously checks ownership and schedules closing a previously opened consumer-owned browser tab; returns `false` if released or taken over. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
 
 ### BrowserContract
 
@@ -3618,10 +3630,10 @@ Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires c
 
 | Member | Type | Description |
 |---|---|---|
-| `.attached` | `(session: string) => boolean` | Whether the session currently has an attached browser tab. Since 1.22. Desktop only. |
-| `.canOpen` | `(session: string, path?: string) => boolean` | Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing). Since 1.22. Desktop only. |
-| `.open` | `(session: string, url: string) => void` | Opens `url` in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
-| `.openFile` | `(session: string, path: string) => void` | Opens a workspace file in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.attached` | `(session: string \| BrowserSessionRef) => boolean` | Whether `session` is currently the window's routed, browser-eligible session (does not guarantee an open tab exists). Since 1.22. Desktop only. |
+| `.canOpen` | `(session: string \| BrowserSessionRef, path?: string) => boolean` | Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing). Since 1.22. Desktop only. |
+| `.open` | `(session: string \| BrowserSessionRef, url: string) => void` | Opens `url` in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
+| `.openFile` | `(session: string \| BrowserSessionRef, path: string) => void` | Opens a workspace file in the session's browser pane. Since 1.22. Requires capability: `"embeds"`. Desktop only. |
 | `.experimental` | `BrowserContractExperimental` | Experimental consumer-owned browser tab controls. Since 1.22. |
 
 ### DataFileOptions
@@ -4787,7 +4799,7 @@ Payload fired by `Composer.Submitted` when a prompt is submitted.
 |---|---|---|
 | `sessionId` | `string \| undefined` | Target session id, if submitting inside a session. Since 1.22. |
 | `directory` | `string \| undefined` | Workspace directory of the composer. Since 1.22. |
-| `mode` | `string` | Submit mode (`"default"`, `"alternate"`, or `"in-place"`). Since 1.22. |
+| `mode` | `string` | Submit mode (`"default"`, `"alternate"`, `"in-place"`, or `"queue-first"`). Since 1.22. |
 
 ### MentionProviderContext
 
@@ -4820,7 +4832,7 @@ Custom `@` mention provider registered with `ctx.AddMentionProvider`.
 | `label` | `string` | Human-readable provider label. Since 1.22. |
 | `icon` | `IconName \| undefined` | Optional icon name. Since 1.22. |
 | `prefix` | `string \| undefined` | Optional trigger prefix (e.g. `"pr:"`). Since 1.22. |
-| `query` | `(text: string, context: MentionProviderContext) => MentionItem[]` | Synchronous callback returning up to 32 matching items; results are cached for 500 ms per query. Since 1.22. |
+| `query` | `(text: string, context: MentionProviderContext) => MentionItem[]` | Synchronous callback returning matching items. Combined output is capped at 32 items aggregate across all providers, with a 500 ms inter-callback time budget and a 500 ms context-keyed TTL cache. Since 1.22. |
 
 ### TitlebarItemSpec
 
@@ -5300,7 +5312,7 @@ Read-only summary of a session's workspace changes.
 
 ### EditorSelection
 
-An editor's active selection range in 0-based UTF-8 byte offsets.
+An active selection range: 0-based UTF-8 byte offsets for `Editor.Selection`/`SetSelection`, and 0-based UTF-16 code-unit offsets for `Editor.SelectionUtf16`/`SetSelectionUtf16` and `Composer.Selection`/`SetSelection`.
 
 | Field | Type | Description |
 |---|---|---|
@@ -5388,7 +5400,7 @@ One directory entry returned by `Workspace.ListDirAsync`.
 
 ### StatResult
 
-Metadata returned by `Workspace.StatAsync`.
+Metadata returned by `Workspace.StatAsync`. On remote/`wasm32` `/api/fs/list` fallback, `size` and `modified` are unavailable and reported as `0`.
 
 | Field | Type | Description |
 |---|---|---|

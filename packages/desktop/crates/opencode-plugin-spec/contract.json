@@ -675,7 +675,7 @@
       { "name": "text", "type": "string?", "doc": "A `submit` event: the field's text." },
       { "name": "checked", "type": "boolean?", "doc": "A `change` event: the new state." },
       { "name": "path", "type": "string?", "doc": "A `select` event: the picked path." },
-      { "name": "value", "type": "(string | number)?", "doc": "A `change` event of `ui.segmented`/`ui.tabs` (id string) or `ui.slider` (numeric value)." },
+      { "name": "value", "type": "string?", "doc": "A `change` event of `ui.segmented`/`ui.tabs`/`ui.select`: the picked item's id." },
       { "name": "first", "type": "integer?", "doc": "A `visible-rows` event: the first visible row (0-based)." },
       { "name": "last", "type": "integer?", "doc": "A `visible-rows` event: the last visible row." },
       { "name": "shift", "type": "boolean?", "doc": "Shift was held." },
@@ -710,6 +710,7 @@
       { "name": "id", "type": "string?", "since": "1.22", "doc": "Node identifier for `ui.tree` `onSelect` and `onToggle`." },
       { "name": "open", "type": "boolean?", "since": "1.22", "doc": "Next open state for `ui.collapsible` `onToggle`." },
       { "name": "expanded", "type": "boolean?", "since": "1.22", "doc": "Next expanded state for `ui.tree` `onToggle`." },
+      { "name": "numberValue", "type": "number?", "since": "1.22", "doc": "Numeric value emitted by `ui.slider` `onChange` (preserves `value?: string` for 1.21 compatibility)." },
       { "name": "committed", "type": "boolean?", "since": "1.22", "doc": "True when a `ui.slider` `onChange` finishes a drag or keyboard step." },
       { "name": "dir", "type": "string?", "since": "1.22", "doc": "Next sort direction (`\"asc\"` or `\"desc\"`) for `ui.table` `onSort`." },
       { "name": "index", "type": "integer?", "since": "1.22", "doc": "Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`)." },
@@ -1026,7 +1027,7 @@
       { "name": "invert", "type": "number?", "since": "1.22", "doc": "Inversion amount in `0..=1`." },
       { "name": "hueRotate", "type": "number?", "since": "1.22", "doc": "Hue rotation angle in degrees." },
       { "name": "opacity", "type": "number?", "since": "1.22", "doc": "Opacity multiplier in `0..=1`." },
-      { "name": "matrix", "type": "{ number }?", "since": "1.22", "doc": "Raw 20-element 4x5 row-major sRGB color matrix (applied after named adjustments)." }
+      { "name": "matrix", "type": "{ number }?", "since": "1.22", "doc": "Raw 20-element 4x5 row-major sRGB color matrix (must contain exactly 20 finite numbers; applied after named adjustments)." }
     ] },
     { "name": "UiShaderProps", "kind": "record", "extends": ["UiBoxProps"], "doc": "`ui.shader` props: wraps children in a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).", "fields": [
       { "name": "shader", "type": "string?", "since": "1.22", "doc": "Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Requires `shaders` capability; ignored on `wasm32`." },
@@ -1039,7 +1040,7 @@
     ] },
     { "name": "UiCanvasProps", "kind": "record", "extends": ["UiBoxProps"], "doc": "`ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`.", "fields": [
       { "name": "viewBox", "type": "{ number }?", "since": "1.22", "doc": "Logical coordinate space `[width, height]` scaled to the element bounds." },
-      { "name": "shapes", "type": "{ CanvasOp }?", "since": "1.22", "doc": "Declarative vector draw commands (capped at 2,048 ops and 16,384 vertices)." },
+      { "name": "shapes", "type": "{ CanvasOp }?", "since": "1.22", "doc": "Declarative vector draw commands (capped at 2,048 ops and a 16,384-unit estimated complexity budget; paths cost `max(8, d.len / 8)` and arcs cost 32 units)." },
       { "name": "crisp", "type": "boolean?", "since": "1.22", "doc": "Disable polygon/path edge antialiasing when true." },
       { "name": "onPointerDown", "type": "UiHandler?", "since": "1.22", "doc": "Fires on pointer press with normalized `{ x, y, nx, ny, inside, button, buttons, shift, ctrl, alt, meta, mod }`." },
       { "name": "onPointerMove", "type": "UiHandler?", "since": "1.22", "doc": "Fires on pointer move with normalized coordinates." },
@@ -1139,7 +1140,7 @@
       { "name": "focusDown", "type": "string?", "since": "1.7", "doc": "The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only." },
       { "name": "keys", "type": "{ string }?", "doc": "Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`)." },
       { "name": "onSubmit", "type": "UiHandler?", "doc": "Runs on Enter with the text in `event.text`." },
-      { "name": "onPaste", "type": "UiHandler?", "since": "1.22", "doc": "Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion." }
+      { "name": "onPaste", "type": "UiHandler?", "since": "1.22", "doc": "Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Not wired on the native-window `filter` variant." }
     ] },
     { "name": "UiSegmentedItem", "kind": "record", "rust": true, "doc": "One item of `ui.segmented`.", "fields": [
       { "name": "id", "type": "string", "doc": "What `onChange` receives." },
@@ -1255,7 +1256,7 @@
       { "name": "showValue", "type": "boolean?", "since": "1.22", "doc": "Show formatted tabular numeric readout beside the track." },
       { "name": "disabled", "type": "boolean?", "since": "1.22", "doc": "Disable interaction." },
       { "name": "size", "type": "(\"small\" | \"normal\" | \"large\")?", "since": "1.22", "doc": "Control size preset." },
-      { "name": "onChange", "type": "UiHandler?", "since": "1.22", "doc": "Runs on drag or commit, with `{ value, committed }`." }
+      { "name": "onChange", "type": "UiHandler?", "since": "1.22", "doc": "Runs on drag or commit, with `{ numberValue, committed }`." }
     ] },
     { "name": "UiTableColumn", "kind": "record", "doc": "Column definition for `ui.table`.", "fields": [
       { "name": "key", "type": "string", "doc": "Property key read from each row record." },
@@ -1266,7 +1267,7 @@
       { "name": "mono", "type": "boolean?", "doc": "Render cells in monospace font." },
       { "name": "sortable", "type": "boolean?", "doc": "Allow clicking the header to fire `onSort`." }
     ] },
-    { "name": "UiTableProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.table` props: themed data table with optional sticky header, sorting, and row selection.", "fields": [
+    { "name": "UiTableProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.table` props: controlled themed data table with optional sticky header and row selection. Sorting is caller-owned (`onSort` requests a change; rows render in the supplied order).", "fields": [
       { "name": "columns", "type": "{ UiTableColumn }", "since": "1.22", "doc": "Columns in order (capped at 64)." },
       { "name": "rows", "type": "{ { [string]: any } }", "since": "1.22", "doc": "Row records (capped at 2,000)." },
       { "name": "rowKey", "type": "string?", "since": "1.22", "doc": "Field name used as each row's key. Defaults to `\"id\"`." },
@@ -1309,7 +1310,7 @@
       { "name": "horizontal", "type": "boolean?", "since": "1.22", "doc": "Render `bar` charts horizontally." },
       { "name": "hoveredIndex", "type": "integer?", "since": "1.22", "doc": "Controlled hovered data point index." },
       { "name": "height", "type": "number?", "since": "1.22", "doc": "Chart height in points (defaults to 180, or 28 for sparkline)." },
-      { "name": "onHover", "type": "UiHandler?", "since": "1.22", "doc": "Runs on hover change with `{ index }` (`null` when cleared)." }
+      { "name": "onHover", "type": "UiHandler?", "since": "1.22", "doc": "Runs on hover change for `line` and `bar` charts with `{ index }` (`null` when cleared). Not emitted by `sparkline`." }
     ] },
     { "name": "UiDialogHeaderProps", "kind": "record", "extends": ["UiLayoutProps"], "official": "DialogHeader", "doc": "`ui.dialogHeader` props: the app's dialog header (`DialogHeader` with a `DialogTitleGroup`), 16 in from the frame, with its close button.", "fields": [
       { "name": "title", "type": "string", "doc": "The dialog's title: 15 pt, wrapping anywhere unless `wrapTitle` is false." },
@@ -1587,15 +1588,21 @@
       { "name": "directory", "type": "string?", "doc": "The workspace folder it concerns." }
     ] },
     { "name": "ExperimentalBrowserTab", "kind": "alias", "type": "string", "doc": "Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContract.experimental.open`." },
+    { "name": "BrowserSessionRef", "kind": "record", "doc": "Session reference accepted by `BrowserContract` methods (in addition to a bare session id or `<server>\\n<id>` key string).", "fields": [
+      { "name": "id", "type": "string?", "since": "1.22", "doc": "Session id." },
+      { "name": "sessionID", "type": "string?", "since": "1.22", "doc": "Alternate session id field." },
+      { "name": "key", "type": "string?", "since": "1.22", "doc": "Composite `<server>\\n<id>` session key." },
+      { "name": "server", "type": "string?", "since": "1.22", "doc": "Optional server key." }
+    ] },
     { "name": "BrowserContractExperimental", "kind": "object", "doc": "Per-consumer experimental browser tab lifecycle on `BrowserContract`.", "members": [
-      { "name": "open", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string, url: string) -> Promise<ExperimentalBrowserTab>", "doc": "Opens a URL in a new consumer-owned browser tab." },
-      { "name": "close", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(tab: ExperimentalBrowserTab) -> Promise<boolean>", "doc": "Closes a previously opened consumer-owned browser tab." }
+      { "name": "open", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string | BrowserSessionRef, url: string) -> ExperimentalBrowserTab", "doc": "Synchronously allocates a revocable consumer-owned handle and schedules opening `url` in the session's browser pane." },
+      { "name": "close", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(tab: ExperimentalBrowserTab) -> boolean", "doc": "Synchronously checks ownership and schedules closing a previously opened consumer-owned browser tab; returns `false` if released or taken over." }
     ] },
     { "name": "BrowserContract", "kind": "object", "doc": "Host-provided narrow contract returned by `Contracts.Use(\"browser\")`. Requires capability `\"embeds\"` on desktop.", "members": [
-      { "name": "attached", "kind": "method", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string) -> boolean", "doc": "Whether the session currently has an attached browser tab." },
-      { "name": "canOpen", "kind": "method", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string, path: string?) -> boolean", "doc": "Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing)." },
-      { "name": "open", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string, url: string) -> ()", "doc": "Opens `url` in the session's browser pane." },
-      { "name": "openFile", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string, path: string) -> ()", "doc": "Opens a workspace file in the session's browser pane." },
+      { "name": "attached", "kind": "method", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string | BrowserSessionRef) -> boolean", "doc": "Whether `session` is currently the window's routed, browser-eligible session (does not guarantee an open tab exists)." },
+      { "name": "canOpen", "kind": "method", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string | BrowserSessionRef, path: string?) -> boolean", "doc": "Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing)." },
+      { "name": "open", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string | BrowserSessionRef, url: string) -> ()", "doc": "Opens `url` in the session's browser pane." },
+      { "name": "openFile", "kind": "method", "capability": "embeds", "platforms": ["desktop"], "since": "1.22", "sig": "(session: string | BrowserSessionRef, path: string) -> ()", "doc": "Opens a workspace file in the session's browser pane." },
       { "name": "experimental", "kind": "field", "type": "BrowserContractExperimental", "since": "1.22", "doc": "Experimental consumer-owned browser tab controls." }
     ] },
     { "name": "DataFileOptions", "kind": "record", "rust": true, "doc": "Options for `App.*Data*Async` confined plugin storage calls.", "fields": [
@@ -2307,7 +2314,7 @@
     { "name": "ComposerSubmittedEvent", "kind": "record", "rust": true, "doc": "Payload fired by `Composer.Submitted` when a prompt is submitted.", "fields": [
       { "name": "sessionId", "type": "string?", "since": "1.22", "doc": "Target session id, if submitting inside a session." },
       { "name": "directory", "type": "string?", "since": "1.22", "doc": "Workspace directory of the composer." },
-      { "name": "mode", "type": "string", "since": "1.22", "doc": "Submit mode (`\"default\"`, `\"alternate\"`, or `\"in-place\"`)." }
+      { "name": "mode", "type": "string", "since": "1.22", "doc": "Submit mode (`\"default\"`, `\"alternate\"`, `\"in-place\"`, or `\"queue-first\"`)." }
     ] },
     { "name": "MentionProviderContext", "kind": "record", "rust": true, "doc": "Context passed to `MentionProviderSpec.query`.", "fields": [
       { "name": "sessionId", "type": "string?", "since": "1.22", "doc": "Active session id, if any." },
@@ -2325,7 +2332,7 @@
       { "name": "label", "type": "string", "since": "1.22", "doc": "Human-readable provider label." },
       { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional icon name." },
       { "name": "prefix", "type": "string?", "since": "1.22", "doc": "Optional trigger prefix (e.g. `\"pr:\"`)." },
-      { "name": "query", "type": "(text: string, context: MentionProviderContext) -> { MentionItem }", "since": "1.22", "doc": "Synchronous callback returning up to 32 matching items; results are cached for 500 ms per query." }
+      { "name": "query", "type": "(text: string, context: MentionProviderContext) -> { MentionItem }", "since": "1.22", "doc": "Synchronous callback returning matching items. Combined output is capped at 32 items aggregate across all providers, with a 500 ms inter-callback time budget and a 500 ms context-keyed TTL cache." }
     ] },
     { "name": "TitlebarItemSpec", "kind": "record", "rust": true, "official": "TitlebarItem", "doc": "A pill at the titlebar's end.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
@@ -2603,7 +2610,7 @@
       { "name": "removed", "type": "integer", "since": "1.14", "doc": "Total removed lines." },
       { "name": "dirty", "type": "boolean", "since": "1.14", "doc": "Whether any changed files exist." }
     ] },
-    { "name": "EditorSelection", "kind": "record", "rust": true, "doc": "An editor's active selection range in 0-based UTF-8 byte offsets.", "fields": [
+    { "name": "EditorSelection", "kind": "record", "rust": true, "doc": "An active selection range: 0-based UTF-8 byte offsets for `Editor.Selection`/`SetSelection`, and 0-based UTF-16 code-unit offsets for `Editor.SelectionUtf16`/`SetSelectionUtf16` and `Composer.Selection`/`SetSelection`.", "fields": [
       { "name": "start", "type": "integer", "since": "1.14", "doc": "0-based start UTF-8 byte offset (inclusive)." },
       { "name": "stop", "type": "integer", "since": "1.14", "doc": "0-based end UTF-8 byte offset (exclusive)." }
     ] },
@@ -2646,7 +2653,7 @@
       { "name": "size", "type": "number", "since": "1.14", "doc": "File size in bytes (0 for directories)." },
       { "name": "modified", "type": "number", "since": "1.14", "doc": "Last modified timestamp in milliseconds since Unix epoch." }
     ] },
-    { "name": "StatResult", "kind": "record", "rust": true, "doc": "Metadata returned by `Workspace.StatAsync`.", "fields": [
+    { "name": "StatResult", "kind": "record", "rust": true, "doc": "Metadata returned by `Workspace.StatAsync`. On remote/`wasm32` `/api/fs/list` fallback, `size` and `modified` are unavailable and reported as `0`.", "fields": [
       { "name": "exists", "type": "boolean", "since": "1.14", "doc": "True when the path exists inside the active workspace." },
       { "name": "isDir", "type": "boolean", "since": "1.14", "doc": "True when the path is a directory." },
       { "name": "size", "type": "number", "since": "1.14", "doc": "File size in bytes." },
@@ -3055,7 +3062,7 @@
       { "name": "Provide", "kind": "method", "sig": "(id: string, value: any) -> Contribution", "doc": "Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window." },
       { "name": "Use", "kind": "method", "sig": "(id: string) -> Live<any>", "doc": "Follows a contract another plugin provides. Keep working while it is not active." },
       { "name": "Summary", "kind": "method", "sig": "() -> { [string]: LiveState }", "doc": "Every contract id this half sees, with its state." },
-      { "name": "Register", "kind": "method", "since": "1.22", "sig": "(registryId: string, item: any) -> Contribution", "doc": "Appends a deep-frozen data snapshot into open N-to-1 registry `registryId`, automatically withdrawn on `Withdraw()`, hot-reload, or VM reap." },
+      { "name": "Register", "kind": "method", "since": "1.22", "sig": "(registryId: string, item: any) -> Contribution", "doc": "Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap." },
       { "name": "List", "kind": "method", "rust": false, "since": "1.22", "sig": "(registryId: string) -> { any }", "doc": "Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders." },
       { "name": "RegistryChanged", "kind": "method", "since": "1.22", "sig": "(registryId: string) -> Signal<string>", "doc": "Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry." }
     ] },
@@ -3163,7 +3170,7 @@
       { "name": "TempDir", "kind": "method", "sig": "() -> string", "since": "1.15", "doc": "Per-plugin scratch temporary directory, strictly scoped to this plugin and cleaned up on app exit." },
       { "name": "ReadDataFileAsync", "kind": "method", "platforms": ["desktop"], "since": "1.22", "yields": true, "sig": "(relPath: string, options: DataFileOptions?) -> string?", "doc": "Reads a UTF-8 file confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true)." },
       { "name": "ReadDataBytesAsync", "kind": "method", "platforms": ["desktop"], "since": "1.22", "yields": true, "sig": "(relPath: string, options: DataFileOptions?) -> buffer?", "doc": "Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true)." },
-      { "name": "WriteDataFileAsync", "kind": "method", "platforms": ["desktop"], "since": "1.22", "yields": true, "sig": "(relPath: string, content: string | buffer, options: DataFileOptions?) -> WriteFileResult", "doc": "Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), subject to a 64 MiB per-plugin quota." },
+      { "name": "WriteDataFileAsync", "kind": "method", "platforms": ["desktop"], "since": "1.22", "yields": true, "sig": "(relPath: string, content: string | buffer, options: DataFileOptions?) -> WriteFileResult", "doc": "Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), serialized per plugin under a combined 64 MiB quota across both persistent and temporary roots." },
       { "name": "ListDataDirAsync", "kind": "method", "platforms": ["desktop"], "since": "1.22", "yields": true, "sig": "(relPath: string?, options: DataFileOptions?) -> { DirEntry }?", "doc": "Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`)." },
       { "name": "DeleteDataFileAsync", "kind": "method", "platforms": ["desktop"], "since": "1.22", "yields": true, "sig": "(relPath: string, options: DataFileOptions?) -> boolean", "doc": "Deletes a file or empty directory confined inside this plugin's `PluginDataDir` (or `TempDir`)." },
       { "name": "SetBadge", "kind": "method", "sig": "(count: integer?) -> ()", "since": "1.15", "doc": "Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null | undefined` or <= 0. Safe no-op on unsupported platforms." },
@@ -3326,7 +3333,7 @@
       { "name": "FromRgba", "kind": "method", "sig": "(pixels: buffer | string, width: number, height: number) -> ImageId?", "doc": "Straight-alpha RGBA8 pixels." },
       { "name": "CreateSurface", "kind": "method", "since": "1.14", "sig": "(width: integer, height: integer) -> ImageId?", "doc": "Allocates an updatable RGBA8 GPU frame surface for live streaming (`Images.UpdateRgba`). `null | undefined` when refused." },
       { "name": "UpdateRgba", "kind": "method", "since": "1.14", "sig": "(image: ImageId, pixels: buffer | string, width: integer, height: integer) -> boolean", "doc": "Updates an existing RGBA image or surface in place without allocating a new ID, uploading the new frame on the next tick. Returns true on success." },
-      { "name": "UpdateRgbaRect", "kind": "method", "since": "1.22", "sig": "(image: ImageId, x: integer, y: integer, width: integer, height: integer, bytes: buffer | string) -> boolean", "doc": "Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface without allocating a new ID." },
+      { "name": "UpdateRgbaRect", "kind": "method", "since": "1.22", "sig": "(image: ImageId, x: integer, y: integer, width: integer, height: integer, bytes: buffer | string) -> boolean", "doc": "Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable." },
       { "name": "UpdateEncodedAsync", "kind": "method", "since": "1.22", "yields": true, "sig": "(image: ImageId, bytes: buffer | string) -> boolean", "doc": "Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`." },
       { "name": "Release", "kind": "method", "sig": "(image: ImageId) -> ()", "doc": "Frees an image once nothing draws it." }
     ] },

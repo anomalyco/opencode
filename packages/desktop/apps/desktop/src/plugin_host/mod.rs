@@ -590,23 +590,34 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
 }
 
 /// Fires `Composer.Submitted` non-blockingly on every running plugin listening to it.
-pub fn composer_submitted(app: &mut App, session_id: Option<&str>, directory: &str, mode: &str, tx: &mut Tx) {
-    let payload = services::map([
-        ("sessionId", session_id.map_or(Data::Nil, |s| Data::String(s.to_owned()))),
-        ("directory", if directory.is_empty() { Data::Nil } else { Data::String(directory.to_owned()) }),
-        ("mode", Data::String(mode.to_owned())),
-    ]);
-    let count = app.plugins.list.len();
-    let mut fired = false;
-    for i in 0..count {
-        let listens = app.plugins.list[i].running() && app.plugins.list[i].half.adopted_vm.get().is_some_and(|vm| app.plugins.list[i].half.has_signal(vm, "Composer.Submitted"));
-        if listens {
-            fired |= runtime::lifecycle::fire_named(app, i, "Composer.Submitted", payload.clone());
+pub fn composer_submitted(app: &App, session_id: Option<String>, directory: String, mode: &'static str) {
+    app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+        const SIGNAL: &str = "Composer.Submitted";
+        runtime::boot::doze_owed(s);
+        runtime::boot::adopt_later_signal(s, SIGNAL);
+        dormant::wake_signal(s, SIGNAL);
+        let payload = services::map([
+            ("sessionId", session_id.map_or(Data::Nil, Data::String)),
+            ("directory", if directory.is_empty() { Data::Nil } else { Data::String(directory) }),
+            ("mode", Data::String(mode.to_owned())),
+        ]);
+        let count = s.plugins.list.len();
+        let mut fired = false;
+        for i in 0..count {
+            let listens = s.plugins.list[i].running()
+                && s.plugins.list[i]
+                    .half
+                    .adopted_vm
+                    .get()
+                    .is_some_and(|vm| s.plugins.list[i].half.has_signal(vm, SIGNAL));
+            if listens {
+                fired |= runtime::lifecycle::fire_named(s, i, SIGNAL, payload.clone());
+            }
         }
-    }
-    if fired {
-        requests::carry_out(app, tx);
-    }
+        if fired {
+            requests::carry_out(s, tx);
+        }
+    }));
 }
 
 /// Every plugin field gives up the keyboard (the side region switched tabs).
