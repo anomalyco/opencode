@@ -395,130 +395,118 @@ pub(super) fn finish_markdown_el(
         .selection_group(false)
 }
 
-fn skip_yaml_frontmatter(src: &str) -> &str {
-    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let Some((first_raw, rest)) = body.split_once('\n') else {
-        return body;
-    };
-    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
-    if first != "---" {
-        return body;
-    }
-    let mut cursor = rest;
+fn find_frontmatter_close(mut cursor: &str) -> Option<&str> {
     while !cursor.is_empty() {
         let (raw, after) = cursor.split_once('\n').unwrap_or((cursor, ""));
         let trimmed = raw.strip_suffix('\r').unwrap_or(raw).trim_end_matches([' ', '\t']);
         if trimmed == "---" || trimmed == "..." {
-            return after;
+            return Some(after);
         }
         cursor = after;
     }
-    // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
-    body
+    None
 }
 
-fn is_setext_para_line(rest: &str, first: u8) -> bool {
-    if matches!(first, b'>' | b'<') {
-        return false;
-    }
-    if matches!(first, b'*' | b'-' | b'+')
-        && rest.as_bytes().get(1).is_none_or(|&b| matches!(b, b' ' | b'\t'))
-    {
-        return false;
-    }
-    if matches!(first, b'*' | b'-' | b'_') {
-        let mut count = 0usize;
-        let only_marker = rest.bytes().all(|b| {
-            if b == first {
-                count += 1;
-                true
-            } else {
-                matches!(b, b' ' | b'\t')
-            }
-        });
-        if only_marker && count >= 3 {
-            return false;
-        }
-    }
-    if first.is_ascii_digit() {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=9).contains(&digits)
-            && rest.as_bytes().get(digits).is_some_and(|&b| matches!(b, b'.' | b')'))
-            && rest.as_bytes().get(digits + 1).is_none_or(|&b| matches!(b, b' ' | b'\t'))
-        {
-            return false;
-        }
-    }
-    true
+enum Frontmatter<'a> {
+    Done(&'a str),
+    Unclosed(&'a str),
 }
 
-/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest ATX or
-/// Setext heading in `src` to `h3` (under the session `h1` and turn `h2`), avoiding `h2 -> h4` skips
-/// when a reply starts at `##`. Skips YAML frontmatter, fenced (```` ``` ```` / `~~~`) and indented
-/// code blocks; returns `0` when `src` contains no headings or already starts at `h3` or deeper.
-pub(crate) fn reply_heading_offset(src: &str) -> u8 {
-    if !src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-')) {
-        return 0;
+fn split_yaml_frontmatter(src: &str) -> Frontmatter<'_> {
+    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let Some((first_raw, rest)) = body.split_once('\n') else {
+        return Frontmatter::Done(body);
+    };
+    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
+    if first != "---" {
+        return Frontmatter::Done(body);
     }
-    let body = skip_yaml_frontmatter(src);
+    match find_frontmatter_close(rest) {
+        Some(after) => Frontmatter::Done(after),
+        // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
+        None => Frontmatter::Unclosed(body),
+    }
+}
+
+fn has_heading_hint(src: &str) -> bool {
+    src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
+}
+
+fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
+    use rune_kit::markdown::Block;
     let mut min_level = u8::MAX;
-    let mut fence: Option<(u8, usize)> = None;
-    let mut prev_para = false;
-    for raw in body.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let indent = line.bytes().take(3).take_while(|&b| b == b' ').count();
-        let rest = &line[indent..];
-        let Some(&first) = rest.as_bytes().first() else {
-            prev_para = false;
-            continue;
-        };
-        if matches!(first, b' ' | b'\t') {
-            prev_para = false;
-            continue;
-        }
-        if let Some((ch, len)) = fence {
-            if first == ch {
-                let run = rest.bytes().take_while(|&b| b == ch).count();
-                if run >= len && rest[run..].bytes().all(|b| matches!(b, b' ' | b'\t')) {
-                    fence = None;
+    let mut stack = vec![blocks];
+    while let Some(slice) = stack.pop() {
+        for block in slice {
+            match block {
+                Block::Heading(level, _) => {
+                    min_level = min_level.min(*level);
+                    if min_level <= 1 {
+                        return 1;
+                    }
                 }
-            }
-            prev_para = false;
-            continue;
-        }
-        if matches!(first, b'`' | b'~') {
-            let run = rest.bytes().take_while(|&b| b == first).count();
-            if run >= 3 && (first != b'`' || !rest[run..].contains('`')) {
-                fence = Some((first, run));
-                prev_para = false;
-                continue;
-            }
-        }
-        if first == b'#' {
-            let run = rest.bytes().take_while(|&b| b == b'#').count();
-            if (1..=6).contains(&run)
-                && rest.as_bytes().get(run).is_none_or(|&b| matches!(b, b' ' | b'\t'))
-            {
-                min_level = min_level.min(run as u8);
-                if min_level == 1 {
-                    return 2;
+                Block::Quote(inner) => stack.push(inner),
+                Block::List { items, .. } => {
+                    for item in items {
+                        stack.push(item);
+                    }
                 }
-                prev_para = false;
-                continue;
+                _ => {}
             }
         }
-        if prev_para
-            && matches!(first, b'=' | b'-')
-            && rest.trim_end_matches([' ', '\t']).bytes().all(|b| b == first)
-        {
-            min_level = min_level.min(if first == b'=' { 1 } else { 2 });
-            if min_level == 1 {
-                return 2;
-            }
-            prev_para = false;
-            continue;
-        }
-        prev_para = is_setext_para_line(rest, first);
     }
+    min_level
+}
+
+fn offset_for_min_level(min_level: u8) -> u8 {
     if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+}
+
+fn min_heading_level_cached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+fn min_heading_level_uncached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
+/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
+/// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
+/// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
+pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
+    let (Frontmatter::Done(body) | Frontmatter::Unclosed(body)) = split_yaml_frontmatter(src);
+    let min_level = if streaming {
+        min_heading_level_uncached(body)
+    } else {
+        min_heading_level_cached(body)
+    };
+    offset_for_min_level(min_level)
+}
+
+/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
+/// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
+/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`). Also
+/// handles YAML frontmatter opened in `settled` and closed inside `tail`.
+pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
+    let (settled_body, tail_body) = match split_yaml_frontmatter(settled) {
+        Frontmatter::Done(body) => (body, tail),
+        Frontmatter::Unclosed(body) => match find_frontmatter_close(tail) {
+            Some(after) => ("", after),
+            None => (body, tail),
+        },
+    };
+    let settled_min = min_heading_level_cached(settled_body);
+    if settled_min == 1 {
+        return 2;
+    }
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail_body)))
 }

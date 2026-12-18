@@ -185,7 +185,7 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
     let fade = fade();
     let width = width_for(s, Some(session));
     let animate = crate::style::streaming_motion(s);
-    let heading_offset = crate::style::reply_heading_offset(src);
+    let heading_offset = crate::style::reply_heading_offset(src, streaming);
     let ordinal = |i: usize| hit_ordinals.and_then(|o| o.get(i).copied()).unwrap_or(i);
     let mut root: Option<El> = None;
     let mut below = 0.0f32;

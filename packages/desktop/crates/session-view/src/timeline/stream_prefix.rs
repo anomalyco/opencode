@@ -29,7 +29,7 @@ use syntax::{
 use super::row_height::{FLAG_MATH, TextScan};
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts, reply_heading_offset};
+use crate::style::{CodeWrap, MarkdownHints, SplitMarkdownOpts, reply_heading_offset_split};
 use crate::table_fmt::{StreamRole, TableCacheKey};
 
 /// Minimum settled prefix byte length before splitting pays for a dedicated memo boundary.
@@ -586,7 +586,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let copied = crate::copied::shared(s);
     let settled = &src[..info.split];
     let tail = &src[info.split..];
-    let heading_offset = reply_heading_offset(src);
+    let heading_offset = reply_heading_offset_split(settled, tail);
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key_for(s, Some(session))).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
