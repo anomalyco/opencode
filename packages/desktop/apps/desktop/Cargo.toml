@@ -60,6 +60,7 @@ opencode-feature-inbox = { path = "../../features/inbox" }
 opencode-feature-mcp = { path = "../../features/mcp" }
 opencode-feature-mentions = { path = "../../features/mentions" }
 opencode-feature-narrow = { path = "../../features/narrow" }
+opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-office = { path = "../../features/office", optional = true }
 opencode-feature-panels = { path = "../../features/panels" }
 opencode-feature-projects = { path = "../../features/projects" }
@@ -86,6 +87,7 @@ opencode-plugin-runtime = { path = "../../crates/opencode-plugin-runtime" }
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
+rune-notify.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
 # The plugins (`plugin_host`), run on PsychoScript (JS). Precompiled-bytecode runtime only on
 # wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
@@ -116,7 +118,6 @@ hex-client = { path = "../../crates/hex-client" }
 jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
 opencode-feature-egg = { path = "../../features/egg" }
-opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
@@ -125,7 +126,6 @@ rune-codecs.workspace = true
 rune-deflate.workspace = true
 rune-jpeg.workspace = true
 rune-mac.workspace = true
-rune-notify.workspace = true
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.

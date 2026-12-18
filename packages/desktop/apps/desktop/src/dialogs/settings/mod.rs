@@ -294,6 +294,10 @@ impl SettingsHost for App {
         crate::sounds::play(id);
     }
 
+    fn request_notification_permission(&mut self) {
+        crate::notifications::request_permission();
+    }
+
     fn developer_section(&self, p: &Pal) -> Option<El> {
         split::developer_section(self, p)
     }

@@ -228,7 +228,6 @@ impl Link {
     }
 
     /// Reads this parked server's `sessions` and `running` without swapping or subscribing.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_server_data<R>(&self, f: impl FnOnce(&[SessionInfo], &HashSet<String>) -> R) -> Option<R> {
         self.with_vault_data(|d| f(Tracked::untracked(&d.sessions), Tracked::untracked(&d.running)))
     }
@@ -357,7 +356,6 @@ impl Link {
 
     /// Reads parked browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
     /// `requests`) without swapping or subscribing. Returns `None` when checked out.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_browser_rpc_data<R>(
         &self,
         f: impl FnOnce(bool, &HashSet<String>, &HashMap<String, Inbox>, &[Pending], &HashSet<(String, String)>) -> R,

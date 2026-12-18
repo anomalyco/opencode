@@ -251,7 +251,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::mentions::MentionsFeature);
     b.with_feature(&crate::narrow::NarrowFeature);
     b.with_feature(&crate::view::tab_preview::TabPreviewFeature);
-    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::notifications::NotificationsFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::open_in::OpenInFeature);

@@ -1,10 +1,9 @@
-//! Desktop host adapter for `opencode-feature-notifications` (`features/notifications`).
+//! Desktop and web host adapter for `opencode-feature-notifications` (`features/notifications`).
 //!
-//! `rune-notify` is a no-op (`available() == false`) on `wasm32` (it uses Notification Center on
-//! macOS, Windows toasts on Windows, and D-Bus notifications on Linux, not the browser
-//! Notifications API), so the feature crate and `rune-notify` are omitted on `wasm32`.
+//! Uses `rune-notify` (Notification Center on macOS, Windows toasts on Windows, D-Bus on Linux,
+//! and the browser `Notification` API on `wasm32`), with a Service Worker `showNotification`
+//! fallback on `wasm32` for PWAs where page-level `new Notification(...)` throws `TypeError`.
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
@@ -14,21 +13,17 @@ pub use opencode_feature_notifications::{
     seen, seen_if_shown, take_extension_evicted,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder, Slot};
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::client::Server;
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::servers::ServerKey;
-#[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::servers::runtime::{with_parked_browser_rpc_data, with_parked_session_data, with_server, with_server_no_snap};
-use crate::servers::runtime::same_peer_key;
 use crate::App;
+use crate::servers::runtime::{
+    same_peer_key, with_parked_browser_rpc_data, with_parked_session_data, with_server,
+    with_server_no_snap,
+};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static NOTIFIER: Slot<Notifier> = Slot::new();
 
 /// Whether this window posts to system notifications.
@@ -37,37 +32,26 @@ pub(crate) fn shows(s: &App) -> bool {
     s.kernel.slots.get(&NOTIFIER).shows()
 }
 
+/// Requests browser notification permission from an explicit user gesture when a switch in
+/// `Settings › Notifications` is enabled while permission is undecided (no-op on native builds
+/// or when already granted/denied/unavailable).
+pub(crate) fn request_permission() {
+    #[cfg(target_arch = "wasm32")]
+    rune_notify::permission(|current| {
+        if current == rune_notify::Permission::NotDetermined {
+            rune_notify::request_permission(|_| {});
+        }
+    });
+}
+
 /// Drops queued actionable clicks (and their wait state) targeting `server`.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn forget_server(s: &App, server: &ServerKey) {
     opencode_feature_notifications::forget_server(s, server);
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn forget_server(_: &App, _: &opencode_kit::servers::ServerKey) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn answered(_: &mut App, _: &str) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn seen(_: &mut App, _: &str) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn seen_if_shown(_: &mut App, _: &str) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn quitting(_: &mut App) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn notify_resync_session(_: &mut App, _: &str, _: bool) -> bool { false }
-
-#[cfg(target_arch = "wasm32")]
-pub fn notify_resync_request(_: &mut App, _: &opencode_kit::model::Pending) -> bool { false }
-
 /// Clears any delivered `"Response ready"` / `"Session error"` notification for the session
 /// currently shown in this window (resolving subagent routes to their root session on the route's
 /// server, and skipping while Settings covers the page).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn seen_routed(s: &mut App) {
     if s.settings_open() || s.window.is_settings() {
         return;
@@ -82,10 +66,6 @@ pub(crate) fn seen_routed(s: &mut App) {
     opencode_feature_notifications::seen_on(s, &server, &root);
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn seen_routed(_: &mut App) {}
-
-#[cfg(not(target_arch = "wasm32"))]
 impl NotificationsHost for App {
     fn notifier(&self) -> &Notifier {
         self.kernel.slots.get(&NOTIFIER)
@@ -314,30 +294,47 @@ impl NotificationsHost for App {
     }
 
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.workspace_panes.browser.host.send_extension_notification_event(
             ext_id.to_owned(),
             notif_id.to_owned(),
             true,
             true,
         );
+        #[cfg(target_arch = "wasm32")]
+        let _ = (ext_id, notif_id);
     }
 
     fn on_plugin_notification_clicked(&mut self, plugin_id: &str, callback_id: &str, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
         crate::plugin_host::services::notifications::on_clicked(self, plugin_id, callback_id, tx);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (plugin_id, callback_id, tx);
     }
 
     fn takes_extension_clicks(&self) -> bool {
-        let host = &self.workspace_panes.browser.host;
-        host.engine_extensions() && matches!(host.status(), browser_pane::EngineStatus::Ready)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let host = &self.workspace_panes.browser.host;
+            host.engine_extensions() && matches!(host.status(), browser_pane::EngineStatus::Ready)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 }
 
 /// Posts the notification event `e` calls for, if any (from `App::react`).
 pub fn event(app: &mut App, e: &crate::events::StreamEvent, sid: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
-    notify_event(app, &e.ty, &e.data, sid, e.done.running_child, &mut |want| crate::events::StreamEvent::take(&e.notice, want));
-    #[cfg(target_arch = "wasm32")]
-    let _ = (app, e, sid);
+    notify_event(
+        app,
+        &e.ty,
+        &e.data,
+        sid,
+        e.done.running_child,
+        &mut |want| crate::events::StreamEvent::take(&e.notice, want),
+    );
 }
 
 /// A notification's link, opened with the app (`deep_links`).
@@ -472,7 +469,6 @@ impl App {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn has_tab_for_root_on(&self, server: &ServerKey, root_session_id: &str) -> bool {
         if self.uses_drafts_section() {
             return self.session_list_has_root(server, root_session_id);
@@ -480,7 +476,6 @@ impl App {
         self.tabs.iter().any(|t| !t.is_draft() && t.id == root_session_id && same_peer_key(&t.server, server))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn root_session_on(&self, server: &ServerKey, session_id: &str) -> String {
         if same_peer_key(server, crate::servers::runtime::active(self)) {
             return self.root_of(session_id).to_owned();
@@ -505,7 +500,6 @@ impl App {
 
     /// Whether this window tracks `root_session_id` on `server` in the Sidebar's list (used when
     /// waiting on pending requests for an actionable toast button click).
-    #[cfg(not(target_arch = "wasm32"))]
     fn session_list_has_root(&self, server: &ServerKey, root_session_id: &str) -> bool {
         if self.live() && crate::launch::waiting(self) {
             return true;
@@ -558,21 +552,209 @@ impl App {
 }
 
 /// Kernel feature registration for system notifications and actionable toasts.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct NotificationsFeature;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Feature<App> for NotificationsFeature {
     fn id(&self) -> &'static str {
         "feature.notifications"
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        #[cfg(target_arch = "wasm32")]
+        web_sw::install();
         builder.register_slot(&NOTIFIER);
         builder.schedule(
             crate::tick::stage::INGEST_DISPATCH,
             "notifications.poll",
             |s, _, tx| poll(s, tx),
         );
+    }
+}
+
+/// Browser Service Worker fallback (`ServiceWorkerRegistration.showNotification`) for platforms
+/// where page-level `new Notification(...)` throws `TypeError` (such as Android Chrome and iOS
+/// PWAs), plus a listener forwarding `NOTIFICATION_CLICK` messages from `sw.js` into
+/// `opencode-feature-notifications`.
+#[cfg(target_arch = "wasm32")]
+mod web_sw {
+    use std::cell::Cell;
+    use std::sync::Once;
+
+    use js_sys::{Array, Function, Object, Promise, Reflect};
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+    const MAX_INFO_ENTRIES: usize = 16;
+    const MAX_FIELD_LEN: usize = 256;
+
+    thread_local! {
+        static POSTED_VIA_SW: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn is_non_null_object(value: &JsValue) -> bool {
+        !value.is_null() && !value.is_undefined() && value.is_object()
+    }
+
+    fn service_worker_container() -> Option<JsValue> {
+        let global = js_sys::global();
+        let nav = Reflect::get(&global, &JsValue::from_str("navigator")).ok()?;
+        if !is_non_null_object(&nav) {
+            return None;
+        }
+        let sw = Reflect::get(&nav, &JsValue::from_str("serviceWorker")).ok()?;
+        is_non_null_object(&sw).then_some(sw)
+    }
+
+    fn is_granted() -> bool {
+        let global = js_sys::global();
+        let secure = Reflect::get(&global, &JsValue::from_str("isSecureContext"))
+            .ok()
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        if !secure {
+            return false;
+        }
+        let Ok(ctor) = Reflect::get(&global, &JsValue::from_str("Notification"))
+            .and_then(JsCast::dyn_into::<Function>)
+        else {
+            return false;
+        };
+        Reflect::get(ctor.as_ref(), &JsValue::from_str("permission"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .as_deref()
+            == Some("granted")
+    }
+
+    fn post(id: &str, title: &str, body: &str, info: &[(&str, &str)]) -> bool {
+        if !is_granted() {
+            return false;
+        }
+        let Some(sw) = service_worker_container() else {
+            return false;
+        };
+        let Ok(get_reg) = Reflect::get(&sw, &JsValue::from_str("getRegistration"))
+            .and_then(JsCast::dyn_into::<Function>)
+        else {
+            return false;
+        };
+        let Ok(reg_promise) = get_reg.call0(&sw).and_then(JsCast::dyn_into::<Promise>) else {
+            return false;
+        };
+        let id = id.to_owned();
+        let title = title.to_owned();
+        let body = body.to_owned();
+        let pairs: Vec<(String, String)> = info
+            .iter()
+            .take(MAX_INFO_ENTRIES)
+            .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        spawn_local(async move {
+            let Ok(reg) = JsFuture::from(reg_promise).await else {
+                return;
+            };
+            if !is_non_null_object(&reg) {
+                return;
+            }
+            let Ok(show) = Reflect::get(&reg, &JsValue::from_str("showNotification"))
+                .and_then(JsCast::dyn_into::<Function>)
+            else {
+                return;
+            };
+            let opts = Object::new();
+            if !body.is_empty() {
+                let _ = Reflect::set(&opts, &JsValue::from_str("body"), &JsValue::from_str(&body));
+            }
+            if !id.is_empty() {
+                let _ = Reflect::set(&opts, &JsValue::from_str("tag"), &JsValue::from_str(&id));
+            }
+            let _ = Reflect::set(
+                &opts,
+                &JsValue::from_str("silent"),
+                &JsValue::from_bool(true),
+            );
+            let info_arr = Array::new();
+            for (k, v) in pairs {
+                info_arr.push(&Array::of2(&JsValue::from_str(&k), &JsValue::from_str(&v)));
+            }
+            let data = Object::new();
+            let _ = Reflect::set(&data, &JsValue::from_str("id"), &JsValue::from_str(&id));
+            let _ = Reflect::set(&data, &JsValue::from_str("info"), &info_arr);
+            let _ = Reflect::set(&opts, &JsValue::from_str("data"), &data);
+            if let Ok(result) = show.call2(&reg, &JsValue::from_str(&title), &opts) {
+                POSTED_VIA_SW.with(|flag| flag.set(true));
+                if let Ok(promise) = result.dyn_into::<Promise>() {
+                    let _ = JsFuture::from(promise).await;
+                }
+            }
+        });
+        true
+    }
+
+    fn remove(id: &str) {
+        if !id.is_empty() && POSTED_VIA_SW.with(Cell::get) {
+            rune_notify::remove_group(id);
+        }
+    }
+
+    fn handle_sw_message(event: &JsValue) {
+        let Ok(data) = Reflect::get(event, &JsValue::from_str("data")) else {
+            return;
+        };
+        if !is_non_null_object(&data) {
+            return;
+        }
+        let is_click = Reflect::get(&data, &JsValue::from_str("type"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .as_deref()
+            == Some("NOTIFICATION_CLICK");
+        if !is_click {
+            return;
+        }
+        let id = Reflect::get(&data, &JsValue::from_str("id"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .filter(|s| s.len() <= MAX_FIELD_LEN)
+            .unwrap_or_default();
+        let mut info = Vec::new();
+        if let Ok(arr) =
+            Reflect::get(&data, &JsValue::from_str("info")).and_then(JsCast::dyn_into::<Array>)
+        {
+            let count = (arr.length() as usize).min(MAX_INFO_ENTRIES);
+            for i in 0..count {
+                if let Ok(pair) = arr.get(i as u32).dyn_into::<Array>()
+                    && pair.length() >= 2
+                    && let Some(k) = pair.get(0).as_string().filter(|s| s.len() <= MAX_FIELD_LEN)
+                    && let Some(v) = pair.get(1).as_string().filter(|s| s.len() <= MAX_FIELD_LEN)
+                {
+                    info.push((k, v));
+                }
+            }
+        }
+        opencode_feature_notifications::clicked(&rune_notify::Click { id, info });
+    }
+
+    pub(super) fn install() {
+        opencode_feature_notifications::set_web_fallback(post, remove);
+        static INSTALLED: Once = Once::new();
+        INSTALLED.call_once(|| {
+            let Some(sw) = service_worker_container() else {
+                return;
+            };
+            let Ok(add) = Reflect::get(&sw, &JsValue::from_str("addEventListener"))
+                .and_then(JsCast::dyn_into::<Function>)
+            else {
+                return;
+            };
+            let cb = Closure::<dyn FnMut(JsValue)>::new(|event: JsValue| handle_sw_message(&event));
+            if add
+                .call2(&sw, &JsValue::from_str("message"), cb.as_ref())
+                .is_ok()
+            {
+                cb.forget();
+            }
+        });
     }
 }

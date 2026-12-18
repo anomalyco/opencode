@@ -411,7 +411,6 @@ pub fn active(s: &App) -> &ServerKey {
     &s.checkout.slot.active
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parked_half<'a>(s: &'a App, key: &ServerKey) -> Option<&'a Half> {
     s.checkout.slot.parked.iter().find(|(k, ..)| k == key).map(|(_, _, h)| h)
 }
@@ -461,7 +460,6 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {
 }
 
 /// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_parked_session_data<R>(
     s: &App,
     key: &ServerKey,
@@ -472,7 +470,6 @@ pub(crate) fn with_parked_session_data<R>(
 
 /// Reads a parked server's browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
 /// `requests`) without swapping checkouts or subscribing.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn with_parked_browser_rpc_data<R>(
     s: &App,
     key: &ServerKey,

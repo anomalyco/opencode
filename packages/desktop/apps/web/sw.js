@@ -452,6 +452,33 @@ self.addEventListener('message', event => {
   }
 });
 
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const data = event.notification.data;
+  const id = typeof data?.id === 'string' ? data.id : (event.notification.tag || '');
+  const info = Array.isArray(data?.info) ? data.info : [];
+  event.waitUntil((async () => {
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const matching = list.filter(c => typeof c.url === 'string' && c.url.startsWith(scope.href));
+    const target = matching.find(c => c.focused) ?? matching[0];
+    if (target) {
+      try { target.postMessage({ type: 'NOTIFICATION_CLICK', id, info }); } catch {}
+      if (typeof target.focus === 'function') {
+        try { await target.focus(); } catch {}
+      }
+      return;
+    }
+    if (typeof self.clients.openWindow === 'function') {
+      const sid = info.find(pair => Array.isArray(pair) && pair[0] === 'session')?.[1];
+      const url = new URL(scope.href);
+      if (typeof sid === 'string' && /^ses_[A-Za-z0-9_-]+$/.test(sid)) {
+        url.searchParams.set('session', sid);
+      }
+      try { await self.clients.openWindow(url.href); } catch {}
+    }
+  })());
+});
+
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     servingCachePromise = null;
