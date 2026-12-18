@@ -363,7 +363,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0; caching opt-in
         with:
-          node-version: '24.11.0'
+          node-version: '24.24.0'
       - uses: ./.github/release/download
         with:
           pattern: process-daemon-bundle
