@@ -73,13 +73,6 @@ thread_local! {
     static BASIC_TIP_SCOPE: RefCell<(String, String, u64)> = RefCell::default();
 }
 
-/// Decoupled fixture-mode Review summary used by `location_card.rs`.
-pub(crate) enum ReviewFixtureSummary {
-    Loading,
-    Empty,
-    Ready { count: usize, added: u32, removed: u32 },
-}
-
 /// Decoupled inline `ui.code` render arguments parsed in `plugin_host/ui/code_node.rs`.
 pub(crate) struct CodeNodeArgs<'a> {
     pub(crate) content: &'a str,

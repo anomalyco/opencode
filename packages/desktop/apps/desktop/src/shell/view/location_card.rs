@@ -1,23 +1,22 @@
 //! The location card the header's location opens (`SessionLocation`'s `Menu.Content`): the
-//! project, the workspace (with the Session details plugin's Move session to), the branch and the
-//! folder as submenus (Copy branch name, Open in terminal; Copy path, Reveal, Open in), the
-//! session's changes, the server when it isn't this computer's only one, and Edit project.
+//! project, the workspace (with the Session details plugin's Move session to), the branch, the
+//! Extensions (MCP, Plugins, Skills) and the folder as submenus (Copy branch name, Open in
+//! terminal; Copy path, Reveal, Open in), the server when it isn't this computer's only one, and
+//! Edit project.
 
-use opencode_kit::json::lenient::{
-    KeyStr, StrictIgnored, StrictLenientU64, lenient_arms, strict_drain_map, strict_drain_seq,
-};
 use opencode_kit::project::{VCS_TIMEOUT, parse_vcs_bytes};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashMap;
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::location::TRIGGER;
 use crate::App;
 use crate::jobs::Apply;
 use crate::popup::{self, Item, Menu};
 use opencode_i18n::t;
+
+mod extensions;
 
 /// Hard LRU cap on cached location-card folder branches across servers.
 const MAX_LOCATION_BRANCHES: usize = 128;
@@ -37,7 +36,7 @@ struct BranchEntry {
 pub struct Location {
     branches: FxHashMap<(ServerKey, String), BranchEntry>,
     clock: u64,
-    changes: Changes,
+    extensions: extensions::Cache,
     pub(super) recovery: Option<super::move_recovery::Recovery>,
     recovery_gen: u64,
 }
@@ -91,20 +90,8 @@ impl Location {
         false
     }
 
-    pub(crate) fn active_reading_key(&self) -> Option<(&ServerKey, &str)> {
-        match &self.changes {
-            Changes::Reading(srv, dir) => Some((srv, dir.as_str())),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn active_reading_dir(&self) -> Option<&str> {
-        self.active_reading_key().map(|(_, dir)| dir)
-    }
-
     pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
         self.branches.keys().any(|(srv, _)| srv == server)
-            || self.changes.server() == Some(server)
             || self.recovery.as_ref().is_some_and(|r| r.server == *server)
     }
 
@@ -114,9 +101,7 @@ impl Location {
     #[must_use]
     pub(crate) fn forget_server(&mut self, server: &ServerKey) -> bool {
         self.branches.retain(|(srv, _), _| srv != server);
-        if self.changes.server() == Some(server) {
-            self.changes = Changes::Closed;
-        }
+        self.extensions.forget_server(server);
         let was_recovery_open = if self.recovery.as_ref().is_some_and(|r| r.server == *server) {
             self.recovery.take().is_some_and(|r| r.is_open())
         } else {
@@ -134,12 +119,9 @@ impl Location {
     ) -> bool {
         let slack = (self.branches.is_empty() && self.branches.capacity() > 0)
             || self.branches.capacity() > self.branches.len().max(16).saturating_mul(2);
-        let reading = self.active_reading_key().map(|(srv, dir)| (srv, opencode_servers::home::same_directory_key(dir)));
         slack
-            || self.branches.keys().any(|(srv, norm)| {
-                !keep_server(srv)
-                    || (!keep_dir(srv, norm) && !reading.as_ref().is_some_and(|(rs, rd)| *rs == srv && rd == norm))
-            })
+            || self.extensions.has_prunable(keep_server, keep_dir)
+            || self.branches.keys().any(|(srv, norm)| !keep_server(srv) || !keep_dir(srv, norm))
     }
 
     /// Prunes cached location-card branches for removed servers and inactive directories, then shrinks slack.
@@ -149,12 +131,10 @@ impl Location {
         keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
     ) -> bool {
         let before = self.branches.len();
-        let reading = self.active_reading_key().map(|(srv, dir)| (srv.clone(), opencode_servers::home::same_directory_key(dir)));
-        self.branches.retain(|(srv, norm), _| {
-            keep_server(srv)
-                && (keep_dir(srv, norm) || reading.as_ref().is_some_and(|(rs, rd)| rs == srv && rd == norm))
-        });
-        let removed = self.branches.len() != before;
+        let had_extensions = self.extensions.has_prunable(keep_server, keep_dir);
+        self.extensions.prune_maintenance(keep_server, keep_dir);
+        self.branches.retain(|(srv, norm), _| keep_server(srv) && keep_dir(srv, norm));
+        let removed = self.branches.len() != before || had_extensions;
         let shrunk = self.shrink_branches();
         removed || shrunk
     }
@@ -189,12 +169,7 @@ impl Location {
                 .saturating_add(dir.capacity())
                 .saturating_add(entry.branch.as_ref().map_or(0, String::capacity));
         }
-        match &self.changes {
-            Changes::Closed => {}
-            Changes::Reading(srv, dir) | Changes::Ready(srv, dir, ..) | Changes::Failed(srv, dir) => {
-                total = total.saturating_add(add_srv(srv)).saturating_add(dir.capacity());
-            }
-        }
+        total = total.saturating_add(self.extensions.estimated_bytes(seen_bytes));
         if let Some(rec) = &self.recovery {
             total = total.saturating_add(add_srv(&rec.server)).saturating_add(rec.estimated_bytes());
         }
@@ -233,114 +208,6 @@ pub(crate) fn branch_updated(s: &mut App, server: &ServerKey, dir: &str, branch:
     }
 }
 
-/// Streams `(file_count, additions, deletions)` from `/api/vcs/diff?mode=working&context=0&…`
-/// while draining `"patch"` / `"before"` / `"after"` via `StrictIgnored` (zero DOM / patch strings).
-fn parse_diff_summary_bytes(bytes: &[u8]) -> Result<Option<(usize, u32, u32)>, String> {
-    opencode_kit::json::from_slice::<WireDiffSummaryEnvelope>(bytes)
-        .map(|v| v.0)
-        .map_err(|e| e.to_string())
-}
-
-struct WireDiffRow(u32, u32);
-
-impl<'de> Deserialize<'de> for WireDiffRow {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(WireDiffRow, WireDiffRow(0, 0));
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<WireDiffRow, A::Error> {
-                strict_drain_seq(seq)?;
-                Ok(WireDiffRow(0, 0))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireDiffRow, A::Error> {
-                let (mut additions, mut deletions) = (None, None);
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    match &*k {
-                        "additions" => additions = map.next_value::<StrictLenientU64>()?.0,
-                        "deletions" => deletions = map.next_value::<StrictLenientU64>()?.0,
-                        _ => { map.next_value::<StrictIgnored>()?; }
-                    }
-                }
-                Ok(WireDiffRow(additions.unwrap_or(0) as u32, deletions.unwrap_or(0) as u32))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct StrictDiffSummarySeq(Option<(usize, u32, u32)>);
-
-impl<'de> Deserialize<'de> for StrictDiffSummarySeq {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(StrictDiffSummarySeq, StrictDiffSummarySeq(None));
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<StrictDiffSummarySeq, A::Error> {
-                strict_drain_map(map)?;
-                Ok(StrictDiffSummarySeq(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<StrictDiffSummarySeq, A::Error> {
-                let (mut count, mut additions, mut deletions) = (0usize, 0u32, 0u32);
-                while let Some(WireDiffRow(a, d)) = seq.next_element::<WireDiffRow>()? {
-                    count = count.saturating_add(1);
-                    additions = additions.saturating_add(a);
-                    deletions = deletions.saturating_add(d);
-                }
-                Ok(StrictDiffSummarySeq(Some((count, additions, deletions))))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct WireDiffSummaryEnvelope(Option<(usize, u32, u32)>);
-
-impl<'de> Deserialize<'de> for WireDiffSummaryEnvelope {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(WireDiffSummaryEnvelope, WireDiffSummaryEnvelope(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireDiffSummaryEnvelope, A::Error> {
-                let (mut count, mut additions, mut deletions) = (0usize, 0u32, 0u32);
-                while let Some(WireDiffRow(a, d)) = seq.next_element::<WireDiffRow>()? {
-                    count = count.saturating_add(1);
-                    additions = additions.saturating_add(a);
-                    deletions = deletions.saturating_add(d);
-                }
-                Ok(WireDiffSummaryEnvelope(Some((count, additions, deletions))))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireDiffSummaryEnvelope, A::Error> {
-                let mut data = None;
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "data" { data = map.next_value::<StrictDiffSummarySeq>()?.0; }
-                    else { map.next_value::<StrictIgnored>()?; }
-                }
-                Ok(WireDiffSummaryEnvelope(data))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-/// The location menu's working-tree count is ungrouped, independent of the Review tab's scope.
-#[derive(Default)]
-enum Changes {
-    #[default]
-    Closed,
-    Reading(ServerKey, String),
-    Ready(ServerKey, String, usize, u32, u32),
-    Failed(ServerKey, String),
-}
-
-impl Changes {
-    fn server(&self) -> Option<&ServerKey> {
-        match self {
-            Self::Closed => None,
-            Self::Reading(srv, _) | Self::Ready(srv, ..) | Self::Failed(srv, _) => Some(srv),
-        }
-    }
-}
-
 /// Opens the location card for the routed session, and reads the branches it shows: its
 /// folder's, and its project root's for a folder on none.
 pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
@@ -351,35 +218,10 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
     let crate::Route::Session { id, .. } = &*s.route else { return };
     let Some(info) = s.session(id).cloned() else { return };
     let session_dir = s.queue.starts.directory(&info.id).unwrap_or(&info.directory).to_owned();
+    let server = crate::servers::runtime::active(s).clone();
+    extensions::open(s, &server, &session_dir);
     if opencode_kit::path::is_scratch(&session_dir) {
         return show(s, &info, tx);
-    }
-    let server = crate::servers::runtime::active(s).clone();
-    // The changes row keeps the session's changes fresh while the card shows, and Move session
-    // to lists the project's worktrees as they are now.
-    if s.live() {
-        let srv_key = server.clone();
-        let dir = session_dir.clone();
-        s.location.changes = Changes::Reading(srv_key.clone(), dir.clone());
-        s.job_async(move |srv| async move {
-            let path = format!("/api/vcs/diff?mode=working&context=0&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
-            let answer = srv
-                .get_json_within_with(&path, VCS_TIMEOUT, parse_diff_summary_bytes)
-                .await
-                .ok()
-                .flatten();
-            Box::new(move |s: &mut App, tx: &mut Tx| {
-                if matches!(&s.location.changes, Changes::Reading(k, p) if *k == srv_key && p == &dir) {
-                    s.location.changes = match answer {
-                        Some((count, a, d)) => Changes::Ready(srv_key.clone(), dir, count, a, d),
-                        None => Changes::Failed(srv_key.clone(), dir),
-                    };
-                    reshow(s, &srv_key, tx);
-                }
-            }) as Apply
-        });
-    } else {
-        s.ensure_session_review(&info.id);
     }
     let resolved = s.project_for_session_in(&info, &session_dir).cloned();
     if let Some(proj) = resolved.as_ref().filter(|p| p.id != "global") {
@@ -492,10 +334,13 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
         };
     }
 
-    // Session details' changes row (`session.location.menu`): picking it opens the review.
-    if git {
-        menu = menu.item(changes_row(s, server, &dir, &sid));
-    }
+    menu = menu.separator();
+    let (mcp_title, mcp) = extensions::mcp_submenu(s, &dir);
+    menu = menu.submenu_icon("mcp", mcp_title, &ic::MCP, mcp);
+    let (plugins_title, plugins) = extensions::plugins_submenu(s);
+    menu = menu.submenu_icon("plugins", plugins_title, &ic::CUBE, plugins);
+    let (skills_title, skills) = extensions::skills_submenu(s);
+    menu = menu.submenu_icon("skills", skills_title, &ic::GRADUATION_CAP, skills);
 
     menu = menu.separator();
     if let crate::Source::Live { server, .. } = &*s.source
@@ -521,60 +366,44 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     menu = menu.tag(format!("session.location\0{sid}\0{dir}"));
     let project_id = project.as_ref().map(|p| p.id.clone());
     let root = project.as_ref().map(|p| p.directory.clone());
-    popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| match picked {
-        Some("project") => {
-            let server = crate::servers::runtime::active(s).clone();
-            if let Some(proj) = project.as_ref() {
-                return super::home::browse::history(s, &server, proj, tx);
-            }
-            s.open_session_search(tx);
+    popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| {
+        if let Some(id) = picked
+            && extensions::pick(s, id, &sid, &dir, tx)
+        {
+            return;
         }
-        Some("copy-branch") => copied(s, branch.as_deref().unwrap_or_default(), tx),
-        Some("open-terminal") => s.create_terminal_tab(None, tx),
-        Some("changes") => s.show_review(&sid, tx),
-        Some("copy-path") => copied(s, &dir, tx),
-        Some("reveal") => {
-            if let Err(e) = reveal_target(s, &dir).and_then(|t| reveal(&t)) {
-                crate::status_toast::fail(s, t!("common.requestFailed"), e);
+        match picked {
+            Some("project") => {
+                let server = crate::servers::runtime::active(s).clone();
+                if let Some(proj) = project.as_ref() {
+                    return super::home::browse::history(s, &server, proj, tx);
+                }
+                s.open_session_search(tx);
             }
+            Some("copy-branch") => copied(s, branch.as_deref().unwrap_or_default(), tx),
+            Some("open-terminal") => s.create_terminal_tab(None, tx),
+            Some("copy-path") => copied(s, &dir, tx),
+            Some("reveal") => {
+                if let Err(e) = reveal_target(s, &dir).and_then(|t| reveal(&t)) {
+                    crate::status_toast::fail(s, t!("common.requestFailed"), e);
+                }
+            }
+            Some("open-in") => {
+                if let Some((app, _)) = crate::open_in::current_non_finder(s) {
+                    s.open_in_app(&app, "", false);
+                }
+            }
+            Some("settings") => match root.as_deref() {
+                Some(dir) => s.edit_project(dir, tx),
+                None => {
+                    tx.instant();
+                    s.open_settings();
+                }
+            },
+            Some(id) if id.starts_with("move-") => move_session(s, &sid, &dir, project_id.as_deref(), root.as_deref(), id),
+            _ => {}
         }
-        Some("open-in") => {
-            if let Some((app, _)) = crate::open_in::current_non_finder(s) {
-                s.open_in_app(&app, "", false);
-            }
-        }
-        Some("settings") => match root.as_deref() {
-            Some(dir) => s.edit_project(dir, tx),
-            None => {
-                tx.instant();
-                s.open_settings();
-            }
-        },
-        Some(id) if id.starts_with("move-") => move_session(s, &sid, &dir, project_id.as_deref(), root.as_deref(), id),
-        _ => {}
     });
-}
-
-/// The changes row: "N Changed files" and its lines, "No changes", or "Loading changes…".
-fn changes_row(s: &App, server: &ServerKey, dir: &str, sid: &str) -> Item {
-    let item = |title: &str| Item::new("changes", title.to_owned()).icon(&ic::REVIEW);
-    if s.live() {
-        return match &s.location.changes {
-            Changes::Ready(k, p, 0, ..) if k == server && p == dir => item(t!("plugin.details.noChanges")),
-            Changes::Ready(k, p, n, a, d) if k == server && p == dir => {
-                let (n, a, d) = (*n, *a, *d);
-                item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", n)).diff(a, d)
-            }
-            Changes::Failed(k, p) if k == server && p == dir => item(t!("rune.review.readFailed")),
-            _ => item(t!("plugin.details.loadingChanges")),
-        };
-    }
-    use crate::files::split::ReviewFixtureSummary as S;
-    match crate::files::split::ready_module(s).map_or(S::Loading, |m| (m.review_fixture_summary)(s, sid)) {
-        S::Empty => item(t!("plugin.details.noChanges")),
-        S::Ready { count, added, removed } => item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).diff(added, removed),
-        S::Loading => item(t!("plugin.details.loadingChanges")),
-    }
 }
 
 /// Session details' Move session to (`SessionWorkspaceMenu`): the project's root, a new
