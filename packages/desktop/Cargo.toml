@@ -28,6 +28,7 @@ members = [
     "features/office",
     "features/open-in",
     "features/panels",
+    "features/plugin-boot",
     "features/projects",
     "features/restore",
     "features/review",
