@@ -409,7 +409,7 @@ fn reorder_group(s: &mut App, id: &str, to: usize) {
         .into_iter()
         .map(|(g, _)| if shown.iter().any(|it| it.is_section(&g)) { moved.next().unwrap_or(g) } else { g })
         .collect();
-    state_mut(s).group_order = super::merged_order(&state(s).group_order, &order);
+    state_mut(s).group_order = model::merged_order(&state(s).group_order, &order);
     rearrange(s, |_| {});
 }
 

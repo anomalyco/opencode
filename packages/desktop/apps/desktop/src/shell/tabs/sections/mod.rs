@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayKind, OverlayRegistration, Slot};
 use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 pub use model::{Doc, Drop, Entry, Laid, Section};
 pub use opencode_runtime::sections::{drag, model, naming, select};
@@ -453,32 +453,11 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
 /// Group by Project's groups in `shown`'s order, in either sort: the groups not shown stay
 /// just above the shown group they were above in `group_order`. Saved.
 pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
-    let order = merged_order(&state(s).group_order, shown);
+    let order = model::merged_order(&state(s).group_order, shown);
     if order != state(s).group_order {
         state_mut(s).group_order = order;
         save(s);
     }
-}
-
-/// `shown`, each id of `saved` it lacks just above the shown id that came next in `saved`
-/// (last when none did).
-fn merged_order(saved: &[String], shown: &[String]) -> Vec<String> {
-    let mut above: FxHashMap<&str, Vec<&String>> = FxHashMap::default();
-    let mut pending = Vec::new();
-    for id in saved {
-        if shown.contains(id) {
-            above.insert(id, std::mem::take(&mut pending));
-        } else {
-            pending.push(id);
-        }
-    }
-    let mut out = Vec::with_capacity(saved.len() + shown.len());
-    for id in shown {
-        out.extend(above.remove(id.as_str()).into_iter().flatten().cloned());
-        out.push(id.clone());
-    }
-    out.extend(pending.into_iter().cloned());
-    out
 }
 
 /// The tabs as listed, a folded section's hidden (⌘1–9 and ⇧-click run through these).
