@@ -180,10 +180,22 @@ pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) -> bool {
         .unwrap_or(false)
 }
 
-pub fn owns_any_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
+pub fn any_owned_in_scope(
+    owner: &str,
+    kind: Kind,
+    scope: u64,
+    vm: u64,
+    mut matches_id: impl FnMut(&str) -> bool,
+) -> bool {
     REGISTRIES.with_borrow(|map| {
-        map.values()
-            .any(|b| b.entries.iter().any(|e| &*e.owner == owner && e.kind == kind && e.vm == vm))
+        map.iter().any(|(id, bucket)| {
+            bucket.entries.iter().any(|e| {
+                &*e.owner == owner
+                    && e.kind == kind
+                    && (kind == Kind::App || e.scope == scope)
+                    && e.vm == vm
+            }) && matches_id(id)
+        })
     })
 }
 

@@ -458,9 +458,16 @@ pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) {
     }
 }
 
-/// Whether plugin `owner`'s `kind` half currently provides any contract from `vm`.
-pub fn owns_contract_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
-    opencode_plugin_runtime::contracts::owns_any_from_vm(owner, kind, vm)
+/// Whether `matches_id(is_registry, id)` holds for any active contract or registry entry owned
+/// by `(owner, kind, scope, vm)`.
+pub fn any_contract_owned_in_scope(
+    owner: &str,
+    kind: Kind,
+    scope: u64,
+    vm: u64,
+    matches_id: impl FnMut(bool, &str) -> bool,
+) -> bool {
+    opencode_plugin_runtime::contracts::any_owned_in_scope(owner, kind, scope, vm, matches_id)
 }
 
 fn is_contract_vm_live_in(app: Option<&crate::App>, vm_id: u64) -> bool {

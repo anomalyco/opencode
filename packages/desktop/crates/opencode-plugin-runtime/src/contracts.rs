@@ -81,28 +81,60 @@ fn find_by_gen<'a>(
         .find(|p| (p.scope == scope || p.scope == 0) && p.generation == gen_now && p.vm == vm)
 }
 
+/// Returns the newest live `(generation, vm)` entry for `(id, want_scope)` without holding a
+/// `CONTRACTS` borrow across `is_vm_live`. Avoids heap allocation when at most one entry exists.
+fn pick_live(
+    id: &str,
+    want_scope: u64,
+    caller_vm: Option<u64>,
+    is_vm_live: &mut impl FnMut(u64) -> bool,
+) -> Option<(u64, u64)> {
+    let (first, more) = CONTRACTS.with_borrow(|c| {
+        let Some(slot) = c.get(id) else {
+            return (None, false);
+        };
+        let mut iter = slot.iter().rev().filter(|p| p.scope == want_scope);
+        let first = iter.next().map(|p| (p.generation, p.vm));
+        let more = iter.next().is_some();
+        (first, more)
+    });
+    if let Some((g, vm)) = first
+        && vm != 0
+        && (caller_vm == Some(vm) || is_vm_live(vm))
+    {
+        return Some((g, vm));
+    }
+    if !more {
+        return None;
+    }
+    let rest: Vec<(u64, u64)> = CONTRACTS.with_borrow(|c| {
+        c.get(id)
+            .map(|slot| {
+                slot.iter()
+                    .rev()
+                    .filter(|p| p.scope == want_scope)
+                    .skip(1)
+                    .map(|p| (p.generation, p.vm))
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    rest.into_iter()
+        .find(|&(_, vm)| vm != 0 && (caller_vm == Some(vm) || is_vm_live(vm)))
+}
+
 fn live_meta_in(
     id: &str,
     scope: u64,
     caller_vm: Option<u64>,
     mut is_vm_live: impl FnMut(u64) -> bool,
 ) -> Option<(u64, u64)> {
-    let (scoped, global) = CONTRACTS.with_borrow(|c| {
-        let Some(slot) = c.get(id) else {
-            return (None, None);
-        };
-        let scoped = (scope != 0)
-            .then(|| slot.iter().find(|p| p.scope == scope).map(|p| (p.generation, p.vm)))
-            .flatten();
-        let global = slot.iter().find(|p| p.scope == 0).map(|p| (p.generation, p.vm));
-        (scoped, global)
-    });
-    for (gen_now, vm) in [scoped, global].into_iter().flatten() {
-        if vm != 0 && (caller_vm == Some(vm) || is_vm_live(vm)) {
-            return Some((gen_now, vm));
-        }
+    if scope != 0
+        && let Some(hit) = pick_live(id, scope, caller_vm, &mut is_vm_live)
+    {
+        return Some(hit);
     }
-    None
+    pick_live(id, 0, caller_vm, &mut is_vm_live)
 }
 
 /// The generation of contract `id` visible to `scope` whose provider VM satisfies `is_vm_live`
@@ -167,12 +199,30 @@ pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) -> bool {
     c_changed | registries::withdraw_vm(owner, kind, vm)
 }
 
-/// Whether plugin `owner`'s `kind` half currently provides any contract from `vm`.
-pub fn owns_any_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
-    CONTRACTS.with_borrow(|c| {
-        c.values()
-            .any(|slot| slot.iter().any(|p| &*p.owner == owner && p.kind == kind && p.vm == vm))
-    }) || registries::owns_any_from_vm(owner, kind, vm)
+/// Whether `matches_id(is_registry, id)` holds for any active contract or registry entry owned
+/// by `(owner, kind, scope, vm)`.
+pub fn any_owned_in_scope(
+    owner: &str,
+    kind: Kind,
+    scope: u64,
+    vm: u64,
+    mut matches_id: impl FnMut(bool, &str) -> bool,
+) -> bool {
+    let scope = match kind {
+        Kind::App => 0,
+        Kind::Window => scope,
+    };
+    let contract_hit = CONTRACTS.with_borrow(|c| {
+        c.iter().any(|(id, slot)| {
+            slot.iter()
+                .rev()
+                .find(|p| p.scope == scope)
+                .is_some_and(|p| &*p.owner == owner && p.kind == kind && p.vm == vm)
+                && matches_id(false, id)
+        })
+    });
+    contract_hit
+        || registries::any_owned_in_scope(owner, kind, scope, vm, |id| matches_id(true, id))
 }
 
 struct ContractsHost<M> {
@@ -201,7 +251,12 @@ impl<M: Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static> binding::Service
         let kind = self.kind;
         CONTRACTS.with_borrow_mut(|c| {
             let slot = c.entry(id.clone()).or_default();
-            slot.retain(|p| p.scope != scope);
+            // Retain an earlier VM's entry for the same `(scope, owner, kind)` underneath so an
+            // aborted reload leaves the restored VM's contract intact once `withdraw_vm` removes
+            // the failed VM; successful adoption drops it via `withdraw_owner(..., Some(vm))`.
+            slot.retain(|p| {
+                p.scope != scope || (p.owner == self.owner && p.kind == kind && p.vm != vm)
+            });
             slot.push(Provided {
                 owner: self.owner.clone(),
                 kind,
@@ -255,23 +310,12 @@ impl<M: Fn(&mut HostCtx<'_>, &str) -> JsResult<Val> + 'static> binding::Service
         _ctx: &mut HostCtx<'_>,
     ) -> JsResult<Encoded<BTreeMap<String, spec::LiveState>>> {
         let scope = self.scope;
-        let candidates: Vec<(String, Option<u64>, Option<u64>)> = CONTRACTS.with_borrow(|c| {
-            c.iter()
-                .map(|(id, slot)| {
-                    let scoped = (scope != 0)
-                        .then(|| slot.iter().find(|p| p.scope == scope).map(|p| p.vm))
-                        .flatten();
-                    let global = slot.iter().find(|p| p.scope == 0).map(|p| p.vm);
-                    (id.clone(), scoped, global)
-                })
-                .collect()
-        });
+        let ids: Vec<String> = CONTRACTS.with_borrow(|c| c.keys().cloned().collect());
         let caller_vm = (self.get_vm)();
-        let is_live = |vm: u64| vm != 0 && (vm == caller_vm || (self.hooks.is_vm_live)(vm));
-        let out: BTreeMap<String, spec::LiveState> = candidates
+        let out: BTreeMap<String, spec::LiveState> = ids
             .into_iter()
-            .filter(|&(_, scoped, global)| scoped.is_some_and(is_live) || global.is_some_and(is_live))
-            .map(|(id, _, _)| (id, spec::LiveState::Active))
+            .filter(|id| live_meta_in(id, scope, Some(caller_vm), self.hooks.is_vm_live).is_some())
+            .map(|id| (id, spec::LiveState::Active))
             .collect();
         Ok(Encoded::Value(out))
     }
