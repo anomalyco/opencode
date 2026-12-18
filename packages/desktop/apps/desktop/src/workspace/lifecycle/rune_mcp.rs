@@ -232,10 +232,15 @@ fn sync_grace_wake(s: &App, now: f64, tx: &mut Tx) {
 /// Drops idle leave-grace `client-mcp` connections and cancels any armed grace-sweep wake on
 /// `App::on_rest`.
 pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
-    if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+    let still_has_grace = if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
         opencode_feature_workspace_tools::rune_mcp::drop_idle_grace(s);
-    }
-    if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s)
+    } else {
+        false
+    };
+    if !still_has_grace
+        && let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)
+    {
         apply_grace_wake(slot, GraceWakeEvent::Clear, tx);
     }
 }
