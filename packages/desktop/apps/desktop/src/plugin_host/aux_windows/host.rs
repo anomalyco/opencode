@@ -374,7 +374,7 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .and_then(|slot| slot.config.as_ref())
                 .map_or((false, false), |c| {
                     (
-                        (c.live_scale - env_scale).abs() > 1e-4,
+                        c.live_scale.to_bits() != env_scale.to_bits(),
                         (c.last_size.0 - w).abs() > 0.5 || (c.last_size.1 - h).abs() > 0.5,
                     )
                 });
