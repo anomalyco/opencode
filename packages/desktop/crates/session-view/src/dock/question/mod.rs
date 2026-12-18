@@ -10,7 +10,7 @@ use opencode_kit::model::{Field, FieldKind, Pending};
 use rune::{Key, KeyEvent, KeyPlatform, TextEdit, Tx};
 use serde_json::Value;
 
-use super::{DockHost, knobs, morph};
+use super::{BoundRequest, DockHost, knobs, morph};
 
 mod bytes;
 mod shared;
@@ -296,6 +296,7 @@ pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Proble
 
 pub struct Form {
     pub id: String,
+    pub session: String,
     pub fields: Vec<Field>,
 }
 
@@ -318,10 +319,17 @@ pub fn asking<S: DockHost>(s: &S) -> Option<Form> {
         Pending::Form { id, session, fields, secret: None, .. }
             if !fields.is_empty() && (!is_child || super::permission::under(s, &session, active)) =>
         {
-            Some(Form { id, fields })
+            Some(Form { id, session, fields })
         }
         _ => None,
     })
+}
+
+pub(super) fn asking_for<S: DockHost>(s: &S, bound: &BoundRequest) -> Option<Form> {
+    if !bound.matches_context(s) {
+        return None;
+    }
+    asking(s).filter(|f| f.id == bound.id && f.session == bound.session)
 }
 
 pub fn id<S: DockHost>(s: &S) -> Option<String> {

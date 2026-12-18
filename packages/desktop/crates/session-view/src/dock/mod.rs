@@ -86,9 +86,39 @@ pub trait DockHost: ComposerHost {
     fn dock_shortcut(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
     }
+    /// Active server key for the viewed session, when the host can switch between servers.
+    fn dock_server(&self) -> Option<&str> {
+        None
+    }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
         ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
+    }
+}
+
+/// Identity of the rendered dock request, captured by handlers so a stale callback from another
+/// session, server, or request cannot act on the currently active request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoundRequest {
+    pub server: Option<String>,
+    pub active_session: Option<String>,
+    pub id: String,
+    pub session: String,
+}
+
+impl BoundRequest {
+    pub(crate) fn capture<S: DockHost>(s: &S, id: &str, session: &str) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            server: s.dock_server().map(str::to_owned),
+            active_session: s.active_session_id().map(str::to_owned),
+            id: id.to_owned(),
+            session: session.to_owned(),
+        })
+    }
+
+    pub(crate) fn matches_context<S: DockHost>(&self, s: &S) -> bool {
+        s.dock_server() == self.server.as_deref()
+            && s.active_session_id().is_some_and(|a| Some(a) == self.active_session.as_deref())
     }
 }
 

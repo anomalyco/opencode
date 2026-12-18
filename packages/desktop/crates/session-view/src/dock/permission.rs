@@ -632,11 +632,19 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
     });
     let live = !s.dock_busy(&id);
+    let bound = super::BoundRequest::capture(s, &id, &session);
     let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
-        let id = id.clone();
+        let bound = std::rc::Rc::clone(&bound);
         let b = button(p, key, label, variant, None, live);
         if live {
-            b.on_press(move |s: &mut S, tx: &mut Tx| decide(s, &id, decision, tx))
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if bound.matches_context(s)
+                    && super::shown(s).as_deref() == Some(bound.id.as_str())
+                    && asked(s).is_some_and(|p| p.id() == bound.id && p.session() == bound.session)
+                {
+                    decide(s, &bound.id, decision, tx);
+                }
+            })
         } else {
             b
         }

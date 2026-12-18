@@ -140,8 +140,15 @@ pub fn focus_on_morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     tx.focus_when_shown(format!("secret-dock-input-{}", req.form_id), tx.focus_visible());
 }
 
+fn is_active_dock<S: DockHost>(s: &S, form_id: &str) -> bool {
+    super::question::id(s).is_none() && asking(s).is_some_and(|r| r.form_id == form_id)
+}
+
 fn dismiss_dock<S: DockHost>(s: &mut S, form_id: &str, tx: &mut Tx) {
-    if !s.dock().secret.get(form_id).is_some_and(|d| d.busy) && !s.dock_busy(form_id) {
+    if is_active_dock(s, form_id)
+        && !s.dock().secret.get(form_id).is_some_and(|d| d.busy)
+        && !s.dock_busy(form_id)
+    {
         s.dock_mut().secret.forget(form_id);
         s.dock_dismiss_form(form_id);
         morph(s, tx);
@@ -149,7 +156,13 @@ fn dismiss_dock<S: DockHost>(s: &mut S, form_id: &str, tx: &mut Tx) {
 }
 
 fn dock_draft_mut<'a, S: DockHost>(s: &'a mut S, id: &str, scope: EnvSecretScope) -> Option<&'a mut Draft> {
-    Some(s.dock_mut().secret.draft_mut(id, scope))
+    is_active_dock(s, id).then(|| s.dock_mut().secret.draft_mut(id, scope))
+}
+
+fn save_dock<S: DockHost>(s: &mut S, req: SaveRequest, tx: &mut Tx) {
+    if is_active_dock(s, &req.form_id) {
+        s.dock_save_secret(req, tx);
+    }
 }
 
 pub(crate) fn scope_pill_box(p: &Pal, key: &str, label: &'static str) -> El {
@@ -396,7 +409,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             is_busy: S::dock_busy,
             mut_draft: dock_draft_mut::<S>,
             on_dismiss: dismiss_dock::<S>,
-            on_save: S::dock_save_secret,
+            on_save: save_dock::<S>,
         },
     );
     let mut body = col().key("secret-dock-body").w_full().px(14.0).py(12.0).gap(8.0).child(header).child(input_row);
