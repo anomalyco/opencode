@@ -509,7 +509,7 @@ impl ComposerHost for App {
     }
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         if scope.is_empty() && self.composer_docked_actions() {
-            return session_view::pickers::view::triggers(self, p);
+            return opencode_pickers::view::triggers(self, p);
         }
         toolbar::items(self, p, scope, queues)
     }
@@ -695,7 +695,7 @@ impl App {
 }
 
 pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
-    session_view::pickers::view::trigger(s, p, kind, label, color, chevron)
+    opencode_pickers::view::trigger(s, p, kind, label, color, chevron)
 }
 
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {

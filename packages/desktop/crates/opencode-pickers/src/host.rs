@@ -9,16 +9,20 @@ use opencode_kit::model::{ModelRef, capitalize, effort_label};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, cycle};
 use rune::{El, KeyEvent, Side, TextEdit, Tx};
+use rune_knobs::Knobs;
 
 use super::hover::ModelHover;
 use super::{ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Pickers, Selection, hover, menu};
-use crate::composer::ComposerHost;
 
 pub(super) use models::{cmp_provider_rank, provider_rank};
 
 /// Host hooks for the agent, model and effort pickers. The provided methods are the pickers'
 /// behaviour; a host overrides only the hooks above them.
-pub trait PickerHost: ComposerHost {
+pub trait PickerHost: Sized + 'static {
+    fn knobs(&self) -> &Knobs;
+    fn composer_edit_mut(&mut self) -> &mut TextEdit;
+    /// The host renders the touch actions below the window, independently of the editor.
+    fn picker_docked_actions(&self) -> bool { false }
     /// The host's localized budget label and whether the model has reached its cap.
     fn model_budget(&self, _key: &str) -> Option<(String, bool)> { None }
     /// Remaining budget in US dollars for `key` (`provider:id`), for the composer model trigger badge (`opencode#66845`).
@@ -70,7 +74,7 @@ pub trait PickerHost: ComposerHost {
     /// also open the agent picker in a drawer on wider viewports (`opencode#62332`).
     fn picker_uses_drawer(&self, kind: Kind) -> bool {
         kind != Kind::Project
-            && (opencode_ui::style::narrow() || (kind == Kind::Agent && self.composer_docked_actions()))
+            && (opencode_ui::style::narrow() || (kind == Kind::Agent && self.picker_docked_actions()))
     }
     /// A key the model search field doesn't use, for the host's own shortcuts.
     fn picker_search_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }

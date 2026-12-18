@@ -194,7 +194,7 @@ pub struct PluginHost {
     /// with the VM id that set them so reload/stop drops stale entries.
     pub(crate) model_badges: BTreeMap<String, (u64, ModelBadgeMap)>,
     /// Per-plugin OpenCode Go usage windows for the model picker header (`Models:SetGoUsage`).
-    pub(crate) go_usage: BTreeMap<String, (u64, session_view::pickers::GoUsage)>,
+    pub(crate) go_usage: BTreeMap<String, (u64, opencode_pickers::GoUsage)>,
     pub overlay: Overlay,
     pub dialog: Option<OpenDialog>,
     /// The titlebar item the pointer is over, whose pill opens to show its label.
@@ -339,12 +339,12 @@ impl PluginHost {
     }
 
     /// Active OpenCode Go usage windows published for the model picker header (`Models:SetGoUsage`).
-    pub fn go_usage(&self) -> Option<session_view::pickers::GoUsage> {
+    pub fn go_usage(&self) -> Option<opencode_pickers::GoUsage> {
         self.go_usage.values().next().map(|(_, go)| *go)
     }
 
     /// Replaces `plugin`'s OpenCode Go usage windows (`None` clears them).
-    pub fn set_go_usage(&mut self, plugin: &str, vm: u64, go: Option<session_view::pickers::GoUsage>) {
+    pub fn set_go_usage(&mut self, plugin: &str, vm: u64, go: Option<opencode_pickers::GoUsage>) {
         match go {
             Some(go) => { self.go_usage.insert(plugin.to_owned(), (vm, go)); }
             None => { self.go_usage.remove(plugin); }

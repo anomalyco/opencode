@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::Preset;
-use crate::pickers::prefs::Write;
+use crate::prefs::Write;
 
 #[derive(Default)]
 pub struct ModelPresetsStore {

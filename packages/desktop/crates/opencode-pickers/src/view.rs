@@ -108,7 +108,7 @@ fn trigger_button(p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool,
         .font(BUTTON)
         .color(if open { p.text } else { color })
         .truncate_fade();
-    crate::composer::ghost_with(p, kind.key(), label, chevron, open)
+    crate::chrome::ghost_with(p, kind.key(), label, chevron, open)
 }
 
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
@@ -172,7 +172,7 @@ fn model_trigger_button(knobs: &rune_knobs::Knobs, p: &Pal, parts: ModelTriggerP
     let label = match (path, provider) {
         (0, Some(provider)) => label
             .child(maker(provider))
-            .child(crate::composer::slash(p, 6.0))
+            .child(crate::chrome::slash(p, 6.0))
             .child(name),
         _ => label.child(name),
     };
@@ -237,7 +237,7 @@ fn model_trigger_button(knobs: &rune_knobs::Knobs, p: &Pal, parts: ModelTriggerP
     } else {
         body
     };
-    let button = crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, false);
+    let button = crate::chrome::ghost_with(p, Kind::Model.key(), body, chevron, false);
     // A box sits 4 in, as far from the button's edge as a bare label's ink.
     if look.boxed() {
         button.pl(BOXED_IN)

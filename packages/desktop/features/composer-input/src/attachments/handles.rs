@@ -168,7 +168,7 @@ fn canonical_native_mime(raw: &str) -> Option<&'static str> {
 fn native_mime_for_handle(
     name: &str,
     handle: &rune::FileHandle,
-    input: session_view::pickers::AttachmentInput,
+    input: opencode_kit::model::AttachmentInput,
 ) -> Option<&'static str> {
     if let Some(mime) = native_mime_for(Path::new(name), input) {
         return Some(mime);

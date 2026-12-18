@@ -93,7 +93,7 @@ crates/session-view/src/style.rs | selectable | 1 | a code block's text: inside 
 crates/session-view/src/timeline/wrap.rs | selectable | 1 | visually hidden 1x1 assistive-only turn-heading text child: needs selectable(true) so rune-runtime-a11y emits a TextRun under Role::Heading (UIA StyleId_Heading2)
 crates/opencode-code-view/src/diff/view.rs | selectable | 1 | a diff's text: packages/session-ui/src/components/session-review.css:71 user-select: text
 crates/opencode-code-view/src/file/view.rs | selectable | 1 | a file's text: packages/gui-plugins/src/file/view.tsx:525 select-text
-crates/session-view/src/pickers/manage.rs | Pointer | 1 | paintable model visibility rows: packages/app/src/settings/settings.css:1822-1825 cursor: pointer
+crates/opencode-pickers/src/manage.rs | Pointer | 1 | paintable model visibility rows: packages/app/src/settings/settings.css:1822-1825 cursor: pointer
 features/files/src/frontmatter.rs | Pointer | 1 | a long frontmatter's Show all: packages/gui-plugins/src/file/artifact-view.css:296 cursor: pointer
 features/settings/src/pages/models.rs | Pointer | 1 | paintable model visibility rows: packages/app/src/settings/settings.css:1822-1825 cursor: pointer
 features/settings/src/pages/theme_picker.rs | Pointer | 2 | theme picker trigger and clear button: packages/app/src/settings/appearance/theme-picker.css:20,155 cursor: pointer

@@ -7,7 +7,7 @@ use rune::{Drag, Phase, Tx};
 use super::Preset;
 use super::actions::highlight_row;
 use super::state::{presets_list, valid_presets};
-use crate::pickers::PickerHost;
+use crate::PickerHost;
 
 pub(super) const ROW_H: f32 = 31.0;
 pub(super) const EDGE: f32 = 22.0;

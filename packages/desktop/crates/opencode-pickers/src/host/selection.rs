@@ -1,7 +1,7 @@
 //! Apply picker choices and persist the session or draft selection.
 
 use super::PickerHost;
-use crate::pickers::{Choice, Effort, Kind, Selection, same_model};
+use crate::{Choice, Effort, Kind, Selection, same_model};
 
 pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
     let mut selected = host.selection();
@@ -62,7 +62,7 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
                 // first (`composer/selection.ts` `key`, `selection.tsx` `key`). The model
                 // on screen was the other agent's, so it does not stay. No effort is chosen.
                 None => {
-                    let pk_ref: &crate::pickers::Pickers = pk;
+                    let pk_ref: &crate::Pickers = pk;
                     if let Some(m) = pk_ref
                         .catalog
                         .agent_models

@@ -23,9 +23,9 @@ use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::plugin_server::{PluginStage, PluginStatus};
 use opencode_kit::wire_error::WireError;
+use opencode_pickers::Model;
 use rune::{El, Tx};
 use session_view::palette::Pal;
-use session_view::pickers::Model;
 
 use crate::App;
 use crate::pickers::PickerHost as _;

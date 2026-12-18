@@ -17,7 +17,7 @@ use super::{
     Speed, bolts_of, effort_scale, format_factor, ordered_speeds, short_effort_label,
     speed_description, speed_name,
 };
-use crate::pickers::{PickerHost, Pickers};
+use crate::{PickerHost, Pickers};
 
 const SPEED_MENU_W: f32 = 320.0;
 const COMPACT_W: f32 = 194.0;

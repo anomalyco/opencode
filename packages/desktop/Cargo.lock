@@ -1352,6 +1352,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-pickers",
  "opencode-platform",
  "opencode-plugin-runtime",
  "opencode-plugin-spec",
@@ -1908,6 +1909,23 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
  "zstd",
+]
+
+[[package]]
+name = "opencode-pickers"
+version = "0.0.1"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-knobs",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

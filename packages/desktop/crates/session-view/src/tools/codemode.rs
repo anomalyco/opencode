@@ -120,7 +120,7 @@ pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
 
 /// Collapsed activity summary server chip: borderless whisper-tint `20 pt` pill in proportional
 /// `13/20` `UI` font (keeping `g/p/y` descenders clear across fractional scales, matching
-/// `pickers/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
+/// `opencode-pickers/src/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
     micro_badge(
         p,

@@ -1,4 +1,4 @@
-//! The composer's agent, model and effort live in `session_view::pickers`, shared with other Rune apps.
+//! The composer's agent, model and effort live in `opencode_pickers`, shared with other Rune apps.
 //! This module is the app's side: where picks are kept, what the open session runs with, the
 //! project picker, and the server's word on a switch.
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use crate::send_failed::State;
 use crate::{App, Route};
 use opencode_kit::model::ModelRef;
 
-pub use session_view::pickers::*;
+pub use opencode_pickers::*;
 
 /// Background staleness threshold for refreshing provider/model catalogs on picker open or when
 /// viewing a synced session whose model is absent from the currently loaded catalog.
@@ -24,6 +24,15 @@ const CATALOG_STALE_REFRESH: std::time::Duration = std::time::Duration::from_sec
 const PICKER_MISSING_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl PickerHost for App {
+    fn knobs(&self) -> &rune_knobs::Knobs {
+        &self.diag.knobs
+    }
+    fn composer_edit_mut(&mut self) -> &mut rune::TextEdit {
+        &mut self.composer
+    }
+    fn picker_docked_actions(&self) -> bool {
+        <Self as session_view::composer::ComposerHost>::composer_docked_actions(self)
+    }
     fn pickers(&self) -> &Pickers {
         &self.composer_ext.pickers
     }
@@ -186,7 +195,7 @@ impl PickerHost for App {
         rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
-        let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
+        let group = opencode_pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
