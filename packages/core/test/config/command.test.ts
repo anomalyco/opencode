@@ -125,6 +125,9 @@ describe("ConfigCommandPlugin.Plugin", () => {
       expected: "First $ARGUMENTS. Rest tail.",
     },
     { template: "$ARGUMENTS / $ARGUMENTS", input: "$& $$", expected: "$& $$ / $& $$" },
+    { template: "Explain $ARGUMENTS.", input: "!`echo pwned`", expected: "Explain !`echo pwned`." },
+    { template: "Explain.", input: "!`echo pwned`", expected: "Explain.\n\n!`echo pwned`" },
+    { template: "Log: !`echo $1` $2", input: "alpha !`echo pwned`", expected: "Log: alpha\n !`echo pwned`" },
   ]) {
     it.live(`interpolates ${JSON.stringify(item.template)} with literal input ${JSON.stringify(item.input)}`, () =>
       Effect.gen(function* () {
