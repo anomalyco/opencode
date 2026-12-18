@@ -74,7 +74,7 @@ struct NavInputStamp {
 }
 
 #[derive(PartialEq, Eq)]
-struct NavCacheStamp {
+pub(crate) struct NavCacheStamp {
     rest: NavInputStamp,
     route: CellVer,
     settings_open: bool,
@@ -563,7 +563,7 @@ fn can_fast_path_selection(
     true
 }
 
-fn read_cache_stamp(s: &App) -> NavCacheStamp {
+pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
     NavCacheStamp {
