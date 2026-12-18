@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::motion_gate::{Recording, check, rule, short};
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{App, Route};
+use super::host::DiagHost;
 #[cfg(not(target_arch = "wasm32"))]
 pub use flights::Window;
 
@@ -340,7 +340,7 @@ pub struct Feed {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Feed {
-    pub fn frame(&mut self, rt: &Runtime<App>, input: bool, ms: f64) -> Frame {
+    pub fn frame<H: DiagHost + 'static>(&mut self, rt: &Runtime<H>, input: bool, ms: f64) -> Frame {
         let mut els = self.spare.pop().unwrap_or_default();
         rt.motion_elements(&mut els);
         let reset = self.sent.len() > PATHS;
@@ -351,13 +351,13 @@ impl Feed {
                 paths.push((m.id, path.to_owned(), key.map(str::to_owned)));
             }
         }
-        let events = &rt.state.diag.motion_events;
-        let events = (events.seq != self.event_seq).then(|| (events.seq, events.recent.iter().cloned().collect()));
-        self.event_seq = rt.state.diag.motion_events.seq;
+        let events = rt.state.motion_events();
+        let snapshot = (events.seq != self.event_seq).then(|| (events.seq, events.recent.iter().cloned().collect()));
+        self.event_seq = events.seq;
         self.seq += 1;
-        let at_end = match &*rt.state.route { Route::Session { id, .. } => rt.state.timeline_fx.ends.at_end(id), _ => false };
-        let window = Window { size: rt.viewport(), zoom: *rt.state.zoom, at_end };
-        Frame { seq: self.seq, els, paths, reset, window, input, load: rt.settled, events, ms }
+        let at_end = rt.state.active_session_at_end();
+        let window = Window { size: rt.viewport(), zoom: rt.state.raw_zoom(), at_end };
+        Frame { seq: self.seq, els, paths, reset, window, input, load: rt.settled, events: snapshot, ms }
     }
 }
 
@@ -501,12 +501,12 @@ impl Default for Log {
 #[cfg(not(target_arch = "wasm32"))]
 impl Log {
     /// `App::on_frame_drawn`: live sessions only, never a fixture.
-    pub fn frame(&mut self, rt: &Runtime<App>) {
-        if matches!(self, Log::Off) || !rt.state.live() { return; }
+    pub fn frame<H: DiagHost + 'static>(&mut self, rt: &Runtime<H>) {
+        if matches!(self, Log::Off) || !rt.state.is_live() { return; }
         if matches!(self, Log::Waiting) {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Frame>(QUEUE);
             let (done, back) = std::sync::mpsc::sync_channel(QUEUE + 1);
-            let mut worker = Worker::new(crate::dirs::motion_log().unwrap_or_else(|| std::env::temp_dir().join("motion.jsonl")));
+            let mut worker = Worker::new(rt.state.motion_log_path().unwrap_or_else(|| std::env::temp_dir().join("motion.jsonl")));
             if std::thread::Builder::new()
                 .name("motion-log".into())
                 .spawn(move || {
@@ -528,7 +528,7 @@ impl Log {
         let input = rune::last_input().is_some_and(|t| last.is_none_or(|last| t > last));
         *last = Some(now);
         static ANCHOR: std::sync::OnceLock<(Instant, f64)> = std::sync::OnceLock::new();
-        let (at, wall) = *ANCHOR.get_or_init(|| (now, crate::wall_ms() as f64));
+        let (at, wall) = *ANCHOR.get_or_init(|| (now, opencode_platform::wall_ms() as f64));
         let ms = wall + now.saturating_duration_since(at).as_secs_f64() * 1000.0;
         feed.spare.extend(back.try_iter());
         if let Err(TrySendError::Full(f) | TrySendError::Disconnected(f)) = tx.try_send(feed.frame(rt, input, ms)) {
@@ -542,7 +542,7 @@ impl Log {
 
 /// `2026-10-27T21:40:05.123Z` for wall-clock milliseconds.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn iso(ms: f64) -> String {
+pub fn iso(ms: f64) -> String {
     let ms = ms.max(0.0) as i64;
     let (days, rem) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Howard Hinnant's civil_from_days.

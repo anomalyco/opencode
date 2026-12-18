@@ -1,6 +1,9 @@
 //! Modal drawer UI hosting [`rune::rewind::capture::viewer::CaptureViewer`] inside Desktop's
 //! standard `DialogSize::XLarge` preset (`opencode_ui::widgets::sized_modal`).
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+
 use opencode_i18n::t;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
@@ -14,17 +17,17 @@ use rune::{Cx, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
+use super::super::host::DiagHost;
 use super::machine::CaptureDrawerState;
 #[cfg(not(target_arch = "wasm32"))]
 use super::machine::OpenContent;
-use super::{CAPTURE_VIEWER, viewer_lens};
-use crate::App;
+use super::viewer_lens;
 
 const MONO_LABEL: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
 
 /// Renders the offline `.runecap` viewer modal when open, loading, or showing a load failure.
-pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
-    let slot = s.kernel.slots.get(&CAPTURE_VIEWER);
+pub fn layer<H: DiagHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let slot = s.viewer();
     let (source_label, body) = match &slot.state {
         CaptureDrawerState::Closed => return Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
@@ -37,7 +40,10 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
             Some(OpenContent::Failed {
                 source_label,
                 message,
-            }) => (source_label.as_str(), failed_body(p, source_label, message)),
+            }) => (
+                source_label.as_str(),
+                failed_body::<H>(p, source_label, message),
+            ),
         },
         #[cfg(not(target_arch = "wasm32"))]
         CaptureDrawerState::Loading(loading) => (
@@ -49,7 +55,7 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         }
         CaptureDrawerState::Failed(failed) => (
             failed.source_label.as_str(),
-            failed_body(p, &failed.source_label, &failed.message),
+            failed_body::<H>(p, &failed.source_label, &failed.message),
         ),
     };
 
@@ -58,7 +64,7 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .w_full()
         .h_full()
         .clip_rounded(12.0)
-        .child(header(p, source_label))
+        .child(header::<H>(p, source_label))
         .child(body);
     let card = col()
         .key("diag-viewer-card")
@@ -69,25 +75,27 @@ pub(super) fn layer(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         .radius(12.0)
         .fill(p.bg_base)
         .elevate(p.overlay)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| super::close(s, tx))
+        .modal_tx(true, |s: &mut H, tx: &mut Tx| super::close(s, tx))
         .child(inner);
 
     #[cfg(not(target_arch = "wasm32"))]
     let card = card
-        .on_drop_files(super::on_drop_files)
-        .accepts_drag(super::is_single_external_runecap_for);
+        .on_drop_files(|s: &mut H, paths: &[PathBuf], tx: &mut Tx| {
+            super::on_drop_files(s, paths, tx);
+        })
+        .accepts_drag(|s: &H, paths: &[PathBuf]| super::is_single_external_runecap_for(s, paths));
 
     sized_modal(
         "diag-capture-viewer",
         p,
         DialogSize::XLarge,
         Fit::Fixed,
-        dialog_window(cx, s.effective_zoom()),
+        dialog_window(cx, s.zoom()),
         card,
     )
 }
 
-fn header(p: &Pal, source_label: &str) -> El {
+fn header<H: DiagHost + 'static>(p: &Pal, source_label: &str) -> El {
     let mut bar = row()
         .key("diag-viewer-header")
         .w_full()
@@ -112,7 +120,7 @@ fn header(p: &Pal, source_label: &str) -> El {
     {
         let k = &kit(p);
         let open_btn = button(t!("rune.diagViewer.openAnother"), ButtonVariant::Ghost)
-            .on_press(|s: &mut App, tx: &mut Tx| super::open_picker(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| super::open_picker(s, tx))
             .build(k)
             .key("diag-viewer-open");
         bar = bar.child(open_btn);
@@ -126,12 +134,16 @@ fn header(p: &Pal, source_label: &str) -> El {
         .radius(6.0)
         .hover(p.hover)
         .focus_inset(p)
-        .on_press(|s: &mut App, tx: &mut Tx| super::close(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| super::close(s, tx))
         .child(icon(&DIALOG_CLOSE, 14.0).color(p.icon_muted));
     bar.child(close_btn)
 }
 
-fn viewer_body(s: &App, p: &Pal, viewer: &rune::rewind::capture::viewer::CaptureViewer) -> El {
+fn viewer_body<H: DiagHost + 'static>(
+    s: &H,
+    p: &Pal,
+    viewer: &rune::rewind::capture::viewer::CaptureViewer,
+) -> El {
     let mut body = col()
         .key("diag-viewer-body")
         .grow(1.0)
@@ -147,12 +159,12 @@ fn viewer_body(s: &App, p: &Pal, viewer: &rune::rewind::capture::viewer::Capture
             .shrink()
             .w_full()
             .min_h(0.0)
-            .child(viewer.view::<App>(viewer_lens)),
+            .child(viewer.view::<H>(viewer_lens)),
     )
 }
 
 fn zero_frames_notice(
-    s: &App,
+    s: &dyn DiagHost,
     p: &Pal,
     viewer: &rune::rewind::capture::viewer::CaptureViewer,
 ) -> Option<El> {
@@ -161,7 +173,7 @@ fn zero_frames_notice(
         return None;
     }
     let nodes = loaded.analysis.runecap().semantic.nodes.len();
-    let message = if !s.settings.record_glitches {
+    let message = if !s.record_glitches() {
         t!("rune.diagViewer.zeroFramesRewindOff", nodes = nodes)
     } else {
         t!("rune.diagViewer.zeroFramesRecorded", nodes = nodes)
@@ -217,7 +229,7 @@ fn loading_body(p: &Pal, source_label: &str) -> El {
     body
 }
 
-fn failed_body(p: &Pal, source_label: &str, message: &str) -> El {
+fn failed_body<H: DiagHost + 'static>(p: &Pal, source_label: &str, message: &str) -> El {
     let k = &kit(p);
     let mut actions = row()
         .key("diag-viewer-failed-actions")
@@ -228,14 +240,14 @@ fn failed_body(p: &Pal, source_label: &str, message: &str) -> El {
     {
         actions = actions.child(
             button(t!("rune.diagViewer.openAnother"), ButtonVariant::Submit)
-                .on_press(|s: &mut App, tx: &mut Tx| super::open_picker(s, tx))
+                .on_press(|s: &mut H, tx: &mut Tx| super::open_picker(s, tx))
                 .build(k)
                 .key("diag-viewer-retry-open"),
         );
     }
     actions = actions.child(
         button(t!("common.close"), ButtonVariant::Ghost)
-            .on_press(|s: &mut App, tx: &mut Tx| super::close(s, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| super::close(s, tx))
             .build(k)
             .key("diag-viewer-failed-close"),
     );
