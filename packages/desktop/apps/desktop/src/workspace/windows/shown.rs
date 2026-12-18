@@ -314,6 +314,39 @@ pub(crate) fn session_window(
     })
 }
 
+/// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn window_shows_session(
+    _window_id: &str,
+    _server: &opencode_kit::servers::ServerKey,
+    _session_id: &str,
+) -> bool {
+    false
+}
+
+/// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn window_shows_session(
+    window_id: &str,
+    server: &opencode_kit::servers::ServerKey,
+    session_id: &str,
+) -> bool {
+    let matches_server =
+        |srv: &opencode_kit::servers::ServerKey| runtime::same_peer_key(srv, server);
+    OPEN.with(|o| {
+        o.borrow().iter().any(|w| {
+            w.id == window_id
+                && w.life.saved()
+                && (w
+                    .active_session
+                    .as_ref()
+                    .is_some_and(|(srv, sid)| matches_server(srv) && sid == session_id)
+                    || w.shown.iter().any(|(srv, sid)| matches_server(srv) && sid == session_id))
+        })
+    })
+}
+
 /// Every server key whose tab or active route in any live window currently shows `session`.
 #[cfg(target_arch = "wasm32")]
 #[inline]

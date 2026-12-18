@@ -58,6 +58,8 @@ pub struct Note {
     pub title: &'static str,
     pub body: String,
     pub session: String,
+    /// Original asking child session when `session` collapsed to its parent/root tab.
+    pub route_session: Option<String>,
     /// What its buttons answer ([`actions`]): a permission's decisions or a question's answers.
     pub ask: Option<actions::Ask>,
     /// The window that posted it, which its buttons' answers go to.
@@ -598,7 +600,8 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
         if host.is_live() {
             host.activate_window(queued.click.activation_token());
         }
-        host.open_session_from_notification(&server, &session, tx);
+        let open_id = queued.click.get("route_session").filter(|rs| !rs.is_empty() && *rs != session && host.shows_session_on(&server, rs)).unwrap_or(session.as_str());
+        host.open_session_from_notification(&server, open_id, tx);
         opened = true;
     }
     if waiting {
@@ -643,24 +646,14 @@ impl Sink for System {
     }
 
     fn post(&mut self, note: &Note, server: &str) {
-        let n = rune_notify::Notification::new(&note.id, note.title)
-            .body(&note.body)
-            .info("session", &note.session)
-            .info("server", server)
-            .info("window", &note.window);
-        // Only an ask decorates the builder, so move it in place instead of cloning it eagerly.
-        let n = match note.ask.as_ref() {
-            Some(ask) => actions::buttons(n, ask),
-            None => n,
-        };
+        let n = actions::build_notification(note, server);
         let posted = rune_notify::post(&n);
         #[cfg(target_arch = "wasm32")]
         if !posted && let Some((fallback, _)) = WEB_FALLBACK.get() {
-            let info = [
-                ("session", note.session.as_str()),
-                ("server", server),
-                ("window", note.window.as_str()),
-            ];
+            let mut info = vec![("session", note.session.as_str()), ("server", server), ("window", note.window.as_str())];
+            if let Some(rs) = note.route_session.as_deref().filter(|s| !s.is_empty() && *s != note.session) {
+                info.push(("route_session", rs));
+            }
             let _ = fallback(&note.id, note.title, &note.body, &info);
         }
         #[cfg(not(target_arch = "wasm32"))]

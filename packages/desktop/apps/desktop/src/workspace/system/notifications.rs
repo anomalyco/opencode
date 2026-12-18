@@ -102,14 +102,28 @@ impl NotificationsHost for App {
         &self,
         server: &ServerKey,
         session_id: &str,
+        fallback_root: Option<&str>,
         posting_window: Option<&str>,
     ) -> Option<String> {
         if session_id.is_empty() {
             return None;
         }
         crate::windows::sync_shown(self);
-        let root = self.root_session_on(server, session_id);
-        crate::windows::session_window(server, session_id, &root, posting_window)
+        let resolved = self.root_session_on(server, session_id);
+        let root = if resolved != session_id {
+            resolved.as_str()
+        } else {
+            fallback_root.unwrap_or(session_id)
+        };
+        crate::windows::session_window(server, session_id, root, posting_window)
+    }
+
+    fn shows_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
+        if session_id.is_empty() {
+            return false;
+        }
+        crate::windows::sync_shown(self);
+        crate::windows::window_shows_session(&self.window.id, server, session_id)
     }
 
     fn wake_window_for_notifications(&self, window_id: &str) -> bool {
@@ -276,7 +290,23 @@ impl NotificationsHost for App {
                 }
             }
         }
-        #[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = token;
+            match crate::windows::handle(&self.window.id) {
+                Some(handle) if crate::windows::any_other_live_window(&self.window.id) => {
+                    if !revealed {
+                        handle.open();
+                    }
+                    handle.focus();
+                }
+                // With one live window, `bring_to_front` targets it unambiguously and keeps
+                // `AttachThreadInput` / topmost recovery; multi-window needs a per-HWND helper.
+                Some(_) | None if !revealed => rune_notify::bring_to_front(),
+                Some(_) | None => {}
+            }
+        }
+        #[cfg(all(not(target_os = "linux"), not(target_os = "windows"), not(target_arch = "wasm32")))]
         {
             let _ = token;
             match crate::windows::handle(&self.window.id) {

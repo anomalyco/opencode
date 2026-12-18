@@ -186,6 +186,35 @@ pub(crate) fn push_queued(queued: QueuedClick) {
     HAS_CLICKS.store(true, Ordering::Release);
 }
 
+/// Builds the outgoing `rune_notify::Notification` for `note`, including `route_session` when a
+/// subagent/child request fell back to posting under its parent/root session.
+pub(crate) fn build_notification(note: &crate::Note, server: &str) -> rune_notify::Notification {
+    let n = rune_notify::Notification::new(&note.id, note.title)
+        .body(&note.body)
+        .info("session", &note.session)
+        .info("server", server)
+        .info("window", &note.window);
+    let n = match note.route_session.as_deref() {
+        Some(rs) if !rs.is_empty() && rs != note.session => n.info("route_session", rs),
+        _ => n,
+    };
+    match note.ask.as_ref() {
+        Some(ask) => buttons(n, ask),
+        None => n,
+    }
+}
+
+fn click_route_session(c: &rune_notify::Click) -> Option<(&str, Option<&str>)> {
+    let session = c.get("session").filter(|s| !s.is_empty());
+    let route = c.get("route_session").filter(|s| !s.is_empty());
+    match (route, session) {
+        (Some(rs), Some(s)) if rs != s => Some((rs, Some(s))),
+        (Some(rs), _) => Some((rs, None)),
+        (None, Some(s)) => Some((s, None)),
+        (None, None) => None,
+    }
+}
+
 fn resolve_click_target(
     host: &dyn NotificationsHost,
     own_base: Option<&str>,
@@ -204,15 +233,17 @@ fn resolve_click_target(
     if kind == Some("extension") {
         return posting.filter(|w| !orphan(w)).map(str::to_owned);
     }
-    let session = c.get("session").filter(|s| !s.is_empty());
+    let route = click_route_session(c);
     if kind == Some("plugin") {
         let has_window_cb = c.get("callback_id").is_some_and(|cb| cb.starts_with("w:"));
         if has_window_cb && let Some(w) = posting.filter(|w| !orphan(w)) {
             return Some(w.to_owned());
         }
-        if let Some(session) = session {
+        if let Some((session, fallback_root)) = route {
             let server = crate::click_server(own_base, c.get("server").unwrap_or(""));
-            if let Some(target) = host.preferred_window_for_session(&server, session, posting) {
+            if let Some(target) =
+                host.preferred_window_for_session(&server, session, fallback_root, posting)
+            {
                 return Some(target);
             }
         }
@@ -226,9 +257,11 @@ fn resolve_click_target(
     {
         return Some(w.to_owned());
     }
-    if let Some(session) = session {
+    if let Some((session, fallback_root)) = route {
         let server = crate::click_server(own_base, c.get("server").unwrap_or(""));
-        if let Some(target) = host.preferred_window_for_session(&server, session, posting) {
+        if let Some(target) =
+            host.preferred_window_for_session(&server, session, fallback_root, posting)
+        {
             return Some(target);
         }
     }
@@ -236,22 +269,27 @@ fn resolve_click_target(
 }
 
 /// The queued clicks routed to this window, plus deduplicated target window ids newly deferred to
-/// another window (caller must wake them after dropping `CLICKS`).
+/// another window (caller must wake them). `CLICKS` is released before invoking any host callback
+/// and reacquired only to prepend deferred clicks ahead of newly arrived ones (preserving FIFO).
 pub(crate) fn take_queued(host: &dyn NotificationsHost) -> (Vec<QueuedClick>, Vec<String>) {
     if !has_queued_clicks() {
         return (Vec::new(), Vec::new());
     }
+    let pending = {
+        let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+        if all.is_empty() {
+            HAS_CLICKS.store(false, Ordering::Relaxed);
+            return (Vec::new(), Vec::new());
+        }
+        HAS_CLICKS.store(false, Ordering::Relaxed);
+        std::mem::take(&mut *all)
+    };
     let own_base = host.own_server_base();
     let window_id = host.window_id();
-    let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
-    if all.is_empty() {
-        HAS_CLICKS.store(false, Ordering::Relaxed);
-        return (Vec::new(), Vec::new());
-    }
     let mut taken = Vec::new();
     let mut kept = Vec::new();
     let mut wake: Vec<String> = Vec::new();
-    for mut q in std::mem::take(&mut *all) {
+    for mut q in pending {
         let prev_target = q.route.window().map(str::to_owned);
         let resolved = resolve_click_target(host, own_base.as_deref(), &mut q);
         let mine = match resolved.as_deref() {
@@ -277,9 +315,16 @@ pub(crate) fn take_queued(host: &dyn NotificationsHost) -> (Vec<QueuedClick>, Ve
         }
         kept.push(q);
     }
-    *all = kept;
-    if all.is_empty() {
-        HAS_CLICKS.store(false, Ordering::Relaxed);
+    if !kept.is_empty() {
+        let mut all = CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+        if all.is_empty() {
+            *all = kept;
+        } else {
+            let newly_arrived = std::mem::take(&mut *all);
+            kept.extend(newly_arrived);
+            *all = kept;
+        }
+        HAS_CLICKS.store(true, Ordering::Release);
     }
     (taken, wake)
 }
@@ -310,7 +355,9 @@ pub(crate) fn reroute_open(
         return Some(queued);
     }
     let posting = queued.click.get("window").filter(|w| !w.is_empty());
-    if let Some(target) = host.preferred_window_for_session(server, session, posting)
+    let (lookup, fallback_root) = click_route_session(&queued.click).unwrap_or((session, None));
+    if let Some(target) =
+        host.preferred_window_for_session(server, lookup, fallback_root, posting)
         && target != host.window_id()
     {
         let mut forwarded = queued;

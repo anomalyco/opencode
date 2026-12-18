@@ -13,7 +13,9 @@ use std::cell::RefCell;
 use std::sync::mpsc::Receiver;
 
 use opencode_kit::client::{Incoming, Request, Write};
-use rune::{AppHandle, WindowHandle};
+use rune::AppHandle;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::WindowHandle;
 
 use crate::App;
 
@@ -51,7 +53,7 @@ pub use shown::{
 };
 pub(crate) use shown::{
     any_other_live_window, any_other_window_page_work_in_flight, any_window_settings_open,
-    other_windows_all_shown, other_windows_all_shown_scoped, other_windows_use_server, session_shown_servers, session_window,
+    other_windows_all_shown, other_windows_all_shown_scoped, other_windows_use_server, session_shown_servers, session_window, window_shows_session,
 };
 
 /// Persistent frame key and window id for the singleton popped-out Settings window

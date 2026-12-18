@@ -49,18 +49,7 @@ pub fn post_plugin_os(host: &mut dyn NotificationsHost, notice: &PluginNotice<'_
     if !host.notifier().shows() {
         return false;
     }
-    let owner_window = host.window_id().to_owned();
-    let has_window_cb = notice.callback_id.is_some_and(|cb| cb.starts_with("w:"));
-    let window = if !has_window_cb
-        && let Some(session) = notice.session.filter(|s| !s.is_empty())
-    {
-        let own_base = host.own_server_base();
-        let server = crate::click_server(own_base.as_deref(), notice.server);
-        let posting = (!owner_window.is_empty()).then_some(owner_window.as_str());
-        host.preferred_window_for_session(&server, session, posting).unwrap_or_else(|| owner_window.clone())
-    } else {
-        owner_window.clone()
-    };
+    let window = host.window_id().to_owned();
     let SinkState::Ready(sink) = &mut host.notifier_mut().state else {
         return false;
     };
@@ -103,7 +92,7 @@ pub fn post_plugin_os(host: &mut dyn NotificationsHost, notice: &PluginNotice<'_
         }
         let posted = sink.post_raw(&os_id, &title, &body, &info);
         if posted {
-            c.plugin_shown.push_back((os_id, notice.plugin_id.to_owned(), owner_window.clone()));
+            c.plugin_shown.push_back((os_id, notice.plugin_id.to_owned(), window.clone()));
         }
         posted
     })
