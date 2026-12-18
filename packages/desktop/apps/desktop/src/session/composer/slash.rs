@@ -271,12 +271,12 @@ impl App {
             return;
         }
         let input = opencode_kit::quote::model_text(body, &quotes);
-        if crate::plugin_host::run_slash(self, "btw.ask", &input, tx) {
-            let slot = self.kernel.slots.get_mut(&crate::quote::QUOTE);
+        crate::plugin_host::run_slash_then(self, "btw.ask", &input, tx, move |app| {
+            let slot = app.kernel.slots.get_mut(&crate::quote::QUOTE);
             for key in keys {
                 slot.remove(key);
             }
-        }
+        });
     }
 
     pub fn slash_query(&self) -> Option<String> {

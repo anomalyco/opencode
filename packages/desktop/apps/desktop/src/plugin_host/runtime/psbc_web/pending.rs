@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::App;
-use crate::plugin_host::commands::Cmd;
+use crate::plugin_host::commands::{Cmd, SlashRun};
 use crate::plugin_host::{Life, Tier};
 use crate::servers::runtime::same_peer_key;
 
@@ -59,6 +59,7 @@ pub(super) enum PendingAction {
         slash_raw: Option<String>,
         session_scoped: bool,
         origin: OriginContext,
+        on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
     },
     MenuItem {
         key: String,
@@ -411,6 +412,7 @@ pub(crate) fn queue_command_if_loading(
     known: Option<CommandWakeMeta>,
     id: &str,
     input: Option<&str>,
+    on_ran: &mut Option<Box<dyn FnOnce(&mut App) + 'static>>,
 ) -> bool {
     let (plugin, mut session_scoped, slash_name) = match known {
         Some(m) => (m.owner, m.session_scoped, m.slash_name),
@@ -439,8 +441,16 @@ pub(crate) fn queue_command_if_loading(
         slash_raw,
         session_scoped,
         origin: OriginContext::capture(app),
+        on_ran: on_ran.take(),
     };
-    enqueue_for_loading(app, &plugin, action).is_none()
+    match enqueue_for_loading(app, &plugin, action) {
+        None => true,
+        Some(PendingAction::Command { on_ran: returned, .. }) => {
+            *on_ran = returned;
+            false
+        }
+        Some(_) => false,
+    }
 }
 
 /// Resolves the dormant owner of menu item `key` before `wake_owners` clears its recorded contribs.
@@ -605,7 +615,7 @@ pub(super) fn replay_actions(
             return;
         }
         match action {
-            PendingAction::Command { id, input, slash_raw, session_scoped, origin } => {
+            PendingAction::Command { id, input, slash_raw, session_scoped, origin, on_ran } => {
                 if session_scoped && !origin.matches(app) {
                     if let Some(raw) = slash_raw {
                         restore_or_notify_slash(
@@ -618,8 +628,16 @@ pub(super) fn replay_actions(
                     }
                     continue;
                 }
-                let ran = crate::plugin_host::bridge::commands::run(app, &id, input.as_deref(), tx);
-                if !ran && let Some(raw) = slash_raw {
+                let outcome = crate::plugin_host::bridge::commands::run_with_on_ran(
+                    app,
+                    &id,
+                    input.as_deref(),
+                    tx,
+                    on_ran,
+                );
+                if matches!(outcome, SlashRun::Failed | SlashRun::NotHandled)
+                    && let Some(raw) = slash_raw
+                {
                     restore_or_notify_slash(
                         app,
                         &id,
