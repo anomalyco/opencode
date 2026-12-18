@@ -101,6 +101,15 @@ impl Marks {
         self.by_row.is_empty()
     }
 
+    /// Row ID of the current OSC 133 prompt while idle (between `133;A` and `133;C`).
+    #[inline]
+    pub(crate) fn idle_prompt_row(&self) -> Option<u128> {
+        match self.prompt {
+            PromptState::Active { row, started: None } => Some(row),
+            _ => None,
+        }
+    }
+
     /// The end of the next OSC 133 sequence in `bytes` (past its terminator) and its body.
     pub(crate) fn next(&mut self, bytes: &[u8]) -> Option<(usize, Vec<u8>)> {
         self.scan.next(bytes)

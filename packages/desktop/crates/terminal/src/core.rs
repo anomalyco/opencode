@@ -330,37 +330,90 @@ impl VtCore {
         self.term.compress_incremental()
     }
 
-    /// Row IDs currently visible in the viewport (used to preserve surviving screen marks on ED 3).
+    /// Active viewport `(cursor_y, rows, keep_from)` after snapping to the bottom of the primary
+    /// screen, where `keep_from <= cursor_y` is the first row to keep (the idle OSC 133 prompt
+    /// start when still in view, otherwise `cursor_y` itself).
     #[cold]
     #[inline(never)]
-    fn viewport_row_ids(&mut self) -> Vec<u128> {
+    fn clear_anchor(&mut self) -> Option<(u16, u16, u16)> {
+        let prompt_id = self.marks.idle_prompt_row();
         let mut frame = self.render.update(&self.term);
-        let mut rows = frame.rows_iter();
-        let mut ids = Vec::new();
-        while let Some(row) = rows.next_row() {
-            ids.push(row.id_and_dirty().0);
+        let meta = frame.meta();
+        if !meta.cursor.viewport_has_value || meta.rows == 0 || meta.cursor.viewport_y >= meta.rows {
+            return None;
         }
-        ids
+        let cursor_y = meta.cursor.viewport_y;
+        let mut keep_from = cursor_y;
+        if let Some(target_id) = prompt_id {
+            let mut rows = frame.rows_iter();
+            let mut row_idx = 0u16;
+            while row_idx <= cursor_y
+                && let Some(row) = rows.next_row()
+            {
+                if row.id_and_dirty().0 == target_id {
+                    keep_from = row_idx;
+                    break;
+                }
+                row_idx = row_idx.saturating_add(1);
+            }
+        }
+        Some((cursor_y, meta.rows, keep_from))
     }
 
-    /// Clears scrollback (`ED 3`), and when on the primary screen resets the high-water byte cap
-    /// back to the current pane size and drops cleared scrollback OSC 133 marks while preserving
-    /// the in-flight prompt and surviving visible screen marks.
-    pub(crate) fn clear_scrollback(&mut self) {
-        let alt_screen = self.term.is_alt_screen();
-        self.feed(b"\x1b[3J");
-        if !alt_screen {
-            let size = self.cb().size;
-            let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
-            if target != self.scrollback_max_bytes {
-                self.scrollback_max_bytes = target;
-                self.term.set_scrollback_max_bytes(target);
-            }
-            if !self.marks.is_empty() {
-                let visible_ids = self.viewport_row_ids();
-                self.marks.clear_history(&visible_ids);
+    /// Clears the visible primary screen (moving the active prompt or cursor row to the top so
+    /// shells keep their prompt and cursor column) and all scrollback (`ED 3`), resets the
+    /// high-water scrollback byte cap back to the current pane size, and drops finished OSC 133
+    /// command marks. No-op on the alternate screen so full-screen programs remain intact.
+    pub(crate) fn clear_screen(&mut self) {
+        use std::fmt::Write as _;
+
+        if self.term.is_alt_screen() {
+            return;
+        }
+        if self.has_selection {
+            self.select(crate::types::SelectionOp::Clear);
+        }
+        self.term.scroll_viewport(ScrollOp::Bottom);
+        let mut seq = String::with_capacity(48);
+        if let Some((cursor_y, rows, keep_from)) = self.clear_anchor() {
+            let new_y = cursor_y.saturating_sub(keep_from);
+            let erase_below = new_y.saturating_add(1) < rows;
+            if keep_from > 0 || erase_below {
+                // Save cursor and SGR (`DECSC`), reset SGR so `SU` and `ED 0` fill with the
+                // default background, shift `keep_from..` to row 0, erase strictly below the
+                // cursor row (preserving text right of the cursor on the active line), then
+                // restore cursor and SGR (`DECRC`) and move up by the exact number of scrolled rows.
+                seq.push_str("\x1b7\x1b[m");
+                if keep_from > 0 {
+                    write!(&mut seq, "\x1b[{keep_from}S").ok();
+                }
+                if erase_below {
+                    if keep_from > 0 {
+                        write!(&mut seq, "\x1b[{keep_from}A").ok();
+                    }
+                    seq.push_str("\x1b[1B\x1b[1G\x1b[0J");
+                }
+                seq.push_str("\x1b8");
+                if keep_from > 0 {
+                    write!(&mut seq, "\x1b[{keep_from}A").ok();
+                }
             }
         }
+        seq.push_str("\x1b[3J");
+        // Feed directly to Ghostty without scanning for OSC 133 so any in-flight sequence from
+        // PTY output stays undisturbed.
+        self.written = self.written.saturating_add(seq.len() as u64);
+        self.feed_vt(seq.as_bytes());
+        let size = self.cb().size;
+        let target = scrollback_max_bytes(self.scrollback_lines, size.columns, size.rows);
+        if target != self.scrollback_max_bytes {
+            self.scrollback_max_bytes = target;
+            self.term.set_scrollback_max_bytes(target);
+        }
+        if !self.marks.is_empty() {
+            self.marks.clear_history(&[]);
+        }
+        self.last_viewport_rows.clear();
         self.trim_row_cache();
     }
 
