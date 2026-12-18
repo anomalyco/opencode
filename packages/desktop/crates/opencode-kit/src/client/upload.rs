@@ -103,29 +103,20 @@ impl Server {
             encode_component(directory),
             encode_component(&target)
         );
-        #[cfg(not(target_arch = "wasm32"))]
-        let agent = {
-            let cfg = net_trust::agent_config_for(&self.base)
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
-                .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
-                .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT));
-            let built = if super::http::loopback(&self.base) {
-                cfg.proxy(None).build()
-            } else {
-                cfg.build()
-            };
-            net_trust::build_agent(built)
-        };
-        #[cfg(target_arch = "wasm32")]
         let agent = self.agent();
         #[cfg(target_arch = "wasm32")]
         let timeout = Some(UPLOAD_RESPONSE_TIMEOUT);
         #[cfg(not(target_arch = "wasm32"))]
         let timeout = None;
-        let req = self
-            .dress(agent.post(self.endpoint_url(&path)), &[], timeout)
+        let req = self.dress(agent.post(self.endpoint_url(&path)), &[], timeout);
+        #[cfg(not(target_arch = "wasm32"))]
+        let req = req
+            .config()
+            .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
+            .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT))
+            .build();
+        let req = req
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let mut reader = Progress { body, sent: 0, report: sent, stopped: false };

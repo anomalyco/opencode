@@ -23,7 +23,9 @@ pub enum FlagsOutcome {
     Loaded { canonical: Option<String>, flags: std::collections::BTreeMap<String, bool> },
     /// Older server answered 404/405/501 without `LocationNotFoundError`: every flag is off.
     Unsupported,
-    /// Transient transport/5xx/malformed/location error: caller should retry rather than cache empty.
+    /// Directory is absent on the server (404 `LocationNotFoundError`): park without backoff polling.
+    LocationNotFound,
+    /// Transient transport/5xx/malformed error: caller should retry rather than cache empty.
     Failed,
 }
 
