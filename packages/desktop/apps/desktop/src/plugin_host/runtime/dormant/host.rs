@@ -199,7 +199,6 @@ pub(crate) struct AppHalfFlags {
     pub(crate) mcp_busy: bool,
     pub(crate) has_menubar: bool,
     pub(crate) has_source: bool,
-    pub(crate) io_busy: bool,
 }
 
 /// Loaded-state projection of a session's transcript for code-block scan gating.
@@ -325,6 +324,7 @@ pub(crate) enum HostQuery<'a> {
     ThemeOwnedBy(&'a str),
     AppHalfHasRunning,
     AppHalfInFlightAsync(&'a str),
+    AppHalfIoBusy(&'a str),
     AllowQuiesce,
     MetricsFlagEnabled,
     SidecarHasPendingWork,
@@ -404,7 +404,6 @@ pub(crate) enum ReadSideEffect {
 
 /// Void host mutations invoked through `&mut dyn PluginDormancyHost`.
 pub(crate) enum DormancyAction<'a> {
-    EnsureRecordsRead,
     WriteRecords { json: String, forget_old_file: bool },
     #[cfg(target_arch = "wasm32")]
     MergeFreshRecords,
@@ -440,6 +439,7 @@ pub(crate) trait PluginDormancyHost {
     fn asked(&self, mode: ReadMode) -> &RefCell<Vec<(String, Wait)>>;
     fn records(&self, mode: ReadMode) -> &Records;
     fn records_mut(&mut self) -> &mut Records;
+    fn ensure_records_mut(&mut self) -> &mut Records;
     fn catch_up_mut(&mut self) -> &mut BTreeMap<String, Vec<ServerEvent>>;
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8>;
     fn warmth_untracked(&self) -> WarmthRefs<'_>;
@@ -456,7 +456,7 @@ pub(crate) trait PluginDormancyHost {
     fn plugin_slot(&self, index: usize, mode: ReadMode) -> PluginSlot<'_>;
     fn find_plugin(&self, id: &str, mode: ReadMode) -> Option<usize>;
     fn plugin_record_hash(&self, index: usize, mode: ReadMode) -> Option<String>;
-    fn deferred_at(&self, index: usize, mode: ReadMode) -> DeferredPlugin<'_>;
+    fn any_deferred(&self, mode: ReadMode, pred: &mut dyn FnMut(DeferredPlugin<'_>) -> bool) -> bool;
     fn with_contribs(
         &self,
         target: ContribsTarget<'_>,

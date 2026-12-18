@@ -402,6 +402,7 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::ThemeOwnedBy(id) => app.settings.theme.strip_prefix(id).is_some_and(|r| r.starts_with(':')),
         Q::AppHalfHasRunning => app_half::has_running(),
         Q::AppHalfInFlightAsync(id) => app_half::each(|a| (&*a.half.id == id).then(|| a.half.has_in_flight_async())).into_iter().any(|b| b),
+        Q::AppHalfIoBusy(id) => app_half::each(|a| (&*a.half.id == id).then(|| half_io_busy(&a.half))).into_iter().any(|b| b),
         Q::AllowQuiesce => allow_quiesce(),
         Q::MetricsFlagEnabled => lifecycle::metrics_flag_enabled(),
         Q::SidecarHasPendingWork => sidecar::has_pending_work(app),
@@ -421,6 +422,12 @@ impl PluginDormancyHost for App {
     fn asked(&self, mode: ReadMode) -> &RefCell<Vec<(String, Wait)>> { &plugins_ref(self, mode).dormant.asked }
     fn records(&self, mode: ReadMode) -> &Records { &plugins_ref(self, mode).dormant.records }
     fn records_mut(&mut self) -> &mut Records { &mut self.plugins.dormant.records }
+
+    fn ensure_records_mut(&mut self) -> &mut Records {
+        let d = &mut self.plugins.dormant;
+        d.ensure_read();
+        &mut d.records
+    }
     fn catch_up_mut(&mut self) -> &mut BTreeMap<String, Vec<ServerEvent>> { &mut self.plugins.dormant.catch_up }
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8> { &mut self.plugins.dormant.watchdog_retries }
     fn idle_wake_untracked(&self) -> &DormantWake { &plugins_untracked(self).dormant.idle_wake }
@@ -501,9 +508,8 @@ impl PluginDormancyHost for App {
         sources::files_hash(&p.manifest.id, &p.origin, p.tier)
     }
 
-    fn deferred_at(&self, index: usize, mode: ReadMode) -> DeferredPlugin<'_> {
-        let f = &plugins_ref(self, mode).boot.later()[index];
-        DeferredPlugin { id: f.manifest.id.as_str(), tier: f.tier }
+    fn any_deferred(&self, mode: ReadMode, pred: &mut dyn FnMut(DeferredPlugin<'_>) -> bool) -> bool {
+        plugins_ref(self, mode).boot.later().iter().any(|f| pred(DeferredPlugin { id: f.manifest.id.as_str(), tier: f.tier }))
     }
 
     fn with_contribs(&self, target: ContribsTarget<'_>, mode: ReadMode, f: &mut dyn FnMut(&Contribs) -> bool) -> bool {
@@ -534,7 +540,7 @@ impl PluginDormancyHost for App {
                 #[cfg(not(target_os = "macos"))]
                 let has_menubar = false;
                 drop(c);
-                AppHalfFlags { mcp_busy: mcp_tools_busy(plugins, &a.half), has_menubar, has_source, io_busy: half_io_busy(&a.half) }
+                AppHalfFlags { mcp_busy: mcp_tools_busy(plugins, &a.half), has_menubar, has_source }
             })
         })
     }
@@ -645,7 +651,6 @@ impl PluginDormancyHost for App {
 
     fn run(&mut self, action: A<'_>) {
         match action {
-            A::EnsureRecordsRead => self.plugins.dormant.ensure_read(),
             A::WriteRecords { json, forget_old_file } => {
                 crate::storage::set(super::RECORDS.0, super::RECORDS.1, json);
                 if forget_old_file { super::forget_old_file(); }

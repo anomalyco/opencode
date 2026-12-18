@@ -6,7 +6,7 @@ use opencode_plugin_runtime::dormant::{Record, Wait};
 use opencode_plugin_spec::ServerState;
 
 use super::super::dormant::host::{
-    ContribsTarget, DormancyAction, HostQuery, HostText, HostU64, PluginDormancyHost, PluginLife,
+    ContribsTarget, DormancyAction, HostQuery, HostText, PluginDormancyHost, PluginLife,
     ReadMode, SettingsPage,
 };
 
@@ -75,12 +75,13 @@ pub(super) fn app_half_busy(host: &dyn PluginDormancyHost, id: &str) -> bool {
     if host.query(HostQuery::AnyOtherLiveWindow) {
         return true;
     }
-    host.app_half_entries(id).into_iter().any(|flags| {
-        flags.mcp_busy
-            || flags.has_menubar
-            || (flags.has_source && source_active(host, id))
-            || flags.io_busy
-    })
+    let entries = host.app_half_entries(id);
+    if entries.is_empty() {
+        return false;
+    }
+    entries.into_iter().any(|flags| {
+        flags.mcp_busy || flags.has_menubar || (flags.has_source && source_active(host, id))
+    }) || host.query(HostQuery::AppHalfIoBusy(id))
 }
 
 /// When no sibling window remains, stops any running bundled `app_half` whose `window_half` is
@@ -116,9 +117,8 @@ pub(super) fn reclaim_orphaned_app_halves(host: &mut dyn PluginDormancyHost) -> 
 /// or waking window half needs it; future window-half wakes compile on demand from `Sources`.
 pub(super) fn evict_idle_app_half_compiled(host: &dyn PluginDormancyHost) -> bool {
     let asked = host.asked(ReadMode::Untracked).borrow();
-    let deferred_len = host.scalar(HostU64::DeferredLen(ReadMode::Untracked)) as usize;
     host.evict_app_half_compiled(&|id| {
-        (0..deferred_len).any(|i| host.deferred_at(i, ReadMode::Untracked).id == id)
+        host.any_deferred(ReadMode::Untracked, &mut |f| f.id == id)
             || host.find_plugin(id, ReadMode::Untracked).is_some_and(|i| {
                 matches!(
                     host.plugin_slot(i, ReadMode::Untracked).life,

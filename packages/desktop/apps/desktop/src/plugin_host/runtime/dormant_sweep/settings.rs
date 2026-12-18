@@ -148,17 +148,15 @@ pub(in super::super) fn has_shown_dormant_settings(host: &dyn PluginDormancyHost
     if (0..count).any(|i| is_retryable_watchdog_plugin(host, i, page)) {
         return true;
     }
-    if host.query(HostQuery::StorageReady) {
-        let deferred_len = host.scalar(HostU64::DeferredLen(ReadMode::Untracked)) as usize;
-        if deferred_len > 0 {
-            let kinds = later_kinds_for_page(page);
-            if (0..deferred_len).any(|i| {
-                let f = host.deferred_at(i, ReadMode::Untracked);
-                let contrib_kinds = host.source_contributions(f.id);
-                f.tier != Tier::Bundled || kinds.iter().any(|k| contrib_kinds.contains(k))
-            }) {
-                return true;
-            }
+    if host.query(HostQuery::StorageReady)
+        && host.scalar(HostU64::DeferredLen(ReadMode::Untracked)) > 0
+    {
+        let kinds = later_kinds_for_page(page);
+        if host.any_deferred(ReadMode::Untracked, &mut |f| {
+            let contrib_kinds = host.source_contributions(f.id);
+            f.tier != Tier::Bundled || kinds.iter().any(|k| contrib_kinds.contains(k))
+        }) {
+            return true;
         }
     }
     false

@@ -69,8 +69,8 @@ pub(in super::super) fn kept_record<'a>(host: &'a dyn PluginDormancyHost, mode: 
 
 /// Ensures records are loaded and returns a clone of `id`'s record for `hash` in the active locale.
 pub(in super::super) fn record_for(host: &mut dyn PluginDormancyHost, id: &str, hash: &str) -> Option<Record> {
-    host.run(A::EnsureRecordsRead);
-    kept_record(host, ReadMode::Tracked, id, hash).cloned()
+    let locale = opencode_i18n::locale().id();
+    host.ensure_records_mut().get(id).filter(|r| r.hash == hash && r.locale == locale).cloned()
 }
 
 /// Notes what plugin `i` contributed as it started, for its next launch's record.
@@ -78,8 +78,7 @@ pub(super) fn note_started(host: &mut dyn PluginDormancyHost, i: usize) {
     let Some((id, record)) = host.build_started_record(i) else { return };
     let now = host.clock_secs(HostClock::Window);
     host.warmth_untracked().note_started(&id, now);
-    host.run(A::EnsureRecordsRead);
-    let _ = host.records_mut().step(RecordsEvent::Note { id, record });
+    let _ = host.ensure_records_mut().step(RecordsEvent::Note { id, record });
 }
 
 /// Writes the records back when changed (the storage writer commits off the app thread).
@@ -341,7 +340,8 @@ pub(super) fn wake_for_route(host: &mut dyn PluginDormancyHost, session: &str) {
         dormant_sweep::note_in_use(host, "goal");
     }
     host.run(A::AdoptLaterForSession(session));
-    let _ = wake_ids(host, for_session(host, session, false));
+    let ids = for_session(host, session, false);
+    let _ = wake_ids(host, ids);
 }
 
 /// A session row was hovered or highlighted: queues what its screen draws at `Wait::Next`.
