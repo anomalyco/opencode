@@ -24,6 +24,7 @@ import { LocationServiceMap } from "../location-service-map.js"
 import { Model } from "../model.js"
 import { Mcp } from "../mcp/index.js"
 import { Session } from "../session.js"
+import { SessionQuickReply } from "../session/quick-reply.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
@@ -629,7 +630,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
-      prompt: sessions.prompt,
+      prompt: (input) => sessions.prompt(input).pipe(Effect.provideService(SessionQuickReply.NonHuman, true)),
       generate: sessions.generate,
       command: (input) => sessions.command({ ...input, command: input.name }),
       compact: sessions.compact,

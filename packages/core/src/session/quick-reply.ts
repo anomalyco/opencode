@@ -17,13 +17,13 @@ import { SessionSchema } from "./schema.js"
 import { SessionInboxTable } from "./sql.js"
 import { SessionUsage } from "./usage.js"
 
-/** Set while a slash command admits its prompt, which never gets a quick reply. */
-export const FromCommand = Context.Reference<boolean>("@opencode/SessionQuickReply/FromCommand", {
+/** Set while a slash command, plugin, or agent admits a prompt, which never gets a quick reply. */
+export const NonHuman = Context.Reference<boolean>("@opencode/SessionQuickReply/NonHuman", {
   defaultValue: () => false,
 })
 
-/** Internal prompt metadata carrying the command origin through admission to the runner. */
-export const COMMAND_METADATA_KEY = "$opencodeCommand"
+/** Internal prompt metadata carrying a non-human origin through admission to the runner. */
+export const NON_HUMAN_METADATA_KEY = "$opencodeNonHumanPrompt"
 
 const QUICK_REPLY_INSTRUCTION = [
   "The user sent the following message while you are still working on the current turn.",
@@ -100,7 +100,7 @@ const layer = Layer.effect(
         if (!runs) return Effect.void
         if (event.type !== SessionEvent.InboxEnqueued.type) return FiberMap.remove(runs, event.data.inboxID)
         const item = event.data.item
-        if (item.type !== "user" || !item.payload.text.trim() || item.payload.metadata?.[COMMAND_METADATA_KEY] === true)
+        if (item.type !== "user" || !item.payload.text.trim() || item.payload.metadata?.[NON_HUMAN_METADATA_KEY] === true)
           return Effect.void
         const sessionID = event.data.sessionID
         const inboxID = event.data.inboxID

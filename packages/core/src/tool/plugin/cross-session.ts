@@ -13,6 +13,7 @@ import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
 import { Session } from "../../session.js"
+import { SessionQuickReply } from "../../session/quick-reply.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
 
@@ -120,7 +121,9 @@ export const Plugin = {
                 ...(from.permissions === undefined ? {} : { permissions: from.permissions }),
               })
               if (input.prompt !== undefined)
-                yield* sessions.prompt({ sessionID: session.id, text: input.prompt, metadata: metadata(from.id) })
+                yield* sessions
+                  .prompt({ sessionID: session.id, text: input.prompt, metadata: metadata(from.id) })
+                  .pipe(Effect.provideService(SessionQuickReply.NonHuman, true))
               return {
                 output: { sessionID: session.id, directory: session.location.directory },
                 content: `Created session ${session.id} in ${session.location.directory}.${input.prompt === undefined ? "" : " Initial prompt delivered."}`,
@@ -138,12 +141,14 @@ export const Plugin = {
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
               const target = yield* sessions.get(input.sessionID)
-              yield* sessions.prompt({
-                sessionID: target.id,
-                text: input.text,
-                delivery: input.queue ? "queue" : "steer",
-                metadata: metadata(from.id),
-              })
+              yield* sessions
+                .prompt({
+                  sessionID: target.id,
+                  text: input.text,
+                  delivery: input.queue ? "queue" : "steer",
+                  metadata: metadata(from.id),
+                })
+                .pipe(Effect.provideService(SessionQuickReply.NonHuman, true))
               return { output: { delivered: true }, content: `Prompt delivered to session ${target.id}.` }
             }).pipe(Effect.mapError(toolFailure(`Unable to prompt session ${input.sessionID}`))),
         })

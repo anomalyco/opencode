@@ -8864,7 +8864,7 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
-  scenario("skips quick replies for idle, synthetic and command prompts", function* (s) {
+  scenario("skips quick replies for idle, synthetic, command and agent prompts", function* (s) {
     enableQuickReply(s)
     yield* s.llm.push(
       TestLLM.text("Idle done", "text-idle"),
@@ -8886,9 +8886,13 @@ describe("SessionRunnerLLM", () => {
     })
     const command = yield* s.session
       .prompt({ sessionID, text: "Expanded command", delivery: "queue", resume: false })
-      .pipe(Effect.provideService(SessionQuickReply.FromCommand, true))
+      .pipe(Effect.provideService(SessionQuickReply.NonHuman, true))
+    const agent = yield* s.session
+      .prompt({ sessionID, text: "Subagent task", delivery: "queue", resume: false })
+      .pipe(Effect.provideService(SessionQuickReply.NonHuman, true))
     yield* s.session.cancelInbox({ sessionID, inboxID: synthetic.id })
     yield* s.session.cancelInbox({ sessionID, inboxID: command.id })
+    yield* s.session.cancelInbox({ sessionID, inboxID: agent.id })
 
     yield* tools.release
     yield* Fiber.join(run)
