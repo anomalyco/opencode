@@ -28,12 +28,11 @@ export interface Entrypoints {
   readonly tui?: string
   readonly rpc?: string
   /**
-   * The `./gui-experimental` or `./gui-rune` GUI entrypoint: either a Psychoscript `plugin.toml` manifest (or
-   * `plugin.toml` / `gui/plugin.toml` in a local directory without `exports`) or a legacy prebuilt CommonJS bundle
-   * (`gui-experimental.cjs` / `.js`).
+   * The `./gui-experimental` GUI entrypoint: either a Psychoscript `plugin.toml` manifest (or `plugin.toml` in a
+   * local directory without `exports`) or a legacy prebuilt CommonJS bundle (`gui-experimental.cjs` / `.js`).
    */
   readonly gui?: GuiEntrypoint
-  /** Diagnostic message when a declared `./gui-experimental`, `./gui-rune`, or local GUI entry is invalid. */
+  /** Diagnostic message when a declared `./gui-experimental` export or local GUI entry is invalid or unsupported. */
   readonly guiError?: string
 }
 
@@ -62,7 +61,7 @@ export function resolve(input: Target): Entrypoints {
       try {
         return resolveModule(specifier, target.directory)
       } catch (error) {
-        if (!isMissingError(error)) throw error
+        if (!(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) throw error
       }
     }
     return undefined
@@ -93,64 +92,38 @@ const Manifest = Schema.fromJsonString(
   Schema.Struct({ name: Schema.optional(Schema.Unknown), exports: Schema.optional(Schema.Unknown) }),
 )
 
-type GuiResolution = { readonly gui?: GuiEntrypoint; readonly guiError?: string }
-
-function isMissingError(error: unknown): boolean {
-  return error instanceof Error && "code" in error && MISSING_CODES.has(String(error.code))
-}
-
-function hasDeclaredExport(exports: unknown, key: string): boolean {
-  if (typeof exports !== "object" || exports === null) return false
-  if (!(key in exports)) return false
-  return Object.getOwnPropertyDescriptor(exports, key)?.value != null
-}
-
-function resolvePackageGuiSubpath(
-  targetName: string,
-  directory: string,
-  exports: unknown,
-  subpath: "gui-experimental" | "gui-rune",
-): GuiResolution {
-  const key = `./${subpath}`
-  try {
-    const file = resolveModule(`${targetName}/${subpath}`, directory)
-    const gui = classifyGui(file)
-    if (!gui) return { guiError: `Unsupported ${key} target: ${file}` }
-    if (subpath === "gui-rune" && gui.format !== "psychoscript") {
-      return { guiError: `Unsupported ./gui-rune target: ${file}` }
-    }
-    return { gui }
-  } catch (error) {
-    if (hasDeclaredExport(exports, key) || !isMissingError(error)) {
-      return { guiError: error instanceof Error ? error.message : String(error) }
-    }
-    return {}
-  }
-}
-
 function resolveGui(
   target: Target,
   exports: unknown,
   entry: (subpaths: readonly string[]) => string | undefined,
-): GuiResolution {
+): { readonly gui?: GuiEntrypoint; readonly guiError?: string } {
   try {
     if (target.name) {
-      const experimental = resolvePackageGuiSubpath(target.name, target.directory, exports, "gui-experimental")
-      if (experimental.gui?.format === "psychoscript") return experimental
-      const rune = resolvePackageGuiSubpath(target.name, target.directory, exports, "gui-rune")
-      if (rune.gui || rune.guiError) return rune
-      return experimental
+      const declared =
+        typeof exports === "object" &&
+        exports !== null &&
+        "./gui-experimental" in exports &&
+        (exports as Record<string, unknown>)["./gui-experimental"] != null
+      let file: string
+      try {
+        file = resolveModule(`${target.name}/gui-experimental`, target.directory)
+      } catch (error) {
+        if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
+          return { guiError: error instanceof Error ? error.message : String(error) }
+        }
+        return {}
+      }
+      const gui = classifyGui(file)
+      return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
     }
-    const file = entry(["plugin.toml", "gui/plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
+    const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
     if (file) {
       const gui = classifyGui(file)
       return gui ? { gui } : { guiError: `Invalid GUI entrypoint: ${file}` }
     }
-    for (const rel of ["plugin.toml", path.join("gui", "plugin.toml")]) {
-      const candidate = path.join(target.directory, rel)
-      const info = statSync(candidate, { throwIfNoEntry: false })
-      if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${candidate}` }
-    }
+    const localManifest = path.join(target.directory, "plugin.toml")
+    const info = statSync(localManifest, { throwIfNoEntry: false })
+    if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${localManifest}` }
     return {}
   } catch (error) {
     return { guiError: error instanceof Error ? error.message : String(error) }

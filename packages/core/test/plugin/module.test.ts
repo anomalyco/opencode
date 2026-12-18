@@ -573,7 +573,7 @@ it.live("warns and drops GUI on an invalid ./gui-experimental export target whil
       features: { server: true, tui: true },
       gui: undefined,
     })
-    expect(warnings.some((msg) => JSON.stringify(msg).includes("invalid GUI plugin export"))).toBe(true)
+    expect(warnings.some((msg) => JSON.stringify(msg).includes("invalid ./gui-experimental export"))).toBe(true)
   }),
 )
 

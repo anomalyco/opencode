@@ -235,27 +235,7 @@ OpenCode Desktop compiles `.ts`, `.jsx`, and `.tsx` entry files (`entry` / `app`
   - Avoid `Symbol()` keys, `Proxy`, and ES5-downleveled `new fn()` helper classes (use ES2015+ `class` syntax).
   - Keep `@opencode/plugin`, `@opencode/ui`, and `@rune/ui` external.
 
-## 10. Dual Electron + Rune packaging (`./gui-rune`)
-
-A single npm package can support both legacy Electron hosts and OpenCode Desktop (Rune) without breaking older users by exposing `./gui-rune` alongside `./gui-experimental`:
-
-```json
-{
-  "name": "opencode-example-plugin",
-  "exports": {
-    ".": "./dist/server.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
-    "./gui-rune": "./gui/plugin.toml"
-  },
-  "files": ["dist", "gui"]
-}
-```
-
-- If `./gui-experimental` already resolves to a `plugin.toml` manifest, OpenCode loads it.
-- Otherwise OpenCode probes `./gui-rune`; if it resolves to `plugin.toml`, OpenCode loads it with no legacy-GUI warning. (Pointing `./gui-rune` to a non-`plugin.toml` file reports a `guiError` without affecting `.` or `./tui`.)
-- Local directories without `exports` probe `plugin.toml`, `gui/plugin.toml`, `gui-experimental.cjs`, and `gui-experimental.js` in order.
-
-## 11. Contract 1.22 surfaces, services, and widgets
+## 10. Contract 1.22 surfaces, services, and widgets
 
 ### Slots (19 `SlotName` targets)
 
@@ -308,7 +288,7 @@ ui.canvas({
 - **7 new nodes:** `ui.progressBar` (determinate or 30 fps `indeterminate` sweep), `ui.tabs` (`pill` or `underline`, optional icon/badge/disabled), `ui.collapsible`, `ui.slider` (with optional `showValue`; `onChange` delivers `{ numberValue, committed }`), `ui.table` (controlled: caller-owned sorting, capped at 64 columns / 2,000 rows, optional opaque `stickyHeader`, `onSort`, `onRowPress`), `ui.tree` (depth 32 / 2,000 visible nodes, `onSelect`, `onToggle`), and `ui.chart` (`line`, single-series `bar` plotting `series[0]`, or `sparkline`; `onHover` fires for `line` and `bar` only).
 - **Upgrades:** `ui.segmented` adds `showLabels` (with optional item `icon`); `ui.badge` supports `variant`, `icon`, `mono`, `standard`, and `highContrast`; `ui.icon` adds `spin` and `essential` (30 fps rotation respecting reduced motion); `ui.surface` adds `captureKeys` (forwarding all keys except OS quit `Cmd/Ctrl+Q` and `Alt+F4`); `ui.frame` adds `stickyTop` (with opaque `bg-base` fallback) and native `onFileDrop`; `ui.field` adds `onPaste` (`{ hasImage, text? }`); `Popover.Open` accepts `{ x, y, offset }` without `anchorKey`.
 
-## 12. Custom WGSL shaders and `ColorMatrix` filters
+## 11. Custom WGSL shaders and `ColorMatrix` filters
 
 `ColorMatrix` filters (`ui.shader({ filter })` and `Shaders.SetWindowFilter` on `"content"`, `"sidebar"`, or `"timeline"`) allocate no offscreen layer, need no capability, and run on both desktop and `wasm32`. Targeting `"window"` with `Shaders.SetWindowFilter("window", ...)` requires `shaders` so an untrusted plugin cannot obscure the entire OS window (including Settings). Custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader({ shader })`) run on desktop only and also require the high-impact `shaders` capability (`capabilities = ["shaders"]`). Active window shaders and filters survive dormant VM sleep (0 MB VM heap) and are removed on `Withdraw()`, `Release()`, reload, disable, or window close.
 
@@ -345,7 +325,7 @@ Shaders.SetUniforms(uniforms, [0.5]);
 - **Prelude helpers:** `u_rune.{size, pixel_size, layer_offset, layer_size, scale, time, param_count, srgb_blend}`, `rune_sample(uv)`, `rune_sample_srgb(uv)`, `rune_to_srgb(c)`, `rune_from_srgb(c)`, `rune_param(index)` (`0..63`), `rune_tex0(uv)`..`rune_tex3(uv)`, `rune_tex0_srgb(uv)`..`rune_tex3_srgb(uv)`, and `rune_tex_size(index)`.
 - **Limits & caveats:** Max 64 KiB WGSL source, 16 live shaders, 64 live uniform blocks, and 16 active window shaders/filters per plugin, 64 floats per block, and 4 indexed auxiliary textures. `ColorFilterSpec.matrix` must contain exactly 20 finite numbers. Keep `clock: false` (default) for static shaders so the window stays idle. Full-window shaders allocate one offscreen render target (highest `order` wins per target: `window`, `content`, `sidebar`, `timeline`). Shaders warp pixels only; pointer hit-testing stays in layout coordinates. On `wasm32`, `ui.shader` renders children unshaded while still applying `filter`.
 
-## 13. Worked modal-dialog architecture
+## 12. Worked modal-dialog architecture
 
 For non-trivial dialogs (for example an async inspector or picker), keep state in a single explicit state machine with a monotonic `attempt` counter so stale async responses never overwrite newer state:
 
@@ -381,7 +361,7 @@ function load(query) {
 - **Locale updates:** Connect `I18n.Changed` and re-register or `.Refresh()` contributions whose cached `title` or `label` was computed outside a render callback.
 - **Borders & memoization:** Use `ui.frame` when borders must occupy layout space (use `ui.box` for inset rings). Hoist reactive service reads (such as `Server.IsLive()`) **above** `view.Memo` and pass their values into the memo version key so cache hits never miss invalidation.
 
-## 14. Porting from Electron (`@opencode/plugin/gui`) to Rune
+## 13. Porting from Electron (`@opencode/plugin/gui`) to Rune
 
 | Legacy Electron (`@opencode/plugin/gui`) | OpenCode Desktop (Rune, Contract 1.22) |
 | --- | --- |
@@ -407,7 +387,7 @@ function load(query) {
 | `ctx.dialogs`, `ctx.toast`, `ctx.attention` | `Dialog`, `Toast`, `Notifications`, `App.SetBadge` |
 | `ctx.storage` | `Store.Value`, `Store.SessionValue` (`[[stores]]`), `Store.Memory`, `App.*DataFileAsync` |
 | `ctx.desktop`, `ctx.screen.*` | `App`, `System`, `Windows.{Displays,ParentBounds}`, `Theme.{Scheme,SetScheme}` |
-| `./gui-experimental` (`.cjs`) | Keep for Electron and add `"./gui-rune": "./gui/plugin.toml"` for dual-host npm packages |
+| `./gui-experimental` (`.cjs`) | Replace the `.cjs` bundle and point `./gui-experimental` directly at `./gui/plugin.toml` (Rune only; no dual export) |
 
 ## Change the contract
 

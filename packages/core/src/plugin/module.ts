@@ -156,7 +156,7 @@ const load = Effect.fn("PluginModule.load")(function* (
   }
   const revision = JSON.stringify([operation, server ? server.version : installed?.revision])
   if (entrypoints.guiError) {
-    yield* Effect.logWarning("ignoring invalid GUI plugin export", {
+    yield* Effect.logWarning("ignoring invalid ./gui-experimental export", {
       pluginID: plugin.id,
       reason: entrypoints.guiError,
     })
@@ -217,7 +217,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
     }
   })
   if (!resolved) {
-    yield* Effect.logWarning("ignoring invalid or escaped GUI plugin.toml manifest", {
+    yield* Effect.logWarning("ignoring invalid or escaped ./gui-experimental plugin.toml manifest", {
       pluginID,
       manifest: entry.manifest,
     })
@@ -230,7 +230,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
     ? yield* Effect.promise(() => readFile(resolved.manifest).then(Hash.sha256, () => undefined))
     : undefined
   if (local && !manifestHash) {
-    yield* Effect.logWarning("ignoring unreadable GUI plugin.toml manifest", {
+    yield* Effect.logWarning("ignoring unreadable ./gui-experimental plugin.toml manifest", {
       pluginID,
       manifest: resolved.manifest,
     })
@@ -239,7 +239,7 @@ const loadGui = Effect.fn("PluginModule.loadGui")(function* (
   // The GUI receives the same options as the server entry; they cross to the app, so they must be JSON.
   const guiOptions = yield* Schema.decodeUnknownEffect(GuiOptions)(options).pipe(
     Effect.mapError(
-      (cause) => new LoadError({ message: "Plugin options must be JSON to reach its GUI entrypoint", cause }),
+      (cause) => new LoadError({ message: "Plugin options must be JSON to reach its ./gui-experimental", cause }),
     ),
   )
   return {

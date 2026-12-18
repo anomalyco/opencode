@@ -29,7 +29,7 @@ version = "0.1.0"
 contract = "1.22"
 ```
 
-> Note: `@opencode/plugin/gui-experimental/*` ships editor declarations, `tsconfig.json`, and `plugin.schema.json` (copied from `packages/desktop/plugins/` during `build` and `pack` so the monorepo keeps a single generated source of truth). Export `./gui-experimental` pointing at `plugin.toml` for Rune-only packages, or keep `./gui-experimental` on a legacy `.cjs` bundle and add `./gui-rune` pointing at `plugin.toml` for dual Electron + Rune packages.
+> Note: `@opencode/plugin/gui-experimental/*` ships editor declarations, `tsconfig.json`, and `plugin.schema.json` (copied from `packages/desktop/plugins/` during `build` and `pack` so the monorepo keeps a single generated source of truth). Export `./gui-experimental` pointing directly at `plugin.toml` on OpenCode Desktop (no dual export).
 
 ## Packaging And Runtime `effect`
 
