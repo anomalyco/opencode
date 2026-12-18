@@ -61,9 +61,47 @@ function isAllowedServiceEnv(key, value) {
     );
 }
 
-// The managed CLI's path, when installed.
-runtime.DISCOVER_SCRIPT =
-    'cli=""\nif [ -z "$cli" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi\nif [ -n "$cli" ]; then printf \'%s\\n\' "$cli"; fi\n';
+// The managed CLI's path, falling back to non-Windows-interop PATH entries and standard
+// install locations (so package-managed installs like `/usr/bin/opencode` are discovered).
+runtime.DISCOVER_SCRIPT = [
+    'cli=""',
+    'if [ -n "${HOME:-}" ] && [ -f "$HOME/.opencode/bin/opencode" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then',
+    '  cli="$HOME/.opencode/bin/opencode"',
+    'fi',
+    'if [ -z "$cli" ]; then',
+    '  __oc_path=""',
+    '  __oc_rest="${PATH:-}:"',
+    '  while [ -n "$__oc_rest" ]; do',
+    '    __oc_dir="${__oc_rest%%:*}"',
+    '    __oc_rest="${__oc_rest#*:}"',
+    '    case "$__oc_dir" in',
+    '      ""|/mnt|/mnt/*) continue ;;',
+    '    esac',
+    '    __oc_path="${__oc_path:+$__oc_path:}$__oc_dir"',
+    '  done',
+    '  if [ -n "$__oc_path" ]; then',
+    '    __oc_found=$(PATH="$__oc_path" command -v opencode 2>/dev/null || true)',
+    '    case "$__oc_found" in',
+    '      /*)',
+    '        if [ -f "$__oc_found" ] && [ -x "$__oc_found" ]; then',
+    '          cli="$__oc_found"',
+    '        fi',
+    '        ;;',
+    '    esac',
+    '  fi',
+    'fi',
+    'if [ -z "$cli" ]; then',
+    '  if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/opencode" ] && [ -x "$HOME/.local/bin/opencode" ]; then',
+    '    cli="$HOME/.local/bin/opencode"',
+    '  elif [ -f /usr/local/bin/opencode ] && [ -x /usr/local/bin/opencode ]; then',
+    '    cli=/usr/local/bin/opencode',
+    '  elif [ -f /usr/bin/opencode ] && [ -x /usr/bin/opencode ]; then',
+    '    cli=/usr/bin/opencode',
+    '  fi',
+    'fi',
+    'if [ -n "$cli" ]; then printf \'%s\\n\' "$cli"; fi',
+    "",
+].join("\n");
 
 // Prints the saved `service.json` (or `service-local.json` for local builds) inside a
 // format-split sentinel so login-shell startup output cannot corrupt JSON parsing. Matches
