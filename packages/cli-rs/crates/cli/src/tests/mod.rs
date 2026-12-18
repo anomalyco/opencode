@@ -24,7 +24,7 @@ fn service_set_keeps_the_value_out_of_the_logged_arguments() {
 
 #[test]
 fn secret_flags_keep_their_values_out_of_the_logged_arguments() {
-    let cases: [(&[&str], &[&str]); 3] = [
+    let cases: [(&[&str], &[&str]); 5] = [
         (
             &["auth", "login", "openai", "--answer", "key=sk-1", "--answer=org=org-2"],
             &["auth", "login", "openai", "--answer", "<redacted>", "--answer=<redacted>"],
@@ -36,6 +36,14 @@ fn secret_flags_keep_their_values_out_of_the_logged_arguments() {
         (
             &["api", "POST", "/session", "-H", "Authorization:Basic a", "-H=X:b", "-d", "{}", "--data={}"],
             &["api", "POST", "/session", "-H", "<redacted>", "-H=<redacted>", "-d", "<redacted>", "--data=<redacted>"],
+        ),
+        (
+            &["api", "POST", "/session", "--H", "X:a", "--d={}"],
+            &["api", "POST", "/session", "--H", "<redacted>", "--d=<redacted>"],
+        ),
+        (
+            &["mcp", "add", "s", "--url", "https://u:p@x.dev/mcp?apiKey=k", "--server=http://u@127.0.0.1:9"],
+            &["mcp", "add", "s", "--url", "https://x.dev/mcp?<redacted>", "--server=http://127.0.0.1:9"],
         ),
     ];
     for (args, logged) in cases {
