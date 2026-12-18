@@ -271,6 +271,10 @@ impl SlashHost for App {
         if let Some(words) = self.kernel.commands.get(id).copied().filter(|e| e.is_enabled(self)).and_then(|e| e.words) {
             return words(self, args, tx);
         }
+        if id == "btw.ask" {
+            self.run_btw_slash(args, tx);
+            return;
+        }
         crate::plugin_host::run_slash(self, id, args, tx);
     }
 
@@ -280,6 +284,55 @@ impl SlashHost for App {
 }
 
 impl App {
+    /// Runs `/btw` with pending composer quotes formatted via [`opencode_kit::quote::model_text`]
+    /// (including an unsaved open quote-comment draft, and leaving in-flight sends, file review
+    /// comments, and plugin notes untouched), removing consumed quotes only when dispatch succeeds.
+    fn run_btw_slash(&mut self, args: &str, tx: &mut Tx) {
+        let body = args.trim();
+        let (keys, quotes) = {
+            let slot = self.kernel.slots.get(&crate::quote::QUOTE);
+            if !slot.any() {
+                (Vec::new(), Vec::new())
+            } else {
+                let sending = slot.comment.key().filter(|_| slot.comment.sending());
+                let mut keys = Vec::new();
+                let mut quotes = Vec::new();
+                for (item, comment) in slot
+                    .items
+                    .iter()
+                    .filter(|item| sending != Some(item.key))
+                    .zip(slot.quotes())
+                {
+                    if comment.quote().is_some() {
+                        keys.push(item.key);
+                        quotes.push(comment);
+                    }
+                }
+                (keys, quotes)
+            }
+        };
+        let has_question = !body.is_empty() || quotes.iter().any(|c| c.comment().is_some());
+        if keys.is_empty() || !has_question {
+            crate::plugin_host::run_slash(self, "btw.ask", args, tx);
+            return;
+        }
+        let has_session = self
+            .active_session_id()
+            .and_then(|id| self.session_untracked(id))
+            .is_some_and(|s| !s.id.is_empty());
+        if !has_session {
+            crate::plugin_host::run_slash(self, "btw.ask", args, tx);
+            return;
+        }
+        let input = opencode_kit::quote::model_text(body, &quotes);
+        crate::plugin_host::run_slash_then(self, "btw.ask", &input, Some(args), tx, move |app| {
+            let slot = app.kernel.slots.get_mut(&crate::quote::QUOTE);
+            for key in keys {
+                slot.remove(key);
+            }
+        });
+    }
+
     pub fn slash_query(&self) -> Option<String> {
         opencode_feature_composer_input::slash::slash_query(self)
     }

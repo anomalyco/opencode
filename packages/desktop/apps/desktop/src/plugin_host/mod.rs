@@ -46,7 +46,7 @@ use rune::Tx;
 use rune_psychoscript::Data;
 
 pub use catalogs::Catalogs;
-pub use commands::{commands, key, run_command, run_slash, slash_commands};
+pub use commands::{SlashRun, commands, key, run_command, run_slash, run_slash_then, slash_commands};
 pub use contrib::{
     code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, menubar_items_in, open_link, run_menu_item,
     run_menubar, server_menu_items, settings_search,
