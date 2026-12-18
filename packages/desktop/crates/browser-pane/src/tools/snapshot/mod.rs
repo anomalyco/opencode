@@ -4,11 +4,16 @@
 
 mod format;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
 use serde_json::Value;
+
+use self::format::{
+    LineSpec, format_role_excerpt, indent_pad, is_simple_query, match_and_format_line, push_quoted_excerpt,
+};
 
 pub const DEFAULT_MAX_CHARS: usize = 20_000;
 
@@ -215,6 +220,8 @@ pub fn prepare_snapshot(
     let mut seen: HashSet<&str> = HashSet::new();
     let mut headings: HashMap<Rc<str>, Rc<str>> = HashMap::new();
     let query = opts.text.as_deref().map(str::to_lowercase);
+    let simple_query = query.as_deref().is_some_and(is_simple_query);
+    let mut label_buf = String::new();
 
     while let Some(branch) = pending.pop() {
         let node = &nodes[branch.node_idx as usize];
@@ -222,7 +229,9 @@ pub fn prepare_snapshot(
         if !seen.insert(node_id) {
             continue;
         }
-        let role = sanitize_role(ax_str(node.get("role")).as_deref().unwrap_or("node"));
+        let role_raw = ax_str(node.get("role"));
+        let role_buf = sanitize_role(role_raw.as_deref().unwrap_or("node"));
+        let role: &str = &role_buf;
         let name = collapse_ws(ax_str(node.get("name")).as_deref().unwrap_or(""));
         let id = node.get("backendDOMNodeId").and_then(Value::as_i64);
         let known = id
@@ -231,13 +240,13 @@ pub fn prepare_snapshot(
         let props = extract_props(node);
         let editable = role == "textbox"
             || role == "searchbox"
-            || props.get("editable").is_some_and(is_truthy_prop);
+            || props.editable.is_some_and(is_truthy_prop);
         let interactive = id.is_some()
             && role != "RootWebArea"
-            && (editable || props.get("focusable").is_some_and(is_truthy_prop) || is_control(&role));
+            && (editable || props.focusable.is_some_and(is_truthy_prop) || is_control(role));
 
         let ignored = node.get("ignored").and_then(Value::as_bool).unwrap_or(false);
-        let wrapper = matches!(role.as_str(), "generic" | "none" | "presentation")
+        let wrapper = matches!(role, "generic" | "none" | "presentation")
             && name.is_empty()
             && !interactive
             && known.is_none()
@@ -251,9 +260,9 @@ pub fn prepare_snapshot(
 
         let area_idx = if visible
             && let Some(bid) = id
-            && (is_landmark(&role) || is_collection(&role))
+            && (is_landmark(role) || is_collection(role))
         {
-            areas.push(Area { id: bid, role: role.clone(), skipped: 0 });
+            areas.push(Area { id: bid, role: role.to_owned(), skipped: 0 });
             SnapIx::new(areas.len() - 1)
         } else {
             branch.area_idx
@@ -263,10 +272,10 @@ pub fn prepare_snapshot(
         } else {
             branch.collection_idx
         };
-        let priority = branch.priority.min(if visible { landmark_rank(&role) } else { 5 });
+        let priority = branch.priority.min(if visible { landmark_rank(role) } else { 5 });
         let emphasis = branch.emphasis
             || matches!(
-                role.as_str(),
+                role,
                 "heading" | "columnheader" | "rowheader" | "status" | "alert" | "alertdialog"
             );
         let inherited = headings
@@ -276,9 +285,9 @@ pub fn prepare_snapshot(
         let scope: Rc<str> = if opts.interactive
             && visible
             && !name.is_empty()
-            && (is_landmark(&role) || is_collection(&role) || role == "heading")
+            && (is_landmark(role) || is_collection(role) || role == "heading")
         {
-            Rc::from(format!("{role} {}", json_quote(&excerpt(&name, 60))))
+            format_role_excerpt(role, &name)
         } else {
             Rc::clone(&inherited)
         };
@@ -286,22 +295,20 @@ pub fn prepare_snapshot(
             headings.insert(Rc::clone(&branch.parent_id), Rc::clone(&scope));
         }
 
-        let child_ids: Vec<&str> = node
-            .get("childIds")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let is_item = visible && matches!(role.as_str(), "row" | "listitem" | "option");
-        let item_name = if opts.interactive && matches!(role.as_str(), "row" | "listitem") && name.is_empty() {
-            find_item_label(&child_ids, nodes, &index)
-        } else {
-            name.clone()
-        };
+        let child_ids = node.get("childIds").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        let is_item = visible && matches!(role, "row" | "listitem" | "option");
         let item_str: Rc<str> = if opts.interactive && is_item {
+            let found: String;
+            let item_name = if matches!(role, "row" | "listitem") && name.is_empty() {
+                found = find_item_label(child_ids, nodes, &index);
+                found.as_str()
+            } else {
+                name.as_str()
+            };
             if item_name.is_empty() {
                 Rc::from(format!("{role} {}", branch.ordinal))
             } else {
-                Rc::from(format!("{role} {}", json_quote(&excerpt(&item_name, 60))))
+                format_role_excerpt(role, item_name)
             }
         } else {
             Rc::clone(&branch.item)
@@ -320,9 +327,10 @@ pub fn prepare_snapshot(
             branch.entry_idx
         };
 
-        let important = ["focused", "selected", "checked", "invalid"]
-            .iter()
-            .any(|&k| props.get(k).is_some_and(is_truthy_prop));
+        let important = [props.focused, props.selected, props.checked, props.invalid]
+            .into_iter()
+            .flatten()
+            .any(is_truthy_prop);
 
         if visible && let Some(ei) = entry_idx && (interactive || !name.trim().is_empty() || important) && important {
             let mut cur = Some(ei.get());
@@ -333,76 +341,34 @@ pub fn prepare_snapshot(
         }
 
         if visible && (!opts.interactive || interactive) {
-            let mut flags = Vec::new();
-            for key in [
-                "checked",
-                "disabled",
-                "expanded",
-                "selected",
-                "pressed",
-                "focused",
-                "invalid",
-                "required",
-                "readonly",
-            ] {
-                if let Some(pv) = props.get(key) {
-                    let is_false = matches!(pv, Value::Bool(false))
-                        || matches!(pv, Value::String(s) if s == "false");
-                    let omit_false = matches!(key, "invalid" | "required" | "readonly") && is_false;
-                    if !omit_false {
-                        flags.push(format!("{key}={}", prop_display(pv)));
-                    }
-                }
-            }
-            let context = if opts.interactive {
-                [&*inherited, &*branch.item]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
+            let max_name = if interactive { 300 } else { 160 };
+            let pad = if opts.interactive { "" } else { indent_pad(branch.level as usize) };
+            let context = if opts.interactive && (!inherited.is_empty() || !branch.item.is_empty()) {
+                Some((&*inherited, &*branch.item))
             } else {
-                String::new()
+                None
             };
-            let mut label = format!(
-                "[{role}] {}",
-                json_quote(&excerpt(&name, if interactive { 300 } else { 160 }))
+            let spec = LineSpec { pad, role, name: &name, max_name, props: &props, context };
+            let matched_label = match_and_format_line(
+                &spec,
+                query.as_deref(),
+                simple_query,
+                known.as_deref(),
+                &mut label_buf,
             );
-            if !flags.is_empty() {
-                label.push(' ');
-                label.push_str(&flags.join(" "));
-            }
-            if !context.is_empty() {
-                label.push_str(" in ");
-                label.push_str(&context);
-            }
-
-            let matches_query = match &query {
-                None => true,
-                Some(q) => {
-                    contains_folded(&label, q)
-                        || contains_folded(&name, q)
-                        // `format!("@{k}").contains(q)` without the string: `q` sits inside `k`, or
-                        // starts at the `@` and `k` begins with the rest.
-                        || known.as_deref().is_some_and(|k| k.contains(q.as_str()) || q.strip_prefix('@').is_some_and(|rest| k.starts_with(rest)))
-                }
-            };
-            if matches_query {
-                let pad = if opts.interactive {
-                    String::new()
-                } else {
-                    "  ".repeat((branch.level as usize).min(12))
-                };
+            if let Some(label) = matched_label {
                 if let Some(ei) = entry_idx
                     && (interactive || !name.trim().is_empty() || important)
                 {
                     items[ei.get()].meaningful = true;
                 }
-                let raw_val = ax_str(node.get("value"));
                 let value = if interactive
-                    && let Some(vs) = raw_val
+                    && let Some(vs) = ax_str(node.get("value"))
                     && !vs.is_empty()
                 {
-                    Some((json_quote(&excerpt(&vs, 160)), name.clone()))
+                    let mut quoted = String::with_capacity(2 + vs.len().min(160));
+                    push_quoted_excerpt(&mut quoted, &vs, 160);
+                    Some((quoted, name.clone()))
                 } else {
                     None
                 };
@@ -423,7 +389,7 @@ pub fn prepare_snapshot(
                 };
                 let bucket_i = if role == "RootWebArea" { 0 } else { usize::from(priority.min(5)) };
                 buckets[bucket_i].push(Line {
-                    label: format!("{pad}{label}"),
+                    label,
                     value,
                     id: keep_id,
                     interactive,
@@ -441,11 +407,12 @@ pub fn prepare_snapshot(
             continue;
         }
 
-        if !child_ids.is_empty() {
+        let mut ordinal = child_ids.iter().filter_map(Value::as_str).count();
+        if ordinal > 0 {
             let next_level = branch.level.saturating_add(u32::from(visible));
             let next_parent_id: Rc<str> = if visible { Rc::from(node_id) } else { Rc::clone(&branch.parent_id) };
             let next_parent_name: Rc<str> = if visible { Rc::from(name.as_str()) } else { Rc::clone(&branch.parent_name) };
-            for (i, cid) in child_ids.iter().enumerate().rev() {
+            for cid in child_ids.iter().rev().filter_map(Value::as_str) {
                 if let Some(&cidx) = index.get(cid)
                     && let Ok(node_idx) = u32::try_from(cidx)
                 {
@@ -461,9 +428,10 @@ pub fn prepare_snapshot(
                         area_idx,
                         collection_idx,
                         entry_idx,
-                        ordinal: u32::try_from(i.saturating_add(1)).unwrap_or(u32::MAX),
+                        ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
                     });
                 }
+                ordinal -= 1;
             }
         }
     }
@@ -471,8 +439,8 @@ pub fn prepare_snapshot(
     Ok(PreparedSnapshot { buckets, areas, items, opts })
 }
 
-fn find_item_label(children: &[&str], nodes: &[Value], index: &HashMap<&str, usize>) -> String {
-    let mut stack: Vec<&str> = children.iter().rev().copied().collect();
+fn find_item_label(children: &[Value], nodes: &[Value], index: &HashMap<&str, usize>) -> String {
+    let mut stack: Vec<&str> = children.iter().rev().filter_map(Value::as_str).collect();
     let mut seen: HashSet<&str> = HashSet::new();
     while let Some(cid) = stack.pop() {
         if !seen.insert(cid) {
@@ -502,31 +470,81 @@ fn find_item_label(children: &[&str], nodes: &[Value], index: &HashMap<&str, usi
     String::new()
 }
 
-fn ax_str(field: Option<&Value>) -> Option<String> {
-    let v = field?.get("value")?;
-    match v {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
+#[derive(Default)]
+pub(super) struct NodeProps<'a> {
+    pub editable: Option<&'a Value>,
+    pub focusable: Option<&'a Value>,
+    pub checked: Option<&'a Value>,
+    pub disabled: Option<&'a Value>,
+    pub expanded: Option<&'a Value>,
+    pub selected: Option<&'a Value>,
+    pub pressed: Option<&'a Value>,
+    pub focused: Option<&'a Value>,
+    pub invalid: Option<&'a Value>,
+    pub required: Option<&'a Value>,
+    pub readonly: Option<&'a Value>,
+    pub has_any: bool,
+}
+
+impl<'a> NodeProps<'a> {
+    pub fn is_empty(&self) -> bool {
+        !self.has_any
+    }
+
+    pub fn flags(&self) -> [(&'static str, Option<&'a Value>, bool); 9] {
+        [
+            ("checked", self.checked, false),
+            ("disabled", self.disabled, false),
+            ("expanded", self.expanded, false),
+            ("selected", self.selected, false),
+            ("pressed", self.pressed, false),
+            ("focused", self.focused, false),
+            ("invalid", self.invalid, true),
+            ("required", self.required, true),
+            ("readonly", self.readonly, true),
+        ]
     }
 }
 
-fn extract_props(node: &Value) -> HashMap<&str, &Value> {
-    let mut map = HashMap::new();
+fn ax_str(field: Option<&Value>) -> Option<Cow<'_, str>> {
+    let v = field?.get("value")?;
+    match v {
+        Value::Null => None,
+        Value::String(s) => Some(Cow::Borrowed(s.as_str())),
+        other => Some(Cow::Owned(other.to_string())),
+    }
+}
+
+fn extract_props(node: &Value) -> NodeProps<'_> {
+    let mut props = NodeProps::default();
     if let Some(arr) = node.get("properties").and_then(Value::as_array) {
         for p in arr {
             if let (Some(k), Some(v)) = (
                 p.get("name").and_then(Value::as_str),
                 p.get("value").and_then(|o| o.get("value")),
             ) {
-                map.insert(k, v);
+                props.has_any = true;
+                match k {
+                    "editable" => props.editable = Some(v),
+                    "focusable" => props.focusable = Some(v),
+                    "checked" => props.checked = Some(v),
+                    "disabled" => props.disabled = Some(v),
+                    "expanded" => props.expanded = Some(v),
+                    "selected" => props.selected = Some(v),
+                    "pressed" => props.pressed = Some(v),
+                    "focused" => props.focused = Some(v),
+                    "invalid" => props.invalid = Some(v),
+                    "required" => props.required = Some(v),
+                    "readonly" => props.readonly = Some(v),
+                    _ => {}
+                }
             }
         }
     }
-    map
+    props
 }
 
-fn is_truthy_prop(v: &&Value) -> bool {
+fn is_truthy_prop(v: &Value) -> bool {
     match v {
         Value::Null | Value::Bool(false) => false,
         Value::String(s) => !s.is_empty() && s != "false",
@@ -535,18 +553,12 @@ fn is_truthy_prop(v: &&Value) -> bool {
     }
 }
 
-fn prop_display(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
+fn sanitize_role(raw: &str) -> Cow<'_, str> {
+    if raw.len() <= 40 && raw.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+        Cow::Borrowed(raw)
+    } else {
+        Cow::Owned(raw.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).take(40).collect())
     }
-}
-
-fn sanitize_role(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        .take(40)
-        .collect()
 }
 
 fn collapse_ws(raw: &str) -> String {
@@ -564,19 +576,6 @@ fn collapse_ws(raw: &str) -> String {
         }
     }
     out
-}
-
-fn excerpt(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_owned();
-    }
-    let prefix: String = s.chars().take(max_chars).collect();
-    format!("{prefix}… [+{} chars]", count - max_chars)
-}
-
-fn json_quote(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
 fn is_control(role: &str) -> bool {
@@ -601,21 +600,6 @@ fn is_control(role: &str) -> bool {
             | "treeitem"
             | "scrollbar"
     )
-}
-
-/// `hay.to_lowercase().contains(lower_needle)` for an already lowercased needle, without the
-/// allocation when `hay` is ASCII (its Unicode lowercase is then its ASCII lowercase, byte for
-/// byte); other text keeps the Unicode fold. An empty needle matches, as `str::contains` does.
-fn contains_folded(hay: &str, lower_needle: &str) -> bool {
-    if !hay.is_ascii() {
-        return hay.to_lowercase().contains(lower_needle);
-    }
-    let needle = lower_needle.as_bytes();
-    needle.is_empty()
-        || hay
-            .as_bytes()
-            .windows(needle.len())
-            .any(|w| w.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b))
 }
 
 fn is_collection(role: &str) -> bool {
