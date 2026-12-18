@@ -221,6 +221,39 @@ describe("Host.resolve", () => {
     })
   })
 
+  it("reads updated exports when resolving the same local plugin again", async () => {
+    const manifest = (server: string) => JSON.stringify({ name, exports: { "./server": server } })
+    await using plugin = await fixture({
+      "package.json": manifest("./a.js"),
+      "a.js": source,
+    })
+    assert.equal(Host.resolve(plugin.target).server, plugin.url("a.js"))
+
+    await writeFile(path.join(plugin.target.directory, "b.js"), source)
+    await writeFile(path.join(plugin.target.directory, "package.json"), manifest("./b.js"))
+    await rm(path.join(plugin.target.directory, "a.js"))
+    assert.equal(Host.resolve(plugin.target).server, plugin.url("b.js"))
+  })
+
+  it("drops removed local exports and follows the new root and GUI entries", async () => {
+    await using plugin = await fixture({
+      "package.json": JSON.stringify({ name, exports: { "./server": "./a.js", "./gui-experimental": "./gui.cjs" } }),
+      "a.js": source,
+      "b.js": source,
+      "gui.cjs": source,
+      "gui/plugin.toml": 'id = "test"\n',
+    })
+    assert.equal(Host.resolve(plugin.target).server, plugin.url("a.js"))
+
+    await writeFile(
+      path.join(plugin.target.directory, "package.json"),
+      JSON.stringify({ name, exports: { ".": { import: "./b.js" }, "./gui-experimental": "./gui/plugin.toml" } }),
+    )
+    const updated = Host.resolve(plugin.target)
+    assert.equal(updated.server, plugin.url("b.js"))
+    assert.deepEqual(updated.gui, { format: "psychoscript", manifest: plugin.url("gui/plugin.toml") })
+  })
+
   it("names a plugin without a server part after its package, or its local directory", async () => {
     await using named = await fixture({ "package.json": JSON.stringify({ name: "@acme/opencode-gui" }) })
     await using unnamed = await fixture({ "tui.tsx": source })

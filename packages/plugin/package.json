@@ -41,7 +41,8 @@
     "@opencode/protocol": "workspace:*",
     "@opencode/schema": "workspace:*",
     "@opencode/util": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "resolve-pkg-maps": "1.0.0"
   },
   "peerDependencies": {
     "@opencode/theme": "workspace:*",

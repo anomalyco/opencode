@@ -411,6 +411,7 @@
         "@opencode/schema": "workspace:*",
         "@opencode/util": "workspace:*",
         "effect": "catalog:",
+        "resolve-pkg-maps": "1.0.0",
       },
       "devDependencies": {
         "@opencode/theme": "workspace:*",

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Option, Schema } from "effect"
+import { type PathConditions, resolveExports } from "resolve-pkg-maps"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
 
 export interface Target {
@@ -53,15 +54,24 @@ export function resolve(input: Target): Entrypoints {
     !input.name && typeof manifest?.name === "string" && manifest.exports !== undefined
       ? { ...input, name: manifest.name }
       : input
-  const entry = (subpaths: readonly string[]) => {
+  const locate = (subpath: string) => {
+    if (!target.name) return resolveModule(path.resolve(target.directory, subpath || "index"), target.directory)
+    if (input.name || !manifest?.exports) {
+      return resolveModule(subpath ? target.name + "/" + subpath : target.name, target.directory)
+    }
+    // The runtime caches package self-references across reloads. Resolve the freshly read local map first.
+    const conditions = process.versions.bun ? ["bun", "node", "import"] : ["node", "import"]
+    const [file] = resolveExports(manifest.exports as PathConditions, subpath, conditions)
+    if (!file.startsWith("./")) throw new Error(`Invalid local plugin export: ${file}`)
+    return resolveModule(path.resolve(target.directory, file), target.directory)
+  }
+  const entry = (subpaths: readonly string[], required = false) => {
     for (const subpath of subpaths) {
-      const specifier = target.name
-        ? [target.name, subpath].filter(Boolean).join("/")
-        : path.resolve(target.directory, subpath || "index")
       try {
-        return resolveModule(specifier, target.directory)
+        return locate(subpath)
       } catch (error) {
-        if (!(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) throw error
+        if (required || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code)))
+          throw error
       }
     }
     return undefined
@@ -95,7 +105,7 @@ const Manifest = Schema.fromJsonString(
 function resolveGui(
   target: Target,
   exports: unknown,
-  entry: (subpaths: readonly string[]) => string | undefined,
+  entry: (subpaths: readonly string[], required?: boolean) => string | undefined,
 ): { readonly gui?: GuiEntrypoint; readonly guiError?: string } {
   try {
     if (target.name) {
@@ -104,15 +114,8 @@ function resolveGui(
         exports !== null &&
         "./gui-experimental" in exports &&
         (exports as Record<string, unknown>)["./gui-experimental"] != null
-      let file: string
-      try {
-        file = resolveModule(`${target.name}/gui-experimental`, target.directory)
-      } catch (error) {
-        if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
-          return { guiError: error instanceof Error ? error.message : String(error) }
-        }
-        return {}
-      }
+      const file = entry(["gui-experimental"], declared)
+      if (!file) return {}
       const gui = classifyGui(file)
       return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
     }
