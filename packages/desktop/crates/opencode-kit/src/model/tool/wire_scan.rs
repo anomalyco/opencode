@@ -40,10 +40,13 @@ pub(super) fn mix_ran_hash(base_hash: u64, wire_ran: Option<i64>) -> u64 {
     }
 }
 
-/// Zero-DOM streaming check for a top-level JSON object `"filediff"` member in `raw_meta`
-/// (matches `files::watch::tool_may_mutate_files`'s `data["metadata"]["filediff"].is_object()`).
-pub(super) fn has_filediff_object(raw_meta: &str) -> bool {
-    if !raw_meta.contains("\"filediff\"") {
+/// Cold fallback used only when `MetaVisitor` fails (e.g. an overflowing sibling number such as
+/// `"count": 1e999` or trailing bytes) so top-level object `"filediff"` detection matches the
+/// standalone streaming check without running a second pass on valid metadata JSON.
+#[cold]
+fn has_filediff_object_fallback(raw_meta: &str) -> bool {
+    // In RFC 8259 JSON, only `\uXXXX` escapes can spell the ASCII letters of `"filediff"`.
+    if !raw_meta.contains("\"filediff\"") && !raw_meta.contains("\\u") {
         return false;
     }
     struct V;
@@ -58,9 +61,7 @@ pub(super) fn has_filediff_object(raw_meta: &str) -> bool {
             while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                 if !found && &*k == "filediff" {
                     let rv = map.next_value::<&'de RawValue>()?;
-                    if rv.get().trim_start().starts_with('{') {
-                        found = true;
-                    }
+                    found = rv.get().trim_start().starts_with('{');
                 } else {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -374,10 +375,42 @@ pub(crate) fn scan_metadata_with_input(
     keep_meta_out: bool,
     compress: bool,
 ) -> ToolPayloadInner {
+    scan_metadata_with_filediff(
+        tool_name,
+        input_raw,
+        input,
+        metadata_raw,
+        wire_content_out,
+        preset_meta_out,
+        wire_error,
+        wire_ran,
+        keep_meta_out,
+        compress,
+    )
+    .0
+}
+
+/// Same as [`scan_metadata_with_input`], also returning whether `metadata_raw` contained a
+/// top-level JSON object `"filediff"` member (before dead-member splicing) in a single pass on
+/// valid metadata JSON, falling back only if the combined visitor or trailing-data check fails.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scan_metadata_with_filediff(
+    tool_name: &str,
+    input_raw: ColdStr,
+    input: InputScanResult,
+    metadata_raw: &str,
+    wire_content_out: Option<Box<str>>,
+    preset_meta_out: Option<Box<str>>,
+    wire_error: Option<Box<str>>,
+    wire_ran: Option<i64>,
+    keep_meta_out: bool,
+    compress: bool,
+) -> (ToolPayloadInner, bool) {
     let wire_has_content = wire_content_out.is_some();
     let splice_file_diffs = splices_file_diff_meta(tool_name);
     let splice_tool_calls = splices_tool_calls_meta(tool_name);
     let mut meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
+    let mut has_filediff_object = false;
     let mut scanned_content_out: Option<Box<str>> = None;
     let mut scanned_meta_out: Option<Box<str>> = None;
     let mut spliced_members: Vec<(usize, usize)> = Vec::new();
@@ -391,6 +424,7 @@ pub(crate) fn scan_metadata_with_input(
         splice_tool_calls: bool,
         compress: bool,
         meta: &'a mut MetaSummaryBuilder,
+        has_filediff_object: &'a mut bool,
         scanned_content_out: &'a mut Option<Box<str>>,
         scanned_meta_out: &'a mut Option<Box<str>>,
         spliced_members: &'a mut Vec<(usize, usize)>,
@@ -448,7 +482,16 @@ pub(crate) fn scan_metadata_with_input(
                             }
                         }
                     }
-                    "filediff" | "diff" if self.splice_file_diffs => {
+                    "filediff" => {
+                        let rv = map.next_value::<&'de RawValue>()?;
+                        *self.has_filediff_object |= rv.get().trim_start().starts_with('{');
+                        if self.splice_file_diffs
+                            && let Some(m) = find_member_range(self.raw_src, rv.get())
+                        {
+                            self.spliced_members.push(m);
+                        }
+                    }
+                    "diff" if self.splice_file_diffs => {
                         let rv = map.next_value::<&'de RawValue>()?;
                         if let Some(m) = find_member_range(self.raw_src, rv.get()) {
                             self.spliced_members.push(m);
@@ -537,6 +580,7 @@ pub(crate) fn scan_metadata_with_input(
             splice_tool_calls,
             compress,
             meta: &mut meta,
+            has_filediff_object: &mut has_filediff_object,
             scanned_content_out: &mut scanned_content_out,
             scanned_meta_out: &mut scanned_meta_out,
             spliced_members: &mut spliced_members,
@@ -545,6 +589,7 @@ pub(crate) fn scan_metadata_with_input(
 
     let (content_out, mut meta_out) = if parsed.is_err() {
         meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
+        has_filediff_object = has_filediff_object_fallback(metadata_raw);
         spliced_members.clear();
         (wire_content_out, preset_meta_out)
     } else {
@@ -593,7 +638,7 @@ pub(crate) fn scan_metadata_with_input(
     };
     let tail = PayloadTail::pack(pack_opt(content_out), pack_opt(meta_out), wire_error);
 
-    ToolPayloadInner { summary, input: input_raw, metadata, tail }
+    (ToolPayloadInner { summary, input: input_raw, metadata, tail }, has_filediff_object)
 }
 
 /// Scans an inner built-in file-mutation/script `toolCalls[*].metadata` JSON object and splices
