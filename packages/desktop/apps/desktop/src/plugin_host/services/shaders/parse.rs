@@ -1,5 +1,8 @@
 //! Parsing, validation, and indexed texture resolution helpers split from `services/shaders.rs`.
 
+use std::rc::Rc;
+use std::sync::OnceLock;
+
 use opencode_plugin_spec as spec;
 use rune::{
     ColorMatrix, MAX_SHADER_TEXTURES, MAX_SHADER_UNIFORM_FLOATS, Pixels, ShaderPending, SurfaceFit,
@@ -177,14 +180,15 @@ pub(crate) fn parse_texture_refs(d: &Data) -> Vec<Option<TextureSlotRef>> {
 }
 
 fn empty_tex_pixels() -> Pixels {
-    Pixels::from_rgba(1, 1, vec![0u8, 0, 0, 0])
+    static EMPTY: OnceLock<Pixels> = OnceLock::new();
+    EMPTY.get_or_init(|| Pixels::from_rgba(1, 1, vec![0u8, 0, 0, 0])).clone()
 }
 
 /// Resolves indexed texture references for `plugin`, preserving exact `t_tex0..t_tex3` slot
-/// positions by inserting a 1×1 transparent placeholder when an earlier slot is not yet ready.
+/// positions by inserting a shared 1×1 transparent placeholder when an earlier slot is not yet ready.
 pub(crate) fn resolve_texture_refs(
     app: &App,
-    plugin: &str,
+    plugin: &Rc<str>,
     refs: &[Option<TextureSlotRef>],
     track_dep: bool,
 ) -> Vec<ResolvedTexture> {
@@ -200,7 +204,7 @@ pub(crate) fn resolve_texture_refs(
             continue;
         };
         if track_dep {
-            cx::read(Dep::Image(std::rc::Rc::from(plugin), r.image_id));
+            cx::read(Dep::Image(Rc::clone(plugin), r.image_id));
         }
         if let Some(pixels) = images.get(plugin, r.image_id).and_then(Load::pixels).cloned() {
             resolved.push(Some(ResolvedTexture { pixels, fit: r.fit }));

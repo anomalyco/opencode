@@ -199,17 +199,22 @@ fn build_shape(a: &NodeArgs) -> Shape {
             "polygon" => {
                 let Data::List(raw_pts) = op.get("points") else { continue };
                 let budget = MAX_CANVAS_POINTS.saturating_sub(points_used);
-                let pts: Vec<[f32; 2]> = raw_pts.iter().take(budget).filter_map(parse_point).collect();
+                let mut pts: Vec<[f32; 2]> = raw_pts.iter().take(budget).filter_map(parse_point).collect();
                 if pts.len() < 3 {
                     continue;
                 }
                 points_used = points_used.saturating_add(pts.len());
+                // Parse `stroke` first (both parsers are pure and return `Option`) so `pts` moves
+                // when `stroke` is absent while preserving fill-before-stroke paint order.
+                let stroke = parse_color(op.get("stroke"), dark);
                 if let Some(grad) = parse_gradient(op.get("gradient"), dark) {
-                    shape = shape.fill_gradient(pts.clone(), grad);
+                    let fill_pts = if stroke.is_some() { pts.clone() } else { std::mem::take(&mut pts) };
+                    shape = shape.fill_gradient(fill_pts, grad);
                 } else if let Some(fill) = parse_color(op.get("fill"), dark) {
-                    shape = if crisp { shape.fill_crisp(pts.clone(), fill) } else { shape.fill(pts.clone(), fill) };
+                    let fill_pts = if stroke.is_some() { pts.clone() } else { std::mem::take(&mut pts) };
+                    shape = if crisp { shape.fill_crisp(fill_pts, fill) } else { shape.fill(fill_pts, fill) };
                 }
-                if let Some(stroke) = parse_color(op.get("stroke"), dark) {
+                if let Some(stroke) = stroke {
                     let sw = as_f32(op.get("strokeWidth")).unwrap_or(1.0).max(0.0);
                     shape = shape.stroke_with(pts, true, sw, parse_cap(op.get("cap")), stroke);
                 }
