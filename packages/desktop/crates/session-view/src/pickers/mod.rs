@@ -39,10 +39,9 @@ use std::sync::Arc;
 
 pub use opencode_kit::model::{AttachmentInput, Model};
 use opencode_kit::model::ModelRef;
+use opencode_ui::popover::Highlight;
 use rune::{TextEdit, Tracked};
 use serde_json::Value;
-
-use crate::popover::Highlight;
 
 pub use choices::{Choice, CommitTarget, DRAFT, SelectedEvent, SelectedKind, Selection, Selections};
 pub use effort::Effort;
@@ -445,13 +444,13 @@ impl Pickers {
 
     /// The pointer moved onto row `key` (`list-machine.ts` `pointer.move`).
     pub fn point(&mut self, key: String) {
-        self.active.step(crate::popover::HighlightEvent::Pointer(key));
+        self.active.step(opencode_ui::popover::HighlightEvent::Pointer(key));
     }
 
     /// The search's text changed: a new query lights its first row (`list-machine.ts`
     /// `query.change`, whose answer opens on `keys[0]`).
     pub fn query_changed(&mut self) {
-        self.active.step(crate::popover::HighlightEvent::QueryChanged);
+        self.active.step(opencode_ui::popover::HighlightEvent::QueryChanged);
         // Close any inline-portaled header menu so filtering out its trigger never leaves stale
         // menu state intercepting keyboard navigation or Escape.
         self.header_menu.close();

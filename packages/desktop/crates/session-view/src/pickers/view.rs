@@ -1,16 +1,16 @@
 //! The pickers on screen: the toolbar's triggers, the open menu, and the layer a host mounts
 //! over its window ([`layer`]). The model picker is a dialog of its own ([`super::dialog`]).
 
-use crate::focus::FocusExt;
 use opencode_kit::model::{ModelRef, capitalize, effort_label, is_default_effort};
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use opencode_ui::popover::{self as pop, MENU, Opt};
+use opencode_ui::style::UI;
 use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::provider_box::Look;
 use super::{ADD_PROJECT_KEY, Item, Kind, PickerHost, Pickers};
-use crate::palette::Pal;
-use crate::popover::{self as pop, MENU, Opt};
-use crate::style::UI;
 
 /// The open picker over everything: the model dialog, or a menu over a scrim that closes it.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
@@ -28,7 +28,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // Kobalte's non-modal menu (`modal={false}`, `editor.tsx:1152`) dismisses on an outside
         // `pointerdown` and leaves focus where that press landed (`outside.interacted`).
         Some(_) => vec![
-            pop::scrim::<S>("picker-dismiss", |s: &mut S, tx| {
+            pop::scrim_with::<S>("picker-dismiss", |s: &S| s.knobs(), |s: &mut S, tx| {
                 s.close_picker_with(super::menu::CloseReason::Outside, tx)
             })
             .press_on_down()
@@ -558,7 +558,7 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
         effort_label(variant)
     };
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
-    let shown = crate::style::hover_none()
+    let shown = opencode_ui::style::hover_none()
         || !default
         || s.pickers().open() == Some(Kind::Effort)
         || s.pickers().composer_hovered;
@@ -594,7 +594,7 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
     for item in items {
         item.label.hash(&mut h);
     }
-    let scale = crate::scroller::device_scale();
+    let scale = opencode_ui::scroller::device_scale();
     let key = PickerWidthKey {
         kind: kind as u8,
         len: items.len(),
@@ -614,7 +614,7 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
     let hug = |gap: f32| {
         let label = items
             .iter()
-            .map(|i| rune::text::measure(&i.label, &[], crate::style::UI, None).0)
+            .map(|i| rune::text::measure(&i.label, &[], opencode_ui::style::UI, None).0)
             .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
@@ -644,18 +644,18 @@ fn picker_item_opt(
         .checked(!is_add && item.key == selected);
     if is_add {
         let tone = if is_active {
-            crate::keycap::Tone::Selected
+            opencode_ui::keycap::Tone::Selected
         } else {
-            crate::keycap::Tone::Row
+            opencode_ui::keycap::Tone::Row
         };
         o = o
             .role("menuitem")
             .lead(icon(&ic::PLUS, 16.0).color(p.icon_muted))
             .trailing(
-                crate::keycap::chord(
+                opencode_ui::keycap::chord(
                     p,
-                    crate::keymap::Bind::OpenProject.keycaps(),
-                    crate::keycap::Size::Md,
+                    opencode_ui::keymap::base::Bind::OpenProject.keycaps(),
+                    opencode_ui::keycap::Size::Md,
                     tone,
                 )
                 .key("hint"),
