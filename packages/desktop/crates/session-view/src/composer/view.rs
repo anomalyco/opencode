@@ -454,6 +454,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         .then(|| s.composer_active_popup())
         .flatten();
     let active_option = assistive.then(|| s.composer_active_option()).flatten();
+    let substitutions = (!shell).then(rune::spell::system_substitution_prefs).unwrap_or_default();
     let prompt = prompt_field_face(
         p,
         PromptFieldSpec {
@@ -468,7 +469,8 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             spellcheck: s.composer_spellcheck() && !shell,
         },
     )
-    .smart_period(!shell && rune::spell::system_substitution_prefs().smart_period)
+    .smart_period(substitutions.smart_period)
+    .text_replacement(substitutions.text_replacement)
     .on_edit(S::composer_edit_mut)
     .pill_style(composer_pill_style(
         p,
