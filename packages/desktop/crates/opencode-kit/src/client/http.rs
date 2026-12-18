@@ -255,8 +255,19 @@ impl Server {
             if length.is_some_and(|n| n > limit) {
                 return Err(fail(WireKind::TooLarge { limit, length }));
             }
-            // ureq enforces the limit on decoded bytes, not just the advertised transfer length.
-            resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
+            // ureq 3.5's `with_config().limit` caps compressed wire bytes before decompression;
+            // bound the decoded reader on native so gzip responses cannot exceed `limit`.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                net_trust::read_body_bytes_limited(resp.body_mut(), limit).map_err(|e| match e {
+                    net_trust::BodyReadError::TooLarge(limit) => fail(WireKind::TooLarge { limit, length: None }),
+                    net_trust::BodyReadError::Io(err) => fail(crate::wire_error::read_failure(err)),
+                })?
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
+            }
         };
         if status == 429 && body.is_empty() && let Some(delay) = retry_after {
             let secs = delay.as_secs().max(1);

@@ -136,7 +136,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
             .build(),
     );
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
-    resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| e.to_string())
+    net_trust::read_body_bytes_limited(resp.body_mut(), 16 << 20).map_err(|e| e.to_string())
 }
 
 #[cfg(target_arch = "wasm32")]

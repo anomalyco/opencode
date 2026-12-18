@@ -149,7 +149,7 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
         if !done.is_live() {
             return;
         }
-        match resp.body_mut().with_config().limit(MAX_HTTP_BINARY_BYTES).read_to_vec() {
+        match net_trust::read_body_bytes_limited(resp.body_mut(), MAX_HTTP_BINARY_BYTES) {
             Ok(bytes) => {
                 let response = map([
                     ("ok", Data::Bool((200..300).contains(&status))),
@@ -173,7 +173,7 @@ async fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer
         return;
     }
     done.complete(
-        match resp.body_mut().with_config().limit(MAX_HTTP_TEXT_BYTES).read_to_string() {
+        match net_trust::read_body_string_limited(resp.body_mut(), MAX_HTTP_TEXT_BYTES) {
             Ok(text) => {
                 let json = serde_json::from_str::<serde_json::Value>(&text).ok();
                 map([

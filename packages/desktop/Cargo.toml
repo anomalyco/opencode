@@ -137,7 +137,7 @@ rustc-hash = "2"
 # Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as
 # Desktop lists them.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
-ureq = { version = "3.4", default-features = false }
+ureq = { version = "3.4", default-features = false, features = ["gzip"] }
 url = "2"
 
 [patch.crates-io]
