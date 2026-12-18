@@ -377,6 +377,7 @@ mod native {
             self.workspace_panes.browser.host.set_waker(waker);
             self.workspace_panes.browser.host.set_shell_shortcut(claims_app_shortcut);
             browser_pane::set_page_zoom_resolver(super::keys::page_zoom_dir);
+            browser_pane::set_page_reload_resolver(super::keys::page_reload_kind);
             // The last tab's close leaves the engine up for its idle minute, so a page opened again skips its start.
             self.workspace_panes.browser.host.set_keep_engine(true);
             // The levels live in `plugin.browser` (Desktop's browser plugin namespace); a change goes behind like any other.

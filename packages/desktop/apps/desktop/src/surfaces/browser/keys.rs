@@ -24,14 +24,42 @@ pub fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
     }
 }
 
+/// Resolves in-page browser reload requests from live keymap bindings so unbinding or rebinding
+/// `browser.reloadPage`, `browser.reload`, or `browser.hardReload` releases the default chord to
+/// the web page.
+pub fn page_reload_kind(ev: &KeyEvent, tx: &Tx) -> Option<browser_pane::PageReload> {
+    if matches_override_or_default("browser.hardReload", &DEFAULT_BROWSER_HARD_RELOAD, ev, tx) {
+        Some(browser_pane::PageReload::IgnoreCache)
+    } else if BROWSER_RELOAD_PAGE.matches_tx(ev, tx)
+        || matches_override_or_default("browser.reload", &DEFAULT_BROWSER_RELOAD, ev, tx)
+    {
+        Some(browser_pane::PageReload::Normal)
+    } else {
+        None
+    }
+}
+
+fn matches_override_or_default(id: &str, default: &Keybind, ev: &KeyEvent, tx: &Tx) -> bool {
+    match overrides::command(id) {
+        Some(kb) => kb.matches_tx(ev, tx),
+        None => overrides::bindings(id).is_none() && default.matches_tx(ev, tx),
+    }
+}
+
 pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
+    if matches!(ev.key, Key::Modifier { .. }) {
+        return false;
+    }
+    if crate::key_sequence::is_pending() {
+        return true;
+    }
     // Windows AltGr typing arrives as Ctrl+Alt `Key::Text` (real chords that type nothing arrive
     // as `Key::Command`); never claim it from the page before checking `claims_from_browser`
     // (for example `mod+alt+w` matching `key_base() == Some('w')`).
     if cfg!(target_os = "windows") && ev.mods.ctrl && ev.mods.alt && matches!(ev.key, Key::Text(_)) {
         return false;
     }
-    if matches!(ev.key, Key::Modifier { .. }) || PAGE_KEYS.matches_tx(ev, tx) {
+    if PAGE_KEYS.matches_tx(ev, tx) {
         return false;
     }
     if ev.key == Key::Function(6) && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
@@ -50,7 +78,12 @@ pub fn claims_app_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
     if !modified_or_fn {
         return false;
     }
-    if CLAIMED_BINDS.iter().any(|b| b.matches_tx(ev, tx))
+    // Off macOS `Bind::Rename` defaults to `ctrl+r` (`mod+r`); only claim it when overridden or
+    // when it does not collide with `mod+r` so unbinding `browser.reloadPage` releases `Ctrl+R`.
+    let rename_matches = Bind::Rename.matches_tx(ev, tx)
+        && (overrides::is_overridden(Bind::Rename) || !DEFAULT_MOD_R.matches_tx(ev, tx));
+    if rename_matches
+        || CLAIMED_BINDS.iter().any(|b| b.matches_tx(ev, tx))
         || OVERRIDE_ONLY_BINDS.iter().any(|&b| overrides::is_overridden(b) && b.matches_tx(ev, tx))
         || PLUGIN_BINDS.iter().any(|b| b.matches_tx(ev, tx))
     {
@@ -82,8 +115,22 @@ fn matches_default_command(ev: &KeyEvent, tx: &Tx) -> bool {
 }
 
 /// Standard web-page editing chords that stay with the focused page.
-static PAGE_KEYS: LazyLock<Keybind> =
-    LazyLock::new(|| Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z"));
+static PAGE_KEYS: LazyLock<Keybind> = LazyLock::new(|| {
+    #[cfg(target_os = "macos")]
+    {
+        Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Keybind::new("mod+a, mod+c, mod+v, mod+x, mod+z, mod+shift+z, ctrl+y")
+    }
+});
+
+static DEFAULT_MOD_R: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+r"));
+static DEFAULT_BROWSER_RELOAD: LazyLock<Keybind> =
+    LazyLock::new(|| Keybind::new("f5").on(Mac, "none"));
+static DEFAULT_BROWSER_HARD_RELOAD: LazyLock<Keybind> =
+    LazyLock::new(|| Keybind::new("ctrl+f5").on(Mac, "mod+alt+r"));
 
 /// Active static bindings outside `shortcuts::claims_from_browser` that a focused page yields.
 /// Excludes `Bind::Zoom*` so zoom stays in-page via [`page_zoom_dir`].
@@ -93,7 +140,6 @@ const CLAIMED_BINDS: &[Bind] = &[
     Bind::SideToggle,
     Bind::AddSelection,
     Bind::Find,
-    Bind::Rename,
     Bind::Background,
     Bind::PaneTabPrev,
     Bind::PaneTabNext,
@@ -125,8 +171,8 @@ static DEFAULT_COMMANDS: LazyLock<Vec<DefaultCommand>> = LazyLock::new(|| {
         #[cfg(feature = "perf-monitor")]
         default_cmd("perf.toggle", Keybind::new("mod+shift+f3"), false),
         default_cmd("browser.open", Keybind::new("ctrl+alt+b").on(Mac, "ctrl+mod+b"), false),
-        default_cmd("browser.reload", Keybind::new("f5").on(Mac, "none"), false),
-        default_cmd("browser.hardReload", Keybind::new("ctrl+f5").on(Mac, "mod+alt+r"), false),
+        default_cmd("browser.reload", DEFAULT_BROWSER_RELOAD.clone(), false),
+        default_cmd("browser.hardReload", DEFAULT_BROWSER_HARD_RELOAD.clone(), false),
         default_cmd("browser.find", Keybind::new("mod+f"), false),
         default_cmd("browser.find.next", Keybind::new("mod+g, f3").on(Mac, "mod+g"), false),
         default_cmd(

@@ -158,11 +158,11 @@ pub fn dispatch_key(
     // protocol); the default Shift+F fallback and `<leader> f` still open Find.
     let primary = primary_mod(m, platform);
     let find_overridden = overrides::is_overridden(Bind::Find);
+    let alt_screen = session.snapshot().alt_screen;
     let find_allowed = match mode {
-        DispatchMode::Standard => find_overridden || !session.snapshot().alt_screen,
+        DispatchMode::Standard => find_overridden || !alt_screen,
         DispatchMode::LeaderActive => {
-            mac && session.snapshot().kitty_keyboard_flags == 0
-                && (find_overridden || !session.snapshot().alt_screen)
+            mac && session.snapshot().kitty_keyboard_flags == 0 && (find_overridden || !alt_screen)
         }
         DispatchMode::ForceTerminal => false,
     };
@@ -209,12 +209,23 @@ pub fn dispatch_key(
     // Alt+Up and Alt+Down switch sessions before the terminal sees them.
     // When a terminal leader key is active, let Ctrl/Alt (and Kitty-protocol ⌘) reach the PTY;
     // keep legacy macOS ⌘ bubbling when Kitty keyboard protocol is off.
+    let keep_ctrl_f_for_pty = !find_overridden
+        && alt_screen
+        && m.ctrl
+        && (!mac || !m.cmd)
+        && !m.shift
+        && !m.alt
+        && !m.logo
+        && (ev.is_command('f')
+            || (!mac && Bind::Find.matches_tx(ev, tx))
+            || (mac && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("f") || t == "\u{06}")));
     let bubble_to_app = match mode {
         DispatchMode::Standard => {
-            logo_held_on(m, platform)
-                || ((m.cmd || m.alt || matches!(ev.key, Key::Function(_)))
-                    && takes_from_pane(ev, tx))
-                || plugin_takes_chord
+            !keep_ctrl_f_for_pty
+                && (logo_held_on(m, platform)
+                    || ((m.cmd || m.alt || matches!(ev.key, Key::Function(_)))
+                        && takes_from_pane(ev, tx))
+                    || plugin_takes_chord)
         }
         DispatchMode::LeaderActive => mac && logo_held_on(m, platform) && session.snapshot().kitty_keyboard_flags == 0,
         DispatchMode::ForceTerminal => false,

@@ -2,7 +2,7 @@
 
 use rune::{Ime, Key, KeyEvent, Tx};
 
-use crate::keys::{is_shell_shortcut, named_key_str, page_zoom_dir};
+use crate::keys::{PageReload, is_shell_shortcut, named_key_str, page_reload_kind, page_zoom_dir};
 use crate::protocol::{HostMsg, pack_mods};
 
 use super::BrowserHost;
@@ -372,23 +372,21 @@ impl BrowserHost {
                 }
             }
         }
+        if let Some(kind) = page_reload_kind(ev, tx) {
+            if down {
+                self.record_suppressed_key(&ev.key);
+                match kind {
+                    PageReload::Normal => self.reload(tab_id),
+                    PageReload::IgnoreCache => self.reload_ignore_cache(tab_id),
+                }
+                return KeyForward::StateChanged;
+            }
+            return KeyForward::Forwarded;
+        }
         if let Key::Command(c) = ev.key
             && no_extra_mods
         {
-            let lc = c.to_ascii_lowercase();
-            if lc == 'r' {
-                if down {
-                    self.record_suppressed_key(&ev.key);
-                    if ev.mods.shift {
-                        self.reload_ignore_cache(tab_id);
-                    } else {
-                        self.reload(tab_id);
-                    }
-                    return KeyForward::StateChanged;
-                }
-                return KeyForward::Forwarded;
-            }
-            let cmd = match lc {
+            let cmd = match c.to_ascii_lowercase() {
                 'a' if !ev.mods.shift => Some("select_all"),
                 'c' if !ev.mods.shift => Some("copy"),
                 'v' if ev.mods.shift && self.caps.host_clipboard() => Some("paste_plain"),
@@ -405,10 +403,6 @@ impl BrowserHost {
                 }
                 return KeyForward::Forwarded;
             }
-        }
-        if down && !cfg!(target_os = "macos") && ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd && ev.key == Key::Function(5) {
-            self.reload_ignore_cache(tab_id);
-            return KeyForward::StateChanged;
         }
         // Every other chord and the function keys go to the page, as official leaves them there
         // (`keys.ts` `pageShortcut` forwards only the shell's own): Ctrl+P / S / U, Ctrl+Shift+I,

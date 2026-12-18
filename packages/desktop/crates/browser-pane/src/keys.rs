@@ -37,6 +37,47 @@ pub(crate) fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
     }
 }
 
+/// Kind of in-page reload requested by a browser key event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageReload {
+    Normal,
+    IgnoreCache,
+}
+
+static PAGE_RELOAD_RESOLVER: RwLock<Option<fn(&KeyEvent, &Tx) -> Option<PageReload>>> =
+    RwLock::new(None);
+
+/// Registers the host hook resolving in-page reload requests from live keymap bindings instead of
+/// the default `Mod+R` / `Mod+Shift+R` / `Ctrl+F5` shortcuts.
+pub fn set_page_reload_resolver(resolver: fn(&KeyEvent, &Tx) -> Option<PageReload>) {
+    *PAGE_RELOAD_RESOLVER.write().unwrap_or_else(|e| e.into_inner()) = Some(resolver);
+}
+
+/// In-page reload action requested by `ev`, or `None` when the key should reach the page.
+pub(crate) fn page_reload_kind(ev: &KeyEvent, tx: &Tx) -> Option<PageReload> {
+    let resolver = *PAGE_RELOAD_RESOLVER.read().unwrap_or_else(|e| e.into_inner());
+    if let Some(resolve) = resolver {
+        return resolve(ev, tx);
+    }
+    let no_extra_mods =
+        !ev.mods.alt && if cfg!(target_os = "macos") { !ev.mods.ctrl } else { !ev.mods.logo };
+    if let Key::Command(c) = ev.key
+        && no_extra_mods
+        && c.eq_ignore_ascii_case(&'r')
+    {
+        return Some(if ev.mods.shift { PageReload::IgnoreCache } else { PageReload::Normal });
+    }
+    if !cfg!(target_os = "macos")
+        && ev.mods.ctrl
+        && !ev.mods.alt
+        && !ev.mods.cmd
+        && ev.key == Key::Function(5)
+    {
+        return Some(PageReload::IgnoreCache);
+    }
+    None
+}
+
 pub(crate) fn is_shell_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
     if TAB_KEYS.matches_tx(ev, tx) {
         return true;
