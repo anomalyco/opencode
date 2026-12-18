@@ -620,7 +620,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
   Effect.gen(function* () {
     const providers = yield* Provider.Service
     yield* providers.transform((editor) => {
-      for (const id of ["gemini-4-neon", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-carbon"])
+      for (const id of ["gemini-4-neon", "gemini-helium", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-4-carbon"])
         editor.models.update(Provider.ID.make("google"), Model.ID.make(id), () => {})
       // OpenCode titles sessions with the provider's Flash-Lite model, picked by family (Model.small).
       editor.models.update(Provider.ID.make("google"), Model.ID.make("gemini-3.5-flash-lite"), (model) => {
@@ -632,6 +632,7 @@ it.effect("lists the plan models with Hydrogen first, whatever the catalog's ord
     const plan = (yield* providers.snapshot()).records.get(Provider.ID.make("google-ai-plan"))
     expect(Array.from(plan?.models.keys() ?? [], String)).toEqual([
       "gemini-4-hydrogen",
+      "gemini-helium",
       "gemini-4-neon",
       "gemini-4-carbon",
       "gemini-3.5-flash-lite",

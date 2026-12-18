@@ -37,6 +37,7 @@ const reconsentKey = "google-ai-plan-reconsent"
 // endpoint.
 const models: Record<string, string> = {
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+  "gemini-helium": "Gemini Helium",
   "gemini-4-neon": "Gemini 4 Neon",
   "gemini-4-carbon": "Gemini 4 Carbon",
   "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
