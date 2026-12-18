@@ -34,7 +34,7 @@ use crate::engine_log;
 use crate::frame::TabSurface;
 use crate::installer::{Ended, EngineStatus, Fault};
 use crate::machine::{ConnectOrigin, EngineEffect, EngineEvent, SharedEngine, TxDone, TxState};
-use crate::protocol::{EngineMsg, HostMsg};
+use crate::protocol::{EngineMsg, HostMsg, PointerBtn};
 
 use answers::{Answers, expects_answer};
 #[cfg(not(target_os = "linux"))]
@@ -401,47 +401,61 @@ fn push_cpu_paint(
 
 pub(super) const MAX_TX_BATCH: usize = 64;
 
-/// Coalesces consecutive same-tab `Resize`, non-leave `MouseMove` (matching `mods`), and same-point,
-/// same-sign `Wheel` (matching `mods`, finite sum) onto `batch.last_mut()`, preserving strict order
-/// across buttons, keys, `leave: true`, modifier changes, and other tabs.
-pub(super) fn push_coalesced_host_msg(batch: &mut Vec<HostMsg>, msg: HostMsg) {
-    let merged = batch.last_mut().is_some_and(|prev| match (prev, &msg) {
-        (
-            HostMsg::Resize { tab_id: a, width_pt, height_pt, scale },
-            HostMsg::Resize { tab_id: b, width_pt: nw, height_pt: nh, scale: ns },
-        ) if *a == *b => {
-            (*width_pt, *height_pt, *scale) = (*nw, *nh, *ns);
-            true
-        }
-        (
-            HostMsg::MouseMove { tab_id: a, x, y, mods: am, leave: false },
-            HostMsg::MouseMove { tab_id: b, x: nx, y: ny, mods: bm, leave: false },
-        ) if *a == *b && *am == *bm => {
-            (*x, *y) = (*nx, *ny);
-            true
-        }
-        (
-            HostMsg::Wheel { tab_id: a, x, y, dx, dy, mods: am },
-            HostMsg::Wheel { tab_id: b, x: nx, y: ny, dx: ndx, dy: ndy, mods: bm },
-        ) if *a == *b
-            && *am == *bm
-            && x.to_bits() == nx.to_bits()
-            && y.to_bits() == ny.to_bits()
-            && (*dx == 0.0 || *ndx == 0.0 || dx.is_sign_positive() == ndx.is_sign_positive())
-            && (*dy == 0.0 || *ndy == 0.0 || dy.is_sign_positive() == ndy.is_sign_positive()) =>
-        {
-            let (sx, sy) = (*dx + *ndx, *dy + *ndy);
-            if sx.is_finite() && sy.is_finite() {
-                (*dx, *dy) = (sx, sy);
-                true
-            } else {
-                false
+/// Coalesces consecutive same-tab `Resize`, non-dragging/non-leave `MouseMove` (matching `mods`),
+/// and integer-delta same-point/same-sign `Wheel` (matching `mods`, finite sum) onto
+/// `batch.last_mut()`, preserving strict order across all other messages.
+#[derive(Default)]
+pub(super) struct InputCoalescer {
+    held: Vec<(u64, u8)>,
+}
+
+impl InputCoalescer {
+    fn observe(&mut self, msg: &HostMsg) {
+        match msg {
+            HostMsg::MouseButton { tab_id, button, up, .. } => {
+                let bit = match button { PointerBtn::Primary => 1u8, PointerBtn::Secondary => 2, PointerBtn::Middle => 4 };
+                match (self.held.iter().position(|&(id, _)| id == *tab_id), *up) {
+                    (Some(i), true) => { self.held[i].1 &= !bit; if self.held[i].1 == 0 { self.held.swap_remove(i); } }
+                    (Some(i), false) => self.held[i].1 |= bit,
+                    (None, false) => self.held.push((*tab_id, bit)),
+                    (None, true) => {}
+                }
             }
+            HostMsg::CloseTab { tab_id } | HostMsg::HibernateTab { tab_id } => self.held.retain(|&(id, _)| id != *tab_id),
+            _ => {}
         }
-        _ => false,
-    });
-    if !merged {
-        batch.push(msg);
+    }
+
+    fn is_dragging(&self, tab_id: u64) -> bool { self.held.iter().any(|&(id, _)| id == tab_id) }
+
+    pub(super) fn push(&mut self, batch: &mut Vec<HostMsg>, msg: HostMsg) {
+        self.observe(&msg);
+        let merged = batch.last_mut().is_some_and(|prev| match (prev, &msg) {
+            (
+                HostMsg::Resize { tab_id: a, width_pt, height_pt, scale },
+                HostMsg::Resize { tab_id: b, width_pt: nw, height_pt: nh, scale: ns },
+            ) if *a == *b => { (*width_pt, *height_pt, *scale) = (*nw, *nh, *ns); true }
+            (
+                HostMsg::MouseMove { tab_id: a, x, y, mods: am, leave: false },
+                HostMsg::MouseMove { tab_id: b, x: nx, y: ny, mods: bm, leave: false },
+            ) if *a == *b && *am == *bm && !self.is_dragging(*a) => { (*x, *y) = (*nx, *ny); true }
+            (
+                HostMsg::Wheel { tab_id: a, x, y, dx, dy, mods: am },
+                HostMsg::Wheel { tab_id: b, x: nx, y: ny, dx: ndx, dy: ndy, mods: bm },
+            ) if *a == *b
+                && *am == *bm
+                && x.to_bits() == nx.to_bits()
+                && y.to_bits() == ny.to_bits()
+                && dx.fract() == 0.0 && dy.fract() == 0.0 && ndx.fract() == 0.0 && ndy.fract() == 0.0
+                && (*dx == 0.0 || *ndx == 0.0 || dx.is_sign_positive() == ndx.is_sign_positive())
+                && (*dy == 0.0 || *ndy == 0.0 || dy.is_sign_positive() == ndy.is_sign_positive()) =>
+            {
+                let (sx, sy) = (*dx + *ndx, *dy + *ndy);
+                if sx.is_finite() && sy.is_finite() { (*dx, *dy) = (sx, sy); true } else { false }
+            }
+            _ => false,
+        });
+        if !merged { batch.push(msg); }
     }
 }
 
@@ -584,17 +598,18 @@ pub(crate) fn wire_stream(
         const TX_SHRINK_ABOVE: usize = 64 * 1024;
         let mut writer = stream;
         let mut batch: Vec<HostMsg> = Vec::with_capacity(TX_BATCH_INIT_CAP);
+        let mut coalescer = InputCoalescer::default();
         let mut raw_buf: Vec<u8> = Vec::with_capacity(TX_BUF_CAP);
         let mut pending_first: Option<HostMsg> = None;
         while let Some(first) = pending_first.take().or_else(|| raw_rx.recv().ok()) {
             let mut is_shutdown = matches!(first, HostMsg::Shutdown);
-            batch.push(first);
+            coalescer.push(&mut batch, first);
             let mut drained = 1usize;
             while !is_shutdown && drained < MAX_TX_BATCH {
                 let Ok(next) = raw_rx.try_recv() else { break };
                 drained += 1;
                 is_shutdown = matches!(next, HostMsg::Shutdown);
-                push_coalesced_host_msg(&mut batch, next);
+                coalescer.push(&mut batch, next);
             }
             raw_buf.clear();
             let mut needs_answer = false;

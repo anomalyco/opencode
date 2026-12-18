@@ -17,8 +17,8 @@ use std::time::Duration;
 use rune::time::Instant;
 
 use super::{
-    Link, MAX_TX_BATCH, MuxKey, SharedCpuSlots, SidecarId, Surfaces, UnixStream, apply_lost_effect,
-    connect_gate, kill_sidecar, proc, push_coalesced_host_msg, shutdown_raw_tx, signal_tx_done, wait_exit_or_kill,
+    InputCoalescer, Link, MAX_TX_BATCH, MuxKey, SharedCpuSlots, SidecarId, Surfaces, UnixStream, apply_lost_effect,
+    connect_gate, kill_sidecar, proc, shutdown_raw_tx, signal_tx_done, wait_exit_or_kill,
 };
 use crate::engine_log;
 use crate::frame::TabSurface;
@@ -618,19 +618,19 @@ impl MuxSession {
 
     fn run_client_forwarder(self: Arc<Self>, client_id: u64, client_rx: Receiver<HostMsg>) {
         const INIT_CAP: usize = 16;
-        let mut batch: Vec<HostMsg> = Vec::with_capacity(INIT_CAP);
+        let (mut batch, mut coalescer) = (Vec::with_capacity(INIT_CAP), InputCoalescer::default());
         while let Ok(first) = client_rx.recv() {
             if matches!(first, HostMsg::Shutdown) {
                 self.detach_client(client_id, DetachMode::Shutdown);
                 return;
             }
-            batch.push(first);
+            coalescer.push(&mut batch, first);
             let (mut shutdown, mut drained) = (false, 1usize);
             while drained < MAX_TX_BATCH {
                 let Ok(next) = client_rx.try_recv() else { break };
                 drained += 1;
                 if matches!(next, HostMsg::Shutdown) { shutdown = true; break; }
-                push_coalesced_host_msg(&mut batch, next);
+                coalescer.push(&mut batch, next);
             }
             let mut fx = self.transition(MuxEvent::ClientBatch { client_id, msgs: &mut batch, now: Instant::now() });
             if fx.wire_out.capacity() > batch.capacity() { batch = std::mem::take(&mut fx.wire_out); }
