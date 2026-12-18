@@ -533,7 +533,7 @@ pub(super) fn sanitize_version_str(raw: &str) -> Option<String> {
     (starts_digit && has_dot && valid_chars).then(|| trimmed.to_owned())
 }
 
-pub(super) fn sanitize_safe_id(raw: &str, max_len: usize) -> Option<String> {
+pub fn sanitize_safe_id(raw: &str, max_len: usize) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > max_len || trimmed.contains("..") {
         return None;

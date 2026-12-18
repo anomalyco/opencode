@@ -13,6 +13,7 @@ members = [
     "features/connect",
     "features/dictation",
     "features/egg",
+    "features/export-logs",
     "features/files",
     "features/find",
     "features/history",

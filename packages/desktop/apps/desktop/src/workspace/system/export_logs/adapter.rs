@@ -27,20 +27,19 @@ mod imp {
 mod imp {
     use std::path::PathBuf;
 
-    use opencode_feature_settings::{CODE_FONTS, Choice, Settings, TERMINAL_FONTS, UI_FONTS};
-    use opencode_kernel::Slot;
-    use rune::{Tracked, Waker};
-    use serde_json::{Map, Value, json};
-
-    use super::super::diagnostics::sanitize_safe_id;
-    use super::super::host::{
+    use opencode_feature_export_logs::host::{
         BrowserSnapshot, BuildInfo, ExportLogsHost, ExportPaths, FailedApply, InstalledRelease,
         PluginEntry, PluginsSnapshot, PreviousExit, ReadFile, ServerEntry, ServersSnapshot,
         SettingsSnapshot, UpdaterDiagnostic, UpdaterStoreDiagnostic, WindowSnapshot, WorkerHooks,
     };
     #[cfg(feature = "perf-monitor")]
-    use super::super::host::{MaintenanceReclaim, PerfSnapshot};
-    use super::super::native::{self, ExportLogs};
+    use opencode_feature_export_logs::host::{MaintenanceReclaim, PerfSnapshot};
+    use opencode_feature_export_logs::{ExportLogs, sanitize_safe_id};
+    use opencode_feature_settings::{CODE_FONTS, Choice, Settings, TERMINAL_FONTS, UI_FONTS};
+    use opencode_kernel::Slot;
+    use rune::{Tracked, Waker};
+    use serde_json::{Map, Value, json};
+
     use crate::App;
     #[cfg(feature = "perf-monitor")]
     use crate::Route;
@@ -58,13 +57,13 @@ mod imp {
         /// Captures lightweight diagnostic snapshots on the UI thread, writes the anonymized debug
         /// archive off-thread, reveals it in the file manager, and reports status via toasts.
         pub(crate) fn export_logs(&mut self) {
-            native::start(self);
+            opencode_feature_export_logs::start(self);
         }
     }
 
     /// Polls an in-flight log export; does zero work while idle.
     pub(crate) fn poll(s: &mut App) -> bool {
-        native::poll(s)
+        opencode_feature_export_logs::poll(s)
     }
 
     impl ExportLogsHost for App {
