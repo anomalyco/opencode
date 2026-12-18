@@ -272,6 +272,45 @@ struct TimelineVirtualEnv {
     est: Option<(f32, Option<Box<str>>)>,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_transcript_row<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    i: usize,
+    r: &RowSpec,
+    specs: &Projection,
+    marks: &crate::recall::Marks,
+    pal: &Pal,
+    focus_key: &str,
+    layout: row_height::LayoutInfo,
+    row_ctx: &stamp_cache::TimelineRowCtx,
+) -> El {
+    let highlighted = row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
+    chrome::build_virtual_row_in_transcript(
+        r,
+        i,
+        specs,
+        marks,
+        pal,
+        focus_key,
+        highlighted,
+        &chrome::VirtualRowHooks {
+            find_row_version: &|_| r.host_version(s, &t.session),
+            stamp_lookup: &|find_ver| stamp_cache::lookup(s, t, r, specs, row_ctx, find_ver),
+            hold_math: &|| {
+                if let Some(m) = s.math_client() {
+                    m.hold();
+                }
+            },
+            build_unmemoized: &|| {
+                r.build_unmemoized(s, pal, t, specs, row_ctx.fade, row_ctx.latest_copy)
+            },
+            shape: &|| row_height::shape(s, t, r, layout),
+            build_with: &|shell, write| r.build_with(s, pal, t, specs, row_ctx, shell, write),
+        },
+    )
+}
+
 /// The timeline, running down to the composer under the pills' `lane` (`jump::over`): at its end
 /// its last row stands over the lane, clear of the fade into the composer. When `header` is
 /// `Some(hdr)`, mounts `hdr` directly inside `scroll-{id}` to preserve the legacy caller contract
@@ -373,22 +412,17 @@ fn timeline_inner<S: TimelineHost>(
             .growth(growth_spec),
     );
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
-    // Eager construction is the benchmark/test reference; for native AT within
-    // `NATIVE_AT_EAGER_LIMIT`, omit `.virtualize` so every row stays mounted in UIA `Document`.
-    if (eager || eager_at) && let Some(t) = t {
+    // Eager construction is the benchmark/test reference.
+    if eager && let Some(t) = t {
         let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
-        if eager {
-            let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
-            stack = stack
-                .on_visible_rows(move |_: &mut S, shown| {
-                    chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
-                    false
-                })
-                .virtualize(80.0);
-        } else {
-            chrome::update_visible_rows(&marks, &specs, 0..specs.len());
-        }
-        stack = stack.children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
+        let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
+        stack = stack
+            .on_visible_rows(move |_: &mut S, shown| {
+                chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
+                false
+            })
+            .virtualize(80.0)
+            .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
                 let el = r
                     .build(s, p, t, &specs, word_fade, latest_copy)
                     .key(r.key.clone());
@@ -398,6 +432,26 @@ fn timeline_inner<S: TimelineHost>(
                     marks.row(&r.key, el)
                 }
             }));
+    } else if eager_at && let Some(t) = t {
+        // For native AT within `NATIVE_AT_EAGER_LIMIT`, omit `.virtualize` so every row stays
+        // mounted in UIA `Document`, reusing `build_virtual_row_in_transcript` to preserve row
+        // highlighting and `.focus_return(scroll_key)`.
+        let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
+        let _viewable_pass = crate::tools::enter_viewable_pass();
+        let layout_info = row_height::layout(s, p, &scroll_key);
+        let row_ctx = stamp_cache::TimelineRowCtx::new(
+            s, p, id, Some(t), sticky, layout_info.hash, word_fade, latest_copy,
+        );
+        let _render_tier = row_ctx.table_knobs.apply();
+        chrome::update_visible_rows(&marks, &specs, 0..specs.len());
+        stack = stack.children((0..specs.len()).filter_map(|i| {
+            let r = specs.get(i)?;
+            Some(if matches!(r.content, RowContent::Gap { .. }) {
+                r.build_with(s, p, t, &specs, &row_ctx, None, None)
+            } else {
+                build_transcript_row(s, t, i, r, &specs, &marks, p, &scroll_key, layout_info, &row_ctx)
+            })
+        }));
     } else if t.is_some() {
         let layout_info = row_height::layout(s, p, &scroll_key);
         let layout = layout_info.hash;
@@ -468,54 +522,17 @@ fn timeline_inner<S: TimelineHost>(
                     let highlighted =
                         env_row.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
                     s.with_transcript(&env_row.id, |t| {
-                        chrome::build_virtual_row_in_transcript(
-                            r,
+                        build_transcript_row(
+                            s,
+                            t,
                             i,
+                            r,
                             &env_row.specs,
                             &env_row.marks,
                             &env_row.pal,
                             &env_row.focus_key,
-                            highlighted,
-                            &chrome::VirtualRowHooks {
-                                find_row_version: &|_| r.host_version(s, &t.session),
-                                stamp_lookup: &|find_ver| {
-                                    stamp_cache::lookup(
-                                        s,
-                                        t,
-                                        r,
-                                        &env_row.specs,
-                                        &env_row.row_ctx,
-                                        find_ver,
-                                    )
-                                },
-                                hold_math: &|| {
-                                    if let Some(m) = s.math_client() {
-                                        m.hold();
-                                    }
-                                },
-                                build_unmemoized: &|| {
-                                    r.build_unmemoized(
-                                        s,
-                                        &env_row.pal,
-                                        t,
-                                        &env_row.specs,
-                                        env_row.row_ctx.fade,
-                                        env_row.row_ctx.latest_copy,
-                                    )
-                                },
-                                shape: &|| row_height::shape(s, t, r, env_row.layout),
-                                build_with: &|shell, write| {
-                                    r.build_with(
-                                        s,
-                                        &env_row.pal,
-                                        t,
-                                        &env_row.specs,
-                                        &env_row.row_ctx,
-                                        shell,
-                                        write,
-                                    )
-                                },
-                            },
+                            env_row.layout,
+                            &env_row.row_ctx,
                         )
                     })
                     .unwrap_or_else(|| {
