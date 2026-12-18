@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -14,9 +15,32 @@ use serde_json::Value;
 const MAX_INTERCEPTED_TRACKED: usize = 64;
 
 static INTERCEPTED_URLS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static INTERCEPTED_VERSION: AtomicU64 = AtomicU64::new(0);
 
 fn normalized_base(url: &str) -> &str {
     url.trim().trim_end_matches('/')
+}
+
+/// Monotonic counter incremented whenever the tracked intercepted-URL set changes.
+pub fn intercepted_version() -> u64 {
+    INTERCEPTED_VERSION.load(Ordering::Relaxed)
+}
+
+/// Notifies the hosting web page (`window.opencodeAuthIntercepted(base)`) on a newly recorded
+/// SSO/proxy redirect or HTML login wall so it can perform a guarded network-navigation reload.
+#[cfg(target_arch = "wasm32")]
+fn notify_page_auth_intercepted(base: &str) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(cb) = js_sys::Reflect::get(&window, &JsValue::from_str("opencodeAuthIntercepted"))
+        .ok()
+        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+    else {
+        return;
+    };
+    let _ = cb.call1(&window, &JsValue::from_str(base));
 }
 
 /// Records that `url` answered with an SSO/proxy redirect (`3xx`) or HTML login wall so UI panels
@@ -26,12 +50,19 @@ pub fn note_intercepted(url: &str) {
     if key.is_empty() {
         return;
     }
-    let set = INTERCEPTED_URLS.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= MAX_INTERCEPTED_TRACKED && !guard.contains(key) {
-        guard.clear();
+    let inserted = {
+        let set = INTERCEPTED_URLS.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_INTERCEPTED_TRACKED && !guard.contains(key) {
+            guard.clear();
+        }
+        guard.insert(key.to_owned())
+    };
+    if inserted {
+        INTERCEPTED_VERSION.fetch_add(1, Ordering::Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        notify_page_auth_intercepted(key);
     }
-    guard.insert(key.to_owned());
 }
 
 /// Clears any recorded SSO/proxy interception hint for `url` once OpenCode itself answers.
@@ -40,8 +71,10 @@ pub fn clear_intercepted(url: &str) {
     if key.is_empty() {
         return;
     }
-    if let Some(set) = INTERCEPTED_URLS.get() {
-        set.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    if let Some(set) = INTERCEPTED_URLS.get()
+        && set.lock().unwrap_or_else(|e| e.into_inner()).remove(key)
+    {
+        INTERCEPTED_VERSION.fetch_add(1, Ordering::Relaxed);
     }
 }
 

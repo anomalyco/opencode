@@ -635,7 +635,23 @@ async fn fetch_info_once(server: &Server, timeout: Duration) -> InfoAttempt {
         Err(Err(_)) => return InfoAttempt::TransportError,
     };
     let Ok(resp) = resp.dyn_into::<web_sys::Response>() else { return unreach() };
-    if resp.type_() == web_sys::ResponseType::Opaqueredirect || (300..400).contains(&resp.status()) {
+    if resp.type_() == web_sys::ResponseType::Opaqueredirect
+        || resp.redirected()
+        || (300..400).contains(&resp.status())
+    {
+        cancel_body(&resp);
+        note_intercepted(&server.base);
+        return InfoAttempt::Settled(ProbeResult::Unauthorized, None);
+    }
+    // Require a non-HTML response before treating `401`/`403` as an OpenCode credential refusal
+    // or `200 OK` as a server response so proxy/captive-portal HTML login walls surface as
+    // intercepted without discarding the saved OpenCode server token.
+    let content_type = resp.headers().get("content-type").ok().flatten().unwrap_or_default();
+    let is_html = content_type
+        .split(';')
+        .next()
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html"));
+    if is_html && (resp.ok() || matches!(resp.status(), 401 | 403)) {
         cancel_body(&resp);
         note_intercepted(&server.base);
         return InfoAttempt::Settled(ProbeResult::Unauthorized, None);
@@ -645,18 +661,6 @@ async fn fetch_info_once(server: &Server, timeout: Duration) -> InfoAttempt {
         cancel_body(&resp);
         clear_intercepted(&server.base);
         handle_auth_status(server, status, true);
-        return InfoAttempt::Settled(ProbeResult::Unauthorized, None);
-    }
-    // Require a JSON content-type so a captive-portal or SSO `200 OK` HTML login page surfaces as
-    // intercepted/unauthorized instead of silently looking unreachable.
-    let content_type = resp.headers().get("content-type").ok().flatten().unwrap_or_default();
-    let is_html = content_type
-        .split(';')
-        .next()
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html"));
-    if resp.ok() && is_html {
-        cancel_body(&resp);
-        note_intercepted(&server.base);
         return InfoAttempt::Settled(ProbeResult::Unauthorized, None);
     }
     let is_json = content_type.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"json"));
