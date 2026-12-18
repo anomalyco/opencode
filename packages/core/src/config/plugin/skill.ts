@@ -237,18 +237,23 @@ export const CompatibilityPlugin = define({
     const fs = yield* FSUtil.Service
     const sources = yield* sourceWatches()
     const skills: Skill.Info[] = []
+    const watched: { directories: string[] } = { directories: [] }
     const compatibility = () =>
       config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
+    const directories = Effect.fnUntraced(function* () {
+      const roots = yield* compatibility()
+      const resolved = yield* Effect.forEach([...roots.claude, ...roots.agents], (root) =>
+        fs.realPath(path.join(root, "skills")).pipe(Effect.orElseSucceed(() => undefined)),
+      )
+      return resolved.filter((directory) => directory !== undefined)
+    })
 
     const refresh = Effect.fn("ConfigCompatibilityPlugin.refresh")(
       function* () {
         yield* sources.clear
-        const roots = yield* compatibility()
-        const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
+        watched.directories = yield* directories()
         const loaded = new Map<Skill.ID, Skill.Info>()
-        for (const directory of directories) {
-          const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
-          if (!resolved) continue
+        for (const resolved of watched.directories) {
           yield* sources.watch(resolved, "directory")
           for (const filepath of yield* SkillScan.scan(resolved)) {
             const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
@@ -263,9 +268,16 @@ export const CompatibilityPlugin = define({
     )
 
     yield* sources.rescan(() => refresh().pipe(Effect.andThen(ctx.skill.reload())))
+    // Skill edits arrive through the per-directory watches above. Config watches only matter when a
+    // `<root>/skills` directory appears, vanishes or moves. A root can also report changes that leave
+    // its skills untouched (FSEvents rescan notices, unrelated `.claude` files), and rebuilding every
+    // watch on each of them keeps the native watcher busy, so compare before rescanning.
     yield* config.changes().pipe(
       Stream.filterEffect((update) =>
-        Effect.map(compatibility(), (roots) => isCompatibilitySource(roots, update.path)),
+        Effect.gen(function* () {
+          if (!isCompatibilitySource(yield* compatibility(), update.path)) return false
+          return !isDeepStrictEqual(yield* directories(), watched.directories)
+        }),
       ),
       Stream.runForEach((update) => sources.publish(update.path)),
       Effect.forkScoped({ startImmediately: true }),
