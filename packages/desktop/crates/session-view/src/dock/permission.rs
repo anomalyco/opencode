@@ -118,27 +118,6 @@ pub fn description(action: &str) -> Option<&'static str> {
 /// The key of the permission's card, which takes focus when the request arrives.
 pub const PERMISSION_FOCUS: &str = "permission-card";
 
-/// Pending permissions eligible for the active page, in FIFO arrival order. A subagent's page
-/// shows its own and its descendants'.
-fn queue<S: DockHost>(s: &S) -> Vec<Pending> {
-    let Some(id) = s.active_session_id() else {
-        return Vec::new();
-    };
-    let pending = s.dock_pending(id);
-    if pending.is_empty() {
-        return pending;
-    }
-    let mut child = None;
-    // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
-    pending
-        .into_iter()
-        .filter(|p| {
-            matches!(p, Pending::Permission { session, required, .. } if *required || !s.dock_auto_accept(session))
-                && (!*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, p.session(), id))
-        })
-        .collect()
-}
-
 /// Last reconciled permission-sync inputs stored directly on `Dock` (interior-mutable so
 /// settled-frame updates never dirty the tracked `Dock` slot, with full per-host isolation).
 pub(super) struct SettledSync {
@@ -311,14 +290,37 @@ pub fn sync<S: DockHost>(s: &mut S) -> bool {
 
 /// The currently shown permission and total queued count for the open page: `None` while a
 /// question stands in the composer's place or no permission waits. Keeps the pinned request until
-/// it leaves the queue, then advances to the oldest remaining request in FIFO order.
+/// it leaves the queue, then advances to the oldest remaining request in FIFO order. A subagent's
+/// page shows its own and its descendants'.
 fn active<S: DockHost>(s: &S) -> Option<(Pending, usize)> {
     let id = s.active_session_id()?;
-    if super::question::id(s).is_some() {
+    let mut pending = s.dock_pending(id);
+    if pending.is_empty() {
         return None;
     }
-    let asks = queue(s);
-    let total = asks.len();
+    let mut child = None;
+    let in_scope = |child: &mut Option<bool>, session: &str| {
+        !*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, session, id)
+    };
+    // Match `question::asking` so `active` queries `dock_pending` only once.
+    if pending.iter().any(|p| {
+        matches!(
+            p,
+            Pending::Form { session, fields, secret: None, .. }
+                if !fields.is_empty() && in_scope(&mut child, session)
+        )
+    }) {
+        return None;
+    }
+    // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
+    pending.retain(|p| {
+        matches!(
+            p,
+            Pending::Permission { session, required, .. }
+                if *required || !s.dock_auto_accept(session)
+        ) && in_scope(&mut child, p.session())
+    });
+    let total = pending.len();
     if total == 0 {
         return None;
     }
@@ -326,11 +328,11 @@ fn active<S: DockHost>(s: &S) -> Option<(Pending, usize)> {
         QueueState::Showing {
             session,
             request_id,
-        } if session == id => asks.iter().position(|p| p.id() == request_id),
+        } if session == id => pending.iter().position(|p| p.id() == request_id),
         _ => None,
     };
     let idx = pinned.unwrap_or(0);
-    asks.into_iter().nth(idx).map(|p| (p, total))
+    pending.into_iter().nth(idx).map(|p| (p, total))
 }
 
 /// The permission the open page shows: none while a question stands in the composer's place or
@@ -525,6 +527,17 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
     }
 }
 
+fn push_resources(lines: &mut Vec<(String, Detail)>, is_shell: bool, resources: Vec<String>) {
+    if resources.is_empty() {
+        return;
+    }
+    if is_shell {
+        lines.push((resources.join("\n"), Detail::Code));
+    } else {
+        lines.extend(resources.into_iter().map(|resource| (resource, Detail::Target)));
+    }
+}
+
 /// A nonempty `save` list in `packages/schema/src/permission.ts` offers a persistent choice.
 /// Rune groups the approvals into a split button under the scrolling details so a long script
 /// never pushes the controls away from the composer's bottom edge.
@@ -554,28 +567,59 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     if !message.is_empty() {
         lines.push((message, Detail::Text));
     }
+    let is_shell = matches!(action.as_str(), "shell" | "bash");
+    let wildcard_is_scope = is_shell || action == "external_directory";
     if let Some(job) = &automation {
-        // `packages/core/src/automation/code.ts` sends the agent's ask patterns, not paths the program read.
         let schedule = job.trigger.as_ref().map(|trigger| s.dock_automation_schedule(trigger));
-        let name = match schedule {
-            Some(when) => format!("{} · {when}", job.name),
-            None => job.name.clone(),
+        let name = match (job.name.is_empty(), schedule) {
+            (false, Some(when)) => format!("{} · {when}", job.name),
+            (false, None) => job.name.clone(),
+            (true, Some(when)) => when,
+            (true, None) => String::new(),
         };
-        lines.push((name, Detail::Text));
-        if !job.code.is_empty() {
+        if !name.is_empty() {
+            lines.push((name, Detail::Text));
+        }
+        let has_command = !job.command.trim().is_empty();
+        let has_code = !job.code.trim().is_empty();
+        let has_prompt = !job.prompt.trim().is_empty();
+        if has_command {
+            lines.push((job.command.clone(), Detail::Code));
+        }
+        if has_code {
             lines.push((job.code.clone(), Detail::Code));
+        }
+        if has_prompt {
+            lines.push((job.prompt.clone(), Detail::Text));
+        }
+        let has_input = !input.is_empty();
+        lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
+        // Fail closed: keep `resources` visible unless already shown verbatim inside the command
+        // or code block (never matching a bare `*` as a substring, and never suppressing `*` for
+        // `shell`, `bash`, or `external_directory`).
+        let has_body = has_command || has_code || has_prompt;
+        let placeholder = !wildcard_is_scope && resources == ["*"] && (has_body || has_input);
+        if !placeholder && !resources.is_empty() {
+            let remaining: Vec<String> = resources
+                .into_iter()
+                .filter(|r| {
+                    let shown_in = |body: &str, non_empty: bool| {
+                        non_empty && if r == "*" { body == "*" } else { body.contains(r.as_str()) }
+                    };
+                    !(is_shell && shown_in(&job.command, has_command)) && !shown_in(&job.code, has_code)
+                })
+                .collect();
+            push_resources(&mut lines, is_shell, remaining);
         }
     } else {
         // Tool-wide requests (questions, todos, MCP calls) use "*" in place of a target.
-        // Keep actual patterns such as a glob of "*" visible.
-        let placeholder = resources == ["*"] && (!input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
+        // Keep actual patterns such as a glob of "*" and shell/external_directory "*" visible.
+        let placeholder = !wildcard_is_scope
+            && resources == ["*"]
+            && (!input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
         lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
-        if !placeholder && !resources.is_empty() {
-            if matches!(action.as_str(), "shell" | "bash") {
-                lines.push((resources.join("\n"), Detail::Code));
-            } else {
-                lines.extend(resources.into_iter().map(|resource| (resource, Detail::Target)));
-            }
+        if !placeholder {
+            push_resources(&mut lines, is_shell, resources);
         }
     }
     let said = lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>().join(". ");

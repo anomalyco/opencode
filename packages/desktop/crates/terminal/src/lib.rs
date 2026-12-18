@@ -50,7 +50,7 @@ pub use pty::{
 };
 pub use theme::{Rgb, TerminalTheme};
 pub use types::{
-    BgSpan, CellFlags, CursorShape, CursorSnapshot, FindHit, FindView, GridPoint, KeyAction, KeyInput, MouseBtn,
+    BgSpan, CellFlags, CursorShape, CursorSnapshot, FindHit, FindView, GridPoint, HyperlinkSpan, HyperlinkView, KeyAction, KeyInput, MouseBtn,
     MouseInput, MouseKind, RenderedCell, ScrollOp, ScrollbarSnapshot, SelectionOp, TerminalRow,
     TerminalSnapshot, UnderlineKind, VtEvent,
 };

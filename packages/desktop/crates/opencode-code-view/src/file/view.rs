@@ -141,6 +141,9 @@ impl<S: 'static> CodeViewer<S> {
                     tx.live_only();
                 }
             });
+        if a11y_active {
+            list = list.caret_browsing(true).tab_index(-1).no_focus_ring();
+        }
         if !wrap {
             // `w_full()` fills the viewport when wider than `content_w`; `min_w(content_w)`
             // expands horizontally when narrower—no raw viewport width `layout_with` needed.

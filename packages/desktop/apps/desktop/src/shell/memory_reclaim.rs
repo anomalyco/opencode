@@ -2,12 +2,13 @@
 //! tab close / tab switch, on a quiet 30-second active sweep, and on a 5-minute active maintenance
 //! cadence (`maintenance`) so animations or live overlays never starve safe rest-only cleanups.
 
-mod keep;
+pub(crate) mod keep;
 mod maintenance;
 mod slice;
+pub(crate) use maintenance::SweepMode;
 mod soak;
 mod sweep;
-mod trim;
+pub(crate) mod trim;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
@@ -19,7 +20,7 @@ use self::keep::{
 #[cfg(target_arch = "wasm32")]
 use self::maintenance::drop_transcripts_now as drop_transcripts_sync;
 use self::maintenance::{
-    MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
+    MaintenanceState, commit_phase, drop_transcripts_off_ui as offload_transcripts,
     reset_on_rest, run_tail_hooks, take_periodic_mode, take_rested_due, trim_media_after_tab_close,
 };
 use self::slice::{SliceRunner, SweepAccum, prune_window_tables, sweep_current_server};
@@ -138,6 +139,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     let _ = win_compact_event(s, now, false);
     let input_waiting = tx.input_waiting();
+    if input_waiting || (tx.window_visible() && (changed || !s.running.is_empty())) {
+        crate::rune_mcp::on_active(s);
+    }
     let slice_active = slice::is_active(s);
     // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
     // maintenance slice is in flight, and the active sweep deadline has not arrived.
@@ -240,6 +244,7 @@ fn is_window_hidden(s: &App) -> bool {
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let _ = record_input_activity(s, InputEvent::Rested);
     slice::cancel_on_rest(s, tx);
+    crate::rune_mcp::on_rest(s, tx);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]
     let mode = if is_window_hidden(s) {
@@ -252,7 +257,9 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
     trim_view_tls_and_web_fetch(s);
+    opencode_kit::servers::fs::clear_cache();
     opencode_storage::trim_cold();
+    clear_server_etag_caches(s);
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -327,6 +334,10 @@ fn set_heavy_surfaces(s: &mut App, bits: u8) {
 }
 
 fn sweep_code_view_after_close(s: &App, files_vis: bool, review_vis: bool) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_sweep_after_close)(s, files_vis, review_vis); }
+}
+
+pub(crate) fn sweep_code_view_after_close_impl(s: &App, files_vis: bool, review_vis: bool) {
     if !files_vis && files::markdown::has_trimmable_cache() {
         files::markdown::rest_trim_cache();
     }
@@ -424,16 +435,7 @@ pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
     let (prev_files, prev_review) = if (prev & HEAVY_TRACKED_BIT) != 0 {
         ((prev & HEAVY_FILES_BIT) != 0, (prev & HEAVY_REVIEW_BIT) != 0)
     } else {
-        (
-            s.kernel
-                .slots
-                .try_untracked(&files::FILES)
-                .is_some_and(files::FilesPane::has_shown_surface),
-            s.kernel
-                .slots
-                .try_untracked(&crate::review::REVIEW)
-                .is_some_and(crate::review::ReviewPane::has_heavy_diffs),
-        )
+        crate::files::split::ready_module(s).map_or((false, false), |m| (m.mr_heavy_flags)(s))
     };
     let files_hid = !files_vis && prev_files;
     let review_hid = !review_vis && prev_review;
@@ -550,8 +552,7 @@ pub(crate) fn on_tab_closed(
         if open_elsewhere {
             continue;
         }
-        s.kernel.slots.get_mut(&crate::review::REVIEW).remove_session(sid);
-        forget_files_session_all(s, sid);
+        if let Some(m) = crate::files::split::ready_module(s) { (m.mr_forget_closed_session)(s, sid); }
         s.turn_diffs.forget(sid);
         Tracked::untracked(&s.timeline_fx.ends).recall.clear_contacts(sid);
         if Tracked::untracked(&s.timeline_fx.working).has_session_data(sid) {
@@ -624,6 +625,20 @@ pub(crate) fn on_tab_closed(
     }
 }
 
+fn clear_server_etag_caches(s: &App) {
+    crate::servers::runtime::with_runtime_listed(|listed, own| {
+        for item in listed {
+            item.server.clear_etag_cache();
+        }
+        if let Some(own) = own {
+            own.clear_etag_cache();
+        }
+    });
+    if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+        server.clear_etag_cache();
+    }
+}
+
 /// Trims `web_fetch::CACHE` (warm-bounded on native, cleared on `wasm32`) and, when no sibling
 /// window is unreported or live, evicts closed-session / stale-surface / stale-window entries
 /// from shared UI-thread shell view TLS caches while keeping active tabs and the current sidebar
@@ -651,7 +666,18 @@ pub(super) fn trim_view_tls_and_web_fetch(s: &App) {
     crate::view::tab_strip::cache::rest_trim(Tracked::id(&s.tabs));
 }
 
+pub(crate) fn heavy_flags_impl(s: &App) -> (bool, bool) {
+    (
+        s.kernel.slots.try_untracked(&files::FILES).is_some_and(files::FilesPane::has_shown_surface),
+        s.kernel.slots.try_untracked(&crate::review::REVIEW).is_some_and(crate::review::ReviewPane::has_heavy_diffs),
+    )
+}
+
 pub(super) fn forget_files_session_all(s: &mut App, sid: &str) {
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_forget_files_session)(s, sid); }
+}
+
+pub(crate) fn forget_files_session_all_impl(s: &mut App, sid: &str) {
     let f = s.kernel.slots.get_mut(&files::FILES);
     f.remove_session(sid);
     f.reads.forget_session(sid);
@@ -678,8 +704,8 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     }
     prune_window_tables(s, mode, &mut acc, other_unreported);
     let ran_user_retain = run_user_retain(s, acc.transcript_hashes, acc.removed_any, mode, other_unreported, input_waiting);
-    // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until Files markdown preview,
-    // question dock, and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
+    // Keep `diagram.rest()` / `MATH.rest()` gated on empty tabs until question dock
+    // and plugin `ui.markdown` surfaces participate in `MATH.hold()`.
     if full_rest && s.tabs.is_empty() && !matches!(&*s.route, Route::Session { .. } | Route::Draft(_)) {
         if Tracked::untracked(&s.timeline_fx.diagram).has_restable() { s.timeline_fx.diagram.rest(); }
         s.kernel.slots.get(&crate::app::MATH).rest();

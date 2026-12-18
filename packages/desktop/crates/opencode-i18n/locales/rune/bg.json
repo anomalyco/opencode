@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Актуализацията {{version}} не можа да се инсталира ({{why}}).",
   "rune.updater.checkFailed": "Проверката за актуализации не бе успешна. Опитайте отново по-късно.",
   "rune.web.loading": "Зарежда се…",
-  "rune.web.needsJspi": "Обновете браузъра си, за да използвате OpenCode: Chrome или Edge 137, Firefox 153, Safari 27 или по-нов. На iPhone и iPad всеки браузър изисква iOS 27.",
+  "rune.web.needsWasm": "Обновете браузъра си, за да използвате OpenCode: Chrome или Edge 114, Firefox 112, Safari 17.4 или по-нов. На iPhone и iPad всеки браузър изисква iOS 17.4.",
   "rune.web.signOut": "Изход",
   "session.markRead": "Отбелязване като прочетено",
   "session.markUnread": "Отбелязване като непрочетено",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Сървърният процес беше прекратен неочаквано",
   "rune.sidecar.startTimedOut": "Времето за изчакване за стартиране на фоновата услуга изтече",
   "rune.sidecar.competing": "Друга инстанция на OpenCode може да се конкурира за локалната фонова услуга.",
-  "rune.sidecar.retrying": "Повторен опит за стартиране на локалната фонова услуга (опит №{{attempt}}). Друга инстанция на OpenCode може да я заменя."
+  "rune.sidecar.retrying": "Повторен опит за стартиране на локалната фонова услуга (опит №{{attempt}}). Друга инстанция на OpenCode може да я заменя.",
+  "rune.settings.shortcuts.recordKeys": "Запис на клавиши",
+  "rune.settings.shortcuts.stopRecording": "Спиране на записа"
 }

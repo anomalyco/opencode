@@ -319,6 +319,14 @@ impl TabSession {
         }
     }
 
+    /// Whether an attached session ended with a retryable transport failure.
+    pub fn is_retryable_failure(&self) -> bool {
+        match self {
+            Self::Attached(s) => s.is_retryable_failure(),
+            Self::Detached(_) => false,
+        }
+    }
+
     pub fn revealed(&self) -> bool {
         match self {
             Self::Attached(s) => s.revealed(),

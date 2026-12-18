@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Nuk mund të instalohej përditësimi {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Nuk mund të kontrollohej për përditësime. Provo përsëri më vonë.",
   "rune.web.loading": "Po ngarkohet…",
-  "rune.web.needsJspi": "Përditësoni shfletuesin për të përdorur OpenCode: Chrome ose Edge 137, Firefox 153, Safari 27 ose më i ri. Në iPhone dhe iPad çdo shfletues kërkon iOS 27.",
+  "rune.web.needsWasm": "Përditësoni shfletuesin për të përdorur OpenCode: Chrome ose Edge 114, Firefox 112, Safari 17.4 ose më i ri. Në iPhone dhe iPad çdo shfletues kërkon iOS 17.4.",
   "rune.web.signOut": "Dil",
   "session.markRead": "Shëno si të lexuar",
   "session.markUnread": "Shëno si të palexuar",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Procesi i serverit u ndërpre papritur",
   "rune.sidecar.startTimedOut": "Skadoi koha e pritjes për nisjen e shërbimit në sfond",
   "rune.sidecar.competing": "Një tjetër instancë e OpenCode mund të jetë duke konkurruar për shërbimin lokal në sfond.",
-  "rune.sidecar.retrying": "Po riprovohet nisja e shërbimit lokal në sfond (përpjekja #{{attempt}}). Një tjetër instancë e OpenCode mund të jetë duke e zëvendësuar."
+  "rune.sidecar.retrying": "Po riprovohet nisja e shërbimit lokal në sfond (përpjekja #{{attempt}}). Një tjetër instancë e OpenCode mund të jetë duke e zëvendësuar.",
+  "rune.settings.shortcuts.recordKeys": "Regjistro tastet",
+  "rune.settings.shortcuts.stopRecording": "Ndalo regjistrimin"
 }

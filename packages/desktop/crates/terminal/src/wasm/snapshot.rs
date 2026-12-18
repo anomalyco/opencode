@@ -10,8 +10,10 @@ use std::sync::Arc;
 use super::wire::{MAX_TEXT_BYTES, Reader, WIRE_VERSION, WireRowCache, Writer};
 use crate::grapheme::Grapheme;
 use crate::types::{
-    BgSpan, CellFlags, CommandMark, CursorShape, CursorSnapshot, FindHit, FindView, RenderedCell,
-    ScrollbarSnapshot, TerminalRow, TerminalSnapshot, UnderlineKind,
+    BgSpan, CellFlags, CommandMark, CursorShape, CursorSnapshot, FindHit, FindView, HyperlinkSpan,
+    HyperlinkView, MAX_HYPERLINK_BYTES, MAX_HYPERLINK_SPANS, MAX_HYPERLINK_URI_BYTES,
+    MAX_HYPERLINK_URIS, RenderedCell, ScrollbarSnapshot, TerminalRow, TerminalSnapshot,
+    UnderlineKind,
 };
 
 const MAX_ROWS: usize = 4_096;
@@ -132,6 +134,25 @@ pub(crate) fn encode_snapshot(
         w.u32(mark.ms);
     }
 
+    match &snap.hyperlinks {
+        None => w.u8(0),
+        Some(links) => {
+            w.u8(1);
+            w.bool(links.truncated);
+            w.u32(u32::try_from(links.uris.len()).ok()?);
+            for uri in &links.uris {
+                w.str(uri)?;
+            }
+            w.u32(u32::try_from(links.spans.len()).ok()?);
+            for s in &links.spans {
+                w.u16(s.row);
+                w.u16(s.start);
+                w.u16(s.end);
+                w.u32(s.uri);
+            }
+        }
+    }
+
     w.u32(u32::try_from(snap.screen_rows.len()).ok()?);
     let mut newly_sent = Vec::new();
     for row in &snap.screen_rows {
@@ -246,6 +267,12 @@ pub(crate) fn decode_snapshot(
         marks.push((row, CommandMark { exit, ms }));
     }
 
+    let hyperlinks = match r.u8().ok_or(Malformed)? {
+        0 => None,
+        1 => Some(Arc::new(decode_hyperlinks(&mut r, cols, rows).ok_or(Malformed)?)),
+        _ => return Err(Malformed),
+    };
+
     let row_count = r.u32().ok_or(Malformed)? as usize;
     if row_count > MAX_ROWS { return Err(Malformed); }
     let mut screen_rows = Vec::with_capacity(row_count);
@@ -279,7 +306,7 @@ pub(crate) fn decode_snapshot(
         alt_screen: (mflags & 1) != 0, mouse_tracking: (mflags & (1 << 1)) != 0,
         mouse_motion: (mflags & (1 << 2)) != 0, mouse_sgr_pixels: (mflags & (1 << 3)) != 0,
         bracketed_paste: (mflags & (1 << 4)) != 0, focus_reporting: (mflags & (1 << 5)) != 0,
-        kitty_keyboard_flags, title, pwd, bell_count, find, marks, written,
+        kitty_keyboard_flags, title, pwd, bell_count, find, marks, hyperlinks, written,
     })
 }
 
@@ -301,6 +328,40 @@ fn decode_find(r: &mut Reader<'_>, rows: u16) -> Option<FindView> {
     Some(FindView { total, selected, hits })
 }
 
+fn decode_hyperlinks(r: &mut Reader<'_>, cols: u16, rows: u16) -> Option<HyperlinkView> {
+    let truncated = r.bool()?;
+    let uri_count = r.u32()? as usize;
+    if uri_count > MAX_HYPERLINK_URIS { return None; }
+    let mut uris = Vec::with_capacity(uri_count);
+    let mut total_bytes = 0usize;
+    for _ in 0..uri_count {
+        let s = r.str(MAX_HYPERLINK_URI_BYTES)?;
+        if s.is_empty() { return None; }
+        total_bytes = total_bytes.checked_add(s.len())?;
+        if total_bytes > MAX_HYPERLINK_BYTES { return None; }
+        uris.push(Arc::from(s));
+    }
+    let span_count = r.u32()? as usize;
+    if span_count > MAX_HYPERLINK_SPANS || (span_count == 0 && !truncated) { return None; }
+    let mut spans = Vec::with_capacity(span_count);
+    let mut prev: Option<(u16, u16)> = None;
+    for _ in 0..span_count {
+        let row = r.u16()?;
+        let start = r.u16()?;
+        let end = r.u16()?;
+        let uri = r.u32()?;
+        if row >= rows || start > end || end >= cols || (uri as usize) >= uris.len() { return None; }
+        if let Some((pr, pe)) = prev && (row, start) <= (pr, pe) { return None; }
+        prev = Some((row, end));
+        spans.push(HyperlinkSpan { row, start, end, uri });
+    }
+    Some(HyperlinkView {
+        uris: uris.into_boxed_slice(),
+        spans: spans.into_boxed_slice(),
+        truncated,
+    })
+}
+
 fn decode_row(r: &mut Reader<'_>) -> Option<TerminalRow> {
     let id = r.u128()?;
     let content_hash = r.u64()?;
@@ -311,6 +372,7 @@ fn decode_row(r: &mut Reader<'_>) -> Option<TerminalRow> {
     let cell_count = r.u32()? as usize;
     if cell_count > MAX_CELLS_PER_ROW { return None; }
     let mut cells = Vec::with_capacity(cell_count);
+    let mut has_hyperlinks = false;
     for _ in 0..cell_count {
         let grapheme = Grapheme::from_raw(r.u32()?);
         if !grapheme.is_empty() {
@@ -324,6 +386,7 @@ fn decode_row(r: &mut Reader<'_>) -> Option<TerminalRow> {
         }
         let fg = r.rgb()?;
         let flags = CellFlags(r.u16()?);
+        has_hyperlinks |= flags.contains(CellFlags::HYPERLINK);
         let width = r.u8()?;
         let packed = r.u8()?;
         let underline = decode_underline(packed & 0x07)?;
@@ -352,7 +415,7 @@ fn decode_row(r: &mut Reader<'_>) -> Option<TerminalRow> {
                 && c.grapheme.slice_range().is_none()
         });
     Some(TerminalRow {
-        id, content_hash, wrapped, ascii_1to1,
+        id, content_hash, wrapped, ascii_1to1, has_hyperlinks,
         cells: cells.into_boxed_slice(), bg_spans: bg_spans.into_boxed_slice(), text: Box::from(text),
     })
 }

@@ -112,6 +112,26 @@ impl WalFile {
     }
 
     fn close(&mut self) { *self = Self::UnopenedWith(self.pragma()); }
+
+    /// Switches SQLite to `target` only when the connection is not already confirmed in it.
+    /// Updates cached [`PragmaMode`] strictly after `execute_batch` returns `Ok(())`, and marks
+    /// `Unknown` on any `Err`.
+    pub(super) fn ensure_pragma(&mut self, conn: &Connection, target: PragmaMode) -> rusqlite::Result<()> {
+        let Some(sql) = target.sql() else { return Ok(()) };
+        if self.pragma() == target {
+            return Ok(());
+        }
+        match conn.execute_batch(sql) {
+            Ok(()) => {
+                self.set_pragma(target);
+                Ok(())
+            }
+            Err(e) => {
+                self.set_pragma(PragmaMode::Unknown);
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Whether the dirty WAL holds any `synchronous = OFF` commits waiting for a sync or checkpoint.
@@ -385,31 +405,16 @@ impl Writer {
         self.wal_unsynced_inner(boot);
     }
 
-    fn wal_unsynced_inner(&mut self, boot: bool) {
+    /// Records an unsynced commit without invalidating cached [`PragmaMode`] (caller tracked it via [`WalFile::ensure_pragma`]).
+    pub(super) fn wal_unsynced_inner(&mut self, boot: bool) {
         self.pending_handoff = None;
         let wal_bytes = self.wal_file.len(&self.conn);
         self.tracer.note_wal(wal_bytes);
         self.wal_event(WalEvent::UnsyncedCommitted { boot, now: Instant::now(), wal_bytes });
     }
 
-    /// Switches SQLite to `target` only when the connection is not already confirmed in it.
-    /// Updates cached [`PragmaMode`] strictly after `execute_batch` returns `Ok(())`, and marks
-    /// `Unknown` on any `Err`.
     fn ensure_pragma(&mut self, target: PragmaMode) -> rusqlite::Result<()> {
-        let Some(sql) = target.sql() else { return Ok(()) };
-        if self.wal_file.pragma() == target {
-            return Ok(());
-        }
-        match self.conn.execute_batch(sql) {
-            Ok(()) => {
-                self.wal_file.set_pragma(target);
-                Ok(())
-            }
-            Err(e) => {
-                self.wal_file.set_pragma(PragmaMode::Unknown);
-                Err(e)
-            }
-        }
+        self.wal_file.ensure_pragma(&self.conn, target)
     }
 
     /// A Tier 0 write: committed and synced (`synchronous = FULL`) before it returns.
@@ -509,11 +514,7 @@ impl Writer {
         batches.extend(step_buffer(&mut self.seq, &mut self.windows, WriteBehindEvent::FlushRequested, WINDOWS_MS, "windows", &mut self.timers).into_iter().map(|(a, m)| Batch::Windows(a, m)));
         batches.extend(step_buffer(&mut self.seq, &mut self.previews, WriteBehindEvent::FlushRequested, PREVIEWS_MS, "previews", &mut self.timers).into_iter().map(|(a, m)| Batch::Previews(a, m)));
         batches.extend(step_buffer(&mut self.seq, &mut self.caches, WriteBehindEvent::FlushRequested, CACHES_MS, "caches", &mut self.timers).into_iter().map(|(a, m)| Batch::Caches(a, m)));
-        let had_batches = !batches.is_empty();
         self.commit(batches);
-        if had_batches {
-            self.wal_file.set_pragma(PragmaMode::Unknown);
-        }
         // At quit / session-end / update-restart, complete the checkpoint (or fallback WAL sync)
         // before returning FlushReport so callers and `close()`'s `journal::finish` never observe
         // a clean/checkpointed answer while frames are still unsynced in the WAL.
@@ -592,11 +593,7 @@ impl Writer {
         // No sync at all, not even the WAL header's after a checkpoint (1,400 µs at NORMAL
         // against 145-165 µs, `proof\storage-2\first-commit.txt`): the frames are the operating
         // system's once written; the next checkpoint (at NORMAL) syncs them (`commit`).
-        let had_batches = !batches.is_empty();
         let committed = self.commit(batches);
-        if had_batches {
-            self.wal_file.set_pragma(PragmaMode::Unknown);
-        }
         let _ = self.ensure_pragma(PragmaMode::Synced);
         if !deferred_docs.is_empty() && !wb::is_closed(&self.docs) {
             for (key, value) in deferred_docs {

@@ -1400,7 +1400,6 @@ module.exports = plugin.defineWindow((ctx) => {
         Browser,
         Server,
         System,
-        menuTrigger: true,
         editor,
         findEditor,
         state: () => state,

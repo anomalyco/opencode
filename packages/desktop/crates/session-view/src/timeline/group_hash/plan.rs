@@ -33,6 +33,7 @@ pub(crate) struct Dependencies {
     shells: Box<[Box<str>]>,
     sessions: Box<[Box<str>]>,
     mcp_widths: McpWidths,
+    pub(crate) mcp_apps: bool,
     pub(crate) math: bool,
     pub(crate) diagram: bool,
     pub(crate) fallback: bool,
@@ -78,11 +79,13 @@ impl Dependencies {
                     deps.fence |= fence;
                     deps.links |= body.may_have_tick();
                     deps.markdown |= body.may_have_image() || url;
-                    deps.videos |= url;
+                    if !deps.videos {
+                        deps.videos = url || body.may_have_video_link();
+                    }
                     let need_exact = !deps.exact_width && (math || fence);
                     let need_math_fence = !deps.math && fence;
-                    let need_table = !deps.exact_width && !deps.table_width;
-                    if (fence && !deps.ui) || ses || need_exact || need_math_fence || need_table || !deps.videos {
+                    let need_table = !deps.exact_width && !deps.table_width && body.may_have_pipe();
+                    if (fence && !deps.ui) || ses || need_exact || need_math_fence || need_table {
                         body.with_str(|b| {
                             if fence && !deps.ui {
                                 deps.ui = crate::genui::may_have_ui(b, false);
@@ -94,11 +97,8 @@ impl Dependencies {
                                     deps.exact_width = true;
                                 }
                             }
-                            if !deps.exact_width && !deps.table_width {
+                            if need_table && !deps.exact_width {
                                 deps.table_width = super::may_have_table(b);
-                            }
-                            if !deps.videos {
-                                deps.videos |= b.contains('[') && opencode_kit::path::mentions_video(b);
                             }
                             if ses {
                                 for (_, id) in crate::session_chips::find(b) {
@@ -112,6 +112,7 @@ impl Dependencies {
                 }
                 _ => {
                     let Some(t) = st.tool_ref() else { continue };
+                    deps.mcp_apps |= t.summary().has_mcp_app();
                     deps.images |= !t.files.is_empty();
                     if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
                         && let Some(need) = crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count())

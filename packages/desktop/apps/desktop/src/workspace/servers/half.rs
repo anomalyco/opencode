@@ -353,6 +353,25 @@ impl Checkout {
         self.state_untracked().snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.busy)
     }
 
+    /// Whether tab `id`'s session (or its root) was archived on `server` as of its last snapshot
+    /// (untracked). Returns `None` when no snapshot exists or the session or its root was absent
+    /// from the server's list.
+    pub fn snap_archived(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| s.archived)
+    }
+
+    /// Unresolved root ancestor ID for tab `id` on `server` when its root was absent from the
+    /// server's list at snapshot time (untracked), for `sidebar_inbox.archives` fallback.
+    pub fn snap_missing_root(&self, server: &ServerKey, id: &str) -> Option<&str> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| s.missing_root.as_deref())
+    }
+
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {
@@ -498,6 +517,20 @@ impl Checkout {
         })
     }
 
+    /// Inspects parked server `key`'s [`Source`] without tracking or swapping checkouts.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_parked_source<R>(
+        &self,
+        key: &ServerKey,
+        f: impl FnOnce(&Source) -> R,
+    ) -> Option<R> {
+        self.slot
+            .parked
+            .iter()
+            .find(|(k, ..)| k == key)
+            .map(|(_, _, half)| f(Tracked::untracked(&half.source)))
+    }
+
     /// Pushes `Tracked::id` of each parked server's `sessions` cell matching `keep_server`
     /// (untracked, without swapping).
     pub(crate) fn collect_parked_session_cell_ids(
@@ -602,16 +635,27 @@ impl Checkout {
     /// work, or in-flight requests (untracked, zero checkout swaps).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_parked_active_work(&self) -> bool {
-        self.slot.parked.iter().any(|(_, _, half)| {
-            Tracked::untracked(&half.store)
-                .with_browser_rpc_data(|_, running, inboxes, _, requests| {
-                    !running.is_empty()
-                        || !requests.is_empty()
-                        || inboxes
-                            .values()
-                            .any(|i| i.steering().next().is_some() || i.compaction.is_some())
-                })
-                .unwrap_or(false)
+        self.has_parked_active_work_where(|_, _| true)
+    }
+
+    /// Whether any parked server matching `include` currently has running sessions, queued
+    /// steering/compaction inbox work, or in-flight requests (untracked, zero checkout swaps).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_parked_active_work_where(
+        &self,
+        mut include: impl FnMut(&ServerKey, &Source) -> bool,
+    ) -> bool {
+        self.slot.parked.iter().any(|(key, _, half)| {
+            include(key, Tracked::untracked(&half.source))
+                && Tracked::untracked(&half.store)
+                    .with_browser_rpc_data(|_, running, inboxes, _, requests| {
+                        !running.is_empty()
+                            || !requests.is_empty()
+                            || inboxes
+                                .values()
+                                .any(|i| i.steering().next().is_some() || i.compaction.is_some())
+                    })
+                    .unwrap_or(false)
         })
     }
 
@@ -650,6 +694,9 @@ impl Checkout {
             .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Snap>() + 1);
         for ((_, id), snap) in snaps {
             total = total.saturating_add(id.capacity());
+            if let Some(root) = &snap.missing_root {
+                total = total.saturating_add(root.len());
+            }
             if let Some(proj) = &snap.project
                 && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
             {

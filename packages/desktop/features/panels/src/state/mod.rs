@@ -29,6 +29,7 @@ pub use actions::{
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
+pub(crate) use actions::shut_side_region_left_empty;
 pub use resolve::{peek_resolved_side_region, resolve_side_region};
 
 /// `PANE_HEIGHT_MIN` (`side-region.tsx`): each pane of a split side region keeps this much.
@@ -298,6 +299,8 @@ pub struct SideState {
     pub(crate) bottom_drag_h: Cell<Option<f32>>,
     /// One side panel open state shared across sessions while `sharedSidePanel` is on (#64950).
     pub shared_open: Option<bool>,
+    /// Last completed chat divider drag in this window, used until a session has its own size.
+    pub(crate) default_session_width: Option<f32>,
     /// Sessions that mounted the side region while `shared_open` was true (transient, for smooth close).
     pub shared_mounted: HashSet<String>,
     pub sessions: HashMap<String, SessionSideState>,
@@ -461,6 +464,7 @@ impl Default for SideState {
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),
             shared_open: None,
+            default_session_width: None,
             shared_mounted: HashSet::new(),
             sessions: HashMap::new(),
             closed_order: Vec::new(),

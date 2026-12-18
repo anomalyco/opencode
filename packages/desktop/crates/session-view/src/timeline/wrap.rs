@@ -467,6 +467,34 @@ impl RowSpec {
         self.wrap_row(s, None, el, None, None, max_w, pl, streaming, landing)
     }
 
+    pub(super) fn wrap_thought<S: TimelineHost>(
+        &self,
+        s: &S,
+        streaming: bool,
+        adaptive: bool,
+        release_floor: bool,
+        room: f32,
+        el: El,
+    ) -> El {
+        let active = streaming
+            && adaptive
+            && !release_floor
+            && !s.reduced_motion()
+            && !s.software_decorative_reduced();
+        let row = self.wrap_row(
+            s,
+            None,
+            el,
+            None,
+            None,
+            crate::style::content_w(),
+            0.0,
+            active,
+            None,
+        );
+        if active { row.adaptive_stream(room) } else { row }
+    }
+
     pub(super) fn wrap_question<S: TimelineHost>(
         &self,
         s: &S,

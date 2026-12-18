@@ -182,6 +182,9 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .pt(16.0)
         .pb(8.0)
         .color(p.text)
+        // Break inside overlong tokens (`overflow-wrap: anywhere`, matching `dock/question/shared.rs`)
+        // so unbroken words don't clip past the vertical-only scroller and hide the caret.
+        .wrap_anywhere()
         .w_full()
         .min_h(spec.min_editor_h)
         // Official Desktop snaps composer line-wrap height in
@@ -265,9 +268,12 @@ fn editor_frame(
         .transition(transition)
         .w_full()
         .shrink()
-        .grow(if held { 1.0 } else { 0.0 })
         .children(editor_anchor)
         .child(scrolled);
+    // Only call `.grow(1.0)` while height is held (matching `prompt_viewport_face`): `El::grow(0.0)`
+    // sets `flex-basis: 0`, collapsing the auto-height scroll wrapper to 0 pt once `MinContent`
+    // stops propagating through `Overflow::Scroll`.
+    let editor = if held { editor.grow(1.0) } else { editor };
     match flight.filter(|_| flight_dest) {
         Some(f) => editor
             .matched(format!("{f}/editor"))
@@ -344,7 +350,6 @@ fn finish_composer_box(
     preview: Option<El>,
     editor: El,
     toolbar: Option<El>,
-    below: Option<El>,
 ) -> El {
     box_el
         .preserve_focus_on_press(true)
@@ -363,7 +368,6 @@ fn finish_composer_box(
         )
         .child(editor)
         .children(toolbar)
-        .children(below)
 }
 
 /// Renders only an active request dock (question or permission) without the prompt composer,
@@ -432,6 +436,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             spellcheck: s.composer_spellcheck() && !shell,
         },
     )
+    .smart_period(!shell && rune::spell::system_substitution_prefs().smart_period)
     .on_edit(S::composer_edit_mut)
     .pill_style(composer_pill_style(
         p,
@@ -572,8 +577,7 @@ fn composer_build<S: ComposerHost>(
             });
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
-            let below = s.composer_below_toolbar(p);
-            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar, below).on_press(
+            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar).on_press(
                 |s: &mut S, tx: &mut rune::Tx| {
                     if !s.composer_edit().focused {
                         let end = s.composer_edit().text.len();

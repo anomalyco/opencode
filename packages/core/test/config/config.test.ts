@@ -964,6 +964,25 @@ describe("Config", () => {
     ),
   )
 
+  it.live("skips subscribing to watchers when the local location directory is missing", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const missing = path.join(tmp.path, "deleted-worktree")
+        return Effect.promise(() => fs.mkdir(global, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              yield* config.entries()
+              const watcher = yield* Watcher.Test
+              expect(yield* watcher.subscriptions()).toEqual([])
+            }).pipe(Effect.provide(testLayer(missing, global, tmp.path))),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("reloads file substitutions when their source changes", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>

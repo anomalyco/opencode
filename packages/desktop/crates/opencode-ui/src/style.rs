@@ -662,28 +662,27 @@ pub fn activity_ring_sized(p: &Pal, size: f32) -> El {
     busy_glyph(&crate::palette::kit(p), size)
 }
 
-/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
-pub fn activity_ring_static(p: &Pal, size: f32) -> El {
-    let k = crate::palette::kit(p);
-    el().role("progressbar")
-        .label(rune::labels::label(rune::Label::Loading))
-        .size(size, size)
-        .pixel_snap(false)
-        .dot_cycle(rune::DotCycle { view: 16.0, color: busy_ink(&k), fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false })
-        .key("ring")
+fn static_ring(size: f32, color: Color) -> El {
+    el().role("progressbar").label(rune::labels::label(rune::Label::Loading)).size(size, size).pixel_snap(false)
+        .dot_cycle(rune::DotCycle { view: 16.0, color, fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false }).key("ring")
 }
+/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
+pub fn activity_ring_static(p: &Pal, size: f32) -> El { static_ring(size, busy_ink(&crate::palette::kit(p))) }
 
 /// The one busy glyph, rune-kit's `Spinner` at `size` in [`busy_ink`]: every row, capsule and
-/// card that works draws this, so they all read alike at any size.
+/// card that works draws this, so they all read alike at any size (throttled to 8 Hz on settled
+/// software tiers).
 pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    rune_kit::Spinner::new().size(size).color(busy_ink(k)).build(k).key("ring")
+    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k));
+    (if settled_software() { s.fps(8.0) } else { s }).build(k).key("ring")
 }
 
 /// A busy tab's glyph (`TabNavItem`'s `ActivityRing data-mark="busy"`): [`busy_glyph`], but in
 /// `icon_base` in dark, where Desktop's muted dim dots vanish against the tab
-/// (`tab-nav.css:64-67`). The top and side tabs and the narrow drawer's tab list show it.
+/// (`tab-nav.css:64-67`). Holds a static frame (0 Hz) on settled software tiers.
 pub fn tab_busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    rune_kit::Spinner::new().size(size).color(if k.dark { k.c.icon_base } else { busy_ink(k) }).build(k).key("ring")
+    let color = if k.dark { k.c.icon_base } else { busy_ink(k) };
+    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).build(k).key("ring") }
 }
 
 /// The busy glyph's ink in light and dark: `icon_muted` (`activity-ring.css`,

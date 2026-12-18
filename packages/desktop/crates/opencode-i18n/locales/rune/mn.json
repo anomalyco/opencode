@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "{{version}} шинэчлэлтийг суулгаж чадсангүй ({{why}}).",
   "rune.updater.checkFailed": "Шинэчлэлтийг шалгаж чадсангүй. Дараа дахин оролдоно уу.",
   "rune.web.loading": "Ачааж байна…",
-  "rune.web.needsJspi": "OpenCode ашиглахын тулд хөтчөө шинэчилнэ үү: Chrome эсвэл Edge 137, Firefox 153, Safari 27 эсвэл шинэ. iPhone болон iPad дээр бүх хөтөчид iOS 27 шаардлагатай.",
+  "rune.web.needsWasm": "OpenCode ашиглахын тулд хөтчөө шинэчилнэ үү: Chrome эсвэл Edge 114, Firefox 112, Safari 17.4 эсвэл шинэ. iPhone болон iPad дээр бүх хөтөчид iOS 17.4 шаардлагатай.",
   "rune.web.signOut": "Гарах",
   "session.markRead": "Уншсан гэж тэмдэглэх",
   "session.markUnread": "Уншаагүй гэж тэмдэглэх",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Серверийн процесс гэнэт зогслоо",
   "rune.sidecar.startTimedOut": "Арын үйлчилгээ эхлэхийг хүлээх хугацаа дууслаа",
   "rune.sidecar.competing": "Өөр нэг OpenCode процесс дотоод арын үйлчилгээний төлөө өрсөлдөж байж магадгүй.",
-  "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй."
+  "rune.sidecar.retrying": "Дотоод арын үйлчилгээг эхлүүлэхээр дахин оролдож байна ({{attempt}}-р оролдлого). Өөр нэг OpenCode процесс үүнийг орлуулж байж магадгүй.",
+  "rune.settings.shortcuts.recordKeys": "Товч бүртгэх",
+  "rune.settings.shortcuts.stopRecording": "Бүртгэлийг зогсоох"
 }

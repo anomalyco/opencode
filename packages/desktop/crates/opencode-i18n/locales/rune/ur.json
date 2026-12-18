@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "اپ ڈیٹ ⁨{{version}}⁩ انسٹال نہیں ہو سکی (⁨{{why}}⁩)۔",
   "rune.updater.checkFailed": "اپ ڈیٹس کی جانچ نہیں ہو سکی۔ بعد میں دوبارہ کوشش کریں۔",
   "rune.web.loading": "لوڈ ہو رہا ہے…",
-  "rune.web.needsJspi": "⁦OpenCode⁩ استعمال کرنے کے لیے اپنا براؤزر اپ ڈیٹ کریں: ⁦Chrome⁩ یا ⁦Edge 137⁩، ‏⁦Firefox 153⁩، ‏⁦Safari 27⁩ یا نیا۔ ⁦iPhone⁩ اور ⁦iPad⁩ پر ہر براؤزر کو ⁦iOS 27⁩ درکار ہے۔",
+  "rune.web.needsWasm": "⁦OpenCode⁩ استعمال کرنے کے لیے اپنا براؤزر اپ ڈیٹ کریں: ⁦Chrome⁩ یا ⁦Edge 114⁩، ‏⁦Firefox 112⁩، ‏⁦Safari 17.4⁩ یا نیا۔ ⁦iPhone⁩ اور ⁦iPad⁩ پر ہر براؤزر کو ⁦iOS 17.4⁩ درکار ہے۔",
   "rune.web.signOut": "سائن آؤٹ",
   "session.markRead": "پڑھا ہوا نشان زد کریں",
   "session.markUnread": "بغیر پڑھا نشان زد کریں",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "سرور پروسیس غیر متوقع طور پر ختم ہو گیا",
   "rune.sidecar.startTimedOut": "بیک گراؤنڈ سروس کے شروع ہونے کا انتظار کرتے ہوئے وقت ختم ہو گیا",
   "rune.sidecar.competing": "ممکن ہے OpenCode کا کوئی دوسرا انسٹینس مقامی بیک گراؤنڈ سروس کے لیے مقابلہ کر رہا ہو۔",
-  "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرنے کی دوبارہ کوشش کی جا رہی ہے (کوشش #{{attempt}})۔ ممکن ہے OpenCode کا کوئی دوسرا انسٹینس اس کی جگہ لے رہا ہو۔"
+  "rune.sidecar.retrying": "مقامی بیک گراؤنڈ سروس شروع کرنے کی دوبارہ کوشش کی جا رہی ہے (کوشش #{{attempt}})۔ ممکن ہے OpenCode کا کوئی دوسرا انسٹینس اس کی جگہ لے رہا ہو۔",
+  "rune.settings.shortcuts.recordKeys": "کلیدیں ریکارڈ کریں",
+  "rune.settings.shortcuts.stopRecording": "ریکارڈنگ بند کریں"
 }

@@ -349,7 +349,7 @@ impl Run {
                         }
                         "subagent" => interrupt(client, text(&job["childSessionID"])).await,
                         "codemode" => {
-                            let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned() };
+                            let input = ExperimentalJobCancelInput { id: text(&job["id"]).to_owned(), quiet: None };
                             let _ = client.experimental_job_cancel(&input).await;
                         }
                         _ => {}
@@ -526,7 +526,7 @@ impl Run {
                         .then(|| text(&job["id"]).to_owned())
                 })
                 .map(|id| {
-                    let input = ExperimentalJobCancelInput { id };
+                    let input = ExperimentalJobCancelInput { id, quiet: Some(true) };
                     async move {
                         let _ = client.experimental_job_cancel(&input).await;
                     }
@@ -1416,15 +1416,21 @@ mod tests {
         })
     }
 
-    fn cancelled_paths(memory: &opencode_api::memory::Memory) -> Vec<String> {
-        let mut paths: Vec<_> = memory
+    fn quiet_cancel_route() -> Route {
+        let mut query = std::collections::BTreeMap::new();
+        query.insert("quiet".to_owned(), vec!["true".to_owned()]);
+        Route::body("POST", "/api/experimental/job/:id/cancel", 204, None, "").with_query(query)
+    }
+
+    fn cancelled_calls(memory: &opencode_api::memory::Memory) -> Vec<(String, Option<Vec<String>>, Option<Value>)> {
+        let mut calls: Vec<_> = memory
             .requests()
             .into_iter()
             .filter(|request| request.method == "POST" && request.path.ends_with("/cancel"))
-            .map(|request| request.path)
+            .map(|request| (request.path, request.query.get("quiet").cloned(), request.body))
             .collect();
-        paths.sort();
-        paths
+        calls.sort_by(|a, b| a.0.cmp(&b.0));
+        calls
     }
 
     fn settle_routes(jobs: Value) -> Vec<Route> {
@@ -1448,7 +1454,7 @@ mod tests {
             Route::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
             Route::json("GET", "/api/session/:session/inbox", 200, &json!({ "data": [] })),
             Route::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
-            Route::body("POST", "/api/experimental/job/:id/cancel", 204, None, ""),
+            quiet_cancel_route(),
         ]
     }
 
@@ -1466,17 +1472,17 @@ mod tests {
         ]);
         let memory = Memory::new(vec![
             Route::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
-            Route::body("POST", "/api/experimental/job/:id/cancel", 204, None, ""),
+            quiet_cancel_route(),
         ]);
         let client = Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap();
         let run = run_for_background(client, "ses_1", 1.0);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(run.cancel_persistent_shells());
         assert_eq!(
-            cancelled_paths(&memory),
+            cancelled_calls(&memory),
             vec![
-                "/api/experimental/job/sh_child_serve/cancel".to_owned(),
-                "/api/experimental/job/sh_serve/cancel".to_owned(),
+                ("/api/experimental/job/sh_child_serve/cancel".to_owned(), Some(vec!["true".to_owned()]), None,),
+                ("/api/experimental/job/sh_serve/cancel".to_owned(), Some(vec!["true".to_owned()]), None),
             ]
         );
     }
@@ -1499,10 +1505,10 @@ mod tests {
             run.clone().settle(stream).await.unwrap();
         });
         assert_eq!(
-            cancelled_paths(&memory),
+            cancelled_calls(&memory),
             vec![
-                "/api/experimental/job/sh_child_serve/cancel".to_owned(),
-                "/api/experimental/job/sh_serve/cancel".to_owned(),
+                ("/api/experimental/job/sh_child_serve/cancel".to_owned(), Some(vec!["true".to_owned()]), None,),
+                ("/api/experimental/job/sh_serve/cancel".to_owned(), Some(vec!["true".to_owned()]), None),
             ]
         );
     }
@@ -1538,10 +1544,10 @@ mod tests {
             task.await.unwrap().unwrap();
         });
         assert_eq!(
-            cancelled_paths(&memory),
+            cancelled_calls(&memory),
             vec![
-                "/api/experimental/job/sh_child_serve/cancel".to_owned(),
-                "/api/experimental/job/sh_serve/cancel".to_owned(),
+                ("/api/experimental/job/sh_child_serve/cancel".to_owned(), Some(vec!["true".to_owned()]), None,),
+                ("/api/experimental/job/sh_serve/cancel".to_owned(), Some(vec!["true".to_owned()]), None),
             ]
         );
     }

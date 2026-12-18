@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Tidak dapat memasang kemas kini {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Tidak dapat menyemak kemas kini. Cuba lagi kemudian.",
   "rune.web.loading": "Memuatkan…",
-  "rune.web.needsJspi": "Kemas kini pelayar anda untuk menggunakan OpenCode: Chrome atau Edge 137, Firefox 153, Safari 27 atau lebih baharu. Pada iPhone dan iPad, setiap pelayar memerlukan iOS 27.",
+  "rune.web.needsWasm": "Kemas kini pelayar anda untuk menggunakan OpenCode: Chrome atau Edge 114, Firefox 112, Safari 17.4 atau lebih baharu. Pada iPhone dan iPad, setiap pelayar memerlukan iOS 17.4.",
   "rune.web.signOut": "Log keluar",
   "session.markRead": "Tandakan sebagai dibaca",
   "session.markUnread": "Tandakan sebagai belum dibaca",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proses pelayan ditamatkan secara tidak dijangka",
   "rune.sidecar.startTimedOut": "Tamat masa menunggu perkhidmatan latar belakang dimulakan",
   "rune.sidecar.competing": "Instans OpenCode lain mungkin sedang bersaing untuk perkhidmatan latar belakang setempat.",
-  "rune.sidecar.retrying": "Mencuba semula permulaan perkhidmatan latar belakang setempat (cubaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya."
+  "rune.sidecar.retrying": "Mencuba semula permulaan perkhidmatan latar belakang setempat (cubaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya.",
+  "rune.settings.shortcuts.recordKeys": "Rakam kekunci",
+  "rune.settings.shortcuts.stopRecording": "Hentikan rakaman"
 }

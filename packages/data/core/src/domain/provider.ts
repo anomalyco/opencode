@@ -11,7 +11,6 @@ import {
   inserted,
   omitUniqueUsers,
   rankRowsWithMarketShare,
-  synthesizeAllTierRows,
   toStatBaseRow,
   UPSERT_CHUNK_SIZE,
   withUniqueUsersFallback,
@@ -183,16 +182,7 @@ export class ProviderStatRepo extends Context.Service<ProviderStatRepo, Provider
 }
 
 export function rowsFromAggregates(aggregates: ProviderStatAggregate[]) {
-  return rankRowsWithMarketShare([
-    ...synthesizeAllTierRows(
-      collapseRows(aggregates.filter((item) => item.grain === "week").map(toRow), dimensionKey),
-      dimensionKey,
-    ),
-    ...synthesizeAllTierRows(
-      collapseRows(aggregates.filter((item) => item.grain === "day").map(toRow), dimensionKey),
-      dimensionKey,
-    ),
-  ])
+  return rankRowsWithMarketShare(collapseRows(aggregates.map(toRow), dimensionKey))
 }
 
 function toRow(data: ProviderStatAggregate): ProviderStatRow {

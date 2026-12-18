@@ -23,7 +23,7 @@ use crate::frontmatter::Property;
 
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub(in crate::markdown) use store::enforce_budget_after_growth;
-pub(super) use store::{evict_slot_id, prepare_doc, tls_estimated_bytes};
+pub(super) use store::{evict_slot_id, peek_math, prepare_doc, tls_estimated_bytes};
 pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
@@ -513,10 +513,14 @@ pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
 #[derive(Clone)]
 pub(super) struct EagerSlot {
     pub slot_id: NonZeroU64,
+    /// Cached `md-body-{sid}-{path}` memo and math-collection key, built once on cache insert.
+    pub memo_key: Rc<str>,
     pub properties: Option<Rc<[Property]>>,
     pub headings: Rc<[HeadingEntry]>,
     /// Its source writes an image, so its body builds again as pictures land.
     pub images: bool,
+    /// Its source may contain math, so its body invalidates when async math renders finish.
+    pub math: bool,
 }
 
 /// Handle returned to `rendered(...)` for an active virtualized Markdown document.
@@ -653,4 +657,14 @@ pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
 pub(super) enum PreparedDoc {
     Eager(EagerSlot),
     Virtual(VirtualSlot),
+}
+
+impl PreparedDoc {
+    #[inline]
+    pub(super) fn has_math(&self) -> bool {
+        match self {
+            Self::Eager(e) => e.math,
+            Self::Virtual(v) => v.doc.math,
+        }
+    }
 }

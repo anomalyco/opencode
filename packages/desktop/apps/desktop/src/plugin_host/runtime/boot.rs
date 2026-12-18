@@ -4,6 +4,12 @@
 mod later;
 #[cfg(target_arch = "wasm32")]
 mod page_later;
+pub(crate) mod watch;
+
+pub(crate) use watch::PLUGIN_ROOT_WATCHER;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use watch::poll_root_watcher;
+pub(super) use watch::refresh_watcher;
 
 pub use later::{ensure_plugin_running, has_more_mobile_views, wake_narrow_tab_panels};
 pub(in crate::plugin_host) use later::{
@@ -21,7 +27,7 @@ pub(crate) use opencode_plugin_runtime::boot::{Boot, BootEffect, BootEvent, Doze
 use opencode_plugin_spec::Manifest;
 use rune::{Tx, Waker};
 
-use super::{app_half, dormant, first_screen, hot, plugin, sources};
+use super::{app_half, dormant, first_screen, plugin, sources};
 use crate::App;
 use crate::plugin_host::{
     Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
@@ -261,9 +267,7 @@ fn settle_later(app: &mut App) {
         return;
     }
     for found in app.plugins.boot.take_later() {
-        let hash = (found.tier == Tier::Bundled)
-            .then(|| sources::files_hash(&found.manifest.id, &found.origin, found.tier))
-            .flatten();
+        let hash = sources::files_hash(&found.manifest.id, &found.origin, found.tier);
         match hash.and_then(|h| app.plugins.dormant.record(&found.manifest.id, &h)) {
             Some(record) => adopt_one(app, found, Some(record), None),
             None => app.plugins.boot.push_later(found),
@@ -280,7 +284,18 @@ pub(super) fn background(id: &str) -> bool {
 
 /// Arms the single-flight `wasm32` deferred-boot timer via [`page_later::PageLater`].
 #[cfg(target_arch = "wasm32")]
+pub(super) fn resume_page_later(app: &App) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started() && !plugins.boot.later().is_empty() && crate::storage::is_ready() {
+        schedule_page_later(app, page_later::PAGE_LATER_GAP);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn schedule_page_later(app: &App, after: std::time::Duration) {
+    if super::engine::is_failed(app) {
+        return;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let has_more = !plugins.boot.later().is_empty();
     if let page_later::PageLaterEffect::ArmTimer { token, after } =
@@ -346,11 +361,9 @@ pub fn first_frame(app: &mut App) -> bool {
 
 /// Both first-frame boot and the last macOS window can start a plugin before its window half.
 pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: &str) {
-    let catalogs = found.origin.own_catalogs();
-    let folder = super::lifecycle::plugin_folder(&found.origin, &found.manifest.id);
-    let sources = super::precompile::origin_scripts(&found.manifest.id, &found.origin, &folder, entry);
-    let opts = std::sync::Arc::new(found.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
-    app_half::ensure(app, found.tier, &found.manifest, catalogs, &found.origin, sources, None, opts, found.provenance.clone());
+    if let Some(eng) = super::engine::ready(app) {
+        (eng.start_deferred_app_half)(app, found, entry);
+    }
 }
 
 /// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
@@ -372,14 +385,19 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         .allows()
         && !app_half::runs(&first.manifest.id)
         && stores::answers_for(&first.manifest.id)
+        && (cfg!(not(all(target_arch = "wasm32", rune_wasm_split))) || super::engine::ready(app).is_some())
     {
-        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id);
-        start_deferred_app_half(app, first, entry);
+        let entry = entry.to_owned();
+        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id.clone());
+        let _ = super::engine::ensure_ready(app, Some(tx));
+        if let Some(first) = app.plugins.boot.later().first() {
+            start_deferred_app_half(app, first, &entry);
+        }
         tx.instant();
         return;
     }
     let Some(found) = app.plugins.boot.pop_front_later() else { return };
-    let (id, bundled) = (found.manifest.id.clone(), found.tier == Tier::Bundled);
+    let (id, bundled) = (found.manifest.id.clone(), sources::supports_dormancy(found.tier));
     adopt(app, vec![found]);
     if bundled {
         #[cfg(target_arch = "wasm32")]
@@ -400,6 +418,12 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
 /// loads are never stalled behind back-to-back JS VM boots.
 #[cfg(target_arch = "wasm32")]
 fn start_one_later(app: &mut App, tx: &mut Tx, token: u64) {
+    if super::engine::is_failed(app) {
+        let _ = rune::Tracked::untracked(&app.plugins)
+            .page_later
+            .step(page_later::PageLaterEvent::Drained);
+        return;
+    }
     let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
     let defer = if has_more { page_later::defer_reason(app, tx) } else { page_later::DeferReason::None };
     let effect = rune::Tracked::untracked(&app.plugins).page_later.step(
@@ -639,7 +663,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
                     CompileSlot::Pending | CompileSlot::Failed => None,
                 }
             });
-            adopt_one(app, f, None, compiled);
+            adopt_one(app, f, None, compiled.map(super::engine::box_compiled));
         }
     });
 }
@@ -662,7 +686,7 @@ pub(super) fn adopt_one(
     app: &mut App,
     found: sources::Found,
     record: Option<dormant::Record>,
-    precompiled: Option<rune_psychoscript::Compiled>,
+    precompiled: Option<super::engine::ErasedCompiled>,
 ) {
     let builtins: Vec<&str> = sources::builtin_ids().collect();
     let id = found.manifest.id.clone();
@@ -732,33 +756,6 @@ pub(super) fn adopt_one(
         (LifeEvent::Load, Some(record)) => dormant::doze(app, i, record, background(&id)),
         (first, _) => drive(app, i, first),
     }
-}
-
-/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
-/// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
-/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
-pub(super) fn refresh_watcher(app: &mut App) {
-    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
-        app.plugins.watcher = None;
-        return;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut dirs = Vec::new();
-    for p in &app.plugins.list {
-        if matches!(p.life, Life::Refused(_)) {
-            continue;
-        }
-        if !seen.insert(p.manifest.id.as_str()) {
-            continue;
-        }
-        if p.tier == Tier::Package {
-            continue;
-        }
-        if let Some(dir) = p.origin.dir() {
-            dirs.push((p.manifest.id.clone(), dir.to_owned()));
-        }
-    }
-    app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
 }
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.

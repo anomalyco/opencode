@@ -261,9 +261,10 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
     let section = if top_offset != 0.0 {
         section.mt(top_offset)
     } else {
-        // Keep the open thought's bottom overhang trim inside `body_slot` so the row's external
-        // bottom overhang stays constant `TRIGGER_INSET` across Open, Shutting, and Shut.
-        section.pb((TRIGGER_INSET - crate::timeline::rhythm::prose_insets().1).max(0.0))
+        // Keep `TRIGGER_INSET` inside `body_slot`: `reasoning_body` trims the trailing line's
+        // own bottom half-leading via `.mb(-trim)`, so the row's external bottom overhang stays
+        // constant `TRIGGER_INSET` across Open (streaming and settled), Shutting, and Shut.
+        section.pb(TRIGGER_INSET)
     };
     let section = if closing {
         section

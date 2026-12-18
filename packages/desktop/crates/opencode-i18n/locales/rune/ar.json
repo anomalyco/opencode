@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "تعذّر تثبيت التحديث ⁨{{version}}⁩ (⁨{{why}}⁩).",
   "rune.updater.checkFailed": "تعذّر التحقق من وجود تحديثات. حاول مرة أخرى لاحقًا.",
   "rune.web.loading": "جارٍ التحميل…",
-  "rune.web.needsJspi": "حدّث متصفحك لاستخدام ⁦OpenCode⁩: ‏⁦Chrome⁩ أو ⁦Edge 137⁩، أو ⁦Firefox 153⁩، أو ⁦Safari 27⁩ أو أحدث. على ⁦iPhone⁩ و⁦iPad⁩ يحتاج كل متصفح إلى ⁦iOS 27⁩.",
+  "rune.web.needsWasm": "حدّث متصفحك لاستخدام ⁦OpenCode⁩: ‏⁦Chrome⁩ أو ⁦Edge 114⁩، أو ⁦Firefox 112⁩، أو ⁦Safari 17.4⁩ أو أحدث. على ⁦iPhone⁩ و⁦iPad⁩ يحتاج كل متصفح إلى ⁦iOS 17.4⁩.",
   "rune.web.signOut": "تسجيل الخروج",
   "session.markRead": "تحديد كمقروء",
   "session.markUnread": "تحديد كغير مقروء",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "انتهت عملية الخادم بشكل غير متوقع",
   "rune.sidecar.startTimedOut": "انتهت مهلة انتظار بدء تشغيل خدمة الخلفية",
   "rune.sidecar.competing": "قد تتنافس نسخة أخرى من OpenCode على خدمة الخلفية المحلية.",
-  "rune.sidecar.retrying": "جارٍ إعادة محاولة بدء تشغيل خدمة الخلفية المحلية (المحاولة رقم {{attempt}}). قد تحل نسخة أخرى من OpenCode محلها."
+  "rune.sidecar.retrying": "جارٍ إعادة محاولة بدء تشغيل خدمة الخلفية المحلية (المحاولة رقم {{attempt}}). قد تحل نسخة أخرى من OpenCode محلها.",
+  "rune.settings.shortcuts.recordKeys": "تسجيل المفاتيح",
+  "rune.settings.shortcuts.stopRecording": "إيقاف التسجيل"
 }

@@ -671,7 +671,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         }
     }
 
-    if let Some(mv) = move_for(ev) {
+    if let Some(mv) = move_for(ev, tx) {
         let list_rows = rows(host);
         let lit = active(host, &list_rows);
         if let Some((_, key)) = step_list_nav(&list_rows, lit.as_deref(), mv, "project-switcher-scroll", "psw-", |r| &r.key, |r| r.section, tx) {

@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Није могуће инсталирати ажурирање {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Провера ажурирања није успела. Покушајте поново касније.",
   "rune.web.loading": "Учитавање…",
-  "rune.web.needsJspi": "Ажурирајте прегледник да бисте користили OpenCode: Chrome или Edge 137, Firefox 153, Safari 27 или новији. На iPhone и iPad уређајима сваки прегледник захтева iOS 27.",
+  "rune.web.needsWasm": "Ажурирајте прегледник да бисте користили OpenCode: Chrome или Edge 114, Firefox 112, Safari 17.4 или новији. На iPhone и iPad уређајима сваки прегледник захтева iOS 17.4.",
   "rune.web.signOut": "Одјави се",
   "session.markRead": "Означи као прочитано",
   "session.markUnread": "Означи као непрочитано",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Процес сервера је неочекивано прекинут",
   "rune.sidecar.startTimedOut": "Истекло је време чекања на покретање позадинског сервиса",
   "rune.sidecar.competing": "Друга инстанца апликације OpenCode можда конкурише за локални позадински сервис.",
-  "rune.sidecar.retrying": "Поновни покушај покретања локалног позадинског сервиса (покушај бр. {{attempt}}). Можда га замењује друга инстанца апликације OpenCode."
+  "rune.sidecar.retrying": "Поновни покушај покретања локалног позадинског сервиса (покушај бр. {{attempt}}). Можда га замењује друга инстанца апликације OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Сними тастере",
+  "rune.settings.shortcuts.stopRecording": "Заустави снимање"
 }

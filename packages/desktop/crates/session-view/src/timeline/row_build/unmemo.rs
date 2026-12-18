@@ -41,8 +41,8 @@ struct UnmemoHooks<'a> {
     build_subagent: &'a dyn Fn(&Step<'_>) -> El,
     build_question: &'a dyn Fn(&str, &ToolStatus, &ToolPayload) -> El,
     build_secret: &'a dyn Fn(&str, &ToolStatus, &ToolPayload) -> El,
-    reasoning_meta: &'a dyn Fn(usize, usize, &str, &str, bool) -> ThoughtStreamMeta,
-    build_thought: &'a dyn Fn(&[Step<'_>], &[ThoughtStreamMeta], bool, bool) -> El,
+    reasoning_meta: &'a dyn Fn(usize, usize, &str, &str, bool, bool) -> ThoughtStreamMeta,
+    build_thought: &'a dyn Fn(&[Step<'_>], &[ThoughtStreamMeta], bool, bool, bool, bool, bool) -> El,
     build_calls: &'a BuildCallsFn<'a>,
     session_revert: &'a dyn Fn() -> Option<&'a str>,
     session_stopped: &'a dyn Fn() -> bool,
@@ -125,17 +125,21 @@ fn build_turn_unmemoized_inner(
             if let Some((_, steps)) = steps_through_last(t, start, group, script_diffs) {
                 let default_open = detail.expanded(Category::Thinking);
                 let expanded = (hooks.expanded)();
-                let needs_body = match steps.first() {
+                let (open, shutting, settled_open) = match steps.first() {
                     Some(Step::Thought { msg, index, .. }) => {
                         let rkey = format!("r-{msg}-{index}");
-                        expanded
-                            .get(&rkey)
-                            .map_or(default_open, Disclosure::is_open)
-                            || matches!(expanded.get(&rkey), Some(Disclosure::Shutting { .. }))
+                        let o = expanded.get(&rkey).map_or(default_open, Disclosure::is_open);
+                        (
+                            o,
+                            !o && matches!(expanded.get(&rkey), Some(Disclosure::Shutting { .. })),
+                            o && expanded.is_settled_open(&rkey, default_open),
+                        )
                     }
-                    _ => false,
+                    _ => (false, false, false),
                 };
-                let stream_meta: Vec<_> = if needs_body {
+                let paced_allowed = settled_open && !shutting;
+                let mut streaming_meta: Option<ThoughtStreamMeta> = None;
+                let stream_meta: Vec<_> = if open || shutting {
                     steps
                         .iter()
                         .zip(group.iter())
@@ -148,13 +152,18 @@ fn build_turn_unmemoized_inner(
                                     return Some(ThoughtStreamMeta::default());
                                 }
                                 let cow = body.as_cow();
-                                Some((hooks.reasoning_meta)(
+                                let meta = (hooks.reasoning_meta)(
                                     start + loc.entry as usize,
                                     loc.part as usize,
                                     msg,
                                     cow.as_ref(),
                                     part_streaming,
-                                ))
+                                    paced_allowed,
+                                );
+                                if part_streaming {
+                                    streaming_meta = Some(meta);
+                                }
+                                Some(meta)
                             }
                             _ => None,
                         })
@@ -162,7 +171,18 @@ fn build_turn_unmemoized_inner(
                 } else {
                     Vec::new()
                 };
-                return (hooks.build_thought)(&steps, &stream_meta, live, *thinking);
+                let row_streaming = live && paced_allowed && streaming_meta.is_some();
+                let release_floor = streaming_meta.is_some_and(|m| m.release_floor);
+                let adaptive = streaming_meta.is_some_and(|m| m.trim.is_some_and(|t| t > 0.0)) && !release_floor;
+                return (hooks.build_thought)(
+                    &steps,
+                    &stream_meta,
+                    live,
+                    *thinking,
+                    row_streaming,
+                    adaptive,
+                    release_floor,
+                );
             }
         }
         TurnRowKind::Calls {
@@ -249,7 +269,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
             build_planned: &|plan, range, live| {
                 spec.wrap(
                     s,
-                    turns::planned_group(s, p, &t.session, &spec.key, plan, range, live, fade)
+                    turns::planned_group(s, p, &t.session, &spec.key, plan, &t.messages, range, live, fade)
                         .pt(pt),
                 )
             },
@@ -295,7 +315,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
                     crate::tools::secret::view(s, p, &t.session, id, status, payload).pt(pt),
                 )
             },
-            reasoning_meta: &|mi, pi, msg, body, part_streaming| {
+            reasoning_meta: &|mi, pi, msg, body, part_streaming, paced_allowed| {
                 stream_key::reasoning_scan_and_meta(
                     s,
                     t,
@@ -305,12 +325,19 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
                     &spec.key,
                     body,
                     part_streaming,
+                    fade,
+                    paced_allowed,
                 )
                 .1
             },
-            build_thought: &|steps, stream_meta, live, thinking| {
-                spec.wrap(
+            build_thought: &|steps, stream_meta, live, thinking, row_streaming, adaptive, release_floor| {
+                let room = if row_streaming { spec.stream_room(proj) } else { 0.0 };
+                spec.wrap_thought(
                     s,
+                    row_streaming,
+                    adaptive,
+                    release_floor,
+                    room,
                     turns::thought_row_with_stream(
                         s,
                         p,

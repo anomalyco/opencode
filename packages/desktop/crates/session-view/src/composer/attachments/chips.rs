@@ -87,7 +87,13 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     // An upload's card and its cancel (`editor.tsx:880-899`).
     for (id, name, percent) in uploading {
         let gone = id.clone();
-        let cancel = remove_button(p, &name, 160.0, move |s: &mut S| s.composer_cancel_upload(&gone)).label_static(opencode_i18n::t!("ui.promptInput.cancelUpload"));
+        let cancel = remove_button(p, "", 160.0, move |s: &mut S| s.composer_cancel_upload(&gone));
+        let trimmed = name.trim();
+        let cancel = if trimmed.is_empty() {
+            cancel.label_static(opencode_i18n::t!("ui.promptInput.cancelUpload"))
+        } else {
+            cancel.label(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = trimmed))
+        };
         r = r.child(el().key(format!("uploading-{id}")).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
     }
     r = r.children(secrets);
@@ -144,15 +150,19 @@ thread_local! {
 /// The round button on a chip's corner that shows on hover, for a chip `w` wide.
 pub fn remove_button<S: 'static>(
     p: &Pal,
-    _name: &str,
+    name: &str,
     w: f32,
     on: impl Fn(&mut S) + 'static,
 ) -> El {
-    el()
-        .key("remove")
-        .role("button")
-        .label_static(opencode_i18n::t!("ui.promptInput.removeAttachment"))
-        .absolute(w - 12.0, -4.0)
+    let base = opencode_i18n::t!("ui.promptInput.removeAttachment");
+    let trimmed = name.trim();
+    let btn = el().key("remove").role("button");
+    let btn = if trimmed.is_empty() {
+        btn.label_static(base)
+    } else {
+        btn.label(format!("{base}: {trimmed}"))
+    };
+    btn.absolute(w - 12.0, -4.0)
         .size(16.0, 16.0)
         .radius(8.0)
         .center()

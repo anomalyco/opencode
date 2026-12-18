@@ -229,7 +229,7 @@ impl PreparedToolFinish {
         };
         let (prepared, mutates_files_meta) = if let Some(rm) = meta_obj {
             let clean_meta = crate::json::sanitize_str(rm);
-            let inner = wire_scan::scan_metadata_with_input(
+            let (inner, has_filediff_object) = wire_scan::scan_metadata_with_filediff(
                 scan_name,
                 ColdStr::Empty,
                 placeholder_input,
@@ -241,8 +241,7 @@ impl PreparedToolFinish {
                 false,
                 true,
             );
-            let mutates = inner.summary.files_len().is_some()
-                || wire_scan::has_filediff_object(&clean_meta);
+            let mutates = inner.summary.files_len().is_some() || has_filediff_object;
             (ToolPayload(Arc::new(inner)), mutates)
         } else {
             let inner = wire_scan::scan_metadata_with_input(

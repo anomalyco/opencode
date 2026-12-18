@@ -473,6 +473,31 @@ impl theme_binding::Service for ThemeHost {
         };
         Ok(c.unwrap_or(rune::Color::TRANSPARENT).hex().into())
     }
+
+    fn scheme(&self, _ctx: &mut HostCtx<'_>) -> JsResult<spec::ThemeScheme> {
+        with_app("Theme.Scheme", |app| {
+            Ok(match app.settings.scheme {
+                crate::settings::Scheme::Light => spec::ThemeScheme::Light,
+                crate::settings::Scheme::Dark => spec::ThemeScheme::Dark,
+                crate::settings::Scheme::System => spec::ThemeScheme::System,
+            })
+        })
+    }
+
+    fn set_scheme(&self, _ctx: &mut HostCtx<'_>, scheme: spec::ThemeScheme) -> JsResult<()> {
+        let next = match scheme {
+            spec::ThemeScheme::Light => crate::settings::Scheme::Light,
+            spec::ThemeScheme::Dark => crate::settings::Scheme::Dark,
+            spec::ThemeScheme::System => crate::settings::Scheme::System,
+        };
+        with_app("Theme.SetScheme", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut rune::Tx| {
+                tx.instant();
+                s.set_scheme(next, tx);
+            }));
+            Ok(())
+        })
+    }
 }
 
 /// Builds the `Theme` service object (`Current`, `IsDark`, `Resolve`, `Font`, `Changed`).

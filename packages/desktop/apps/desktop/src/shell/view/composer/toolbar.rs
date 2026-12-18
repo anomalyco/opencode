@@ -176,7 +176,7 @@ impl ToolbarModelMeta {
 /// The leading items and spacer (`room`) before the trailing cluster in the bar under the editor,
 /// cached inside its own `region_with`.
 pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
-    let editing_ready = s.queue_editing().is_some() && session_view::composer::ready(s);
+    let editing_ready = super::ComposerHost::composer_editing(s) && session_view::composer::ready(s);
     let app_ptr = std::ptr::from_ref(s) as usize;
     let meta = PENDING_META
         .with_borrow_mut(|slot| {
@@ -293,7 +293,7 @@ fn items_inner(
     let m = meta.measured(s);
     let model = &meta.selected.model;
     let has_mic = crate::dictation::toolbar(s, p).is_some();
-    let dictating = crate::dictation::is_active(s);
+    let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
         folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
@@ -343,6 +343,9 @@ fn items_inner(
                 .flatten()
         })
         .flatten();
+    if !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+        out.extend(crate::plugin_host::composer_toolbar_slots(s, p, s.layout.narrow.sm()));
+    }
     out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
     out
 }
@@ -353,7 +356,7 @@ const MIC_GAP: f32 = 6.0;
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
-    let dictating = crate::dictation::is_active(s);
+    let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let mut out = Vec::new();
     // Shell mode keeps Exit 12 pt before Send (`me-3`: 10 pt + 2 pt toolbar gap), unless a
     // dictation also runs beside it (`editor.tsx:491-528`).

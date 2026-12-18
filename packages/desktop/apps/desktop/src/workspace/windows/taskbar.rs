@@ -30,6 +30,7 @@ mod native {
     use std::cell::Cell;
 
     use opencode_kit::model::{Pending, SessionInfo};
+    use opencode_kit::servers::ServerKey;
     use rune::{TaskbarProgress, Tracked, WindowHandle};
     use rustc_hash::FxHashSet;
 
@@ -148,6 +149,7 @@ mod native {
         running: u64,
         working_jobs: u64,
         inboxes: u64,
+        inbox_state: (u64, u64),
         permission_sent: u64,
         settings: u64,
         projects: u64,
@@ -207,37 +209,77 @@ mod native {
                     }
                 }
             }
+            let archives = &self.sidebar_inbox.state_untracked().archives;
+            let archived_in_cache = |srv: &ServerKey, id: &str| {
+                archives.get(srv).is_some_and(|a| a.list.iter().any(|s| s.id.as_str() == id))
+            };
+            let is_archived = |srv: &ServerKey, id: &str, info: Option<&SessionInfo>| {
+                info.map_or_else(|| archived_in_cache(srv, id), SessionInfo::is_archived)
+            };
+            let mut counted_active_roots: FxHashSet<&str> = FxHashSet::default();
             let mut sum = tabs.iter().filter(|t| !t.is_draft()).fold(Summary::default(), |mut sum, t| {
-                let (mut attention, mut unread, busy, failed) = if t.server == *server {
-                    let attention = attention_roots.contains(t.id.as_str());
-                    let busy = !attention && busy_roots.contains(t.id.as_str());
+                let (active_root, mut attention, mut unread, busy, failed) = if t.server == *server {
+                    let info = self.session_untracked(&t.id);
+                    let root = self.root_of(&t.id);
+                    let root_info = if root == t.id.as_str() { info } else { self.session_untracked(root) };
+                    // Archived sessions (including subagent tabs under an archived root) never
+                    // contribute to waiting, unread, failed, or busy taskbar state.
+                    if is_archived(server, &t.id, info)
+                        || (root != t.id.as_str() && is_archived(server, root, root_info))
+                    {
+                        return sum;
+                    }
+                    let attention = attention_roots.contains(root);
+                    let busy = !attention && busy_roots.contains(root);
+                    // Reuse `App::session_unread` on the root session (covering `session_viewed::cleared`
+                    // under New navigation) while still requiring loaded `root_info` (matching
+                    // `status_from_marks`) so unloaded, offline-deleted, or archived-before-restart
+                    // sessions without a tab dot never keep a stale manual-unread badge count.
                     let (unread, failed) = if attention || busy {
                         (attention, false)
                     } else {
-                        let info = self.session_untracked(&t.id);
-                        let unread = info.is_some_and(SessionInfo::unread)
-                            || crate::session_menu::unread::manual(self, server, &t.id);
-                        let failed = info.is_some_and(|s| s.outcome_str() == Some("failed"));
-                        (unread, failed)
+                        root_info.map_or((false, false), |r| {
+                            (self.session_unread(server, root), r.outcome_str() == Some("failed"))
+                        })
                     };
-                    (attention, unread, busy, failed)
+                    (Some(root), attention, unread, busy, failed)
                 } else {
-                    match self.checkout.snap(&t.server, &t.id) {
+                    let archived = self.checkout.snap_archived(&t.server, &t.id).unwrap_or_else(|| {
+                        archived_in_cache(&t.server, &t.id)
+                            || self
+                                .checkout
+                                .snap_missing_root(&t.server, &t.id)
+                                .is_some_and(|root| archived_in_cache(&t.server, root))
+                    });
+                    if archived {
+                        return sum;
+                    }
+                    let (attention, unread, busy, failed) = match self.checkout.snap(&t.server, &t.id) {
                         Some(TabStatus::Busy) => (false, false, true, false),
                         Some(TabStatus::Attention) => (true, true, false, false),
                         Some(TabStatus::Unread) => (false, true, false, false),
                         Some(TabStatus::Failed) => (false, true, false, true),
                         None => (false, false, false, false),
-                    }
+                    };
+                    (None, attention, unread, busy, failed)
                 };
-                // A muted session never waits or ends unread, and one still working hasn't ended.
-                if crate::session_menu::preferences::muted(&t.server, &t.id) {
+                // A muted session (itself or via its root) never waits or ends unread, and one
+                // still working hasn't ended.
+                let muted = crate::session_menu::preferences::muted(&t.server, &t.id)
+                    || active_root.is_some_and(|root| {
+                        root != t.id.as_str() && crate::session_menu::preferences::muted(&t.server, root)
+                    });
+                if muted {
                     (attention, unread) = (false, false);
                 }
                 let ended = unread && !attention && !busy;
-                sum.waiting += u32::from(attention);
-                sum.unread += u32::from(ended);
-                sum.failed |= ended && failed;
+                let duplicate = (attention || ended)
+                    && active_root.is_some_and(|root| !counted_active_roots.insert(root));
+                if !duplicate {
+                    sum.waiting += u32::from(attention);
+                    sum.unread += u32::from(ended);
+                    sum.failed |= ended && failed;
+                }
                 sum.busy |= busy;
                 sum
             });
@@ -256,6 +298,10 @@ mod native {
                 running: Tracked::version(&self.running),
                 working_jobs: self.kernel.slots.version(&crate::subagents::WORKING_JOBS),
                 inboxes: Tracked::version(&self.inboxes),
+                inbox_state: (
+                    Tracked::id(self.sidebar_inbox.state_tracked()),
+                    Tracked::version(self.sidebar_inbox.state_tracked()),
+                ),
                 permission_sent: self.kernel.slots.version(&crate::permission::PERMISSION_SENT),
                 settings: Tracked::version(&self.settings),
                 projects: Tracked::version(&self.projects),

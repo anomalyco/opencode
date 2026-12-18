@@ -111,7 +111,7 @@ pub fn side_region<H: PanelsHost + 'static>(
     let scale = cx.env().scale;
     let prep = prepare_side_frame(host, zoomed_w, scale, main[1]);
     let side = host.side();
-    let outer = apply_slot_width(
+    let mut outer = apply_slot_width(
         host,
         side_region_outer_base(),
         &side.live_size.side_slot_w,
@@ -125,6 +125,9 @@ pub fn side_region<H: PanelsHost + 'static>(
         SlotPhase::Arming(_) | SlotPhase::Flying(_)
     );
     let shown = prep.col_open || sliding;
+    if !shown {
+        outer = outer.a11y_hidden();
+    }
     let card = prep.on_session.then(|| {
         let mut card =
             side_card_base(p, prep.col_open).on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {

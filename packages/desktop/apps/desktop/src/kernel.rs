@@ -51,8 +51,8 @@ pub(crate) use impl_app_field_methods;
 macro_rules! impl_app_spawn_reply_job {
     ($job:ty, $exec:path, $apply:path) => {
         fn spawn_job(&mut self, job: $job) {
-            self.job(move |srv| {
-                let reply = $exec(srv, job);
+            self.job_async(move |srv| async move {
+                let reply = $exec(&srv, job).await;
                 Box::new(move |s: &mut crate::App, tx: &mut rune::Tx| $apply(s, reply, tx)) as crate::jobs::Apply
             });
         }
@@ -223,6 +223,7 @@ pub fn build() -> Kernel<App> {
     b.add_overlay_key_bands(crate::overlays::key_band::ALL);
     b.add_escape_bands(crate::overlays::escape_band::ALL);
     register_core_systems(&mut b);
+    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::diag_viewer::CaptureViewerFeature);
     b.with_feature(&crate::surfaces::automations::AutomationsFeature);
     b.with_feature(&crate::surfaces::egg::EggFeature);
@@ -246,10 +247,10 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::message_nav::HistoryFeature);
     b.with_feature(&crate::queue::InboxFeature);
     b.with_feature(&crate::mcp::McpFeature);
+    b.with_feature(&crate::surfaces::mcp_apps::McpAppsFeature);
     b.with_feature(&crate::mentions::MentionsFeature);
     b.with_feature(&crate::narrow::NarrowFeature);
     b.with_feature(&crate::view::tab_preview::TabPreviewFeature);
-    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::notifications::NotificationsFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::open_in::OpenInFeature);
@@ -267,6 +268,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::tips::TipsFeature);
     b.with_feature(&crate::new_worktree::WorkspaceToolsFeature);
     b.with_feature(&crate::tabs::navigation::NavigationFeature);
+    b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
     b.with_feature(&crate::view::sidebar::selection::SidebarSelectionFeature);
     b.with_feature(&crate::tabs::snooze::SnoozeFeature);
     b.with_feature(&crate::tabs::strip_motion::StripMotionFeature);
@@ -365,7 +367,7 @@ pub fn build() -> Kernel<App> {
         crate::key_sequence::SEQUENCE, crate::servers::connect_screen::CONNECT_SCREEN, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
         crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,
         crate::servers::health::HEALTH_WAKE, crate::plugin_host::native::embeds::EMBEDS,
-        crate::plugin_host::aux_windows::AUX_MANAGER, crate::plugin_host::aux_windows::AUX_HOST,
+        crate::plugin_host::aux_windows::AUX_MANAGER, crate::plugin_host::aux_windows::AUX_HOST, crate::plugin_host::aux_windows::AUX_EDITORS,
         crate::popup::FALLBACK_SEQ, crate::tick::NOW_MINUTE, crate::tick::NOW_SECOND,
         crate::session::pages::HOVER_PREFETCH, crate::view::home::list::HOME_HOVER,
         crate::plugin_host::WINDOW_SLOT_REGIONS, crate::knobs::SAVED_KNOBS,
@@ -373,7 +375,7 @@ pub fn build() -> Kernel<App> {
     );
     #[cfg(not(target_arch = "wasm32"))]
     b.register_slot(&crate::servers::sidecar::VERSION_NOTICE);
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     b.register_slot(&crate::open_story::OPEN_DEMO);
     #[cfg(not(target_arch = "wasm32"))]
     b.register_slot(&crate::session::pages::cold_pack::NATIVE_PACK_GATE);
@@ -441,7 +443,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         }
     });
     b.schedule(stage::INGEST_LOCAL, "knobs.sync", |s, _, tx| crate::knobs::sync(s, tx));
-    b.schedule(stage::INGEST_LOCAL, "glitch.poll", |s, _, tx| crate::glitch::poll(s, tx)).after("knobs.sync");
+    crate::glitch::register(b);
     // Precaution: `egg.poll` reads `reduced_motion`, which `appearance.poll` updates.
     let appearance_poll = b.schedule(stage::INGEST_LOCAL, "appearance.poll", |s, _, tx| crate::appearance::poll(s, tx));
     #[cfg(not(target_arch = "wasm32"))]
@@ -485,8 +487,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
-    b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))
-        .per_server(|s, _, tx| { s.poll_pages(tx); false });
+    b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| crate::shell::navigation::list::poll_pages(s, tx))
+        .per_server(|s, _, tx| { crate::shell::navigation::list::poll_pages(s, tx); false });
     // Precaution: both `session_pages.poll` and `app.output_errors` push toasts via `App::toast`.
     b.schedule(stage::INGEST_PAGES, "app.output_errors", |s, _, _| {
         let mut changed = false;
@@ -508,7 +510,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::INGEST_PAGES, "context_window.poll", |s, _, _| s.poll_context_window())
         .after("session_pages.poll");
     // Precaution: `jobs.poll` executes arbitrary `Apply` closures that can touch any `App` state.
-    b.schedule(stage::INGEST_PAGES, "jobs.poll", |s, _, tx| s.poll_jobs(tx))
+    b.schedule(stage::INGEST_PAGES, "jobs.poll", |s, _, tx| crate::shell::navigation::list::poll_jobs(s, tx))
         .after_all(if cfg!(target_arch = "wasm32") {
             &["context_window.poll", "inbox.outbox"]
         } else {
@@ -525,7 +527,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         false
     });
     // Active server finishes `INGEST_STREAM` in one contiguous `POLL_STREAM` span before parked servers share the remaining frame slice (`POLL_BG_SERVERS`).
-    b.schedule(stage::INGEST_STREAM, "servers.background", |s, _, tx| crate::servers::runtime::poll_background(s, tx))
+    b.schedule(stage::INGEST_STREAM, "servers.background", |s, _, tx| crate::shell::navigation::list::poll_background(s, tx))
         .after("session_viewed.poll");
     // Known: `tick.submit` commits staged reverts and mutates `composer`/`inboxes`/`transcripts`/`route`.
     b.schedule(stage::INGEST_STREAM, "tick.submit", |s, _, tx| crate::tick::poll_submit(s, tx))
@@ -535,7 +537,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
             false
         });
     // Known: reads the idle marks `tick.stream` brings and the `route` `tick.submit` may change.
-    b.schedule(stage::INGEST_STREAM, "session_viewed.poll", |s, _, tx| crate::session_viewed::poll(s, tx))
+    b.schedule(stage::INGEST_STREAM, "session_viewed.poll", |s, _, tx| crate::shell::navigation::list::poll_viewed(s, tx))
         .after_all(&["tick.stream", "tick.submit"])
         .per_server(|s, _, tx| { crate::session_viewed::poll_retries(s, tx); false });
 
@@ -568,7 +570,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::DERIVE_TIMELINE, "diagram.poll", crate::diagram::poll);
     b.schedule(stage::DERIVE_TIMELINE, "timeline.images", |s, now, tx| session_view::images::poll(s, now, tx));
     // An equation finished rendering: this window's rows that drew it build again.
-    b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| session_view::poll_math(s));
+    b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| { let c = session_view::poll_math(s); if c { crate::files::markdown::note_math_changed(); } c });
     b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", |s, now, tx| session_view::session_chips::preview::poll(s, now, tx));
     b.schedule(stage::DERIVE_TIMELINE, "model_picker.hover", |s, now, tx| crate::model_picker::hover::poll(s, now, tx));
 
@@ -576,7 +578,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.
     #[cfg(not(target_arch = "wasm32"))]
     b.schedule(stage::REACT_PANELS, "browser.poll", |s, _, tx| crate::plugin_host::native::browser::poll(s, tx))
-        .after_all(&["review.poll", "files.poll", "terminal.poll"]);
+        .after_all(&["review.poll", "files.poll", "mcp_apps.poll", "terminal.poll"]);
     // Known: `plugin_watched_stamp` hashes `review::REVIEW` and `workspace_panes.browser` and `browser.poll`
     // completes CDP promises / fires `Browser.Picked` before plugin VMs poll.
     #[cfg(not(target_arch = "wasm32"))]
@@ -610,6 +612,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::REACT_SHELL, "home_hover.poll", crate::view::home::list::poll_home_hover);
     b.schedule(stage::REACT_SHELL, "tab_hints.poll", |s, now, tx| crate::tab_hints::poll(s, now, tx));
     // Known: reads `tab_layout()` and `settings_open()` settled by `layout_state.poll` -> `narrow.poll`.
+    b.schedule(stage::REACT_SHELL, "nav.settle_moves", |s, _, tx| crate::shell::navigation::list::settle_moves(s, tx))
+        .after("session_status.poll");
     b.schedule(stage::REACT_SHELL, "session_status.poll", |s, now, tx| crate::session_status::poll(s, now, tx))
         .after("narrow.poll")
         .per_server(|s, now, tx| { crate::session_status::poll(s, now, tx); false });

@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::App;
-use crate::plugin_host::commands::Cmd;
+use crate::plugin_host::commands::{Cmd, SlashRun};
 use crate::plugin_host::{Life, Tier};
 use crate::servers::runtime::same_peer_key;
 
@@ -56,9 +56,11 @@ pub(super) enum PendingAction {
     Command {
         id: String,
         input: Option<String>,
+        restore_input: Option<String>,
         slash_raw: Option<String>,
         session_scoped: bool,
         origin: OriginContext,
+        on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
     },
     MenuItem {
         key: String,
@@ -140,6 +142,10 @@ impl PendingQueues {
         (generation, abandoned)
     }
 
+    pub(super) fn generation_of(&self, id: &str) -> Option<u64> {
+        self.queues.get(id).map(|q| q.generation)
+    }
+
     pub(super) fn matches_generation(&self, id: &str, generation: u64) -> bool {
         self.queues.get(id).is_some_and(|q| q.generation == generation)
     }
@@ -178,9 +184,13 @@ fn enqueue_for_loading(app: &mut App, plugin: &str, action: PendingAction) -> Op
     if !is_loading_plugin(app, plugin) {
         return Some(action);
     }
+    let user_action = !matches!(action, PendingAction::Mcp { .. });
     match app.plugins.pending_wakes.push(plugin, action) {
         Ok(evicted) => {
             app.plugins.sleep_after_record.remove(plugin);
+            if user_action {
+                super::super::engine::mark_explicit(app);
+            }
             if let Some(evicted) = evicted {
                 cancel_single_action(app, evicted, "too many pending plugin actions");
             }
@@ -403,6 +413,8 @@ pub(crate) fn queue_command_if_loading(
     known: Option<CommandWakeMeta>,
     id: &str,
     input: Option<&str>,
+    restore_input: Option<&str>,
+    on_ran: &mut Option<Box<dyn FnOnce(&mut App) + 'static>>,
 ) -> bool {
     let (plugin, mut session_scoped, slash_name) = match known {
         Some(m) => (m.owner, m.session_scoped, m.slash_name),
@@ -421,18 +433,27 @@ pub(crate) fn queue_command_if_loading(
     if input.is_some() {
         session_scoped = true;
     }
-    let slash_raw = input.map(|text| {
+    let slash_raw = restore_input.or(input).map(|text| {
         let name = slash_name.as_deref().unwrap_or(&plugin);
         if text.trim().is_empty() { format!("/{name}") } else { format!("/{name} {text}") }
     });
     let action = PendingAction::Command {
         id: id.to_owned(),
         input: input.map(str::to_owned),
+        restore_input: restore_input.map(str::to_owned),
         slash_raw,
         session_scoped,
         origin: OriginContext::capture(app),
+        on_ran: on_ran.take(),
     };
-    enqueue_for_loading(app, &plugin, action).is_none()
+    match enqueue_for_loading(app, &plugin, action) {
+        None => true,
+        Some(PendingAction::Command { on_ran: returned, .. }) => {
+            *on_ran = returned;
+            false
+        }
+        Some(_) => false,
+    }
 }
 
 /// Resolves the dormant owner of menu item `key` before `wake_owners` clears its recorded contribs.
@@ -597,7 +618,15 @@ pub(super) fn replay_actions(
             return;
         }
         match action {
-            PendingAction::Command { id, input, slash_raw, session_scoped, origin } => {
+            PendingAction::Command {
+                id,
+                input,
+                restore_input,
+                slash_raw,
+                session_scoped,
+                origin,
+                on_ran,
+            } => {
                 if session_scoped && !origin.matches(app) {
                     if let Some(raw) = slash_raw {
                         restore_or_notify_slash(
@@ -610,8 +639,17 @@ pub(super) fn replay_actions(
                     }
                     continue;
                 }
-                let ran = crate::plugin_host::bridge::commands::run(app, &id, input.as_deref(), tx);
-                if !ran && let Some(raw) = slash_raw {
+                let outcome = crate::plugin_host::bridge::commands::run_with_on_ran(
+                    app,
+                    &id,
+                    input.as_deref(),
+                    restore_input.as_deref(),
+                    tx,
+                    on_ran,
+                );
+                if matches!(outcome, SlashRun::Failed | SlashRun::NotHandled)
+                    && let Some(raw) = slash_raw
+                {
                     restore_or_notify_slash(
                         app,
                         &id,

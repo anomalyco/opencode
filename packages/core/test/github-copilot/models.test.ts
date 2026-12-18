@@ -278,3 +278,124 @@ test("sends a thinking budget only from Copilot Messages variants", async () => 
     await server.stop(true)
   }
 })
+
+test("loads Copilot image models with /v1 routing and skips chat-only requirements", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        data: [
+          {
+            model_picker_enabled: false,
+            auto: true,
+            id: "gpt-image-2.5-flare",
+            name: "GPT Image 2.5 Flare",
+            version: "gpt-image-2.5-flare",
+            supported_endpoints: ["/v1/images/generations", "/v1/images/edits"],
+            billing: {
+              auto_discount: 0.1,
+              token_prices: {
+                batch_size: 1_000_000,
+                default: { input_price: 500, output_price: 0, cache_read_price: 0 },
+              },
+            },
+            capabilities: {
+              type: "image",
+              family: "gpt-image-2.5-flare",
+              limits: { max_prompt_tokens: 32_000 },
+              supports: {},
+            },
+          },
+          {
+            model_picker_enabled: false,
+            id: "gen-only-image",
+            name: "Gen Only",
+            version: "gen-only-image",
+            supported_endpoints: ["/v1/images/generations"],
+            capabilities: {
+              type: "image",
+              family: "gen-only-image",
+              supports: {},
+            },
+          },
+          {
+            model_picker_enabled: false,
+            id: "disabled-image",
+            name: "Disabled",
+            version: "disabled-image",
+            policy: { state: "disabled" },
+            supported_endpoints: ["/v1/images/generations"],
+            capabilities: { type: "image", family: "disabled", supports: {} },
+          },
+          {
+            model_picker_enabled: false,
+            id: "edit-only-image",
+            name: "Edit Only",
+            version: "edit-only-image",
+            supported_endpoints: ["/v1/images/edits"],
+            capabilities: { type: "image", family: "edit-only", supports: {} },
+          },
+          {
+            model_picker_enabled: false,
+            id: "no-endpoint-image",
+            name: "No Endpoint",
+            version: "no-endpoint-image",
+            supported_endpoints: ["/chat/completions"],
+            capabilities: {
+              type: "image",
+              family: "no-endpoint",
+              limits: { max_output_tokens: 1000, max_prompt_tokens: 8000 },
+              supports: { tool_calls: false },
+            },
+          },
+          {
+            model_picker_enabled: false,
+            id: "gpt-6-luna-decisions",
+            name: "GPT-6 Luna Decisions",
+            version: "gpt-6-luna-decisions",
+            supported_endpoints: ["/v1/decisions"],
+            capabilities: { type: "decisions", family: "gpt-6-luna", supports: {} },
+          },
+        ],
+      }),
+  })
+
+  try {
+    const existing = Model.Info.make({
+      ...Model.Info.default(Provider.ID.githubCopilot, Model.ID.make("gpt-image-2.5-flare")),
+      type: "image",
+      family: Model.Family.make("gpt-image"),
+      time: { released: Date.parse("2026-09-08") },
+      headers: { "X-Custom": "1" },
+    })
+    const snapshot = await run((http) => CopilotModels.load(http, server.url.origin, {}))
+    expect(CopilotModels.autoModel(server.url.origin, snapshot)).toBeUndefined()
+
+    const models = CopilotModels.derive(server.url.origin, snapshot, [existing])
+    const flare = models.get(Model.ID.make("gpt-image-2.5-flare"))
+    expect(flare?.type).toBe("image")
+    expect(flare?.enabled).toBe(true)
+    expect(flare?.family).toBe(Model.Family.make("gpt-image"))
+    expect(flare?.time.released).toBe(Date.parse("2026-09-08"))
+    expect(flare?.package).toBe("@opencode/ai/providers/openai-compatible/images")
+    expect(flare?.settings).toEqual({ baseURL: `${server.url.origin}/v1` })
+    expect(flare?.headers).toEqual({ "X-Custom": "1" })
+    expect(flare?.capabilities).toEqual({ tools: false, input: ["text", "image"], output: ["image"] })
+    expect(flare?.variants).toEqual([])
+    expect(flare?.limit).toEqual({ context: 32_000, input: 32_000, output: 0 })
+    expect(flare?.cost[0]).toMatchObject({ input: 5, output: 0, cache: { read: 0, write: 0 } })
+
+    const genOnly = models.get(Model.ID.make("gen-only-image"))
+    expect(genOnly?.type).toBe("image")
+    expect(genOnly?.enabled).toBe(true)
+    expect(genOnly?.capabilities).toEqual({ tools: false, input: ["text"], output: ["image"] })
+    expect(genOnly?.limit).toEqual({ context: 0, output: 0 })
+
+    expect(models.has(Model.ID.make("disabled-image"))).toBe(false)
+    expect(models.has(Model.ID.make("edit-only-image"))).toBe(false)
+    expect(models.has(Model.ID.make("no-endpoint-image"))).toBe(false)
+    expect(models.has(Model.ID.make("gpt-6-luna-decisions"))).toBe(false)
+  } finally {
+    await server.stop(true)
+  }
+})

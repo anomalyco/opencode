@@ -63,12 +63,14 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
 fn held(s: &App) -> bool {
     s.popup.is_open()
         || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+        || crate::tabs::sections::state(s).naming.editing().is_some()
 }
 
 /// Nothing holds the pointer elsewhere: no drag, resize or menu.
 fn can_peek(s: &App) -> bool {
     !s.popup.is_open()
         && s.gestures.tab_drag.dragging().is_none()
+        && !crate::tabs::sections::state(s).drag.is_gesture()
         && matches!(*s.gestures.sidebar_drag, Resize::Idle)
         && s.kernel.slots.get(&crate::session_menu::MENUS).confirming().is_none()
         && !selection::confirming_delete(s)
@@ -80,13 +82,17 @@ fn can_peek(s: &App) -> bool {
 /// `SIDEBAR_SPRING` frames; the travelling toggle (`handoff == true`, `sidebar-toggle.tsx:121-128`)
 /// crossfades the icons and keeps its `bg_base` unread ring inside the fading outline layer.
 pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
-    let current = s.current_tab();
-    let unread = !open
-        && s.tabs.iter().any(|t| {
-            s.tab_visible(t)
-                && Some(t.uid()) != current
-                && matches!(s.tab_status_of(t), Some(TabStatus::Unread | TabStatus::Failed))
-        });
+    let unread = !open && !s.tabs.is_empty() && {
+        let current = s.current_tab_str();
+        let mut snap = None;
+        s.tabs.iter().any(|t| {
+            if !s.tab_visible(t) || Some(t.uid_str()) == current {
+                return false;
+            }
+            let snap = snap.get_or_insert_with(|| s.marks_snapshot());
+            matches!(s.tab_status_of_with(t, snap), Some(TabStatus::Unread | TabStatus::Failed))
+        })
+    };
     let ring = 7.0 + 3.0;
     let badge = |x, y, fill| {
         el().key("unread")
@@ -114,12 +120,17 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
             s.toggle_sidebar(tx);
         });
     if handoff {
+        let icon_fade: rune::Anim = if opencode_ui::style::settled_software() {
+            INSTANT
+        } else {
+            SIDEBAR_SPRING.into()
+        };
         let outline = el()
             .key("outline")
             .absolute(6.0, 6.0)
             .size(16.0, 16.0)
             .opacity(if open { 0.0 } else { 1.0 })
-            .opacity_motion(SIDEBAR_SPRING)
+            .opacity_motion(icon_fade)
             .child(icon(&ic::LAYOUT_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl())
             .children(unread.then(|| badge(16.0 - ring / 2.0 - 1.0, -ring / 2.0 + 1.0, p.bg_base)));
         b.child(
@@ -128,7 +139,7 @@ pub(crate) fn toggle_button(s: &App, p: &Pal, open: bool, handoff: bool) -> El {
                 .mirror_in_rtl()
                 .absolute(6.0, 6.0)
                 .opacity(if open { 1.0 } else { 0.0 })
-                .opacity_motion(SIDEBAR_SPRING),
+                .opacity_motion(icon_fade),
         )
         .child(outline)
     } else {
@@ -190,7 +201,16 @@ pub(crate) fn collapsed_width(s: &App) -> f32 {
 }
 
 pub(crate) fn collapsed_slot(s: &App) -> El {
-    let slot = el().key("toggle-space").w(collapsed_width(s)).h(28.0).motion(SIDEBAR_SPRING);
+    let slot_spring = if opencode_ui::style::settled_software() {
+        Spring::NONE
+    } else {
+        SIDEBAR_SPRING
+    };
+    let slot = el()
+        .key("toggle-space")
+        .w(collapsed_width(s))
+        .h(28.0)
+        .motion(slot_spring);
     if chrome().sidebar_header() && docked_flight(s) {
         let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
         slot.live_width(lv.space_w.smooth(SIDEBAR_SPRING))

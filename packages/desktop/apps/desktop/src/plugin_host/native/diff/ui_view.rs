@@ -36,17 +36,27 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let mode = if a.string("mode") == Some("unified") { DiffMode::Unified } else { DiffMode::Split };
         let expand = if a.flag("expand") { ExpandMode::Expand } else { ExpandMode::Collapse };
         let file = a.string("file").map(str::to_owned);
-        if a.flag("list") {
-            // Its rows are built here, not as they lay out: what they show is read here.
-            cx::read(Dep::NarrowReview(sid.clone()));
-            let title = std::mem::take(&mut a.children).into_iter().next().unwrap_or_else(rune::el);
-            let server = app.comment_server_for_session(&sid);
-            let notes = crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Narrow)
-                as Rc<dyn crate::code_view::notes::LineNotes<App>>;
-            return Ok(crate::review::mobile::view(app, &pal, &sid, title, Some(notes)));
-        }
-        cx::read(Dep::DiffView(sid.clone()));
+        let list = a.flag("list");
+        let title = if list { std::mem::take(&mut a.children).into_iter().next().unwrap_or_else(rune::el) } else { rune::el() };
+        if list { cx::read(Dep::NarrowReview(sid.clone())); } else { cx::read(Dep::DiffView(sid.clone())); }
         let is_bundled_review = cx::rendering().as_deref() == Some("review");
+        let key = if list { format!("review-narrow-split-{sid}") } else { format!("review-diff-pane-{sid}") };
+        let args = crate::files::split::DiffViewArgs { sid, mode, expand, file, list, title, is_bundled_review };
+        crate::files::split::request_load_from_render(app, false);
+        Ok(crate::files::split::render_lazy(app, &pal, &key, "Review", false, |m| (m.diff_view)(app, &pal, args)))
+    })
+    .ok_or_else(|| "ui.diffView draws only in a render".to_owned())?
+}
+
+pub(crate) fn view_impl(app: &App, pal: &crate::palette::Pal, args: crate::files::split::DiffViewArgs) -> El {
+    let crate::files::split::DiffViewArgs { sid, mode, expand, file, list, title, is_bundled_review } = args;
+    let pal = *pal;
+    if list {
+        let server = app.comment_server_for_session(&sid);
+        let notes = crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Narrow)
+            as Rc<dyn crate::code_view::notes::LineNotes<App>>;
+        return crate::review::mobile::view(app, &pal, &sid, title, Some(notes));
+    }
         let review = app.kernel.slots.get(&crate::review::REVIEW);
         let sr = review.session_for(&sid, live_review_base_of(&app.source));
         let stale_file = file.as_deref().is_some_and(|path| {
@@ -161,9 +171,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 }
             });
         }
-        Ok(pane)
-    })
-    .ok_or_else(|| "ui.diffView draws only in a render".to_owned())?
+    pane
 }
 
 fn builtin_review_shown(app: &App, sid: &str) -> bool {

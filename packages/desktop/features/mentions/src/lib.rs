@@ -16,14 +16,14 @@ use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::path_index::LivePaths;
 use rune::machine::{Attempt, Seq};
-use rune::{KeyEvent, Latest, PointerPress, TextEdit, Tx, Waker};
+use rune::{KeyEvent, PointerPress, TextEdit, Tx, Waker};
 use serde_json::Value;
 
 pub mod attachment;
 pub mod badge;
 mod bytes;
 pub mod directory;
-pub mod fuzzysort;
+mod fuzzysort;
 pub mod index;
 pub mod list;
 mod popover;
@@ -42,6 +42,7 @@ pub use search_runtime::{poll, sync_search};
 pub use wire::{Wire, context_input, mention_wire, whole_file_input, wire};
 
 use list::data_list;
+use search_runtime::FetchSlot;
 
 /// Session rows: Desktop shows at most 5 (`composer/model.ts:405`).
 pub(crate) const SESSIONS: usize = 5;
@@ -190,6 +191,8 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn dismiss_suggestions(&mut self, _tx: &mut Tx) {}
     /// Current prompt attachments available for `@` mentioning (`opencode#68157`).
     fn mention_attachments(&self) -> Vec<AttachedItem> { Vec::new() }
+    /// Plugin-contributed `@` mention items for `query` (capped to 32 items by the host).
+    fn plugin_mention_items(&self, _query: &str) -> Vec<Item> { Vec::new() }
     /// Called after [`pick`] inserts a mention pill into the composer.
     fn on_mention_inserted(&mut self, _item: &Item) {}
 }
@@ -217,7 +220,7 @@ pub struct Mentions {
     /// Server-scoped catalogs and session search matches so identical directory paths never bleed
     /// across servers.
     by_server: HashMap<ServerKey, ServerMentions>,
-    catalog_fetch: Latest<Catalog>,
+    catalog_fetch: FetchSlot<Catalog>,
     /// Server targeted by the currently pending `catalog_fetch`, if any.
     catalog_server: Option<ServerKey>,
     /// The open list's file and session searches, scoped to `search_server` and `search_directory`.
@@ -225,8 +228,8 @@ pub struct Mentions {
     search_server: Option<ServerKey>,
     search_directory: Option<String>,
     pub seq: Seq,
-    files_fetch: Latest<FilesReply>,
-    sessions_fetch: Latest<SessionsReply>,
+    files_fetch: FetchSlot<FilesReply>,
+    sessions_fetch: FetchSlot<SessionsReply>,
     /// The `/cd` directory list's search, over a literal path.
     pub directory: directory::State,
     /// The fixture's files, searched locally.
@@ -743,6 +746,10 @@ pub fn pick(host: &mut dyn MentionsHost, key: &str) {
         && let Some(att_id) = item.key.strip_prefix("attachment:")
     {
         insert_attachment_mention(composer, att_id, &item.label, Some(at..caret));
+    } else if item.key.starts_with("plugin:") {
+        composer.set_selection(at, caret);
+        composer.insert(&item.content);
+        composer.insert(" ");
     } else {
         composer.replace_with_pill(at..caret, item.key.clone(), &item.content);
         composer.insert(" ");

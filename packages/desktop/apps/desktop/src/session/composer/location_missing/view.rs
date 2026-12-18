@@ -62,7 +62,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
     let body = col().key("location-body").w_full().padding(8.0).radius(10.0).fill(p.bg_base).elevate(p.raised).child(status);
 
     // The tray (`location-footer`): `layer-01` with a 0.5 border, under the body's bottom edge so
-    // the body's shadow falls on it (the Classic question's tray, `dock/question/classic.rs`).
+    // the body's shadow falls on it.
     let footer = row()
         .key("location-footer")
         .w_full()

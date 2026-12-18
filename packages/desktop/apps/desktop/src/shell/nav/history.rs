@@ -225,7 +225,7 @@ impl App {
                 crate::servers::runtime::switch(self, &server);
                 self.open(&id, tx);
             }
-            route => *self.route = route,
+            route => { *self.route = route; crate::surfaces::split::on_navigation(self); }
         }
         match (to.settings, self.settings_open()) {
             (Some(page), _) => {

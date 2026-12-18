@@ -157,7 +157,9 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         let found = host.switcher().remotes.iter().find(|r| r.server == server).and_then(|r| r.session(&id).cloned());
         host.switch_server(&server);
         if let Some(info) = found.filter(|_| host.session(&id).is_none()) {
-            host.switcher_mut().loaded.push(info);
+            let sw = host.switcher_mut();
+            sw.loaded.push(info);
+            sw.loaded_rev = sw.loaded_rev.wrapping_add(1);
         }
         return run_action(host, Action::Session(id), tx);
     }
@@ -259,7 +261,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if host.switcher().search.is_composing() {
         return false;
     }
-    if let Some(mv) = move_for(ev) {
+    if let Some(mv) = move_for(ev, tx) {
         let rows = entries(host);
         let lit = active(host, &rows);
         if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "sw-", |e| &e.key, |e| e.group, tx) {

@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "{{version}} yangilanishini o‘rnatib bo‘lmadi ({{why}}).",
   "rune.updater.checkFailed": "Yangilanishlarni tekshirib bo‘lmadi. Keyinroq qayta urinib ko‘ring.",
   "rune.web.loading": "Yuklanmoqda…",
-  "rune.web.needsJspi": "OpenCode'dan foydalanish uchun brauzeringizni yangilang: Chrome yoki Edge 137, Firefox 153, Safari 27 yoki yangiroq. iPhone va iPad'da har bir brauzer uchun iOS 27 kerak.",
+  "rune.web.needsWasm": "OpenCode'dan foydalanish uchun brauzeringizni yangilang: Chrome yoki Edge 114, Firefox 112, Safari 17.4 yoki yangiroq. iPhone va iPad'da har bir brauzer uchun iOS 17.4 kerak.",
   "rune.web.signOut": "Chiqish",
   "session.markRead": "O‘qilgan deb belgilash",
   "session.markUnread": "O‘qilmagan deb belgilash",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Server jarayoni kutilmaganda to‘xtatildi",
   "rune.sidecar.startTimedOut": "Fon xizmati ishga tushishini kutish vaqti tugadi",
   "rune.sidecar.competing": "Boshqa OpenCode nusxasi mahalliy fon xizmati uchun raqobatlashayotgan bo‘lishi mumkin.",
-  "rune.sidecar.retrying": "Mahalliy fon xizmatini ishga tushirishga qayta urinilmoqda ({{attempt}}-urinish). Boshqa OpenCode nusxasi uni almashtirayotgan bo‘lishi mumkin."
+  "rune.sidecar.retrying": "Mahalliy fon xizmatini ishga tushirishga qayta urinilmoqda ({{attempt}}-urinish). Boshqa OpenCode nusxasi uni almashtirayotgan bo‘lishi mumkin.",
+  "rune.settings.shortcuts.recordKeys": "Tugmalarni yozib olish",
+  "rune.settings.shortcuts.stopRecording": "Yozib olishni to'xtatish"
 }

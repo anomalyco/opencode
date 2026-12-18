@@ -4,13 +4,17 @@
 //! (`FileTree.List`). Rows are 28 tall, a level 22 in; a file's row runs the plugin's `onSelect`,
 //! a folder's opens or shuts, and a secondary click offers the apps that open the path.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustc_hash::FxHashMap;
 
 use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, method};
 use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
 use rune_kit::diff::FileStatus;
-use rune_psychoscript::{Data, NodeArgs, Press};
+use rune_psychoscript::{Data, NodeArgs};
 use rune_theme_opencode::tree_icons;
 
 use super::super::cx::{self, Dep};
@@ -20,12 +24,49 @@ use super::{handle_field, p, set_str_field, string_map, vmx_of};
 use crate::App;
 use crate::palette::Pal;
 use crate::review::chrome;
-use crate::review::data::filter_review_files;
 use crate::view::UI_SMALL;
 
 const ROW_H: f32 = chrome::ROW_H;
 const LIST_ROW_H: f32 = 28.0;
 const MONO_COUNT: rune::TextStyle = rune::TextStyle::new(11.0, 450.0).mono().lh(15.0).features("'tnum' 1");
+
+static NEXT_TREE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+/// Per-handle filter/closed state for `FileTreeModel.SetFilter` and `FileTreeModel.Close`.
+#[derive(Default)]
+pub struct TreeHandleState {
+    pub owner: String,
+    pub vm: Option<u64>,
+    pub filter: String,
+}
+
+const MAX_LIVE_TREE_HANDLES: usize = 256;
+
+pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+    slot.handles
+        .get_mut()
+        .retain(|_, v| v.owner != plugin || (keep_vm.is_some() && v.vm == keep_vm));
+}
+
+pub fn estimated_bytes(app: &App) -> usize {
+    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES) else { return 0 };
+    let map = slot.handles.borrow();
+    let mut total = map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<TreeHandleState>() + 1);
+    for st in map.values() {
+        total = total.saturating_add(st.owner.capacity()).saturating_add(st.filter.capacity());
+    }
+    total
+}
+
+/// Per-window slot holding `FileTreeModel` handle states (zero `struct App` fields).
+#[derive(Default)]
+pub struct PluginTreeHandles {
+    pub handles: RefCell<FxHashMap<u64, TreeHandleState>>,
+}
+
+/// Kernel slot storing per-handle `FileTreeModel` filter and closed state.
+pub static PLUGIN_TREE_HANDLES: opencode_kernel::Slot<PluginTreeHandles> = opencode_kernel::Slot::new();
 
 /// Backing target of a `FileTreeModel` handle.
 #[derive(Clone)]
@@ -37,7 +78,20 @@ pub(super) enum TreeKind {
 
 /// Builds a `FileTreeModel` JS handle for `kind`.
 pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&str>) -> Val {
-    let obj = ctx.new_object(12);
+    let handle_id = NEXT_TREE_HANDLE.fetch_add(1, Ordering::Relaxed);
+    let (owner_id, vm_id) = vmx_of(ctx)
+        .map(|vmx| (vmx.half.id.to_string(), (vmx.vm.get() != 0).then(|| vmx.vm.get())))
+        .unwrap_or_default();
+    let _ok = with_app("FileTreeModel.new", |app| {
+        let mut map = app.kernel.slots.untracked(&PLUGIN_TREE_HANDLES).handles.borrow_mut();
+        if map.len() < MAX_LIVE_TREE_HANDLES {
+            map.insert(handle_id, TreeHandleState { owner: owner_id, vm: vm_id, filter: String::new() });
+        }
+        Ok(())
+    });
+    let obj = ctx.new_object(14);
+    let hk = ctx.key("handleId");
+    ctx.obj_set(obj, hk, Val::from(handle_id as i64));
     match &kind {
         TreeKind::Workspace { sid } => {
             set_str_field(ctx, obj, "kind", "workspace");
@@ -69,16 +123,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                 app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     if workspace {
-                        if s.kernel
-                            .slots
-                            .get(&crate::files::FILES)
-                            .sessions
-                            .get(&sid)
-                            .is_some_and(|w| w.expanded_dirs.contains(&path))
-                            != open
-                        {
-                            s.toggle_workspace_dir(&path);
-                        }
+                        crate::files::split::tree_expand_workspace(s, &sid, &path, open);
                     } else {
                         s.expand_review_dir(&sid, &path, open);
                     }
@@ -99,21 +144,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         };
         with_app("FileTreeModel.Reveal", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if workspace {
-                    if let Some(w) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&sid) {
-                        let parts: Vec<&str> = path.split('/').collect();
-                        (1..parts.len()).for_each(|i| {
-                            w.expanded_dirs.insert(parts[..i].join("/"));
-                        });
-                        w.rebuild_tree();
-                        w.tree.select(&path);
-                    }
-                } else {
-                    with_review_mut(s, &sid, |sr| {
-                        sr.reveal_in_tree(&path, tx);
-                        sr.stamp += 1;
-                    });
-                }
+                crate::files::split::tree_reveal(s, &sid, &path, workspace, tx);
             }));
             Ok(())
         })?;
@@ -154,7 +185,8 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         return Ok(Vec::new());
                     };
                     cx::read(Dep::CustomDiff(cid));
-                    Ok(filter_review_files(&all, &query))
+                    Ok(crate::files::split::ready_module(app)
+                        .map_or_else(Vec::new, |m| (m.tree_filter_paths)(&all, &query)))
                 })?
             }
             TreeKind::Workspace { sid } => with_app("FileTreeModel.Find", |app| {
@@ -163,9 +195,8 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
             })?,
             TreeKind::Diff { sid } => with_app("FileTreeModel.Find", |app| {
                 cx::read(Dep::DiffTree(sid.clone()));
-                Ok(session_review(app, sid)
-                    .map(|r| r.filtered_paths_cached(&query).0.to_vec())
-                    .unwrap_or_default())
+                Ok(crate::files::split::ready_module(app)
+                    .map_or_else(Vec::new, |m| (m.diff_filtered_paths)(app, sid, &query)))
             })?,
         };
         let items: Vec<Val> = found.iter().map(|path| ctx.new_str(path)).collect();
@@ -186,9 +217,35 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         Ok(Val::UNDEFINED)
     });
 
-    for name in ["SetFilter", "Close"] {
-        method(ctx, obj, name, |_, _| Ok(Val::UNDEFINED));
-    }
+    method(ctx, obj, "SetFilter", move |ctx, args| {
+        let query = arg_str(ctx, args, 0).unwrap_or_default();
+        let _ok = with_app("FileTreeModel.SetFilter", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                let slot = s.kernel.slots.get_mut(&PLUGIN_TREE_HANDLES);
+                if let Some(entry) = slot.handles.get_mut().get_mut(&handle_id)
+                    && entry.filter != query
+                {
+                    entry.filter = query;
+                    tx.instant();
+                    crate::plugin_host::bump();
+                }
+            }));
+            Ok(())
+        });
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "Close", move |_, _| {
+        let _ok = with_app("FileTreeModel.Close", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                let slot = s.kernel.slots.get_mut(&PLUGIN_TREE_HANDLES);
+                slot.handles.get_mut().remove(&handle_id);
+                tx.instant();
+                crate::plugin_host::bump();
+            }));
+            Ok(())
+        });
+        Ok(Val::UNDEFINED)
+    });
     obj
 }
 
@@ -206,7 +263,20 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let kinds = Rc::new(string_map(a.data("kinds")));
         let selected = a.string("selectedPath").map(str::to_owned);
         let highlighted = a.string("highlightedPath").map(str::to_owned);
-        let filter = a.string("filter").unwrap_or_default().trim().to_owned();
+        let handle_id = a
+            .data("tree")
+            .and_then(|d| d.get("handleId").as_i64())
+            .and_then(|n| u64::try_from(n).ok());
+        let handle_state = handle_id.and_then(|id| {
+            app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES).and_then(|s| s.handles.borrow().get(&id).map(|st| st.filter.clone()))
+        });
+        if handle_id.is_some() && handle_state.is_none() {
+            return Ok(el());
+        }
+        let filter = match a.string("filter") {
+            Some(f) => f.trim().to_owned(),
+            None => handle_state.map_or_else(String::new, |f| f.trim().to_owned()),
+        };
         if handle_field(a, "tree", "kind").as_deref() == Some("custom-diff") {
             let owner = cx::rendering().unwrap_or_default();
             let cid = a
@@ -216,7 +286,11 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 .unwrap_or(0);
             cx::read(Dep::CustomDiff(cid));
             let paths = super::custom_diff::file_paths(app, &owner, cid);
-            let shown = if filter.is_empty() { paths } else { filter_review_files(&paths, &filter) };
+            let shown = if filter.is_empty() {
+                paths
+            } else {
+                crate::files::split::ready_module(app).map_or_else(Vec::new, |m| (m.tree_filter_paths)(&paths, &filter))
+            };
             let pick = a.press_later("onSelect");
             let mut list = col().key(format!("custom-tree-{cid}")).w_full();
             for path in shown {
@@ -245,27 +319,73 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             }
             return Ok(list);
         }
-        if handle_field(a, "tree", "kind").as_deref() == Some("workspace") {
-            return Ok(workspace(app, &pal, a, &sid, kinds, selected, &filter));
+        let is_workspace = handle_field(a, "tree", "kind").as_deref() == Some("workspace");
+        let narrow = a.flag("narrow");
+        let width = a.number("width").unwrap_or(0.0) as f32;
+        if is_workspace {
+            if narrow { cx::read(Dep::Files(sid.clone())); } else { cx::read(Dep::FilesTree(sid.clone())); }
         }
-        let pick = a.press_later("onSelect");
-        Ok(if filter.is_empty() { change_tree(app, &pal, &sid, kinds, selected, pick) } else { filtered(app, &pal, &sid, &filter, kinds, selected, highlighted, pick) })
+        let pick = a.press_later("onSelect").map(|press| {
+            Rc::new(move |r: El, path: String| press.attach(r, vec![("path", Data::String(path))]))
+                as crate::files::split::TreePickAttach
+        });
+        let args = crate::files::split::FileTreeArgs {
+            sid: sid.clone(),
+            workspace: is_workspace,
+            narrow,
+            width,
+            kinds,
+            selected,
+            highlighted,
+            filter,
+            pick,
+        };
+        crate::files::split::request_load_from_render(app, false);
+        let key = if is_workspace { format!("files-tree-split-{sid}") } else { format!("review-tree-split-{sid}") };
+        Ok(crate::files::split::render_lazy(app, &pal, &key, "Files", true, |m| (m.tree_view)(app, &pal, args)))
     })
     .ok_or_else(|| "ui.fileTree draws only in a render".to_owned())?
 }
 
-/// A workspace's tree, or with `filter` the files the server and the tree find; with `narrow`,
-/// the narrow Files view (its open files over the tree, or the open file).
-fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str) -> El {
-    if a.flag("narrow") {
-        cx::read(Dep::Files(sid.to_owned()));
+pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bool) {
+    if s.kernel.slots.get(&crate::files::FILES).sessions.get(sid).is_some_and(|w| w.expanded_dirs.contains(path)) != open {
+        s.toggle_workspace_dir(path);
+    }
+}
+
+pub(crate) fn reveal_impl(s: &mut App, sid: &str, path: &str, workspace: bool, tx: &mut Tx) {
+    if workspace {
+        if let Some(w) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
+            let parts: Vec<&str> = path.split('/').collect();
+            (1..parts.len()).for_each(|i| { w.expanded_dirs.insert(parts[..i].join("/")); });
+            w.rebuild_tree();
+            w.tree.select(path);
+        }
+    } else {
+        with_review_mut(s, sid, |sr| { sr.reveal_in_tree(path, tx); sr.stamp += 1; });
+    }
+}
+
+pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeArgs) -> El {
+    if args.workspace {
+        return workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter, args.pick);
+    }
+    if args.filter.is_empty() {
+        change_tree(app, p, &args.sid, args.kinds, args.selected, args.pick)
+    } else {
+        filtered(app, p, &args.sid, &args.filter, args.kinds, args.selected, args.highlighted, args.pick)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str, pick: Option<crate::files::split::TreePickAttach>) -> El {
+    if narrow {
         let project = app.session(sid).map(|s| s.project.clone()).unwrap_or_default();
         let server = app.comment_server_for_session(sid);
         let notes: Rc<dyn crate::code_view::notes::LineNotes<App>> =
             crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);
-        return crate::files::narrow::view(app, p, sid, &project, a.number("width").unwrap_or(0.0) as f32, Some(notes));
+        return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
-    cx::read(Dep::FilesTree(sid.to_owned()));
     let empty = crate::files::SessionFiles::default();
     let ws = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).unwrap_or(&empty);
     if !ws.tree_load.is_ready() {
@@ -310,15 +430,15 @@ fn workspace(app: &App, p: &Pal, a: &NodeArgs, sid: &str, kinds: Rc<HashMap<Stri
         let width_bits = crate::files::view::tree_width_bits("files-tree", sid);
         return rune::memo(
             "files-workspace-tree",
-            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits),
-            || crate::files::view::workspace_tree_view::<App>(p, sid, ws, selected.as_deref(), Some(kinds)),
+            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits, pick.is_some()),
+            || crate::files::view::workspace_tree_view_with_pick::<App>(p, sid, ws, selected.as_deref(), Some(kinds), pick),
         );
     }
     if ws.search.asked() != Some(filter) {
         let (id, q) = (sid.to_owned(), filter.to_owned());
         app.later(Box::new(move |s: &mut App, _: &mut Tx| s.request_file_search(&id, &q)));
     }
-    crate::files::view::filtered_files_view(app, p, sid, selected.as_deref(), filter, Some(kinds))
+    crate::files::view::filtered_files_view_with_pick(app, p, sid, selected.as_deref(), filter, Some(kinds), pick)
 }
 
 /// The change letter of `kind` (`add`, `del`, `mix`) at a row's end.
@@ -332,14 +452,14 @@ fn letter(p: &Pal, kind: &str) -> Option<El> {
     Some(chrome::change_letter(p, status))
 }
 
-fn picked(row: El, pick: &Option<Press>, path: &str) -> El {
+fn picked(row: El, pick: &Option<crate::files::split::TreePickAttach>, path: &str) -> El {
     match pick {
-        Some(press) => press.attach(row, vec![("path", Data::String(path.to_owned()))]),
+        Some(attach) => attach(row, path.to_owned()),
         None => row,
     }
 }
 
-fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>, selected: Option<String>, pick: Option<Press>) -> El {
+fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>, selected: Option<String>, pick: Option<crate::files::split::TreePickAttach>) -> El {
     #[cfg(not(target_arch = "wasm32"))]
     if app.can_open_in() {
         let _ = app.kernel.slots.get(&crate::open_in::OPEN_IN).options();
@@ -439,7 +559,7 @@ fn change_tree_key(s: &mut App, sid: &str, ev: &rune::KeyEvent, tx: &mut Tx) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<String, String>>, selected: Option<String>, highlighted: Option<String>, pick: Option<Press>) -> El {
+fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<String, String>>, selected: Option<String>, highlighted: Option<String>, pick: Option<crate::files::split::TreePickAttach>) -> El {
     let Some((found, version)) = session_review(app, sid)
         .map(|r| r.filtered_paths_cached(query))
         .filter(|(list, _)| !list.is_empty())

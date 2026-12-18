@@ -203,21 +203,18 @@ fn is_local_project_key(key: &str) -> bool {
     }
 }
 
-/// Structured allowlisted settings view with all 10 `Option<bool>` effective defaults populated
+/// Structured allowlisted settings view with all 12 `Option<bool>` effective defaults populated
 /// and non-`"local"` `<ServerScope>\0<projectID>` keys redacted from `permissions.projects` and
 /// `workspaces.lastUsed`.
 fn public_settings_json(st: &Settings) -> Value {
     let mut v = st.to_json();
     if let Some(m) = v.as_object_mut() {
-        m.insert("questionComposer".into(), json!(st.question_composer()));
         m.insert("smoothTimelineV2".into(), json!(st.smooth_timeline()));
         m.insert("readability".into(), json!(st.readability()));
         m.insert("styledMenus".into(), json!(st.styled_menus()));
         m.insert("snoozeTabs".into(), json!(st.snooze_tabs()));
         m.insert("newCodeModeTimeline".into(), json!(st.new_code_mode_timeline()));
         m.insert("transcriptMedia".into(), json!(st.transcript_media()));
-        m.insert("modelPresets".into(), json!(st.model_presets()));
-        m.insert("modelPresetsList".into(), json!(st.model_presets_list()));
         m.insert("modelRoles".into(), json!(st.model_roles()));
         m.insert("timelineTiles".into(), json!(st.timeline_tiles()));
         m.insert("sources".into(), json!(st.sources()));

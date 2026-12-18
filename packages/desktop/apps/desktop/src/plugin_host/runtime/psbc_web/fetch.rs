@@ -151,11 +151,11 @@ export function fetchPsbcPack(relPath, hash16, baseUrl, maxBytes, timeoutMs, onD
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : 0;
     try {
-      const init = ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' };
+      const init = ac ? { credentials: 'same-origin', redirect: 'manual', signal: ac.signal } : { credentials: 'same-origin', redirect: 'manual' };
       const r = await fetch(resolved, init);
-      if (!r.ok) {
+      if (r.type === 'opaqueredirect' || !r.ok) {
         await r.body?.cancel().catch(() => {});
-        throw new Error(`${relPath}: HTTP ${r.status}`);
+        throw new Error(`${relPath}: HTTP ${r.status || 302}`);
       }
       const ct = (r.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('text/html')) {

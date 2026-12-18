@@ -92,6 +92,8 @@ const SourceApi = Schema.Struct({
   ),
 })
 
+type SourceApi = typeof SourceApi.Type
+
 const SourceMode = Schema.Struct({
   service_tier: Schema.optional(Schema.String),
   cost: Schema.optional(SourceCost),
@@ -424,16 +426,26 @@ function route(
     if (!protocol || !api) return undefined
     return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
-  // A transcription model runs through its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`), and is
-  // skipped when this build can't load one.
+  // A transcription model prefers its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`). Without one,
+  // a `chat-completions` entrypoint serves it through the language-model path; other protocols are skipped.
   if (model.type === "transcription") {
     const [, api, opencodeai] =
       apis.find(([protocol, , opencodeai]) => protocol === "transcriptions" && opencodeai) ?? []
-    if (!api || !opencodeai) return undefined
+    if (api && opencodeai)
+      return {
+        protocol: "transcriptions",
+        package: opencodeai,
+        ...(api.base_url ? { baseURL: api.base_url } : {}),
+      }
+    const [, chatApi, chatOpencodeai] =
+      apis.find(([protocol, , opencodeai]) => protocol === "chat-completions" && opencodeai) ?? []
+    if (!chatApi || !chatOpencodeai) return undefined
+    const compatibility = routeCompatibility(chatApi)
     return {
-      protocol: "transcriptions",
-      package: opencodeai,
-      ...(api.base_url ? { baseURL: api.base_url } : {}),
+      protocol: "chat-completions",
+      package: chatOpencodeai,
+      ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.base_url ? {} : { baseURL: chatApi.base_url }),
+      ...(compatibility ? { compatibility } : {}),
     }
   }
   // An entrypoint is named for its type's plural, but speech is its own plural (`providers/<P>/speech`).
@@ -457,6 +469,18 @@ function route(
       }) ??
         Provider.aisdk(aisdk)))
   if (!packageName) return undefined
+  const compatibility = routeCompatibility(api)
+  return {
+    protocol,
+    package: packageName,
+    freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
+    // An empty base_url is how models.dev says it has no URL for the API.
+    ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(compatibility ? { compatibility } : {}),
+  }
+}
+
+function routeCompatibility(api: SourceApi): Route["compatibility"] {
   const maxTokensField = Option.getOrUndefined(decodeMaxTokensField(api.compatibility?.max_tokens_field))
   const mediaInput = Option.getOrUndefined(decodeMediaInput(api.compatibility?.media_input))
   const compatibility = {
@@ -468,14 +492,7 @@ function route(
     ...(api.capabilities?.effort_updates === true ? { supportsEffortUpdates: true } : {}),
     ...(api.capabilities?.system_updates === true ? { supportsSystemUpdates: true } : {}),
   }
-  return {
-    protocol,
-    package: packageName,
-    freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
-    // An empty base_url is how models.dev says it has no URL for the API.
-    ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
-    ...(Object.keys(compatibility).length > 0 ? { compatibility } : {}),
-  }
+  return Object.keys(compatibility).length > 0 ? compatibility : undefined
 }
 
 // Newer catalogs may name @opencode/ai entrypoints that older builds don't ship, so those count as no package.

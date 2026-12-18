@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Չհաջողվեց տեղադրել {{version}} թարմացումը ({{why}})։",
   "rune.updater.checkFailed": "Չհաջողվեց ստուգել թարմացումները։ Փորձեք ավելի ուշ։",
   "rune.web.loading": "Բեռնվում է…",
-  "rune.web.needsJspi": "Թարմացրեք ձեր բրաուզերը՝ OpenCode-ն օգտագործելու համար․ Chrome կամ Edge 137, Firefox 153, Safari 27 կամ ավելի նոր։ iPhone և iPad սարքերում յուրաքանչյուր բրաուզերի համար պահանջվում է iOS 27։",
+  "rune.web.needsWasm": "Թարմացրեք ձեր բրաուզերը՝ OpenCode-ն օգտագործելու համար․ Chrome կամ Edge 114, Firefox 112, Safari 17.4 կամ ավելի նոր։ iPhone և iPad սարքերում յուրաքանչյուր բրաուզերի համար պահանջվում է iOS 17.4։",
   "rune.web.signOut": "Ելք",
   "session.markRead": "Նշել որպես կարդացված",
   "session.markUnread": "Նշել որպես չկարդացված",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Սերվերի գործընթացն անսպասելիորեն դադարեցվեց",
   "rune.sidecar.startTimedOut": "Ֆոնային ծառայության գործարկման սպասման ժամանակը սպառվեց",
   "rune.sidecar.competing": "OpenCode-ի մեկ այլ օրինակ կարող է մրցակցել տեղական ֆոնային ծառայության համար։",
-  "rune.sidecar.retrying": "Տեղական ֆոնային ծառայության կրկնակի գործարկում (փորձ #{{attempt}})։ OpenCode-ի մեկ այլ օրինակ կարող է փոխարինել դրան։"
+  "rune.sidecar.retrying": "Տեղական ֆոնային ծառայության կրկնակի գործարկում (փորձ #{{attempt}})։ OpenCode-ի մեկ այլ օրինակ կարող է փոխարինել դրան։",
+  "rune.settings.shortcuts.recordKeys": "Գրանցել ստեղները",
+  "rune.settings.shortcuts.stopRecording": "Դադարեցնել գրանցումը"
 }

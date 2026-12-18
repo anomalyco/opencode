@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "আপডেট {{version}} ইনস্টল করা যায়নি ({{why}})।",
   "rune.updater.checkFailed": "আপডেট পরীক্ষা করা যায়নি। পরে আবার চেষ্টা করুন।",
   "rune.web.loading": "লোড হচ্ছে…",
-  "rune.web.needsJspi": "OpenCode ব্যবহার করতে আপনার ব্রাউজার আপডেট করুন: Chrome বা Edge 137, Firefox 153, Safari 27 বা নতুন। iPhone এবং iPad-এ প্রতিটি ব্রাউজারের জন্য iOS 27 প্রয়োজন।",
+  "rune.web.needsWasm": "OpenCode ব্যবহার করতে আপনার ব্রাউজার আপডেট করুন: Chrome বা Edge 114, Firefox 112, Safari 17.4 বা নতুন। iPhone এবং iPad-এ প্রতিটি ব্রাউজারের জন্য iOS 17.4 প্রয়োজন।",
   "rune.web.signOut": "সাইন আউট",
   "session.markRead": "পঠিত হিসেবে চিহ্নিত করুন",
   "session.markUnread": "অপঠিত হিসেবে চিহ্নিত করুন",
@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "সার্ভার প্রসেস অপ্রত্যাশিতভাবে বন্ধ হয়েছে",
   "rune.sidecar.startTimedOut": "ব্যাকগ্রাউন্ড সার্ভিস চালু হওয়ার অপেক্ষায় সময় শেষ হয়ে গেছে",
   "rune.sidecar.competing": "অন্য একটি OpenCode ইনস্ট্যান্স লোকাল ব্যাকগ্রাউন্ড সার্ভিসের জন্য প্রতিদ্বন্দ্বিতা করতে পারে।",
-  "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।"
+  "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।",
+  "rune.settings.shortcuts.recordKeys": "কী রেকর্ড করুন",
+  "rune.settings.shortcuts.stopRecording": "রেকর্ডিং বন্ধ করুন"
 }

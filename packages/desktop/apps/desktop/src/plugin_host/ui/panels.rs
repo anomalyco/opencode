@@ -60,7 +60,7 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
         return d;
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
-    let (out, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(f, args).ok()));
+    let (out, deps) = cx::recording(|| cx::enter(app, || crate::plugin_host::runtime::engine::ready(app).and_then(|e| (e.eval_fn)(script, f, args))));
     if let Some(t0) = t0 {
         crate::files::trace::plugin(&p.half.id, "answer", &format!("{}:{key}", p.half.id), "", t0.elapsed().as_micros() as u64);
     }
@@ -248,7 +248,7 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
     }
     let t0 = crate::files::trace::on().then(rune::time::Instant::now);
     let open_data = Data::List(open.iter().cloned().map(Data::String).collect());
-    let (answer, reads) = cx::recording(|| cx::enter(app, || script.eval_fn(list, &[Data::String(session.to_owned()), open_data]).ok()));
+    let (answer, reads) = cx::recording(|| cx::enter(app, || crate::plugin_host::runtime::engine::ready(app).and_then(|e| (e.eval_fn)(script, list, &[Data::String(session.to_owned()), open_data]))));
     if let Some(t0) = t0 {
         crate::files::trace::plugin(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
     }
@@ -664,8 +664,8 @@ pub fn focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: 
     if let Data::Map(m) = &mut data {
         m.insert("restored".into(), Data::Bool(restored || app.kernel.slots.get(&crate::panels::SIDE).background_open.is_active()));
     }
-    if let Some(script) = app.plugins.list[i].adopted_script() {
-        cx::enter(app, || script.spawn_fn(f, &[data], None).ok());
+    if let (Some(e), Some(script)) = (crate::plugin_host::runtime::engine::ready(app), app.plugins.list[i].adopted_script()) {
+        cx::enter(app, || (e.spawn_fn)(script, f, &[data], None));
     }
     app.plugins.asked.set(true);
 }
@@ -693,7 +693,7 @@ pub fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -
     let closed = match &all[k].closed_tab {
         Some(f) => {
             let props = props(app, &all[k], session, &tab.id, false, "side", (0.0, 0.0));
-            let answer = rune::Tracked::untracked(&app.plugins).list[i].adopted_script().and_then(|s| cx::enter(app, || s.eval_fn(f, &[props]).ok()));
+            let answer = crate::plugin_host::runtime::engine::ready(app).and_then(|e| rune::Tracked::untracked(&app.plugins).list[i].adopted_script().and_then(|s| cx::enter(app, || (e.eval_fn)(s, f, &[props]))));
             match answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<opencode_plugin_spec::ClosedTab>(&d).ok()) {
                 Some(c) => c,
                 None => return ClosedTabInfo::Deny,

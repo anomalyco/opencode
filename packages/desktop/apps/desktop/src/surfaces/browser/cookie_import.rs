@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use browser_pane::cookies::database::SnapshotScratch;
 use browser_pane::cookies::format::{chunk_for_wire, prepare_for_import};
-use browser_pane::cookies::sources::{list_source_sites, read_source_cookies};
+use browser_pane::cookies::sources::{canonical_source_id, list_source_sites, read_source_cookies_with_status};
 use browser_pane::cookies::{CookieRead, ImportFailure, ProfileEvent, SiteList, SiteListOrder, read_cookie_file};
 use browser_pane::protocol::WireCookie;
 use rune::time::Instant;
@@ -35,8 +35,9 @@ const BATCH_BYTES: usize = 2 * 1024 * 1024;
 /// A picker title longer than this is cut.
 const MAX_TITLE: usize = 200;
 
-type Read = Result<CookieRead, ImportFailure>;
-type PreparedRead = Result<PreparedImport, ImportFailure>;
+type ReadErr = (ImportFailure, Option<i32>, Option<&'static str>);
+type Read = Result<CookieRead, ReadErr>;
+type PreparedRead = Result<PreparedImport, ReadErr>;
 
 #[derive(Clone, Copy)]
 struct ImportCounts {
@@ -52,11 +53,16 @@ struct PreparedImport {
 
 /// Removes the working copies of another browser's databases that a read left in the app's own
 /// state folder when the app ended during it, as Desktop does once at its start
-/// (`packages/gui-plugins/src/browser/profile/index.ts:102`). On a thread of its own: it reads a
-/// folder and may delete files. Called once the launch is over (`launch::engine_fetch`).
+/// (`packages/gui-plugins/src/browser/profile/index.ts:102`). On a thread of its own when the
+/// scratch directory exists: it reads a folder and may delete files. Called once the launch is over
+/// (`launch::engine_fetch`).
 pub(crate) fn sweep_left_copies() {
-    let _ = std::thread::Builder::new().name("browser-import-sweep".into()).spawn(|| {
-        browser_pane::cookies::database::sweep_snapshots(&SnapshotScratch::new(SnapshotScratch::default_dir()));
+    let dir = SnapshotScratch::default_dir();
+    if !dir.is_dir() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("browser-import-sweep".into()).spawn(move || {
+        browser_pane::cookies::database::sweep_snapshots(&SnapshotScratch::new(dir));
     });
 }
 
@@ -253,7 +259,7 @@ impl App {
                 Err(_) => return done.complete(failure("read")),
             };
             // Reading and parsing up to 32 MiB happens off the UI thread.
-            s.start_import_worker("browser-cookie-file", false, "read", done, move || read_cookie_file(&path));
+            s.start_import_worker("browser-cookie-file", false, "read", done, move || read_cookie_file(&path).map_err(|e| (e, None, None)));
         });
     }
 
@@ -322,7 +328,8 @@ impl App {
     pub(crate) fn start_browser_import(&mut self, source: String, profile: String, sites: Option<Vec<String>>, done: Completer) {
         self.start_import_worker("browser-signin-import", true, "failed", done, move || {
             let scratch = SnapshotScratch::new(SnapshotScratch::default_dir());
-            read_source_cookies(&source, &profile, &scratch, sites.as_deref())
+            read_source_cookies_with_status(&source, &profile, &scratch, sites.as_deref())
+                .map_err(|(err, os_status)| (err, os_status, Some(canonical_source_id(&source))))
         });
     }
 
@@ -629,6 +636,7 @@ impl App {
         if rune::Tracked::untracked(&self.workspace_panes.browser).cookies.import.is_none() {
             return false;
         }
+        let persists = self.persists();
         let pane = &mut self.workspace_panes.browser;
         let Some(mut job) = pane.cookies.import.take() else { return false };
         let host = &mut pane.host;
@@ -645,8 +653,15 @@ impl App {
                         waiting: HashSet::new(),
                     };
                 }
-                Some(Err(f)) => {
-                    job.done.complete(failure(if job.browser { browser_reason(f) } else { reason(f) }));
+                Some(Err((f, os_status, source))) => {
+                    let why = if job.browser { browser_reason(f) } else { reason(f) };
+                    if let Some(source) = source {
+                        super::rpc::diag_log::log_page_event(
+                            persists, "warn", "browser cookie import failed", None,
+                            serde_json::json!({ "source": source, "reason": why, "os_status": os_status }),
+                        );
+                    }
+                    job.done.complete(failure(why));
                     return true;
                 }
                 None if Instant::now() >= job.deadline => {

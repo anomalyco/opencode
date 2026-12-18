@@ -1,10 +1,10 @@
 //! Keyboard navigation for pickers and the model effort flyout.
 
+use opencode_ui::popover::{Nav, cycle, nav_tx};
 use rune::{Key, KeyEvent, Tx};
 
 use super::PickerHost;
 use crate::pickers::{ADD_PROJECT_KEY, EffortFlyout, Kind, ModelHover, hover, menu, presets, workspace};
-use crate::popover::{Nav, cycle, nav_tx};
 
 pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {
@@ -50,7 +50,7 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
                 let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Jump { last: ev.key == Key::End, items: &keys });
                 s.apply_menu_effect(eff, tx);
             }
-            None if crate::keymap::Bind::Favorite.matches_tx(ev, tx) && open == Kind::Model => {
+            None if opencode_ui::keymap::base::Bind::Favorite.matches_tx(ev, tx) && open == Kind::Model => {
                 if let Some(key) = s.picker_active() { s.toggle_favorite(&key, false); }
                 s.model_list_keyed();
             }
@@ -74,7 +74,7 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
                 s.flyout_event(hover::machine::Event::Highlight { id: &key, option: Some(0) }, tx);
             }
             // Add project (`project.open`, which Desktop binds while its location dialog shows).
-            None if open == Kind::Project && crate::keymap::Bind::OpenProject.matches_tx(ev, tx) => s.picker_choose_project(ADD_PROJECT_KEY, tx),
+            None if open == Kind::Project && opencode_ui::keymap::base::Bind::OpenProject.matches_tx(ev, tx) => s.picker_choose_project(ADD_PROJECT_KEY, tx),
             None => return open != Kind::Model,
         }
         return true;
@@ -88,7 +88,7 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
         s.open_picker_with(kind, menu::Gesture::Keyboard(entry), tx);
         return true;
     }
-    use crate::keymap::Bind;
+    use opencode_ui::keymap::base::Bind;
     if Bind::Model.matches_tx(ev, tx) { s.open_picker_with(Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx); return true; }
     let cycle = match () {
         _ if Bind::Agent.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, false)),

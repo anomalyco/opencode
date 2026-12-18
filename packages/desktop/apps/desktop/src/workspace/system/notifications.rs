@@ -1,10 +1,9 @@
-//! Desktop host adapter for `opencode-feature-notifications` (`features/notifications`).
+//! Desktop and web host adapter for `opencode-feature-notifications` (`features/notifications`).
 //!
-//! `rune-notify` is a no-op (`available() == false`) on `wasm32` (it uses Notification Center on
-//! macOS, Windows toasts on Windows, and D-Bus notifications on Linux, not the browser
-//! Notifications API), so the feature crate and `rune-notify` are omitted on `wasm32`.
+//! Uses `rune-notify` (Notification Center on macOS, Windows toasts on Windows, D-Bus on Linux,
+//! and the browser `Notification` API on `wasm32`), with a Service Worker `showNotification`
+//! fallback on `wasm32` for PWAs where page-level `new Notification(...)` throws `TypeError`.
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
@@ -14,21 +13,17 @@ pub use opencode_feature_notifications::{
     seen, seen_if_shown, take_extension_evicted,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder, Slot};
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::client::Server;
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::servers::ServerKey;
-#[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
 
-#[cfg(not(target_arch = "wasm32"))]
-use crate::servers::runtime::{with_parked_browser_rpc_data, with_parked_session_data, with_server, with_server_no_snap};
-use crate::servers::runtime::same_peer_key;
 use crate::App;
+use crate::servers::runtime::{
+    same_peer_key, with_parked_browser_rpc_data, with_parked_session_data, with_server,
+    with_server_no_snap,
+};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) static NOTIFIER: Slot<Notifier> = Slot::new();
 
 /// Whether this window posts to system notifications.
@@ -37,37 +32,26 @@ pub(crate) fn shows(s: &App) -> bool {
     s.kernel.slots.get(&NOTIFIER).shows()
 }
 
+/// Requests browser notification permission from an explicit user gesture when a switch in
+/// `Settings › Notifications` is enabled while permission is undecided (no-op on native builds
+/// or when already granted/denied/unavailable).
+pub(crate) fn request_permission() {
+    #[cfg(target_arch = "wasm32")]
+    rune_notify::permission(|current| {
+        if current == rune_notify::Permission::NotDetermined {
+            rune_notify::request_permission(|_| {});
+        }
+    });
+}
+
 /// Drops queued actionable clicks (and their wait state) targeting `server`.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn forget_server(s: &App, server: &ServerKey) {
     opencode_feature_notifications::forget_server(s, server);
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn forget_server(_: &App, _: &opencode_kit::servers::ServerKey) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn answered(_: &mut App, _: &str) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn seen(_: &mut App, _: &str) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn seen_if_shown(_: &mut App, _: &str) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn quitting(_: &mut App) {}
-
-#[cfg(target_arch = "wasm32")]
-pub fn notify_resync_session(_: &mut App, _: &str, _: bool) -> bool { false }
-
-#[cfg(target_arch = "wasm32")]
-pub fn notify_resync_request(_: &mut App, _: &opencode_kit::model::Pending) -> bool { false }
-
 /// Clears any delivered `"Response ready"` / `"Session error"` notification for the session
 /// currently shown in this window (resolving subagent routes to their root session on the route's
 /// server, and skipping while Settings covers the page).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn seen_routed(s: &mut App) {
     if s.settings_open() || s.window.is_settings() {
         return;
@@ -82,10 +66,6 @@ pub(crate) fn seen_routed(s: &mut App) {
     opencode_feature_notifications::seen_on(s, &server, &root);
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn seen_routed(_: &mut App) {}
-
-#[cfg(not(target_arch = "wasm32"))]
 impl NotificationsHost for App {
     fn notifier(&self) -> &Notifier {
         self.kernel.slots.get(&NOTIFIER)
@@ -283,7 +263,7 @@ impl NotificationsHost for App {
         self.close_settings();
         crate::servers::runtime::switch(self, server);
         self.open(session_id, tx);
-        if self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions {
+        if self.settings.new_navigation.recent_list() {
             let target = if self.settings.new_navigation.subagents
                 && !self.session(session_id).is_some_and(|i| crate::view::is_automation(&i.title))
             {
@@ -314,30 +294,47 @@ impl NotificationsHost for App {
     }
 
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.workspace_panes.browser.host.send_extension_notification_event(
             ext_id.to_owned(),
             notif_id.to_owned(),
             true,
             true,
         );
+        #[cfg(target_arch = "wasm32")]
+        let _ = (ext_id, notif_id);
     }
 
     fn on_plugin_notification_clicked(&mut self, plugin_id: &str, callback_id: &str, tx: &mut Tx) {
+        #[cfg(not(target_arch = "wasm32"))]
         crate::plugin_host::services::notifications::on_clicked(self, plugin_id, callback_id, tx);
+        #[cfg(target_arch = "wasm32")]
+        let _ = (plugin_id, callback_id, tx);
     }
 
     fn takes_extension_clicks(&self) -> bool {
-        let host = &self.workspace_panes.browser.host;
-        host.engine_extensions() && matches!(host.status(), browser_pane::EngineStatus::Ready)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let host = &self.workspace_panes.browser.host;
+            host.engine_extensions() && matches!(host.status(), browser_pane::EngineStatus::Ready)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 }
 
 /// Posts the notification event `e` calls for, if any (from `App::react`).
 pub fn event(app: &mut App, e: &crate::events::StreamEvent, sid: &str) {
-    #[cfg(not(target_arch = "wasm32"))]
-    notify_event(app, &e.ty, &e.data, sid, e.done.running_child, &mut |want| crate::events::StreamEvent::take(&e.notice, want));
-    #[cfg(target_arch = "wasm32")]
-    let _ = (app, e, sid);
+    notify_event(
+        app,
+        &e.ty,
+        &e.data,
+        sid,
+        e.done.running_child,
+        &mut |want| crate::events::StreamEvent::take(&e.notice, want),
+    );
 }
 
 /// A notification's link, opened with the app (`deep_links`).
@@ -392,7 +389,7 @@ impl App {
             return Some(info.map_or_else(String::new, |s| s.title.to_string()));
         }
         let info = info?;
-        let is_new_nav_sessions = self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions;
+        let is_new_nav_sessions = self.settings.new_navigation.recent_list();
         if info.parent.is_some() {
             if !is_new_nav_sessions
                 || !self.settings.new_navigation.subagents
@@ -472,7 +469,6 @@ impl App {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn has_tab_for_root_on(&self, server: &ServerKey, root_session_id: &str) -> bool {
         if self.uses_drafts_section() {
             return self.session_list_has_root(server, root_session_id);
@@ -480,7 +476,6 @@ impl App {
         self.tabs.iter().any(|t| !t.is_draft() && t.id == root_session_id && same_peer_key(&t.server, server))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn root_session_on(&self, server: &ServerKey, session_id: &str) -> String {
         if same_peer_key(server, crate::servers::runtime::active(self)) {
             return self.root_of(session_id).to_owned();
@@ -505,7 +500,6 @@ impl App {
 
     /// Whether this window tracks `root_session_id` on `server` in the Sidebar's list (used when
     /// waiting on pending requests for an actionable toast button click).
-    #[cfg(not(target_arch = "wasm32"))]
     fn session_list_has_root(&self, server: &ServerKey, root_session_id: &str) -> bool {
         if self.live() && crate::launch::waiting(self) {
             return true;
@@ -558,16 +552,16 @@ impl App {
 }
 
 /// Kernel feature registration for system notifications and actionable toasts.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct NotificationsFeature;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Feature<App> for NotificationsFeature {
     fn id(&self) -> &'static str {
         "feature.notifications"
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        #[cfg(target_arch = "wasm32")]
+        web_sw::install();
         builder.register_slot(&NOTIFIER);
         builder.schedule(
             crate::tick::stage::INGEST_DISPATCH,
@@ -576,3 +570,6 @@ impl Feature<App> for NotificationsFeature {
         );
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+mod web_sw;

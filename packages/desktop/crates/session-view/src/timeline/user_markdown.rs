@@ -153,6 +153,14 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
     PreparedMentions { ranges, rewritten: Some(out), tips }
 }
 
+/// Bucketed timeline viewport width for `MarkdownStyle::text_width` inside user bubbles with
+/// code blocks or table pipes, keeping narrow-pane table and code-overflow sizing accurate
+/// without subscribing ordinary bubbles to pane resize drags.
+pub(crate) fn block_viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
+    let sid = (!session.is_empty()).then_some(session);
+    crate::genui::block_width_for(s, sid) + crate::style::sides()
+}
+
 fn memo_aux_with<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -189,6 +197,9 @@ fn memo_aux_with<S: TimelineHost>(
     }
     if scan.has_math() {
         super::row_height::math_row_version_tracked(row_key).hash(&mut h);
+    }
+    if scan.needs_block_width() {
+        block_viewport(s, session).to_bits().hash(&mut h);
     }
     h.finish().max(1)
 }
@@ -274,21 +285,17 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     };
     let rewritten = session_src.is_some() || chip_src.is_some();
 
-    let mut highlights: Vec<(Vec<Range<usize>>, Highlight)> = Vec::new();
+    let mut highlights: Vec<(&[Range<usize>], Highlight)> = Vec::new();
     if !mention_ranges.is_empty() {
         let mention_fill = p.text.alpha(if p.dark { 0.075 } else { 0.065 });
         let mut chip = Highlight::new().bg(mention_fill).fg(ink).pad(2.5).radius(5.0).vpad(1.0);
         if p.forced {
             chip = chip.ring(p.border, 0.5);
         }
-        highlights.extend(mention_ranges.into_iter().map(|r| (vec![r], chip.clone())));
+        highlights.extend(mention_ranges.iter().map(|r| (std::slice::from_ref(r), chip.clone())));
     }
     if has_find_hits {
-        highlights.extend(
-            s.find_markdown_highlights(p, &row_key)
-                .into_iter()
-                .map(|(rs, hl)| (rs.to_vec(), hl)),
-        );
+        highlights.extend(s.find_markdown_highlights(p, &row_key));
     }
 
     let style = user_markdown_style(p, ink, width.max(1.0));
@@ -310,10 +317,10 @@ pub(crate) fn view_scanned<S: TimelineHost>(
         message: Some(Rc::from(id)),
     };
     let tips = if tips.is_empty() { crate::style::empty_tips() } else { Rc::from(tips) };
-    let md = configure_markdown::<S, _>(
+    let md = configure_markdown::<S>(
         p,
         Markdown::new(md_src).dialect(DIALECT).copy_source(!rewritten),
-        MarkdownExtras { style, highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts },
+        MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts, selectable: true },
     );
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),

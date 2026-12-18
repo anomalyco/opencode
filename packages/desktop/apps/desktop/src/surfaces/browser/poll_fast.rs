@@ -112,6 +112,7 @@ pub(crate) struct BrowserVersionStamp {
     cookies_counted: (Option<usize>, Option<usize>),
     github_pr_gen: u64,
     embeds: (u64, u64),
+    prompts: (u64, u64),
     flags: u8,
 }
 
@@ -142,6 +143,8 @@ pub(crate) struct BrowserPollCache {
     pub(crate) residency_transcript_busy: Cell<Option<ResidencyBusyCache>>,
     /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
     pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
+    /// Cached `(effective_browser_cell, stamp)` for `App::note_browser_heard`.
+    pub(super) heard_stamp: Cell<Option<((u64, u64), u64)>>,
     /// Lock-free flag set by preview fetch workers right after sending on `preview_errors`.
     pub(crate) preview_errors_pending: Arc<AtomicBool>,
 }
@@ -370,6 +373,11 @@ pub(crate) fn browser_version_stamp(app: &App, github_pr_gen: u64, browser_edito
         cookies_counted: browser.cookies.counted(),
         github_pr_gen,
         embeds: slot(app, &crate::plugin_host::native::embeds::EMBEDS),
+        prompts: app
+            .kernel
+            .slots
+            .try_tracked(&super::prompts::BROWSER_PROMPTS)
+            .map_or((0, 0), cell),
         flags,
     }
 }
@@ -431,8 +439,30 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
     if app.kernel.slots.untracked(&crate::panels::SIDE).closing.session().is_some()
         || !app.kernel.slots.untracked(&crate::plugin_host::native::embeds::EMBEDS).entries.is_empty()
         || !crate::surfaces::files::pdf::is_empty(app)
+        || !crate::surfaces::mcp_apps::is_empty(app)
     {
         return false;
+    }
+    // With no tabs and no rendered `ui.browserSurface` entries, skip `vis_stamp` (~20 tracked
+    // reads, plugin `RefCell` borrow, updater/i18n/store) and `openers_stamp` once stale tab,
+    // unseen, unnamed-opener, audio, prompt, and wake state are drained. Opening the first tab
+    // bumps `BrowserPane` (and mounting a panel surface clears `vis_stamp`) and leaves this path.
+    if host.tabs().is_empty() && b.panel_surfaces.borrow().is_empty() {
+        let track_empty = match &b.visibility.track {
+            super::poll::PaneTrack::Unobserved => true,
+            super::poll::PaneTrack::Observed { visible, visible_panes, .. } => {
+                visible.is_empty() && visible_panes.is_empty()
+            }
+        };
+        return track_empty
+            && b.unseen_tabs.is_empty()
+            && host.visible_tabs().is_empty()
+            && b.visibility.occluded_pane_tabs.is_empty()
+            && !b.openers.needs_sync_unnamed(host)
+            && b.audio_prefs_gen == Some(crate::plugin_host::services::store::generation())
+            && *app.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD)
+                == super::audio::EMPTY_HEARD_STAMP
+            && empty_prompts_and_wake_settled(app, b, now_clock, host.filter_gate_deadline());
     }
     let vis = vis_stamp(app);
     if !b.visibility.cache.vis_stamp_matches(app, vis)
@@ -458,15 +488,25 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
     }
     let filter_wake = host.filter_gate_deadline();
     if host.tabs().is_empty() {
-        let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
-        return prompts.visible_tab.is_none()
-            && prompts.dialog_target.is_none()
-            && prompts.auth_target.is_none()
-            && prompts.perm_target.is_none()
-            && prompts.forms_empty()
-            && b.visibility.poll_wake.get().is_settled(now_clock, filter_wake);
+        return empty_prompts_and_wake_settled(app, b, now_clock, filter_wake);
     }
     is_live_tabs_poll_quiet(app, b, now, now_clock, connected, hard_hidden, filter_wake)
+}
+
+#[inline]
+fn empty_prompts_and_wake_settled(
+    app: &App,
+    b: &super::BrowserPane,
+    now_clock: f64,
+    filter_wake: Option<Instant>,
+) -> bool {
+    let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
+    prompts.visible_tab.is_none()
+        && prompts.dialog_target.is_none()
+        && prompts.auth_target.is_none()
+        && prompts.perm_target.is_none()
+        && prompts.forms_empty()
+        && b.visibility.poll_wake.get().is_settled(now_clock, filter_wake)
 }
 
 fn is_live_tabs_poll_quiet(

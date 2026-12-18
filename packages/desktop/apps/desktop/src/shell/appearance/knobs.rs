@@ -62,7 +62,6 @@ fn read_pref(row: &PreferenceRow, st: &Settings) -> f32 {
 
 fn pref_knob(row: &PreferenceRow) -> Knob {
     match row.key.target {
-        "settings-question-composer" => exp_switch("New question UI", "Answer questions inline inside the composer"),
         "settings-new-code-mode-timeline" => exp_switch("New Code Mode timeline", "Flatten Code Mode scripts into timeline rows"),
         "settings-transcript-media" => exp_switch("Media in the timeline", "Show the images, video and audio a reply names"),
         "settings-timeline-tiles" => exp_switch("Timeline icon tiles", "Show 22 pt outline timeline icon tiles"),
@@ -103,9 +102,8 @@ impl Mirror {
             s.settings.record_glitches = is_on(v);
             return;
         };
-        match row.control {
-            PreferenceControl::Switch(SwitchControl { set: SwitchWrite::Setting(write), .. }) => write(&mut s.settings, is_on(v)),
-            _ => {}
+        if let PreferenceControl::Switch(SwitchControl { set: SwitchWrite::Setting(write), .. }) = row.control {
+            write(&mut s.settings, is_on(v));
         }
     }
 }
@@ -146,15 +144,7 @@ fn other_knobs_hash(knobs: &rune_knobs::Knobs) -> u64 {
 
 fn experimental_group() -> Group {
     let mut list = Vec::with_capacity(MIRRORED_LEN + 1);
-    for m in mirrors() {
-        let include = match m.row.map(|r| r.key.target) {
-            Some("settings-question-composer") => crate::settings::question_composer_available(),
-            _ => true,
-        };
-        if include {
-            list.push(m.knob);
-        }
-    }
+    list.extend(mirrors().iter().map(|m| m.knob));
     // Keep `session_view::knobs::SOURCES_ICONS` in the Experimental group beside the mirrored Sources toggle.
     list.push(SOURCES_ICONS);
     Group::new(EXPERIMENTAL_GROUP, "window", Box::leak(list.into_boxed_slice()))
@@ -570,7 +560,7 @@ pub fn apply_preset(s: &mut App, name: &str) {
 }
 
 /// A knob one of the stories declares for its own stage, which the panel doesn't hold.
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
 fn story_knob(name: &str) -> Option<(&'static Group, &'static Knob)> {
     let matches_name = |k: &Knob| k.name.eq_ignore_ascii_case(name) || k.label.eq_ignore_ascii_case(name);
     crate::stories::scenes_needed().then(|| {
@@ -582,8 +572,8 @@ fn story_knob(name: &str) -> Option<(&'static Group, &'static Knob)> {
     })?
 }
 
-/// The browser playground is opened on a story, never from the command line.
-#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+/// No storybook is compiled into this build (native without `stories`, or web without `web-preview`).
+#[cfg(not(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview"))))]
 fn story_knob(_: &str) -> Option<(&'static Group, &'static Knob)> {
     None
 }

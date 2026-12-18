@@ -315,4 +315,12 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
         let _ = key;
         true
     }
+    /// Version stamp for `session.panel.end` slots (`0` when no plugin contributes).
+    fn panel_end_slots_version(&self) -> u64 { 0 }
+    /// Plugin `session.panel.end` slot elements rendered before the pane's trailing control.
+    fn panel_end_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new` slot elements rendered above launcher cards.
+    fn panel_new_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new.list` slot elements rendered below launcher cards.
+    fn panel_new_list_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
 }

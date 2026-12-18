@@ -37,6 +37,7 @@ use crate::{Cmd, FlushReason, FlushReport, Storage, WindowFrame};
 pub(super) const FRAMES: &str = "rune.window_state";
 const PLUGINS: &str = "rune.plugin";
 const TRUST: &str = "rune.plugin_trust";
+const MAX_LEGACY_SETTINGS_V3_BYTES: usize = 512 * 1024;
 
 /// What the open read.
 #[derive(Clone, Debug, Default)]
@@ -190,6 +191,7 @@ impl Storage {
         let active_windows = read_active_windows(ls.as_ref(), ss.as_ref(), sidecar.as_deref());
         let mut cache = crate::cache::Cache { complete: true, docs_index: DocsIndex::Loading, ..Default::default() };
         let mut rows: BTreeMap<String, BTreeMap<String, crate::cache::StateVal>> = BTreeMap::new();
+        let mut seeded_settings_v3: Option<Arc<str>> = None;
         if let Some(ls) = &ls {
             for i in 0..ls.length().unwrap_or(0) {
                 let Some(full) = ls.key(i).ok().flatten() else { continue };
@@ -219,6 +221,22 @@ impl Storage {
                     }
                 }
             }
+            // v2.5.1 web persisted `settings.v3` at bare `localStorage["settings.v3"]` without a
+            // namespace prefix. Seed `opencode.global.dat:settings.v3` once when absent, leaving
+            // the bare key intact for rollback.
+            if !rows.get("opencode.global.dat").is_some_and(|m| m.contains_key("settings.v3"))
+                && let Some(raw) = ls.get_item("settings.v3").ok().flatten()
+                && !raw.trim().is_empty()
+                && raw.len() <= MAX_LEGACY_SETTINGS_V3_BYTES
+                && serde_json::from_str::<serde_json::Value>(&raw).ok().is_some_and(|v| v.is_object())
+            {
+                let value: Arc<str> = raw.into();
+                report.keys += 1;
+                rows.entry("opencode.global.dat".to_owned())
+                    .or_default()
+                    .insert("settings.v3".to_owned(), crate::cache::StateVal::Present(value.clone()));
+                seeded_settings_v3 = Some(value);
+            }
         }
         for (name, rows) in rows {
             cache.state.insert(name, crate::cache::Namespace::Loaded { rows, revision: 1 });
@@ -247,6 +265,15 @@ impl Storage {
             cache: cache.clone(),
         }));
         crate::outbox::web::attach_web(&web);
+        if let Some(value) = seeded_settings_v3 {
+            state_event(
+                &web,
+                WriteBehindEvent::Set {
+                    key: ("opencode.global.dat".to_owned(), "settings.v3".to_owned()),
+                    value: (Some(value), 0),
+                },
+            );
+        }
         for (key, value, seq) in replayed_docs {
             docs_event(&web, WriteBehindEvent::Set { key, value: (value, seq) });
         }

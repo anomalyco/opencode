@@ -17,7 +17,11 @@ path = "src/main.rs"
 test = false
 
 [features]
-default = ["knobs", "office", "perf-monitor", "stories"]
+default = ["embed-plugins", "knobs", "office", "perf-monitor", "stories"]
+# Precompiles built-in plugin JS/TS modules and wasm32 host chunks to `.psbc` in `build.rs`.
+# Local native debug builds omit it via `--no-default-features` so Cargo skips the host-side
+# `rune-psychoscript` / `oxc_*` / `serde_json` build and loads plugins directly from `plugins/` on disk.
+embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:serde_json", "dep:toml_edit"]
 # Word, Excel and PowerPoint previews (`office`): lazy-downloaded standalone `opencode-office-engine`
 # sidecar and WGPU bitmap compositor. A build without it shows Office files as binary.
 office = ["dep:opencode-feature-office"]
@@ -56,6 +60,7 @@ opencode-feature-inbox = { path = "../../features/inbox" }
 opencode-feature-mcp = { path = "../../features/mcp" }
 opencode-feature-mentions = { path = "../../features/mentions" }
 opencode-feature-narrow = { path = "../../features/narrow" }
+opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-office = { path = "../../features/office", optional = true }
 opencode-feature-panels = { path = "../../features/panels" }
 opencode-feature-projects = { path = "../../features/projects" }
@@ -82,13 +87,14 @@ opencode-plugin-runtime = { path = "../../crates/opencode-plugin-runtime" }
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 project-icon = { path = "../../crates/project-icon" }
 rune-knobs.workspace = true
+rune-notify.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
 # The plugins (`plugin_host`), run on PsychoScript (JS). Precompiled-bytecode runtime only on
 # wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
 rune-register.workspace = true
 rune = { workspace = true, features = ["split"] }
-rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math", "chart"] }
 rune-perf-monitor = { workspace = true, optional = true }
 rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
@@ -106,23 +112,20 @@ rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
 crc32fast = "1"
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
 jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
-png = "0.18"
-zune-core = { version = "0.5", default-features = false, features = ["std"] }
-zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
 opencode-feature-egg = { path = "../../features/egg" }
-opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
 rune = { workspace = true, features = ["accessibility", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "webp", "x11"] }
+rune-codecs.workspace = true
+rune-deflate.workspace = true
+rune-jpeg.workspace = true
 rune-mac.workspace = true
-rune-notify.workspace = true
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 ureq = { workspace = true, features = ["rustls"] }
 # The build's identity everywhere; its install, uninstall and update registration on Windows.
@@ -175,12 +178,14 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 # The exe's icon, version and manifest resources on Windows.
 win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
 # Built-in plugin manifest types + TOML parser for emitting pre-parsed JSON manifests at build time.
-opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
-toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
-# The built-in plugins' `locales/*.json`, read into one table each at build time.
-serde_json.workspace = true
+# Optional (gated behind `embed-plugins`) under their canonical names so `rune-psychoscript` and
+# `serde_json` stay `workspace = true` (Cargo disallows `package = "..."` alongside `workspace = true`).
+opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec", optional = true }
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"], optional = true }
+# The built-in plugins' `locales/*.json` and wasm32 pack index (`embed_plugins.rs`, `web_plugins.rs`).
+serde_json = { workspace = true, optional = true }
 # Precompiles built-in plugin JS modules and host JS chunks to `.psbc` bytecode at build time (zero-GUI feature set).
-rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"] }
+rune-psychoscript = { workspace = true, default-features = false, features = ["compiler"], optional = true }
 
 [lints]
 workspace = true

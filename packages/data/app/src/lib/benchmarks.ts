@@ -5,13 +5,7 @@ import {
   type ModelCatalogBenchmark,
 } from "../routes/model-catalog"
 
-export type BenchmarkId =
-  | "swe-bench-pro"
-  | "terminal-bench-2.1"
-  | "deepswe-1.1"
-  | "humanitys-last-exam"
-  | "gpqa-diamond"
-  | "browsecomp"
+export type BenchmarkId = (typeof definitions)[number]["id"]
 
 export type BenchmarkEntry = {
   id: string
@@ -34,48 +28,43 @@ export type BenchmarkSeries = {
   entries: BenchmarkEntry[]
 }
 
-const definitions: readonly {
-  id: BenchmarkId
-  label: string
-  match: (benchmark: ModelCatalogBenchmark) => boolean
-}[] = [
-  {
-    id: "swe-bench-pro",
-    label: "SWE-Bench Pro",
-    match: (b) => b.name === "SWE-Bench Pro" && !(b.metric === "pass@1" && b.score < 20),
-  },
-  {
-    id: "terminal-bench-2.1",
-    label: "Terminal-Bench 2.1",
-    match: (b) => b.name === "Terminal-Bench" && b.version === "2.1",
-  },
-  {
-    id: "deepswe-1.1",
-    label: "DeepSWE 1.1",
-    match: (b) => b.name === "DeepSWE" && b.version === "1.1",
-  },
-  {
-    id: "humanitys-last-exam",
-    label: "Humanity's Last Exam",
-    match: (b) => b.name === "Humanity's Last Exam",
-  },
-  {
-    id: "gpqa-diamond",
-    label: "GPQA Diamond",
-    match: (b) => b.name === "GPQA Diamond",
-  },
-  {
-    id: "browsecomp",
-    label: "BrowseComp",
-    match: (b) => b.name === "BrowseComp",
-  },
-]
+const definitions = [
+  { id: "deepswe-1.1", label: "DeepSWE 1.1" },
+  { id: "swe-bench-pro", label: "SWE-Bench Pro" },
+  { id: "terminal-bench-2.1", label: "Terminal-Bench 2.1" },
+  { id: "humanitys-last-exam", label: "Humanity's Last Exam" },
+  { id: "gpqa-diamond", label: "GPQA Diamond" },
+  { id: "browsecomp", label: "BrowseComp" },
+] as const
+
+function matches(benchmark: ModelCatalogBenchmark, id: BenchmarkId) {
+  const name = benchmark.name.toLowerCase().replace(/[\s'’‐‑–-]/g, "")
+  if (id === "deepswe-1.1") return versioned(name, benchmark.version, "deepswe", "1.1")
+  if (id === "terminal-bench-2.1") return versioned(name, benchmark.version, "terminalbench", "2.1")
+  // SWE-Bench Pro v2 removed tasks and changed grading. The original public set is also
+  // reported without a version, unlike DeepSWE and Terminal-Bench.
+  if (id === "swe-bench-pro") {
+    if (benchmark.version && !/^v?1(?:\.0)?$/i.test(benchmark.version)) return false
+    if (/^(hard|private)/i.test(benchmark.dataset ?? "")) return false
+    if (benchmark.metric === "pass@1" && benchmark.score < 20) return false
+  }
+  if (id === "humanitys-last-exam" && /text[- ]only/i.test(benchmark.dataset ?? "")) return false
+  if (id === "browsecomp" && /subset/i.test(benchmark.dataset ?? "")) return false
+  return name === id.replaceAll("-", "")
+}
+
+// Some labs put the version in the name, others publish it separately.
+function versioned(name: string, version: string | undefined, base: string, expected: string) {
+  const explicit = version?.replace(/^v/i, "")
+  if (explicit && explicit !== expected) return false
+  return name === base ? explicit === expected : name === base + expected || name === base + "v" + expected
+}
 
 export function buildBenchmarkSeries(catalog: ModelCatalog): BenchmarkSeries[] {
   return definitions
     .map((def) => {
       const scored = catalog.models.flatMap((entry) => {
-        const hits = entry.benchmarks.filter(def.match)
+        const hits = entry.benchmarks.filter((b) => matches(b, def.id))
         if (hits.length === 0) return []
         const best = hits.toSorted((a, b) => b.score - a.score)[0]!
         return [

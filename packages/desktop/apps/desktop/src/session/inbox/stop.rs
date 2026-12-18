@@ -257,8 +257,6 @@ impl App {
                 self.running.remove(&sid);
                 // Working goes and the turn's actions turn back to Send: glide them.
                 self.tail_moves(&sid);
-                // A stop that comes before the model has answered takes the prompt back.
-                crate::rewind::take_back::stopped(self, &sid, attempt);
             } else {
                 self.stops.step(&sid, Event::Forgotten);
             }
@@ -351,14 +349,12 @@ pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
     inbox.steering().next().is_some() || inbox.compaction.is_some()
 }
 
-/// A late negative reply must not confirm the next Stop. Take-back also
-/// checks the attempt: its positive reply may arrive after the stop closed.
+/// A late negative reply (`!interrupted`) must not confirm a newer Stop.
 pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {
     let attempt = Attempt(attempt);
     if !interrupted && matches!(s.stops.by.get(sid), Some(Stop::Asked { attempt: a, .. }) if *a == attempt) {
         confirmed(s, sid);
     }
-    crate::rewind::take_back::acknowledged(s, sid, attempt, interrupted);
 }
 
 /// The server ended `sid`'s run.
@@ -373,7 +369,6 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
         if effect == (Effect::Resume { failed: true }) {
             s.running.insert(sid.to_owned());
             s.tail_moves(sid);
-            crate::rewind::take_back::forget(s, sid);
             crate::windows::peer::touch(s);
             crate::status_toast::failed_wire(s, opencode_i18n::t!("rune.stop.failed"), e);
         }
@@ -403,7 +398,6 @@ pub fn poll(s: &mut App) -> bool {
         for effect in s.stops.step(&sid, Event::Due { now }) {
             if effect == (Effect::Resume { failed: false }) {
                 late = true;
-                crate::rewind::take_back::forget(s, &sid);
                 s.running.insert(sid.clone());
                 s.tail_moves(&sid);
                 let why = if crate::reconnect::down(s) { opencode_i18n::t!("rune.stop.unreachable") } else { opencode_i18n::t!("rune.stop.unconfirmed") };

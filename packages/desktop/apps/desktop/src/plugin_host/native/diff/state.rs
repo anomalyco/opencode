@@ -10,15 +10,15 @@ use crate::review::{ChangeMode, SessionReview};
 fn bundled_review_running(app: &App) -> bool {
     app.plugins
         .running()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
-/// Whether the bundled `review` plugin is active (running or dormant, not disabled or shadowed
-/// by a third-party plugin), so cold sessions read its saved change mode even while it sleeps.
+/// Whether the bundled `review` plugin (or its explicit override) is active (running or dormant,
+/// not disabled or shadowed by a third-party plugin), so cold sessions read its saved change mode.
 fn bundled_review_listed(app: &App) -> bool {
     app.plugins
         .listed()
-        .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
+        .any(|(_, p)| p.half.is_builtin_or_override("review"))
 }
 
 pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {
@@ -103,11 +103,13 @@ pub(crate) fn stored_review_mode(app: &App, sid: &str) -> Option<ChangeMode> {
 /// the navigation update, before its label asks for the count. Don't start an inactive VM
 /// or apply the bundled plugin's store schema to a third-party panel.
 pub(crate) fn prepare_route(app: &mut App, sid: &str) {
-    if !app.review_shown() {
-        return;
-    }
+    if !app.review_shown() { return; }
+    crate::files::split::prepare_route(app, sid);
+}
+
+pub(crate) fn prepare_route_impl(app: &mut App, sid: &str) {
+    if !app.review_shown() { return; }
     if !bundled_review_running(app) {
-        // Other providers keep their own choice of source and their existing refresh timing.
         if app.side_open() {
             app.kernel.slots.get_mut(&crate::review::REVIEW).refresh.step(crate::review::RefreshEvent::Immediate);
         }
@@ -117,10 +119,11 @@ pub(crate) fn prepare_route(app: &mut App, sid: &str) {
     app.set_session_change_mode(sid, mode);
 }
 
-/// Hydrates or refreshes `sid`'s built-in Review synchronously when the Review panel opens or
-/// reopens (`Request::OpenPanel`/`TogglePanel`), eliminating the one-frame delay before firing
-/// `/api/vcs/diff` and refreshing cached diffs in the background as Desktop's `side.opened` does.
 pub(crate) fn open_review(app: &mut App, sid: &str) {
+    crate::files::split::open_review(app, sid);
+}
+
+pub(crate) fn open_review_impl(app: &mut App, sid: &str) {
     if !bundled_review_running(app) {
         app.refresh_review_on_open(sid);
         return;

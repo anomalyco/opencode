@@ -219,7 +219,7 @@ export async function runNonInteractivePrompt(input: Input) {
     await Promise.all(
       jobs
         .filter((job) => job.time.started >= since && job.kind === "shell" && job.persistent === true)
-        .map((job) => input.client.experimental.job.cancel({ id: job.id }).catch(() => {})),
+        .map((job) => input.client.experimental.job.cancel({ id: job.id, quiet: true }).catch(() => {})),
     )
   }
 

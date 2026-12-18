@@ -563,7 +563,9 @@ fn maybe_downscale(bytes: &[u8], format: &str, quality: Option<u64>, max_w: u32)
     if pw <= max_w || ph == 0 {
         return bytes.to_vec();
     }
-    let Some((src_w, src_h, channels, pixels)) = decode_screenshot_pixels(bytes, MAX_EDGE) else {
+    let Some((src_w, src_h, channels, pixels)) =
+        decode_screenshot_pixels(bytes, MAX_EDGE, MAX_PIXELS)
+    else {
         return bytes.to_vec();
     };
     if src_w <= max_w || src_h == 0 {
@@ -605,7 +607,11 @@ fn fit_dimensions(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32)
     (nw, nh)
 }
 
-fn decode_screenshot_pixels(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, usize, Vec<u8>)> {
+fn decode_screenshot_pixels(
+    bytes: &[u8],
+    max_edge: u32,
+    max_pixels: u64,
+) -> Option<(u32, u32, usize, Vec<u8>)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         let img = rune::image::png_rgba8(bytes).ok()?;
         let (w, h) = img.dimensions();
@@ -615,17 +621,16 @@ fn decode_screenshot_pixels(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, us
             .then_some((w, h, 4, raw));
     }
     if bytes.starts_with(&[0xff, 0xd8]) {
-        let opts = zune_core::options::DecoderOptions::default()
-            .set_strict_mode(false)
-            .set_max_width(max_edge as usize)
-            .set_max_height(max_edge as usize)
-            .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(bytes), opts);
-        decoder.decode_headers().ok()?;
-        let (dw, dh) = decoder.dimensions()?;
-        let (w, h) = (u32::try_from(dw).ok()?, u32::try_from(dh).ok()?);
+        let limits = rune_jpeg::DecodeLimits::new(
+            max_edge,
+            max_edge,
+            max_pixels,
+            rune_jpeg::DEFAULT_MAX_BYTES,
+        );
+        let decoded = rune_jpeg::decode_rgb8(bytes, limits).ok()?;
+        let (w, h) = (decoded.info.width, decoded.info.height);
         let expected = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
-        let raw = decoder.decode().ok()?;
+        let raw = decoded.pixels;
         return (w > 0 && h > 0 && w <= max_edge && h <= max_edge && raw.len() == expected)
             .then_some((w, h, 3, raw));
     }
@@ -712,14 +717,11 @@ fn resize_triangle<const C: usize>(src: &[u8], src_w: u32, src_h: u32, dst_w: u3
 }
 
 fn encode_screenshot_png(w: u32, h: u32, pixels: &[u8], has_alpha: bool) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, w, h);
-    enc.set_color(if has_alpha { png::ColorType::Rgba } else { png::ColorType::Rgb });
-    enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().ok()?;
-    writer.write_image_data(pixels).ok()?;
-    writer.finish().ok()?;
-    Some(out)
+    if has_alpha {
+        rune_codecs::png::encode_rgba8(w, h, pixels).ok()
+    } else {
+        rune_codecs::png::encode_rgb8(w, h, pixels).ok()
+    }
 }
 
 /// Captures a clipped region (element box or full page) clamped to full-page pixel bounds.

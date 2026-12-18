@@ -63,6 +63,7 @@ pub enum Origin {
 }
 
 /// A plugin folder, or why it doesn't read as one.
+#[derive(Clone)]
 pub struct Found {
     pub manifest: Manifest,
     pub origin: Origin,
@@ -598,11 +599,14 @@ pub fn kept(rel: &str) -> bool {
     if parts.iter().any(|d| skipped_dir_name(d)) {
         return false;
     }
-    let under = |dir: &str, ext: &str| parts.last() == Some(&dir) && name.ends_with(ext);
+    let is_icon = parts.first() == Some(&"icons") && parts.len() <= 3 && name.ends_with(".svg");
     is_script(name)
         || name == "plugin.toml"
         || name.ends_with(".json")
-        || under("icons", ".svg")
+        || name.ends_with(".html")
+        || name.ends_with(".css")
+        || name.ends_with(".wgsl")
+        || is_icon
 }
 
 /// Sanitizes and interns plugin `plugin`'s `icons/<name>.svg` files as its icons, replacing any
@@ -619,7 +623,8 @@ fn intern_icons_iter<'a>(
         .into_iter()
         .filter_map(|(path, svg)| {
             let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            (!name.is_empty() && !name.contains('/')).then_some((name, svg))
+            let segs = name.split('/').count();
+            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
         })
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
@@ -683,15 +688,7 @@ fn script_sources_with_extra_psbc<'a>(
     } else {
         entry
     };
-    let entry_is_ts =
-        entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
-    let keep_script = |p: &str| {
-        if entry_is_ts {
-            is_script(p)
-        } else {
-            p.ends_with(".js") || p.ends_with(".jsx")
-        }
-    };
+    let keep_script = is_script;
     let mut sources = files
         .filter(|(p, _)| {
             let skip_manifest = embedded && *p == MANIFEST_JSON;

@@ -472,6 +472,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     // Background work such as the standalone SSE stream reports failures only here; aborts come from close.
     client.onerror = (error) => {
       if (error.name === "AbortError") return
+      if (error.message.startsWith("Received a response for an unknown message ID:")) {
+        runFork(Effect.logDebug("unmatched MCP response", { server }))
+        return
+      }
       lastError = describe(error)
       runFork(Effect.logWarning("mcp transport error", { server, error: lastError }))
     }
@@ -651,6 +655,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         const transport = session.transport
         // Termination failures are logged below; onerror would report them a second time.
         client.onerror = undefined
+        // On disconnect the SDK detaches the transport, then calls onclose before rejecting pending requests.
+        // Their errors still need the cause, so clear it only when we initiate shutdown.
+        if (client.transport !== undefined) lastError = undefined
         if (transport?.sessionId !== undefined && !session.reported)
           yield* Effect.tryPromise({ try: () => transport.terminateSession(), catch: toError }).pipe(
             Effect.timeoutOrElse({

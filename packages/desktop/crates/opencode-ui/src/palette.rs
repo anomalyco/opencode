@@ -291,9 +291,14 @@ const MAX_THEME_CACHE: usize = 16;
 pub(crate) type ThemeKey = (usize, bool, bool);
 pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool, crate::field_selection::SelectionKey);
 pub(crate) type KitKey = (usize, u64, bool, bool, bool);
+pub(crate) type GenMap<K, V> = RefCell<(u64, HashMap<K, V>)>;
 
+// Thread-local L1 caches avoid locking `THEMED`/`KITS` on steady-state hits; `THEMED`/`KITS` stay
+// shared L2 caches for `warm_launch_theme` cross-thread warming and `themes::estimated_bytes`.
 thread_local! {
     pub(crate) static THEMES: RefCell<(u64, HashMap<ThemeKey, Theme>)> = RefCell::new((0, HashMap::new()));
+    pub(crate) static LOCAL_THEMED: GenMap<PalKey, Arc<Pal>> = RefCell::new((0, HashMap::new()));
+    pub(crate) static LOCAL_KITS: GenMap<KitKey, Arc<Kit>> = RefCell::new((0, HashMap::new()));
 }
 
 pub(crate) static PALS: [[[[crate::field_selection::PalSlot; 2]; 2]; 2]; 2] = [const { [const { [const { [const { crate::field_selection::PalSlot::new() }; 2] }; 2] }; 2] }; 2];
@@ -314,18 +319,25 @@ fn hex_or(h: &str, fallback: Color) -> Color {
     rune::color::hex(h).unwrap_or(fallback)
 }
 
-/// Drops cached non-default [`Pal`], [`Kit`], and current-thread [`Theme`] entries from
+fn prune_local<K: Eq + std::hash::Hash + 'static, V: 'static>(
+    local: &'static std::thread::LocalKey<GenMap<K, V>>, current: u64, shrink: bool, keep: impl Fn(&K) -> bool,
+) {
+    local.try_with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        if cache.0 != current { cache.0 = current; cache.1.clear(); } else { cache.1.retain(|k, _| keep(k)); }
+        if shrink { shrink_map_slack(&mut cache.1); }
+    }).ok();
+}
+
+/// Drops shared and current-thread non-default [`Pal`], [`Kit`], and [`Theme`] entries from
 /// superseded theme generations and releases inactive bundled theme JSON maps.
 pub(crate) fn prune_stale() {
     let current = crate::themes::generation();
     if let Some(lock) = THEMED.get() { lock_map(lock).retain(|k, _| k.1 == current); }
     if let Some(lock) = KITS.get() { lock_map(lock).retain(|k, _| k.1 == current); }
-    THEMES.with(|cell| {
-        if let Ok(mut cache) = cell.try_borrow_mut() && cache.0 != current {
-            cache.0 = current;
-            cache.1.clear();
-        }
-    });
+    prune_local(&LOCAL_THEMED, current, false, |_| true);
+    prune_local(&LOCAL_KITS, current, false, |_| true);
+    prune_local(&THEMES, current, false, |_| true);
     crate::themes::prune_except_active();
 }
 
@@ -338,32 +350,22 @@ fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
     }
 }
 
-/// Drops cached non-active [`Pal`], [`Kit`], and current-thread [`Theme`] entries at rest so
+fn prune_shared<K: Eq + std::hash::Hash, V>(slot: &OnceLock<Mutex<HashMap<K, V>>>, keep: impl Fn(&K) -> bool) {
+    if let Some(lock) = slot.get() { let mut map = lock_map(lock); map.retain(|k, _| keep(k)); shrink_map_slack(&mut map); }
+}
+
+/// Drops shared and current-thread non-active [`Pal`], [`Kit`], and [`Theme`] entries at rest so
 /// previewing themes in Settings does not pin stale palette/theme tables indefinitely.
 pub(crate) fn prune_inactive_on_rest() {
     let active = crate::themes::active();
     let current = crate::themes::generation();
-    if let Some(lock) = THEMED.get() {
-        let mut map = lock_map(lock);
-        map.retain(|k, _| k.0 == active && k.1 == current && crate::field_selection::is_current_selection(k.6, k.2));
-        shrink_map_slack(&mut map);
-    }
-    if let Some(lock) = KITS.get() {
-        let mut map = lock_map(lock);
-        map.retain(|k, _| k.0 == active && k.1 == current);
-        shrink_map_slack(&mut map);
-    }
-    THEMES.with(|cell| {
-        if let Ok(mut cache) = cell.try_borrow_mut() {
-            if cache.0 != current {
-                cache.0 = current;
-                cache.1.clear();
-            } else {
-                cache.1.retain(|k, _| k.0 == active);
-            }
-            shrink_map_slack(&mut cache.1);
-        }
-    });
+    let keep_pal = |k: &PalKey| k.0 == active && k.1 == current && crate::field_selection::is_current_selection(k.6, k.2);
+    let keep_kit = |k: &KitKey| k.0 == active && k.1 == current;
+    prune_shared(&THEMED, keep_pal);
+    prune_shared(&KITS, keep_kit);
+    prune_local(&LOCAL_THEMED, current, true, keep_pal);
+    prune_local(&LOCAL_KITS, current, true, keep_kit);
+    prune_local(&THEMES, current, true, |k| k.0 == active);
 }
 
 /// Token `name` of the active theme in this appearance (a Desktop CSS variable without its
@@ -576,13 +578,14 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
 
 pub trait Elevate {
     /// Lifts a surface by a back-to-front elevation (`[far, near, ring, top]`, e.g. `p.raised`,
-    /// `p.floating`, `p.overlay`), folding forward so ring and top edge paint over the drops.
+    /// `p.floating`, `p.overlay`), skipping blurred drops on settled software renderers.
     fn elevate(self, elevation: [Shadow; 4]) -> Self;
 }
 
 impl Elevate for El {
     fn elevate(self, elevation: [Shadow; 4]) -> El {
-        elevation.into_iter().fold(self, El::box_shadow)
+        let soft = crate::style::settled_software();
+        elevation.into_iter().filter(|s| !soft || s.blur <= 0.0).fold(self, El::box_shadow)
     }
 }
 
@@ -689,39 +692,44 @@ pub(crate) fn mix_lab(a: Color, b: Color, t: f32) -> Color {
     let [r, g, b2] = INV.map(|r| (r[0] * xyz[0] + r[1] * xyz[1] + r[2] * xyz[2]).clamp(0.0, 1.0));
     Color { r, g, b: b2, a: a.a + (b.a - a.a) * t }
 }
-fn cached_by_generation<K, V>(
-    slot: &'static OnceLock<Mutex<HashMap<K, Arc<V>>>>,
-    key: K,
-    generation: u64,
-    key_gen: impl Fn(&K) -> u64,
-    build: impl FnOnce() -> V,
-) -> Arc<V>
-where
-    K: Eq + std::hash::Hash,
-{
-    let cache = slot.get_or_init(|| Mutex::new(HashMap::new()));
-    {
-        let mut map = lock_map(cache);
-        if let Some(v) = map.get(&key) {
-            return Arc::clone(v);
-        }
+fn insert_bounded<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, Arc<V>>, key: K, value: &Arc<V>) {
+    if map.len() >= MAX_PALETTE_CACHE && !map.contains_key(&key) { map.clear(); }
+    map.insert(key, Arc::clone(value));
+}
+fn cached_by_generation<K: Copy + Eq + std::hash::Hash + 'static, V: 'static>(
+    local: &'static std::thread::LocalKey<GenMap<K, Arc<V>>>, slot: &'static OnceLock<Mutex<HashMap<K, Arc<V>>>>,
+    key: K, generation: u64, key_gen: impl Fn(&K) -> u64, build: impl FnOnce() -> V,
+) -> Arc<V> {
+    if let Some(hit) = local.try_with(|cell| {
+        let Ok(mut c) = cell.try_borrow_mut() else { return None };
+        if c.0 == generation { return c.1.get(&key).map(Arc::clone); }
+        if c.0 < generation { c.0 = generation; c.1.clear(); }
+        None
+    }).ok().flatten() { return hit; }
+    let shared = slot.get_or_init(|| Mutex::new(HashMap::new()));
+    let found = {
+        let mut map = lock_map(shared);
+        let hit = map.get(&key).map(Arc::clone);
+        if hit.is_none() { map.retain(|k, _| key_gen(k) == generation); }
+        hit
+    };
+    let value = if let Some(v) = found {
+        if crate::themes::generation() != generation { return v; }
+        v
+    } else {
+        let built = Arc::new(build());
+        if crate::themes::generation() != generation { return built; }
+        let mut map = lock_map(shared);
         map.retain(|k, _| key_gen(k) == generation);
-    }
-    let built = Arc::new(build());
-    let latest = crate::themes::generation();
-    if latest == generation {
-        crate::themes::ensure_rest_hook();
-        let mut map = lock_map(cache);
-        map.retain(|k, _| key_gen(k) == latest);
-        if let Some(existing) = map.get(&key) {
-            return Arc::clone(existing);
-        }
-        if map.len() >= MAX_PALETTE_CACHE {
-            map.clear();
-        }
-        map.insert(key, Arc::clone(&built));
-    }
-    built
+        if let Some(existing) = map.get(&key) { Arc::clone(existing) } else { insert_bounded(&mut map, key, &built); built }
+    };
+    crate::themes::ensure_rest_hook();
+    local.try_with(|cell| {
+        let Ok(mut c) = cell.try_borrow_mut() else { return };
+        if c.0 < generation { c.0 = generation; c.1.clear(); }
+        if c.0 == generation { insert_bounded(&mut c.1, key, &value); }
+    }).ok();
+    value
 }
 
 /// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
@@ -739,7 +747,7 @@ pub fn pal(dark: bool) -> Arc<Pal> {
     }
     let generation = crate::themes::generation();
     let key = (theme, generation, dark, srgb, raised, readable, active_sel.key());
-    cached_by_generation(&THEMED, key, generation, |k| k.1, || {
+    cached_by_generation(&LOCAL_THEMED, &THEMED, key, generation, |k| k.1, || {
         rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable, active_sel))
     })
 }
@@ -750,17 +758,11 @@ pub fn pal(dark: bool) -> Arc<Pal> {
 pub fn kit(p: &Pal) -> Arc<Kit> {
     let srgb = rune::theme::blends_srgb();
     if p.theme == 0 {
-        return Arc::clone(
-            DEFAULT_KITS[p.dark as usize][srgb as usize][p.readable as usize]
-                .get_or_init(|| Arc::new(kit_from(p))),
-        );
+        return Arc::clone(DEFAULT_KITS[p.dark as usize][srgb as usize][p.readable as usize].get_or_init(|| Arc::new(kit_from(p))));
     }
-    let current = crate::themes::generation();
-    if p.generation != current {
-        return Arc::new(kit_from(p));
-    }
+    if p.generation != crate::themes::generation() { return Arc::new(kit_from(p)); }
     let key = (p.theme, p.generation, p.dark, srgb, p.readable);
-    cached_by_generation(&KITS, key, p.generation, |k| k.1, || kit_from(p))
+    cached_by_generation(&LOCAL_KITS, &KITS, key, p.generation, |k| k.1, || kit_from(p))
 }
 
 /// The timeline's and Settings' scroll bar thumb, as OpenCode Desktop's ScrollView draws it

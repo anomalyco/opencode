@@ -114,6 +114,7 @@ const TABLE: &[Entry] = &[
     cmd(Bind::SettingsWindow, Phase::AfterPlugins, true),
     cmd(Bind::Settings, Phase::AfterPlugins, true),
     cmd(Bind::TabReopen, Phase::AfterPlugins, true),
+    cmd(Bind::TabClosedSearch, Phase::AfterPlugins, true),
     direct(Bind::TabNew, Phase::AfterPlugins, true, |s, tx| {
         s.new_session(tx);
         true
@@ -128,8 +129,8 @@ const TABLE: &[Entry] = &[
         s.close_session_tab_key(tx);
         true
     }),
-    // Archive session, which toggles (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
-    // A held key's repeats archive nothing: each would archive the session the last one opened.
+    // Hide until reply, where Desktop archives (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).
+    // A held key's repeats hide nothing: each would hide the session the last one opened.
     direct(Bind::ArchiveSession, Phase::AfterPlugins, true, |s, tx| {
         tx.key_repeat() || crate::commands::run_bind(s, Bind::ArchiveSession, tx)
     }),
@@ -173,9 +174,11 @@ const TABLE: &[Entry] = &[
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
     // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
     direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
-    // The former Home shortcut opens session search.
+    // Toggles Home, focusing its search on the way in.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
-        s.open_session_search(tx);
+        if s.toggle_home(tx) {
+            s.focus_home_search(tx);
+        }
         true
     }),
     direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),

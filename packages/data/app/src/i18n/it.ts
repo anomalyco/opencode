@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Nessun dato di fidelizzazione",
   "home.noRetentionDescription": "La fidelizzazione appare quando è disponibile una settimana di ritorno completa.",
   "home.comparisonsTitle": "Confronti tra modelli",
-  "home.comparisonsDescription": "Coppie di modelli popolari in classifica.",
+  "home.comparisonsDescription": "In base all’uso di tutti i prodotti OpenCode.",
   "table.rank": "Posizione",
   "newModels.releasedBy": "{{author}}, rilasciato il {{date}}",
   "newModels.released": "Rilasciato il {{date}}",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, fidelizzazione settimanale del {{rate}}, {{users}} settimane-utente idonee",
   "compare.detail.topTwo": "I primi due per utilizzo recente",
   "compare.detail.leaderChallenger": "Leader vs. sfidante",
-  "compare.detail.adjacent": "Coppia adiacente in classifica",
+  "compare.detail.adjacent": "Secondo contro terzo",
   "compare.detail.topAlternative": "Alternativa al modello principale",
   "lab.title": "Utilizzo e classifiche dei modelli IA {{lab}} | OpenCode Data",
   "lab.description":

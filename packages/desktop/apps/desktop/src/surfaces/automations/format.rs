@@ -60,8 +60,14 @@ pub fn trigger_label(row: &AutomationInfo) -> String {
 }
 
 /// During approval the automation has no persisted record or calculated next run yet.
+/// Includes non-empty event filter arguments inline so approval does not require hover.
 pub fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
-    format_trigger(trigger, None)
+    let label = format_trigger(trigger, None);
+    if let AutomationTrigger::Event { args: Some(args), .. } = trigger && !args.is_empty() {
+        let detail = args.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
+        return format!("{label} ({detail})");
+    }
+    label
 }
 
 fn format_trigger(trigger: &AutomationTrigger, row: Option<&AutomationInfo>) -> String {
@@ -568,6 +574,17 @@ fn system_matches_fixed_offset(offset: i32, ref_ms: i64) -> bool {
     let jan_ms = date::days_from_civil(year, 1, 1) * 86_400_000;
     let jul_ms = date::days_from_civil(year, 7, 1) * 86_400_000;
     rune::LocalTime::at(jan_ms).offset == offset && rune::LocalTime::at(jul_ms).offset == offset
+}
+
+/// Snapshot of the OS time zone's UTC offsets (seconds east of UTC) at `now_ms`, Jan 1, and
+/// Jul 1 of that year so cached schedule labels and search text invalidate when the time zone
+/// changes (including zones sharing the current offset, matching [`system_matches_fixed_offset`]).
+pub(super) fn local_tz_offsets(now_ms: i64) -> (i32, i32, i32) {
+    let local = rune::LocalTime::at(now_ms);
+    let year = if (1970..=2100).contains(&local.year) { local.year } else { 2026 };
+    let jan_ms = date::days_from_civil(year, 1, 1) * 86_400_000;
+    let jul_ms = date::days_from_civil(year, 7, 1) * 86_400_000;
+    (local.offset, rune::LocalTime::at(jan_ms).offset, rune::LocalTime::at(jul_ms).offset)
 }
 
 fn local_tz_name() -> Option<&'static str> {

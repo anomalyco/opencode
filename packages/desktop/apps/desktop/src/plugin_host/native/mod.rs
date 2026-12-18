@@ -58,11 +58,14 @@ pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
         terminal::ime(app, ime)
             || embeds::on_ime(app, ime)
             || crate::surfaces::files::pdf::on_ime(app, ime)
+            || crate::surfaces::mcp_apps::on_ime(app, ime)
             || browser::ime(app, ime)
     }
     #[cfg(target_arch = "wasm32")]
     {
-        terminal::ime(app, ime) || crate::surfaces::files::pdf::on_ime(app, ime)
+        terminal::ime(app, ime)
+            || crate::surfaces::files::pdf::on_ime(app, ime)
+            || crate::surfaces::mcp_apps::on_ime(app, ime)
     }
 }
 

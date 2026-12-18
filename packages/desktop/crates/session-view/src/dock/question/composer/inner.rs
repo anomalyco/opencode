@@ -3,10 +3,10 @@
 
 use rune::{Anim, Color, Curve, Easing, El, Key, KeyEvent, Spring, col, row, text};
 
-use super::super::classic::{
+use super::super::shared::{
     OptionContent, QUESTION, attach_option_content, details_scroll, prompt_text,
 };
-use super::super::{Enter, Problem, SubmitKey, digit_option, enter, focus_in_options, submit_keys};
+use super::super::{Enter, Problem, digit_option, enter, focus_in_options, submit_keys};
 use super::{FOOTER_H, answer_label};
 use crate::dock::{Variant, button, flat};
 use crate::focus::FocusExt;
@@ -62,16 +62,19 @@ pub(super) fn build_options_list(
     wire_option: &dyn Fn(El, usize) -> El,
 ) -> El {
     let n = params.list.len();
-    let mut answers = wire_list(
-        col()
-            .key(format!("q-options-{}", params.tab))
-            .w_full()
-            .gap(1.0)
-            .role("listbox")
-            .label(params.text_of.to_owned())
-            .focusable(params.live)
-            .no_focus_ring(),
-    );
+    let mut list_el = col()
+        .key(format!("q-options-{}", params.tab))
+        .w_full()
+        .gap(1.0)
+        .role("listbox")
+        .label(params.text_of.to_owned())
+        .multiselectable(params.multi)
+        .focusable(params.live)
+        .no_focus_ring();
+    if let Some(idx) = params.active {
+        list_el = list_el.active_descendant(format!("q-opt-{idx}"));
+    }
+    let mut answers = wire_list(list_el);
     for (i, (value, label, desc)) in params.list.iter().enumerate() {
         let picked = params.picks.contains(value);
         let prev_picked = i > 0 && params.picks.contains(&params.list[i - 1].0);
@@ -194,7 +197,7 @@ pub(super) fn custom_mark_face(
         .opacity_motion(ease)
         .focus_default(p)
         .preserve_focus_on_press(true)
-        .child(super::super::classic::mark(
+        .child(super::super::shared::mark(
             p,
             multi,
             custom_chosen,
@@ -246,7 +249,7 @@ pub(super) fn advance_button_face(p: &Pal, last: bool, live: bool) -> El {
     );
     if live {
         b.help(advance_label)
-            .help_keys(submit_keys(SubmitKey::Enter))
+            .help_keys(submit_keys())
             .help_above()
     } else {
         b
@@ -388,7 +391,7 @@ pub(super) fn classify_option_key(
             None => OptionKeyAction::JumpToField,
         };
     }
-    let enter_kind = enter(ev, SubmitKey::Enter);
+    let enter_kind = enter(ev);
     if enter_kind == Some(Enter::Submit) {
         return OptionKeyAction::Submit;
     }

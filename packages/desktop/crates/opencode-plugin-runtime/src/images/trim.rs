@@ -278,6 +278,10 @@ impl Images {
                 }
             }
         }
+        total = total.saturating_add(self.pending_surface_decodes.capacity().saturating_mul(size_of::<super::surface::PendingSurfaceDecode>()));
+        for p in &self.pending_surface_decodes {
+            total = total.saturating_add(p.plugin.capacity()).saturating_add(p.byte_len);
+        }
         total
     }
 

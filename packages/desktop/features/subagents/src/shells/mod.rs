@@ -29,7 +29,7 @@ use crate::jobs;
 use crate::shells::follow::Followers;
 use crate::shells::tail::{TailEffect, TailEvent};
 use crate::shells::wake::WakeState;
-use crate::{SubagentsHost, running_subagents};
+use crate::{SubagentsHost, cache::running_subagents_rc};
 
 /// A running shell the server lists (`ShellInfo`).
 #[derive(Clone, Debug, PartialEq)]
@@ -231,7 +231,7 @@ pub fn work(host: &dyn SubagentsHost) -> Work {
     let Some(id) = host.active_session_id() else { return Work::default() };
     Work {
         enabled: host.background_activity_enabled(),
-        subagents: running_subagents(host, id).into_iter().map(|r| r.session).collect(),
+        subagents: running_subagents_rc(host, id).iter().map(|r| r.session.clone()).collect(),
         jobs: jobs::scripts(host, id).into_iter().map(|s| s.id).chain(jobs::media(host, id).into_iter().map(|m| m.id)).collect(),
         shells: running_for(host, id).into_iter().map(|sh| sh.id.clone()).collect(),
     }
@@ -408,16 +408,35 @@ pub fn sync_capsule(host: &dyn SubagentsHost, active_session: Option<&str>) -> b
 
 fn work_stamp_parts(host: &dyn SubagentsHost) -> Option<WorkStampVersions> {
     let (sv, rv, iv) = (host.shells_version()?, host.running_sessions_version()?, host.session_infos_version()?);
+    let host_id = host.host_cache_id();
     let matches_route = host.active_route_matches_server();
     let active = if matches_route { host.active_session_id() } else { None };
     let scope = host.server_scope();
     let sh = host.shells();
-    let has_bg = sh.has_running_work() || active.is_some_and(|id| {
-        sh.running_scoped().any(|(s, r)| r.session == id && host.same_server_scope(s, scope))
-            || jobs::owned_by(host, id).next().is_some()
-    });
-    let tv = match (has_bg, active) { (true, Some(s)) => Some(host.transcript_tools_version(s)?), _ => None };
-    Some((host.host_cache_id(), host.background_activity_enabled(), matches_route, sv, rv, iv, tv))
+    let tv = match active {
+        Some(id) => {
+            // `has_bg` depends on `sh.{work,running,jobs}` (`sv`), session lineage (`iv`),
+            // `scope`, and `id`; `same_server_scope` is pure equality on native, while on
+            // `wasm32` it reads mutable peer mappings/listings, so skip caching there.
+            let cached = if cfg!(not(target_arch = "wasm32")) {
+                sh.work_stamp.borrow().as_ref().and_then(|s| {
+                    (s.versions.0 == host_id && s.versions.2 && s.versions.3 == sv && s.versions.5 == iv
+                        && s.scope == scope && s.session.as_deref() == Some(id))
+                        .then_some(s.versions.6.is_some())
+                })
+            } else {
+                None
+            };
+            let has_bg = cached.unwrap_or_else(|| {
+                sh.has_running_work()
+                    || sh.running_scoped().any(|(s, r)| r.session == id && host.same_server_scope(s, scope))
+                    || jobs::owned_by(host, id).next().is_some()
+            });
+            if has_bg { Some(host.transcript_tools_version(id)?) } else { None }
+        }
+        None => None,
+    };
+    Some((host_id, host.background_activity_enabled(), matches_route, sv, rv, iv, tv))
 }
 
 fn follow_stamp_parts(host: &dyn SubagentsHost) -> Option<FollowStampVersions> {
@@ -453,42 +472,46 @@ fn store_stamp<V>(host: &dyn SubagentsHost, slot: fn(&Shells) -> &RefCell<Option
 pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
     let was_open = host.shells().activity.is_open();
     let (mut changed, mut activity_changed) = (false, false);
-    let now = host.now_ms();
+    let mut now = None;
     // Every poll comes here: the shells are written only when a timer is due, the work changed,
     // a followed shell shows or one stops showing, or the clock passes a second.
-    if host.shells().timers.iter().any(|(at, _)| *at <= now) {
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= now);
-        host.shells_mut().timers = later;
-        for (_, d) in due {
-            let ev = match d {
-                Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),
-                Due::Machine { attempt, timer: Timer::Ending } => Some(Event::EndedTimedOut { attempt, now }),
-                Due::TailWait { scope, panel_attempt, attempt } => {
-                    if host.same_server_scope(&scope, host.server_scope())
-                        && host.shells().activity.panel_attempt == panel_attempt
-                        && host.same_server_scope(&host.shells().activity.panel_scope, &scope)
-                    {
-                        Some(Event::Tail { scope, panel_attempt, event: TailEvent::WaitElapsed { attempt } })
-                    } else {
+    if !host.shells().timers.is_empty() {
+        let t = host.now_ms();
+        now = Some(t);
+        if host.shells().timers.iter().any(|(at, _)| *at <= t) {
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut host.shells_mut().timers).into_iter().partition(|(at, _)| *at <= t);
+            host.shells_mut().timers = later;
+            for (_, d) in due {
+                let ev = match d {
+                    Due::Machine { attempt, timer: Timer::Stopping } => Some(Event::StopTimedOut { attempt }),
+                    Due::Machine { attempt, timer: Timer::Ending } => Some(Event::EndedTimedOut { attempt, now: t }),
+                    Due::TailWait { scope, panel_attempt, attempt } => {
+                        if host.same_server_scope(&scope, host.server_scope())
+                            && host.shells().activity.panel_attempt == panel_attempt
+                            && host.same_server_scope(&host.shells().activity.panel_scope, &scope)
+                        {
+                            Some(Event::Tail { scope, panel_attempt, event: TailEvent::WaitElapsed { attempt } })
+                        } else {
+                            None
+                        }
+                    }
+                    Due::FollowWait { scope, id, generation, attempt } => {
+                        if host.same_server_scope(&scope, host.server_scope()) {
+                            let effects = host.shells_mut().follow.elapsed(&scope, &id, generation, attempt);
+                            run_follow(host, effects);
+                        }
                         None
                     }
+                };
+                if let Some(ev) = ev {
+                    let prev = host.shells().activity.clone();
+                    dispatch(host, ev);
+                    activity_changed |= host.shells().activity != prev;
                 }
-                Due::FollowWait { scope, id, generation, attempt } => {
-                    if host.same_server_scope(&scope, host.server_scope()) {
-                        let effects = host.shells_mut().follow.elapsed(&scope, &id, generation, attempt);
-                        run_follow(host, effects);
-                    }
-                    None
-                }
-            };
-            if let Some(ev) = ev {
-                let prev = host.shells().activity.clone();
-                dispatch(host, ev);
-                activity_changed |= host.shells().activity != prev;
             }
         }
     }
-    let work_v = work_stamp_parts(host);
+    let mut work_v = work_stamp_parts(host);
     if !stamp_matches(host, |s| &s.work_stamp, work_v) {
         let current_work = work(host);
         let scope = host.server_scope().to_owned();
@@ -496,10 +519,11 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
             && !host.same_server_scope(&host.shells().activity.panel_scope, &scope);
         if current_work != host.shells().work || scope_changed {
             let prev = host.shells().activity.clone();
-            dispatch_with_work(host, Event::WorkSynced { scope, now }, current_work);
+            let t = *now.get_or_insert_with(|| host.now_ms());
+            dispatch_with_work(host, Event::WorkSynced { scope, now: t }, current_work);
             activity_changed |= host.shells().activity != prev;
+            work_v = work_stamp_parts(host);
         }
-        let work_v = work_stamp_parts(host);
         store_stamp(host, |s| &s.work_stamp, work_v);
     }
     let follow_v = follow_stamp_parts(host);

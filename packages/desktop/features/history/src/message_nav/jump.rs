@@ -199,13 +199,13 @@ fn load_history(host: &mut dyn MessageNavHost, attempt: u32, tx: &mut Tx) {
 }
 
 /// Executes [`HistoryRequest`] off the UI thread against the live [`Server`].
-pub fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
+pub async fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
     let attachment = opencode_i18n::t!("common.attachment");
     HistoryReply {
         server: request.server.clone(),
         session: request.session.clone(),
         attempt: request.attempt,
-        result: history(server, &request.session, attachment),
+        result: history(server, &request.session, attachment).await,
     }
 }
 
@@ -236,11 +236,11 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
     };
     let sid = open.session.as_str();
     let mut all: Vec<Prompt> = host.jump().machine.history().to_vec();
-    let shown = super::prompt_ids(host, sid);
+    let shown = super::prompt_list(host, sid);
     if let Some(t) = host.transcript(sid) {
         for m in &t.messages {
             if let Message::User { id, text } = m
-                && shown.contains(id)
+                && shown.iter().any(|(s, _)| s == id)
             {
                 let p = Prompt { id: id.clone(), text: text.as_cow().into_owned(), created: created(id) };
                 match all.iter_mut().find(|x| x.id == *id) {
@@ -354,30 +354,33 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !host.jump().open() || host.jump().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
+    if ev.key == Key::Escape {
+        tx.instant();
+        close(host, true);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if host.jump().machine.opening() {
+            return true;
         }
+        tx.instant();
+        let list = rows(host);
+        if !list.is_empty() {
+            let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].prompt.id.clone();
+            if next == 0 {
+                tx.scroll_to_y("jump-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
+            }
+            host.jump_mut().set_active(Some(id));
+        }
+        return true;
+    }
+    match ev.key {
         // While a prompt opens the list holds still (`disabled={props.opening}`).
         Key::Down | Key::Up | Key::Enter if host.jump().machine.opening() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = rows(host);
-            if !list.is_empty() {
-                let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].prompt.id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("jump-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
-                }
-                host.jump_mut().set_active(Some(id));
-            }
-            true
-        }
         Key::Enter if !ev.mods.shift => {
             let list = rows(host);
             let chosen = host
@@ -408,7 +411,7 @@ fn created(id: &str) -> i64 {
 
 /// Every sent prompt of session `sid`, 200 a page (`loadHistory`): its words, then its files,
 /// agents and skills that aren't mentions in them.
-pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
+pub async fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursor_retried = false;
@@ -418,6 +421,7 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
         // with `experimental-media-uri` so large attachments stay refs).
         let page = match server
             .read_media_refs_within(&format!("/api/session/{sid}/message?type=user&limit=200{after}"), Duration::from_secs(30))
+            .await
         {
             Ok(page) => page,
             Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
@@ -500,10 +504,8 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         State::Opening { attempt, target, due, .. } => (*attempt, target.clone(), *due),
         _ => return false,
     };
-    let shown = super::prompt_ids(host, &sid).contains(&target);
-    let held = host
-        .transcript(&sid)
-        .is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id, .. } if *id == target)));
+    let shown = super::has_prompt(host, &sid, &target);
+    let held = !shown && host.transcript(&sid).is_some_and(|t| super::is_hot_user(t, &target));
     let event = if shown {
         Event::Opened { attempt }
     } else if held || host.clock() >= due || host.all_pages_loaded(&sid) {

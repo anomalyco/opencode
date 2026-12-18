@@ -26,6 +26,12 @@ pub(crate) enum Failure {
     Outdated,
 }
 
+impl Failure {
+    pub(crate) const fn is_retryable(self) -> bool {
+        matches!(self, Self::Disconnected | Self::Failed)
+    }
+}
+
 /// Input and a wish for control held until the pane has a size.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Held {
