@@ -169,9 +169,9 @@ struct PromptFieldSpec<'a> {
 fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
     let mut prompt = prompt_dir(crate::style::field(spec.edit, spec.prompt_font), spec.shell)
         .key("prompt")
+        .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .landmark_entry();
     if spec.assistive {
-        prompt = prompt.label_static(opencode_i18n::t!("ui.promptInput.label"));
         if !spec.shell {
             prompt = prompt
                 .role("combobox")
