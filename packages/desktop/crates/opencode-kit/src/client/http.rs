@@ -49,7 +49,7 @@ fn inline_limit(path: &str) -> u64 {
 
 /// How long an idle kept-alive connection is reused: under the server's own keep-alive (5 s), so
 /// a reused connection is never one the server has already closed.
-const IDLE_REUSE: Duration = Duration::from_secs(4);
+pub(crate) const IDLE_REUSE: Duration = Duration::from_secs(4);
 
 /// Maximum idle kept-alive connections retained per [`Server`] agent (vs `ureq`'s `10` total /
 /// `3` per host defaults). Each server targets a single host and streams events over a separate
