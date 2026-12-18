@@ -9,6 +9,7 @@ mod evict;
 use opencode_kit::client::{Request, Server};
 use rune::Tx;
 use rune::time::Instant;
+use rustc_hash::FxHashSet;
 use serde_json::Value;
 
 use crate::{App, Route, Source, session_pages};
@@ -703,20 +704,25 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
     missing.dedup();
     // Restored subagent, archived Inbox, or older routed session outside the active-root index:
     // verify via `Lookup` so valid sessions load metadata/ancestors and 404s fall back to Home.
-    let routed_lookup = match &*s.route {
+    let ordered_tabs = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv);
+    let routed_candidate = match &*s.route {
         Route::Session { id, server }
             if *server == active_srv
-                && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == *id)
-                && !s.sessions.iter().any(|x| x.id == *id) =>
+                && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == *id) =>
         {
-            Some(id.clone())
+            Some(id.as_str())
         }
         _ => None,
     };
-    let missing_tabs: Vec<String> = crate::shell::tab_hibernate::ordered_tabs(s, &active_srv)
-        .into_iter()
-        .filter(|id| !s.sessions.iter().any(|x| x.id == *id))
-        .collect();
+    let (routed_lookup, missing_tabs): (Option<String>, Vec<String>) =
+        if routed_candidate.is_none() && ordered_tabs.is_empty() {
+            (None, Vec::new())
+        } else {
+            let known: FxHashSet<&str> = s.sessions.iter().map(|x| x.id.as_str()).collect();
+            let routed_lookup = routed_candidate.filter(|&id| !known.contains(id)).map(str::to_owned);
+            let missing_tabs = ordered_tabs.into_iter().filter(|id| !known.contains(id.as_str())).collect();
+            (routed_lookup, missing_tabs)
+        };
     s.set_media_fetch();
     if crate::windows::peer::is_unjoined(s) {
         s.clear_inbox_list_reads();
