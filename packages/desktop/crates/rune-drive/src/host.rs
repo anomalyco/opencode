@@ -16,6 +16,7 @@ use crate::manifest::Manifest;
 use crate::keys;
 use crate::protocol::{Button, Direction, Mouse, MouseAction, Request};
 use crate::server::{self, Msg};
+use crate::video::Recorder;
 
 /// Points a scroll step moves, as one wheel notch.
 const SCROLL_STEP: f32 = 40.0;
@@ -74,7 +75,15 @@ impl Drive {
     /// `App::on_ready`), then a frame for every wake, timer, animation step and request. Each turn
     /// (the frames and requests between two sleeps) runs inside `scope`.
     pub fn run<S: 'static>(self, mut rt: Runtime<S>, scope: TurnScope<S>, ready: impl FnOnce(&mut Runtime<S>)) {
-        let mut host = Host { size: self.manifest.size, scale: self.manifest.scale, pixels: None, last: Instant::now() };
+        let recording = self.manifest.recording.clone().map(|recording| Recorder::new(&recording));
+        let mut host = Host {
+            size: self.manifest.size,
+            scale: self.manifest.scale,
+            pixels: None,
+            last: Instant::now(),
+            recorder: recording,
+            record_error: None,
+        };
         (scope.enter)(&mut rt.state);
         host.frame(&mut rt);
         ready(&mut rt);
@@ -98,6 +107,8 @@ struct Host {
     scale: f32,
     pixels: Option<Pixels>,
     last: Instant,
+    recorder: Option<Recorder>,
+    record_error: Option<String>,
 }
 
 impl Host {
@@ -151,6 +162,52 @@ impl Host {
         }
         drop(rt.take_url_scheme_requests());
         drop(rt.take_path_requests());
+        self.record_frame(rt);
+    }
+
+    /// Renders the frame offscreen when a recording is configured, sharing `pixels` with
+    /// `ui.captureImage`. Only called from `frame`, so an idle app records nothing.
+    fn record_frame<S: 'static>(&mut self, rt: &mut Runtime<S>) {
+        let Some(recorder) = self.recorder.as_ref() else { return };
+        if self.record_error.is_some() {
+            return;
+        }
+        let elapsed_ms = recorder.elapsed_ms();
+        match self.render_frame(rt) {
+            Ok((width, height, rgba)) => {
+                if let Some(recorder) = self.recorder.as_mut() {
+                    recorder.frame(elapsed_ms, width, height, rgba);
+                }
+            }
+            Err(error) => {
+                let message = format!("video recording: {error}");
+                std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rune-drive: {message}\n")).ok();
+                self.record_error = Some(message);
+            }
+        }
+    }
+
+    fn render_frame<S: 'static>(&mut self, rt: &mut Runtime<S>) -> Result<(u32, u32, Vec<u8>), String> {
+        if self.pixels.is_none() {
+            self.pixels = Some(Pixels::new()?);
+        }
+        let Some(pixels) = self.pixels.as_mut() else { return Err("no GPU".into()) };
+        pixels.render_rgba(rt, self.size, self.scale)
+    }
+
+    /// `ui.recording.finish`: renders one final frame at the current time and closes the MP4.
+    fn finish_recording<S: 'static>(&mut self, rt: &mut Runtime<S>) -> Result<Value, String> {
+        if self.recorder.is_none() {
+            return Err("UI recording is not available".into());
+        }
+        if let Some(error) = self.record_error.as_ref() {
+            return Err(error.clone());
+        }
+        let elapsed_ms = self.recorder.as_ref().map_or(0, Recorder::elapsed_ms);
+        let (width, height, rgba) = self.render_frame(rt)?;
+        let Some(recorder) = self.recorder.as_mut() else { return Err("UI recording is not available".into()) };
+        let path = recorder.finish(elapsed_ms, width, height, rgba)?;
+        Ok(json!({ "path": path }))
     }
 
     fn answer<S: 'static>(&mut self, rt: &mut Runtime<S>, request: &Request) -> Result<Value, String> {
@@ -166,6 +223,7 @@ impl Host {
                 let Some(pixels) = self.pixels.as_mut() else { return Err("no GPU".into()) };
                 return pixels.capture(rt, self.size, self.scale);
             }
+            Request::FinishRecording => return self.finish_recording(rt),
             Request::Handshake(_) => return Err("simulation.handshake is answered by the endpoint".into()),
             Request::Type(text) => text.chars().for_each(|c| rt.key(keys::text(c))),
             Request::Press(key, modifiers) => rt.key(keys::press(key, *modifiers)?),
