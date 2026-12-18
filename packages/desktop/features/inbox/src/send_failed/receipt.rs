@@ -99,11 +99,19 @@ impl super::Log {
         use std::sync::Arc;
         let mut total = self.sent.capacity().saturating_mul(size_of::<super::Sent>())
             .saturating_add(
+                self.index
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<usize>() + 1),
+            )
+            .saturating_add(
                 self.checks
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<super::ReceiptCheck>() + 1),
             )
             .saturating_add(self.restores.capacity().saturating_mul(size_of::<Arc<crate::queue::restore::RestoreFence>>()));
+        for k in self.index.keys() {
+            total = total.saturating_add(k.capacity());
+        }
         for k in self.checks.keys() {
             total = total.saturating_add(k.capacity());
         }
