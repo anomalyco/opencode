@@ -29,7 +29,7 @@ pub fn suggest_search<H: MentionsHost + 'static>(p: &Pal, edit: &TextEdit, label
 
 /// Merges `incoming` sessions into `into` in place, replacing matching ids.
 pub fn upsert_sessions(into: &mut Vec<SessionInfo>, incoming: Vec<SessionInfo>) {
-    upsert_latest(into, incoming, |a, b| a.id == b.id, |s| s.updated);
+    upsert_latest(into, incoming, |s| s.id.clone(), |s| s.updated);
 }
 
 /// One popover's keys and wording.

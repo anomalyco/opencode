@@ -43,7 +43,7 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
             Ok(sessions) => {
                 if current && !sessions.is_empty() {
                     let sw = host.switcher_mut();
-                    upsert_latest(&mut sw.loaded, sessions, |a, b| a.id == b.id, |s| s.updated);
+                    upsert_latest(&mut sw.loaded, sessions, |s| s.id.clone(), |s| s.updated);
                     sw.loaded_rev = sw.loaded_rev.wrapping_add(1);
                 }
                 search::Event::Answered { attempt: reply.attempt, items: Vec::new() }
