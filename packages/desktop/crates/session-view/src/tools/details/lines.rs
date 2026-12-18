@@ -251,6 +251,20 @@ impl PreparedLines {
         self.row_count
     }
 
+    /// Approximate heap bytes retained by this zone, skipping `self.raw` when it aliases
+    /// `shared_raw` and reading `self.paint` via `OnceCell::get` without triggering lexing.
+    /// `Side`'s `Rc<[Highlight]>` may be shared with `Highlighter::builtin()`, whose internal
+    /// cache has no separate `rune.*` breakdown row, so it is counted here once populated.
+    pub(super) fn heap_bytes(&self, shared_raw: Option<&Rc<str>>) -> usize {
+        let raw = if shared_raw.is_some_and(|other| Rc::ptr_eq(&self.raw, other)) { 0 } else { self.raw.len() };
+        let vrows = self.vrows.as_ref().map_or(0, |vr| vr.len().saturating_mul(std::mem::size_of::<VisualRow>()));
+        let paint = self
+            .paint
+            .get()
+            .map_or(0, |side| side.0.len().saturating_mul(std::mem::size_of::<rune_kit::syntax::Highlight>()));
+        raw.saturating_add(vrows).saturating_add(paint)
+    }
+
     fn paint_for(&self, lang: &'static str, limit: usize) -> (Side, usize) {
         let side = self.paint.get_or_init(|| highlight_prefix(&self.raw, lang, limit));
         (side.clone(), limit)
