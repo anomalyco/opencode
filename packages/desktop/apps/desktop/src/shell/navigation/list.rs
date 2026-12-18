@@ -218,21 +218,32 @@ pub fn view(s: &App, p: &Pal) -> El {
     let settings = &s.settings.new_navigation;
     let shown = Shown::of(settings, input.servers.len());
 
+    // Keep the tracked route reads outside `rune::memo` so `sidebar-list` stays subscribed to
+    // selection changes (`navigation/mod.rs`), while reusing the static action buttons across
+    // session switches when `home_active` and `auto_active` stay unchanged.
     let auto_active = *s.route == Route::Automations && !s.settings_open();
-    let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
-    let home = action_btn(p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), s.home_shown());
-    let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false);
-    let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
-    let actions = col()
-        .key("nav-sessions-actions")
-        .w_full()
-        .gap(3.0)
-        .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
-        .child(home.on_press(|s: &mut App, tx: &mut Tx| {
-            s.toggle_home(tx);
-        }))
-        .child(search.on_press(App::open_session_search))
-        .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)));
+    let home_active = s.home_shown();
+    let actions_ver = (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        home_active,
+        auto_active,
+    );
+    let actions = rune::memo("nav-sessions-actions", actions_ver, || {
+        let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
+        let home = action_btn(p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), home_active);
+        let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false);
+        let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
+        col()
+            .w_full()
+            .gap(3.0)
+            .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
+            .child(home.on_press(|s: &mut App, tx: &mut Tx| {
+                s.toggle_home(tx);
+            }))
+            .child(search.on_press(App::open_session_search))
+            .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
+    });
 
     let shelf_idx = settings.running_tray().then_some(list_view.shelf_idx).flatten();
     let (lines, version) = if settings.running_tray() {
@@ -293,7 +304,8 @@ pub fn view(s: &App, p: &Pal) -> El {
                             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
                             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                             let (row, pos, size) = (&section.rows[row_idx], pos as usize, size as usize);
-                            render_row(s, &pal, row, next_depth, pos, size, shown, &built_input.servers, under_project, under_server, &built_actions, !built_view.relocated.contains(row.uid()))
+                            let selected = built_input.selected.as_deref() == Some(row.selection_key());
+                            render_row(s, &pal, row, selected, next_depth, pos, size, shown, &built_input.servers, under_project, under_server, &built_actions, !built_view.relocated.contains(row.uid()))
                         }
                     };
                     let wrap = el().w_full().pt(above).child(child).focus_return("nav-sessions-panes");
@@ -343,7 +355,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .pb(10.0)
             .child(render_section_header(s, p, sec, false));
         if !sec.rows.is_empty() {
-            let rows = render_section_rows(s, p, sec, shown, &input.servers, &settings.row_actions, &list_view.relocated);
+            let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions, &list_view.relocated);
             tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
                 col().w_full().shrink().min_h(0.0).pl(INSET_START).pr(INSET_END + GAP_ROOM),
                 rows,

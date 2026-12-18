@@ -256,35 +256,56 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
 
     let open = rune::Tracked::untracked(&s.plugins).overlay.popover_open("details", "main");
     let lang = opencode_i18n::locale().id();
-    let title = plugin_message(s, "details", lang, "title", "Session details");
-    let tooltip = plugin_message(s, "details", lang, "tooltip", "Session details");
-    let keys = details_keycaps(s);
+    let (details_bind_found, details_bind_hash) =
+        with_header_plugins(s, |e| (e.details_bind_found, e.details_bind_hash));
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.forced),
+        lang,
+        open,
+        crate::keymap::overrides::version(),
+        details_bind_found,
+        details_bind_hash,
+        crate::plugin_host::contrib::epoch(),
+        crate::plugin_host::scope_epoch(crate::plugin_host::SurfaceScope::Header),
+        rune::Tracked::untracked(&s.plugins).half("details").map(|h| h.epoch.get()),
+    );
+    let key_owned;
+    let region_key = if scope.is_empty() {
+        "details-trigger"
+    } else {
+        key_owned = scoped(scope, "details-trigger");
+        key_owned.as_str()
+    };
+    Some(rune::region_with(region_key, inputs, || {
+        let title = plugin_message(s, "details", lang, "title", "Session details");
+        let tooltip = plugin_message(s, "details", lang, "tooltip", "Session details");
+        let keys = details_keycaps(s);
 
-    let mut btn = row()
-        .key(scoped(scope, "details-trigger"))
-        .role("button")
-        .label(title.as_ref())
-        .help(tooltip.into_owned())
-        .size(28.0, 28.0)
-        .center()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            commands::run_command(s, "details.toggle", tx);
-        })
-        .child(
-            icon(plugin_icons::resolve("details", "window-analytics"), 16.0)
-                .color(if open { p.icon } else { p.icon_muted }),
-        );
-    if !keys.is_empty() {
-        btn = btn.help_keys(keys);
-    }
-    if open {
-        btn = btn.fill(p.pressed);
-    }
-    Some(btn)
+        let mut btn = row()
+            .role("button")
+            .label(title.as_ref())
+            .help(tooltip.into_owned())
+            .size(28.0, 28.0)
+            .center()
+            .radius(6.0)
+            .hover(p.hover)
+            .press(p.pressed)
+            .hover_motion(INSTANT, INSTANT)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                commands::run_command(s, "details.toggle", tx);
+            })
+            .child(
+                icon(plugin_icons::resolve("details", "window-analytics"), 16.0)
+                    .color(if open { p.icon } else { p.icon_muted }),
+            );
+        if !keys.is_empty() {
+            btn = btn.help_keys(keys);
+        }
+        if open {
+            btn = btn.fill(p.pressed);
+        }
+        btn
+    }))
 }
 
 fn compute_details_keycaps(recorded_bind: Option<&str>) -> Vec<String> {
