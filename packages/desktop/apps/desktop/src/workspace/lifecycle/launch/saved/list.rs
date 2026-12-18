@@ -290,8 +290,8 @@ pub(crate) fn restore(s: &mut App) -> bool {
     s.launch.saved_list = Some(SavedList { sessions: ids });
     true
 }
-/// Strictly validating JS timestamp coercer (accepts `i64`, `u64`, and `f64`, defaulting to `0`).
-struct WireTimestampI64(i64);
+/// Strictly validating JS timestamp coercer (accepts `i64`, `u64`, and non-negative finite `f64`, returning `None` otherwise).
+struct WireTimestampI64(Option<i64>);
 
 impl<'de> Deserialize<'de> for WireTimestampI64 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -299,20 +299,20 @@ impl<'de> Deserialize<'de> for WireTimestampI64 {
         impl<'de> Visitor<'de> for V {
             type Value = WireTimestampI64;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(WireTimestampI64(v)) }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireTimestampI64(i64::try_from(v).unwrap_or_else(|_| (v as f64) as i64))) }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(WireTimestampI64(v as i64)) }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(WireTimestampI64(0)) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(v))) }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireTimestampI64(Some(i64::try_from(v).unwrap_or_else(|_| (v as f64) as i64)))) }
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(WireTimestampI64((v.is_finite() && v >= 0.0).then_some(v as i64))) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(WireTimestampI64(None)) }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 strict_drain_seq(seq)?;
-                Ok(WireTimestampI64(0))
+                Ok(WireTimestampI64(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 strict_drain_map(map)?;
-                Ok(WireTimestampI64(0))
+                Ok(WireTimestampI64(None))
             }
         }
         d.deserialize_any(V)
@@ -367,8 +367,8 @@ fn parse_saved_list(raw: &str) -> Option<SavedListPayload<'_>> {
 fn parse_projects_stream(raw: &str) -> Vec<DecodedProject> {
     #[derive(Default)]
     struct WireTime {
-        active: i64,
-        updated: i64,
+        active: Option<i64>,
+        updated: Option<i64>,
     }
     impl<'de> Deserialize<'de> for WireTime {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -537,7 +537,7 @@ fn parse_projects_stream(raw: &str) -> Vec<DecodedProject> {
                         return Ok(WireProject(None));
                     }
                     let id = id.unwrap_or_default();
-                    let active = if time.active > 0 { time.active } else { time.updated };
+                    let active = time.active.filter(|a| *a >= 0).or(time.updated).unwrap_or(0);
                     Ok(WireProject(Some(DecodedProject {
                         id,
                         dir,

@@ -209,8 +209,9 @@ impl App {
         super::split::edit_project_app(self, dir, tx);
     }
 
-    pub fn apply_project(&mut self, updated: Project) {
-        match self.projects.iter_mut().find(|p| p.id == updated.id) {
+    pub fn apply_project(&mut self, mut updated: Project) {
+        crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+        match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
             Some(p) => *p = updated,
             None => self.projects.push(updated),
         }

@@ -68,8 +68,8 @@ fn str_of(v: &Value) -> String {
     v.as_str().unwrap_or("").to_owned()
 }
 
-fn int_of(v: &Value) -> i64 {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)
+fn opt_int_of(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
 type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
@@ -508,9 +508,12 @@ pub fn parse_project(p: &Value) -> Option<Project> {
         id,
         name,
         directory: dir,
-        // `time.active`, the order the server lists projects in (`desc(time_active), asc(id)`); a
-        // server from before it had one has `time.updated`.
-        active: Some(int_of(&p["time"]["active"])).filter(|a| *a > 0).unwrap_or_else(|| int_of(&p["time"]["updated"])),
+        // `time.active`, the order the server lists projects in (`desc(time_active), asc(id)`); keep
+        // an explicit `0` and fall back to `time.updated` only when absent, null, or invalid.
+        active: opt_int_of(&p["time"]["active"])
+            .filter(|a| *a >= 0)
+            .or_else(|| opt_int_of(&p["time"]["updated"]))
+            .unwrap_or(0),
         icon: ProjectIcon::parse(&p["icon"]),
     })
 }
