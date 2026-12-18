@@ -18,6 +18,8 @@ const ACTION_BTN: f32 = 22.0;
 const ACTION_GAP: f32 = 2.0;
 const ACTION_CLEAR_GAP: f32 = 4.0;
 pub(super) const ROW_END_PAD: f32 = 6.0;
+/// The last action centres on the 16 pt status column, so it reaches this far past it.
+pub(super) const STATUS_OVERHANG: f32 = (ACTION_BTN - 16.0) * 0.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum ArchiveAction {
@@ -195,9 +197,9 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
     if count == 0 {
         return None;
     }
-    // Pin out of flow at the end of the title's lane, centred on it, so 22 pt buttons never grow
-    // the row and the time and status columns beside the lane stay in place.
-    let pinned = bar.pin(None, Some((lane_h - ACTION_BTN) * 0.5), Some(0.0), None);
+    // Pin out of flow at the end of the first line, the last button centred on the status column,
+    // so 22 pt buttons never grow the row or move the columns they cover.
+    let pinned = bar.pin(None, Some((lane_h - ACTION_BTN) * 0.5), Some(-STATUS_OVERHANG), None);
     Some(if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) })
 }
 

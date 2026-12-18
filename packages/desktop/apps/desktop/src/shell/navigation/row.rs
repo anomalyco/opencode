@@ -10,7 +10,7 @@ use opencode_ui::palette::Pal;
 use rune::{Color, El, GrowthSpec, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
+use super::row_actions::{ArchiveAction, ROW_END_PAD, STATUS_OVERHANG, actions_clear, inline_actions, open_session_menu, visible_action_count};
 use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
@@ -305,7 +305,12 @@ fn render_session_row(
         let uid_menu = sr.uid().to_owned();
         let act_menu = info.activity;
         let act_count = visible_action_count(sr, actions);
-        let end_clear = actions_clear(act_count);
+        // The actions take the status column's place, ending on it, and cover the time column
+        // beside it; the title only gives way to whatever reaches past those.
+        let trail = 16.0
+            + if has_draft { 22.0 } else { 0.0 }
+            + if age_label.is_some() && design.time_column() { 32.0 } else { 0.0 };
+        let end_clear = (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0);
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
         let inline = inline_actions(p, sr, actions, always_show_actions, design.lane_h());
@@ -342,19 +347,18 @@ fn render_session_row(
         // the time and status columns stay put. On hover `rest` fades out under a copy inset by
         // `end_clear`, a zero-rebuild swap that never shifts the row.
         let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(design.lane_h());
-        let space = if hover_actions {
+        let space = if hover_actions && end_clear > 0.0 {
             space
                 .child(lane(false).key("rest").group_opacity(1.0, 0.0))
                 .child(lane(true).key("hovered").pin(Some(0.0), Some(0.0), Some(end_clear), Some(0.0)).a11y_hidden().group_opacity(0.0, 1.0))
-        } else if always_show_actions {
+        } else if always_show_actions && end_clear > 0.0 {
             space.child(lane(true).pr(end_clear))
         } else {
             space.child(lane(false))
-        }
-        .children(inline);
+        };
         // Status sits in one column at the row's end, on the first line: the activity ring while
         // working, a dot when unread (blue), waiting on you (yellow) or failed (red), or the muted
-        // bell. Every row reserves it, and hover actions never cover it.
+        // bell. Every row reserves it; on hover the actions replace it and the time beside it.
         let mark = match sr.status {
             Status::Idle if muted => Some(crate::view::sidebar::pins::muted_mark(p)),
             st => status_mark(p, st),
@@ -365,9 +369,21 @@ fn render_session_row(
             .gap(6.0)
             .center_y()
             .child(space)
-            .children(has_draft.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
-            .children(age_label.as_deref().filter(|_| design.time_column()).map(|age| time_label(age, meta)))
-            .child(el().key("nav-row-status").size(16.0, 16.0).center().children(mark));
+            .child({
+                let trail = row()
+                    .key("trail")
+                    .gap(6.0)
+                    .center_y()
+                    .children(has_draft.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
+                    .children(age_label.as_deref().filter(|_| design.time_column()).map(|age| time_label(age, meta)))
+                    .child(el().key("nav-row-status").size(16.0, 16.0).center().children(mark));
+                match () {
+                    _ if always_show_actions => trail.opacity(0.0),
+                    _ if hover_actions => trail.group_opacity(1.0, 0.0),
+                    _ => trail,
+                }
+            })
+            .children(inline);
         let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), meta);
         let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
         let stack = col().grow(1.0).shrink().min_w(0.0).gap(design.line_gap()).child(line1).children(line2).children(hidden);
