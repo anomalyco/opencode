@@ -227,6 +227,7 @@ fn scrim_base(key: String) -> El {
         .w_full()
         .h_full()
         .focusable(false)
+        .a11y_hidden()
 }
 
 /// The search field's text input, bare (the row around it is [`search_row`]); add `.on_edit`

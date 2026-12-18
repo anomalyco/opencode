@@ -510,7 +510,7 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
         .children(all)
         .child(body)
         .children(add);
-    let dismiss = el().key("home-projects-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut App, tx: &mut Tx| {
+    let dismiss = el().key("home-projects-dismiss").a11y_hidden().absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut App, tx: &mut Tx| {
         tx.instant();
         s.project_state.home_menu_open = false;
     });
