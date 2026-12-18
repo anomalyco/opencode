@@ -5,6 +5,7 @@
 pub mod archive;
 pub mod customize;
 pub mod drafts;
+pub(crate) mod group_drag;
 pub mod hide;
 pub mod layout_editor;
 pub mod list;
@@ -439,6 +440,8 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
+        builder.register_slot(&group_drag::GROUP_DRAG);
+        builder.register_slot(&group_drag::GROUP_LIVE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
@@ -462,6 +465,7 @@ impl Feature<App> for NewNavigationFeature {
                 }
             }
             changed |= pin_drag::poll(s);
+            changed |= group_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }

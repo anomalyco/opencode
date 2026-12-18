@@ -19,6 +19,9 @@ use dates::date_sectioner;
 use family::{family_requests, resolve_ancestors};
 use sections::finish;
 
+/// Group by Project's group of sessions in no project.
+pub(crate) const NO_PROJECT: &str = "project:none";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Zone { Pinned, Archived, Active }
 
@@ -384,12 +387,26 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 .map(|(key, bucket)| {
                     let id = match key {
                         Some((server, pid)) => format!("project:{server}\0{pid}"),
-                        None => "project:none".to_owned(),
+                        None => NO_PROJECT.to_owned(),
                     };
                     (id, bucket)
                 })
                 .collect();
-            ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
+            // Where they were dragged to (`group_drag`), then by name, no project last: a group
+            // keeps its place as its sessions update. Manual's groups share the order, and its
+            // no-project group is `GROUP` alone.
+            let dragged: FxHashMap<&str, usize> = input.group_order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+            let at = |id: &str| {
+                let id = if id == NO_PROJECT { crate::tabs::sections::model::GROUP } else { id };
+                dragged.get(id).copied().unwrap_or(usize::MAX)
+            };
+            ordered.sort_unstable_by(|a, b| {
+                at(&a.0)
+                    .cmp(&at(&b.0))
+                    .then_with(|| a.1.rank.cmp(&b.1.rank))
+                    .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));

@@ -339,6 +339,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             0.0_f32
         };
         let mut first_block = pinned.is_none();
+        let group_drag = s.kernel.slots.get(&super::group_drag::GROUP_DRAG);
         let mut blocks = col().key("nav-sessions-body").w_full().pb(8.0).motion(crate::view::sidebar::row_motion::GLIDE).children(pinned);
         let mut i = 0;
         while i < lines.len() {
@@ -405,7 +406,11 @@ pub fn view(s: &App, p: &Pal) -> El {
                 rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
             }
             let rows = (!rows.is_empty()).then_some(rows);
-            blocks = blocks.child(crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0));
+            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0);
+            blocks = blocks.child(match section.heading {
+                Some(SectionHeading::Project { .. }) => super::group_drag::block(block, &section.id, group_drag),
+                _ => block,
+            });
         }
         blocks
     };
