@@ -1,5 +1,6 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import { ExecutionLease } from "../execution/lease.js"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
@@ -242,7 +243,7 @@ const layer = Layer.effect(
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
-                    yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
+                    yield* FiberMap.run(titles, sessionID, ExecutionLease.under(new Map(), title.generate(sessionID)), {
                       onlyIfMissing: true,
                     })
                   if (promoted > 0) step = 1
@@ -408,7 +409,11 @@ const layer = Layer.effect(
             prepared: {
               ...prepared,
               // A tool call can arrive during a reload; its permission check reads the session's agent.
-              executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
+              executeTool: (call) =>
+                plugins.awaitActivation.pipe(
+                  Effect.andThen(ExecutionLease.checkCurrent(db)),
+                  Effect.andThen(Effect.suspend(() => prepared.executeTool(call))),
+                ),
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
             ...(stepLimitReached ? { lastStep: true } : {}),

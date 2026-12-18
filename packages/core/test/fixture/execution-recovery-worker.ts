@@ -1,0 +1,199 @@
+import { AI, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { TestLLM } from "@opencode/ai/testing"
+import { Bus } from "@opencode/core/bus"
+import { WriteFence } from "@opencode/core/database/write-fence"
+import { ExecutionLease } from "@opencode/core/session/execution/lease"
+import { SessionEvent } from "@opencode/core/session/event"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
+import { Database } from "@opencode/core/database/database"
+import { Job } from "@opencode/core/job"
+import { Location } from "@opencode/core/location"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { SessionStore } from "@opencode/core/session/store"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Global } from "@opencode/util/global"
+import { Context, Effect, Exit, Layer } from "effect"
+import { FetchHttpClient } from "effect/http"
+import { languageModel } from "../../../ai/test/lib/model"
+import { refuseNetwork } from "../lib/effect"
+import { tempGlobalLayer } from "./global"
+import { offlineModels } from "./models"
+
+const [database, directory] = process.argv.slice(2)
+if (!database || !directory) throw new Error("Expected database and directory")
+const send = (message: unknown) => process.send?.(message)
+const model = Model.Ref.make({ id: Model.ID.make("fixture"), providerID: Provider.ID.make("test") })
+const modelLayer = Layer.succeed(
+  SessionRunnerModel.Service,
+  SessionRunnerModel.Service.of({
+    select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+    resolve: () =>
+      Effect.succeed(
+        SessionRunnerModel.resolved(
+          languageModel({
+            id: "fixture",
+            provider: "test",
+            api: ChatCompletions.with({ baseURL: "https://example.invalid/v1", metadataKey: "openai" }),
+          }),
+          {
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            cost: [],
+            limit: { context: 200_000, output: 32_000 },
+          },
+        ),
+      ),
+  }),
+)
+
+await Effect.runPromise(
+  Effect.gen(function* () {
+    const global = yield* Layer.build(tempGlobalLayer)
+    const ai = yield* Layer.build(TestLLM.layer())
+    const llm = Context.get(ai, TestLLM.Test)
+    const gate = yield* llm.gate()
+    yield* llm.always(TestLLM.text("continued", "answer"))
+    yield* gate.started.pipe(
+      Effect.tap(() => Effect.sync(() => send({ type: "model" }))),
+      Effect.forkScoped,
+    )
+
+    const context = yield* Layer.build(
+      AppNodeBuilder.build(
+        LayerNode.group([
+          Session.node,
+          SessionExecution.node,
+          SessionRestart.node,
+          SessionStore.node,
+          Database.node,
+          Bus.node,
+          Job.node,
+        ]),
+        [
+          Database.node.replace(Database.configured({ path: database })),
+          Global.node.replace(Layer.succeedContext(global)),
+          offlineModels,
+          LayerNodePlatform.aiClient.replace(
+            Layer.succeedContext(Context.make(AI.Service, Context.get(ai, AI.Service))),
+          ),
+          SessionRunnerModel.node.replace(modelLayer),
+        ],
+      ),
+    )
+    const sessions = Context.get(context, Session.Service)
+    const db = Context.get(context, Database.Service).db
+    const bus = Context.get(context, Bus.Service)
+    const jobs = Context.get(context, Job.Service)
+    const execution = Context.get(context, SessionExecution.Service)
+    const store = Context.get(context, SessionStore.Service)
+    const restart = Context.get(context, SessionRestart.Service)
+    const run = Effect.runForkWith(yield* Effect.context())
+    process.on("message", (input: { type: string; sessionID: string; generation?: string }) => {
+      run(
+        Effect.gen(function* () {
+          const sessionID = Session.ID.make(input.sessionID ?? "ses_unused")
+          if (input.type === "start") {
+            yield* gate.release
+            yield* llm.push(
+              TestLLM.hangAfter(
+                StreamEvent.toolCall({
+                  id: "abandoned",
+                  name: "fixture",
+                  input: {},
+                  providerExecuted: true,
+                }),
+              ),
+            )
+            yield* llm.serve(() => {
+              send({ type: "unexpected-model" })
+              return TestLLM.text("unexpected", "unexpected")
+            })
+
+            const session = yield* sessions.create({
+              location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+              model,
+              title: "Execution fixture",
+            })
+            yield* sessions.prompt({ sessionID: session.id, text: "Say hello" })
+            const job = yield* jobs.start({
+              id: "fixture-background",
+              type: "generate_image",
+              background: true,
+              recovery: { kind: "image", sessionID: session.id, path: "fixture.png", model: "fixture" },
+              run: Effect.never,
+            })
+            send({ type: "started", sessionID: session.id, notificationID: job.notificationID })
+          }
+          if (input.type === "wake") {
+            yield* execution.wake(sessionID)
+            yield* execution.awaitIdle(sessionID)
+            send({ type: "woke" })
+          }
+          if (input.type === "recover") {
+            yield* restart.resumeSuspendedSessions
+            send({ type: "recovered" })
+          }
+          if (input.type === "finish") {
+            yield* gate.release
+            yield* execution.awaitIdle(sessionID)
+            send({ type: "finished" })
+          }
+          if (input.type === "stale" && input.generation) {
+            const key = ExecutionLease.sessionKey(sessionID)
+            const token = { key, generation: input.generation }
+            const stale = yield* bus
+              .publish(SessionEvent.Synthetic, {
+                sessionID,
+                text: "stale write",
+                metadata: { notice: "stale" },
+              })
+              .pipe(
+                Effect.provideService(WriteFence, (client) => ExecutionLease.check(client, new Map([[key, token]]))),
+                Effect.exit,
+              )
+            const terminal = yield* bus
+              .publish(
+                SessionEvent.Execution.Succeeded,
+                { sessionID },
+                {
+                  commit: () => store.release(sessionID),
+                },
+              )
+              .pipe(
+                Effect.provideService(WriteFence, (client) => ExecutionLease.check(client, new Map([[key, token]]))),
+                Effect.exit,
+              )
+            yield* ExecutionLease.release(db, token)
+            send({ type: "stale-result", rejected: Exit.isFailure(stale) && Exit.isFailure(terminal) })
+          }
+          if (input.type === "read") {
+            const messages = yield* store.context(sessionID)
+            send({
+              type: "history",
+              restarts: messages.filter(
+                (message) => message.type === "synthetic" && message.metadata?.notice === "restart",
+              ).length,
+              requests: (yield* llm.requests()).length,
+              tools: messages.flatMap((message) =>
+                message.type === "assistant"
+                  ? message.content.flatMap((part) => (part.type === "tool" ? [part.state.status] : []))
+                  : [],
+              ),
+              outcome: (yield* store.get(sessionID))?.outcome,
+              stale: messages.some((message) => message.type === "synthetic" && message.metadata?.notice === "stale"),
+            })
+          }
+        }).pipe(Effect.catchCause((cause) => Effect.sync(() => send({ type: "error", error: String(cause) })))),
+      )
+    })
+    send({ type: "ready" })
+    yield* Effect.never
+  }).pipe(Effect.scoped, Effect.provideService(FetchHttpClient.Fetch, refuseNetwork([]))),
+)
