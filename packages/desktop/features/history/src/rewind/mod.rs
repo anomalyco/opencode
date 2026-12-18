@@ -604,9 +604,12 @@ fn latest_visible_user<'t>(t: &'t Transcript, revert: Option<&str>) -> Option<&'
 }
 
 /// Runs `f` with the newest visible user message before `session`'s staged revert boundary.
+/// Bypasses the cache for unloaded boundaries, whose `user_created` timestamps can change without `structural_rev`.
 fn with_latest_user_id<R>(host: &dyn RewindHost, session: &str, f: impl FnOnce(Option<&str>) -> R) -> R {
     let Some(t) = host.transcript(session) else { return f(None) };
-    let (server, revert, (key, ends)) = (host.rewind_server(), host.session(session).and_then(SessionInfo::revert), msg_key(t));
+    let revert = host.session(session).and_then(SessionInfo::revert);
+    if revert.is_some_and(|b| !t.contains_id(b)) { return f(t.visible_user_message_ids(revert).last().copied()); }
+    let (server, (key, ends)) = (host.rewind_server(), msg_key(t));
     let cache = &host.rewind().latest_user;
     if let Ok(mut list) = cache.try_borrow_mut()
         && let Some(pos) = list.iter().rposition(|e| {
