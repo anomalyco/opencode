@@ -267,6 +267,7 @@ pub use residency::RestoredTab;
 
 pub struct BrowserHost {
     pub(crate) tabs: Vec<BrowserTab>,
+    pub(crate) tabs_seq: u64,
     pub(crate) focused_tab: Option<u64>,
     pub(crate) visible_tabs: Vec<u64>,
     pub(crate) unthrottled_tabs: HashSet<u64>,
@@ -396,6 +397,7 @@ impl BrowserHost {
         let shared_probe = shared_engine.probe();
         Self {
             tabs: Vec::new(),
+            tabs_seq: 0,
             focused_tab: None,
             visible_tabs: Vec::new(),
             unthrottled_tabs: HashSet::new(),
@@ -791,8 +793,6 @@ impl BrowserHost {
 
     /// No engine to respawn without the `engine` feature.
     pub fn recover_transient_fault(&mut self) -> bool { false }
-
     pub(crate) fn ensure_connected(&mut self) {}
-
     pub fn prepare(&mut self, _hold: std::time::Duration) {}
 }
