@@ -41,6 +41,7 @@ pub(super) struct RowCtx<'a> {
     reduced_motion: bool,
     show_hints: bool,
     sidebar_w: f32,
+    gutter_w: f32,
     pub(super) current_tab: Option<&'a str>,
     menu_on: Option<&'a Target>,
     /// Show on row and Actions, as Recent's rows take them.
@@ -53,6 +54,7 @@ impl<'a> RowCtx<'a> {
         // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
         let _ = &*s.appearance_state.icons;
         let sidebar_w = *s.sidebar_w;
+        let gutter_w = opencode_ui::scroller::gutter(sec::SCROLL_KEY);
         let reduced_motion = *s.appearance_state.reduced_motion;
         let current_tab = if s.settings_open() { None } else { s.current_tab_str() };
         let menu_on = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref();
@@ -69,6 +71,7 @@ impl<'a> RowCtx<'a> {
             reduced_motion,
             show_hints,
             sidebar_w,
+            gutter_w,
             current_tab,
             menu_on,
             shown: super::look::shown(s),
@@ -137,6 +140,27 @@ pub(super) fn side_by_side_slot(key: &'static str, mark: El, action: El) -> El {
                 .child(mark),
         )
         .child(action)
+}
+
+/// Longest prefix of `actions` whose visible buttons fit inside `avail` pt (including
+/// `actions_clear`'s leading gap), paired with its visible button count.
+fn fit_actions<'a>(
+    row: &ActionRow<'_>,
+    actions: &'a [RowAction],
+    avail: f32,
+) -> (&'a [RowAction], usize) {
+    let mut best_len = 0;
+    let mut best_count = 0;
+    for len in 1..=actions.len() {
+        let count = visible_action_count(row, &actions[..len]);
+        if actions_clear(count) <= avail {
+            best_len = len;
+            best_count = count;
+        } else {
+            break;
+        }
+    }
+    (&actions[..best_len], best_count)
 }
 
 /// What a status draws in a row's slot: the busy glyph, or a status dot.
@@ -278,6 +302,7 @@ fn build_pill(
     p: &Pal,
     m: &TabMeta<'_>,
     sidebar_w: f32,
+    gutter_w: f32,
     show_hints: bool,
     hover_none: bool,
     editing: Option<El>,
@@ -308,9 +333,20 @@ fn build_pill(
     let make_label = || text(m.face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     // Actions (Recent's `inline_actions`) show on hover left of the slot's ✕; with none turned on,
     // the row is as it always was.
-    let acts = m.act.as_ref().filter(|_| !is_editing && drag_count.is_none() && !preview_only).and_then(|(row, actions)| {
-        let bar = action_bar(p, row, actions)?;
-        Some((bar, visible_action_count(row, actions)))
+    let has_avatar = m.draft || (!bare && m.line2.design.tile());
+    let acts_end = SLOT_END + SLOT + tail_extra + ACTION_GAP;
+    // When the 42×20 touch pair is active, trim trailing inline actions that would collide with
+    // the leading avatar at narrow sidebar widths (all actions stay in the row's context menu).
+    let acts = m.act.as_ref().filter(|_| has_close).and_then(|(row, actions)| {
+        let (shown, count) = if tail_extra > 0.0 {
+            let pill_w =
+                (sidebar_w - super::super::INSET_START - super::super::INSET_END - gutter_w).max(0.0);
+            let lead_clear = if has_avatar { 8.0 + 16.0 } else { 8.0 };
+            fit_actions(row, actions, (pill_w - acts_end - lead_clear).max(0.0))
+        } else {
+            (*actions, visible_action_count(row, actions))
+        };
+        Some((action_bar(p, row, shown)?, count))
     });
     let always_acts = acts.is_some() && (m.marked || hover_none);
     let hover_acts = acts.is_some() && !always_acts;
@@ -458,7 +494,7 @@ fn build_pill(
         .fill(p.bg_deep)
         .child(super::look::wash(fill))
         // The project's avatar leads only while its name isn't shown, as Recent's tile does.
-        .children((m.draft || (!bare && design.tile())).then(|| el().size(16.0, 16.0).center().a11y_hidden().child(avatar)));
+        .children(has_avatar.then(|| el().size(16.0, 16.0).center().a11y_hidden().child(avatar)));
     let pill = if two {
         let line1 = row().key("line1").w_full().h(16.0).gap(8.0).center_y().child(title).children(speaker).children(draft_badge);
         pill.child(col().key("lines").grow(1.0).shrink().min_w(0.0).gap(LINE_GAP).child(line1).children(line2))
@@ -466,7 +502,7 @@ fn build_pill(
         pill.child(title).children(speaker).children(draft_badge)
     };
     let acts = acts.map(|(bar, _)| {
-        let bar = bar.pin(None, Some((super::ROW_H - ACTION_BTN) * 0.5), Some(SLOT_END + SLOT + tail_extra + ACTION_GAP), None);
+        let bar = bar.pin(None, Some((super::ROW_H - ACTION_BTN) * 0.5), Some(acts_end), None);
         if always_acts { bar } else { bar.group_opacity(0.0, 1.0) }
     });
     let mut pill = pill.children(tail).children(acts);
@@ -494,7 +530,7 @@ pub(super) fn preview_tab(
 ) -> El {
     let active = !s.settings_open() && s.current_tab_str() == Some(t.uid_str());
     let meta = tab_meta(s, t, nav_order, active, None, true, super::look::shown(s), &[], bare);
-    let built = build_pill(s, p, &meta, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
+    let built = build_pill(s, p, &meta, 0.0, 0.0, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
     let row_h = built.row_h;
     let two = row_h > super::ROW_H;
     let stacked = drag_count.map(|_| {
@@ -536,7 +572,7 @@ fn build_tab_row(
 ) -> El {
     let hidden_by_preview = place.hidden;
     let is_editing = editing.is_some();
-    let built = build_pill(s, p, m, ctx.sidebar_w, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
+    let built = build_pill(s, p, m, ctx.sidebar_w, ctx.gutter_w, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
     let anchor = format!("sec-tab-{}", m.uid);
     let layout_key = format!("row:{}", m.uid);
@@ -645,7 +681,7 @@ pub(super) fn tab_row(
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
+        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits(), ctx.gutter_w.to_bits()),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
