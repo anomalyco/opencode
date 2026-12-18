@@ -1,6 +1,6 @@
 //! Windowed `/` command popover over the composer, backed by
 //! [`opencode_ui::popover::composer_popup_with`] so rows read lazily from the shared
-//! `Slash::projection` `Rc<[Item]>` without constructing `PopoverRow`s for offscreen entries.
+//! `Slash::projection` `Rc<[Item]>` without constructing owned rows for offscreen entries.
 
 use std::borrow::Cow;
 
