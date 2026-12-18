@@ -126,7 +126,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn session(&self, session: &str) -> Option<&SessionInfo>;
     fn set_session_revert(&mut self, session: &str, revert: Option<String>);
     fn transcript(&self, session: &str) -> Option<&Transcript>;
-    fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript>;
+    /// Truncates `session`'s loaded hot messages to `keep`, recording the edit when shortened.
+    fn truncate_transcript(&mut self, session: &str, keep: usize);
     fn inbox(&self, session: &str) -> Option<&Inbox>;
     fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox>;
     fn rewind_server(&self) -> &str;
@@ -452,9 +453,8 @@ pub fn commit_staged_revert(host: &mut dyn RewindHost, session: &str) -> bool {
     host.set_session_revert(session, None);
     step_revert(host, session, Event::Committed);
     if let Some(inbox) = host.inbox_mut(session) { inbox.retain_items(|i| i.id < boundary); }
-    if let Some(t) = host.transcript_mut(session) {
-        let keep = t.visible_len(Some(&boundary));
-        t.messages.truncate(keep);
+    if let Some(keep) = host.transcript(session).map(|t| t.visible_len(Some(&boundary))) {
+        host.truncate_transcript(session, keep);
     }
     host.dismiss_rewound_toast(session);
     true

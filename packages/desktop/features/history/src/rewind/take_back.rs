@@ -249,10 +249,11 @@ fn commit(host: &mut dyn RewindHost, session: &str, attempt: Attempt, message: S
     // The fixture and the storybook act as if the server agreed at once: the prompt and what
     // followed it leave, as a `session.revert.committed` event makes them.
     if host.is_simulated() {
-        if let Some(t) = host.transcript_mut(session)
-            && let Some(at) = t.messages.iter().position(|m| m.id() == message)
+        if let Some(at) = host
+            .transcript(session)
+            .and_then(|t| t.messages.iter().position(|m| m.id() == message))
         {
-            t.messages.truncate(at);
+            host.truncate_transcript(session, at);
         }
         return settled(host, session, attempt.0, true);
     }
