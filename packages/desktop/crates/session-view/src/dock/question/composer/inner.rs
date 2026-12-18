@@ -105,7 +105,7 @@ pub(super) fn build_options_list(
             },
         );
         let row_el = if params.live {
-            // Listbox `q-options-{tab}` is the single Tab stop (`session-question-dock-classic.tsx:81`); single-choice clicks advance (`opencode#68047`).
+            // The listbox is the single Tab stop. Keep the choice visible until Enter or Next/Send.
             wire_option(row_el.focusable(false), i)
         } else {
             row_el.disabled(true).focusable(false)
@@ -352,7 +352,7 @@ pub(super) enum OptionKeyAction {
     Highlight(usize),
     Submit,
     TypeIntoCustom,
-    Pick { index: usize, is_digit: bool },
+    Pick(usize),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -416,7 +416,6 @@ pub(super) fn classify_option_key(
             OptionKeyAction::JumpToField
         };
     }
-    let is_digit = digit.is_some();
     let pick_idx =
         if matches!(&ev.key, Key::Text(t) if t == " ") || enter_kind == Some(Enter::Select) {
             active
@@ -429,6 +428,6 @@ pub(super) fn classify_option_key(
     if key_repeat {
         OptionKeyAction::Consume
     } else {
-        OptionKeyAction::Pick { index, is_digit }
+        OptionKeyAction::Pick(index)
     }
 }
