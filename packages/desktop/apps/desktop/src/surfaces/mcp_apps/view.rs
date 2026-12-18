@@ -1,8 +1,11 @@
 //! Rune UI elements for inline and side-panel MCP App views (parity with
 //! `packages/session-ui/src/tools/mcp-app-view.tsx` and `message-part.css:785-855`).
 
+use std::rc::Rc;
+
 use browser_pane::{BrowserHost, ENGINE_DOWNLOAD_MB, EngineStatus};
 use opencode_i18n::t;
+use opencode_kit::model::ToolStatus;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use rune::{Align, El, Icon, Tx, col, icon, row, text};
@@ -56,17 +59,19 @@ pub fn render_inline(
     session: &str,
     call: &session_view::tools::Call<'_>,
 ) -> Option<El> {
-    if !call.summary().has_mcp_app() {
+    if !call.summary().has_mcp_app()
+        || (call.name != "execute" && *call.status != ToolStatus::Completed)
+    {
         return None;
     }
-    let views = extract_views(call.name, call.status, call.payload);
+    let slot = app.kernel.slots.try_untracked(&MCP_APPS)?;
+    let views = slot.cached_views(call);
     if views.is_empty() {
         return None;
     }
     let active = crate::servers::runtime::active(app);
-    let slot = app.kernel.slots.try_untracked(&MCP_APPS)?;
     let mut items = Vec::with_capacity(views.len());
-    for extracted in views {
+    for extracted in views.iter() {
         let tid = tab_id(call.id, extracted.index);
         let key = ViewKey::new(active.clone(), session.to_owned(), tid);
         if let Some(entry) = slot.entries.get(&key) {
@@ -78,8 +83,8 @@ pub fn render_inline(
         } else {
             slot.queue_ensure(PendingEnsure {
                 key: key.clone(),
-                call: extracted.call,
-                input: extracted.input,
+                call: Rc::clone(&extracted.call),
+                input: Rc::clone(&extracted.input),
             });
             items.push(
                 col()
@@ -394,17 +399,22 @@ fn render_moved(p: &Pal, key: &ViewKey, server: &str) -> El {
 /// Estimated vertical height of the inline MCP App views attached to `call` for virtualized row
 /// height estimation.
 pub fn estimate_height(app: &App, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
-    if !call.summary().has_mcp_app() {
+    if !call.summary().has_mcp_app()
+        || (call.name != "execute" && *call.status != ToolStatus::Completed)
+    {
         return 0.0;
     }
-    let views = extract_views(call.name, call.status, call.payload);
+    let slot = app.kernel.slots.try_untracked(&MCP_APPS);
+    let views = match slot {
+        Some(s) => s.cached_views(call),
+        None => Rc::from(extract_views(call.name, call.status, call.payload)),
+    };
     if views.is_empty() {
         return 0.0;
     }
     let active = crate::servers::runtime::active(app);
-    let slot = app.kernel.slots.try_untracked(&MCP_APPS);
     let mut total = 0.0;
-    for extracted in views {
+    for extracted in views.iter() {
         let tid = tab_id(call.id, extracted.index);
         let key = ViewKey::new(active.clone(), session.to_owned(), tid);
         let h = match slot.and_then(|s| s.entries.get(&key)) {
