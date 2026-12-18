@@ -429,7 +429,7 @@ fn estimate_changes_height_in(
     output_after: &std::collections::HashMap<String, ScriptOutputMeta>,
 ) -> f32 {
     let fallback_fn = |msg: &str, path: &str| s.script_file_fallback(session, msg, path, false);
-    let fallback: &dyn Fn(&str, &str) -> crate::ScriptFileFallback<'_> = &fallback_fn;
+    let fallback = &fallback_fn;
     let expanded = s.expanded();
     let default_open = s.timeline_detail().expanded(crate::detail::Category::Edit);
     let session_dir = s.session_directory(session);
