@@ -34,6 +34,7 @@ members = [
     "features/settings",
     "features/subagents",
     "features/switcher",
+    "features/tab-preview",
     "features/terminal-surface",
     "features/timeline-extras",
     "features/tips",
