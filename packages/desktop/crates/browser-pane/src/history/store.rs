@@ -32,9 +32,10 @@ type ColdCutoff = (i64, i64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Coverage {
     Complete,
-    /// Every row in `pages` with `(visited, id) > cold_max` is indexed in [`PageIndex`].
-    Partial { cold_max: ColdCutoff },
-    /// Partial without a contiguous recency cutoff (e.g. a row failed to decode on load or write).
+    /// Every row in `pages` with `(visited, id) > cold_max` is indexed in [`PageIndex`] as of
+    /// `PRAGMA data_version == data_version` (invalidated if another connection commits).
+    Partial { cold_max: ColdCutoff, data_version: i64 },
+    /// Partial without a contiguous recency cutoff (e.g. external write, decode/write error).
     PartialUnbounded,
 }
 
@@ -55,7 +56,7 @@ enum IndexEvent {
     Touch(Instant),
     MaybeExpire(Instant),
     SetCoverage(Coverage),
-    NoteTrimmed(ColdCutoff),
+    NoteTrimmed { max_evicted: ColdCutoff, version: Option<i64> },
     Evict,
 }
 
@@ -81,14 +82,12 @@ fn step_index(state: &mut IndexState, event: IndexEvent) {
                 *coverage = next;
             }
         }
-        IndexEvent::NoteTrimmed(max_evicted) => {
+        IndexEvent::NoteTrimmed { max_evicted, version } => {
             if let IndexState::Loaded { coverage, .. } = state {
-                *coverage = match *coverage {
-                    Coverage::Complete => Coverage::Partial { cold_max: max_evicted },
-                    Coverage::Partial { cold_max } => {
-                        Coverage::Partial { cold_max: cold_max.max(max_evicted) }
-                    }
-                    Coverage::PartialUnbounded => Coverage::PartialUnbounded,
+                *coverage = match (*coverage, version) {
+                    (Coverage::Complete, Some(data_version)) => Coverage::Partial { cold_max: max_evicted, data_version },
+                    (Coverage::Partial { cold_max, data_version }, _) => Coverage::Partial { cold_max: cold_max.max(max_evicted), data_version },
+                    _ => Coverage::PartialUnbounded,
                 };
             }
         }
@@ -96,6 +95,10 @@ fn step_index(state: &mut IndexState, event: IndexEvent) {
             *state = IndexState::Unloaded;
         }
     }
+}
+
+fn data_version(conn: &Connection) -> Option<i64> {
+    conn.query_row("PRAGMA data_version", [], |r| r.get(0)).ok()
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -234,17 +237,14 @@ impl HistoryStore {
             return Vec::new();
         };
         let coverage = *coverage;
+        let mut degraded = false;
         // Reuse one prepared statement across result rows (cross-call caching needs `rusqlite/cache`).
         let mut shown_stmt: Option<Statement<'_>> = None;
-        idx.find_pages_with_cold(
+        let found = idx.find_pages_with_cold(
             text,
             limit,
             now,
-            |query, push| {
-                if coverage != Coverage::Complete {
-                    scan_cold_rows(conn, coverage, query, push);
-                }
-            },
+            |query, push| degraded |= scan_cold_rows(conn, coverage, query, push),
             |id| {
                 if shown_stmt.is_none() {
                     shown_stmt = conn.prepare("SELECT url, title FROM pages WHERE id = ?1").ok();
@@ -264,7 +264,11 @@ impl HistoryStore {
                 .ok()
                 .flatten()
             },
-        )
+        );
+        if degraded {
+            step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
+        }
+        found
     }
 
     /// Records a visit to `url`. Non-web/preview/credentialed URLs are silently ignored, and
@@ -293,18 +297,17 @@ impl HistoryStore {
             .ok();
         if let Some((id, visit)) = row {
             self.cap_host(&key);
-            let evicted = if let IndexState::Loaded { index, .. } = &mut self.index {
-                index.set(id, &visit);
-                if index.size() > MAX_INDEX_PAGES + INDEX_PRUNE_ROOM {
-                    index.trim_to_returning_max(MAX_INDEX_PAGES, now)
-                } else {
-                    None
+            let evicted = match &mut self.index {
+                IndexState::Loaded { index, .. } => {
+                    index.set(id, &visit);
+                    (index.size() > MAX_INDEX_PAGES + INDEX_PRUNE_ROOM)
+                        .then(|| index.trim_to_returning_max(MAX_INDEX_PAGES, now))
+                        .flatten()
                 }
-            } else {
-                None
+                IndexState::Unloaded => None,
             };
             if let Some(max_evicted) = evicted {
-                step_index(&mut self.index, IndexEvent::NoteTrimmed(max_evicted));
+                self.note_trimmed(max_evicted);
             }
             let complete_small = matches!(
                 &self.index,
@@ -320,6 +323,8 @@ impl HistoryStore {
                 }
             }
             self.wal.note_write(&self.path, 1);
+        } else {
+            step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
         }
     }
 
@@ -568,6 +573,13 @@ impl HistoryStore {
         Ok(())
     }
 
+    fn note_trimmed(&mut self, max_evicted: ColdCutoff) {
+        let version = matches!(&self.index, IndexState::Loaded { coverage: Coverage::Complete, .. })
+            .then(|| self.conn.as_ref().and_then(data_version))
+            .flatten();
+        step_index(&mut self.index, IndexEvent::NoteTrimmed { max_evicted, version });
+    }
+
     fn apply_index_batch(&mut self, rows: Vec<(i64, PageVisit)>, now: i64, any_err: bool) -> bool {
         let mut evicted_index = false;
         let max_evicted = match &mut self.index {
@@ -580,27 +592,21 @@ impl HistoryStore {
                 for (id, visit) in rows {
                     index.set(id, &visit);
                 }
-                if index.size() > MAX_INDEX_PAGES {
-                    index.trim_to_returning_max(MAX_INDEX_PAGES, now)
-                } else {
-                    None
-                }
+                (index.size() > MAX_INDEX_PAGES).then(|| index.trim_to_returning_max(MAX_INDEX_PAGES, now)).flatten()
             }
             IndexState::Unloaded => None,
         };
         if any_err {
             step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
         } else if let Some(cutoff) = max_evicted {
-            step_index(&mut self.index, IndexEvent::NoteTrimmed(cutoff));
+            self.note_trimmed(cutoff);
         }
         evicted_index
     }
 
     fn reconcile_coverage(&mut self) {
         let loaded_len = match &self.index {
-            IndexState::Loaded { index, coverage, .. } if *coverage != Coverage::Complete => {
-                index.size()
-            }
+            IndexState::Loaded { index, coverage, .. } if *coverage != Coverage::Complete => index.size(),
             _ => return,
         };
         let Some(conn) = self.conn.as_ref() else { return };
@@ -620,30 +626,29 @@ impl HistoryStore {
         let mut idx = PageIndex::default();
         let mut coverage = Coverage::PartialUnbounded;
         let limit = (MAX_INDEX_PAGES + 1) as i64;
-        if let Some(conn) = self.conn.as_ref()
-            && let Ok(mut stmt) = conn.prepare(
+        if let Some(conn) = self.conn.as_ref() {
+            // Sample `data_version` before reading so a mid-load external commit degrades conservatively.
+            let version = data_version(conn);
+            if let Ok(mut stmt) = conn.prepare(
                 "SELECT id, url, title, visits, typed, visited FROM pages ORDER BY visited DESC, id DESC LIMIT ?1",
-            )
-            && let Ok(rows) = stmt.query_map([limit], row_to_visit)
-        {
-            let mut skipped = false;
-            let mut overflow: Option<ColdCutoff> = None;
-            for res in rows {
-                let Ok((id, visit)) = res else {
-                    skipped = true;
-                    continue;
-                };
-                if idx.size() >= MAX_INDEX_PAGES {
-                    overflow = Some((visit.visited, id));
-                    break;
+            ) && let Ok(rows) = stmt.query_map([limit], row_to_visit)
+            {
+                let mut skipped = false;
+                let mut overflow: Option<ColdCutoff> = None;
+                for res in rows {
+                    let Ok((id, visit)) = res else { skipped = true; continue };
+                    if idx.size() >= MAX_INDEX_PAGES {
+                        overflow = Some((visit.visited, id));
+                        break;
+                    }
+                    idx.set(id, &visit);
                 }
-                idx.set(id, &visit);
+                coverage = match (skipped, overflow, version) {
+                    (false, Some(cold_max), Some(data_version)) => Coverage::Partial { cold_max, data_version },
+                    (false, None, _) => Coverage::Complete,
+                    _ => Coverage::PartialUnbounded,
+                };
             }
-            coverage = match (skipped, overflow) {
-                (true, _) => Coverage::PartialUnbounded,
-                (false, Some(cold_max)) => Coverage::Partial { cold_max },
-                (false, None) => Coverage::Complete,
-            };
         }
         idx.shrink_to_fit();
         step_index(&mut self.index, IndexEvent::Load { index: idx, coverage, now });
@@ -682,12 +687,12 @@ impl HistoryStore {
             scored.truncate(drop_count);
         }
         scored.sort_unstable_by(cmp);
-        let drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
+        let mut drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
         let committed = if let Ok(tx) = conn.transaction() {
             if let Ok(mut stmt) = tx.prepare("DELETE FROM pages WHERE id = ?1") {
-                for id in &drop_ids {
-                    stmt.execute([id]).ok();
-                }
+                drop_ids.retain(|id| stmt.execute([id]).is_ok());
+            } else {
+                drop_ids.clear();
             }
             tx.commit().is_ok()
         } else {
@@ -696,12 +701,15 @@ impl HistoryStore {
         if committed {
             self.visits_since_prune = 0;
             if let IndexState::Loaded { index, .. } = &mut self.index {
-                for id in drop_ids {
+                for &id in &drop_ids {
                     index.remove(id);
                 }
             }
+            if drop_ids.len() != drop_count {
+                step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
+            }
             self.reconcile_coverage();
-            self.wal.note_write(&self.path, drop_count);
+            self.wal.note_write(&self.path, drop_ids.len());
         }
         self.shrink_sqlite();
     }
@@ -722,15 +730,15 @@ const COLD_EXACT_CUT: &str = "SELECT id, url, title, visits, typed, visited FROM
 const COLD_ALL: &str = "SELECT id, url, title, visits, typed, visited FROM pages";
 const COLD_ALL_CUT: &str = "SELECT id, url, title, visits, typed, visited FROM pages NOT INDEXED WHERE (visited, id) <= (?1, ?2)";
 
-fn scan_cold_rows(conn: &Connection, coverage: Coverage, query: &Query, push: &mut dyn FnMut(ColdRow<'_>)) {
-    let cutoff = match coverage {
-        Coverage::Complete => return,
-        Coverage::Partial { cold_max } => Some(cold_max),
-        Coverage::PartialUnbounded => None,
-    };
-    if query.words.iter().map(|w| w.chars().count()).max().unwrap_or(0) < MIN_COLD_QUERY_LEN {
-        return;
+fn scan_cold_rows(conn: &Connection, coverage: Coverage, query: &Query, push: &mut dyn FnMut(ColdRow<'_>)) -> bool {
+    if coverage == Coverage::Complete || query.words.iter().map(|w| w.chars().count()).max().unwrap_or(0) < MIN_COLD_QUERY_LEN {
+        return false;
     }
+    let (cutoff, degraded) = match coverage {
+        Coverage::Partial { cold_max, data_version: ver } if data_version(conn) == Some(ver) => (Some(cold_max), false),
+        Coverage::Partial { .. } => (None, true),
+        Coverage::PartialUnbounded | Coverage::Complete => (None, false),
+    };
     // Filter against canonical `key` (strips `http(s)://` and `www.`) so scheme chars never match
     // every row. Bounded queries use `NOT INDEXED` so SQLite evaluates `(visited, id) <= (v, id)`
     // before `lower`/`instr` on a single sequential table scan; with `cache_size = -256` and
@@ -744,6 +752,7 @@ fn scan_cold_rows(conn: &Connection, coverage: Coverage, query: &Query, push: &m
         (ColdFilter::None, Some((v, id))) => run_cold_query(conn, COLD_ALL_CUT, params![v, id], push),
         (ColdFilter::None, None) => run_cold_query(conn, COLD_ALL, &[], push),
     }
+    degraded
 }
 
 fn run_cold_query(conn: &Connection, sql: &str, bind: &[&dyn ToSql], push: &mut dyn FnMut(ColdRow<'_>)) {
