@@ -143,11 +143,11 @@ describe("experimental Realtime", () => {
     ),
   )
 
-  const calls: string[] = []
-  it.effect("starts Gemini Live Interactions sessions over WebRTC and WebSocket", () =>
-    Effect.gen(function* () {
+  it.effect("starts Gemini Live Interactions sessions over WebRTC and WebSocket", () => {
+    const calls: string[] = []
+    return Effect.gen(function* () {
       yield* TestClock.setTime(1760000000_000)
-      const engine = Realtime.engines[4]
+      const engine = Realtime.engines.find((item) => item.id === "gemini-live-interactions")!
       const session = {
         system_instruction: "Brief.",
         tools: [{ type: "function", name: "get_weather", parameters: { type: "object" } }],
@@ -240,8 +240,8 @@ describe("experimental Realtime", () => {
           }),
         ),
       ),
-    ),
-  )
+    )
+  })
 
   it.effect("rejects unsupported transports before network I/O", () =>
     Effect.gen(function* () {
