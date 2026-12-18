@@ -395,26 +395,37 @@ pub(super) fn finish_markdown_el(
         .selection_group(false)
 }
 
-fn skip_yaml_frontmatter(src: &str) -> &str {
-    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let Some((first_raw, rest)) = body.split_once('\n') else {
-        return body;
-    };
-    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
-    if first != "---" {
-        return body;
-    }
-    let mut cursor = rest;
+fn find_frontmatter_close(mut cursor: &str) -> Option<&str> {
     while !cursor.is_empty() {
         let (raw, after) = cursor.split_once('\n').unwrap_or((cursor, ""));
         let trimmed = raw.strip_suffix('\r').unwrap_or(raw).trim_end_matches([' ', '\t']);
         if trimmed == "---" || trimmed == "..." {
-            return after;
+            return Some(after);
         }
         cursor = after;
     }
-    // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
-    body
+    None
+}
+
+enum Frontmatter<'a> {
+    Done(&'a str),
+    Unclosed(&'a str),
+}
+
+fn split_yaml_frontmatter(src: &str) -> Frontmatter<'_> {
+    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let Some((first_raw, rest)) = body.split_once('\n') else {
+        return Frontmatter::Done(body);
+    };
+    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
+    if first != "---" {
+        return Frontmatter::Done(body);
+    }
+    match find_frontmatter_close(rest) {
+        Some(after) => Frontmatter::Done(after),
+        // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
+        None => Frontmatter::Unclosed(body),
+    }
 }
 
 fn has_heading_hint(src: &str) -> bool {
@@ -472,7 +483,7 @@ fn min_heading_level_uncached(src: &str) -> u8 {
 /// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
 /// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
 pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
-    let body = skip_yaml_frontmatter(src);
+    let (Frontmatter::Done(body) | Frontmatter::Unclosed(body)) = split_yaml_frontmatter(src);
     let min_level = if streaming {
         min_heading_level_uncached(body)
     } else {
@@ -483,11 +494,19 @@ pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
 
 /// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
 /// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
-/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`).
+/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`). Also
+/// handles YAML frontmatter opened in `settled` and closed inside `tail`.
 pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
-    let settled_min = min_heading_level_cached(skip_yaml_frontmatter(settled));
+    let (settled_body, tail_body) = match split_yaml_frontmatter(settled) {
+        Frontmatter::Done(body) => (body, tail),
+        Frontmatter::Unclosed(body) => match find_frontmatter_close(tail) {
+            Some(after) => ("", after),
+            None => (body, tail),
+        },
+    };
+    let settled_min = min_heading_level_cached(settled_body);
     if settled_min == 1 {
         return 2;
     }
-    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail)))
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail_body)))
 }
