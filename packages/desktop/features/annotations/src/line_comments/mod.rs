@@ -14,6 +14,7 @@ mod cards;
 mod editor;
 pub mod focus;
 pub mod host;
+mod index;
 pub mod machine;
 pub mod saved;
 pub mod selection;
@@ -225,19 +226,68 @@ impl Spot {
 #[derive(Default)]
 pub struct SessionComments {
     /// In the order they were written (`time`).
-    pub list: Vec<LineComment>,
+    list: Vec<LineComment>,
+    /// Lazy `file -> ascending indices in list`, kept in sync across all mutations of `list`.
+    by_file: index::FileIndex,
     pub focus: focus::Focus,
     modes: HashMap<Surface, HashMap<String, Mode>>,
 }
 
 impl SessionComments {
+    pub fn list(&self) -> &[LineComment] {
+        &self.list
+    }
+
+    pub fn replace_list(&mut self, list: Vec<LineComment>) {
+        self.by_file.clear();
+        self.list = list;
+    }
+
+    pub(super) fn push(&mut self, comment: LineComment) {
+        let idx = self.list.len();
+        self.by_file.push(&comment.file, idx);
+        self.list.push(comment);
+    }
+
+    pub(super) fn remove_by_id(&mut self, id: &str) -> Option<LineComment> {
+        let idx = self.list.iter().position(|c| c.id == id)?;
+        self.by_file.clear();
+        Some(self.list.remove(idx))
+    }
+
+    pub(super) fn clear_list(&mut self) {
+        self.by_file.clear();
+        self.list.clear();
+    }
+
+    pub(super) fn mutate_list(&mut self, f: impl FnOnce(&mut Vec<LineComment>)) {
+        self.by_file.clear();
+        f(&mut self.list);
+    }
+
+    fn has_transient(&self) -> bool {
+        !self.modes.is_empty() || self.by_file.is_built()
+    }
+
+    fn clear_transient(&mut self, focus_seq: &mut Seq) -> bool {
+        let mut cleared = false;
+        if !self.modes.is_empty() {
+            self.modes.clear();
+            self.modes.shrink_to_fit();
+            drop(focus::step(focus_seq, &mut self.focus, focus::Event::Reset));
+            cleared = true;
+        }
+        cleared |= self.by_file.clear();
+        cleared
+    }
+
     pub fn mode(&self, surface: Surface, path: &str) -> &Mode {
         static IDLE: Mode = Mode::Idle;
         self.modes.get(&surface).and_then(|m| m.get(path)).unwrap_or(&IDLE)
     }
 
     pub fn on_file<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a LineComment> + 'a {
-        self.list.iter().filter(move |c| c.file == path)
+        self.by_file.on_file(&self.list, path)
     }
 }
 
@@ -319,6 +369,7 @@ impl LineComments {
             total = total
                 .saturating_add(sid.capacity())
                 .saturating_add(sess.list.capacity().saturating_mul(size_of::<LineComment>()))
+                .saturating_add(sess.by_file.estimated_bytes())
                 .saturating_add(sess.modes.capacity().saturating_mul(
                     size_of::<(Surface, HashMap<String, Mode>)>() + 1,
                 ));
@@ -520,11 +571,12 @@ impl LineComments {
             .map_or(&mut self.spare, |d| &mut d.text)
     }
 
-    /// Whether `self` retains prunable state for `(server, sid)` (empty bucket/entry or transient modes).
+    /// Whether `self` retains prunable state for `(server, sid)` (empty bucket/entry, transient
+    /// modes, or cached file index).
     pub fn has_prunable_session(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
         self.by_server.iter().any(|(srv, sessions)| {
             same_peer(srv, server)
-                && (sessions.is_empty() || sessions.get(sid).is_some_and(|sc| sc.list.is_empty() || !sc.modes.is_empty()))
+                && (sessions.is_empty() || sessions.get(sid).is_some_and(|sc| sc.list.is_empty() || sc.has_transient()))
         }) || self.plus_quiet.as_ref().is_some_and(|q| q.session == sid && same_peer(&q.server, server))
             || self.mention_for.as_ref().is_some_and(|m| m.session == sid && same_peer(&m.server, server))
     }
@@ -532,13 +584,14 @@ impl LineComments {
     /// Whether `self` retains prunable per-session line-comment state for any pair rejected by `keep`.
     pub fn has_prunable_sessions(&self, keep: impl Fn(&ServerKey, &str) -> bool) -> bool {
         self.by_server.iter().any(|(srv, sessions)| {
-            sessions.is_empty() || sessions.iter().any(|(id, sc)| !keep(srv, id) && (sc.list.is_empty() || !sc.modes.is_empty()))
+            sessions.is_empty() || sessions.iter().any(|(id, sc)| !keep(srv, id) && (sc.list.is_empty() || sc.has_transient()))
         }) || self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.server, &q.session))
             || self.mention_for.as_ref().is_some_and(|m| !keep(&m.server, &m.session))
     }
 
-    /// Releases transient UI modes (and removes empty entries) for closed `(server, sid)`, keeping
-    /// persisted `list` rows intact so reopening the session restores its saved comments.
+    /// Releases transient UI modes and the cached file index (and removes empty entries) for closed
+    /// `(server, sid)`, keeping persisted `list` rows intact so reopening the session restores its
+    /// saved comments.
     pub fn forget_session(&mut self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
         let mut changed = false;
         let focus_seq = &mut self.focus_seq;
@@ -549,10 +602,7 @@ impl LineComments {
                 if sc.list.is_empty() {
                     sessions.remove(sid);
                     inner = true;
-                } else if !sc.modes.is_empty() {
-                    sc.modes.clear();
-                    sc.modes.shrink_to_fit();
-                    drop(focus::step(focus_seq, &mut sc.focus, focus::Event::Reset));
+                } else if sc.clear_transient(focus_seq) {
                     inner = true;
                 }
             }
@@ -572,7 +622,8 @@ impl LineComments {
         changed
     }
 
-    /// Prunes closed sessions' transient modes and empty entries across `self.by_server`.
+    /// Prunes closed sessions' transient modes, cached file indices, and empty entries across
+    /// `self.by_server`.
     pub fn retain_sessions(&mut self, keep: impl Fn(&ServerKey, &str) -> bool) -> bool {
         let mut changed = false;
         let prev_servers = self.by_server.len();
@@ -583,10 +634,7 @@ impl LineComments {
             sessions.retain(|id, sc| {
                 if keep(srv, id) { return true; }
                 if sc.list.is_empty() { return false; }
-                if !sc.modes.is_empty() {
-                    sc.modes.clear();
-                    sc.modes.shrink_to_fit();
-                    drop(focus::step(focus_seq, &mut sc.focus, focus::Event::Reset));
+                if sc.clear_transient(focus_seq) {
                     inner = true;
                 }
                 true
