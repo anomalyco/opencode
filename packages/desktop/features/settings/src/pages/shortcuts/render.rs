@@ -3,6 +3,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::{Section, overrides, sequence};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Chord, El, TextEdit, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -328,8 +329,10 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
             compact,
             cached.locale,
         );
-        cards.push(rune::memo(format!("settings-shortcuts-section-{title}"), version, || {
-            build_section_card::<H>(p, title, &rows, capture, revealed_in_section)
+        cards.push(with_prefixed_key("settings-shortcuts-section-", title, |key| {
+            rune::memo(key, version, || {
+                build_section_card::<H>(p, title, &rows, capture, revealed_in_section)
+            })
         }));
     }
     let empty_query = match filter {
