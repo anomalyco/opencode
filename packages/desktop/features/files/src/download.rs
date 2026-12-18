@@ -1,28 +1,40 @@
 //! Byte-preserving file downloads from the artifact preview `...` menu.
 //!
-//! Cached text/PDF buffers, confinement-verified local files, and remote `/api/fs/read/...` or
-//! `/api/experimental/machine/file/read` files are saved off the UI thread on native (via atomic
-//! `.part` files with ` (1)` collision suffixes in the Downloads folder) and downloaded as
-//! `application/octet-stream` `Blob`s on `wasm32`.
+//! Cached text/PDF buffers, confinement-verified local workspace files, and remote
+//! `/api/fs/read/...` or `/api/experimental/machine/file/read` files are saved off the UI thread
+//! on native (via atomic `.part` files with ` (1)` collision suffixes in the Downloads folder) and
+//! downloaded as `application/octet-stream` `Blob`s on `wasm32`.
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_kit::client::copy_file_to_downloads;
+use opencode_kit::client::save_download_file;
 use opencode_kit::client::{DownloadError, MAX_DOWNLOAD_BYTES, Server, save_download_bytes};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::{Tx, Waker};
 
 use crate::FilesHost;
 
+/// Maximum concurrent background file downloads allowed at once.
+const MAX_CONCURRENT_DOWNLOADS: usize = 4;
+
+type DownloadKey = (String, String);
 type DownloadOutcome = Result<String, DownloadError>;
+type DownloadMessage = (DownloadKey, DownloadOutcome);
+
+enum Reserve {
+    Reserved,
+    Duplicate,
+    Full,
+}
 
 /// Tracks in-flight background file downloads and delivers their outcomes to `poll_files`.
 pub(crate) struct FileDownloads {
-    tx: Sender<DownloadOutcome>,
-    rx: Receiver<DownloadOutcome>,
-    pending: Cell<usize>,
+    tx: Sender<DownloadMessage>,
+    rx: Receiver<DownloadMessage>,
+    in_flight: RefCell<HashSet<DownloadKey>>,
 }
 
 impl Default for FileDownloads {
@@ -31,7 +43,7 @@ impl Default for FileDownloads {
         Self {
             tx,
             rx,
-            pending: Cell::new(0),
+            in_flight: RefCell::new(HashSet::new()),
         }
     }
 }
@@ -39,34 +51,53 @@ impl Default for FileDownloads {
 impl FileDownloads {
     #[inline]
     pub(crate) fn has_pending(&self) -> bool {
-        self.pending.get() > 0
+        !self.in_flight.borrow().is_empty()
+    }
+
+    fn try_reserve(&self, key: DownloadKey) -> Reserve {
+        let mut set = self.in_flight.borrow_mut();
+        if set.contains(&key) {
+            return Reserve::Duplicate;
+        }
+        if set.len() >= MAX_CONCURRENT_DOWNLOADS {
+            return Reserve::Full;
+        }
+        set.insert(key);
+        Reserve::Reserved
+    }
+
+    fn release(&self, key: &DownloadKey) {
+        self.in_flight.borrow_mut().remove(key);
     }
 
     fn take(&self) -> Option<DownloadOutcome> {
-        let outcome = self.rx.try_recv().ok()?;
-        self.pending.set(self.pending.get().saturating_sub(1));
+        let (key, outcome) = self.rx.try_recv().ok()?;
+        self.in_flight.borrow_mut().remove(&key);
         Some(outcome)
     }
 }
 
+/// Delivers the download outcome (or an interrupted error on unwind) exactly once so `poll_files`
+/// always frees the reserved `in_flight` slot and wakes the UI.
 struct DownloadGuard {
-    tx: Sender<DownloadOutcome>,
+    tx: Sender<DownloadMessage>,
     waker: Option<Waker>,
-    done: bool,
+    key: Option<DownloadKey>,
 }
 
 impl DownloadGuard {
-    fn new(tx: Sender<DownloadOutcome>, waker: Option<Waker>) -> Self {
+    fn new(tx: Sender<DownloadMessage>, waker: Option<Waker>, key: DownloadKey) -> Self {
         Self {
             tx,
             waker,
-            done: false,
+            key: Some(key),
         }
     }
 
     fn finish(mut self, outcome: DownloadOutcome) {
-        self.done = true;
-        self.tx.send(outcome).ok();
+        if let Some(key) = self.key.take() {
+            self.tx.send((key, outcome)).ok();
+        }
         if let Some(w) = self.waker.take() {
             w();
         }
@@ -75,17 +106,28 @@ impl DownloadGuard {
 
 impl Drop for DownloadGuard {
     fn drop(&mut self) {
-        if !self.done {
+        if let Some(key) = self.key.take() {
             self.tx
-                .send(Err(DownloadError::Local(
-                    "Download was interrupted".to_owned(),
-                )))
+                .send((
+                    key,
+                    Err(DownloadError::Local("Download was interrupted".to_owned())),
+                ))
                 .ok();
             if let Some(w) = self.waker.take() {
                 w();
             }
         }
     }
+}
+
+/// Rejects empty paths, NUL bytes, and unresolved `.` or `..` segments (while permitting literal
+/// dotfiles such as `.env` or `..foo`, and leading `/` roots on absolute or paired-machine paths).
+fn is_safe_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') {
+        return false;
+    }
+    let body = opencode_kit::machine_path::parse(path).map_or(path, |mp| mp.path);
+    !body.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
 }
 
 fn live_source(host: &dyn FilesHost, sid: &str, path: &str) -> Option<(Server, String)> {
@@ -101,8 +143,29 @@ fn live_source(host: &dyn FilesHost, sid: &str, path: &str) -> Option<(Server, S
     Some((server.clone(), directory))
 }
 
+fn download_key(host: &dyn FilesHost, sid: &str, path: &str) -> DownloadKey {
+    let base = host
+        .live_server()
+        .map_or("fixture", |s| s.base.trim_end_matches('/'));
+    let dir = if crate::data::is_machine_file(path) {
+        ""
+    } else {
+        host.session_directory(sid).unwrap_or("")
+    };
+    (format!("{base}\0{dir}"), path.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_workspace_root(host: &dyn FilesHost, sid: &str, directory: &str) -> Option<String> {
+    let root = host
+        .session_physical_directory(sid)
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| directory.to_owned());
+    (!root.is_empty()).then_some(root)
+}
+
 /// Whether `path` can be downloaded even when it is not an in-memory text document (cached PDF
-/// bytes, a verified local file, or a live remote/machine/skill file).
+/// bytes, a local file inside the workspace root, or a live remote/machine/skill file).
 pub(crate) fn can_download(host: &dyn FilesHost, sid: &str, path: &str) -> bool {
     if host
         .files()
@@ -113,15 +176,23 @@ pub(crate) fn can_download(host: &dyn FilesHost, sid: &str, path: &str) -> bool 
     {
         return true;
     }
+    if !is_safe_path(path) {
+        return false;
+    }
     let Some((server, directory)) = live_source(host, sid, path) else {
         return false;
     };
     #[cfg(not(target_arch = "wasm32"))]
-    if matches!(
-        crate::pdf::check_local_pdf(host, &server, sid, &directory, path),
-        crate::pdf::LocalPdfCheck::Refused
-    ) {
-        return false;
+    if server.is_local() && !crate::data::is_virtual(path) {
+        let Some(root) = local_workspace_root(host, sid, &directory) else {
+            return false;
+        };
+        if opencode_kit::path::is_absolute(path)
+            && opencode_kit::path::strip_dir(path, &root).is_none()
+            && opencode_kit::path::strip_dir(path, &directory).is_none()
+        {
+            return false;
+        }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (server, directory);
@@ -139,6 +210,7 @@ pub(crate) fn start(
     tx: &mut Tx,
 ) {
     let save_name = browser_policy::sanitize_download_name(name);
+    let key = download_key(host, sid, path);
     let cached_text = if source {
         host.files()
             .sessions
@@ -150,7 +222,7 @@ pub(crate) fn start(
         None
     };
     if let Some(text) = cached_text {
-        save_bytes(host, save_name, text.into_bytes(), tx);
+        save_bytes(host, key, save_name, text.into_bytes(), tx);
         return;
     }
     let cached_pdf = host
@@ -160,86 +232,218 @@ pub(crate) fn start(
         .and_then(|w| w.pdfs.get(path))
         .and_then(|p| p.bytes.clone());
     if let Some(bytes) = cached_pdf {
-        save_bytes(host, save_name, bytes, tx);
+        save_bytes(host, key, save_name, bytes, tx);
+        return;
+    }
+    if !is_safe_path(path) {
+        report(
+            host,
+            Err(DownloadError::Local(
+                "Refusing unsafe download path".to_owned(),
+            )),
+            tx,
+        );
         return;
     }
     let Some((server, directory)) = live_source(host, sid, path) else {
         return;
     };
+    if directory.contains('\0') {
+        report(
+            host,
+            Err(DownloadError::Local(
+                "Refusing unsafe download path".to_owned(),
+            )),
+            tx,
+        );
+        return;
+    }
     let path_owned = path.to_owned();
     #[cfg(not(target_arch = "wasm32"))]
-    match crate::pdf::check_local_pdf(host, &server, sid, &directory, path) {
-        crate::pdf::LocalPdfCheck::Refused => {
+    if server.is_local() && !crate::data::is_virtual(path) {
+        let Some(root) = local_workspace_root(host, sid, &directory) else {
             report(
                 host,
-                Err(DownloadError::Local("File is unavailable".to_owned())),
+                Err(DownloadError::Local(
+                    "File is outside the workspace".to_owned(),
+                )),
                 tx,
             );
-        }
-        crate::pdf::LocalPdfCheck::Verified(local_path) => {
-            spawn_native(host, tx, move || {
-                copy_file_to_downloads(&local_path, &save_name, MAX_DOWNLOAD_BYTES)
-            });
-        }
-        crate::pdf::LocalPdfCheck::Remote => {
-            if crate::data::is_virtual_skill(path) {
-                spawn_native(host, tx, move || {
-                    let bytes = opencode_kit::async_task::block_on_fast(fetch_skill_download(
-                        &server,
-                        &directory,
-                        &path_owned,
-                    ))?;
-                    save_download_bytes(&save_name, &bytes).map_err(DownloadError::Local)
-                });
-            } else {
-                let (route, _) = crate::video::remote_read_request(&directory, path);
-                spawn_native(host, tx, move || {
-                    server.download_file(&route, &save_name, MAX_DOWNLOAD_BYTES)
-                });
-            }
-        }
+            return;
+        };
+        spawn_native(host, key, tx, move || {
+            copy_verified_local(&root, &directory, &path_owned, &save_name)
+        });
+    } else if crate::data::is_virtual_skill(path) {
+        spawn_native(host, key, tx, move || {
+            let bytes = opencode_kit::async_task::block_on_fast(fetch_skill_download(
+                &server,
+                &directory,
+                &path_owned,
+            ))?;
+            save_download_bytes(&save_name, &bytes).map_err(DownloadError::Local)
+        });
+    } else {
+        let (route, _) = crate::video::remote_read_request(&directory, path);
+        spawn_native(host, key, tx, move || {
+            server.download_file(&route, &save_name, MAX_DOWNLOAD_BYTES)
+        });
     }
     #[cfg(target_arch = "wasm32")]
-    spawn_wasm(host, server, directory, path_owned, save_name, tx);
+    spawn_wasm(host, key, server, directory, path_owned, save_name, tx);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn same_regular_file(
+    canon_path: &std::path::Path,
+    canon_root: &std::path::Path,
+    path_meta: &std::fs::Metadata,
+    file_meta: &std::fs::Metadata,
+) -> bool {
+    #[cfg(unix)]
+    let identity_ok = {
+        use std::os::unix::fs::MetadataExt as _;
+        file_meta.dev() == path_meta.dev()
+            && file_meta.ino() == path_meta.ino()
+            && std::fs::symlink_metadata(canon_path).is_ok_and(|after| {
+                after.file_type().is_file()
+                    && after.dev() == file_meta.dev()
+                    && after.ino() == file_meta.ino()
+            })
+    };
+    #[cfg(not(unix))]
+    let identity_ok = file_meta.len() == path_meta.len()
+        && file_meta.modified().ok() == path_meta.modified().ok()
+        && std::fs::symlink_metadata(canon_path).is_ok_and(|after| {
+            after.file_type().is_file()
+                && after.len() == file_meta.len()
+                && after.modified().ok() == file_meta.modified().ok()
+        });
+    identity_ok
+        && std::fs::canonicalize(canon_path)
+            .is_ok_and(|after| after == canon_path && after.starts_with(canon_root))
+}
+
+/// Verifies local workspace confinement (blocking symlinks, junctions, UNC/autofs, and paths
+/// outside `canon_root`), opens the file once on the worker thread, checks the opened handle's
+/// metadata against the verified path, and streams directly from that handle into Downloads.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_verified_local(
+    root: &str,
+    directory: &str,
+    path: &str,
+    save_name: &str,
+) -> DownloadOutcome {
+    if !is_safe_path(path) || root.contains('\0') {
+        return Err(DownloadError::Local(
+            "Refusing unsafe download path".to_owned(),
+        ));
+    }
+    let candidate = if let Some(rel) = opencode_kit::path::strip_dir(path, directory) {
+        std::path::Path::new(root).join(rel)
+    } else if opencode_kit::path::is_absolute(path) {
+        std::path::PathBuf::from(path)
+    } else {
+        std::path::Path::new(root).join(path)
+    };
+    let candidate_lex = candidate.to_string_lossy();
+    let verified =
+        browser_policy::verify_within_root(&candidate_lex, root, true).ok_or_else(|| {
+            DownloadError::Local("File is outside the workspace or unavailable".to_owned())
+        })?;
+    let canon_root = std::fs::canonicalize(root)
+        .map_err(|_| DownloadError::Local("File is unavailable".to_owned()))?;
+    let canon_path = std::fs::canonicalize(&verified)
+        .map_err(|_| DownloadError::Local("File is unavailable".to_owned()))?;
+    if !canon_path.starts_with(&canon_root) {
+        return Err(DownloadError::Local(
+            "File is outside the workspace".to_owned(),
+        ));
+    }
+    let path_meta =
+        std::fs::symlink_metadata(&canon_path).map_err(|e| DownloadError::Local(e.to_string()))?;
+    if !path_meta.file_type().is_file() {
+        return Err(DownloadError::Local("Not a regular file".to_owned()));
+    }
+    let file = std::fs::File::open(&canon_path).map_err(|e| DownloadError::Local(e.to_string()))?;
+    let file_meta = file
+        .metadata()
+        .map_err(|e| DownloadError::Local(e.to_string()))?;
+    if !file_meta.is_file() {
+        return Err(DownloadError::Local("Not a regular file".to_owned()));
+    }
+    if !same_regular_file(&canon_path, &canon_root, &path_meta, &file_meta) {
+        return Err(DownloadError::Local(
+            "File changed while opening".to_owned(),
+        ));
+    }
+    save_download_file(file, save_name, save_name, MAX_DOWNLOAD_BYTES)
 }
 
 fn save_bytes<B: AsRef<[u8]> + Send + 'static>(
     host: &mut dyn FilesHost,
+    key: DownloadKey,
     save_name: String,
     bytes: B,
     tx: &mut Tx,
 ) {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = key;
         let res = save_download_bytes(&save_name, bytes.as_ref()).map_err(DownloadError::Local);
         report(host, res, tx);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    spawn_native(host, tx, move || {
+    spawn_native(host, key, tx, move || {
         save_download_bytes(&save_name, bytes.as_ref()).map_err(DownloadError::Local)
     });
+}
+
+fn reserve_slot(
+    host: &mut dyn FilesHost,
+    key: &DownloadKey,
+    tx: &mut Tx,
+) -> Option<(Sender<DownloadMessage>, Option<Waker>)> {
+    let (reserved, sender, waker) = {
+        let pane = host.files_untracked();
+        let reserved = pane.downloads.try_reserve(key.clone());
+        (reserved, pane.downloads.tx.clone(), pane.waker.clone())
+    };
+    match reserved {
+        Reserve::Reserved => Some((sender, waker)),
+        Reserve::Duplicate => None,
+        Reserve::Full => {
+            tx.instant();
+            host.toast_say(
+                opencode_i18n::t!("plugin.file.view.download").to_owned(),
+                format!(
+                    "At most {MAX_CONCURRENT_DOWNLOADS} downloads can run at once. Wait for one to finish."
+                ),
+            );
+            None
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_native(
     host: &mut dyn FilesHost,
+    key: DownloadKey,
     tx: &mut Tx,
     work: impl FnOnce() -> DownloadOutcome + Send + 'static,
 ) {
-    let (sender, waker) = {
-        let pane = host.files_untracked();
-        pane.downloads.pending.set(pane.downloads.pending.get() + 1);
-        (pane.downloads.tx.clone(), pane.waker.clone())
+    let Some((sender, waker)) = reserve_slot(host, &key, tx) else {
+        return;
     };
+    let guard_key = key.clone();
     let spawned = std::thread::Builder::new()
         .name("opencode-file-download".into())
         .spawn(move || {
-            let guard = DownloadGuard::new(sender, waker);
+            let guard = DownloadGuard::new(sender, waker, guard_key);
             guard.finish(work());
         });
     if let Err(err) = spawned {
-        let pending = &host.files_untracked().downloads.pending;
-        pending.set(pending.get().saturating_sub(1));
+        host.files_untracked().downloads.release(&key);
         report(host, Err(DownloadError::Local(err.to_string())), tx);
     }
 }
@@ -247,35 +451,31 @@ fn spawn_native(
 #[cfg(target_arch = "wasm32")]
 fn spawn_wasm(
     host: &mut dyn FilesHost,
+    key: DownloadKey,
     server: Server,
     directory: String,
     path: String,
     save_name: String,
     tx: &mut Tx,
 ) {
-    let (sender, waker) = {
-        let pane = host.files_untracked();
-        pane.downloads.pending.set(pane.downloads.pending.get() + 1);
-        (pane.downloads.tx.clone(), pane.waker.clone())
+    let Some((sender, waker)) = reserve_slot(host, &key, tx) else {
+        return;
     };
+    let guard_key = key.clone();
     let spawned = opencode_kit::async_task::spawn_async("file-download", async move {
-        let guard = DownloadGuard::new(sender, waker);
+        let guard = DownloadGuard::new(sender, waker, guard_key);
         let bytes = if crate::data::is_virtual_skill(&path) {
             fetch_skill_download(&server, &directory, &path).await
         } else {
             let (route, _) = crate::video::remote_read_request(&directory, &path);
-            server
-                .get_bytes_with_limit(&route, MAX_DOWNLOAD_BYTES)
-                .await
-                .map_err(DownloadError::Wire)
+            server.download_bytes(&route, MAX_DOWNLOAD_BYTES).await
         };
         let outcome = bytes
             .and_then(|data| save_download_bytes(&save_name, &data).map_err(DownloadError::Local));
         guard.finish(outcome);
     });
     if let Err(err) = spawned {
-        let pending = &host.files_untracked().downloads.pending;
-        pending.set(pending.get().saturating_sub(1));
+        host.files_untracked().downloads.release(&key);
         report(host, Err(DownloadError::Local(err.to_string())), tx);
     }
 }
@@ -286,6 +486,16 @@ async fn fetch_skill_download(
     path: &str,
 ) -> Result<Vec<u8>, DownloadError> {
     match crate::data::fetch_skill_bytes(server, directory, path).await {
+        Ok(Some(bytes)) if bytes.len() as u64 > MAX_DOWNLOAD_BYTES => {
+            Err(DownloadError::Wire(WireError::new(
+                "GET",
+                path,
+                WireKind::TooLarge {
+                    limit: MAX_DOWNLOAD_BYTES,
+                    length: Some(bytes.len() as u64),
+                },
+            )))
+        }
         Ok(Some(bytes)) => Ok(bytes),
         Ok(None) => Err(DownloadError::Wire(WireError::new(
             "GET",

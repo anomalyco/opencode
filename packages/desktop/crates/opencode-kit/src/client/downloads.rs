@@ -143,8 +143,82 @@ fn safe_download_filename(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes `%XX` byte escapes into Latin-1 code points solely to inspect ASCII control/separator
+/// characters (`\0`, `/`, `\`, `.`) without colliding with non-ASCII UTF-8 bytes (`>= 0x80`).
+fn decode_percent_ascii(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push(char::from((hi << 4) | lo));
+            i += 3;
+        } else {
+            out.push(char::from(bytes[i]));
+            i += 1;
+        }
+    }
+    out
+}
+
+fn has_unsafe_segments(decoded: &str) -> bool {
+    decoded.contains('\0')
+        || decoded
+            .split(['/', '\\'])
+            .any(|seg| seg == "." || seg == "..")
+}
+
+/// Rejects non-relative routes, protocol-relative URLs, NULs, raw backslashes, and unresolved
+/// `.` or `..` segments (including percent-encoded forms) in the route path and machine `path=`.
+fn is_safe_download_route(route: &str) -> bool {
+    if !route.starts_with('/') || route.starts_with("//") || route.contains(['\0', '\\']) {
+        return false;
+    }
+    let (path_part, query) = route
+        .split_once('?')
+        .map_or((route.split('#').next().unwrap_or(route), ""), |(p, q)| {
+            (p, q.split('#').next().unwrap_or(q))
+        });
+    if has_unsafe_segments(&decode_percent_ascii(path_part)) {
+        return false;
+    }
+    if path_part == "/api/experimental/machine/file/read" {
+        for pair in query.split('&') {
+            if let Some(val) = pair.strip_prefix("path=")
+                && has_unsafe_segments(&decode_percent_ascii(val))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn unexpected_download_status(status: u16) -> String {
+    match status {
+        204 => "an empty response (204)".to_owned(),
+        206 => "unexpected partial content".to_owned(),
+        200..=299 => format!("an unexpected status ({status})"),
+        _ => "an informational answer".to_owned(),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 const DOWNLOAD_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_DOWNLOAD_COLLISIONS: u32 = 10_000;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct PartFile(Option<std::path::PathBuf>);
@@ -178,7 +252,9 @@ fn resolve_download_target(name: &str) -> Result<(&'static std::path::Path, &str
 #[cfg(not(target_arch = "wasm32"))]
 fn create_part_file(dir: &std::path::Path) -> std::io::Result<(PartFile, std::fs::File)> {
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
+    // Open read+write so the atomic `create_new` copy fallback can seek and copy from the same
+    // handle without reopening the staging file by pathname.
+    opts.read(true).write(true).create_new(true);
     for _ in 0..64 {
         let token = super::media::random_hex_128()?;
         let path = dir.join(format!(".opencode-download-{token}.part"));
@@ -228,40 +304,69 @@ fn numbered_filename(safe_name: &str, n: u32) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn publish_part_file(
     dir: &std::path::Path,
-    mut part: PartFile,
+    part: PartFile,
+    mut part_file: std::fs::File,
     safe_name: &str,
 ) -> Result<String, String> {
     let Some(tmp) = part.0.clone() else {
+        drop(part_file);
         return Err("Missing staged download".to_owned());
     };
-    let mut rename_only = false;
-    for n in 0..10_000u32 {
+    let mut copy_only = false;
+    for n in 0..MAX_DOWNLOAD_COLLISIONS {
         let dest = dir.join(numbered_filename(safe_name, n));
-        if !rename_only {
+        if !copy_only {
             match std::fs::hard_link(&tmp, &dest) {
-                Ok(()) => return Ok(dest.display().to_string()),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    rename_only = true;
+                Ok(()) => {
+                    // Close `part_file` before `part` drops and unlinks `tmp` on Windows.
+                    drop(part_file);
+                    drop(part);
+                    return Ok(dest.display().to_string());
                 }
-                Err(e) => return Err(format!("{}: {e}", dest.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => copy_only = true,
             }
         }
-        match std::fs::symlink_metadata(&dest) {
-            Ok(_) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-                part.0 = None;
-                return Ok(dest.display().to_string());
+        // Atomic no-replace fallback for filesystems without hard-link support (for example
+        // FAT/exFAT/FUSE or cross-device mounts): create the destination exclusively and copy
+        // from the already-open `.part` handle.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+        {
+            Ok(dest_file) => {
+                let mut dest_guard = PartFile(Some(dest.clone()));
+                let copy_res = (|| -> std::io::Result<()> {
+                    use std::io::{Seek as _, Write as _};
+                    let mut dest_file = dest_file;
+                    part_file.seek(std::io::SeekFrom::Start(0))?;
+                    std::io::copy(&mut part_file, &mut dest_file)?;
+                    dest_file.flush()
+                })();
+                drop(part_file);
+                drop(part);
+                match copy_res {
+                    Ok(()) => {
+                        dest_guard.0 = None;
+                        return Ok(dest.display().to_string());
+                    }
+                    Err(e) => {
+                        drop(dest_guard);
+                        return Err(format!("{}: {e}", dest.display()));
+                    }
+                }
             }
-            Err(e) => return Err(format!("{}: {e}", dest.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                drop(part_file);
+                drop(part);
+                return Err(format!("{}: {e}", dest.display()));
+            }
         }
     }
+    drop(part_file);
+    drop(part);
     Err(format!("Too many existing copies of {safe_name}"))
 }
 
@@ -272,15 +377,17 @@ fn write_download_atomic<E: From<String>>(
     write: impl FnOnce(&mut std::fs::File) -> Result<(), E>,
 ) -> Result<String, E> {
     std::fs::create_dir_all(dir).map_err(|e| E::from(e.to_string()))?;
-    let (part, file) = create_part_file(dir).map_err(|e| E::from(e.to_string()))?;
-    // Close the write handle before linking, renaming, or unlinking so Windows never hits
-    // `ERROR_SHARING_VIOLATION` on success or early return.
-    {
-        let mut file = file;
+    let (part, mut file) = create_part_file(dir).map_err(|e| E::from(e.to_string()))?;
+    let res = (|| -> Result<(), E> {
         write(&mut file)?;
-        std::io::Write::flush(&mut file).map_err(|e| E::from(e.to_string()))?;
+        std::io::Write::flush(&mut file).map_err(|e| E::from(e.to_string()))
+    })();
+    if let Err(e) = res {
+        drop(file);
+        drop(part);
+        return Err(e);
     }
-    publish_part_file(dir, part, safe_name).map_err(E::from)
+    publish_part_file(dir, part, file, safe_name).map_err(E::from)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -326,31 +433,36 @@ pub fn save_download_bytes(name: &str, bytes: &[u8]) -> Result<String, String> {
     })
 }
 
-/// Writes `json` as `name` in the Downloads folder [`set_download_dir`] named; returns its path.
+/// Writes `json` as `name` in the Downloads folder [`set_download_dir`] named, appending a ` (1)`
+/// suffix instead of overwriting when a file of the same name already exists.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     save_download_bytes(name, json.as_bytes())
 }
 
-/// Streams a confinement-verified local regular file `src` (up to `limit` bytes) into the
-/// Downloads folder as `name` without buffering it in memory or overwriting existing copies.
+/// Streams an already-opened, confinement-verified regular `input` file (up to `limit` bytes) into
+/// the Downloads folder as `name` without reopening by pathname, buffering in memory, or
+/// overwriting existing copies.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn copy_file_to_downloads(src: &str, name: &str, limit: u64) -> Result<String, DownloadError> {
+pub fn save_download_file(
+    mut input: std::fs::File,
+    label: &str,
+    name: &str,
+    limit: u64,
+) -> Result<String, DownloadError> {
     use crate::wire_error::WireKind;
 
     let (dir, safe_name) = resolve_download_target(name).map_err(DownloadError::Local)?;
-    let mut input =
-        std::fs::File::open(src).map_err(|e| DownloadError::Local(format!("{src}: {e}")))?;
     let meta = input
         .metadata()
-        .map_err(|e| DownloadError::Local(format!("{src}: {e}")))?;
+        .map_err(|e| DownloadError::Local(format!("{label}: {e}")))?;
     if !meta.is_file() {
-        return Err(DownloadError::Local(format!("{src}: not a regular file")));
+        return Err(DownloadError::Local(format!("{label}: not a regular file")));
     }
     if meta.len() > limit {
         return Err(DownloadError::Wire(WireError::new(
             "GET",
-            src,
+            label,
             WireKind::TooLarge {
                 limit,
                 length: Some(meta.len()),
@@ -363,13 +475,13 @@ pub fn copy_file_to_downloads(src: &str, name: &str, limit: u64) -> Result<Strin
             .map_err(|e| match e {
                 CopyError::TooLarge => DownloadError::Wire(WireError::new(
                     "GET",
-                    src,
+                    label,
                     WireKind::TooLarge {
                         limit,
                         length: None,
                     },
                 )),
-                CopyError::Read(err) => DownloadError::Local(format!("{src}: {err}")),
+                CopyError::Read(err) => DownloadError::Local(format!("{label}: {err}")),
                 CopyError::Write(err) => DownloadError::Local(err.to_string()),
             })
     })
@@ -379,8 +491,9 @@ pub fn copy_file_to_downloads(src: &str, name: &str, limit: u64) -> Result<Strin
 impl super::Server {
     /// Streams raw bytes from `path` directly into the Downloads folder as `name` (up to `limit`
     /// bytes), sending credentials strictly via `Authorization` and refusing redirects, partial
-    /// content, and `text/html` answers. Stages through a `.part` file so a failed or truncated
-    /// response never leaves a partial file or overwrites an existing download.
+    /// content, non-`identity` `Content-Encoding`, and `text/html` answers. Stages through a
+    /// `.part` file so a failed or truncated response never leaves a partial file or overwrites an
+    /// existing download.
     pub fn download_file(
         &self,
         path: &str,
@@ -392,6 +505,11 @@ impl super::Server {
 
         use crate::wire_error::{WireKind, explanation, read_failure, transport};
 
+        if !is_safe_download_route(path) {
+            return Err(DownloadError::Local(
+                "Refusing unsafe download path".to_owned(),
+            ));
+        }
         let (dir, safe_name) = resolve_download_target(name).map_err(DownloadError::Local)?;
         let fail = |kind| DownloadError::Wire(WireError::new("GET", path, kind));
         let agent = self.agent();
@@ -443,22 +561,33 @@ impl super::Server {
             }));
         }
         if status != 200 {
-            let what = if status == 206 {
-                "unexpected partial content".to_owned()
-            } else {
-                "an informational answer".to_owned()
-            };
-            return Err(fail(WireKind::NotOpenCode { status, what }));
+            return Err(fail(WireKind::NotOpenCode {
+                status,
+                what: unexpected_download_status(status),
+            }));
         }
-        let has_content_encoding = resp.headers().get("content-encoding").is_some();
-        let declared_len = (!has_content_encoding)
-            .then(|| {
-                resp.headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-            })
-            .flatten();
+        // `ureq` is compiled without automatic gzip/brotli decompression, so saving any
+        // non-`identity` `Content-Encoding` verbatim would corrupt the downloaded file.
+        for value in resp.headers().get_all("content-encoding").iter() {
+            let Ok(raw) = value.to_str() else {
+                return Err(fail(WireKind::NotOpenCode {
+                    status,
+                    what: "an unsupported content-encoding header".to_owned(),
+                }));
+            };
+            let enc = raw.trim();
+            if !enc.is_empty() && !enc.eq_ignore_ascii_case("identity") {
+                return Err(fail(WireKind::NotOpenCode {
+                    status,
+                    what: format!("an unsupported content-encoding ({enc})"),
+                }));
+            }
+        }
+        let declared_len = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         let mime = content_type.split(';').next().unwrap_or("").trim();
         if mime.is_empty() || mime.eq_ignore_ascii_case("text/html") {
             return Err(fail(WireKind::NotOpenCode {
@@ -494,6 +623,50 @@ impl super::Server {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl super::Server {
+    /// Fetches complete raw bytes from `path` (up to `limit` bytes), requiring exact HTTP `200`
+    /// (rejecting `204`, `206`, and other non-`200` `2xx` responses) and missing or `text/html`
+    /// content types.
+    pub async fn download_bytes(&self, path: &str, limit: u64) -> Result<Vec<u8>, DownloadError> {
+        use std::time::Duration;
+
+        use crate::wire_error::WireKind;
+
+        if !is_safe_download_route(path) {
+            return Err(DownloadError::Local(
+                "Refusing unsafe download path".to_owned(),
+            ));
+        }
+        let answer = self
+            .exchange_with_limit("GET", path, None, Some(Duration::from_secs(60)), &[], limit)
+            .await
+            .map_err(DownloadError::Wire)?;
+        if (200..=299).contains(&answer.status) && answer.status != 200 {
+            return Err(DownloadError::Wire(WireError::new(
+                "GET",
+                path,
+                WireKind::NotOpenCode {
+                    status: answer.status,
+                    what: unexpected_download_status(answer.status),
+                },
+            )));
+        }
+        let bytes = answer.bytes("GET", path).map_err(DownloadError::Wire)?;
+        if bytes.len() as u64 > limit {
+            return Err(DownloadError::Wire(WireError::new(
+                "GET",
+                path,
+                WireKind::TooLarge {
+                    limit,
+                    length: Some(bytes.len() as u64),
+                },
+            )));
+        }
+        Ok(bytes)
     }
 }
 
