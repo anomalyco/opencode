@@ -16,7 +16,7 @@ use session_view::composer::history::Entry;
 use crate::prompt_history::PromptHistory;
 use machine::{Effect, Event, Pick, Popover, Saved};
 
-pub use history::history_rows;
+pub use history::{history_ids, history_rows, history_rows_ref};
 pub use popover::{PopoverRow, PopoverSpec, boundary, max_height, popup, suggest_search};
 
 #[derive(Default)]
@@ -69,9 +69,19 @@ pub trait SuggestionsHost {
         let _ = query;
         Vec::new()
     }
+    /// Whether `id` is currently a selectable `@` mention row key for `query`.
+    /// Hosts backed by a cached list can override this to avoid cloning every key.
+    fn has_mention_suggestion_id(&self, query: &str, id: &str) -> bool {
+        self.mention_suggestion_ids(query).iter().any(|x| x == id)
+    }
     /// Selectable `/` slash command row IDs for the active query.
     fn slash_suggestion_ids(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Whether `id` is currently a selectable `/` slash command row ID for the active query.
+    /// Hosts backed by a cached list can override this to avoid cloning every ID.
+    fn has_slash_suggestion_id(&self, id: &str) -> bool {
+        self.slash_suggestion_ids().iter().any(|x| x == id)
     }
     /// Whether a `@` context query containing whitespace should auto-close (not waiting on
     /// pending session search results and currently matching zero mention rows).
@@ -84,6 +94,11 @@ pub trait SuggestionsHost {
     fn directory_suggestion_ids(&self, query: &str) -> Vec<String> {
         let _ = query;
         Vec::new()
+    }
+    /// Whether `id` is currently a selectable row of an open directory list for `query`.
+    /// Hosts backed by a cached list can override this to avoid cloning every path.
+    fn has_directory_suggestion_id(&self, query: &str, id: &str) -> bool {
+        self.directory_suggestion_ids(query).iter().any(|x| x == id)
     }
     /// Whether the listed directory rows answer an earlier query, so the keys can't highlight
     /// or pick them (`isMentionFileStale`).
@@ -280,8 +295,22 @@ pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
         Popover::Context(list) => host.mention_suggestion_ids(&list.query),
         Popover::CommandInline(_) | Popover::CommandMenu(_) => host.slash_suggestion_ids(),
         Popover::Directory { list, .. } if !host.directory_stale(&list.query) => host.directory_suggestion_ids(&list.query),
-        Popover::History { list, .. } => history_rows(host, &list.query).into_iter().map(|(id, _)| id).collect(),
+        Popover::History { list, .. } => history_ids(host, &list.query),
         Popover::Closed | Popover::Browsing { .. } | Popover::Directory { .. } => Vec::new(),
+    }
+}
+
+/// Whether `id` is among the rows the keys can currently highlight, checking history entries by
+/// index and delegating other lists to [`SuggestionsHost`]'s membership hooks.
+pub fn has_suggestion_id(host: &dyn SuggestionsHost, id: &str) -> bool {
+    match &host.suggest().state {
+        Popover::Context(list) => host.has_mention_suggestion_id(&list.query, id),
+        Popover::CommandInline(_) | Popover::CommandMenu(_) => host.has_slash_suggestion_id(id),
+        Popover::Directory { list, .. } if !host.directory_stale(&list.query) => {
+            host.has_directory_suggestion_id(&list.query, id)
+        }
+        Popover::History { list, .. } => history::has_history_id(host, &list.query, id),
+        Popover::Closed | Popover::Browsing { .. } | Popover::Directory { .. } => false,
     }
 }
 
@@ -295,7 +324,16 @@ pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
         return;
     }
     let ids = suggestion_ids(host);
-    let step = machine::step(&mut host.suggest_mut().state, Event::Results(&ids));
+    refresh_suggestions_with_ids(host, &ids, tx);
+}
+
+/// Applies an already-built, post-sync `ids` slice to the open suggestion list and auto-closes
+/// an empty whitespace `@` mention query.
+fn refresh_suggestions_with_ids(host: &mut dyn SuggestionsHost, ids: &[String], tx: &mut Tx) {
+    if !host.suggest().state.is_open() {
+        return;
+    }
+    let step = machine::step(&mut host.suggest_mut().state, Event::Results(ids));
     for effect in step.effects {
         apply_suggestion(host, effect, tx);
     }
@@ -403,6 +441,44 @@ fn directory_argument<'a>(text: &'a str, host: &dyn SuggestionsHost) -> Option<(
     Some((name, rest[space..].trim_start()))
 }
 
+/// Snapshot of the open popover's list kind and query (excluding `active`) used to verify that
+/// stepping a key event did not switch lists or change the query before reusing `ids`.
+enum ListIdentity {
+    Context(SmallStr),
+    CommandInline(SmallStr),
+    CommandMenu(SmallStr),
+    Directory { command: SmallStr, query: SmallStr },
+    History(SmallStr),
+}
+
+impl ListIdentity {
+    fn of(state: &Popover) -> Option<Self> {
+        match state {
+            Popover::Context(list) => Some(Self::Context(SmallStr::new(&list.query))),
+            Popover::CommandInline(list) => Some(Self::CommandInline(SmallStr::new(&list.query))),
+            Popover::CommandMenu(list) => Some(Self::CommandMenu(SmallStr::new(&list.query))),
+            Popover::Directory { command, list } => {
+                Some(Self::Directory { command: SmallStr::new(command), query: SmallStr::new(&list.query) })
+            }
+            Popover::History { list, .. } => Some(Self::History(SmallStr::new(&list.query))),
+            Popover::Closed | Popover::Browsing { .. } => None,
+        }
+    }
+
+    fn matches(&self, state: &Popover) -> bool {
+        match (self, state) {
+            (Self::Context(q), Popover::Context(list))
+            | (Self::CommandInline(q), Popover::CommandInline(list))
+            | (Self::CommandMenu(q), Popover::CommandMenu(list))
+            | (Self::History(q), Popover::History { list, .. }) => q.as_str() == list.query.as_str(),
+            (Self::Directory { command, query }, Popover::Directory { command: c, list }) => {
+                command.as_str() == c.as_str() && query.as_str() == list.query.as_str()
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The composer's keys while a list is open (`onKeyDown`); PageUp and PageDown, which the
 /// lists don't page, stay with them. Short-circuits when closed so Backspace/Escape never
 /// dirty the host's `Tracked` suggestion slot.
@@ -411,9 +487,32 @@ pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
         return false;
     }
     let key = keys(ev, tx);
-    let ids = suggestion_ids(host);
     let composing = host.composer().is_composing();
-    if suggest(host, Event::Key { key, ids: &ids, composing }, tx) {
+    let handled = if matches!(key, machine::Key::Step(_)) {
+        // Sync before collecting `ids` so stepping and the follow-up `Event::Results` pass share
+        // one post-sync list instead of calling `suggestion_ids` twice.
+        tx.instant();
+        host.sync_mention_search(tx);
+        host.sync_directory_search(tx);
+        let ids = suggestion_ids(host);
+        let before = ListIdentity::of(&host.suggest().state);
+        let step = machine::step(&mut host.suggest_mut().state, Event::Key { key, ids: &ids, composing });
+        let mut list_mutated = false;
+        for effect in step.effects {
+            list_mutated |= !matches!(effect, Effect::Preview(_) | Effect::Reveal(_));
+            apply_suggestion(host, effect, tx);
+        }
+        if !list_mutated && before.is_some_and(|id| id.matches(&host.suggest().state)) {
+            refresh_suggestions_with_ids(host, &ids, tx);
+        } else {
+            refresh_suggestions(host, tx);
+        }
+        step.handled
+    } else {
+        // `machine::key_down` reads `ids` only for `Key::Step(_)`.
+        suggest(host, Event::Key { key, ids: &[], composing }, tx)
+    };
+    if handled {
         return true;
     }
     let plain = !(ev.mods.shift || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd);
@@ -546,8 +645,28 @@ pub fn suggest_query(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 
 /// The pointer moved over a row (`popover.active`); a stale row isn't offered.
 pub fn suggest_pointed(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
-    if host.suggest().state.active() == Some(id) || !suggestion_ids(host).iter().any(|x| x == id) {
+    if host.suggest().state.active() == Some(id) || !has_suggestion_id(host, id) {
         tx.live_only();
+        return;
+    }
+    if !matches!(host.suggest().state, Popover::Context(_)) {
+        // `has_suggestion_id` already confirmed `id` is present and `Event::Pointed` sets
+        // `Active::Chosen(id)` without mutating the list or query, so `Event::Results` would
+        // keep `id` unchanged unless `sync_directory_search` just marked a directory stale.
+        tx.instant();
+        let step = machine::step(&mut host.suggest_mut().state, Event::Pointed(id));
+        for effect in step.effects {
+            apply_suggestion(host, effect, tx);
+        }
+        host.sync_mention_search(tx);
+        host.sync_directory_search(tx);
+        let stale_dir = matches!(
+            &host.suggest().state,
+            Popover::Directory { list, .. } if host.directory_stale(&list.query)
+        );
+        if stale_dir {
+            refresh_suggestions_with_ids(host, &[], tx);
+        }
         return;
     }
     suggest(host, Event::Pointed(id), tx);
