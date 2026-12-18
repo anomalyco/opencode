@@ -10,6 +10,7 @@ use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
 use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
+use crate::dialog::with_prefixed_key;
 use crate::presets::actions::{choose_row, toggle_favorite_row};
 use crate::presets::reorder::{self, Placement, ROW_H};
 use crate::presets::state::{Row, RowKind};
@@ -280,7 +281,9 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     };
     let (mark, hash) = preset_row_hash(TypeId::of::<S>(), p, pk, &data, query);
     // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
-    rune::memo(format!("model-presets-row-{}", r.id), hash, || {
+    let (mut buf, mut overflow) = ([0u8; 192], String::new());
+    let key = with_prefixed_key(&mut buf, &mut overflow, "model-presets-row-", r.id.as_str());
+    rune::memo(key, hash, || {
         let wire_star = |btn: El, star_id: String| {
             btn.on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();

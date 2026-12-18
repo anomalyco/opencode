@@ -32,7 +32,33 @@ pub(super) fn memo_row<H: SwitcherHost + 'static>(
     let hash = memo_hash(s, p, e, lit, q, sq, w, place, fulltext);
     // `rune::memo` assigns its ID as the root element's key, so reuse `sw-*` to match
     // `switcher-input`'s `active_descendant` and `scroll_into_view_in` lookups.
-    rune::memo(format!("sw-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    let (mut buf, mut overflow) = ([0u8; 192], String::new());
+    let key = with_prefixed_key(&mut buf, &mut overflow, "sw-", e.key.as_str());
+    rune::memo(key, hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+}
+
+/// Formats `"{prefix}{key}"` into a 192-byte stack buffer, falling back to `overflow` only when
+/// `prefix.len() + key.len() > 192`.
+#[inline]
+fn with_prefixed_key<'a>(
+    buf: &'a mut [u8; 192],
+    overflow: &'a mut String,
+    prefix: &str,
+    key: &str,
+) -> &'a str {
+    let len = prefix.len().saturating_add(key.len());
+    if let Some(dst) = buf.get_mut(..len) {
+        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        dst[prefix.len()..].copy_from_slice(key.as_bytes());
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    overflow.push_str(prefix);
+    overflow.push_str(key);
+    overflow.as_str()
 }
 
 #[allow(clippy::too_many_arguments)]

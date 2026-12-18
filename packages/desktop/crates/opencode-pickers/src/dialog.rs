@@ -48,6 +48,30 @@ pub(super) fn favorite_star(p: &Pal) -> El {
     icon(&STAR_FILLED, STAR).key("favorite").color(p.icon_muted)
 }
 
+/// Formats `"{prefix}{key}"` into a 192-byte stack buffer, falling back to `overflow` only when
+/// `prefix.len() + key.len() > 192`.
+#[inline]
+pub(crate) fn with_prefixed_key<'a>(
+    buf: &'a mut [u8; 192],
+    overflow: &'a mut String,
+    prefix: &str,
+    key: &str,
+) -> &'a str {
+    let len = prefix.len().saturating_add(key.len());
+    if let Some(dst) = buf.get_mut(..len) {
+        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        dst[prefix.len()..].copy_from_slice(key.as_bytes());
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    overflow.push_str(prefix);
+    overflow.push_str(key);
+    overflow.as_str()
+}
+
 /// The scrim, the dialog and the lit model's flyout, while the model picker is open.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     // A press on the scrim closes it and hands focus back to the composer, as Desktop's picker
@@ -228,7 +252,9 @@ fn memo_model_row<S: PickerHost>(
         .hash(&mut h);
     let inputs = ModelRowInputs { lit, selected, starred, mark, budget, effort };
     // `rune::memo` assigns its ID as the root element's key, preserving `option-*` lookups.
-    rune::memo(format!("option-{}", item.key), h.finish(), || model_row(s, p, item, inputs))
+    let (mut buf, mut overflow) = ([0u8; 192], String::new());
+    let key = with_prefixed_key(&mut buf, &mut overflow, "option-", item.key.as_str());
+    rune::memo(key, h.finish(), || model_row(s, p, item, inputs))
 }
 
 /// A model's row (`select-dialog.tsx:911-979`, `select-dialog.css:177-218`): its check slot, its

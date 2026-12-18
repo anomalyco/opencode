@@ -18,7 +18,7 @@ use rustc_hash::FxHashSet;
 
 #[path = "manage_ui.rs"]
 mod ui;
-use super::{Model, ModelAction, PickerHost, Pickers, host, search};
+use super::{Model, ModelAction, PickerHost, Pickers, dialog, host, search};
 
 /// Open provider options menu (`⋯`) in Manage models.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,7 +393,9 @@ fn rows<'a, S: PickerHost>(
 fn memo_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let hash = ui::row_hash(TypeId::of::<S>(), p, m.key.as_ref(), m.name.as_ref(), shown);
     // `rune::memo` assigns its ID as the root element's key, preserving `manage-*`.
-    rune::memo(format!("manage-{}", m.key), hash, || {
+    let (mut buf, mut overflow) = ([0u8; 192], String::new());
+    let key = dialog::with_prefixed_key(&mut buf, &mut overflow, "manage-", m.key.as_ref());
+    rune::memo(key, hash, || {
         build_manage_row::<S>(p, m, shown)
     })
 }
