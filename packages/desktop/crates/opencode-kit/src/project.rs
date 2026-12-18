@@ -6,12 +6,12 @@
 //! the same Git repository never overwrite each other.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 mod wire;
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::model::{Project, ProjectIcon};
@@ -72,7 +72,7 @@ fn opt_int_of(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
-type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
+type ScopedMap<V> = FxHashMap<String, FxHashMap<String, V>>;
 
 thread_local! {
     static PROJECT_SCOPE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -91,19 +91,20 @@ pub fn set_project_scope(scope: &str) {
 /// Runs `f` with `scope` bound as this thread's active server scope, restoring the previous scope
 /// on exit or unwind.
 pub fn with_project_scope<R>(scope: &str, f: impl FnOnce() -> R) -> R {
-    struct Guard(String);
+    struct Guard(Option<String>);
     impl Drop for Guard {
         fn drop(&mut self) {
-            PROJECT_SCOPE.with_borrow_mut(|s| *s = std::mem::take(&mut self.0));
+            if let Some(prev) = self.0.take() {
+                PROJECT_SCOPE.with_borrow_mut(|s| *s = prev);
+            }
         }
     }
     let prev = PROJECT_SCOPE.with_borrow_mut(|s| {
-        let old = s.clone();
-        if s != scope {
-            s.clear();
-            s.push_str(scope);
+        if s.as_str() == scope {
+            None
+        } else {
+            Some(std::mem::replace(s, scope.to_owned()))
         }
-        old
     });
     let _guard = Guard(prev);
     f()
@@ -113,8 +114,15 @@ fn with_scope<R>(f: impl FnOnce(&str) -> R) -> R {
     PROJECT_SCOPE.with_borrow(|s| f(if s.is_empty() { ServerKey::SIDECAR } else { s.as_str() }))
 }
 
-fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut HashMap<String, V> {
-    outer.entry(scope.to_owned()).or_default()
+fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut FxHashMap<String, V> {
+    if outer.contains_key(scope) {
+        let Some(map) = outer.get_mut(scope) else {
+            unreachable!();
+        };
+        map
+    } else {
+        outer.entry(scope.to_owned()).or_default()
+    }
 }
 
 static SANDBOX_VERSION: AtomicU64 = AtomicU64::new(0);
@@ -138,7 +146,7 @@ fn scoped_map_bytes<V>(
     let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut total = outer
         .capacity()
-        .saturating_mul(size_of::<String>() + size_of::<HashMap<String, V>>() + 1);
+        .saturating_mul(size_of::<String>() + size_of::<FxHashMap<String, V>>() + 1);
     for (scope, map) in outer.iter() {
         total = total
             .saturating_add(scope.capacity())
@@ -215,31 +223,61 @@ pub fn set_project_sandboxes(id: &str, sandboxes: Vec<String>) {
     if id.is_empty() {
         return;
     }
-    let dirs_for_vcs = sandboxes.clone();
-    let changed = with_scope(|scope| {
-        let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-        if sandboxes.is_empty() {
+    if sandboxes.is_empty() {
+        let changed = with_scope(|scope| {
+            let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
             outer.get_mut(scope).is_some_and(|m| m.remove(id).is_some())
-        } else {
-            let store = scoped_entry(&mut outer, scope);
-            if store.get(id).is_some_and(|old| old.as_slice() == sandboxes) {
-                false
-            } else {
-                store.insert(id.to_owned(), sandboxes.into());
-                true
-            }
+        });
+        if changed {
+            SANDBOX_VERSION.fetch_add(1, Ordering::Release);
         }
+        return;
+    }
+    let unchanged = with_scope(|scope| {
+        sandbox_store()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(scope)
+            .and_then(|m| m.get(id))
+            .is_some_and(|old| old.as_slice() == sandboxes)
     });
-    if !dirs_for_vcs.is_empty() {
-        let has_vcs = project_vcs(id).unwrap_or(true);
+    let has_vcs = project_vcs(id).unwrap_or(true);
+    if unchanged {
         with_scope(|scope| {
             let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
             let vcs = scoped_entry(&mut outer, scope);
-            for dir in dirs_for_vcs {
+            for dir in sandboxes {
                 vcs.insert(dir, has_vcs);
             }
         });
+        return;
     }
+    with_scope(|scope| {
+        let mut outer = vcs_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let vcs = scoped_entry(&mut outer, scope);
+        for dir in &sandboxes {
+            if let Some(slot) = vcs.get_mut(dir) {
+                *slot = has_vcs;
+            } else {
+                vcs.insert(dir.clone(), has_vcs);
+            }
+        }
+    });
+    let changed = with_scope(|scope| {
+        let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+        let store = scoped_entry(&mut outer, scope);
+        if let Some(slot) = store.get_mut(id) {
+            if slot.as_slice() == sandboxes {
+                false
+            } else {
+                *slot = sandboxes.into();
+                true
+            }
+        } else {
+            store.insert(id.to_owned(), sandboxes.into());
+            true
+        }
+    });
     if changed {
         SANDBOX_VERSION.fetch_add(1, Ordering::Release);
     }
@@ -253,11 +291,16 @@ pub fn add_project_sandbox(id: &str, sandbox: String) {
     }
     let added = with_scope(|scope| {
         let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = scoped_entry(&mut outer, scope).entry(id.to_owned()).or_default();
-        if entry.contains(&sandbox) {
-            false
+        let store = scoped_entry(&mut outer, scope);
+        if let Some(entry) = store.get_mut(id) {
+            if entry.contains(&sandbox) {
+                false
+            } else {
+                entry.push(sandbox.clone());
+                true
+            }
         } else {
-            entry.push(sandbox.clone());
+            store.entry(id.to_owned()).or_default().push(sandbox.clone());
             true
         }
     });
