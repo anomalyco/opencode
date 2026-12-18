@@ -596,6 +596,7 @@ pub fn rendered<H: FilesHost + 'static>(
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
             let diagram_shown = shown_diagram(s, doc.text());
+            let a11y_active = opencode_ui::style::a11y_active();
             let body = memo(
                 memo_key,
                 (
@@ -610,7 +611,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     paths.map(|c| c.rev),
                     shown,
                     pictures_ver,
-                    (diagram_shown, math_ver),
+                    (diagram_shown, math_ver, a11y_active),
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
@@ -661,6 +662,11 @@ pub fn rendered<H: FilesHost + 'static>(
                         build()
                     }
                     .key(flat_scope_key(sid, path));
+                    let text = if a11y_active {
+                        text.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring()
+                    } else {
+                        text
+                    };
                     // Always wrap `text` so `memo`'s root key never overwrites `flat_scope_key`.
                     match eager.properties.as_deref() {
                         Some(list) => col()

@@ -106,26 +106,27 @@ pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpe
     let copy_key = format!("copy-execute-{}-{}", spec.id, spec.part);
     let done = crate::copied::is_copied(s, &copy_key);
 
+    let assistive = s.assistive();
     let (top_banner, scroll_body, viewport_max_h, overflows_x, allow_triple) = match content {
         ZoneContent::Plain(raw) => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, None, f.layout, spec.lines);
+            let (rows, min_w) = build_lines::<S>(p, raw, None, None, f.layout, spec.lines, assistive);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Syntax { raw, lang, limit } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, f.layout, spec.lines);
+            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, f.layout, spec.lines, assistive);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Ink { raw, color } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), f.layout, spec.lines);
+            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), f.layout, spec.lines, assistive);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Tree(lines) => {
-            let (rows, min_w) = build_tree_lines::<S>(p, lines, f.layout);
+            let (rows, min_w) = build_tree_lines::<S>(p, lines, f.layout, assistive);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Oversized(ov) => {
             let banner = oversized_banner::<S>(p, &ov.session, &ov.call_id, ov.bytes, f.layout);
-            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, f.layout);
+            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, f.layout, assistive);
             let vp_h = (spec.max_h - OVERSIZED_BANNER_H).max(LINE_H + 2.0 * PAD_Y);
             (Some(banner), rows, vp_h, min_w - spec.dialog_w > 0.5, false)
         }

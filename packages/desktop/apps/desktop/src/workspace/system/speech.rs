@@ -426,7 +426,15 @@ fn poll_inner(app: &mut App, tx: &mut Tx) {
         return;
     }
     if !listening_untracked(app) {
-        app.kernel.slots.get_mut(&SPEECH).mode.step(ModeEvent::Assistive(true));
+        let busy_root = open_root(app).filter(|r| app.busy(r));
+        let speech = app.kernel.slots.get_mut(&SPEECH);
+        speech.mode.step(ModeEvent::Assistive(true));
+        if let Some(session) = busy_root
+            && let Mode::Listening(l) = &mut speech.mode
+        {
+            // Seed mid-run state silently so completion announces without a bogus "started" cue.
+            l.turn = Turn::Working { session, said: None, tools: Vec::new() };
+        }
     }
     let dock_stamp = current_dock_stamp(app);
     let check_dock = matches!(

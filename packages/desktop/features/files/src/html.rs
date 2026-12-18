@@ -575,6 +575,15 @@ pub(crate) fn view<H: 'static>(
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
 ) -> El {
     let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
+    let mut doc_el = col()
+        .key("html-document")
+        .role("document")
+        .label(path.to_owned())
+        .w_full()
+        .max_w(READ_MAX_W);
+    if opencode_ui::style::a11y_active() {
+        doc_el = doc_el.selection_group(true).caret_browsing(true).tab_index(-1).no_focus_ring();
+    }
     let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
         let doc_v = Arc::clone(doc);
         let doc_id = doc.id;
@@ -596,12 +605,7 @@ pub(crate) fn view<H: 'static>(
                 .hash(&mut h);
             h.finish()
         };
-        col()
-            .key("html-document")
-            .role("document")
-            .label(path.to_owned())
-            .w_full()
-            .max_w(READ_MAX_W)
+        doc_el
             .selection_group(true)
             .growth(GrowthSpec::default())
             .virtual_rows_key_with(
@@ -623,15 +627,7 @@ pub(crate) fn view<H: 'static>(
             .virtual_overscan(0.5, 0.25)
             .virtual_rows_version(doc_id)
     } else {
-        doc.items.iter().fold(
-            col()
-                .key("html-document")
-                .role("document")
-                .label(path.to_owned())
-                .w_full()
-                .max_w(READ_MAX_W),
-            |body, item| body.child(paint_item(p, doc, item, &marks)),
-        )
+        doc.items.iter().fold(doc_el, |body, item| body.child(paint_item(p, doc, item, &marks)))
     };
     let content = col()
         .w_full()

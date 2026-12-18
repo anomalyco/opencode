@@ -269,6 +269,7 @@ pub(super) fn build_lines<S: TimelineHost>(
     ink: Option<Color>,
     layout: LineLayout,
     cached: Option<&PreparedLines>,
+    assistive: bool,
 ) -> (El, f32) {
     let cached = cached.filter(|c| c.wrap == layout.wrap_cols);
     let theme = lang.is_some().then(|| syntax(p));
@@ -292,7 +293,8 @@ pub(super) fn build_lines<S: TimelineHost>(
     };
     let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * max_cols as f32 + CODE_PR);
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
-    let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    if assistive { list = list.caret_browsing(true).tab_index(-1).no_focus_ring(); }
 
     if rows.len() <= VIRTUAL_LINES {
         let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
@@ -360,7 +362,7 @@ fn oversized_banner_frame(p: &Pal, bytes: usize, layout: LineLayout, save: El) -
         .child(text(notice).font(UI).color(p.muted))
         .child(save)
 }
-pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout) -> (El, f32) {
+pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: LineLayout, assistive: bool) -> (El, f32) {
     let (first_rows, c1) = expand_visual_rows(first, layout.wrap_cols);
     let (mut last_rows, c2) = expand_visual_rows(last, layout.wrap_cols);
     for (i, r) in last_rows.iter_mut().enumerate() {
@@ -370,6 +372,7 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     let ascii = first.len() + last.len() <= 65_536 && first.is_ascii() && last.is_ascii();
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
+    if assistive { rows = rows.caret_browsing(true).tab_index(-1).no_focus_ring(); }
     let mut idx = 0usize;
     for r in first_rows {
         rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l-{idx}")));
