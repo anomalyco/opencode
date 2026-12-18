@@ -3,10 +3,10 @@
 
 use std::sync::OnceLock;
 
-use rune::{Anim, Curve, Easing, Key, KeyEvent, Tx};
-use rune_kit::{ToastEffect, ToastTimer};
+use rune::{Anim, Curve, Easing, Icon, Key, KeyEvent, LiveRegion, Tx};
+use rune_kit::{ToastEffect, ToastPage, ToastStackState, ToastTimer};
 
-use super::super::{FailureNotice, MOVE, STACK};
+use super::super::{DURATION, FailureNotice, MOVE, STACK};
 
 /// `pulseToast`'s length and peak.
 const PULSE_SECS: f32 = 0.16;
@@ -418,4 +418,300 @@ pub(super) fn finish_hotkey_focus(tx: &mut Tx) {
 #[inline(never)]
 pub(super) fn is_plain_escape(ev: &KeyEvent) -> bool {
     ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift
+}
+
+/// Stack event variants that do not carry a host-specific custom toast payload.
+pub(super) enum PlainEvent {
+    ShowUploads { key: String, now: f64 },
+    Dismissed { id: Option<u64>, now: f64 },
+    Hotkey { now: f64 },
+    Escape { now: f64 },
+    Tick { now: f64 },
+    Page { page: ToastPage, now: f64 },
+}
+
+/// Status toast fields free of the host's custom action payload.
+pub(super) struct PlainToast {
+    pub(super) title: String,
+    pub(super) description: Option<String>,
+    pub(super) quote: Option<String>,
+    pub(super) next: Option<String>,
+    pub(super) details: Option<String>,
+    pub(super) icon: Option<&'static Icon>,
+    pub(super) persistent: bool,
+}
+
+impl PlainToast {
+    fn new(title: String, description: Option<String>, persistent: bool) -> Self {
+        Self {
+            title,
+            description,
+            quote: None,
+            next: None,
+            details: None,
+            icon: None,
+            persistent,
+        }
+    }
+}
+
+/// Non-generic host operations for toast stack transitions compiled once inside `opencode-ui`.
+///
+/// Read-only methods must inspect `ToastHost::toast` without calling `ToastHost::toast_mut` so
+/// `Tracked`-backed hosts stay clean until state actually mutates.
+pub(super) trait ToastOps {
+    fn clock(&self) -> f64;
+    fn reduced_motion(&self) -> bool;
+    fn has_uploads(&self) -> bool;
+    fn set_status(&mut self, status: String);
+    fn announce(&mut self, words: String, region: LiveRegion);
+    fn announce_urgent(&mut self);
+    fn on_focus_taken(&mut self);
+    fn on_dismissed(&mut self, id: u64, tx: &mut Tx);
+    fn on_closed(&mut self, id: u64);
+    fn pulse_due(&self) -> Option<f64>;
+    fn pulse_mut(&mut self) -> &mut Pulse;
+    fn stack_state(&self) -> ToastStackState;
+    fn is_empty(&self) -> bool;
+    fn next_due(&self) -> Option<f64>;
+    fn current_id(&self) -> Option<u64>;
+    fn uploads_id(&self) -> Option<u64>;
+    fn has_id(&self, id: u64) -> bool;
+    fn dismissible_current_id(&self) -> Option<u64>;
+    fn promote_entry(
+        &mut self,
+        id: u64,
+        title: Option<&str>,
+    ) -> Option<(&mut String, &mut ToastTimer, &mut Pulse)>;
+    fn step_plain(&mut self, event: PlainEvent, tx: Option<&mut Tx>);
+    fn show_plain(&mut self, toast: PlainToast, secs: Option<f64>) -> u64;
+}
+
+#[inline(never)]
+pub(super) fn notify_closed(s: &mut dyn ToastOps, closed: Vec<u64>) {
+    for id in closed {
+        s.on_closed(id);
+    }
+}
+
+#[inline(never)]
+pub(super) fn announce_entry(
+    s: &mut dyn ToastOps,
+    title: &str,
+    desc: Option<&str>,
+    quote: Option<&str>,
+    next: Option<&str>,
+) -> f64 {
+    let now = s.clock();
+    let words = format_announcement(title, desc, quote, next);
+    s.announce(words, LiveRegion::Polite);
+    now
+}
+
+#[inline(never)]
+pub(super) fn retitle(s: &mut dyn ToastOps, id: u64, title: &str, secs: f64) -> bool {
+    let (now, reduced) = (s.clock(), s.reduced_motion());
+    let Some((key, timer, pulse)) = s.promote_entry(id, Some(title)) else {
+        return false;
+    };
+    let owned = apply_retitle_meta(
+        key,
+        timer,
+        pulse,
+        title,
+        RetitleTiming {
+            id,
+            now,
+            secs,
+            reduced_motion: reduced,
+        },
+    );
+    s.set_status(owned.clone());
+    s.announce(owned, LiveRegion::Polite);
+    true
+}
+
+#[inline(never)]
+pub(super) fn raise_id(s: &mut dyn ToastOps, id: u64) -> bool {
+    let (now, reduced) = (s.clock(), s.reduced_motion());
+    let Some((_, _, pulse)) = s.promote_entry(id, None) else {
+        return false;
+    };
+    maybe_pulse_later(pulse, id, now, reduced);
+    true
+}
+
+#[inline(never)]
+pub(super) fn noted(s: &mut dyn ToastOps, title: String, desc: String) -> (String, Option<String>) {
+    let (status, title, description) = prepare_noted(title, desc);
+    s.set_status(status);
+    (title, description)
+}
+
+#[inline(never)]
+pub(super) fn say(s: &mut dyn ToastOps, title: String, description: String) {
+    let (title, description) = noted(s, title, description);
+    s.show_plain(PlainToast::new(title, description, false), Some(DURATION));
+}
+
+#[inline(never)]
+pub(super) fn succeed(s: &mut dyn ToastOps, title: String, description: String) {
+    let (title, description) = noted(s, title, description);
+    let toast = PlainToast {
+        icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+        ..PlainToast::new(title, description, false)
+    };
+    s.show_plain(toast, Some(DURATION));
+}
+
+#[inline(never)]
+pub(super) fn from_server(s: &mut dyn ToastOps, e: String) {
+    if let Some(title) = config_reloaded_title(&e) {
+        s.set_status(String::new());
+        return succeed(s, title.to_owned(), String::new());
+    }
+    s.set_status(e);
+}
+
+#[inline(never)]
+pub(super) fn fail_details(s: &mut dyn ToastOps, notice: FailureNotice<'_>) -> u64 {
+    let prep = prepare_failure(notice);
+    s.set_status(prep.status);
+    let toast = PlainToast {
+        quote: prep.quote,
+        next: prep.next,
+        details: Some(prep.details),
+        ..PlainToast::new(prep.title, Some(prep.why), true)
+    };
+    let id = s.show_plain(toast, None);
+    s.announce_urgent();
+    id
+}
+
+#[inline(never)]
+pub(super) fn waiting(s: &mut dyn ToastOps, title: &str) -> u64 {
+    let (title, description) = noted(s, title.to_owned(), String::new());
+    s.show_plain(PlainToast::new(title, description, true), None)
+}
+
+#[inline(never)]
+pub(super) fn fail(s: &mut dyn ToastOps, title: String, description: String) {
+    let (title, description) = noted(s, title, description);
+    s.show_plain(PlainToast::new(title, description, true), None);
+    // A failure interrupts what a reader is saying (`role="alert"`).
+    s.announce_urgent();
+}
+
+#[inline(never)]
+pub(super) fn uploads_shown(s: &mut dyn ToastOps) {
+    if s.uploads_id().is_some() {
+        return;
+    }
+    let now = s.clock();
+    s.step_plain(
+        PlainEvent::ShowUploads {
+            key: "\u{1}uploads".into(),
+            now,
+        },
+        None,
+    );
+}
+
+#[inline(never)]
+pub(super) fn dismiss(s: &mut dyn ToastOps) -> bool {
+    let Some(id) = s.current_id() else {
+        return false;
+    };
+    let now = s.clock();
+    s.step_plain(PlainEvent::Dismissed { id: Some(id), now }, None);
+    true
+}
+
+#[inline(never)]
+pub(super) fn dismiss_id(s: &mut dyn ToastOps, id: u64) {
+    if s.has_id(id) {
+        let now = s.clock();
+        s.step_plain(PlainEvent::Dismissed { id: Some(id), now }, None);
+    }
+}
+
+#[inline(never)]
+pub(super) fn poll(s: &mut dyn ToastOps, now: f64, tx: &mut Tx) -> bool {
+    let pulsed = if pulse_due_ready(s.pulse_due(), now, tx) {
+        step_pulse_tick(s.pulse_mut(), now, tx);
+        true
+    } else {
+        false
+    };
+    toast_timers(s, now, tx) || pulsed
+}
+
+#[inline(never)]
+pub(super) fn visibility(s: &mut dyn ToastOps, shown: bool, tx: &mut Tx) {
+    let page = if shown {
+        ToastPage::Shown
+    } else {
+        ToastPage::Hidden
+    };
+    // The host's clock moves on in polls, which a hidden window may not have run.
+    let now = tx.clock();
+    s.step_plain(PlainEvent::Page { page, now }, Some(tx));
+}
+
+#[inline(never)]
+fn toast_timers(s: &mut dyn ToastOps, now: f64, tx: &mut Tx) -> bool {
+    // Keyboard focus on a toast spreads the stack and holds its timers, as the hotkey does, so
+    // a toast never closes under the control a keyboard user is about to press.
+    if should_expand_for_focus(s.stack_state().expanded(), s.is_empty(), tx) {
+        s.step_plain(PlainEvent::Hotkey { now }, Some(tx));
+        tx.motion_curve(MOVE);
+    }
+    if let Some(id) = s.uploads_id().filter(|_| !s.has_uploads()) {
+        tx.animated();
+        s.step_plain(PlainEvent::Dismissed { id: Some(id), now }, Some(tx));
+        return true;
+    }
+    if check_timer_due(s.next_due(), now, tx) {
+        s.step_plain(PlainEvent::Tick { now }, Some(tx));
+        return true;
+    }
+    false
+}
+
+#[inline(never)]
+pub(super) fn hotkey(s: &mut dyn ToastOps, ev: &KeyEvent, tx: &mut Tx) {
+    if !is_toast_hotkey(ev, tx) || s.is_empty() || s.stack_state().expanded() {
+        return;
+    }
+    let now = s.clock();
+    s.step_plain(PlainEvent::Hotkey { now }, Some(tx));
+    // The list takes focus from the field typed in, as `listRef.current.focus()` does.
+    s.on_focus_taken();
+    finish_hotkey_focus(tx);
+}
+
+#[inline(never)]
+pub(super) fn stack_key(s: &mut dyn ToastOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.stack_state() == ToastStackState::Expanded {
+        let now = tx.clock();
+        s.step_plain(PlainEvent::Escape { now }, Some(tx));
+        tx.motion_curve(MOVE);
+    }
+    false
+}
+
+#[inline(never)]
+pub(super) fn key(s: &mut dyn ToastOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_plain_escape(ev) {
+        return false;
+    }
+    let Some(id) = s.dismissible_current_id() else {
+        return false;
+    };
+    tx.instant();
+    let now = s.clock();
+    s.step_plain(PlainEvent::Dismissed { id: Some(id), now }, None);
+    // Escape is the person closing it, as its × is (`ToastOptions.onDismiss`).
+    s.on_dismissed(id, tx);
+    true
 }
