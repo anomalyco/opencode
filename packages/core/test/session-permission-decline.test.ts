@@ -285,7 +285,7 @@ describe("declining a permission", () => {
 
       // Declining is the user stopping the turn: one interrupted terminal, no durable claim.
       expect(interruptions).toEqual(["user"])
-      expect(yield* h.store.listSuspended()).not.toContain(h.parent.id)
+      expect((yield* h.store.listSuspended()).map((claim) => claim.sessionID)).not.toContain(h.parent.id)
       expect(yield* row(h)).toMatchObject({ suspended: null, outcome: "interrupted" })
       expect((yield* row(h)).idle).not.toBeNull()
       expect(yield* h.llm.requests()).toHaveLength(1)
