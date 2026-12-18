@@ -162,7 +162,7 @@ impl Body {
                     Some(mesh) => {
                         let mesh = Arc::new(mesh);
                         let image = image_cache.map(|c| {
-                            let [w, h] = super::stl::render_size(stage);
+                            let [w, h] = super::stl::render_size(stage, super::stl::FULL_SCALE);
                             c.rgba(
                                 w,
                                 h,

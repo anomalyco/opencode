@@ -394,14 +394,12 @@ impl SessionFiles {
     }
 
     /// Swaps in a re-rendered preview frame (an STL's rotated view) for `path`, keeping its zoom
-    /// and dropping the frame's old pixels off the UI thread.
+    /// and showing the frame's old pixels until the new frame finishes decoding, so a drag's
+    /// rapid swaps never flash blank.
     pub(crate) fn swap_shown_image(&mut self, path: &str, image: rune::Image, bytes: u64, seq: u64) {
         let mut next = FileImage::from_handle(image, bytes, false, seq);
         if let Some(old) = self.images.remove(path) {
-            let zoom = old.zoom;
-            let dropped = old.decode.into_images();
-            opencode_code_view::drop_off_ui(dropped);
-            next.zoom = zoom;
+            next.carry_from(old);
         }
         self.images.insert(path.to_owned(), next);
     }
