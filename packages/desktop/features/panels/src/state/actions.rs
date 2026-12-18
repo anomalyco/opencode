@@ -509,15 +509,13 @@ pub(crate) fn toggle_freeze(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     let scroll = &host.side().strips[pane as usize];
     // Moving between lists changes the width without opening a tab at the end.
     scroll.laid.take();
-    reveal_tab(host, &sid, pane, key, tx);
+    reveal_tab(pane, key, tx);
 }
 
-fn reveal_tab(host: &dyn PanelsHost, sid: &str, pane: SessionPane, key: &str, tx: &mut Tx) {
-    let frozen = host.side().sessions.get(sid)
-        .is_some_and(|st| st.tab_state.tabs.frozen.iter().any(|k| k == key));
-    let prefix = if frozen { "side-tab-frozen" } else { "side-tab-scroll" };
+fn reveal_tab(pane: SessionPane, key: &str, tx: &mut Tx) {
+    // The owning viewport can change with the panel width.
     tx.scroll_into_view_in(
-        format!("{prefix}-{}", pane.name()),
+        format!("side-tabs-{}", pane.name()),
         format!("side-tab-{}", crate::view::safe_id(key)),
     );
 }
@@ -548,7 +546,7 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     };
     // A tab picked past the strip's edge, by a key or a click on its visible part, scrolls
     // into view, as Desktop's focused trigger does.
-    reveal_tab(host, &sid, pane, key, tx);
+    reveal_tab(pane, key, tx);
 
     let view = view_session(host, &sid);
     focus_panel_tab(host, &view, key, false);

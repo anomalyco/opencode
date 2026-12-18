@@ -204,8 +204,17 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     start + body + badge + end
 }
 
-/// The frozen column keeps its natural width as ordinary tabs open. If it fills
-/// half the available space it scrolls independently, keeping both groups reachable.
+const SHORT_TAB_W: f32 = 72.0;
+const DIVIDER_W: f32 = 17.0; // Hairline with an 8 pt gap on each side.
+
+/// Below the normal drag minimum, keep the frozen order but share a single
+/// viewport rather than leaving either group with an unusable sliver.
+pub(super) fn separate_groups(room: f32) -> bool {
+    room >= SHORT_TAB_W + DIVIDER_W + TAB_MIN_W
+}
+
+/// Share the room equally while both groups overflow. Reserve one readable
+/// regular tab and return the full frozen content width for live flex layout.
 pub(super) fn pane_widths(naturals: &[f32], frozen: usize, room: f32) -> (Vec<f32>, f32, bool) {
     let gap = |count: usize| 8.0 * count.saturating_sub(1) as f32;
     if frozen == 0 {
@@ -215,16 +224,20 @@ pub(super) fn pane_widths(naturals: &[f32], frozen: usize, room: f32) -> (Vec<f3
         return (widths, 0.0, overflowing);
     }
     let (fixed, rest) = naturals.split_at(frozen);
-    let divider = if rest.is_empty() { 0.0 } else { 17.0 };
+    let divider = if rest.is_empty() { 0.0 } else { DIVIDER_W };
     let budget = (room - divider).max(0.0);
-    let cap = if rest.is_empty() { budget } else { (budget * 0.5).floor() };
+    let cap = if rest.is_empty() {
+        budget
+    } else {
+        (budget * 0.5).min(budget - TAB_MIN_W)
+    };
     let mut widths = strip_widths(fixed, cap - gap(frozen));
     let natural = widths.iter().sum::<f32>() + gap(frozen);
     let frozen_w = natural.min(cap);
     let free = budget - frozen_w - gap(rest.len());
     widths.extend(strip_widths(rest, free));
     let overflowing = widths[frozen..].iter().sum::<f32>() > free + 0.5;
-    (widths, frozen_w, overflowing)
+    (widths, natural, overflowing)
 }
 
 /// Share space evenly up to each tab's natural width. Once the remaining titles
@@ -235,7 +248,7 @@ fn strip_widths(naturals: &[f32], room: f32) -> Vec<f32> {
     let mut out = vec![TAB_MIN_W; naturals.len()];
     let (mut left, mut rest) = (room, naturals.len());
     for i in order {
-        let w = naturals[i].max(72.0).min((left / rest as f32).max(TAB_MIN_W));
+        let w = naturals[i].max(SHORT_TAB_W).min((left / rest as f32).max(TAB_MIN_W));
         out[i] = w;
         left -= w;
         rest -= 1;

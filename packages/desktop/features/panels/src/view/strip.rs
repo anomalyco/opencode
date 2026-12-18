@@ -23,7 +23,7 @@ use crate::state::{
 
 use trigger::{CloseSpec, new_tab_trigger, tab_trigger};
 pub use widths::TAB_UI;
-use widths::{TAB_MIN_W, TAB_SMALL, new_tab_natural, pane_widths, tab_natural};
+use widths::{TAB_MIN_W, TAB_SMALL, new_tab_natural, pane_widths, separate_groups, tab_natural};
 
 /// Inline-start/end scroll-fade width (`tab-strip-scroll.ts`).
 const FADE: f32 = 24.0;
@@ -180,7 +180,9 @@ fn prepare_tab_bar(
     let slot = pane as usize;
     let hold = host.side().width_holds[slot].active(session_id, pane_w, total_tabs);
     let frozen = entries.iter().take_while(|e| e.frozen).count();
-    let (widths, frozen_w, overflowing) = pane_widths(&naturals, frozen, room - hold);
+    let frozen = if frozen == total_tabs || separate_groups(room) { frozen } else { 0 };
+    let available = if frozen == 0 || separate_groups(room - hold) { room - hold } else { room };
+    let (widths, frozen_w, overflowing) = pane_widths(&naturals, frozen, available);
     let lead = entries
         .iter()
         .find(|e| !e.frozen && !e.tab.pinned)
@@ -316,6 +318,7 @@ fn assemble_tab_bar(
     p: &Pal,
     keys: &'static PaneKeys,
     viewport: Option<El>,
+    scroll_content: Option<f32>,
     [start_fade, end_fade]: [Live<f32>; 2],
     strip: El,
     add_btn: El,
@@ -355,11 +358,14 @@ fn assemble_tab_bar(
         .inert()
         .a11y_hidden();
     let viewport_frame = viewport.map(|viewport| {
-        row().key(keys.frame)
-            .h(28.0)
-            .shrink()
-            .min_w(0.0)
-            .child(viewport)
+        let frame = row().key(keys.frame).h(28.0);
+        // Tab widths are cached during resize. Let flex resize both viewports
+        // on every frame, reserving room for one regular tab.
+        let frame = match scroll_content {
+            Some(w) => frame.grow(1.0).min_w(TAB_MIN_W.min(w)).max_w(w),
+            None => frame.shrink().min_w(0.0),
+        };
+        frame.child(viewport)
             .child(start_scrim)
             .child(end_scrim)
     });
@@ -477,6 +483,10 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     let mut list = ops.wire_list(tab_list_base(prep.keys), laid_at, slot, sid.clone(), lead, scroll_key);
     let make_close = |closed_w: f32, idx: usize| CloseSpec { pane_w, closed_w, is_last: idx + 1 == total_tabs, overflowing, remaining: total_tabs.saturating_sub(1) };
     let mut frozen = (prep.frozen > 0).then(|| row().role("tablist").gap(8.0).center_y());
+    let scroll_content = (prep.frozen > 0 && prep.frozen < total_tabs).then(|| {
+        let rest = &prep.widths[prep.frozen..];
+        rest.iter().sum::<f32>() + 8.0 * (rest.len() - 1) as f32
+    });
     let mut widths = prep.widths.into_iter();
     let mut tab_idx = 0usize;
     for (entry, lead_el) in entries.iter().zip(prep.leads) {
@@ -493,7 +503,7 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         } else {
             tab
         };
-        if entry.frozen {
+        if tab_idx < prep.frozen {
             frozen = frozen.map(|group| group.child(tab));
         } else {
             list = list.child(tab);
@@ -513,7 +523,9 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         let key = prep.keys.frozen;
         let viewport = row().key(key)
             .h(28.0)
-            .w(prep.frozen_w)
+            .grow(1.0)
+            .min_w(0.0)
+            .max_w(prep.frozen_w)
             .scroll_x()
             .on_scroll_offset(move |pos| at[slot].frozen_x.set(pos.offset[0]));
         ops.wire_viewport(viewport, prep.at.clone(), slot, key, true).child(group)
@@ -541,7 +553,7 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         None
     };
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
+    let bar = assemble_tab_bar(p, prep.keys, viewport, scroll_content, fades, strip, add_btn, compact, end_slots, trailing);
     if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
