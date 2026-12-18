@@ -192,7 +192,7 @@ mod native {
         pub(crate) restored_id_map: HashMap<u64, u64>,
     }
 
-    pub use super::keys::claims_app_shortcut;
+    pub use super::keys::{claims_app_shortcut, claims_app_shortcut_for};
 
     /// `url` when the default browser can open it: a credential-free `http:` or `https:` page,
     /// not `about:blank`, `chrome:`, `data:`, or embedded credentials.
@@ -376,6 +376,8 @@ mod native {
             self.workspace_panes.browser.overlay.set_waker(waker.clone());
             self.workspace_panes.browser.host.set_waker(waker);
             self.workspace_panes.browser.host.set_shell_shortcut(claims_app_shortcut);
+            browser_pane::set_page_zoom_resolver(super::keys::page_zoom_dir);
+            browser_pane::set_page_reload_resolver(super::keys::page_reload_kind);
             // The last tab's close leaves the engine up for its idle minute, so a page opened again skips its start.
             self.workspace_panes.browser.host.set_keep_engine(true);
             // The levels live in `plugin.browser` (Desktop's browser plugin namespace); a change goes behind like any other.
@@ -762,6 +764,6 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{BrowserPane, PendingDevtools, claims_app_shortcut};
+pub use native::{BrowserPane, PendingDevtools, claims_app_shortcut, claims_app_shortcut_for};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use native::permission_store;

@@ -3,6 +3,8 @@
 //! (`ComposerHost::composer_face`) and back once it's answered, here or anywhere else. Desktop
 //! and embedder apps both draw it from here; the host says what's pending and sends the replies.
 
+use std::ops::ControlFlow;
+
 use opencode_kit::model::Pending;
 use rune::{Anim, Color, El, KeyEvent, Shadow, SpringPair, TextStyle, Transition, Tx, row, text};
 
@@ -38,6 +40,16 @@ pub trait DockHost: ComposerHost {
     fn dock_mut(&mut self) -> &mut Dock;
     /// The open requests in session `id`'s family (a subagent's show on its root).
     fn dock_pending(&self, id: &str) -> Vec<Pending>;
+    /// Visits open requests in session `id`'s family in the same order as [`Self::dock_pending`]
+    /// without cloning non-matching entries, recording the same tracked-state dependencies.
+    /// Stop early by returning [`ControlFlow::Break`].
+    fn visit_dock_pending(&self, id: &str, f: &mut dyn FnMut(&Pending) -> ControlFlow<()>) {
+        for p in &self.dock_pending(id) {
+            if f(p).is_break() {
+                break;
+            }
+        }
+    }
     /// O(1) stamp covering pending requests for `id` and session lineage affecting them.
     /// Returning [`DockPendingStamp::Empty`] fast-paths empty frames before querying auto-accept or
     /// `dock_pending(id)`, while [`DockPendingStamp::NonEmpty`] skips `dock_pending(id)` on settled
@@ -149,14 +161,14 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
 /// question dock (`opencode#66825`) and the permission dock draw their own cards.
 pub fn bare<S: DockHost>(s: &S) -> bool {
-    question::id(s).is_some() || secret::id(s).is_some() || permission::asked(s).is_some()
+    question::has_asking(s) || secret::has_asking(s) || permission::has_asked(s)
 }
 
 pub use opencode_ui::palette::flat;
 
 /// What stands in the composer's place, by id: the question's form, else a permission.
 pub fn shown<S: DockHost>(s: &S) -> Option<String> {
-    question::id(s).or_else(|| secret::id(s)).or_else(|| permission::asked(s).map(|p| p.id().to_owned()))
+    question::id(s).or_else(|| secret::id(s)).or_else(|| permission::id(s))
 }
 
 /// A dock (a question or a permission) opened or closed: the surface springs to its new face,

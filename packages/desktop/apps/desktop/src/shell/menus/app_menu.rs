@@ -94,9 +94,9 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
     ("File", opencode_i18n::key!("desktop.menu.file"), &[
         it(opencode_i18n::key!("desktop.menu.newSession"), Act::NewSession, Keys::Command(Bind::TabNew)),
         it(opencode_i18n::key!("desktop.menu.settings"), Act::Settings, Keys::Command(Bind::Settings)),
-        it(opencode_i18n::key!("desktop.menu.newWindow"), Act::NewWindow, Keys::Fixed("Ctrl+Shift+N")),
+        it(opencode_i18n::key!("desktop.menu.newWindow"), Act::NewWindow, Keys::Command(Bind::WindowNew)),
         None,
-        it(opencode_i18n::key!("desktop.menu.closeWindow"), Act::CloseWindow, Keys::Fixed("Ctrl+Shift+W")),
+        it(opencode_i18n::key!("desktop.menu.closeWindow"), Act::CloseWindow, Keys::Command(Bind::WindowClose)),
     ]),
     ("Edit", opencode_i18n::key!("desktop.menu.edit"), &[
         it(opencode_i18n::key!("desktop.menu.undo"), Act::Edit(EditKey::Undo), Keys::Fixed("Ctrl+Z")),
@@ -115,9 +115,9 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
         it(opencode_i18n::key!("desktop.menu.reload"), Act::Reload, Keys::None),
         it(opencode_i18n::key!("desktop.menu.toggleDeveloperTools"), Act::DevTools, Keys::Command(Bind::Knobs)),
         None,
-        it(opencode_i18n::key!("desktop.menu.actualSize"), Act::ActualSize, Keys::Fixed("Ctrl+0")),
-        it(opencode_i18n::key!("desktop.menu.zoomIn"), Act::ZoomIn, Keys::Fixed("Ctrl++")),
-        it(opencode_i18n::key!("desktop.menu.zoomOut"), Act::ZoomOut, Keys::Fixed("Ctrl+-")),
+        it(opencode_i18n::key!("desktop.menu.actualSize"), Act::ActualSize, Keys::Command(Bind::ZoomReset)),
+        it(opencode_i18n::key!("desktop.menu.zoomIn"), Act::ZoomIn, Keys::Command(Bind::ZoomIn)),
+        it(opencode_i18n::key!("desktop.menu.zoomOut"), Act::ZoomOut, Keys::Command(Bind::ZoomOut)),
         None,
         it(opencode_i18n::key!("desktop.menu.toggleFullScreen"), Act::FullScreen, Keys::None),
     ]),
@@ -198,11 +198,20 @@ fn menu(s: &App) -> Menu {
         let mut placed = vec![false; theirs.len()];
         let make_plugin_item = |e: &crate::plugin_host::contrib::MenubarEntry| {
             let mut item = Item::new([PLUGIN, e.key].concat(), e.title.clone()).enabled(e.enabled);
-            if let Some(bind) = e.bind.as_deref()
-                && let Ok(kb) = bind.parse::<rune::Keybind>()
-                && let Some(chord) = kb.chords().first().copied()
-            {
-                item = item.keycaps(crate::keymap::caps(chord)).shortcut(crate::keymap::label(chord));
+            let strokes = match crate::keymap::overrides::bindings(e.key) {
+                Some(kb) => kb.first().map_or_else(Vec::new, |seq| seq.chords().to_vec()),
+                None => e
+                    .bind
+                    .as_deref()
+                    .and_then(|bind| bind.parse::<rune::Keybind>().ok())
+                    .and_then(|kb| kb.chords().first().copied())
+                    .into_iter()
+                    .collect(),
+            };
+            if !strokes.is_empty() {
+                item = item
+                    .keycaps(crate::keymap::sequence::caps(&strokes))
+                    .shortcut(crate::keymap::sequence::label(&strokes));
             }
             item
         };

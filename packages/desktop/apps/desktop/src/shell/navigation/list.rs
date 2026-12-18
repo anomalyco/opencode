@@ -116,11 +116,13 @@ pub fn settle_moves(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn moved(a: &ListView, b: &ListView) -> bool {
-    a.order != b.order
-        || a.lines_inline.1 != b.lines_inline.1
+    a.lines_inline.1 != b.lines_inline.1
         || a.lines_shelf.1 != b.lines_shelf.1
         || a.sections.len() != b.sections.len()
-        || a.sections.iter().zip(&b.sections).any(|(x, y)| x.id != y.id || x.rows.len() != y.rows.len() || x.collapsed != y.collapsed)
+        || (!Rc::ptr_eq(&a.order, &b.order) && a.order != b.order)
+        || a.sections.iter().zip(&b.sections).any(|(x, y)| {
+            !Rc::ptr_eq(x, y) && (x.id != y.id || x.rows.len() != y.rows.len() || x.collapsed != y.collapsed)
+        })
 }
 
 /// Visible row UIDs in exact rendered top-to-bottom order (for `App::nav_order`).

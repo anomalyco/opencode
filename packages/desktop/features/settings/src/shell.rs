@@ -371,6 +371,8 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
             pages.find.highlighted.as_deref(),
             pages.find.selected.as_deref(),
             opencode_ui::keymap::overrides::version(),
+            s.commands_catalog_version(),
+            s.settings().terminal_leader_key.as_deref(),
         )
             .hash(&mut h);
         for item in frame.plugin_search(s) {

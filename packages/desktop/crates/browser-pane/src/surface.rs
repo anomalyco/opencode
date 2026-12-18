@@ -279,7 +279,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 return true;
             }
             let host = access(s);
-            let out = host.forward_key(tab_id, ev, true, tx);
+            let out = host.forward_key(tab_id, ev, true, tx, true);
             if !is_popup && !matches!(out, KeyForward::Ignored) && let Some(t) = host.tab_mut(tab_id) {
                 t.prompts.record_document_input();
             }
@@ -304,7 +304,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 tx.live_only();
                 return true;
             }
-            match access(s).forward_key(tab_id, ev, false, tx) {
+            match access(s).forward_key(tab_id, ev, false, tx, true) {
                 KeyForward::Ignored => false,
                 KeyForward::Forwarded | KeyForward::PasteHost => {
                     tx.live_only();
@@ -698,7 +698,7 @@ impl BrowserHost {
         if self.tab(tab_id).is_none() {
             return EmbedKeyOutcome::Ignored;
         }
-        match self.forward_key(tab_id, ev, down, tx) {
+        match self.forward_key(tab_id, ev, down, tx, false) {
             KeyForward::Ignored => EmbedKeyOutcome::Ignored,
             KeyForward::Forwarded | KeyForward::StateChanged => EmbedKeyOutcome::Handled,
             KeyForward::PasteHost => EmbedKeyOutcome::PasteHost,

@@ -56,6 +56,8 @@ impl PreppedEntry {
 pub(super) struct IndexStamp {
     locale: &'static str,
     overrides_ver: u64,
+    catalog_ver: u64,
+    leader_key: Option<String>,
     settings_bits: u8,
     pref_vis_hash: u64,
     env_secrets: Option<bool>,
@@ -71,6 +73,8 @@ pub(super) struct IndexStamp {
 struct StampRef<'a> {
     locale: &'static str,
     overrides_ver: u64,
+    catalog_ver: u64,
+    leader_key: Option<&'a str>,
     settings_bits: u8,
     pref_vis_hash: u64,
     env_secrets: Option<bool>,
@@ -87,6 +91,8 @@ impl IndexStamp {
     fn matches(&self, other: &StampRef<'_>) -> bool {
         self.locale == other.locale
             && self.overrides_ver == other.overrides_ver
+            && self.catalog_ver == other.catalog_ver
+            && self.leader_key.as_deref() == other.leader_key
             && self.settings_bits == other.settings_bits
             && self.pref_vis_hash == other.pref_vis_hash
             && self.env_secrets == other.env_secrets
@@ -216,7 +222,9 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     ensure_rest_hook();
     let locale = opencode_i18n::locale().id();
     let overrides_ver = overrides::version();
+    let catalog_ver = s.commands_catalog_version();
     let cfg = s.settings();
+    let leader_key = cfg.terminal_leader_key.as_deref();
     let settings_bits = u8::from(cfg.model_roles())
         | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4);
 
@@ -283,6 +291,8 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     let stamp_ref = StampRef {
         locale,
         overrides_ver,
+        catalog_ver,
+        leader_key,
         settings_bits,
         pref_vis_hash,
         env_secrets,
@@ -294,7 +304,9 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
         plugin_pages_hash,
         plugin_entries_hash,
     };
-    if let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp.matches(&stamp_ref)).cloned()) {
+    if catalog_ver != 0
+        && let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp.matches(&stamp_ref)).cloned())
+    {
         return hit;
     }
 
@@ -318,6 +330,8 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     let stamp = IndexStamp {
         locale,
         overrides_ver,
+        catalog_ver,
+        leader_key: leader_key.map(str::to_owned),
         settings_bits,
         pref_vis_hash,
         env_secrets,
@@ -412,7 +426,7 @@ pub(super) fn shown_cached_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> (R
     let cached = cached_index_with(s, snap);
     if let Some(hit) = SHOWN_CACHE.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|c| c.stamp == cached.stamp && c.query == query)
+            .filter(|c| cached.stamp.catalog_ver != 0 && c.stamp == cached.stamp && c.query == query)
             .map(|c| (Rc::clone(&c.list), c.more))
     }) {
         return hit;

@@ -293,6 +293,7 @@ pub struct BrowserHost {
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
     shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
+    pub(crate) sequence_pending: std::sync::atomic::AtomicBool,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) profile_dir: Option<PathBuf>,
@@ -414,6 +415,7 @@ impl BrowserHost {
             waker: None,
             message_waker: None,
             shell_shortcut: None,
+            sequence_pending: std::sync::atomic::AtomicBool::new(false),
             socket_override: None,
             profile_dir: None,
             caps: EngineCaps::Unknown,
@@ -589,10 +591,6 @@ impl BrowserHost {
     /// Whether the connected engine serves isolated `oc-preview://` tabs.
     pub fn engine_preview(&self) -> bool {
         self.caps.preview()
-    }
-
-    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
-        self.shell_shortcut = Some(check);
     }
 
     /// Whether this build has any way to run an engine: a download source, a trust rule for an

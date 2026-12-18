@@ -8,15 +8,48 @@ fn score_model<'a>(query: &str, m: &'a Model) -> Option<(i64, &'a Model)> {
     search::score(query, &fields).map(|score| (score, m))
 }
 
-fn is_exact_name_or_id(query: &str, m: &Model) -> bool {
-    let needle = search::normalize(query);
+fn eq_no_spaces(text: &str, tight: &str) -> bool {
+    text.bytes().filter(|&b| b != b' ').eq(tight.bytes())
+}
+
+fn contains_no_spaces(text: &str, tight: &str) -> bool {
+    if !text.as_bytes().contains(&b' ') {
+        return text.contains(tight);
+    }
+    let mut bytes = tight.bytes();
+    let Some(first) = bytes.next() else {
+        return true;
+    };
+    let tb = text.as_bytes();
+    tb.iter().enumerate().any(|(i, &b)| {
+        b == first
+            && tb[i + 1..]
+                .iter()
+                .copied()
+                .filter(|&c| c != b' ')
+                .take(bytes.len())
+                .eq(bytes.clone())
+    })
+}
+
+/// Mirrors `opencode_search::model_search::score`'s `named` threshold (exact/prefix/contains on
+/// normalized or space-stripped fields) using pre-normalized `needle` / `tight`, so hidden models
+/// that cannot pass `search::named` avoid re-normalizing the query or running `scattered`.
+fn has_named_field(needle: &str, tight: &str, fields: &[&str]) -> bool {
+    !needle.is_empty()
+        && fields.iter().any(|field| {
+            let text = search::normalize(field);
+            text.contains(needle) || contains_no_spaces(&text, tight)
+        })
+}
+
+fn is_exact_name_or_id(needle: &str, tight: &str, m: &Model) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let tight = needle.replace(' ', "");
     [m.name.as_ref(), m.id()].into_iter().any(|field| {
         let text = search::normalize(field);
-        text == needle || text.replace(' ', "") == tight
+        text == needle || eq_no_spaces(&text, tight)
     })
 }
 
@@ -63,12 +96,21 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             .filter_map(|m| score_model(&pk.search.text, m))
             .collect();
         let has_named_visible = visible_hits.iter().any(|(score, _)| search::named(*score));
-        let hidden_hits: Vec<(i64, &Model)> = pk.catalog.models.iter()
-            .filter(|m| pk.discoverable_in_search(m) && matches_provider(m))
-            .filter(|m| !has_named_visible || search::score(&pk.search.text, &[m.name.as_ref(), m.id()]).is_some_and(search::named))
-            .filter_map(|m| score_model(&pk.search.text, m))
-            .filter(|(score, _)| search::named(*score))
-            .collect();
+        let needle = search::normalize(&pk.search.text);
+        let tight = needle.replace(' ', "");
+        let hidden_hits: Vec<(i64, &Model)> = if needle.is_empty() {
+            Vec::new()
+        } else {
+            pk.catalog.models.iter()
+                .filter(|m| pk.discoverable_in_search(m) && matches_provider(m))
+                .filter(|m| {
+                    has_named_field(&needle, &tight, &[m.name.as_ref(), m.id()])
+                        || (!has_named_visible && has_named_field(&needle, &tight, &[m.group.as_ref(), m.provider()]))
+                })
+                .filter_map(|m| score_model(&pk.search.text, m))
+                .filter(|(score, _)| search::named(*score))
+                .collect()
+        };
         let hits: Vec<(i64, &Model)> = if has_named_visible {
             visible_hits.into_iter().chain(hidden_hits).collect()
         } else if !hidden_hits.is_empty() {
@@ -82,7 +124,7 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
             .map(|(seq, (score, m))| {
                 let tier = if pk.visible(m) {
                     if search::named(score) { 2 } else { 0 }
-                } else if is_exact_name_or_id(&pk.search.text, m) {
+                } else if is_exact_name_or_id(&needle, &tight, m) {
                     2
                 } else {
                     1
@@ -157,12 +199,4 @@ pub(crate) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
     let pa = POPULAR.iter().position(|p| *p == a.provider()).unwrap_or(POPULAR.len());
     let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
     pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
-}
-
-/// Where a model's provider goes: a popular one by its place, the rest after them by name.
-pub(crate) fn provider_rank(m: &Model) -> (usize, String) {
-    match POPULAR.iter().position(|p| *p == m.provider()) {
-        Some(at) => (at, String::new()),
-        None => (POPULAR.len(), m.group.to_lowercase()),
-    }
 }

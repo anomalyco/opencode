@@ -29,7 +29,7 @@ use rune_knobs::{Group, Knob};
 
 use super::*;
 use card::{ANCHOR_GAP, W, card_body, resolve_card};
-use scroll::{ScrollGate, ScrollHoldEffect, ScrollHoldEvent, step_scroll_hold};
+use scroll::{ScrollGate, ScrollHold, ScrollHoldEffect, ScrollHoldEvent, step_scroll_hold};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use floating::{PopupBridge, install, on_frame_drawn, on_window_focus};
@@ -227,9 +227,7 @@ impl App {
             (deadline, matches!(p.state, State::Open { .. }))
         };
         if was_open {
-            let shown = self.previewed().is_some();
-            self.settle_preview(now, tx);
-            if shown != self.previewed().is_some() {
+            if self.settle_preview(now, tx) {
                 tx.instant();
             }
         } else {
@@ -277,9 +275,7 @@ impl App {
             return;
         }
         let now = tx.clock();
-        let shown = self.previewed().is_some();
-        self.settle_preview(now, tx);
-        if shown != self.previewed().is_some() {
+        if self.settle_preview(now, tx) {
             tx.instant();
         }
     }
@@ -294,7 +290,6 @@ impl App {
     pub(crate) fn preview_hover_at(&mut self, id: &str, anchor: &str, inside: bool, tx: &mut Tx) {
         let now = tx.clock();
         self.expire_preview(now);
-        let shown = self.previewed().map(|(t, a)| (t.to_owned(), a.to_owned()));
         let scroll_until = {
             let p = rune::Tracked::untracked(&self.gestures.tab_preview);
             let mut g = p.scroll.borrow_mut();
@@ -340,11 +335,9 @@ impl App {
                 };
             }
         }
-        self.settle_preview(now, tx);
         // The strip draws its hover by hover groups, so only the card opening or closing changes
         // what the view draws; a hover that doesn't runs no view.
-        let now_shown = self.previewed().map(|(t, a)| (t.to_owned(), a.to_owned()));
-        if now_shown != shown {
+        if self.settle_preview(now, tx) {
             tx.instant();
         } else {
             tx.live_only();
@@ -368,12 +361,10 @@ impl App {
             return;
         }
         let now = tx.clock();
-        let shown = self.previewed().is_some();
         *rune::Tracked::untracked(&self.gestures.tab_preview)
             .card
             .borrow_mut() = Card::Away;
-        self.settle_preview(now, tx);
-        if shown {
+        if self.settle_preview(now, tx) {
             tx.instant();
         }
     }
@@ -398,9 +389,7 @@ impl App {
         if !rested {
             return false;
         }
-        let shown = self.previewed().is_some();
-        self.settle_preview(now, tx);
-        shown != self.previewed().is_some()
+        self.settle_preview(now, tx)
     }
 
     /// What keeps tab `id`'s card away (`previewBlocked`): a drag or press in the strip or
@@ -471,141 +460,249 @@ impl App {
     }
 
     /// The card's opening comes due, a menu takes the tab, and the preview hears whether the
-    /// card is open (`createComputed` over `open() && !previewBlocked()`).
-    fn settle_preview(&mut self, now: f64, tx: &mut Tx) {
+    /// card is open (`createComputed` over `open() && !previewBlocked()`). Returns `true` when the
+    /// visible `(tab, anchor)` changed.
+    fn settle_preview(&mut self, now: f64, tx: &mut Tx) -> bool {
         let (scroll_until, scroll_expired) = {
             let p = rune::Tracked::untracked(&self.gestures.tab_preview);
-            let mut g = p.scroll.borrow_mut();
-            match step_scroll_hold(&mut g.hold, ScrollHoldEvent::Settle { now }) {
-                ScrollHoldEffect::DeferUntil(u) => (Some(u), false),
-                ScrollHoldEffect::Expired => (None, true),
-                ScrollHoldEffect::None => (None, false),
+            let scroll_open = matches!(p.scroll.borrow().hold, ScrollHold::Open);
+            if scroll_open {
+                (None, false)
+            } else {
+                let mut g = p.scroll.borrow_mut();
+                match step_scroll_hold(&mut g.hold, ScrollHoldEvent::Settle { now }) {
+                    ScrollHoldEffect::DeferUntil(u) => (Some(u), false),
+                    ScrollHoldEffect::Expired => (None, true),
+                    ScrollHoldEffect::None => (None, false),
+                }
             }
         };
         if let Some(until) = scroll_until {
-            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
-            let mut card = p.card.borrow_mut();
-            if let Card::Asked { tab, anchor } = &*card {
+            let mut card = rune::Tracked::untracked(&self.gestures.tab_preview)
+                .card
+                .borrow_mut();
+            if let Card::Asked { tab, anchor } = &mut *card {
+                let (tab, anchor) = (std::mem::take(tab), std::mem::take(anchor));
                 *card = Card::Waiting {
-                    tab: tab.clone(),
-                    anchor: anchor.clone(),
+                    tab,
+                    anchor,
                     at: until,
                 };
             }
         }
-        let waiting = match &*rune::Tracked::untracked(&self.gestures.tab_preview)
-            .card
-            .borrow()
-        {
-            Card::Waiting { tab, anchor, at } => Some((tab.clone(), anchor.clone(), *at)),
-            _ => None,
+        let waiting = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            match &*p.card.borrow() {
+                Card::Waiting { tab, at, .. } => {
+                    let effective_at = scroll_until.map_or(*at, |u| (*at).max(u));
+                    if now + 1e-3 < effective_at {
+                        WaitingAction::Defer(effective_at)
+                    } else {
+                        WaitingAction::Resolve {
+                            blocked: self.preview_blocked(tab),
+                        }
+                    }
+                }
+                _ => WaitingAction::NotWaiting,
+            }
         };
-        if let Some((tab, anchor, at)) = waiting {
-            let effective_at = scroll_until.map_or(at, |u| at.max(u));
-            if now + 1e-3 < effective_at {
-                tx.wake_at_key(PREVIEW_WAKE_KEY, effective_at);
-            } else {
+        match waiting {
+            WaitingAction::Defer(effective_at) => tx.wake_at_key(PREVIEW_WAKE_KEY, effective_at),
+            WaitingAction::Resolve { blocked } => {
                 tx.cancel_wake(PREVIEW_WAKE_KEY);
                 // The card asks to open; a blocked tab refuses, and the card doesn't ask again
                 // until the pointer comes back (`if (value && previewBlocked()) return`).
-                let next = if self.preview_blocked(&tab) {
-                    Card::Resting { tab, anchor }
-                } else {
-                    Card::Asked { tab, anchor }
-                };
-                *rune::Tracked::untracked(&self.gestures.tab_preview)
+                let mut card = rune::Tracked::untracked(&self.gestures.tab_preview)
                     .card
-                    .borrow_mut() = next;
+                    .borrow_mut();
+                if let Card::Waiting { tab, anchor, .. } = &mut *card {
+                    let (tab, anchor) = (std::mem::take(tab), std::mem::take(anchor));
+                    *card = if blocked {
+                        Card::Resting { tab, anchor }
+                    } else {
+                        Card::Asked { tab, anchor }
+                    };
+                }
             }
-        } else if let Some(until) = scroll_until {
-            tx.wake_at_key(PREVIEW_WAKE_KEY, until);
-        } else if scroll_expired {
-            tx.cancel_wake(PREVIEW_WAKE_KEY);
+            WaitingAction::NotWaiting => {
+                if let Some(until) = scroll_until {
+                    tx.wake_at_key(PREVIEW_WAKE_KEY, until);
+                } else if scroll_expired {
+                    tx.cancel_wake(PREVIEW_WAKE_KEY);
+                }
+            }
         }
         // Its menu opening closes the tab's card (`if (open) setPopoverOpen(false)`).
-        let asked_menu = match &*rune::Tracked::untracked(&self.gestures.tab_preview)
-            .card
-            .borrow()
-        {
-            Card::Asked { tab, anchor }
-                if self
-                    .kernel
-                    .slots
-                    .untracked(&crate::session_menu::MENUS)
-                    .on
-                    .as_ref()
-                    .is_some_and(|t| self.names(t, tab)) =>
-            {
-                Some((tab.clone(), anchor.clone()))
-            }
-            _ => None,
+        let (rest_asked, sync) = {
+            let p = rune::Tracked::untracked(&self.gestures.tab_preview);
+            let card = p.card.borrow();
+            let rest_asked = matches!(
+                &*card,
+                Card::Asked { tab, .. }
+                    if self
+                        .kernel
+                        .slots
+                        .untracked(&crate::session_menu::MENUS)
+                        .on
+                        .as_ref()
+                        .is_some_and(|t| self.names(t, tab))
+            );
+            let open = if rest_asked {
+                None
+            } else {
+                match &*card {
+                    Card::Asked { tab, anchor } if self.preview_open(tab) => {
+                        Some((tab.as_str(), anchor.as_str()))
+                    }
+                    _ => None,
+                }
+            };
+            let sync = match (&p.state, open) {
+                (State::Open { .. }, None) => StateSync::Close,
+                (_, Some((tab, anchor)))
+                    if !matches!(
+                        &p.state,
+                        State::Open {
+                            tab: shown,
+                            anchor: shown_a,
+                            ..
+                        } if shown.as_str() == tab && shown_a.as_str() == anchor
+                    ) =>
+                {
+                    StateSync::Open
+                }
+                _ => StateSync::Keep,
+            };
+            (rest_asked, sync)
         };
-        if let Some((tab, anchor)) = asked_menu {
-            *rune::Tracked::untracked(&self.gestures.tab_preview)
+        if rest_asked {
+            let mut card = rune::Tracked::untracked(&self.gestures.tab_preview)
                 .card
-                .borrow_mut() = Card::Resting { tab, anchor };
-        }
-        let asked = match &*rune::Tracked::untracked(&self.gestures.tab_preview)
-            .card
-            .borrow()
-        {
-            Card::Asked { tab, anchor } => Some((tab.clone(), anchor.clone())),
-            _ => None,
-        };
-        let open = asked.filter(|(tab, _)| self.preview_open(tab));
-        // Every poll comes here: the tracked preview is written only when the card opens or closes.
-        let closed_tab = match (
-            &rune::Tracked::untracked(&self.gestures.tab_preview).state,
-            &open,
-        ) {
-            (State::Open { tab, .. }, None) => Some(tab.clone()),
-            _ => None,
-        };
-        if let Some(tab) = closed_tab {
-            step(
-                &mut self.gestures.tab_preview.state,
-                Event::Closed(&tab),
-                now,
-            );
-        } else if let Some((tab, anchor)) = open {
-            let same = matches!(
-                &rune::Tracked::untracked(&self.gestures.tab_preview).state,
-                State::Open { tab: shown, anchor: shown_a, .. } if *shown == tab && *shown_a == anchor
-            );
-            if !same {
-                step(
-                    &mut self.gestures.tab_preview.state,
-                    Event::Opened {
-                        tab: &tab,
-                        anchor: &anchor,
-                    },
-                    now,
-                );
+                .borrow_mut();
+            if let Card::Asked { tab, anchor } = &mut *card {
+                let (tab, anchor) = (std::mem::take(tab), std::mem::take(anchor));
+                *card = Card::Resting { tab, anchor };
             }
         }
-        let active = self
-            .resolved_previewed()
-            .map(|(tab, anchor, _)| (tab.to_owned(), anchor));
-        floating::sync_previewed(
-            self,
-            active
-                .as_ref()
-                .map(|(tab, anchor)| (tab.as_str(), anchor.as_str())),
-            tx,
-        );
+        // Every poll comes here: the tracked preview is written only when the card opens or closes.
+        let changed = match sync {
+            StateSync::Keep => false,
+            StateSync::Close => {
+                let closed = match &rune::Tracked::untracked(&self.gestures.tab_preview).state {
+                    State::Open { tab, .. } => Some((tab.clone(), self.preview_open(tab))),
+                    _ => None,
+                };
+                if let Some((tab, was_shown)) = closed {
+                    step(
+                        &mut self.gestures.tab_preview.state,
+                        Event::Closed(&tab),
+                        now,
+                    );
+                    was_shown
+                } else {
+                    false
+                }
+            }
+            StateSync::Open => {
+                let p = &mut *self.gestures.tab_preview;
+                let card = p.card.borrow();
+                if let Card::Asked { tab, anchor } = &*card {
+                    step(
+                        &mut p.state,
+                        Event::Opened {
+                            tab: tab.as_str(),
+                            anchor: anchor.as_str(),
+                        },
+                        now,
+                    );
+                }
+                true
+            }
+        };
+        self.sync_floating_previewed(tx);
+        changed
     }
+
+    /// Syncs the settled `State::Open` target to `floating` using borrowed `&str`s (and a stack
+    /// buffer for `t-{id}-pill` keys up to 256 bytes) so open steady ticks do not allocate.
+    fn sync_floating_previewed(&self, tx: &mut Tx) {
+        let State::Open {
+            tab,
+            anchor: raw_anchor,
+            ..
+        } = &rune::Tracked::untracked(&self.gestures.tab_preview).state
+        else {
+            floating::sync_previewed(self, None, tx);
+            return;
+        };
+        let (tab, raw_anchor) = (tab.as_str(), raw_anchor.as_str());
+        if self.tab_layout().has_sidebar() && raw_anchor.strip_prefix("t-") == Some(tab) {
+            let suffix = b"-pill";
+            let mut stack = [0u8; 256];
+            if raw_anchor.len() <= stack.len() - suffix.len() {
+                let need = raw_anchor.len() + suffix.len();
+                stack[..raw_anchor.len()].copy_from_slice(raw_anchor.as_bytes());
+                stack[raw_anchor.len()..need].copy_from_slice(suffix);
+                if let Ok(anchor) = std::str::from_utf8(&stack[..need]) {
+                    floating::sync_previewed(self, Some((tab, anchor)), tx);
+                    return;
+                }
+            }
+            let anchor = [raw_anchor, "-pill"].concat();
+            floating::sync_previewed(self, Some((tab, anchor.as_str())), tx);
+        } else {
+            floating::sync_previewed(self, Some((tab, raw_anchor)), tx);
+        }
+    }
+}
+
+enum WaitingAction {
+    NotWaiting,
+    Defer(f64),
+    Resolve { blocked: bool },
+}
+
+enum StateSync {
+    Keep,
+    Close,
+    Open,
 }
 
 /// `poll`: the warm streak ends, a card's opening comes due, blocks come and go, and native
 /// `PopupHost` configure/retry/fallback events drain.
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let idle = {
+        let p = rune::Tracked::untracked(&s.gestures.tab_preview);
+        (matches!(&p.state, State::Cold { .. })
+            || matches!(&p.state, State::Warm { until, .. } if now + 1e-9 < *until))
+            && matches!(&*p.card.borrow(), Card::Away | Card::Resting { .. })
+            && matches!(p.scroll.borrow().hold, ScrollHold::Open)
+    };
+    if idle {
+        // Before the first preview closes (`Attempt(0)`), `floating` stays default-idle unless a
+        // contended parent release or host wake bumped `wake_epoch`.
+        if matches!(
+            &rune::Tracked::untracked(&s.gestures.tab_preview).state,
+            State::Cold { attempt } if attempt.0 == 0
+        ) && floating::wake_epoch(s) == 0
+        {
+            return false;
+        }
+        // `floating` lives in `tab_preview/floating.rs` without a read-only `is_idle()` probe
+        // (and `(false, None)` does not prove idle while `Closing`, `RetryWake::Armed`, or
+        // `PopupHost::has_live_popups()`), so keep draining it; `Card` is `Away | Resting`, so
+        // any returned `rest_tab` is a no-op and `sync_previewed(None)` already ran on close.
+        let (popup_redraw, _) = floating::poll(s, now, tx);
+        if popup_redraw {
+            tx.instant();
+        }
+        return popup_redraw;
+    }
     s.expire_preview(now);
-    let shown = s.previewed().map(|(t, a)| (t.to_owned(), a.to_owned()));
-    s.settle_preview(now, tx);
+    let settled = s.settle_preview(now, tx);
     let (popup_redraw, rest_tab) = floating::poll(s, now, tx);
     let rested = rest_tab.is_some_and(|tab| s.rest_preview_tab(&tab, now, tx));
-    let changed =
-        s.previewed().map(|(t, a)| (t.to_owned(), a.to_owned())) != shown || popup_redraw || rested;
+    let changed = settled || popup_redraw || rested;
     if changed {
         tx.instant();
     }

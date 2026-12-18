@@ -7,8 +7,8 @@ mod inner;
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col};
 
 use super::shared::{
-    CustomInputSpec, build_custom_input, dock_fade, max_dock_h, options_scroll, press_option,
-    set_modality, wrap_body_card,
+    CustomInputSpec, build_custom_input, dock_fade, hover_option, max_dock_h, options_scroll,
+    press_option, set_modality, wrap_body_card,
 };
 use super::composer_fold;
 use super::*;
@@ -103,17 +103,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
                 let b_press = std::rc::Rc::clone(&bound);
                 row_el
                     .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
-                        if inside
-                            && let Some(f) = asking_for(s, &b_hover)
-                            && !editing(s, &f, place(s, &f).0)
-                        {
-                            step(
-                                &mut dock(s, &f).state,
-                                Event::Highlight {
-                                    option: i,
-                                    modality: InputModality::Pointer,
-                                },
-                            );
+                        if inside {
+                            hover_option(s, &b_hover, i);
                         }
                     })
                     .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, &b_press, i, tx))

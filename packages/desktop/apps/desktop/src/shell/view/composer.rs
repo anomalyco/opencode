@@ -127,6 +127,19 @@ impl session_view::dock::DockHost for App {
     fn dock_pending(&self, id: &str) -> Vec<opencode_kit::model::Pending> {
         self.pending_for(id).into_iter().cloned().collect()
     }
+    fn visit_dock_pending(
+        &self,
+        id: &str,
+        f: &mut dyn FnMut(&opencode_kit::model::Pending) -> std::ops::ControlFlow<()>,
+    ) {
+        // `pending_for` dereferences `Tracked<Vec<Pending>>` (so empty reads stay subscribed) and
+        // yields borrowed `&Pending` without cloning entries.
+        for p in self.pending_for(id) {
+            if f(p).is_break() {
+                break;
+            }
+        }
+    }
     fn dock_pending_stamp(&self, id: &str) -> session_view::dock::DockPendingStamp {
         let pending = rune::Tracked::untracked(&self.pending);
         if pending.is_empty() {

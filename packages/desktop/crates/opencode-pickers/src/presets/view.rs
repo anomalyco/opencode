@@ -10,7 +10,7 @@ use opencode_ui::popover as pop;
 use opencode_ui::style::UI;
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
 
-use super::state::{SpeedEvent, SpeedMenu, active_row, current_model, current_preset, entries};
+use super::state::{SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset, entries};
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
 use crate::{Kind, PickerHost, menu};
 
@@ -189,10 +189,9 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let pk = s.pickers();
     let query = pk.search.text.trim();
     let entry_list = entries(s);
-    let active = active_row(s);
+    let active = active_row_in(&entry_list, &pk.preset_menu.active);
     let current = current_preset(s);
     let active_speeds: Vec<Speed> = active
-        .as_ref()
         .map(|r| pk.speeds_for(&r.model.key))
         .unwrap_or_default();
 
@@ -201,12 +200,11 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         SpeedMenu::Open(index) if !active_speeds.is_empty() => super::ordered_speeds(&active_speeds)
             .get(index)
             .map(|speed| super::tune::option_key(speed.as_deref())),
-        _ => active.as_ref().map(|r| format!("model-presets-row-{}", r.id)),
+        _ => active.map(|r| format!("model-presets-row-{}", r.id)),
     };
     let search_bar = search_header::<S>(s, p, active_desc.unwrap_or_default());
-    let list_body = sections::list_section::<S>(s, p, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
+    let list_body = sections::list_section::<S>(s, p, query, &entry_list, active, current.as_ref(), scroll_max_h);
     let tune = active
-        .as_ref()
         .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
         .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds, menu_w));
 
@@ -242,7 +240,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
-    if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active.as_ref())
+    if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active)
         && !active_speeds.is_empty()
     {
         out.push(super::tune::speed_submenu::<S>(s, p, row, &active_speeds, sel_idx, menu_w, win_w));

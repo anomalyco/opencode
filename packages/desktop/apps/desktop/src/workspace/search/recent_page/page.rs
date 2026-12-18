@@ -23,6 +23,8 @@ pub struct Page {
     /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
     /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
     pub(super) entries: HashMap<SharedStr, (i64, i64)>,
+    /// Range of the server page's sort key (`time.updated`, else `time.created`) among entries.
+    /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
     pub(super) sends: HashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(String, String)>,
@@ -33,7 +35,7 @@ pub struct Page {
 /// After catch-up, keep the server's time as a floor for a stale page.
 #[derive(Clone, Copy)]
 pub(super) enum SendTime {
-    Accepted { sent_at: i64, server_updated_at: i64 },
+    Accepted { sent_at: i64, server_activity_at: i64 },
     CaughtUp(i64),
 }
 
@@ -41,6 +43,16 @@ fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     let target = map.len().saturating_add(SHRINK_HEADROOM);
     if map.capacity() > target.saturating_add(32) {
         map.shrink_to(target);
+    }
+}
+
+/// The session list is ordered by `time.updated` on the server, so page membership and bounds
+/// follow that sort key while display activity (`active_ms`) follows `time.idle`.
+pub(super) fn server_ms(session: &SessionInfo) -> i64 {
+    if session.updated > 0 {
+        session.updated
+    } else {
+        session.created
     }
 }
 
@@ -80,18 +92,17 @@ impl Page {
         if self.entries.capacity() > target.saturating_add(32) {
             self.entries.shrink_to(target);
         }
+        let mut min = i64::MAX;
+        let mut max = i64::MIN;
         for session in list {
             self.observe(session);
             self.entries
                 .insert(session.id.clone(), (session.active_ms(), session.idle.unwrap_or(0)));
+            let key = server_ms(session);
+            min = min.min(key);
+            max = max.max(key);
         }
-        let mut min = i64::MAX;
-        let mut max = i64::MIN;
-        for &(t, _) in self.entries.values() {
-            min = min.min(t);
-            max = max.max(t);
-        }
-        self.range = (!self.entries.is_empty()).then_some((min, max));
+        self.range = (!list.is_empty()).then_some((min, max));
     }
 
     /// Whether `record_info(info)` would advance an indexed session's `idle` recency.
@@ -117,28 +128,28 @@ impl Page {
     }
 
     fn clamped_ms(&self, session: &SessionInfo) -> i64 {
-        let Some(&(indexed_updated, indexed_idle)) = self.entries.get(session.id.as_str()) else {
+        let Some(&(indexed_activity, indexed_idle)) = self.entries.get(session.id.as_str()) else {
             return session.active_ms();
         };
         if session.idle.unwrap_or(0) > indexed_idle {
             session.active_ms()
         } else {
-            indexed_updated
+            indexed_activity
         }
     }
 
     pub fn would_observe(&self, session: &SessionInfo) -> bool {
         matches!(
             self.sends.get(session.id.as_str()),
-            Some(SendTime::Accepted { server_updated_at, .. })
-                if session.active_ms() > *server_updated_at
+            Some(SendTime::Accepted { server_activity_at, .. })
+                if session.active_ms() > *server_activity_at
         )
     }
 
     pub fn observe(&mut self, session: &SessionInfo) {
         if let Some(state) = self.sends.get_mut(session.id.as_str())
-            && let SendTime::Accepted { server_updated_at, .. } = *state
-            && session.active_ms() > server_updated_at
+            && let SendTime::Accepted { server_activity_at, .. } = *state
+            && session.active_ms() > server_activity_at
         {
             *state = SendTime::CaughtUp(session.active_ms());
         }
@@ -157,16 +168,16 @@ impl Page {
             self.sends.remove(&old);
         }
         let previous = match self.sends.get(session) {
-            Some(SendTime::Accepted { server_updated_at, .. }) => *server_updated_at,
+            Some(SendTime::Accepted { server_activity_at, .. }) => *server_activity_at,
             Some(SendTime::CaughtUp(time)) => *time,
             None => 0,
         };
-        let server_updated_at = raw
+        let server_activity_at = raw
             .max(previous)
             .max(self.entries.get(session).map_or(0, |&(t, _)| t));
         self.sends.insert(
             session.to_owned(),
-            SendTime::Accepted { sent_at, server_updated_at },
+            SendTime::Accepted { sent_at, server_activity_at },
         );
         true
     }
@@ -186,11 +197,11 @@ impl Page {
     pub fn time(&self, session: &SessionInfo) -> i64 {
         // A known session past the page stays behind its oldest row. A new one may join it.
         let snapshot = match (self.entries.get(session.id.as_str()), self.range) {
-            (Some(&(indexed_updated, indexed_idle)), _) => {
+            (Some(&(indexed_activity, indexed_idle)), _) => {
                 if session.idle.unwrap_or(0) > indexed_idle {
                     session.active_ms()
                 } else {
-                    indexed_updated
+                    indexed_activity
                 }
             }
             (None, Some((oldest, newest))) if session.created <= newest => {

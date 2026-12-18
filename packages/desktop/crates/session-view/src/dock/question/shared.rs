@@ -3,6 +3,7 @@
 
 use std::f32::consts::PI;
 
+use opencode_kit::model::{Field, FieldKind};
 use rune::{Anim, Color, Curve, Easing, El, KeyEvent, Shadow, Spring, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -76,6 +77,157 @@ pub(super) fn wrap_body_card<S: DockHost>(
 
 pub(super) fn set_modality<S: DockHost>(s: &mut S, f: &Form, m: InputModality) {
     step(&mut dock(s, f).state, Event::Modality(m));
+}
+
+pub(super) fn hover_option<S: DockHost>(s: &mut S, bound: &BoundRequest, option: usize) {
+    if !bound.matches_context(s) {
+        return;
+    }
+    let pending = with_asking(s, |id, session, fields| {
+        if id != bound.id || session != bound.session {
+            return None;
+        }
+        let d = s.dock();
+        let (tab, focus) = place_for(d, id, fields);
+        if editing_key(d, id, &fields[tab].key) {
+            return None;
+        }
+        Some((d.state.for_form(id).is_none(), focus))
+    })
+    .flatten();
+    let Some((needs_ensure, focus)) = pending else { return };
+    let d = s.dock_mut();
+    if needs_ensure {
+        (d.tab, d.focus) = (0, focus);
+        step(&mut d.state, Event::Ensure { form: &bound.id, focus });
+    }
+    step(&mut d.state, Event::Highlight { option, modality: InputModality::Pointer });
+}
+
+fn option_value_at(field: &Field, i: usize) -> Option<&str> {
+    if field.kind == FieldKind::Boolean {
+        match i {
+            0 => Some("true"),
+            1 => Some("false"),
+            _ => None,
+        }
+    } else {
+        field.options.get(i).map(|o| o.value.as_str())
+    }
+}
+
+#[inline(never)]
+pub(super) fn option_value(f: &Form, tab: usize, i: usize) -> Option<String> {
+    option_value_at(&f.fields[tab], i).map(str::to_owned)
+}
+
+fn resting_option_for(d: &Dock, form_id: &str, field: &Field) -> usize {
+    if d.picks.is_empty() {
+        return 0;
+    }
+    let key = format!("{form_id}/{}", field.key);
+    let Some(picks) = d.picks.get(&key) else {
+        return 0;
+    };
+    if field.kind == FieldKind::Boolean {
+        ["true", "false"].into_iter().position(|v| picks.iter().any(|p| p == v)).unwrap_or(0)
+    } else {
+        field.options.iter().position(|o| picks.iter().any(|p| p.as_str() == o.value.as_str())).unwrap_or(0)
+    }
+}
+
+#[inline(never)]
+pub(super) fn resting_option_in(d: &Dock, f: &Form, tab: usize) -> usize {
+    resting_option_for(d, &f.id, &f.fields[tab])
+}
+
+fn pick_focus_for(d: &Dock, form_id: &str, field: &Field) -> usize {
+    if has_custom(field) && !d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) {
+        row_count(field)
+    } else {
+        resting_option_for(d, form_id, field)
+    }
+}
+
+#[inline(never)]
+pub(super) fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
+    pick_focus_for(d, &f.id, &f.fields[tab])
+}
+
+#[inline(never)]
+pub(super) fn place_for(d: &Dock, form_id: &str, fields: &[Field]) -> (usize, usize) {
+    match d.state.for_form(form_id) {
+        Some(_) => (d.tab.min(fields.len() - 1), d.focus),
+        None => (0, pick_focus_for(d, form_id, &fields[0])),
+    }
+}
+
+#[inline(never)]
+pub(super) fn place_in(d: &Dock, f: &Form) -> (usize, usize) {
+    place_for(d, &f.id, &f.fields)
+}
+
+#[inline(never)]
+pub(super) fn ensure_dock<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock {
+    if d.state.for_form(&f.id).is_none() {
+        let focus = pick_focus_in(d, f, 0);
+        (d.tab, d.focus) = (0, focus);
+        step(&mut d.state, Event::Ensure { form: &f.id, focus });
+    }
+    d
+}
+
+pub(super) fn editing_key(d: &Dock, form_id: &str, field_key: &str) -> bool {
+    !d.typed.is_empty()
+        && d.typed.iter().any(|(k, t)| {
+            t.focused && k.strip_prefix(form_id).and_then(|rest| rest.strip_prefix('/')) == Some(field_key)
+        })
+}
+
+fn has_typed_text_for(d: &Dock, form_id: &str, field_key: &str, trimmed: bool) -> bool {
+    !d.typed.is_empty()
+        && d.typed.get(&format!("{form_id}/{field_key}")).is_some_and(|t| {
+            if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() }
+        })
+}
+
+#[inline(never)]
+pub(super) fn has_typed_text_in(d: &Dock, f: &Form, tab: usize, trimmed: bool) -> bool {
+    has_typed_text_for(d, &f.id, &f.fields[tab].key, trimmed)
+}
+
+#[inline(never)]
+pub(super) fn answered_in(d: &Dock, f: &Form, tab: usize) -> bool {
+    let k = f.key(tab);
+    d.picks.get(&k).is_some_and(|p| !p.is_empty()) || (d.custom_on(&k) && has_typed_text_in(d, f, tab, true))
+}
+
+#[inline(never)]
+pub(super) fn problem_in(d: &Dock, f: &Form, tab: usize) -> Option<Problem> {
+    let field = &f.fields[tab];
+    let k = f.key(tab);
+    let n = d.picks.get(&k).map_or(0, Vec::len) + usize::from(d.custom_on(&k) && has_typed_text_in(d, f, tab, true));
+    if n == 0 {
+        return field.required.then_some(match field.min_items {
+            Some(min) if min > 1 => Problem::Min(min),
+            _ => Problem::Required,
+        });
+    }
+    if let Some(min) = field.min_items && n < min { return Some(Problem::Min(min)); }
+    if let Some(max) = field.max_items && n > max { return Some(Problem::Max(max)); }
+    None
+}
+
+#[inline(never)]
+pub(super) fn initial_focus_for(d: &Dock, form_id: &str, fields: &[Field]) -> String {
+    let (tab, _) = place_for(d, form_id, fields);
+    let field = &fields[tab];
+    let n = row_count(field);
+    if n == 0 || (!d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) && has_typed_text_for(d, form_id, &field.key, false)) {
+        "q-input".to_owned()
+    } else {
+        format!("q-options-{tab}")
+    }
 }
 
 pub(super) fn press_option<S: DockHost>(s: &mut S, bound: &BoundRequest, i: usize, tx: &mut Tx) {
@@ -169,7 +321,9 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &
         );
         input = input
             .on_edit_opt(move |s: &mut S| {
-                asking_for(s, &b_edit)?;
+                if !asking_matches(s, &b_edit) {
+                    return None;
+                }
                 Some(s.dock_mut().typed_mut(&id, &field_key))
             })
             .on_focus_change(move |s: &mut S, focused: bool, _tx: &mut Tx| {
