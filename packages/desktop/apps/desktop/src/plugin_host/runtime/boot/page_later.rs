@@ -1,17 +1,19 @@
 //! Explicit single-flight pacing state machine for `wasm32` post-first-frame deferred plugin
-//! startup (`boot::start_one_later`).
+//! startup (`deferred::start_one_later`).
 //!
 //! Spaces unrecorded built-in JS VM boots across idle browser turns after initial load settles,
 //! preventing back-to-back main-thread freezes on mobile Safari while ensuring duplicate
 //! `plugin-later` timers can never stack across re-entrant calls and slow/stalled transcript
 //! loads can never starve deferred recording indefinitely.
 
+#![forbid(unsafe_code)]
+
 use std::cell::Cell;
 use std::time::Duration;
 
 use rune::Tx;
 
-use crate::App;
+use super::host::{HostQuery, PluginBootHost};
 
 /// Initial settle window after post-first-frame store hydration before background plugin
 /// recording begins on `wasm32`: lets Frame 0, initial server connect, transcript hydration,
@@ -34,7 +36,7 @@ const MAX_LOAD_DEFERS: u8 = 4;
 
 /// Why a due `wasm32` deferred-boot timer should defer before stepping the next plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DeferReason {
+pub enum DeferReason {
     /// Page is idle enough to step one deferred plugin now.
     None,
     /// Recent user input, waiting input, pointer press/drag, resize drag, or active scroll/inertia.
@@ -45,7 +47,7 @@ pub(super) enum DeferReason {
 
 /// Explicit single-flight pacing state for `wasm32` deferred plugin startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PageLaterState {
+pub enum PageLaterState {
     /// No deferred-boot timer is in flight; `next_token` is the next generation to arm.
     Idle { next_token: u64 },
     /// Exactly one `plugin-later` timer with generation `token` is in flight; `load_defers`
@@ -64,7 +66,7 @@ impl Default for PageLaterState {
 
 /// Input events driving [`PageLaterState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PageLaterEvent {
+pub enum PageLaterEvent {
     /// Request to arm the initial deferred-boot timer after `after` when `has_more` is true.
     Schedule { after: Duration, has_more: bool },
     /// A `plugin-later` timer fired with its generation `token`.
@@ -81,7 +83,7 @@ pub(super) enum PageLaterEvent {
 
 /// Side effect returned by [`step`] for the caller (`boot`) to execute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PageLaterEffect {
+pub enum PageLaterEffect {
     /// No timer change and no plugin boot step to run.
     None,
     /// Spawn one `plugin-later` timer task carrying generation `token` after `after`.
@@ -91,7 +93,7 @@ pub(super) enum PageLaterEffect {
 }
 
 /// Pure state transition function for [`PageLaterState`].
-pub(super) fn step(state: &mut PageLaterState, event: PageLaterEvent) -> PageLaterEffect {
+pub fn step(state: &mut PageLaterState, event: PageLaterEvent) -> PageLaterEffect {
     match (*state, event) {
         (PageLaterState::Idle { next_token }, PageLaterEvent::Schedule { after, has_more }) => {
             if !has_more {
@@ -160,12 +162,12 @@ pub(super) fn step(state: &mut PageLaterState, event: PageLaterEvent) -> PageLat
 }
 
 /// Per-window interior-mutable handle for [`PageLaterState`] so timer deferrals never dirty
-/// `Tracked<PluginHost>`.
+/// tracked reactive host state.
 #[derive(Default)]
-pub(crate) struct PageLater(Cell<PageLaterState>);
+pub struct PageLater(Cell<PageLaterState>);
 
 impl PageLater {
-    pub(super) fn step(&self, event: PageLaterEvent) -> PageLaterEffect {
+    pub fn step(&self, event: PageLaterEvent) -> PageLaterEffect {
         let mut state = self.0.get();
         let effect = step(&mut state, event);
         self.0.set(state);
@@ -173,37 +175,24 @@ impl PageLater {
     }
 }
 
-/// Returns `true` while an active session transcript fetch is still awaiting its initial page
-/// from a reachable server (false once `received()`, failed/partial, offline/reconnecting, or
-/// absent, so offline retries and received transcripts awaiting attachments never starve boot).
-fn is_transcript_loading(app: &App) -> bool {
-    if crate::reconnect::down(app) {
-        return false;
-    }
-    rune::Tracked::untracked(&app.opening)
-        .as_ref()
-        .is_some_and(|o| !o.received() && o.error().is_none())
-}
-
 /// Classifies whether the next `wasm32` deferred plugin boot must defer:
 /// waits for [`PAGE_IDLE`] after the last user input and defers by at least [`PAGE_LATER_GAP`]
 /// on waiting input, pointer press/drag, resize drag, or active scroll/inertia (never
 /// `TimelineQuiet`'s unbounded running/pending/request/lightbox flags); grants bounded
 /// [`DeferReason::TranscriptLoading`] deferrals while an initial session page is in flight.
-pub(super) fn defer_reason(app: &App, tx: &Tx) -> DeferReason {
+pub(super) fn defer_reason(host: &dyn PluginBootHost, tx: &Tx) -> DeferReason {
     let idle_wait = rune::last_input()
         .map(|at| PAGE_IDLE.saturating_sub(at.elapsed()))
         .filter(|w| !w.is_zero());
     let interactive = tx.input_waiting()
         || tx.pressing()
         || tx.is_app_dragging()
-        || crate::tick::is_resize_dragging(app)
-        || crate::tick::is_scroll_or_drag_active();
+        || host.query(HostQuery::PageInteractive);
     match (idle_wait, interactive) {
         (Some(wait), true) => DeferReason::Interactive(wait.max(PAGE_LATER_GAP)),
         (Some(wait), false) => DeferReason::Interactive(wait),
         (None, true) => DeferReason::Interactive(PAGE_LATER_GAP),
-        (None, false) if is_transcript_loading(app) => DeferReason::TranscriptLoading,
+        (None, false) if host.query(HostQuery::TranscriptLoading) => DeferReason::TranscriptLoading,
         (None, false) => DeferReason::None,
     }
 }
