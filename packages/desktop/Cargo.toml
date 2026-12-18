@@ -11,6 +11,7 @@ members = [
     "features/browser",
     "features/composer-input",
     "features/connect",
+    "features/diag",
     "features/dictation",
     "features/egg",
     "features/export-logs",
