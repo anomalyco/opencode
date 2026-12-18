@@ -16,9 +16,9 @@ pub fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
     if PAGE_KEYS.matches(ev) {
         return None;
     }
-    if Bind::ZoomIn.matches(ev) {
+    if Bind::ZoomIn.matches(ev) || (!overrides::is_overridden(Bind::ZoomIn) && EXTRA_ZOOM_IN.matches(ev)) {
         Some(1)
-    } else if Bind::ZoomOut.matches(ev) {
+    } else if Bind::ZoomOut.matches(ev) || (!overrides::is_overridden(Bind::ZoomOut) && EXTRA_ZOOM_OUT.matches(ev)) {
         Some(-1)
     } else if Bind::ZoomReset.matches(ev) {
         Some(0)
@@ -138,6 +138,8 @@ static PAGE_KEYS: LazyLock<Keybind> = LazyLock::new(|| {
     }
 });
 
+static EXTRA_ZOOM_IN: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+shift+plus"));
+static EXTRA_ZOOM_OUT: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+_"));
 static DEFAULT_MOD_R: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("mod+r"));
 static DEFAULT_BROWSER_RELOAD: LazyLock<Keybind> = LazyLock::new(|| Keybind::new("f5"));
 static DEFAULT_BROWSER_HARD_RELOAD: LazyLock<Keybind> =
