@@ -1035,6 +1035,7 @@ dependencies = [
  "opencode-feature-settings",
  "opencode-feature-subagents",
  "opencode-feature-switcher",
+ "opencode-feature-tab-preview",
  "opencode-feature-terminal-surface",
  "opencode-feature-timeline-extras",
  "opencode-feature-tips",
@@ -1576,6 +1577,15 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
+]
+
+[[package]]
+name = "opencode-feature-tab-preview"
+version = "0.0.1"
+dependencies = [
+ "opencode-ui",
+ "rune",
+ "rune-knobs",
 ]
 
 [[package]]
