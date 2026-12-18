@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **OpenAI Chat:** Mistral-family models (`mistral`, `devstral`, `codestral`, `pixtral`, `mixtral`) get adjacent user messages merged into one, for example around a skipped reasoning-only assistant turn, since their chat templates require user and assistant roles to alternate.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.

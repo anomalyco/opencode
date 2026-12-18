@@ -1000,7 +1000,45 @@ fn lower_messages(
         &mut pending_system_updates,
     );
     flush_attachments(&mut out, &mut pending_attachments);
+    if is_mistral {
+        out = merge_adjacent_user_messages(out);
+    }
     Ok(out)
+}
+
+fn user_content_parts(content: Value) -> Vec<Value> {
+    match content {
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(parts) => parts,
+        other => vec![other],
+    }
+}
+
+/// Mistral chat templates require user and assistant roles to alternate, so adjacent user
+/// messages (for example around a skipped reasoning-only assistant turn) become one message.
+fn merge_adjacent_user_messages(messages: Vec<Value>) -> Vec<Value> {
+    let is_user = |m: &Value| m.get("role").and_then(Value::as_str) == Some("user");
+    let mut result: Vec<Value> = Vec::with_capacity(messages.len());
+    for mut message in messages {
+        let Some(previous) = result
+            .last_mut()
+            .filter(|p| is_user(p) && is_user(&message))
+        else {
+            result.push(message);
+            continue;
+        };
+        let prev_content = previous["content"].take();
+        let next_content = message["content"].take();
+        previous["content"] = match (prev_content, next_content) {
+            (Value::String(a), Value::String(b)) => Value::String(format!("{a}\n\n{b}")),
+            (a, b) => {
+                let mut parts = user_content_parts(a);
+                parts.extend(user_content_parts(b));
+                Value::Array(parts)
+            }
+        };
+    }
+    result
 }
 
 fn lower_tool_call(
@@ -2887,6 +2925,30 @@ mod tests {
             .try_model("gpt-4.1-mini")
             .unwrap();
         ParserState::from_request(&Request::prompt(model, "hi"))
+    }
+
+    #[test]
+    fn merge_adjacent_user_messages_joins_consecutive_user_turns() {
+        let merged = merge_adjacent_user_messages(vec![
+            json!({ "role": "system", "content": "Be concise." }),
+            json!({ "role": "user", "content": "Before." }),
+            json!({ "role": "user", "content": "Retry." }),
+            json!({ "role": "user", "content": [{ "type": "text", "text": "Look." }] }),
+            json!({ "role": "assistant", "content": "Done." }),
+            json!({ "role": "user", "content": "Next." }),
+        ]);
+        assert_eq!(
+            merged,
+            vec![
+                json!({ "role": "system", "content": "Be concise." }),
+                json!({ "role": "user", "content": [
+                    { "type": "text", "text": "Before.\n\nRetry." },
+                    { "type": "text", "text": "Look." },
+                ] }),
+                json!({ "role": "assistant", "content": "Done." }),
+                json!({ "role": "user", "content": "Next." }),
+            ]
+        );
     }
 
     #[test]

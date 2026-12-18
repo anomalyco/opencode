@@ -819,8 +819,27 @@ const lowerMessages = Effect.fnUntraced(function* (
   }
   flushSystemUpdates()
   flushAttachments()
-  return messages
+  return mistral ? mergeAdjacentUserMessages(messages) : messages
 })
+
+const userContentParts = (content: string | ReadonlyArray<OpenAIChatUserContent>): OpenAIChatUserContent[] =>
+  typeof content === "string" ? [{ type: "text", text: content }] : [...content]
+
+// Mistral chat templates require user and assistant roles to alternate, so adjacent user
+// messages (for example around a skipped reasoning-only assistant turn) become one message.
+const mergeAdjacentUserMessages = (messages: ReadonlyArray<OpenAIChatMessage>) =>
+  messages.reduce<OpenAIChatMessage[]>((result, message) => {
+    const previous = result.at(-1)
+    if (message.role !== "user" || previous?.role !== "user") {
+      result.push(message)
+      return result
+    }
+    result[result.length - 1] =
+      typeof previous.content === "string" && typeof message.content === "string"
+        ? { role: "user", content: `${previous.content}\n\n${message.content}` }
+        : { role: "user", content: [...userContentParts(previous.content), ...userContentParts(message.content)] }
+    return result
+  }, [])
 
 // Anthropic via LiteLLM and Amazon Bedrock require `tools` to be present
 // whenever the conversation history contains tool calls/results. Send an
