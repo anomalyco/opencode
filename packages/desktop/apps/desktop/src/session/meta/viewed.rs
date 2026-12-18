@@ -5,10 +5,10 @@
 //!
 //! Viewed state is shared by every client, so only a focused window reports what its user has
 //! seen. The routed session's root is reported whenever it has an idle mark it isn't viewed up
-//! to, so a run finishing while it stays open is reported too.
+//! to, so a run finishing while it stays open is reported too. Pure state machines live in
+//! `opencode_runtime::machines::viewed`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
@@ -16,228 +16,34 @@ use opencode_kit::client::{Ticket, TicketKind, Write};
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
+pub use opencode_runtime::machines::viewed::Viewing;
+use opencode_runtime::machines::viewed::{
+    Effect, Event, ReportStore, RetryReadiness, RetryWake, ViewedBumps, ViewedVersionLookup,
+};
 use rune::Tx;
-use rustc_hash::FxHashMap;
 
 use crate::servers::runtime::same_peer_key;
 use crate::{App, Route, Source};
 
-/// `VIEW_RETRY_DELAY`, `VIEW_RETRY_MAX_DELAY` and `VIEW_RETRY_LIMIT` (`shell/notifications/machine.ts`).
-const RETRY_DELAY_MS: i64 = 250;
-const RETRY_MAX_DELAY_MS: i64 = 5_000;
-const RETRY_LIMIT: u32 = 6;
-
 pub static VIEWING: Slot<Viewing> = Slot::new();
-
-/// The window's routed session and whether its user has seen it (`session/viewed-machine.ts`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Viewing {
-    #[default]
-    Nothing,
-    /// Routed to `(server, session)`, but the window isn't focused or manual unread marks aren't loaded.
-    Waiting { server: ServerKey, session: String },
-    /// Viewed; `pending_root` holds the root waiting for its post-open read once loads settle.
-    Viewed { server: ServerKey, session: String, pending_root: Option<String> },
-}
-
-impl Viewing {
-    fn same(srv: &ServerKey, id: &str, target: (&ServerKey, &str)) -> bool {
-        id == target.1 && same_peer_key(srv, target.0)
-    }
-
-    fn has_pending(&self) -> bool {
-        matches!(self, Viewing::Viewed { pending_root: Some(_), .. })
-    }
-
-    /// `Some(needs_rekey)` when a pending post-open read matches `(server, id)` or `root`.
-    fn pending_match(&self, server: &ServerKey, id: &str, root: &str) -> Option<bool> {
-        match self {
-            Viewing::Viewed { server: sv, session: sid, pending_root: Some(r) }
-                if same_peer_key(sv, server) && (r == root || r == id || sid.as_str() == id) =>
-            {
-                Some(r != root)
-            }
-            _ => None,
-        }
-    }
-
-    fn set_pending(&mut self, root: String) {
-        if let Viewing::Viewed { pending_root, .. } = self {
-            *pending_root = Some(root);
-        }
-    }
-
-    fn take_pending(&mut self, server: &ServerKey, id: &str, root: &str) -> bool {
-        if let Viewing::Viewed { server: sv, session: sid, pending_root } = self {
-            return pending_root
-                .take()
-                .is_some_and(|r| same_peer_key(sv, server) && (r == root || r == id || sid.as_str() == id));
-        }
-        false
-    }
-
-    /// Read-only check matching [`Self::step`]: `true` when `step` would leave `self` unchanged.
-    fn matches(&self, target: Option<(&ServerKey, &str)>, focused: bool, ready: bool) -> bool {
-        match (self, target) {
-            (Viewing::Nothing, None) => true,
-            (Viewing::Viewed { server, session, .. }, Some(t)) => Self::same(server, session, t),
-            (Viewing::Waiting { server, session }, Some(t)) => Self::same(server, session, t) && !(focused && ready),
-            _ => false,
-        }
-    }
-
-    /// `transitionSessionViewed`: `true` when the session has just been viewed.
-    fn step(&mut self, target: Option<(&ServerKey, &str)>, focused: bool, ready: bool) -> bool {
-        let Some((server, session)) = target else {
-            *self = Viewing::Nothing;
-            return false;
-        };
-        match self {
-            Viewing::Viewed { server: sv, session: s, .. } if Self::same(sv, s, (server, session)) => false,
-            _ if focused && ready => {
-                *self = Viewing::Viewed { server: server.clone(), session: session.to_owned(), pending_root: None };
-                true
-            }
-            Viewing::Waiting { server: sv, session: s } if Self::same(sv, s, (server, session)) => false,
-            _ => {
-                *self = Viewing::Waiting { server: server.clone(), session: session.to_owned() };
-                false
-            }
-        }
-    }
-}
-
-/// One root session's report (`ViewReportState`). `attempt` names one request, so a result for
-/// a watermark a newer one replaced never settles it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Report {
-    Unreported { attempt: u32 },
-    /// The request in flight, or the wait before a retry.
-    Reporting { idle: i64, attempt: u32, failures: u32, leg: Leg },
-    Reported { idle: i64, attempt: u32 },
-    /// Gave up; a later view or the connection coming back starts it again.
-    Failed { idle: i64, attempt: u32 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Leg {
-    Sending,
-    Backoff { due: i64 },
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Event {
-    View { idle: i64 },
-    Succeeded { attempt: u32 },
-    Failed { attempt: u32, not_found: bool, now: i64 },
-    Due { now: i64 },
-    Connected,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Effect {
-    Send { idle: i64, attempt: u32 },
-    /// The session is gone from the server.
-    Forget,
-}
-
-impl Report {
-    /// `transitionViewReport`.
-    fn step(&mut self, event: Event) -> Option<Effect> {
-        match (*self, event) {
-            // Only a newer watermark starts a new report; one that gave up starts over on any view.
-            (Report::Reporting { idle, .. } | Report::Reported { idle, .. }, Event::View { idle: next }) if next <= idle => None,
-            (Report::Failed { idle, .. }, Event::View { idle: next }) => self.report(idle.max(next)),
-            (_, Event::View { idle }) => self.report(idle),
-            (Report::Failed { idle, .. }, Event::Connected) => self.report(idle),
-            (Report::Reporting { idle, attempt, .. }, Event::Succeeded { attempt: a }) if a == attempt => {
-                *self = Report::Reported { idle, attempt };
-                None
-            }
-            (Report::Reporting { attempt, .. }, Event::Failed { attempt: a, not_found: true, .. }) if a == attempt => {
-                *self = Report::Unreported { attempt };
-                Some(Effect::Forget)
-            }
-            (Report::Reporting { idle, attempt, failures, .. }, Event::Failed { attempt: a, now, .. }) if a == attempt => {
-                if failures >= RETRY_LIMIT {
-                    *self = Report::Failed { idle, attempt };
-                    return None;
-                }
-                let failures = failures + 1;
-                let delay = (RETRY_DELAY_MS << (failures - 1)).min(RETRY_MAX_DELAY_MS);
-                *self = Report::Reporting { idle, attempt, failures, leg: Leg::Backoff { due: now + delay } };
-                None
-            }
-            (Report::Reporting { idle, attempt, failures, leg: Leg::Backoff { due } }, Event::Due { now }) if due <= now => {
-                *self = Report::Reporting { idle, attempt, failures, leg: Leg::Sending };
-                Some(Effect::Send { idle, attempt })
-            }
-            _ => None,
-        }
-    }
-
-    fn report(&mut self, idle: i64) -> Option<Effect> {
-        let attempt = self.attempt() + 1;
-        *self = Report::Reporting { idle, attempt, failures: 0, leg: Leg::Sending };
-        Some(Effect::Send { idle, attempt })
-    }
-
-    fn attempt(self) -> u32 {
-        match self {
-            Report::Unreported { attempt } | Report::Reporting { attempt, .. } | Report::Reported { attempt, .. } | Report::Failed { attempt, .. } => attempt,
-        }
-    }
-
-    fn due(self) -> Option<i64> {
-        match self {
-            Report::Reporting { leg: Leg::Backoff { due }, .. } => Some(due),
-            _ => None,
-        }
-    }
-}
 
 thread_local! {
     /// Per server and root session, shared by every window (they all run on the UI thread), so a
     /// failed report retries whichever window is looking.
-    static REPORTS: RefCell<FxHashMap<(ServerKey, String), Report>> = RefCell::new(FxHashMap::default());
-    /// Exact count of entries in `REPORTS` whose `Report::due()` is `Some(_)`.
+    static REPORTS: RefCell<ReportStore> = RefCell::new(ReportStore::default());
+    /// Exact count of entries in `REPORTS` currently in backoff, mirroring `ReportStore::pending_retries`
+    /// so quiet ticks skip borrowing the `RefCell`.
     static PENDING_RETRY_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-fn dec_pending_retry() {
-    let count = PENDING_RETRY_COUNT.get();
-    debug_assert!(count > 0);
-    PENDING_RETRY_COUNT.set(count.saturating_sub(1));
-}
-
-fn adjust_pending_retry(was_due: bool, is_due: bool) {
-    match (was_due, is_due) {
-        (false, true) => PENDING_RETRY_COUNT.set(PENDING_RETRY_COUNT.get() + 1),
-        (true, false) => dec_pending_retry(),
-        _ => {}
-    }
+    static VIEWED_BUMPS: RefCell<ViewedBumps> = const { RefCell::new(ViewedBumps::new()) };
+    static RETRY_WAKE: Cell<RetryWake> = const { Cell::new(RetryWake::Idle) };
 }
 
 fn dispatch(s: &mut App, root: &str, event: Event) {
     let server = crate::servers::runtime::active(s).clone();
     let (key, effect) = REPORTS.with_borrow_mut(|reports| {
-        #[cfg(not(target_arch = "wasm32"))]
-        let key = (server, root.to_owned());
-        #[cfg(target_arch = "wasm32")]
-        let key = {
-            let mut k = (server, root.to_owned());
-            if !reports.contains_key(&k)
-                && let Some((found, _)) = reports.keys().find(|(srv, r)| r == root && same_peer_key(srv, &k.0))
-            {
-                k.0 = found.clone();
-            }
-            k
-        };
-        let entry = reports.entry(key.clone()).or_insert(Report::Unreported { attempt: 0 });
-        let was_due = entry.due().is_some();
-        let effect = entry.step(event);
-        adjust_pending_retry(was_due, entry.due().is_some());
-        (key, effect)
+        let out = reports.step(server, root, event, same_peer_key);
+        PENDING_RETRY_COUNT.set(reports.pending_retries());
+        out
     });
     match effect {
         Some(Effect::Send { idle, attempt }) => {
@@ -250,9 +56,8 @@ fn dispatch(s: &mut App, root: &str, event: Event) {
         // takes the session out here, so only the report goes.
         Some(Effect::Forget) => {
             REPORTS.with_borrow_mut(|reports| {
-                if reports.remove(&key).is_some_and(|r| r.due().is_some()) {
-                    dec_pending_retry();
-                }
+                reports.remove(&key);
+                PENDING_RETRY_COUNT.set(reports.pending_retries());
             });
         }
         None => {}
@@ -266,44 +71,8 @@ fn send(s: &App, root: &str, idle: i64, attempt: u32) -> bool {
     writes.send(Write::Tracked { ticket, write: Box::new(Write::View { session: root.to_owned(), idle }) }).is_ok()
 }
 
-/// Bounded per-`Tracked::id(&sessions)` capacity for UI-thread-shared `.viewed`-only bump counts.
-const MAX_VIEWED_BUMP_CELLS: usize = 128;
-
-thread_local! {
-    /// Per-`Tracked::id(&sessions)` counter of pure `SessionInfo.viewed`-only version bumps so
-    /// plugin `Sessions.Changed` / `Dep::Sessions` sweeps (which never read `.viewed`) stay warm
-    /// across `session_viewed::mark` and `"session.viewed"` SSE echoes while still advancing on
-    /// every other `sessions` mutation or server checkout swap.
-    static VIEWED_BUMPS: RefCell<VecDeque<(u64, u64, u64)>> = const { RefCell::new(VecDeque::new()) };
-}
-
 fn record_viewed_only_bump(id: u64, before: u64, after: u64) {
-    let delta = after.wrapping_sub(before);
-    if delta == 0 {
-        return;
-    }
-    VIEWED_BUMPS.with_borrow_mut(|entries| {
-        if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
-            let (_, last_ver, bumps) = &mut entries[pos];
-            if before < *last_ver {
-                entries.swap_remove_back(pos);
-            } else {
-                *last_ver = after;
-                *bumps = bumps.wrapping_add(delta);
-            }
-        } else {
-            if entries.len() >= MAX_VIEWED_BUMP_CELLS {
-                entries.pop_front();
-            }
-            entries.push_back((id, after, delta));
-        }
-    });
-}
-
-enum ViewedVersionLookup {
-    Hit(u64),
-    Stale(usize),
-    Miss,
+    VIEWED_BUMPS.with_borrow_mut(|bumps| bumps.record(id, before, after));
 }
 
 /// Effective `(Tracked::id, version)` of `app.sessions` with pure `.viewed`-only bumps subtracted.
@@ -311,23 +80,10 @@ enum ViewedVersionLookup {
 pub(crate) fn sessions_version_excluding_viewed(app: &App) -> (u64, u64) {
     let id = rune::Tracked::id(&app.sessions);
     let ver = rune::Tracked::version(&app.sessions);
-    let lookup = VIEWED_BUMPS.with_borrow(|entries| {
-        let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) else {
-            return ViewedVersionLookup::Miss;
-        };
-        let (_, last_ver, bumps) = entries[pos];
-        if ver >= last_ver {
-            ViewedVersionLookup::Hit(ver.wrapping_sub(bumps))
-        } else {
-            ViewedVersionLookup::Stale(pos)
-        }
-    });
-    match lookup {
+    match VIEWED_BUMPS.with_borrow(|bumps| bumps.lookup(id, ver)) {
         ViewedVersionLookup::Hit(effective) => (id, effective),
         ViewedVersionLookup::Stale(pos) => {
-            VIEWED_BUMPS.with_borrow_mut(|entries| {
-                entries.swap_remove_back(pos);
-            });
+            VIEWED_BUMPS.with_borrow_mut(|bumps| bumps.drop_stale(pos));
             (id, ver)
         }
         ViewedVersionLookup::Miss => (id, ver),
@@ -390,42 +146,16 @@ pub(crate) fn prune_settled(
         return;
     }
     REPORTS.with_borrow_mut(|reports| {
-        reports.retain(|(srv, sid), report| {
-            let keep = matches!(report, Report::Reporting { .. })
-                || (keep_server(srv) && (matches!(report, Report::Failed { .. }) || keep_session(sid)));
-            if !keep && report.due().is_some() {
-                dec_pending_retry();
-            }
-            keep
-        });
-        if reports.is_empty() {
-            if reports.capacity() > 0 {
-                reports.shrink_to_fit();
-            }
-        } else if reports.capacity() > reports.len().max(16).saturating_mul(2) {
-            let len = reports.len();
-            reports.shrink_to(len);
-        }
+        reports.prune_settled(keep_server, keep_session);
+        PENDING_RETRY_COUNT.set(reports.pending_retries());
     });
 }
 
 /// Approximate heap bytes retained by UI-thread `REPORTS` and `VIEWED_BUMPS`.
 #[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
-    let reports_bytes = REPORTS.with(|cell| {
-        let Ok(reports) = cell.try_borrow() else { return 0 };
-        let mut total = reports
-            .capacity()
-            .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Report>() + 1);
-        for (_, sid) in reports.keys() {
-            total = total.saturating_add(sid.capacity());
-        }
-        total
-    });
-    let bumps_bytes = VIEWED_BUMPS.with(|cell| {
-        cell.try_borrow()
-            .map_or(0, |b| b.capacity().saturating_mul(size_of::<(u64, u64, u64)>()))
-    });
+    let reports_bytes = REPORTS.with(|cell| cell.try_borrow().map_or(0, |r| r.estimated_bytes()));
+    let bumps_bytes = VIEWED_BUMPS.with(|cell| cell.try_borrow().map_or(0, |b| b.estimated_bytes()));
     reports_bytes.saturating_add(bumps_bytes)
 }
 
@@ -436,53 +166,27 @@ pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
         Viewing::Waiting { server: sv, .. } | Viewing::Viewed { server: sv, .. } => same_peer_key(sv, server),
     });
     if clear_viewing {
-        let _ = app.kernel.slots.get_mut(&VIEWING).step(None, false, false);
+        let _ = app.kernel.slots.get_mut(&VIEWING).step(None, false, false, same_peer_key);
     }
     REPORTS.with_borrow_mut(|reports| {
-        let before = reports.len();
-        reports.retain(|(k, _), report| {
-            let keep = !same_peer_key(k, server);
-            if !keep && report.due().is_some() {
-                dec_pending_retry();
-            }
-            keep
-        });
-        if reports.len() != before {
-            if reports.is_empty() && reports.capacity() > 0 {
-                reports.shrink_to_fit();
-            } else if reports.capacity() > reports.len().max(16).saturating_mul(2) {
-                let len = reports.len();
-                reports.shrink_to(len);
-            }
-        }
+        reports.forget_server(server, same_peer_key);
+        PENDING_RETRY_COUNT.set(reports.pending_retries());
     });
 }
 
 /// The server answers again: reports that gave up while it was away go again.
 pub fn connected(s: &mut App) {
     let server = crate::servers::runtime::active(s).clone();
-    let roots: Vec<String> = REPORTS.with_borrow(|reports| reports.keys().filter(|(k, _)| same_peer_key(k, &server)).map(|(_, r)| r.clone()).collect());
+    let roots = REPORTS.with_borrow(|reports| reports.roots_for(&server, same_peer_key));
     for root in roots {
         dispatch(s, &root, Event::Connected);
     }
 }
 
-/// Explicit timer-arming state for viewed-report retries so each deadline is scheduled once.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum RetryWake {
-    #[default]
-    Idle,
-    Armed(i64),
-}
-
-thread_local! {
-    static RETRY_WAKE: std::cell::Cell<RetryWake> = const { std::cell::Cell::new(RetryWake::Idle) };
-}
-
 /// Non-swapping O(1) tri-state readiness probe for parked servers (`session_viewed::poll_retries`),
 /// surfacing future deadlines via `DueAt` so multi-server `RETRY_WAKE` never strands a server.
 pub(crate) fn parked_readiness(
-    server: &opencode_kit::servers::ServerKey,
+    server: &ServerKey,
     now_ms: i64,
     now_inst: rune::time::Instant,
 ) -> crate::tick::ParkedReadiness {
@@ -490,18 +194,11 @@ pub(crate) fn parked_readiness(
     if PENDING_RETRY_COUNT.get() == 0 {
         return ParkedReadiness::Idle;
     }
-    REPORTS.with_borrow(|reports| {
-        let mut earliest: Option<i64> = None;
-        for ((k, _), r) in reports {
-            if same_peer_key(k, server) && let Some(due) = r.due() {
-                if due <= now_ms {
-                    return ParkedReadiness::ReadyNow;
-                }
-                earliest = Some(earliest.map_or(due, |e| e.min(due)));
-            }
-        }
-        earliest.map_or(ParkedReadiness::Idle, |due| ParkedReadiness::from_ms_due(due, now_ms, now_inst))
-    })
+    match REPORTS.with_borrow(|reports| reports.readiness(server, now_ms, same_peer_key)) {
+        RetryReadiness::Idle => ParkedReadiness::Idle,
+        RetryReadiness::ReadyNow => ParkedReadiness::ReadyNow,
+        RetryReadiness::DueAt(due) => ParkedReadiness::from_ms_due(due, now_ms, now_inst),
+    }
 }
 
 /// Each frame on a checked-out server: sends the reports whose retry is due.
@@ -514,28 +211,19 @@ pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     }
     let server = crate::servers::runtime::active(s);
     let now = *s.now_ms;
-    let mut due_now: Vec<String> = Vec::new();
-    let mut earliest: Option<i64> = None;
-    REPORTS.with_borrow(|reports| {
-        for ((k, root), r) in reports {
-            if same_peer_key(k, server) && let Some(due) = r.due() {
-                if due <= now {
-                    due_now.push(root.clone());
-                } else {
-                    earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
-                }
-            }
-        }
-    });
+    let (due_now, earliest) = REPORTS.with_borrow(|reports| reports.collect_due(server, now, same_peer_key));
     for root in due_now {
         dispatch(s, &root, Event::Due { now });
     }
-    RETRY_WAKE.with(|cell| match (cell.get(), earliest) {
-        (_, None) => cell.set(RetryWake::Idle),
-        (RetryWake::Armed(prev), Some(due)) if prev > now && prev <= due => {}
-        (_, Some(due)) => {
-            cell.set(RetryWake::Armed(due));
-            tx.wake_after(Duration::from_millis(u64::try_from(due - now).unwrap_or(0)));
+    RETRY_WAKE.with(|cell| {
+        let prev = cell.get();
+        let mut wake = prev;
+        let delay = wake.sync(now, earliest);
+        if wake != prev {
+            cell.set(wake);
+        }
+        if let Some(delay_ms) = delay {
+            tx.wake_after(Duration::from_millis(delay_ms));
         }
     });
 }
@@ -554,7 +242,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             Route::Session { server, id } if same_peer_key(server, &current) => Some((server, id.as_str())),
             _ => None,
         };
-        let needs_step = !s.kernel.slots.untracked(&VIEWING).matches(session, focused, ready);
+        let needs_step = !s.kernel.slots.untracked(&VIEWING).matches(session, focused, ready, same_peer_key);
         let unread = match session {
             Some((_, id)) if focused => s.session(s.root_of(id)).is_some_and(SessionInfo::unread),
             _ => false,
@@ -566,13 +254,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     if !has_session {
-        return (needs_step || pending) && s.kernel.slots.get_mut(&VIEWING).step(None, focused, ready);
+        return (needs_step || pending) && s.kernel.slots.get_mut(&VIEWING).step(None, focused, ready, same_peer_key);
     }
     let (server, id) = match &*s.route {
         Route::Session { server, id } => (server.clone(), id.clone()),
         _ => unreachable!(),
     };
-    let opened = needs_step && s.kernel.slots.get_mut(&VIEWING).step(Some((&server, &id)), focused, ready);
+    let opened = needs_step && s.kernel.slots.get_mut(&VIEWING).step(Some((&server, &id)), focused, ready, same_peer_key);
     if !focused {
         return opened;
     }
@@ -587,7 +275,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // Each load opening it brings (its page, a cold or gapped transcript, its first history, a
     // bridge) settles the whole window as it lands, which would cut the row's exit from Unread:
     // wait for them (each landing wakes this poll), and for a frame that doesn't settle or snap.
-    let pending_match = s.kernel.slots.untracked(&VIEWING).pending_match(&server, &id, &root);
+    let pending_match = s.kernel.slots.untracked(&VIEWING).pending_match(&server, &id, &root, same_peer_key);
     let opening_active = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_none());
     if pending_match.is_some() || opening_active {
         let open_failed = s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_some());
@@ -607,7 +295,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             return false;
         }
     }
-    let cleared_open = pending && s.kernel.slots.get_mut(&VIEWING).take_pending(&server, &id, &root);
+    let cleared_open = pending && s.kernel.slots.get_mut(&VIEWING).take_pending(&server, &id, &root, same_peer_key);
     if cleared_open {
         crate::session_menu::unread::set(s, &current, &root, false);
     }
