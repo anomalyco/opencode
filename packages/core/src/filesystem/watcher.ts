@@ -66,7 +66,11 @@ type Target = {
 
 export interface NativeInterface {
   readonly subscribe: (
-    input: Target & { readonly publish: (update: Update) => void },
+    input: Target & {
+      readonly publish: (update: Update) => void
+      /** Registers cleanup that settles after an interrupted or timed-out native subscribe finishes closing. */
+      readonly onPendingCleanup?: (cleanup: Promise<void>) => void
+    },
   ) => Effect.Effect<Subscription | undefined>
 }
 
@@ -149,6 +153,20 @@ export const layer = (options?: Options) =>
         Deferred.doneUnsafe(handle.closed, Exit.void)
       }
 
+      const attachCleanup = (handle: DirectoryHandle, cleanup: Promise<void>): Promise<void> => {
+        handle.closing = true
+        if (!handle.closePromise) {
+          const done = () => completeDirectoryHandle(handle)
+          handle.closePromise = cleanup.then(done, done)
+        }
+        return handle.closePromise
+      }
+
+      const releaseDirectoryHandle = (handle: DirectoryHandle) => {
+        handle.closing = true
+        if (!handle.closePromise) completeDirectoryHandle(handle)
+      }
+
       const startUnsubscribe = (subscription: Subscription, handle: DirectoryHandle): Promise<void> => {
         handle.closing = true
         if (!handle.closePromise) {
@@ -158,8 +176,7 @@ export const layer = (options?: Options) =>
           } catch {
             pending = Promise.resolve()
           }
-          const done = () => completeDirectoryHandle(handle)
-          handle.closePromise = pending.then(done, done)
+          return attachCleanup(handle, pending)
         }
         return handle.closePromise
       }
@@ -230,6 +247,12 @@ export const layer = (options?: Options) =>
                 stopLogged = true
                 return Effect.logInfo("watcher stopped", { path: key.target, type: key.type })
               })
+            const stopSubscription = (subscription: Subscription, target: DirectoryHandle): Effect.Effect<void> =>
+              Effect.promise(() => startUnsubscribe(subscription, target)).pipe(
+                Effect.andThen(logStopped()),
+                Effect.andThen(Effect.uninterruptible(Effect.sync(() => completeDirectoryHandle(target)))),
+                Effect.ensuring(PubSub.shutdown(pubsub)),
+              )
             let dirHandle: DirectoryHandle | undefined
             if (key.type === "directory") {
               const current: DirectoryHandle = {
@@ -249,12 +272,10 @@ export const layer = (options?: Options) =>
                       Effect.andThen(
                         Effect.suspend(() => {
                           const sub = current.subscription
-                          return sub
-                            ? Effect.promise(() => startUnsubscribe(sub, current)).pipe(Effect.andThen(logStopped()))
-                            : Effect.void
+                          return sub ? stopSubscription(sub, current) : Effect.void
                         }),
                       ),
-                      Effect.andThen(PubSub.shutdown(pubsub)),
+                      Effect.ensuring(PubSub.shutdown(pubsub)),
                     )
                   }),
               }
@@ -269,29 +290,35 @@ export const layer = (options?: Options) =>
                   }),
                 )
               }
-              yield* Effect.addFinalizer(() => Effect.sync(() => completeDirectoryHandle(current)))
+              yield* Effect.addFinalizer(() => Effect.sync(() => releaseDirectoryHandle(current)))
               yield* waitAndRegister(current)
               if (current.retired) {
-                completeDirectoryHandle(current)
+                releaseDirectoryHandle(current)
                 yield* PubSub.shutdown(pubsub)
                 return makeEntry(true, current)
               }
             }
             const activeHandle = dirHandle
             const subscription = yield* Effect.acquireRelease(
-              native.subscribe({
-                ...key,
-                publish: (update) => PubSub.publishUnsafe(pubsub, update),
-              }),
+              native.subscribe(
+                activeHandle
+                  ? {
+                      ...key,
+                      publish: (update) => PubSub.publishUnsafe(pubsub, update),
+                      onPendingCleanup: (cleanup) => attachCleanup(activeHandle, cleanup),
+                    }
+                  : {
+                      ...key,
+                      publish: (update) => PubSub.publishUnsafe(pubsub, update),
+                    },
+              ),
               (subscription) => {
                 if (!subscription) {
-                  if (activeHandle) completeDirectoryHandle(activeHandle)
+                  if (activeHandle) releaseDirectoryHandle(activeHandle)
                   return Effect.void
                 }
                 return activeHandle
-                  ? Effect.promise(() => startUnsubscribe(subscription, activeHandle)).pipe(
-                      Effect.andThen(logStopped()),
-                    )
+                  ? stopSubscription(subscription, activeHandle)
                   : Effect.promise(() => subscription.unsubscribe()).pipe(
                       Effect.ignoreCause,
                       Effect.andThen(logStopped()),
@@ -304,7 +331,7 @@ export const layer = (options?: Options) =>
             if (activeHandle) activeHandle.subscription = subscription
             if (!subscription) {
               if (identities.get(id)?.token === token) identities.delete(id)
-              if (activeHandle) completeDirectoryHandle(activeHandle)
+              if (activeHandle) releaseDirectoryHandle(activeHandle)
               // Unsupported backend: end subscriber streams instead of hanging them.
               yield* PubSub.shutdown(pubsub)
               return makeEntry(false, activeHandle)
@@ -315,10 +342,7 @@ export const layer = (options?: Options) =>
               // Root changed or this entry was superseded while native.subscribe was pending:
               // finish unsubscribing before returning so the retry never overlaps this handle.
               activeHandle.retired = true
-              yield* Effect.promise(() => startUnsubscribe(subscription, activeHandle)).pipe(
-                Effect.andThen(logStopped()),
-              )
-              yield* PubSub.shutdown(pubsub)
+              yield* stopSubscription(subscription, activeHandle)
               return makeEntry(true, activeHandle)
             }
             yield* Effect.logInfo("watcher started", {
@@ -469,7 +493,15 @@ export const nativeLayer = Layer.effect(
             ),
           )
         }
-        return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish, runFork)
+        return subscribeDirectory(
+          watcher(),
+          getBackend(),
+          input.target,
+          input.ignore,
+          input.publish,
+          runFork,
+          input.onPendingCleanup,
+        )
       },
     })
   }),
@@ -490,6 +522,7 @@ function subscribeDirectory(
   ignore: readonly string[],
   publish: (update: Update) => void,
   runFork: (effect: Effect.Effect<void>) => unknown,
+  onPendingCleanup?: (cleanup: Promise<void>) => void,
 ): Effect.Effect<Subscription | undefined> {
   if (!native || !backend) {
     return Effect.logError("watcher backend not supported", { directory, platform: process.platform }).pipe(
@@ -506,10 +539,11 @@ function subscribeDirectory(
   return Effect.promise(() => pending).pipe(
     Effect.map((subscription) => ({ unsubscribe: () => subscription.unsubscribe(), backend })),
     // Interruption (including the timeout below) abandons the pending native
-    // subscription, so close it once it eventually resolves.
+    // subscription; close it once it resolves and hold the path barrier until cleanup settles.
     Effect.onInterrupt(() =>
       Effect.sync(() => {
-        pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
+        const cleanup: Promise<void> = pending.then((subscription) => subscription.unsubscribe()).catch(() => {})
+        onPendingCleanup?.(cleanup)
       }),
     ),
     Effect.timeout(SUBSCRIBE_TIMEOUT_MS),

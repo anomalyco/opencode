@@ -801,7 +801,8 @@ describe("ConfigSkillPlugin.Plugin", () => {
                 await fs.rm(gone, { recursive: true, force: true })
               }
             })
-            yield* PubSub.publish(pubsub, { type: "create", path: path.join(first, "two", "SKILL.md") })
+            const update: Watcher.Update = { type: "create", path: path.join(first, "two", "SKILL.md") }
+            yield* PubSub.publish(pubsub, update)
             yield* advance(() => order.includes("unsubscribe:1:start"))
             yield* drain
             expect(order).toEqual(["subscribe:1", "unsubscribe:1:start"])
