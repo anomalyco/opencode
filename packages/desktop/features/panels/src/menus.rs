@@ -541,11 +541,15 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
             }
             let active = active.filter(|&i| i < entries.len());
             let mut rows = col().key("side-add-menu-rows").w_full().padding(MENU.inset);
+            let mut active_key = None;
             for (idx, (pl, desc, launch)) in entries.into_iter().enumerate() {
                 let key = format!("side-add-menu-{pl}-{}", desc.id);
                 let id = desc.id;
                 let caps = desc.keycaps(host);
                 let lit = active == Some(idx);
+                if lit {
+                    active_key = Some(key.clone());
+                }
                 let mut o = Opt::new(key, desc.title.clone()).role("menuitem").active(lit);
                 o = o.lead(icon(&desc.icon, popover::SLOT).color(p.icon_muted));
                 if !caps.is_empty() {
@@ -569,9 +573,8 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 .focusable(true)
                 .tab_index(-1)
                 .no_focus_ring();
-            if let Some(idx) = active {
-                let (pl, desc, _) = &entries[idx];
-                menu = menu.active_descendant(format!("side-add-menu-{pl}-{}", desc.id));
+            if let Some(key) = active_key {
+                menu = menu.active_descendant(key);
             }
             let menu = menu
                 .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {

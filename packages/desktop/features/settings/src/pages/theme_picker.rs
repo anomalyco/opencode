@@ -281,7 +281,7 @@ fn popover_portals_inner(
         query,
         t!("settings.appearance.theme.search"),
     );
-    if !active_id.is_empty() {
+    if !active_id.is_empty() && filtered.iter().any(|id| id == active_id) {
         input = input.active_descendant(option_key(active_id));
     }
     let input = (hooks.wire_input)(input);
