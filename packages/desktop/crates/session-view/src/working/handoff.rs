@@ -454,15 +454,16 @@ fn try_update_turn_cache_incremental<S: TimelineHost>(
             c.version = version;
             return true;
         }
-        let tail_start = changed_from.min(vis.len());
-        // Steered user prompts or user shell notes can be inserted inside `changed_from..c.vis_len`
-        // between prose and a trailing tool message, not only appended after `c.vis_len`.
+        let tail_start = changed_from.min(c.vis_len);
+        // Cover both steered prompts or shell notes inserted inside `changed_from..c.vis_len` and
+        // newly revealed messages in `c.vis_len..changed_from` when an unloaded revert boundary
+        // resolves later in the transcript.
         if vis[tail_start..].iter().any(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
             return false;
         }
         let Some(anchor) = c.last_anchor.as_mut() else { return false };
         let cfg = FoldCfg::new(&c.detail, c.turn_diffs, c.busy.2);
-        let fold = anchor.fold.advance(t, vis, changed_from, anchor.has_changed_prefix, cfg);
+        let fold = anchor.fold.advance(t, vis, tail_start, anchor.has_changed_prefix, cfg);
         let next_hit = fold_reply_hit(vis, &fold, &c.detail, c.busy, cfg.comm_separate);
         c.vis_len = vis.len();
         c.version = version;
