@@ -226,11 +226,15 @@ impl App {
     }
 
     /// ⌥⇧↑ and ⌥⇧↓, Previous and Next unread session: the nearest tab or list row that way
-    /// whose dot shows, a question or permission waiting on you or something new, wrapping; none
-    /// without an open tab (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
+    /// with a question, permission or unread result, wrapping at the ends. From Home or a
+    /// hidden tab, start at the first or last visible match.
+    /// (`session.previous.unseen`, tab-strip.tsx:578-591, `adjacentTabKey`).
     pub(crate) fn select_unread(&mut self, offset: i32, tx: &mut Tx) {
+        if self.window.is_settings() || crate::servers::connect_screen::should_show(self) {
+            return;
+        }
         let order = self.nav_order();
-        let Some(current) = self.navigation_current().filter(|c| order.contains(c)) else { return };
+        let current = self.navigation_current();
         let order: Vec<&str> = order.iter().map(String::as_str).collect();
         let nav_unread: Option<FxHashSet<String>> = (self.nav_surface() == NavSurface::Sessions).then(|| {
             use crate::shell::navigation::view_model::Status;
@@ -258,7 +262,7 @@ impl App {
             };
             matches!(status, Some(TabStatus::Attention | TabStatus::Unread | TabStatus::Failed))
         };
-        if let Some(id) = shortcuts::adjacent(&order, Some(&current), offset, dot) {
+        if let Some(id) = shortcuts::adjacent(&order, current.as_deref(), offset, dot) {
             self.request_navigation(id, false, tx);
         }
     }
