@@ -31,6 +31,8 @@ struct Inner {
     waiting: Cell<usize>,
     /// The region's width at the last layout, which decides whether the choices and hints share a row.
     width: Cell<u32>,
+    /// The always-allow body's scroll area while that body is shown.
+    always_scroll: RefCell<Option<ScrollBox>>,
     resize: Cell<Option<HandlerId>>,
     settings: RefCell<Option<Disposer>>,
 }
@@ -116,6 +118,7 @@ impl Permission {
             approved: RefCell::default(),
             waiting: Cell::new(0),
             width: Cell::new(0),
+            always_scroll: RefCell::default(),
             resize: Cell::new(None),
             settings: RefCell::default(),
         });
@@ -350,6 +353,26 @@ impl Inner {
                     .group("Permission"),
             );
         }
+        let scroll = |action: ScrollAction| {
+            bind!(self, |inner, _: Option<&str>, _: Option<&KeyEvent>| {
+                if let Some(scroll) = inner.always_scroll.borrow().as_ref() {
+                    scroll.perform(action);
+                }
+            })
+        };
+        let scrollable = || Condition::when(bind!(self, |inner| inner.always_scroll.borrow().is_some()));
+        commands.push(
+            TuiCommand::inline("pageup", scroll(ScrollAction::PageUp))
+                .title("Previous always-allow page")
+                .group("Permission")
+                .enabled(scrollable()),
+        );
+        commands.push(
+            TuiCommand::inline("pagedown", scroll(ScrollAction::PageDown))
+                .title("Next always-allow page")
+                .group("Permission")
+                .enabled(scrollable()),
+        );
         commands.push(
             TuiCommand::inline(
                 "return",
@@ -475,6 +498,7 @@ impl Inner {
         self.region.clear();
         self.overlay.clear();
         self.overlay.visible(false);
+        self.always_scroll.replace(None);
         let Some(tui) = self.tui.upgrade() else { return };
         let (request, selected, expanded) = match &*self.prompt.borrow() {
             Prompt::Hidden => return,
@@ -548,9 +572,14 @@ impl Inner {
             );
         }
         let body = if selected == Choice::Always {
-            lines_view(app, &always_lines(&request.action, request.save.as_deref().unwrap_or_default()), |index| {
-                if index == 0 { theme.text.muted } else { theme.text.base }
-            })
+            let scroll = ScrollBox::new(app).height(Length::percent(100.0));
+            scroll.content_view().add(&always_view(
+                app,
+                &always_lines(&request.action, request.save.as_deref().unwrap_or_default()),
+                |index| if index == 0 { theme.text.muted } else { theme.text.base },
+            ));
+            self.always_scroll.replace(Some(scroll.clone()));
+            View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&scroll)
         } else {
             presentation_body(tui, theme, request, &current)
         };
@@ -763,12 +792,19 @@ fn paint_hint(hint: &Text, theme: &Theme, key: &str, label: &str) {
     hint.set_text(vec![format!("{key} ").fg(theme.text.base), label.to_owned().fg(theme.text.muted)]);
 }
 
-fn lines_view(app: &App, lines: &[String], color: impl Fn(usize) -> Color) -> View {
+/// The always-allow body: the intro, then the saved patterns without gaps, so more of them fit before scrolling.
+fn always_view(app: &App, lines: &[String], color: impl Fn(usize) -> Color) -> View {
     let view = View::new(app).column().gap(1).padding_edge(Edge::Left, 1);
-    for (index, line) in lines.iter().enumerate() {
-        view.add(&Text::new(app, line.clone()).fg(color(index)));
+    let Some((intro, patterns)) = lines.split_first() else { return view };
+    view.add(&Text::new(app, intro.clone()).fg(color(0)).shrink(0.0).wrap(WrapMode::Word));
+    if patterns.is_empty() {
+        return view;
     }
-    view
+    let list = View::new(app).column();
+    for (index, line) in patterns.iter().enumerate() {
+        list.add(&Text::new(app, line.clone()).fg(color(index + 1)).shrink(0.0).wrap(WrapMode::Word));
+    }
+    view.child(&list)
 }
 
 fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, current: &Presentation) -> View {
