@@ -142,8 +142,7 @@ impl CommandFold {
     // The LTR console spans the line, but actions can inset the button on
     // the left in RTL. Read both rectangles before testing either for a miss.
     fn measured_slot(id: &str, area_key: &str) -> Option<(f32, f32, f32)> {
-        let tool = format!("tool-{id}");
-        let slot = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
+        let slot = opencode_ui::virtual_key::with_prefixed_key("tool-", id, |tool| rune::memo::layout_in_with(tool, "command-slot", |r| (r[0], r[2])));
         let area = rune::memo::layout_with(area_key, |r| (r[0], r[2]));
         let (x, w) = slot?;
         let (left, width) = area?;
