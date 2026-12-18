@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rune::time::Instant;
+use rune::{GesturePhase, MagnifyEvent};
 
 use super::SurfaceImeStamp;
 use crate::client::BrowserHost;
@@ -25,6 +26,34 @@ struct ZoomWheelAccum {
     last_at: Instant,
 }
 
+#[derive(Default)]
+enum Pinch {
+    #[default]
+    Idle,
+    Active { tab_id: u64, remainder: f32 },
+}
+
+impl Pinch {
+    fn step(&mut self, tab_id: u64, event: MagnifyEvent) -> Option<f32> {
+        if event.cancelled || event.phase == GesturePhase::Ended {
+            *self = Self::Idle;
+            return None;
+        }
+        if event.phase == GesturePhase::Began {
+            *self = Self::Active { tab_id, remainder: 0.0 };
+        }
+        let Self::Active { tab_id: owner, remainder } = self else { return None };
+        if *owner != tab_id || !event.delta.is_finite() || event.delta <= -1.0 {
+            return None;
+        }
+        // CEF takes integer wheel pixels. Carry the fraction across slow trackpad updates.
+        let pixels = 100.0 * event.delta.ln_1p() + *remainder;
+        let dy = pixels.round();
+        *remainder = pixels - dy;
+        (dy != 0.0).then_some(dy)
+    }
+}
+
 /// Per-host UI-thread IME focus, click-anchor, live CEF caret-rect, and active-composition tracking.
 /// Stored out-of-line keyed by `Arc::as_ptr(&host.shared)` (stable for the lifetime of a
 /// `BrowserHost`) so every surface gets an `El::ime_cursor` anchor while focused.
@@ -37,6 +66,7 @@ struct HostImeState {
     composing: HashSet<u64>,
     /// Active tab's accumulated `Ctrl/Cmd+wheel` or pinch zoom delta in notch-equivalent steps.
     zoom_wheel: Option<ZoomWheelAccum>,
+    pinch: Pinch,
 }
 
 thread_local! {
@@ -208,6 +238,10 @@ impl BrowserHost {
             st.rects.retain(|&id, _| self.tab_alive_for_ime(id));
             st.rects.insert(tab_id, rect) != Some(rect)
         })
+    }
+
+    pub(super) fn pinch_pixels(&self, tab_id: u64, event: MagnifyEvent) -> Option<f32> {
+        with_host_ime_mut(self.ime_host_key(), |st| st.pinch.step(tab_id, event))
     }
 
     pub(super) fn accumulate_zoom_wheel(&self, tab_id: u64, step_units: f32) -> Option<i32> {
