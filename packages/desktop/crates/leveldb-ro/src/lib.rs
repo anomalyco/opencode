@@ -17,8 +17,8 @@ use std::ops::Bound;
 use std::path::Path;
 
 use crate::codec::{
-    VALUE_TYPE_DELETION, VALUE_TYPE_VALUE, WalMode, for_each_record, invalid_data,
-    read_len_prefixed, read_varint32, read_varint64,
+    VALUE_TYPE_DELETION, VALUE_TYPE_VALUE, for_each_record, invalid_data, read_len_prefixed,
+    read_varint32, read_varint64,
 };
 use crate::table::read_table;
 
@@ -291,13 +291,20 @@ fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapsho
     let manifest_name = parse_manifest_name(&current_bytes)?;
     let manifest_bytes = source.read_file(manifest_name, options.max_file_bytes)?;
 
+    // `for_each_record` ignores a truncated final record at EOF (matching LevelDB's `log::Reader`
+    // and `VersionSet::Recover`), so require at least one complete `VersionEdit` alongside the
+    // metadata checks below to avoid treating an empty or single-record truncated manifest as an
+    // empty database.
     let mut manifest = Manifest::default();
-    for_each_record(
-        &manifest_bytes,
-        options.max_file_bytes,
-        WalMode::Strict,
-        |rec| apply_version_edit(rec, &mut manifest),
-    )?;
+    let mut records = 0usize;
+    for_each_record(&manifest_bytes, options.max_file_bytes, |rec| {
+        apply_version_edit(rec, &mut manifest)?;
+        records += 1;
+        Ok(())
+    })?;
+    if records == 0 {
+        return Err(invalid_data("empty or truncated manifest"));
+    }
 
     let log_number = manifest
         .log_number
@@ -356,12 +363,9 @@ fn open_source(source: &dyn Source, options: &Options<'_>) -> io::Result<Snapsho
     }
     for (_, name) in &logs {
         let data = source.read_file(name, options.max_file_bytes)?;
-        for_each_record(
-            &data,
-            options.max_file_bytes,
-            WalMode::TolerateTruncatedTail,
-            |rec| apply_write_batch(rec, &mut entries),
-        )?;
+        for_each_record(&data, options.max_file_bytes, |rec| {
+            apply_write_batch(rec, &mut entries)
+        })?;
     }
 
     Ok(entries.into_snapshot())

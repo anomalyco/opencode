@@ -32,16 +32,6 @@ const CRC32C_TABLE: [u32; 256] = {
     table
 };
 
-/// Error-handling policy for LevelDB 32 KiB framed logs (`MANIFEST-*` vs `.log`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WalMode {
-    /// Reject any truncation, checksum mismatch, invalid record type, or bad fragment sequence.
-    Strict,
-    /// Reject interior corruption, while tolerating a single truncated trailing header/payload or
-    /// unterminated fragment strictly at EOF (plus a `< 7`-byte all-zero full-block trailer).
-    TolerateTruncatedTail,
-}
-
 fn crc32c_update(mut crc: u32, bytes: &[u8]) -> u32 {
     for &b in bytes {
         crc = (crc >> 8) ^ CRC32C_TABLE[((crc as u8) ^ b) as usize];
@@ -195,10 +185,14 @@ impl FragmentState {
 }
 
 /// Iterates checksum-verified logical records in a LevelDB WAL or `MANIFEST-*` file.
+///
+/// Rejects checksum mismatches, unknown record types, invalid fragment transitions, non-zero
+/// `< 7`-byte full-block trailers, block overflows, and zero-filled records followed by non-zero
+/// data. Matches LevelDB's `log::Reader` by treating a truncated trailing header or payload, an
+/// unterminated trailing fragment, or trailing all-zero padding strictly at EOF as end of stream.
 pub(crate) fn for_each_record(
     data: &[u8],
     max_record_bytes: usize,
-    mode: WalMode,
     mut on_record: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut state = FragmentState::Idle;
@@ -216,10 +210,7 @@ pub(crate) fn for_each_record(
                     }
                     return Err(invalid_data("non-zero log block trailer"));
                 }
-                return match mode {
-                    WalMode::Strict => Err(invalid_data("truncated log record header")),
-                    WalMode::TolerateTruncatedTail => Ok(()),
-                };
+                return Ok(());
             }
             let stored_crc =
                 u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
@@ -227,23 +218,14 @@ pub(crate) fn for_each_record(
             let kind = data[pos + 6];
             if stored_crc == 0 && len == 0 && kind == 0 {
                 if data[pos..].iter().all(|&b| b == 0) {
-                    return match (mode, &state) {
-                        (WalMode::Strict, FragmentState::Assembling(_)) => {
-                            Err(invalid_data("unterminated log record"))
-                        }
-                        _ => Ok(()),
-                    };
+                    return Ok(());
                 }
                 return Err(invalid_data("zero log record followed by data"));
             }
             let payload_start = pos + LOG_HEADER_SIZE;
             if len > block_end - payload_start {
                 let max_in_full_block = LOG_BLOCK_SIZE - (pos - block_off) - LOG_HEADER_SIZE;
-                if mode == WalMode::TolerateTruncatedTail
-                    && block_end == data.len()
-                    && len <= max_in_full_block
-                    && state.accepts_kind(kind)
-                {
+                if block_end == data.len() && len <= max_in_full_block && state.accepts_kind(kind) {
                     return Ok(());
                 }
                 return Err(invalid_data("truncated log record payload"));
@@ -259,9 +241,6 @@ pub(crate) fn for_each_record(
             }
         }
         block_off = block_end;
-    }
-    if matches!(state, FragmentState::Assembling(_)) && mode == WalMode::Strict {
-        return Err(invalid_data("unterminated log record"));
     }
     Ok(())
 }
