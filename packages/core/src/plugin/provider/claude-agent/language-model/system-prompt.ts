@@ -23,10 +23,7 @@ export function make(role?: string, instructions?: string) {
   return { ...primary, append: blocks.join("\n\n") }
 }
 
-export function utility(
-  prompt: LanguageModelV3Prompt,
-  fallback = "You are a text generation helper. Return only the requested output.",
-) {
+export function utility(prompt: LanguageModelV3Prompt) {
   const blocks = prompt.filter((message) => message.role === "system").map((message) => message.content)
-  return blocks.join("\n\n") || fallback
+  return blocks.join("\n\n")
 }

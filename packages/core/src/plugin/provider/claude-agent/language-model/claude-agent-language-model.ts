@@ -58,9 +58,7 @@ export class Model implements LanguageModelV3 {
     const offered = primary || branch || standalone ? tools : []
     const convert = ConvertClaudeStream.make(offered)
     const system =
-      primary || branch
-        ? ClaudeSystemPrompt.make(agent, instructions)
-        : ClaudeSystemPrompt.utility(options.prompt, standalone ? "" : undefined)
+      primary || branch ? ClaudeSystemPrompt.make(agent, instructions) : ClaudeSystemPrompt.utility(options.prompt)
     let cancelled = false
     let task: Promise<void>
     const stream = new ReadableStream({
