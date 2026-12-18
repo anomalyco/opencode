@@ -13,15 +13,14 @@
 
 use opencode_kit::client::Request;
 use opencode_kit::model::{Pending, SessionInfo};
+pub use opencode_runtime::machines::request_reads::RequestReads;
+use opencode_runtime::machines::request_reads::{
+    ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key,
+};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Route, Source};
-
-mod reads;
-
-pub use reads::RequestReads;
-use reads::{ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key};
 
 /// A session's marks wherever it's listed (`useSessionTabAvatarState` for a root).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

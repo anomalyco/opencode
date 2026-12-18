@@ -14,23 +14,23 @@ const MAX_COOLDOWN_SECS: f64 = 960.0;
 
 /// Explicit cadence state machine for periodic active-window dormancy checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum SweepPhase {
+pub enum SweepPhase {
     #[default]
     Idle,
     Armed { armed_at: f64, due: f64 },
 }
 
-pub(super) enum SweepEvent {
+pub enum SweepEvent {
     Poll(f64),
     Reset,
 }
 
-pub(super) enum SweepEffect {
+pub enum SweepEffect {
     None,
     Check,
 }
 
-pub(super) fn step_sweep(state: &mut SweepPhase, event: SweepEvent) -> SweepEffect {
+pub fn step_sweep(state: &mut SweepPhase, event: SweepEvent) -> SweepEffect {
     match (*state, event) {
         (_, SweepEvent::Reset) => {
             *state = SweepPhase::Idle;
@@ -54,24 +54,24 @@ pub(super) fn step_sweep(state: &mut SweepPhase, event: SweepEvent) -> SweepEffe
 
 /// Explicit per-plugin idle warmth state machine for active-window dormancy.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Warmth {
+pub enum Warmth {
     Warm { since: f64, cooldown: f64 },
     Slept { at: f64, cooldown: f64 },
 }
 
-pub(super) enum WarmthEvent {
+pub enum WarmthEvent {
     Started(f64),
     InUse(f64),
     IdleCheck(f64),
     Slept(f64),
 }
 
-pub(super) enum WarmthEffect {
+pub enum WarmthEffect {
     Keep,
     Eligible(f64),
 }
 
-pub(super) fn step_warmth(state: Option<Warmth>, event: WarmthEvent) -> (Warmth, WarmthEffect) {
+pub fn step_warmth(state: Option<Warmth>, event: WarmthEvent) -> (Warmth, WarmthEffect) {
     let prev_cd = match state {
         Some(Warmth::Warm { cooldown, .. } | Warmth::Slept { cooldown, .. }) => cooldown,
         None => COLD_AFTER_SECS,
@@ -102,31 +102,31 @@ pub(super) fn step_warmth(state: Option<Warmth>, event: WarmthEvent) -> (Warmth,
     }
 }
 
-#[cfg(feature = "perf-monitor")]
-pub(super) fn btree_key_bytes<V>(map: &BTreeMap<String, V>) -> usize {
+/// Approximate heap bytes retained by a `BTreeMap<String, V>`'s entries and owned keys.
+pub fn btree_key_bytes<V>(map: &BTreeMap<String, V>) -> usize {
     map.keys().fold(
         map.len().saturating_mul(std::mem::size_of::<(String, V)>()),
         |acc, k| acc.saturating_add(k.capacity()),
     )
 }
 
-/// Interior-mutable sweep cadence and per-plugin warmth table embedded in [`super::super::dormant::Dormant`]
-/// so periodic reads and observations never dirty `Tracked<PluginHost>`.
+/// Interior-mutable sweep cadence and per-plugin warmth table embedded in the host's dormant
+/// plugin state so periodic reads and observations never dirty `Tracked<PluginHost>`.
 #[derive(Default)]
-pub(in super::super) struct ActiveSleep {
-    pub(super) sweep: Cell<SweepPhase>,
-    pub(super) warmth: RefCell<BTreeMap<String, Warmth>>,
+pub struct ActiveSleep<G> {
+    pub sweep: Cell<SweepPhase>,
+    pub warmth: RefCell<BTreeMap<String, Warmth>>,
     /// Per-plugin cached `(session_id, own_transcript_version, has_matching_code_block)`.
-    pub(super) code_block_cache: RefCell<BTreeMap<String, (String, u64, bool)>>,
+    pub code_block_cache: RefCell<BTreeMap<String, (String, u64, bool)>>,
     /// Confirmed no-goal `(server_id, session_id)` state machine for dormant `goal`.
-    pub(in super::super) goal_empty: RefCell<super::super::event_wakes::GoalDormancy>,
+    pub goal_empty: RefCell<G>,
     /// Invalidation epoch for `goal_empty` (guards in-flight `opencode.goal/get` RPC replies).
-    pub(in super::super) goal_epoch: Cell<u64>,
+    pub goal_epoch: Cell<u64>,
     /// `(server_id, composer_directory)` scope for each plugin's retained model badges / Go usage.
-    pub(in super::super) badge_scopes: RefCell<BTreeMap<String, (String, String)>>,
+    pub badge_scopes: RefCell<BTreeMap<String, (String, String)>>,
 }
 
-impl ActiveSleep {
+impl<G> ActiveSleep<G> {
     fn note_warmth(&self, id: &str, event: WarmthEvent) {
         let mut map = self.warmth.borrow_mut();
         // A known plugin steps in place: only its first note allocates the owned key.
@@ -137,40 +137,45 @@ impl ActiveSleep {
         }
     }
 
-    pub(in super::super) fn note_started(&self, id: &str, now: f64) {
+    pub fn note_started(&self, id: &str, now: f64) {
         self.note_warmth(id, WarmthEvent::Started(now));
     }
 
-    pub(in super::super) fn note_in_use(&self, id: &str, now: f64) {
+    pub fn note_in_use(&self, id: &str, now: f64) {
         self.note_warmth(id, WarmthEvent::InUse(now));
     }
 
-    pub(in super::super) fn note_slept(&self, id: &str, now: f64) {
+    pub fn note_slept(&self, id: &str, now: f64) {
         self.note_warmth(id, WarmthEvent::Slept(now));
     }
 
-    pub(in super::super) fn forget(&self, id: &str) {
+    pub fn forget(&self, id: &str, clear_goal: impl FnOnce(&mut G)) {
         self.warmth.borrow_mut().remove(id);
         self.code_block_cache.borrow_mut().remove(id);
         self.badge_scopes.borrow_mut().remove(id);
         if id == "goal" {
             self.goal_epoch.set(self.goal_epoch.get().wrapping_add(1));
-            self.goal_empty.borrow_mut().step(super::super::event_wakes::GoalEvent::Clear);
+            clear_goal(&mut self.goal_empty.borrow_mut());
         }
     }
 
-    pub(crate) fn clear_badge_scope(&self, id: &str) {
+    pub fn clear_badge_scope(&self, id: &str) {
         self.badge_scopes.borrow_mut().remove(id);
     }
 
-    pub(super) fn reset_sweep(&self) {
+    pub fn reset_sweep(&self) {
         let mut phase = self.sweep.get();
         step_sweep(&mut phase, SweepEvent::Reset);
         self.sweep.set(phase);
     }
 
-    #[cfg(feature = "perf-monitor")]
-    pub(in super::super) fn estimated_bytes(&self) -> usize {
+    /// Approximate heap bytes retained by the warmth and cache tables, plus caller-supplied sizes
+    /// for `goal_empty` and `badge_scopes`.
+    pub fn estimated_bytes(
+        &self,
+        goal_bytes: impl FnOnce(&G) -> usize,
+        badge_bytes: impl FnOnce(&BTreeMap<String, (String, String)>) -> usize,
+    ) -> usize {
         let mut total = 0usize;
         if let Ok(w) = self.warmth.try_borrow() {
             total = total.saturating_add(btree_key_bytes(&w));
@@ -182,10 +187,10 @@ impl ActiveSleep {
             }
         }
         if let Ok(ge) = self.goal_empty.try_borrow() {
-            total = total.saturating_add(ge.estimated_bytes());
+            total = total.saturating_add(goal_bytes(&ge));
         }
         if let Ok(bs) = self.badge_scopes.try_borrow() {
-            total = total.saturating_add(super::super::event_wakes::badge_scopes_bytes(&bs));
+            total = total.saturating_add(badge_bytes(&bs));
         }
         total
     }

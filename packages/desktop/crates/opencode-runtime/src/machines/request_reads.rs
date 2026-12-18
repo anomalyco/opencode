@@ -1,4 +1,4 @@
-//! The pending-request read machine behind [`super`]: which sessions' permissions and forms
+//! The pending-request read machine: which sessions' permissions and forms
 //! this connection has read, the response-gated background pacer, and retry backoff.
 
 use std::borrow::Borrow;
@@ -25,7 +25,7 @@ enum SessionRead {
     Queued { rank: usize },
     /// A `Request::Pending` fetch stamped with `epoch` is currently in flight.
     InFlight { epoch: u64, attempts: u32 },
-    /// A prior fetch failed transiently; retry at `at` (`App::clock`).
+    /// A prior fetch failed transiently; retry at `at` (the host clock).
     Retry { at: f64, attempts: u32 },
     /// Both permission and form reads succeeded on this connection.
     Read,
@@ -43,7 +43,7 @@ enum BgPacer {
 /// Owned composite key for [`RequestReads::sessions`] (`(session, directory)`), enabling
 /// zero-allocation borrowed lookup via `(&str, Option<&str>)`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct ReadKey(pub(super) String, pub(super) Option<String>);
+pub struct ReadKey(pub String, pub Option<String>);
 
 trait ReadKeyRef {
     fn parts(&self) -> (&str, Option<&str>);
@@ -98,11 +98,11 @@ fn normalize_dir<'a>(session: &str, directory: Option<&'a str>) -> Option<&'a st
     directory.filter(|d| session == "global" && !d.is_empty())
 }
 
-pub(super) fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
+pub fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
     ReadKey(session.to_owned(), normalize_dir(session, directory).map(str::to_owned))
 }
 
-pub(super) enum ReadEvent {
+pub enum ReadEvent {
     /// Request a session's pending permissions and forms (or global forms for `directory`) immediately.
     ReadNow { session: String, directory: Option<String> },
     /// Re-fetch a session's pending permissions and forms even when already read on this
@@ -173,21 +173,21 @@ impl ReadWakeState {
     }
 }
 
-pub(super) enum ReadEffect {
+pub enum ReadEffect {
     Fetch { session: String, directory: Option<String>, epoch: u64 },
     SyncWake { now: f64, at: Option<f64> },
 }
 
 /// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
 /// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
-pub(super) type StatusPollStamp = ([u64; 11], [u64; 9], u8, bool);
+pub type StatusPollStamp = ([u64; 11], [u64; 9], u8, bool);
 
 /// Cached poll stamp paired with the earliest future timer deadline (`None` when quiet or
 /// waiting on an in-flight background read) so settled idle ticks skip scanning `sessions`.
 #[derive(Clone, Copy)]
-pub(super) struct StatusPollCache {
-    pub(super) stamp: StatusPollStamp,
-    pub(super) next_due: Option<f64>,
+pub struct StatusPollCache {
+    pub stamp: StatusPollStamp,
+    pub next_due: Option<f64>,
 }
 
 #[derive(Default)]
@@ -202,8 +202,8 @@ pub struct RequestReads {
     reset_epoch: u64,
     /// `request_id -> epoch` when `permission.asked` / `form.created` arrived over SSE.
     sse_seen: FxHashMap<String, u64>,
-    /// Per-window short-circuit stamp for [`super::poll`] so multi-window `App` instances never alias.
-    pub(super) poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
+    /// Per-window short-circuit stamp for the host's status poll so multi-window instances never alias.
+    pub poll_stamp: std::cell::Cell<Option<StatusPollCache>>,
     /// Per-instance keyed wake state so server `Half`s and Storybook instances never collide.
     wake: std::cell::Cell<ReadWakeState>,
 }
@@ -224,21 +224,21 @@ impl RequestReads {
         self.sessions.get(lookup).copied()
     }
 
-    pub(super) fn is_key_read_or_active(&self, session: &str, directory: Option<&str>) -> bool {
+    pub fn is_key_read_or_active(&self, session: &str, directory: Option<&str>) -> bool {
         matches!(
             self.get_ref(session, normalize_dir(session, directory)),
             Some(SessionRead::Read | SessionRead::InFlight { .. } | SessionRead::Retry { .. })
         )
     }
 
-    pub(super) fn is_read_or_active(&self, id: &str) -> bool {
+    pub fn is_read_or_active(&self, id: &str) -> bool {
         self.is_key_read_or_active(id, None)
     }
 
     /// True while any permission/form read is actively in flight, queued behind the pacer, or
     /// awaiting retry backoff (bounded by `RESYNC_SETTLE_TIMEOUT` so transient failures do not
     /// settle reconciliation before a retry can restore a pending request).
-    pub(crate) fn has_active_reads(&self) -> bool {
+    pub fn has_active_reads(&self) -> bool {
         matches!(self.pacer, BgPacer::InFlight(_))
             || self.sessions.values().any(|s| {
                 matches!(
@@ -250,19 +250,19 @@ impl RequestReads {
             })
     }
 
-    pub(crate) fn current_epoch(&self) -> u64 {
+    pub fn current_epoch(&self) -> u64 {
         self.epoch
     }
 
-    pub(crate) fn reset_epoch(&self) -> u64 {
+    pub fn reset_epoch(&self) -> u64 {
         self.reset_epoch
     }
 
-    pub(super) fn is_settled(&self, id: &str) -> bool {
+    pub fn is_settled(&self, id: &str) -> bool {
         matches!(self.get_ref(id, None), Some(SessionRead::Read | SessionRead::Retry { .. }))
     }
 
-    pub(super) fn is_global_read_or_active(&self, directory: Option<&str>) -> bool {
+    pub fn is_global_read_or_active(&self, directory: Option<&str>) -> bool {
         self.is_key_read_or_active("global", directory)
     }
 
@@ -276,7 +276,7 @@ impl RequestReads {
 
     /// True iff the background pacer can dispatch now AND either a retry backoff deadline is due
     /// or a queued background read was waiting out a pacer pause.
-    pub(super) fn has_due_timer(&self, now: f64) -> bool {
+    pub fn has_due_timer(&self, now: f64) -> bool {
         if !self.pacer_open(now) {
             return false;
         }
@@ -290,7 +290,7 @@ impl RequestReads {
 
     /// Earliest future retry backoff or pacer pause deadline (`None` when no future timer can
     /// dispatch yet, e.g. while the pacer is waiting on an active `InFlight` read).
-    pub(super) fn next_wake_due(&self, now: f64) -> Option<f64> {
+    pub fn next_wake_due(&self, now: f64) -> Option<f64> {
         if let BgPacer::InFlight(key) = &self.pacer
             && matches!(self.sessions.get(key), Some(SessionRead::InFlight { .. }))
         {
@@ -319,7 +319,7 @@ impl RequestReads {
         earliest
     }
 
-    pub(super) fn sync_wake(&self, app_now: f64, want_at: Option<f64>, tx: &mut Tx) {
+    pub fn sync_wake(&self, app_now: f64, want_at: Option<f64>, tx: &mut Tx) {
         let now_clock = tx.clock();
         let want_due = want_at.filter(|d| d.is_finite()).map(|at| {
             let clock_at = if app_now.to_bits() == now_clock.to_bits() {
@@ -341,18 +341,18 @@ impl RequestReads {
 
     /// Stamps an SSE `permission.asked` / `form.created` arrival after every already-dispatched
     /// fetch epoch so an in-flight GET cannot prune the live request.
-    pub(crate) fn note_sse(&mut self, request_id: &str) {
+    pub fn note_sse(&mut self, request_id: &str) {
         let ep = self.next_epoch();
         self.sse_seen.insert(request_id.to_owned(), ep);
     }
 
-    pub(crate) fn forget_sse(&mut self, request_id: &str) {
+    pub fn forget_sse(&mut self, request_id: &str) {
         self.sse_seen.remove(request_id);
     }
 
     /// Untracked pre-check whether `sse_seen` holds stale entries, `sessions` holds closed `Read`
     /// entries, or either map retains oversized bucket slack.
-    pub(crate) fn has_prunable(
+    pub fn has_prunable(
         &self,
         keep_session: &dyn Fn(&str) -> bool,
         is_live_request: &dyn Fn(&str) -> bool,
@@ -368,7 +368,7 @@ impl RequestReads {
 
     /// Prunes stale `sse_seen` stamps (not live in `requests`/`pending` or predating reconnect)
     /// and closed `SessionRead::Read` entries, shrinking oversized map capacity.
-    pub(crate) fn prune_maintenance(
+    pub fn prune_maintenance(
         &mut self,
         keep_session: &dyn Fn(&str) -> bool,
         is_live_request: &dyn Fn(&str) -> bool,
@@ -389,8 +389,7 @@ impl RequestReads {
     }
 
     /// Approximate heap bytes retained by `RequestReads` tables and keys.
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub fn estimated_bytes(&self) -> usize {
         let mut total = self
             .sessions
             .capacity()
@@ -412,12 +411,12 @@ impl RequestReads {
     }
 
     /// True if `request_id` arrived via SSE strictly after `fetch_epoch` was dispatched.
-    pub(crate) fn arrived_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
+    pub fn arrived_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
         self.sse_seen.get(request_id).is_some_and(|&ep| ep > fetch_epoch)
     }
 
     /// True if `Incoming::Pending { session, directory, epoch, .. }` predates a reconnect or a newer fetch.
-    pub(crate) fn is_stale(&self, session: &str, directory: Option<&str>, epoch: u64) -> bool {
+    pub fn is_stale(&self, session: &str, directory: Option<&str>, epoch: u64) -> bool {
         if epoch <= self.reset_epoch {
             return true;
         }
@@ -427,7 +426,7 @@ impl RequestReads {
         )
     }
 
-    pub(super) fn step(&mut self, event: ReadEvent) -> Vec<ReadEffect> {
+    pub fn step(&mut self, event: ReadEvent) -> Vec<ReadEffect> {
         match event {
             ReadEvent::ReadNow { session, directory } => {
                 let key = read_key(&session, directory.as_deref());

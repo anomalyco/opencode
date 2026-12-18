@@ -1,11 +1,14 @@
-//! Pure headless session, inbox, resync, and memory-reclaim state machines extracted from
-//! `apps/desktop`.
+//! Pure headless session, inbox, resync, hibernation, plugin-dormancy, and memory-reclaim state
+//! machines extracted from `apps/desktop`.
 
 pub mod fork;
 pub mod memory_reclaim;
 pub mod new_session;
 pub mod pages;
+pub mod plugin_warmth;
+pub mod request_reads;
 pub mod resync;
 pub mod rewind;
 pub mod send_failed;
 pub mod send_reason;
+pub mod tab_hibernate;
