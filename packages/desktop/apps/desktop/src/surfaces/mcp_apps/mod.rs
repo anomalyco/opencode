@@ -45,8 +45,6 @@ pub use adapter::{
     panel_tab_on_active_server, panel_version, render, stamp,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use host::{CellStamp, EngineProgressKeys, McpAppsHost, QuietHostCells};
+pub use panel::PLUGIN;
 #[cfg(not(target_arch = "wasm32"))]
-pub use panel::{PLUGIN, PanelTab};
-#[cfg(not(target_arch = "wasm32"))]
-pub use state::{McpApps, ViewKey};
+pub use state::McpApps;

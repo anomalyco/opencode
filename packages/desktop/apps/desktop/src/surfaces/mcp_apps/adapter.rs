@@ -15,9 +15,9 @@ mod native {
     use rune::{El, TextStyle, Tracked, Tx};
     use rune_theme_opencode::icons as ic;
 
+    use super::super::McpApps;
     use super::super::host::{EngineProgressKeys, McpAppsHost, QuietHostCells};
-    use super::super::state::{self, McpApps};
-    use super::super::{panel, poll, view};
+    use super::super::{panel, poll, state, view};
     use crate::App;
 
     pub static MCP_APPS: Slot<McpApps> = Slot::new();
@@ -326,7 +326,8 @@ pub use native::{
 mod web {
     use opencode_kernel::{Feature, KernelBuilder, Slot};
 
-    use super::super::web::{self as stubs, McpApps};
+    use super::super::McpApps;
+    use super::super::web as stubs;
     use crate::App;
 
     pub static MCP_APPS: Slot<McpApps> = Slot::new();
