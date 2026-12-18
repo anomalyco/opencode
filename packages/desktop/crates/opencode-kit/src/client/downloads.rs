@@ -1,16 +1,57 @@
-//! Session exports saved to the Downloads folder.
+//! Session exports and byte-preserving file downloads saved to the Downloads folder.
 
 use std::borrow::Cow;
+use std::fmt;
 
 use serde_json::Value;
+
+use crate::wire_error::WireError;
+
+/// Maximum size of a user-initiated file download (`2 GiB` native, streamed directly to disk;
+/// `64 MiB` `wasm32`, buffered in browser memory for `Blob` creation).
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_DOWNLOAD_BYTES: u64 = 2 << 30;
+/// Maximum size of a user-initiated file download (`64 MiB` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub const MAX_DOWNLOAD_BYTES: u64 = 64 << 20;
+
+/// Failure saving a downloaded file: either an HTTP/server error or a local filesystem error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadError {
+    Wire(WireError),
+    Local(String),
+}
+
+impl From<String> for DownloadError {
+    fn from(message: String) -> Self {
+        Self::Local(message)
+    }
+}
+
+impl fmt::Display for DownloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wire(err) => err.fmt(f),
+            Self::Local(msg) => f.write_str(msg),
+        }
+    }
+}
 
 /// `sessionExportFilename`: the title (or slug, or id) lowercased, runs of anything but
 /// letters, digits, `_` and `-` as one `-`, trimmed of `-`, plus `.json`.
 pub fn export_filename(info: &Value, id: &str) -> String {
-    let name = ["title", "slug"].iter().filter_map(|k| info[*k].as_str()).find(|s| !s.is_empty()).unwrap_or(id);
+    let name = ["title", "slug"]
+        .iter()
+        .filter_map(|k| info[*k].as_str())
+        .find(|s| !s.is_empty())
+        .unwrap_or(id);
     // ASCII titles skip the Unicode lowercase copy: `to_ascii_lowercase` per char is identical for
     // them, and a no-op on `to_lowercase`'s output otherwise.
-    let lower = if name.is_ascii() { Cow::Borrowed(name) } else { Cow::Owned(name.to_lowercase()) };
+    let lower = if name.is_ascii() {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
+    };
     let mut clean = String::with_capacity(lower.len().min(250));
     let mut replacing = false;
     for c in lower.chars().map(|c| c.to_ascii_lowercase()) {
@@ -21,7 +62,9 @@ pub fn export_filename(info: &Value, id: &str) -> String {
             clean.push('-');
             replacing = true;
         }
-        if clean.len() == 250 { break; }
+        if clean.len() == 250 {
+            break;
+        }
     }
     let clean = clean.trim_matches('-');
     [if clean.is_empty() { id } else { clean }, ".json"].concat()
@@ -64,30 +107,394 @@ fn safe_download_filename(name: &str) -> Result<&str, String> {
     let upper = stem.to_ascii_uppercase();
     if matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "COM\u{00b9}" | "COM\u{00b2}" | "COM\u{00b3}"
-            | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
-            | "LPT\u{00b9}" | "LPT\u{00b2}" | "LPT\u{00b3}"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "COM\u{00b9}"
+            | "COM\u{00b2}"
+            | "COM\u{00b3}"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+            | "LPT\u{00b9}"
+            | "LPT\u{00b2}"
+            | "LPT\u{00b3}"
     ) {
         return Err("Refusing reserved device filename".to_owned());
     }
     Ok(name)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const DOWNLOAD_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PartFile(Option<std::path::PathBuf>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            std::fs::remove_file(path).ok();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_download_target(name: &str) -> Result<(&'static std::path::Path, &str), String> {
+    let safe_name = safe_download_filename(name)?;
+    let dir = DOWNLOADS
+        .get()
+        .and_then(Option::as_deref)
+        .ok_or("No Downloads folder")?;
+    let mut comps = std::path::Path::new(safe_name).components();
+    if !matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err("Refusing unsafe download filename".to_owned());
+    }
+    Ok((dir, safe_name))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_part_file(dir: &std::path::Path) -> std::io::Result<(PartFile, std::fs::File)> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    for _ in 0..64 {
+        let token = super::media::random_hex_128()?;
+        let path = dir.join(format!(".opencode-download-{token}.part"));
+        match opts.open(&path) {
+            Ok(file) => return Ok((PartFile(Some(path)), file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "failed to allocate unique download file",
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn floor_utf8(s: &str, max_bytes: usize) -> &str {
+    let mut keep = s.len().min(max_bytes);
+    while keep > 0 && !s.is_char_boundary(keep) {
+        keep -= 1;
+    }
+    &s[..keep]
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn numbered_filename(safe_name: &str, n: u32) -> String {
+    if n == 0 {
+        return safe_name.to_owned();
+    }
+    let suffix = format!(" ({n})");
+    let (stem, ext) = match safe_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, Some(e)),
+        _ => (safe_name, None),
+    };
+    let ext_len = ext.map_or(0, |e| e.len() + 1);
+    if suffix.len() + ext_len >= 255 {
+        let prefix = floor_utf8(safe_name, 255usize.saturating_sub(suffix.len()));
+        return format!("{prefix}{suffix}");
+    }
+    let prefix = floor_utf8(stem, 255 - suffix.len() - ext_len);
+    match ext {
+        Some(e) => format!("{prefix}{suffix}.{e}"),
+        None => format!("{prefix}{suffix}"),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_part_file(
+    dir: &std::path::Path,
+    mut part: PartFile,
+    safe_name: &str,
+) -> Result<String, String> {
+    let Some(tmp) = part.0.clone() else {
+        return Err("Missing staged download".to_owned());
+    };
+    let mut rename_only = false;
+    for n in 0..10_000u32 {
+        let dest = dir.join(numbered_filename(safe_name, n));
+        if !rename_only {
+            match std::fs::hard_link(&tmp, &dest) {
+                Ok(()) => return Ok(dest.display().to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    rename_only = true;
+                }
+                Err(e) => return Err(format!("{}: {e}", dest.display())),
+            }
+        }
+        match std::fs::symlink_metadata(&dest) {
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+                part.0 = None;
+                return Ok(dest.display().to_string());
+            }
+            Err(e) => return Err(format!("{}: {e}", dest.display())),
+        }
+    }
+    Err(format!("Too many existing copies of {safe_name}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_download_atomic<E: From<String>>(
+    dir: &std::path::Path,
+    safe_name: &str,
+    write: impl FnOnce(&mut std::fs::File) -> Result<(), E>,
+) -> Result<String, E> {
+    std::fs::create_dir_all(dir).map_err(|e| E::from(e.to_string()))?;
+    let (part, file) = create_part_file(dir).map_err(|e| E::from(e.to_string()))?;
+    // Close the write handle before linking, renaming, or unlinking so Windows never hits
+    // `ERROR_SHARING_VIOLATION` on success or early return.
+    {
+        let mut file = file;
+        write(&mut file)?;
+        std::io::Write::flush(&mut file).map_err(|e| E::from(e.to_string()))?;
+    }
+    publish_part_file(dir, part, safe_name).map_err(E::from)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum CopyError {
+    TooLarge,
+    Read(std::io::Error),
+    Write(std::io::Error),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_limited(
+    reader: &mut impl std::io::Read,
+    writer: &mut std::fs::File,
+    limit: u64,
+) -> Result<u64, CopyError> {
+    use std::io::Write as _;
+    let mut buf = vec![0u8; DOWNLOAD_STREAM_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                if total > limit {
+                    return Err(CopyError::TooLarge);
+                }
+                writer.write_all(&buf[..n]).map_err(CopyError::Write)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(CopyError::Read(e)),
+        }
+    }
+}
+
+/// Writes exact `bytes` as `name` in the Downloads folder [`set_download_dir`] named, staging
+/// through a `.part` file and adding a ` (1)` suffix when a file of the same name exists.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_download_bytes(name: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write as _;
+    let (dir, safe_name) = resolve_download_target(name)?;
+    write_download_atomic(dir, safe_name, |file| {
+        file.write_all(bytes).map_err(|e| e.to_string())
+    })
+}
+
 /// Writes `json` as `name` in the Downloads folder [`set_download_dir`] named; returns its path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_download(name: &str, json: &str) -> Result<String, String> {
-    let safe_name = safe_download_filename(name)?;
-    let dir = DOWNLOADS.get().and_then(Option::as_deref).ok_or("No Downloads folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut comps = std::path::Path::new(safe_name).components();
-    if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
-        return Err("Refusing unsafe download filename".to_owned());
+    save_download_bytes(name, json.as_bytes())
+}
+
+/// Streams a confinement-verified local regular file `src` (up to `limit` bytes) into the
+/// Downloads folder as `name` without buffering it in memory or overwriting existing copies.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn copy_file_to_downloads(src: &str, name: &str, limit: u64) -> Result<String, DownloadError> {
+    use crate::wire_error::WireKind;
+
+    let (dir, safe_name) = resolve_download_target(name).map_err(DownloadError::Local)?;
+    let mut input =
+        std::fs::File::open(src).map_err(|e| DownloadError::Local(format!("{src}: {e}")))?;
+    let meta = input
+        .metadata()
+        .map_err(|e| DownloadError::Local(format!("{src}: {e}")))?;
+    if !meta.is_file() {
+        return Err(DownloadError::Local(format!("{src}: not a regular file")));
     }
-    let path = dir.join(safe_name);
-    std::fs::write(&path, json).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path.display().to_string())
+    if meta.len() > limit {
+        return Err(DownloadError::Wire(WireError::new(
+            "GET",
+            src,
+            WireKind::TooLarge {
+                limit,
+                length: Some(meta.len()),
+            },
+        )));
+    }
+    write_download_atomic(dir, safe_name, |file| {
+        copy_limited(&mut input, file, limit)
+            .map(|_| ())
+            .map_err(|e| match e {
+                CopyError::TooLarge => DownloadError::Wire(WireError::new(
+                    "GET",
+                    src,
+                    WireKind::TooLarge {
+                        limit,
+                        length: None,
+                    },
+                )),
+                CopyError::Read(err) => DownloadError::Local(format!("{src}: {err}")),
+                CopyError::Write(err) => DownloadError::Local(err.to_string()),
+            })
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl super::Server {
+    /// Streams raw bytes from `path` directly into the Downloads folder as `name` (up to `limit`
+    /// bytes), sending credentials strictly via `Authorization` and refusing redirects, partial
+    /// content, and `text/html` answers. Stages through a `.part` file so a failed or truncated
+    /// response never leaves a partial file or overwrites an existing download.
+    pub fn download_file(
+        &self,
+        path: &str,
+        name: &str,
+        limit: u64,
+    ) -> Result<String, DownloadError> {
+        use std::io::Read as _;
+        use std::time::Duration;
+
+        use crate::wire_error::{WireKind, explanation, read_failure, transport};
+
+        let (dir, safe_name) = resolve_download_target(name).map_err(DownloadError::Local)?;
+        let fail = |kind| DownloadError::Wire(WireError::new("GET", path, kind));
+        let agent = self.agent();
+        let url = self.endpoint_url(path);
+        let mut resp = super::http::call_idempotent(None, || {
+            let mut req = agent
+                .get(&url)
+                .config()
+                .timeout_resolve(Some(Duration::from_secs(10)))
+                .timeout_connect(Some(Duration::from_secs(15)))
+                .timeout_recv_response(Some(Duration::from_secs(30)))
+                .timeout_per_read(Some(Duration::from_secs(60)))
+                .build()
+                .header("Accept-Encoding", "identity");
+            if let Some(auth) = &self.auth {
+                req = req.header("Authorization", auth);
+            }
+            req
+        })
+        .map_err(|e| fail(transport(e)))?;
+
+        let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        if (300..=399).contains(&status) {
+            let location = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            return Err(fail(WireKind::Redirected { status, location }));
+        }
+        if status >= 400 {
+            let mut err_body = Vec::new();
+            resp.body_mut()
+                .as_reader()
+                .take(64 << 10)
+                .read_to_end(&mut err_body)
+                .ok();
+            let (tag, message, _) = explanation(&content_type, &err_body);
+            return Err(fail(WireKind::Status {
+                status,
+                tag,
+                message,
+            }));
+        }
+        if status != 200 {
+            let what = if status == 206 {
+                "unexpected partial content".to_owned()
+            } else {
+                "an informational answer".to_owned()
+            };
+            return Err(fail(WireKind::NotOpenCode { status, what }));
+        }
+        let has_content_encoding = resp.headers().get("content-encoding").is_some();
+        let declared_len = (!has_content_encoding)
+            .then(|| {
+                resp.headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+            })
+            .flatten();
+        let mime = content_type.split(';').next().unwrap_or("").trim();
+        if mime.is_empty() || mime.eq_ignore_ascii_case("text/html") {
+            return Err(fail(WireKind::NotOpenCode {
+                status,
+                what: super::http::kind_of(&content_type, declared_len == Some(0)),
+            }));
+        }
+        if let Some(len) = declared_len
+            && len > limit
+        {
+            return Err(fail(WireKind::TooLarge {
+                limit,
+                length: Some(len),
+            }));
+        }
+
+        write_download_atomic(dir, safe_name, |file| {
+            let mut reader = resp.body_mut().as_reader();
+            let total = copy_limited(&mut reader, file, limit).map_err(|e| match e {
+                CopyError::TooLarge => fail(WireKind::TooLarge {
+                    limit,
+                    length: declared_len,
+                }),
+                CopyError::Read(err) => fail(read_failure(err)),
+                CopyError::Write(err) => DownloadError::Local(err.to_string()),
+            })?;
+            if let Some(len) = declared_len
+                && total != len
+            {
+                return Err(fail(WireKind::Dropped(format!(
+                    "download ended early ({total} of {len} bytes)"
+                ))));
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -96,23 +503,27 @@ mod web_revoke {
 
     // Defer revocation so Safari/WebKit finishes initiating the download before the blob URL dies
     // (matches `crates/session-view/src/images/menu.rs`).
-    #[wasm_bindgen(inline_js = "export function revokeObjectUrlLater(url) {\n  setTimeout(() => URL.revokeObjectURL(url), 60000);\n}\n")]
+    #[wasm_bindgen(
+        inline_js = "export function revokeObjectUrlLater(url) {\n  setTimeout(() => URL.revokeObjectURL(url), 60000);\n}\n"
+    )]
     extern "C" {
         #[wasm_bindgen(js_name = revokeObjectUrlLater)]
         pub fn revoke_object_url_later(url: &str);
     }
 }
 
-/// [`save_download`] in a browser: the page downloads it, where the browser puts downloads.
 #[cfg(target_arch = "wasm32")]
-pub fn save_download(name: &str, json: &str) -> Result<String, String> {
+fn save_download_with_mime(name: &str, bytes: &[u8], mime: &str) -> Result<String, String> {
+    use wasm_bindgen::{JsCast, JsValue};
+
     let safe_name = safe_download_filename(name)?;
-    use wasm_bindgen::JsCast;
     let failed = |_| "The browser refused the download".to_owned();
-    let parts = js_sys::Array::of1(&json.into());
+    let chunk: JsValue = js_sys::Uint8Array::from(bytes).into();
+    let parts = js_sys::Array::of1(&chunk);
     let options = web_sys::BlobPropertyBag::new();
-    options.set_type("application/json");
-    let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map_err(failed)?;
+    options.set_type(mime);
+    let blob =
+        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).map_err(failed)?;
     let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(failed)?;
     let link_res = web_sys::window()
         .and_then(|w| w.document())
@@ -130,4 +541,16 @@ pub fn save_download(name: &str, json: &str) -> Result<String, String> {
     link.click();
     web_revoke::revoke_object_url_later(&url);
     Ok(safe_name.to_owned())
+}
+
+/// [`save_download_bytes`] in a browser: downloads exact raw bytes as `application/octet-stream`.
+#[cfg(target_arch = "wasm32")]
+pub fn save_download_bytes(name: &str, bytes: &[u8]) -> Result<String, String> {
+    save_download_with_mime(name, bytes, "application/octet-stream")
+}
+
+/// [`save_download`] in a browser: the page downloads it, where the browser puts downloads.
+#[cfg(target_arch = "wasm32")]
+pub fn save_download(name: &str, json: &str) -> Result<String, String> {
+    save_download_with_mime(name, json.as_bytes(), "application/json")
 }
