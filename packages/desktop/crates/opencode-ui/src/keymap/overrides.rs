@@ -32,6 +32,8 @@ const HAS_TABLE: u8 = 1 << 0;
 const HAS_COMMANDS: u8 = 1 << 1;
 const HAS_CHORDS: u8 = 1 << 2;
 
+type CommandOverrides = Arc<[(String, Arc<Keybind>)]>;
+
 /// Active override generation installed by [`apply`].
 ///
 /// Owns every parsed [`Keybind`], [`KeyBindings`], and multi-stroke [`Keymap`] so replaced or
@@ -40,7 +42,7 @@ struct Snapshot {
     /// The table's single-stroke overrides, by `Bind` (empty when no overrides are installed).
     table: Vec<Option<Arc<Keybind>>>,
     /// Single-stroke overrides for commands without a row in the table, by id (`None` when none).
-    commands: Option<Arc<[(String, Arc<Keybind>)]>>,
+    commands: Option<CommandOverrides>,
     /// Full ordered `KeyBindings` for every overridden command (preserving first-choice display
     /// order across mixed single-stroke and multi-stroke alternatives).
     bindings: Vec<(String, KeyBindings)>,
@@ -168,7 +170,7 @@ pub fn apply(map: &BTreeMap<String, String>) {
     if !has_table {
         table = Vec::new();
     }
-    let commands: Option<Arc<[(String, Arc<Keybind>)]>> =
+    let commands: Option<CommandOverrides> =
         (!commands.is_empty()).then(|| Arc::from(commands));
     let chords = (!chords.is_empty()).then(|| Arc::new(chords));
     let mut flags = 0u8;
