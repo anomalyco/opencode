@@ -29,7 +29,9 @@ pub enum SlicePace {
 
 /// Explicit state machine stepping a 5-minute `SweepMode::Maintenance` sweep one bounded slice per
 /// quiet poll. The accumulator `A` is boxed so `Idle` keeps the host slot compact (`<= 64 B`).
+#[derive(Default)]
 pub enum MaintenanceSlice<K, A> {
+    #[default]
     Idle,
     SweepingServers {
         keys: Vec<K>,
@@ -51,12 +53,6 @@ pub enum MaintenanceSlice<K, A> {
     PluginGcAndHeap {
         pace: SlicePace,
     },
-}
-
-impl<K, A> Default for MaintenanceSlice<K, A> {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 impl<K, A> MaintenanceSlice<K, A> {
