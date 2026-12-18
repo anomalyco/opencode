@@ -2511,4 +2511,31 @@ describe("Config", () => {
       }),
     ),
   )
+
+  it.live("ignores null deletions for missing keys when updating an empty config", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        return Effect.promise(() => fs.mkdir(project, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              expect(config.update).toBeDefined()
+              yield* config.update!({ shell: null, experimental: { mcp_apps: null, env_secrets: false } })
+              const afterFirst = JSON.parse(
+                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
+              )
+              expect(afterFirst).toEqual({ experimental: { env_secrets: false } })
+              yield* config.update!({ experimental: { env_secrets: null } })
+              const afterSecond = JSON.parse(
+                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
+              )
+              expect(afterSecond).toEqual({ experimental: {} })
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
+      }),
+    ),
+  )
 })

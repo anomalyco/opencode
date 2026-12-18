@@ -1,20 +1,21 @@
 //! Desktop host adapter implementing [`TabPreviewHost`], kernel slot ownership, `Feature<App>`
-//! registration, and concrete `App` entry-point wrappers for `shell/view/tab_preview/**`.
+//! registration, and concrete `App` entry-point wrappers for `opencode-feature-tab-preview`
+//! (`features/tab-preview`).
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_tab_preview::floating::PopupBridge;
+use opencode_feature_tab_preview::floating::{self, TabPreviewPopup};
+use opencode_feature_tab_preview::host::{TabCard, TabPreviewHost};
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_feature_tab_preview::preview::TAB_PREVIEW_SURFACE;
+use opencode_feature_tab_preview::preview::{self, Preview};
 use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{Direction, WindowHandle};
 use rune::{Tracked, Tx};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::floating::PopupBridge;
-use super::floating::{self, TabPreviewPopup};
-use super::host::{TabCard, TabPreviewHost};
-#[cfg(not(target_arch = "wasm32"))]
-use super::preview::TAB_PREVIEW_SURFACE;
-use super::preview::{self, Preview};
 use crate::App;
 
 static TAB_PREVIEW_POPUP: Slot<TabPreviewPopup> = Slot::new();

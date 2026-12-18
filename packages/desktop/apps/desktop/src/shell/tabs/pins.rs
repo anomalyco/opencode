@@ -5,11 +5,13 @@
 //! it from its group (pruning empty groups). Persisted globally in `opencode.global.dat` under
 //! `"navigation.pins"` in Desktop's exact JSON shape.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use opencode_i18n::t;
 use opencode_kernel::Slot;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::lower_query;
 use rune::Tx;
 use serde_json::{Value, json};
 
@@ -414,11 +416,34 @@ impl PinsDoc {
     }
 
     pub fn next_name(&self) -> String {
-        let taken: BTreeSet<String> = self.groups().map(|g| g.name.trim().to_lowercase()).collect();
-        let count = self.groups().count();
+        let mut count = 0usize;
+        let taken: BTreeSet<Cow<'_, str>> = self
+            .groups()
+            .map(|g| {
+                count += 1;
+                lower_query(g.name.trim())
+            })
+            .collect();
+        let mut scratch = String::new();
+        let mut stack = [0u8; 64];
         for n in 1..=count + 1 {
             let candidate = t!("tabs.groups.unnamed", number = n);
-            if !taken.contains(&candidate.trim().to_lowercase()) {
+            let trimmed = candidate.trim();
+            let needle = if trimmed.is_ascii() && trimmed.len() <= stack.len() {
+                let len = trimmed.len();
+                stack[..len].copy_from_slice(trimmed.as_bytes());
+                stack[..len].make_ascii_lowercase();
+                std::str::from_utf8(&stack[..len]).unwrap_or(trimmed)
+            } else if trimmed.contains('Σ') {
+                // Contextual final sigma (`Σ` -> `ς` vs `σ`) requires whole-string lowercasing.
+                scratch = trimmed.to_lowercase();
+                scratch.as_str()
+            } else {
+                scratch.clear();
+                scratch.extend(trimmed.chars().flat_map(char::to_lowercase));
+                scratch.as_str()
+            };
+            if !taken.contains(needle) {
                 return candidate;
             }
         }

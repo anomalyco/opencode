@@ -8,7 +8,7 @@ use opencode_kit::model::Transcript;
 /// Explicit state machine tracking timeline top proximity across `El::on_near_top_if`,
 /// bottom-pinned short-overflow sessions (`max < 200 pt`), and post-page-load anchoring frames.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::session::pages) enum NearTopState {
+pub enum NearTopState {
     #[default]
     Far,
     /// Scrollport reported `offset < NEAR_TOP_PT` while pinned at the bottom (`at_end || due`).
@@ -21,7 +21,7 @@ pub(in crate::session::pages) enum NearTopState {
 
 impl NearTopState {
     #[inline]
-    pub(in crate::session::pages) fn active_str(&self) -> &str {
+    pub fn active_str(&self) -> &str {
         match self {
             Self::Near(s) => s.as_str(),
             Self::Far | Self::AtBottomNear(_) | Self::Settling(_) => "",
@@ -29,17 +29,17 @@ impl NearTopState {
     }
 
     #[inline]
-    pub(in crate::session::pages) fn is_active_for(&self, id: &str) -> bool {
+    pub fn is_active_for(&self, id: &str) -> bool {
         matches!(self, Self::Near(s) if s == id)
     }
 
     #[inline]
-    pub(in crate::session::pages) fn wants_poll(&self, id: &str) -> bool {
+    pub fn wants_poll(&self, id: &str) -> bool {
         matches!(self, Self::Near(s) | Self::Settling(s) if s == id)
     }
 
     /// Updates from an `El::on_near_top_if` crossing; returns whether `active_str()` changed.
-    pub(in crate::session::pages) fn on_raw(&mut self, id: &str, raw_near: bool, at_end_or_due: bool) -> bool {
+    pub fn on_raw(&mut self, id: &str, raw_near: bool, at_end_or_due: bool) -> bool {
         let was_active_for_id = self.is_active_for(id);
         let was_active_any = matches!(self, Self::Near(_));
         if raw_near {
@@ -52,14 +52,14 @@ impl NearTopState {
     }
 
     /// Enters `Settling` after a history page or cold chunk lands; returns whether active changed.
-    pub(in crate::session::pages) fn on_page_landed(&mut self, id: &str) -> bool {
+    pub fn on_page_landed(&mut self, id: &str) -> bool {
         if !self.is_active_for(id) { return false; }
         *self = Self::Settling(id.to_owned());
         true
     }
 
     /// Clears state for `id` (or all sessions when `None`); returns whether active changed.
-    pub(in crate::session::pages) fn clear(&mut self, id: Option<&str>) -> bool {
+    pub fn clear(&mut self, id: Option<&str>) -> bool {
         let was_active = match id {
             Some(id) => self.is_active_for(id),
             None => matches!(self, Self::Near(_)),
@@ -75,7 +75,7 @@ impl NearTopState {
     }
 
     /// Reconciles effective near-top state during `load_older`, returning `(is_near, active_changed)`.
-    pub(in crate::session::pages) fn reconcile_poll(
+    pub fn reconcile_poll(
         &mut self,
         id: &str,
         at_end_or_due: bool,

@@ -8,6 +8,7 @@
 //! - **Agent and effort** (`editor.tsx:1114-1180`, `mobileDrawer`): their choices as rows of a
 //!   raised card, the picked one checked.
 
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::style::INSTANT;
@@ -55,6 +56,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .fill(p.bg_base)
         .elevate(p.raised)
         .child(field);
+    let searching = !s.pickers().search.text.trim().is_empty();
     let selected = s.picker_current(Kind::Model);
     let items: Vec<Item> = s.picker_items().into_iter().filter(|i| i.group != FAVORITES && i.group != RECENT).collect();
     let mut groups = col().key("picker-drawer-groups").w_full().gap(12.0).pt(4.0).pb(16.0);
@@ -62,7 +64,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
     while at < items.len() {
         let group = items[at].group.clone();
         let end = items[at..].iter().position(|i| i.group != group).map_or(items.len(), |n| at + n);
-        groups = groups.child(provider(s, p, &items[at..end], &selected));
+        groups = groups.child(provider(s, p, &items[at..end], &selected, searching));
         at = end;
     }
     if items.is_empty() {
@@ -88,9 +90,12 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .child(actions)
 }
 
-/// A provider's section (`settings-models-provider`): its header over a `catalog` card.
-fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El {
+/// A provider's section (`settings-models-provider`): its collapsible header over a `catalog` card.
+/// Active searches keep matching sections expanded without altering `collapsed_providers`.
+fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searching: bool) -> El {
     let first = &items[0];
+    let fold = first.group.clone();
+    let open = searching || !s.pickers().collapsed_providers.contains(&fold);
     let mark_id = if first.group == FREE { "opencode" } else { first.group.as_str() };
     let name = if first.group == FREE {
         opencode_i18n::t!("provider.connect.opencode.freeName").to_owned()
@@ -99,48 +104,83 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El
     } else {
         first.heading.clone()
     };
-    let header = row()
+    let chevron = opencode_ui::style::turn_icon(
+        icon(&ic::CHEVRON_DOWN, 14.0).key("chevron").color(p.icon_muted),
+        if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 },
+    )
+    .mirror_in_rtl()
+    .a11y_hidden();
+    let button_label = (!searching).then(|| format!("{name} models"));
+    let mut header = row()
         .key("header")
+        .w_full()
         .h(28.0)
         .py(4.0)
         .pl(4.0)
         .pr(8.0)
         .gap(4.0)
         .center_y()
-        .child(row().size(20.0, 20.0).center().child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)))
+        .radius(6.0)
+        .child(row().size(20.0, 20.0).center().child(chevron))
         .child(row().gap(8.0).center_y().children(s.picker_provider_mark(p, mark_id)).child(text(name).font(GROUP).color(p.text)));
+    if let Some(label) = button_label {
+        header = header
+            .role("button")
+            .expanded(open)
+            .label(label)
+            .focus_default(p)
+            .hover(p.hover)
+            .press(p.pressed)
+            .hover_motion(INSTANT, INSTANT)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                let pk = s.pickers_mut();
+                if !pk.collapsed_providers.remove(&fold) {
+                    pk.collapsed_providers.insert(fold.clone());
+                    pk.hover = super::hover::Hover::fresh();
+                }
+            });
+    }
     let n = items.len();
-    let card = items.iter().enumerate().fold(
-        col().key("card").w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
-        |card, (i, item)| {
-            let pick = item.key.clone();
-            let starred = s.pickers().prefs.is_favorite(&item.key);
-            let corners = [if i == 0 { 8.0 } else { 0.0 }, if i == 0 { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }];
-            let mut opt = row()
-                .key(format!("option-{}", item.key))
-                .role("option")
-                .label(item.label.clone())
-                .w_full()
-                .h(48.0)
-                .px(12.0)
-                .gap(16.0)
-                .center_y()
-                .corners(corners)
-                .hover(p.hover)
-                .hover_motion(INSTANT, INSTANT)
-                .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
-                .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
-                    .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
-                    // The drawer leaves Favorites out, so every favorite shows its star here.
-                    .children(starred.then(|| super::dialog::favorite_star(p))))
-                .children((item.key == selected).then(|| icon(&ic::CHECK, 14.0).color(p.icon)));
-            if starred {
-                opt = opt.description_static(opencode_i18n::t!("rune.model.favorited"));
-            }
-            card.child(opt).children((i + 1 < n).then(|| el().h(0.5).mx(12.0).fill(p.border)))
-        },
-    );
-    col().key(format!("provider-{}", first.group)).w_full().gap(12.0).pb(12.0).child(header).child(card)
+    let card = open.then(|| {
+        items.iter().enumerate().fold(
+            col().key("card").w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+            |card, (i, item)| {
+                let pick = item.key.clone();
+                let starred = s.pickers().prefs.is_favorite(&item.key);
+                let corners = [if i == 0 { 8.0 } else { 0.0 }, if i == 0 { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }];
+                let mut opt = row()
+                    .key(format!("option-{}", item.key))
+                    .role("option")
+                    .label(item.label.clone())
+                    .w_full()
+                    .h(48.0)
+                    .px(12.0)
+                    .gap(16.0)
+                    .center_y()
+                    .corners(corners)
+                    .hover(p.hover)
+                    .hover_motion(INSTANT, INSTANT)
+                    .on_press(move |s: &mut S, tx: &mut Tx| s.choose_picker_tx(&pick, tx))
+                    .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
+                        .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
+                        // The drawer leaves Favorites out, so every favorite shows its star here.
+                        .children(starred.then(|| super::dialog::favorite_star(p))))
+                    .children((item.key == selected).then(|| icon(&ic::CHECK, 14.0).color(p.icon)));
+                if starred {
+                    opt = opt.description_static(opencode_i18n::t!("rune.model.favorited"));
+                }
+                card.child(opt).children((i + 1 < n).then(|| el().h(0.5).mx(12.0).fill(p.border)))
+            },
+        )
+    });
+    col()
+        .key(format!("provider-{}", first.group))
+        .w_full()
+        .gap(12.0)
+        .pb(if open { 12.0 } else { 0.0 })
+        .child(header)
+        .children(card)
 }
 
 /// Manage models or Connect an integration: `Button` ghost, 40 tall, its icon then its words.

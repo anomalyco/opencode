@@ -1,9 +1,15 @@
 //! Apply picker choices and persist the session or draft selection.
 
-use super::PickerHost;
+use super::{PickerHost, ops};
 use crate::{Choice, Effort, Kind, Selection, same_model};
 
+#[inline]
 pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
+    apply_ops(host, kind, key)
+}
+
+#[inline(never)]
+fn apply_ops(host: &mut dyn ops::HostOps, kind: Kind, key: &str) -> bool {
     let mut selected = host.selection();
     let session = host.picker_scope();
     let draft = host.picker_draft();
@@ -100,7 +106,13 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
     true
 }
 
-pub(super) fn commit(host: &mut impl PickerHost, mut selected: Selection, kind: Kind) {
+#[inline]
+pub(super) fn commit(host: &mut impl PickerHost, selected: Selection, kind: Kind) {
+    commit_ops(host, selected, kind);
+}
+
+#[inline(never)]
+fn commit_ops(host: &mut dyn ops::HostOps, mut selected: Selection, kind: Kind) {
     let session = host.picker_scope();
     let draft = host.picker_draft();
     let pk = host.pickers_mut();

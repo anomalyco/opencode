@@ -1,13 +1,16 @@
 //! Readiness and poll cadence for parked background servers.
 
-use super::{
+#![forbid(unsafe_code)]
+
+use super::cadence::{
     CadenceWake, DRAG_BG_INTERVAL_SECS, QUIET_BG_SRV_INTERVAL_SECS, WakeEffect, want_wake,
     within_interval,
 };
+use super::host::{BgPlanStatus, TickCadenceHost};
 
 /// Tri-state non-swapping readiness of parked background servers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ParkedReadiness {
+pub enum ParkedReadiness {
     #[default]
     Idle,
     ReadyNow,
@@ -16,7 +19,7 @@ pub(crate) enum ParkedReadiness {
 
 impl ParkedReadiness {
     #[inline]
-    pub(crate) fn merge(self, other: Self) -> Self {
+    pub fn merge(self, other: Self) -> Self {
         match (self, other) {
             (Self::ReadyNow, _) | (_, Self::ReadyNow) => Self::ReadyNow,
             (Self::DueAt(a), Self::DueAt(b)) => Self::DueAt(if a <= b { a } else { b }),
@@ -24,9 +27,9 @@ impl ParkedReadiness {
             (Self::Idle, Self::Idle) => Self::Idle,
         }
     }
-    #[inline] pub(crate) const fn is_ready(self) -> bool { matches!(self, Self::ReadyNow) }
+    #[inline] pub const fn is_ready(self) -> bool { matches!(self, Self::ReadyNow) }
     #[inline]
-    pub(crate) fn from_clock_due(due_secs: f64, now_secs: f64, now_inst: rune::time::Instant) -> Self {
+    pub fn from_clock_due(due_secs: f64, now_secs: f64, now_inst: rune::time::Instant) -> Self {
         let rem = due_secs - now_secs;
         if !rem.is_finite() || rem <= 1e-6 {
             return Self::ReadyNow;
@@ -35,12 +38,12 @@ impl ParkedReadiness {
         now_inst.checked_add(dur).map_or(Self::Idle, Self::DueAt)
     }
     #[inline]
-    pub(crate) fn from_ms_due(due_ms: i64, now_ms: i64, now_inst: rune::time::Instant) -> Self {
+    pub fn from_ms_due(due_ms: i64, now_ms: i64, now_inst: rune::time::Instant) -> Self {
         let rem = due_ms.saturating_sub(now_ms);
         if rem <= 0 { Self::ReadyNow } else { Self::DueAt(now_inst + std::time::Duration::from_millis(rem as u64)) }
     }
     #[inline]
-    pub(crate) fn from_instant_due(due: rune::time::Instant, now_inst: rune::time::Instant) -> Self {
+    pub fn from_instant_due(due: rune::time::Instant, now_inst: rune::time::Instant) -> Self {
         if now_inst >= due { Self::ReadyNow } else { Self::DueAt(due) }
     }
 }
@@ -49,67 +52,33 @@ impl ParkedReadiness {
 /// parked snapshot staleness (`snap::is_parked_stale`), and archived fetches (server switches,
 /// health, settings, menus/unread/preferences, permissions, sandboxes, layout, launch, queue).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct BgUiStamp {
-    pub(crate) parked_len: usize,
-    pub(crate) checkout_ver: u64,
-    pub(crate) runtime_ver: u64,
-    pub(crate) servers_ver: u64,
-    pub(crate) servers_health_ver: u64,
-    pub(crate) settings_ver: u64,
-    pub(crate) launch_ver: u64,
-    pub(crate) route_ver: u64,
-    pub(crate) tabs_ver: u64,
-    pub(crate) layout_ver: u64,
-    pub(crate) server_links_ver: u64,
-    pub(crate) session_states_ver: u64,
-    pub(crate) queue_ver: u64,
-    pub(crate) menus_ver: u64,
-    pub(crate) menu_gens: (u64, u64),
-    pub(crate) permissions_ver: u64,
-    pub(crate) project_sandboxes_ver: u64,
-    pub(crate) sidebar_redraw: bool,
-}
-
-#[inline]
-pub(crate) fn capture_bg_ui_stamp(s: &crate::App) -> BgUiStamp {
-    use rune::Tracked;
-    let sl = &s.kernel.slots;
-    BgUiStamp {
-        parked_len: crate::servers::runtime::parked_count(s),
-        checkout_ver: s.checkout.version(),
-        runtime_ver: crate::servers::runtime::version(),
-        servers_ver: crate::servers::version(),
-        servers_health_ver: crate::servers::health::version(),
-        settings_ver: Tracked::version(&s.settings),
-        launch_ver: Tracked::version(&s.launch),
-        route_ver: Tracked::version(&s.route),
-        tabs_ver: Tracked::version(&s.tabs),
-        layout_ver: Tracked::version(&s.layout),
-        server_links_ver: Tracked::version(&s.services.server_links),
-        session_states_ver: Tracked::version(&s.services.session_states),
-        queue_ver: Tracked::version(&s.queue.starts)
-            ^ Tracked::version(&s.inboxes).rotate_left(17)
-            ^ Tracked::version(&s.pending).rotate_left(31)
-            ^ Tracked::version(&s.requests).rotate_left(47),
-        menus_ver: sl.try_tracked(&crate::session_menu::MENUS).map_or(0, Tracked::version),
-        menu_gens: (
-            crate::session_menu::unread::current_generation(),
-            crate::session_menu::preferences::current_generation(),
-        ),
-        permissions_ver: sl
-            .try_tracked(&crate::permission::PERMISSION_SENT)
-            .map_or(0, Tracked::version),
-        project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
-        sidebar_redraw: s.sidebar_inbox.state_untracked().redraw,
-    }
+pub struct BgUiStamp {
+    pub parked_len: usize,
+    pub checkout_ver: u64,
+    pub runtime_ver: u64,
+    pub servers_ver: u64,
+    pub servers_health_ver: u64,
+    pub settings_ver: u64,
+    pub launch_ver: u64,
+    pub route_ver: u64,
+    pub tabs_ver: u64,
+    pub layout_ver: u64,
+    pub server_links_ver: u64,
+    pub session_states_ver: u64,
+    pub queue_ver: u64,
+    pub menus_ver: u64,
+    pub menu_gens: (u64, u64),
+    pub permissions_ver: u64,
+    pub project_sandboxes_ver: u64,
+    pub sidebar_redraw: bool,
 }
 
 /// Keyed wake state while [`BgServerCadence::Quiescent`] waits for a future parked deadline.
 #[derive(Clone, Copy, Default)]
-pub(crate) enum QuiescentWake { #[default] Idle, Armed { at: f64, due: rune::time::Instant } }
+pub enum QuiescentWake { #[default] Idle, Armed { at: f64, due: rune::time::Instant } }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) enum BgServerCadence {
+pub enum BgServerCadence {
     #[default]
     Idle,
     Throttled { last_polled_at: f64, wake: CadenceWake },
@@ -126,7 +95,7 @@ pub(crate) enum BgServerCadence {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum BgServerEvent {
+pub enum BgServerEvent {
     Precheck { now: f64, throttle: bool, dragging: bool, wake_seq: u64, ui_stamp: BgUiStamp },
     Poll {
         now: f64,
@@ -154,25 +123,19 @@ impl BgServerCadence {
 
     /// Read-only O(1) check for `SkipPlan` (`SKIP_BG_SERVERS_QUIESCENT`): true when
     /// `servers.background` needs neither a wake update nor a parked-server scan this tick.
-    pub(crate) fn can_skip_in_plan(
+    pub fn can_skip_in_plan(
         self,
-        s: &crate::App,
+        host: &dyn TickCadenceHost,
         now: f64,
         throttle: bool,
         dragging: bool,
         wake_seq: u64,
     ) -> bool {
-        if !s.live() {
-            return true;
-        }
-        if s.sidebar_inbox.state_untracked().redraw {
-            return false;
-        }
-        if crate::servers::runtime::parked_count(s) == 0 {
-            return matches!(self, Self::Idle);
-        }
-        if !throttle || crate::servers::runtime::has_waiting_server(s) {
-            return false;
+        match host.bg_plan_status(throttle) {
+            BgPlanStatus::NotLive => return true,
+            BgPlanStatus::Active => return false,
+            BgPlanStatus::Empty => return matches!(self, Self::Idle),
+            BgPlanStatus::CheckCadence => {}
         }
         match self {
             Self::Throttled { last_polled_at, wake: CadenceWake::Armed(due) } => {
@@ -186,10 +149,10 @@ impl BgServerCadence {
                     && due.to_bits() == (last_polled_at + DRAG_BG_INTERVAL_SECS).to_bits()
             }
             Self::Quiescent { wake: QuiescentWake::Idle, wake_seq: prev_seq, ui_stamp, .. } => {
-                wake_seq == prev_seq && capture_bg_ui_stamp(s) == ui_stamp
+                wake_seq == prev_seq && host.capture_bg_ui_stamp() == ui_stamp
             }
             Self::Quiescent { wake: QuiescentWake::Armed { at, .. }, wake_seq: prev_seq, ui_stamp, .. } => {
-                wake_seq == prev_seq && now + 1e-4 < at && capture_bg_ui_stamp(s) == ui_stamp
+                wake_seq == prev_seq && now + 1e-4 < at && host.capture_bg_ui_stamp() == ui_stamp
             }
             _ => false,
         }
@@ -197,7 +160,7 @@ impl BgServerCadence {
 
     /// Earliest window-clock deadline before which `can_skip_in_plan` remains valid (`INFINITY` if none).
     #[inline]
-    pub(crate) fn next_due_clock(self) -> f64 {
+    pub fn next_due_clock(self) -> f64 {
         match self {
             Self::Idle | Self::Quiescent { wake: QuiescentWake::Idle, .. } => f64::INFINITY,
             Self::Quiescent { wake: QuiescentWake::Armed { at, .. }, .. } => at - 1e-4,
@@ -211,7 +174,7 @@ impl BgServerCadence {
 /// `Throttled`, `Dragging`, or clean `Quiescent` window, cancels `BG_SRV_WAKE_KEY` on
 /// `ParkedReadiness::Idle`, arms once at `earliest` on `ParkedReadiness::DueAt(earliest)`,
 /// enforces 10 Hz on bursts, and flushes immediately on drag release or after an idle gap.
-pub(crate) fn step_bg_server_cadence(state: &mut BgServerCadence, event: BgServerEvent) -> (bool, WakeEffect) {
+pub fn step_bg_server_cadence(state: &mut BgServerCadence, event: BgServerEvent) -> (bool, WakeEffect) {
     let mut armed = state.armed_wake();
     match event {
         BgServerEvent::Empty => {

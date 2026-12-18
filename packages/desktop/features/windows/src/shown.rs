@@ -36,13 +36,13 @@ fn next_shown_rev() -> u64 {
 /// Returns `Some(true)` if window `id` is freshly registered (`shown_stamp == 0`), `Some(false)`
 /// if already synced, or `None` if `id` is not registered in `OPEN`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn is_shown_fresh(id: &str) -> Option<bool> {
+pub fn is_shown_fresh(id: &str) -> Option<bool> {
     OPEN.with(|o| o.borrow().iter().find(|w| w.id == id).map(|w| w.shown_stamp == 0))
 }
 
 /// Commits `reported`, `settings_open`, and optional updated `content` for registered window `id`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn apply_shown_update(id: &str, settings_open: bool, content: Option<ShownContent>) -> bool {
+pub fn apply_shown_update(id: &str, settings_open: bool, content: Option<ShownContent>) -> bool {
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
         let Some(w) = o.iter_mut().find(|w| w.id == id) else {
@@ -64,14 +64,14 @@ pub(super) fn apply_shown_update(id: &str, settings_open: bool, content: Option<
 /// open in `host` or any other live window in this process.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(super) fn any_window_settings_open(host: &dyn WindowsHost) -> bool {
+pub fn any_window_settings_open(host: &dyn WindowsHost) -> bool {
     host.settings_open() || host.window_snapshot().is_settings
 }
 
 /// True when Settings (either inline or the dedicated popped-out Settings window) is currently
 /// open in `host` or any other live window in this process.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn any_window_settings_open(host: &dyn WindowsHost) -> bool {
+pub fn any_window_settings_open(host: &dyn WindowsHost) -> bool {
     host.settings_open()
         || host.window_snapshot().is_settings
         || OPEN.with(|o| {
@@ -119,7 +119,7 @@ pub fn other_windows_shown(exclude_id: &str, server: &ServerKey) -> Vec<String> 
 /// tabs (including drafts), active route, Home/Settings foreground server, or checked-out server.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn other_windows_use_server(_exclude_id: &str, _server: &ServerKey) -> bool {
+pub fn other_windows_use_server(_exclude_id: &str, _server: &ServerKey) -> bool {
     false
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn other_windows_use_server(_exclude_id: &str, _server: &ServerKey) -
 /// tabs (including drafts), active route, Home/Settings foreground server, or checked-out server.
 /// On native targets `servers::runtime::same_peer_key` reduces to `ServerKey` equality.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_windows_use_server(exclude_id: &str, server: &ServerKey) -> bool {
+pub fn other_windows_use_server(exclude_id: &str, server: &ServerKey) -> bool {
     OPEN.with(|o| {
         o.borrow().iter().any(|w| {
             w.id != exclude_id
@@ -140,13 +140,13 @@ pub(crate) fn other_windows_use_server(exclude_id: &str, server: &ServerKey) -> 
 /// Every session id open in a tab or active route of any OTHER live window, across all servers.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn other_windows_all_shown(_exclude_id: &str) -> Vec<String> {
+pub fn other_windows_all_shown(_exclude_id: &str) -> Vec<String> {
     Vec::new()
 }
 
 /// Every session id open in a tab or active route of any OTHER live window, across all servers.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
+pub fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -162,7 +162,7 @@ pub(crate) fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
 /// recently focused main window. Ties break by most recent focus, then window id.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn session_window(
+pub fn session_window(
     _server: &ServerKey,
     _session_id: &str,
     _root_session_id: &str,
@@ -174,7 +174,7 @@ pub(crate) fn session_window(
 /// Best live main window (`Life::Open`) for `(server, session_id)`; see the `wasm32` stub above
 /// for the full ranking order.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn session_window(
+pub fn session_window(
     server: &ServerKey,
     session_id: &str,
     root_session_id: &str,
@@ -220,13 +220,13 @@ pub(crate) fn session_window(
 /// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn window_shows_session(_window_id: &str, _server: &ServerKey, _session_id: &str) -> bool {
+pub fn window_shows_session(_window_id: &str, _server: &ServerKey, _session_id: &str) -> bool {
     false
 }
 
 /// Whether live window `window_id` currently routes or holds an open tab for `(server, session_id)`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn window_shows_session(window_id: &str, server: &ServerKey, session_id: &str) -> bool {
+pub fn window_shows_session(window_id: &str, server: &ServerKey, session_id: &str) -> bool {
     OPEN.with(|o| {
         o.borrow().iter().any(|w| {
             w.id == window_id
@@ -240,13 +240,13 @@ pub(crate) fn window_shows_session(window_id: &str, server: &ServerKey, session_
 /// Every server key whose tab or active route in any live window currently shows `session`.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn session_shown_servers(_session: &str) -> Vec<ServerKey> {
+pub fn session_shown_servers(_session: &str) -> Vec<ServerKey> {
     Vec::new()
 }
 
 /// Every server key whose tab or active route in any live window currently shows `session`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn session_shown_servers(session: &str) -> Vec<ServerKey> {
+pub fn session_shown_servers(session: &str) -> Vec<ServerKey> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -261,13 +261,13 @@ pub(crate) fn session_shown_servers(session: &str) -> Vec<ServerKey> {
 /// Every `(server, session_id)` open in a tab or active route of any OTHER live window.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn other_windows_all_shown_scoped(_exclude_id: &str) -> Vec<(ServerKey, String)> {
+pub fn other_windows_all_shown_scoped(_exclude_id: &str) -> Vec<(ServerKey, String)> {
     Vec::new()
 }
 
 /// Every `(server, session_id)` open in a tab or active route of any OTHER live window.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_windows_all_shown_scoped(exclude_id: &str) -> Vec<(ServerKey, String)> {
+pub fn other_windows_all_shown_scoped(exclude_id: &str) -> Vec<(ServerKey, String)> {
     OPEN.with(|o| {
         o.borrow()
             .iter()
@@ -280,12 +280,12 @@ pub(crate) fn other_windows_all_shown_scoped(exclude_id: &str) -> Vec<(ServerKey
 /// Whether any OTHER live window besides `exclude_id` is currently open.
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(crate) fn any_other_live_window(_exclude_id: &str) -> bool {
+pub fn any_other_live_window(_exclude_id: &str) -> bool {
     false
 }
 
 /// Whether any OTHER live window besides `exclude_id` is currently open.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn any_other_live_window(exclude_id: &str) -> bool {
+pub fn any_other_live_window(exclude_id: &str) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|w| w.id != exclude_id && w.life != life::Life::Kept))
 }

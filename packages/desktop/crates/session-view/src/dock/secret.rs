@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 
 use opencode_kit::model::{EnvSecretScope, Pending, SecretRequestMeta};
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, Key, TextEdit, TextStyle, Tx, col, icon, row, spacer, text};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
@@ -248,17 +249,27 @@ pub(crate) fn secret_reason_text(p: &Pal, key: &str, reason: &str, is_error: boo
 }
 
 pub(crate) fn secret_header_row(p: &Pal, prefix: &'static str, name: &str, subtitle: Option<El>, scope: Option<El>) -> El {
-    let title = row()
-        .key(format!("{prefix}-title"))
+    let title = with_prefixed_key(prefix, "-title", |k| row().key(k))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .center_y()
         .gap(6.0)
         .child(icon(&ic::LOCK, 14.0).color(p.icon_muted))
-        .child(text(name.to_owned()).key(format!("{prefix}-name")).font(NAME).color(p.text))
+        .child(
+            with_prefixed_key(prefix, "-name", |k| text(name.to_owned()).key(k))
+                .font(NAME)
+                .color(p.text),
+        )
         .children(subtitle);
-    row().key(format!("{prefix}-header")).w_full().h(20.0).center_y().gap(8.0).child(title).child(spacer().min_w(0.0)).children(scope)
+    with_prefixed_key(prefix, "-header", |k| row().key(k))
+        .w_full()
+        .h(20.0)
+        .center_y()
+        .gap(8.0)
+        .child(title)
+        .child(spacer().min_w(0.0))
+        .children(scope)
 }
 
 pub(crate) struct SecretLabels {
@@ -329,7 +340,9 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
         (spec.mut_draft, spec.is_busy, spec.on_dismiss, spec.on_save, lbl.empty_err, req.default_scope);
 
     let scope_btn = req.project_id.is_some().then(|| {
-        let mut b = scope_pill_box(p, &format!("{prefix}-scope"), lbl.scope).role("button").label(lbl.scope.to_owned());
+        let mut b = with_prefixed_key(prefix, "-scope", |k| scope_pill_box(p, k, lbl.scope))
+            .role("button")
+            .label(lbl.scope.to_owned());
         if let Some(tip) = lbl.scope_tip {
             b = b.help(tip.to_owned());
         }
@@ -346,7 +359,9 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
             })
         }
     });
-    let subtitle = spec.subtitle.map(|(txt, is_err)| secret_reason_text(p, &format!("{prefix}-reason"), txt, is_err));
+    let subtitle = spec.subtitle.map(|(txt, is_err)| {
+        with_prefixed_key(prefix, "-reason", |k| secret_reason_text(p, k, txt, is_err))
+    });
     let header = secret_header_row(p, prefix, &req.name, subtitle, scope_btn);
 
     let empty_edit = TextEdit::new("");
@@ -393,12 +408,12 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
     if let Some(msg) = err_msg {
         input = input.description(msg);
     }
-    let mut input_el = input
-        .build(&kit(p))
-        .key(format!("{prefix}-input-{}", req.form_id))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
+    let mut input_el = with_stack_key_parts(&[prefix, "-input-", req.form_id.as_str()], |k| {
+        input.build(&kit(p)).key(k)
+    })
+    .grow(1.0)
+    .shrink()
+    .min_w(0.0);
     if has_err {
         let err_key = if spec.subtitle.is_some_and(|(_, is_err)| is_err) {
             format!("{prefix}-reason")
@@ -410,8 +425,7 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
 
     let (fid_eye, g_eye) = (req.form_id.clone(), guard.clone());
     let eye_label = if revealed { lbl.hide } else { lbl.show };
-    let eye = row()
-        .key(format!("{prefix}-eye"))
+    let eye = with_prefixed_key(prefix, "-eye", |k| row().key(k))
         .role("button")
         .label(eye_label.to_owned())
         .size(22.0, 22.0)
@@ -431,13 +445,17 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
 
     let input_box = secret_input_box(p, prefix, has_err, edit.focused, input_el, eye);
 
-    let mut dismiss_btn = button(p, &format!("{prefix}-dismiss"), lbl.dismiss, Variant::Ghost, None, !spec.busy);
+    let mut dismiss_btn = with_prefixed_key(prefix, "-dismiss", |k| {
+        button(p, k, lbl.dismiss, Variant::Ghost, None, !spec.busy)
+    });
     if !spec.busy {
         let (fid_dis, g_dis) = (req.form_id.clone(), guard.clone());
         dismiss_btn = dismiss_btn.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g_dis, s) { on_dismiss(s, &fid_dis, tx); });
     }
     let save_live = !spec.busy && !edit.text.is_empty();
-    let mut save_btn = button(p, &format!("{prefix}-save"), lbl.save, Variant::Submit, None, save_live);
+    let mut save_btn = with_prefixed_key(prefix, "-save", |k| {
+        button(p, k, lbl.save, Variant::Submit, None, save_live)
+    });
     if save_live {
         let (req_save, g_save) = (req.clone(), guard);
         save_btn = save_btn.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g_save, s) { submit_secret(s, &req_save, empty_err, is_busy, mut_draft, on_save, tx); });
@@ -493,8 +511,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 #[inline(never)]
 fn secret_input_box(p: &Pal, prefix: &'static str, has_err: bool, focused: bool, input_el: El, eye: El) -> El {
     let ring = if has_err { p.danger } else if focused { p.q.border_strong } else { p.border };
-    row()
-        .key(format!("{prefix}-input-box"))
+    with_prefixed_key(prefix, "-input-box", |k| row().key(k))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -524,8 +541,7 @@ fn secret_dock_frame(
     if let Some(msg) = error {
         body = body.child(text(msg.to_owned()).key("secret-dock-error").role("alert").font(ERROR).color(p.danger).wrap());
     }
-    col()
-        .key(format!("secret-dock-{form_id}"))
+    with_prefixed_key("secret-dock-", form_id, |k| col().key(k))
         .role("region")
         .label(name)
         .w_full()

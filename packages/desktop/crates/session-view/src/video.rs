@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
+use opencode_ui::virtual_key::format_index_key;
 use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
@@ -156,8 +157,9 @@ impl Clips {
         } else {
             icon(&PLAY_ICON, 16.0).color(p.text)
         };
+        let mut key_buf = [0u8; 32];
         col()
-            .key(format!("gallery-clip-play-{index}"))
+            .key(format_index_key(b"gallery-clip-play-", index, &mut key_buf))
             .size(size.0, size.1)
             .center()
             .gap(6.0)
@@ -247,7 +249,8 @@ impl Clips {
                 ClipFace::of(&clip.player) == ClipFace::Failed
             });
         }
-        transport::stage::<S>(p, clip, name).key(format!("clip-{at}"))
+        let mut key_buf = [0u8; 32];
+        transport::stage::<S>(p, clip, name).key(format_index_key(b"clip-", at, &mut key_buf))
     }
 
     fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
@@ -334,14 +337,17 @@ pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &st
     // are present, appending reference definitions invisibly to each Markdown slice.
     let mut out = col().w_full().gap(8.0);
     let mut from = 0;
+    let mut key_buf = [0u8; 32];
     for embed in clips {
         let end = embed.end;
-        out.push_child(render(from..end, &ref_defs).key(format!("md-{from}")));
+        let key = format_index_key(b"md-", from, &mut key_buf);
+        out.push_child(render(from..end, &ref_defs).key(key));
         out.push_child(s.media_store().videos.view(s, p, session, row_key, &embed));
         from = end;
     }
     if has_visible_markdown(&src[from..], &ref_defs) {
-        out.push_child(render(from..src.len(), &ref_defs).key(format!("md-{from}")));
+        let key = format_index_key(b"md-", from, &mut key_buf);
+        out.push_child(render(from..src.len(), &ref_defs).key(key));
     }
     Some(out)
 }

@@ -128,8 +128,8 @@ pub(crate) enum WorkerCmd {
     LinkAt { col: u16, row: u16, reply: Sender<Option<String>> },
     /// The selection as HTML.
     SelectionHtml(Sender<Option<String>>),
-    /// Drop the scrollback, keeping the screen.
-    ClearScrollback,
+    /// Clear the visible primary screen (keeping the active prompt row) and scrollback.
+    ClearScreen,
     /// A stream's program wrote this.
     Output(Vec<u8>),
     /// A stream's program exited.
@@ -523,9 +523,9 @@ impl TerminalSession {
         None
     }
 
-    /// Drops the scrollback in this window's view, keeping the screen (ED 3).
-    pub fn clear_scrollback(&self) {
-        self.inbox.send(WorkerCmd::ClearScrollback);
+    /// Clears the visible primary screen (keeping the active prompt row) and scrollback.
+    pub fn clear_screen(&self) {
+        self.inbox.send(WorkerCmd::ClearScreen);
     }
 
     /// The selection as HTML, its colours inline.

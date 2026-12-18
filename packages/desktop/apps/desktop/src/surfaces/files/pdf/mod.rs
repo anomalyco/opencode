@@ -327,6 +327,9 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
 /// Handles an engine-initiated tab close for an inline PDF preview tab.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
+    if !is_pdf_tab(app, tab_id) {
+        return false;
+    }
     let Some((sid, path)) = app.kernel.slots.get_mut(&PDF_PREVIEWS).tab_to_file.remove(&tab_id) else {
         return false;
     };
@@ -488,7 +491,7 @@ pub fn close_preview(app: &mut App, sid: &str, path: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if is_empty(app) {
+        if app.kernel.slots.try_untracked(&PDF_PREVIEWS).is_none_or(|p| p.get(sid, path).is_none()) {
             return;
         }
         let Some(entry) = app.kernel.slots.get_mut(&PDF_PREVIEWS).remove(sid, path) else {

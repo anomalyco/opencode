@@ -16,7 +16,7 @@ use std::rc::Rc;
 use rune::{Live, ScrollPos, Tx};
 use rune_kit::diff::{DiffRowKind, DiffState, LineRef, Side};
 
-use index::{OverviewIndex, build_index, compute_key};
+use index::{CommentedLines, OverviewIndex, SavedCommentsVersion, build_index, compute_key};
 pub(crate) use view::build_rail;
 
 use super::state::DiffDocState;
@@ -427,17 +427,37 @@ impl DiffOverview {
         ));
     }
 
+    #[inline(never)]
+    fn ensure_index_inner(
+        &self,
+        doc: &DiffDocState,
+        saved_comments_version: Option<SavedCommentsVersion<'_>>,
+        commented_lines: Option<CommentedLines<'_>>,
+    ) {
+        let key = compute_key(doc, saved_comments_version);
+        if self.cache.borrow().as_ref().is_some_and(|c| c.key == key) {
+            return;
+        }
+        *self.cache.borrow_mut() = Some(build_index(doc, commented_lines, key));
+    }
+
+    #[inline]
     pub(super) fn ensure_index<S>(
         &self,
         s: &S,
         doc: &DiffDocState,
         notes: Option<&dyn LineNotes<S>>,
     ) {
-        let key = compute_key(s, doc, notes);
-        if self.cache.borrow().as_ref().is_some_and(|c| c.key == key) {
-            return;
+        match notes {
+            Some(n) => {
+                let mut version = |path: &str| n.saved_comments_version(s, path);
+                let mut lines = |path: &str| n.commented_lines(s, path);
+                let version: SavedCommentsVersion<'_> = &mut version;
+                let lines: CommentedLines<'_> = &mut lines;
+                self.ensure_index_inner(doc, Some(version), Some(lines));
+            }
+            None => self.ensure_index_inner(doc, None, None),
         }
-        *self.cache.borrow_mut() = Some(build_index(s, doc, notes, key));
     }
 
     /// Returns the exact painted `(thumb_top, thumb_h, overflows)` in track-local points for a

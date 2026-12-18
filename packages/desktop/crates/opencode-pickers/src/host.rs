@@ -16,6 +16,156 @@ use super::{ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Picke
 
 pub(super) use models::cmp_provider_rank;
 
+mod ops {
+    use opencode_kit::model::ModelRef;
+    use rune::{KeyEvent, TextEdit, Tx};
+
+    use super::PickerHost;
+    use crate::{
+        EffortFlyout, Kind, ModelHover, PickerItems, Pickers, Selection, hover, menu, presets,
+        workspace,
+    };
+
+    /// Dyn-compatible host boundary for outlined non-`El` helpers in `host`, `host::keys`, and
+    /// `host::selection`.
+    ///
+    /// Kept inside a private submodule so `host` and its children reference `ops::HostOps` without
+    /// bringing the trait into scope, avoiding `E0034` ambiguity with [`PickerHost`].
+    pub(super) trait HostOps: 'static {
+        fn pickers(&self) -> &Pickers;
+        fn pickers_mut(&mut self) -> &mut Pickers;
+        fn composer_edit_mut(&mut self) -> &mut TextEdit;
+        fn selection(&self) -> Selection;
+        fn picker_project_current(&self) -> String;
+        fn picker_items(&self) -> PickerItems;
+        fn picker_show_agent(&self) -> bool;
+        fn picker_scope(&self) -> String;
+        fn picker_draft(&self) -> bool;
+        fn picker_running(&self) -> Option<Selection>;
+        fn picker_fallback_model(&self) -> Option<ModelRef>;
+        fn picker_changed(&mut self, scope: &str);
+        fn commit_selection(&mut self, selected: Selection, kind: Kind);
+        fn picker_uses_drawer(&self, kind: Kind) -> bool;
+        fn picker_uses_presets(&self) -> bool;
+        fn picker_agent_enabled(&self) -> bool;
+        fn has_effort(&self) -> bool;
+        fn picker_active(&self) -> Option<String>;
+        fn step_effort(&mut self, key: &str, step: i64) -> bool;
+        fn toggle_favorite(&mut self, key: &str, by_pointer: bool);
+        fn apply_menu_effect(&mut self, effect: menu::Effect, tx: &mut Tx);
+        fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx);
+        fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx);
+        fn choose_picker_tx(&mut self, key: &str, tx: &mut Tx);
+        fn cycle_picker(&mut self, kind: Kind, backwards: bool, tx: &mut Tx);
+        fn picker_choose_project(&mut self, key: &str, tx: &mut Tx);
+        fn preset_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
+        fn header_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
+        fn flyout_event(&mut self, event: hover::machine::Event<'_>, tx: &mut Tx);
+        fn model_list_keyed(&mut self);
+        fn model_flyout_dismissed(&mut self, tx: &mut Tx);
+        fn choose_effort(&mut self, key: &str, effort: &str, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn HostOps> = None;
+
+    impl<S: PickerHost> HostOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn pickers_mut(&mut self) -> &mut Pickers { <S as PickerHost>::pickers_mut(self) }
+        fn composer_edit_mut(&mut self) -> &mut TextEdit { <S as PickerHost>::composer_edit_mut(self) }
+        fn selection(&self) -> Selection { <S as PickerHost>::selection(self) }
+        fn picker_project_current(&self) -> String { <S as PickerHost>::picker_project_current(self) }
+        fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
+        fn picker_show_agent(&self) -> bool { <S as PickerHost>::picker_show_agent(self) }
+        fn picker_scope(&self) -> String { <S as PickerHost>::picker_scope(self) }
+        fn picker_draft(&self) -> bool { <S as PickerHost>::picker_draft(self) }
+        fn picker_running(&self) -> Option<Selection> { <S as PickerHost>::picker_running(self) }
+        fn picker_fallback_model(&self) -> Option<ModelRef> { <S as PickerHost>::picker_fallback_model(self) }
+        fn picker_changed(&mut self, scope: &str) { <S as PickerHost>::picker_changed(self, scope); }
+        fn commit_selection(&mut self, selected: Selection, kind: Kind) { <S as PickerHost>::commit_selection(self, selected, kind); }
+        fn picker_uses_drawer(&self, kind: Kind) -> bool { <S as PickerHost>::picker_uses_drawer(self, kind) }
+        fn picker_uses_presets(&self) -> bool { <S as PickerHost>::picker_uses_presets(self) }
+        fn picker_agent_enabled(&self) -> bool { <S as PickerHost>::picker_agent_enabled(self) }
+        fn has_effort(&self) -> bool { <S as PickerHost>::has_effort(self) }
+        fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
+        fn step_effort(&mut self, key: &str, step: i64) -> bool { <S as PickerHost>::step_effort(self, key, step) }
+        fn toggle_favorite(&mut self, key: &str, by_pointer: bool) { <S as PickerHost>::toggle_favorite(self, key, by_pointer); }
+        fn apply_menu_effect(&mut self, effect: menu::Effect, tx: &mut Tx) { <S as PickerHost>::apply_menu_effect(self, effect, tx); }
+        fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) { <S as PickerHost>::open_picker_with(self, kind, gesture, tx); }
+        fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) { <S as PickerHost>::close_picker_with(self, reason, tx); }
+        fn choose_picker_tx(&mut self, key: &str, tx: &mut Tx) { <S as PickerHost>::choose_picker_tx(self, key, tx); }
+        fn cycle_picker(&mut self, kind: Kind, backwards: bool, tx: &mut Tx) { <S as PickerHost>::cycle_picker(self, kind, backwards, tx); }
+        fn picker_choose_project(&mut self, key: &str, tx: &mut Tx) { <S as PickerHost>::picker_choose_project(self, key, tx); }
+        fn preset_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { presets::keys::handle(self, ev, tx) }
+        fn header_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { workspace::header_menu_key(self, ev, tx) }
+        fn flyout_event(&mut self, event: hover::machine::Event<'_>, tx: &mut Tx) { <S as ModelHover>::flyout_event(self, event, tx); }
+        fn model_list_keyed(&mut self) { <S as ModelHover>::model_list_keyed(self); }
+        fn model_flyout_dismissed(&mut self, tx: &mut Tx) { <S as ModelHover>::model_flyout_dismissed(self, tx); }
+        fn choose_effort(&mut self, key: &str, effort: &str, tx: &mut Tx) { <S as EffortFlyout>::choose_effort(self, key, effort, tx); }
+    }
+}
+
+#[inline(never)]
+fn picker_current_ops(s: &dyn ops::HostOps, kind: Kind) -> String {
+    let sel = s.selection();
+    match kind {
+        Kind::Model => sel.model.key(),
+        Kind::Agent => sel.agent,
+        Kind::Effort => if sel.model.variant.is_empty() { "default".into() } else { sel.model.variant },
+        Kind::Speed => s.pickers().speed_of(&sel.model.key()).unwrap_or("standard").to_owned(),
+        Kind::Project => s.picker_project_current(),
+    }
+}
+
+/// Whether a model item is currently shown inside the narrow/mobile model picker drawer
+/// (which omits Favorites/Recent and hides models under collapsed providers while not searching).
+pub(super) fn drawer_item_visible(pk: &Pickers, item: &Item) -> bool {
+    if item.group == crate::FAVORITES || item.group == crate::RECENT {
+        return false;
+    }
+    !pk.search.text.trim().is_empty() || !pk.collapsed_providers.contains(&item.group)
+}
+
+#[inline(never)]
+fn picker_active_ops(s: &dyn ops::HostOps) -> Option<String> {
+    let items = s.picker_items();
+    let pk = s.pickers();
+    if pk.open() == Some(Kind::Model) {
+        if s.picker_uses_drawer(Kind::Model) {
+            pk.active.resolve(items.iter().filter(|i| drawer_item_visible(pk, i)).map(|i| i.key.as_str()))
+        } else {
+            pk.active.resolve(items.iter().map(|i| i.key.as_str()))
+        }
+    } else {
+        pk.menu.menu_active().filter(|k| items.iter().any(|i| i.key == *k)).map(str::to_owned)
+    }
+}
+
+#[inline(never)]
+fn apply_menu_effect_ops(s: &mut dyn ops::HostOps, effect: menu::Effect, tx: &mut Tx) {
+    match effect {
+        menu::Effect::None => {}
+        menu::Effect::FocusModelSearch => {
+            s.pickers_mut().search.focused = true;
+            s.composer_edit_mut().focused = false;
+        }
+        menu::Effect::Focus { key, ring, scroll_option } => {
+            s.composer_edit_mut().focused = false;
+            if let Some(opt) = scroll_option { tx.scroll_into_view_in("picker-scroll", format!("option-{opt}")); }
+            tx.focus(key, ring);
+        }
+        menu::Effect::ReturnTrigger { key, ring } => {
+            if key == Kind::Agent.key() && !s.picker_show_agent() {
+                s.composer_edit_mut().focused = true;
+            } else {
+                s.composer_edit_mut().focused = false;
+                tx.return_focus(key, ring);
+            }
+        }
+        menu::Effect::FocusComposer => s.composer_edit_mut().focused = true,
+        menu::Effect::LeaveFocus => s.composer_edit_mut().focused = false,
+    }
+}
+
 /// Host hooks for the agent, model and effort pickers. The provided methods are the pickers'
 /// behaviour; a host overrides only the hooks above them.
 pub trait PickerHost: Sized + 'static {
@@ -299,50 +449,19 @@ pub trait PickerHost: Sized + 'static {
         if let Some(id) = next { self.apply_selection_for(Kind::Speed, &id); }
     }
 
+    #[inline]
     fn picker_current(&self, kind: Kind) -> String {
-        let s = self.selection();
-        match kind {
-            Kind::Model => s.model.key(),
-            Kind::Agent => s.agent,
-            Kind::Effort => if s.model.variant.is_empty() { "default".into() } else { s.model.variant },
-            Kind::Speed => self.pickers().speed_of(&s.model.key()).unwrap_or("standard").to_owned(),
-            Kind::Project => self.picker_project_current(),
-        }
+        picker_current_ops(self, kind)
     }
 
+    #[inline]
     fn picker_active(&self) -> Option<String> {
-        let items = self.picker_items();
-        let pk = self.pickers();
-        if pk.open() == Some(Kind::Model) {
-            pk.active.resolve(items.iter().map(|i| i.key.as_str()))
-        } else {
-            pk.menu.menu_active().filter(|k| items.iter().any(|i| i.key == *k)).map(str::to_owned)
-        }
+        picker_active_ops(self)
     }
 
+    #[inline]
     fn apply_menu_effect(&mut self, effect: menu::Effect, tx: &mut Tx) {
-        match effect {
-            menu::Effect::None => {}
-            menu::Effect::FocusModelSearch => {
-                self.pickers_mut().search.focused = true;
-                self.composer_edit_mut().focused = false;
-            }
-            menu::Effect::Focus { key, ring, scroll_option } => {
-                self.composer_edit_mut().focused = false;
-                if let Some(opt) = scroll_option { tx.scroll_into_view_in("picker-scroll", format!("option-{opt}")); }
-                tx.focus(key, ring);
-            }
-            menu::Effect::ReturnTrigger { key, ring } => {
-                if key == Kind::Agent.key() && !self.picker_show_agent() {
-                    self.composer_edit_mut().focused = true;
-                } else {
-                    self.composer_edit_mut().focused = false;
-                    tx.return_focus(key, ring);
-                }
-            }
-            menu::Effect::FocusComposer => self.composer_edit_mut().focused = true,
-            menu::Effect::LeaveFocus => self.composer_edit_mut().focused = false,
-        }
+        apply_menu_effect_ops(self, effect, tx);
     }
 
     fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
@@ -373,6 +492,7 @@ pub trait PickerHost: Sized + 'static {
         pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
+        pk.collapsed_providers.clear();
         pk.hover = hover::Hover::fresh();
         pk.header_menu.close();
         if pk.open() == Some(Kind::Model) {
@@ -411,6 +531,7 @@ pub trait PickerHost: Sized + 'static {
         pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
+        pk.collapsed_providers.clear();
         pk.hover = hover::Hover::fresh();
         pk.header_menu.close();
         pk.active.clear();
@@ -427,6 +548,8 @@ pub trait PickerHost: Sized + 'static {
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
         let pk = self.pickers_mut();
         pk.provider_filter = None;
+        pk.collapsed_providers.clear();
+        pk.collapsed_providers.shrink_to(0);
         pk.clear_items_cache();
         let eff = menu::step(&mut pk.menu, menu::Event::Close(reason));
         pk.hover = hover::Hover::fresh();

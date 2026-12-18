@@ -46,10 +46,12 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | `features/settings` | `opencode-feature-settings` | Settings two-pane shell, preferences persistence, search index, and built-in settings pages |
 | `features/subagents` | `opencode-feature-subagents` | Running-work activity capsule, background shells state machine and output followers, and subagent reply bar |
 | `features/switcher` | `opencode-feature-switcher` | Command/file/session palette switcher, shared session search index, and project/worktree/branch switcher |
+| `features/tab-preview` | `opencode-feature-tab-preview` | Session-tab hover preview card, hover/scroll/floating state machines, tuning knobs, and native `PopupHost` bridge (with zero-sized `wasm32` stubs; `tab_preview.rs` and `adapter.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/terminal-surface` | `opencode-feature-terminal-surface` | Ghostty-VT terminal pane, workspace tabs, persistence, shell integration, inline rename, find, links, and paste guard |
 | `features/timeline-extras` | `opencode-feature-timeline-extras` | Agent todo pill/list, permission/question reply state machines, live subagent step rows, auto-accept, and timeline capture helpers |
 | `features/tips` | `opencode-feature-tips` | Paced one-time onboarding tip queue state machine and persistence |
 | `features/updater` | `opencode-feature-updater` | Release feed, verification, and platform update engine for macOS, Windows, and Linux (OS FFI unsafe allowlisted) |
+| `features/windows` | `opencode-feature-windows` | Window registry, placement/Wayland scale fitting, storage, legacy `wasm32` browser migration, closed-window reopen archiving, deferred persistence, close policy, shown-session queries, and taskbar state machine behind `WindowsHost` / `WindowsEnv` (`mod.rs`, `adapter*`, `life.rs`, `open.rs`, `peer*`, `settings_sync.rs`, `tear*`, and `tray.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/workspace-tools` | `opencode-feature-workspace-tools` | New-worktree branch picker, per-folder `rune` client MCP hub, Home session search, and local SQLite full-text message search |
 
 ### Tier 3: `crates/`

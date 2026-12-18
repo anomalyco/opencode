@@ -16,6 +16,7 @@
 
 use opencode_ui::inline::InlineSwap;
 use opencode_ui::roll::SLIDE;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{Edge, Effect, El, Reveal, SpringPair, Transition, row, text};
 
 use super::Step;
@@ -80,15 +81,16 @@ fn render_clause(
             // so their digits carry no `advance_in` or per-digit `clip_fade_linear` layers and
             // stay `PaintKeep`-reusable across idle frames. `child_exit(Transition::none())`
             // prevents settled `RollingText` wheel slots from ghost-fading over the static digit.
-            let num_key = format!("odo-{group_key}-{}", c.id);
             let num = if !animate {
-                text(num_str.to_owned())
-                    .key(num_key)
-                    .font(UI.features("\"tnum\""))
-                    .color(p.text)
-                    .transition(Transition::none())
-                    .child_exit(Transition::none())
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
+                    text(num_str.to_owned()).key(k)
+                })
+                .font(UI.features("\"tnum\""))
+                .color(p.text)
+                .transition(Transition::none())
+                .child_exit(Transition::none())
             } else {
+                let num_key = format!("odo-{group_key}-{}", c.id);
                 crate::odometer::odometer(num_key, num_str.to_owned(), count as f64, UI, p.text)
             };
             (Some(num), &c.text[num_end..])
@@ -99,7 +101,7 @@ fn render_clause(
         (None, c.text.as_str())
     };
 
-    let mut r = row().key(format!("c-{}", c.id)).center_y();
+    let mut r = with_prefixed_key("c-", &c.id, |k| row().key(k)).center_y();
     if animate {
         r = r.motion(SLIDE).animated_changes();
     }
@@ -111,15 +113,16 @@ fn render_clause(
         r = r.child(num);
     }
     if !noun_text.is_empty() {
-        let noun_key = format!("noun-{group_key}-{}", c.id);
         let noun = if !animate {
-            text(noun_text.to_owned())
-                .key(noun_key)
-                .font(UI)
-                .color(p.text)
-                .transition(Transition::none())
-                .child_exit(Transition::none())
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
+                text(noun_text.to_owned()).key(k)
+            })
+            .font(UI)
+            .color(p.text)
+            .transition(Transition::none())
+            .child_exit(Transition::none())
         } else {
+            let noun_key = format!("noun-{group_key}-{}", c.id);
             InlineSwap::new(noun_key, noun_text, UI, p.text)
                 .extend(true)
                 .build()
@@ -157,7 +160,9 @@ fn render_car(
     animate: bool,
 ) -> El {
     let car = slice.car;
-    let mut r = row().key(format!("car-{}", car.id)).gap(0.0).center_y();
+    let mut r = with_prefixed_key("car-", &car.id, |k| row().key(k))
+        .gap(0.0)
+        .center_y();
     if animate {
         r = r.animate_layout().animated_changes().motion(SLIDE);
     }
@@ -174,8 +179,7 @@ fn render_car(
     let pill_total = slice.chips + usize::from(slice.extra_chips > 0);
     for (i, ns) in car.chips.iter().take(slice.chips).enumerate() {
         r = r.child(
-            row()
-                .key(format!("chip-{ns}"))
+            with_prefixed_key("chip-", ns, |k| row().key(k))
                 .pr(if i + 1 < pill_total { 4.0 } else { 0.0 })
                 .center_y()
                 .child(crate::tools::codemode::namespace_chip(p, ns)),
@@ -468,15 +472,14 @@ fn build_used_words(p: &Pal, key: &str, l: &Label, animate: bool) -> El {
         (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted))
     };
     let count = |n: usize| {
-        let count_key = format!("odo-{key}-count");
         if !animate {
-            text(n.to_string())
-                .key(count_key)
+            with_stack_key_parts(&["odo-", key, "-count"], |k| text(n.to_string()).key(k))
                 .font(UI.features("\"tnum\""))
                 .color(p.text)
                 .transition(Transition::none())
                 .child_exit(Transition::none())
         } else {
+            let count_key = format!("odo-{key}-count");
             crate::odometer::odometer(count_key, n.to_string(), n as f64, UI, p.text)
         }
     };

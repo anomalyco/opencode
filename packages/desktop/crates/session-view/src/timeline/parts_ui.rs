@@ -285,11 +285,11 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
 }
 
 thread_local! {
-    static ABS_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+    static ABS_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
     /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
-    static SENT_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+    static SENT_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
 }
 
 pub(super) fn rest_trim() {

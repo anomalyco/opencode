@@ -3,16 +3,24 @@
 use opencode_ui::popover::{Nav, cycle, nav_tx};
 use rune::{Key, KeyEvent, Tx};
 
-use super::PickerHost;
-use crate::{ADD_PROJECT_KEY, EffortFlyout, Kind, ModelHover, hover, menu, presets, workspace};
+use super::{PickerHost, ops};
+use crate::{ADD_PROJECT_KEY, Kind, hover, menu};
 
+#[inline]
 pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    picker_keys_ops(s, ev, tx)
+}
+
+#[inline(never)]
+fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {
         if open == Kind::Model && s.picker_uses_presets() {
-            return presets::keys::handle(s, ev, tx);
+            return s.preset_key(ev, tx);
         }
-        if open == Kind::Model && workspace::header_menu_key(s, ev, tx) { return true; }
-        if open == Kind::Model && flyout_key(s, ev, tx) { return true; }
+        if open == Kind::Model && s.header_menu_key(ev, tx) { return true; }
+        let in_drawer = open == Kind::Model && s.picker_uses_drawer(Kind::Model);
+        // The narrow/mobile drawer never renders the effort flyout.
+        if open == Kind::Model && !in_drawer && flyout_key(s, ev, tx) { return true; }
         let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
         match nav_tx(ev, tx) {
             Some(Nav::Close) => s.close_picker_with(menu::CloseReason::Escape, tx),
@@ -24,13 +32,26 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
                 let items = s.picker_items();
                 if !items.is_empty() {
                     if open == Kind::Model {
-                        let active = s.picker_active();
-                        let at = items.iter().position(|i| Some(&i.key) == active.as_ref());
-                        let key = items[cycle(items.len(), at, step)].key.clone();
-                        s.flyout_event(hover::machine::Event::Highlight { id: &key, option: None }, tx);
-                        s.pickers_mut().hover.navigated = true;
-                        tx.scroll_into_view_in("picker-scroll", format!("option-{key}"));
-                        s.pickers_mut().activate(key);
+                        let visible: Vec<&str> = {
+                            let pk = s.pickers();
+                            items
+                                .iter()
+                                .filter(|i| !in_drawer || super::drawer_item_visible(pk, i))
+                                .map(|i| i.key.as_str())
+                                .collect()
+                        };
+                        if !visible.is_empty() {
+                            let active = s.picker_active();
+                            let at = visible.iter().position(|k| Some(*k) == active.as_deref());
+                            let key = visible[cycle(visible.len(), at, step)].to_owned();
+                            if !in_drawer {
+                                s.flyout_event(hover::machine::Event::Highlight { id: &key, option: None }, tx);
+                            }
+                            s.pickers_mut().hover.navigated = true;
+                            let scroller = if in_drawer { "picker-drawer-scroll" } else { "picker-scroll" };
+                            tx.scroll_into_view_in(scroller, format!("option-{key}"));
+                            s.pickers_mut().activate(key);
+                        }
                     } else {
                         let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
                         let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Step { step, items: &keys });
@@ -57,7 +78,7 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
             // As in Desktop's list: ← → change the lit model's effort, or while searching edit
             // the query until the arrows have moved through the results (`select-dialog.tsx:897-908`).
             None if matches!(ev.key, Key::Left | Key::Right) && ev.mods == Default::default()
-                && open == Kind::Model && (s.pickers().search.text.is_empty() || s.pickers().hover.navigated) => {
+                && open == Kind::Model && !in_drawer && (s.pickers().search.text.is_empty() || s.pickers().hover.navigated) => {
                 let Some(key) = s.picker_active() else { return false };
                 // Right to left, ← is forward (`select-dialog.tsx:904`).
                 let step = match (ev.key == Key::Right, opencode_i18n::direction()) {
@@ -103,7 +124,8 @@ pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
     false
 }
 
-fn flyout_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
     let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };

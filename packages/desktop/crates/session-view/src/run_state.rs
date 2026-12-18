@@ -146,58 +146,94 @@ pub fn open_retry<'a>(t: &'a Transcript, revert: Option<&str>) -> Option<&'a Ret
 /// [`TimelineHost::run_state`] from what any host knows: whether the session is live and
 /// stopped, and its transcript. A running session's activity is the one its status line shows,
 /// held steady over a quick back-and-forth (`working::Steady`).
+#[inline]
 pub fn derive<S: TimelineHost>(s: &S, session: &str) -> SessionRunState {
     match derive_raw(s, session) {
         SessionRunState::Running(raw) => {
             let detail = s.timeline_detail();
-            let separate = detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
-            let holds = s.working_state().steady.borrow().holds_thinking(session, raw, separate);
-            let thought_folded = holds && thought_folded_in_group(s, session, &detail);
-            SessionRunState::Running(s.working_state().steady.borrow().read(session, raw, separate, thought_folded))
+            derive_steady(session, raw, &detail, s.working_state(), &|| thought_folded_in_group(s, session, &detail))
         }
         run => run,
     }
 }
 
+#[inline(never)]
+fn derive_steady(
+    session: &str,
+    raw: LiveActivity,
+    detail: &crate::detail::Detail,
+    working: &crate::working::Working,
+    is_thought_folded: &dyn Fn() -> bool,
+) -> SessionRunState {
+    let separate = detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
+    let holds = working.steady.borrow().holds_thinking(session, raw, separate);
+    let thought_folded = holds && is_thought_folded();
+    SessionRunState::Running(working.steady.borrow().read(session, raw, separate, thought_folded))
+}
+
 /// Whether the active unended run's latest thought folded into a mixed activity group
 /// (`Explored ...`) rather than settling onto its own visible `Thought` row (`turns::view::group`).
+#[inline]
 pub(crate) fn thought_folded_in_group<S: TimelineHost>(s: &S, session: &str, detail: &crate::detail::Detail) -> bool {
-    use crate::detail::{Category, Placement, notice_placement};
-    use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
-    use opencode_kit::model::NoticeKind;
-    if detail.placement(Category::Thinking) != Placement::Grouped || s.session_revert(session).is_some() {
+    if detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped
+        || s.session_revert(session).is_some()
+    {
         return false;
     }
     let executing = s.is_session_executing(session);
     s.with_transcript(session, |t| {
-        let start = t.messages.iter().enumerate().rposition(|(i, m)| match m {
-            Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => true,
-            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => s.turn_diffs() && t.messages[..i].iter().rev()
-                .take_while(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))
-                .any(|m| matches!(m, Message::Assistant(a) if !a.changed().is_empty())),
-            Message::Notice(n) => !crate::timeline::echoes_user_shell(n, &t.messages) && !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
-            Message::Assistant(_) => aborted(m) && matches!(t.messages.get(i + 1), Some(Message::Assistant(_))),
-        }).map_or(0, |i| i + 1);
-        let turn = &t.messages[start..];
-        if !turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Reasoning { .. })))) {
-            return false;
-        }
-        let entries = crate::timeline::entries_in(&t.messages, turn, detail);
-        let live = entries.iter().rev().find_map(|e| match e {
-            Entry::Step(a) => Some(!step_halted(a) && (a.completed.is_none() || executing)),
-            Entry::Idle => Some(false),
-            Entry::Notice(_) | Entry::Skip => None,
-        }).unwrap_or(false);
-        let blocks = fold_with_flags((session, start), &entries, live, detail, s.full_codemode(session), s.flatten_code_mode());
-        blocks.iter().rev().find_map(|b| match b {
-            Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
-            Block::Thought { .. } => Some(false),
-            _ => None,
-        }).unwrap_or(true)
+        thought_folded_in_transcript(
+            session,
+            t,
+            detail,
+            executing,
+            &|| s.turn_diffs(),
+            &|| (s.full_codemode(session), s.flatten_code_mode()),
+        )
     }) == Some(true)
 }
 
+#[inline(never)]
+fn thought_folded_in_transcript(
+    session: &str,
+    t: &Transcript,
+    detail: &crate::detail::Detail,
+    executing: bool,
+    turn_diffs: &dyn Fn() -> bool,
+    code_mode: &dyn Fn() -> (bool, bool),
+) -> bool {
+    use crate::detail::{Placement, notice_placement};
+    use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
+    use opencode_kit::model::NoticeKind;
+    let start = t.messages.iter().enumerate().rposition(|(i, m)| match m {
+        Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => true,
+        Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => turn_diffs() && t.messages[..i].iter().rev()
+            .take_while(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))
+            .any(|m| matches!(m, Message::Assistant(a) if !a.changed().is_empty())),
+        Message::Notice(n) => !crate::timeline::echoes_user_shell(n, &t.messages) && !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
+        Message::Assistant(_) => aborted(m) && matches!(t.messages.get(i + 1), Some(Message::Assistant(_))),
+    }).map_or(0, |i| i + 1);
+    let turn = &t.messages[start..];
+    if !turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Reasoning { .. })))) {
+        return false;
+    }
+    let entries = crate::timeline::entries_in(&t.messages, turn, detail);
+    let live = entries.iter().rev().find_map(|e| match e {
+        Entry::Step(a) => Some(!step_halted(a) && (a.completed.is_none() || executing)),
+        Entry::Idle => Some(false),
+        Entry::Notice(_) | Entry::Skip => None,
+    }).unwrap_or(false);
+    let (full_codemode, flatten_code_mode) = code_mode();
+    let blocks = fold_with_flags((session, start), &entries, live, detail, full_codemode, flatten_code_mode);
+    blocks.iter().rev().find_map(|b| match b {
+        Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
+        Block::Thought { .. } => Some(false),
+        _ => None,
+    }).unwrap_or(true)
+}
+
 /// [`derive`] as the run reads this instant, before the status line holds it steady.
+#[inline]
 pub fn derive_raw<S: TimelineHost>(s: &S, session: &str) -> SessionRunState {
     // A stop on record wins over a run the server still reports: what it sends about the run
     // until it confirms changes nothing in the tail. A new run or prompt forgets the stop.
@@ -208,14 +244,21 @@ pub fn derive_raw<S: TimelineHost>(s: &S, session: &str) -> SessionRunState {
         return SessionRunState::Running(activity(s, session));
     }
     let revert = s.session_revert(session);
-    let stopped = s.with_transcript(session, |t| {
-        let visible = &t.messages[..t.visible_len(revert)];
-        visible.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(aborted)
-    });
-    if stopped == Some(true) { SessionRunState::Interrupted } else { SessionRunState::Idle }
+    if s.with_transcript(session, |t| trailing_aborted(t, revert)) == Some(true) {
+        SessionRunState::Interrupted
+    } else {
+        SessionRunState::Idle
+    }
+}
+
+#[inline(never)]
+fn trailing_aborted(t: &Transcript, revert: Option<&str>) -> bool {
+    let visible = &t.messages[..t.visible_len(revert)];
+    visible.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(aborted)
 }
 
 /// What a live session's turn is doing.
+#[inline]
 fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
     if let Some(words) = s.working_label_for(session) {
         return LiveActivity::Preparing(words);
@@ -223,24 +266,31 @@ fn activity<S: TimelineHost>(s: &S, session: &str) -> LiveActivity {
     if let Some(w) = s.session_waiting(session) {
         return LiveActivity::WaitingUser(w);
     }
+    let thinking = || crate::working::thinking(s, session);
+    let executing = || s.is_session_executing(session);
     s.with_transcript(session, |t| {
-        step_activity(s, session, current_step(t, s.session_revert(session)).map(|(_, a)| a))
-    }).unwrap_or_else(|| step_activity(s, session, None))
+        step_activity_in(current_step(t, s.session_revert(session)).map(|(_, a)| a), &thinking, &executing)
+    }).unwrap_or_else(|| step_activity_in(None, &thinking, &executing))
 }
 
-fn step_activity<S: TimelineHost>(s: &S, session: &str, current: Option<&Assistant>) -> LiveActivity {
+#[inline(never)]
+fn step_activity_in(
+    current: Option<&Assistant>,
+    thinking: &dyn Fn() -> bool,
+    executing: &dyn Fn() -> bool,
+) -> LiveActivity {
     // Rate-limit / provider retries beat Thinking so a reasoning step waiting to retry always
     // shows its countdown beside Working.
     if current.and_then(Assistant::retry).is_some() {
         return LiveActivity::Retrying;
     }
-    if crate::working::thinking(s, session) {
+    if thinking() {
         return LiveActivity::Thinking;
     }
     // The call the turn's last step ends on while it runs, and how many foreground subagents
     // run there: a foreground subagent holds its turn as a shell command does. A subagent
     // launched with `background: true` returns at once and never holds it.
-    if !s.is_session_executing(session) { return LiveActivity::Working; }
+    if !executing() { return LiveActivity::Working; }
     let step = current.and_then(|a| {
         // Match `timelineStatus` (`packages/session-ui/src/timeline-next/status.ts:31-38`, `opencode#67350`):
         // report `WaitingShell` if any active tool part is a shell or a running `execute` with an active inner shell.

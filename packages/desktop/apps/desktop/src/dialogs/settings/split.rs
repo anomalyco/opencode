@@ -471,9 +471,10 @@ pub(crate) fn reveal_setting(s: &mut App, entry: search::Entry, tx: &mut Tx) {
 fn cancel_pending_and_close_screen(s: &mut App) {
     on_screen_closed_direct(s);
     if s.window.is_settings() { return; }
-    let was_open = s.settings_open();
-    s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(false);
-    if was_open { AppOverlays::on_overlay_closed(s, OVERLAY_ID); }
+    if s.settings_open() {
+        s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(false);
+        AppOverlays::on_overlay_closed(s, OVERLAY_ID);
+    }
 }
 
 pub(crate) fn close_app(s: &mut App) {

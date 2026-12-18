@@ -443,9 +443,9 @@ impl TabSession {
         }
     }
 
-    pub fn clear_scrollback(&self) {
+    pub fn clear_screen(&self) {
         if let Self::Attached(s) = self {
-            s.clear_scrollback();
+            s.clear_screen();
         }
     }
 

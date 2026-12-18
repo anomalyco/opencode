@@ -15,21 +15,21 @@ const UNPOLLED_GAP_THRESHOLD: u64 = 2;
 
 /// Window obstruction bitflags (`OCCLUDED`, `HIDDEN`, `MINIMIZED`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Obstruction(u8);
+pub struct Obstruction(u8);
 
 impl Obstruction {
-    pub(super) const NONE: Self = Self(0);
-    pub(super) const OCCLUDED: u8 = 1;
-    pub(super) const HIDDEN: u8 = 2;
-    pub(super) const MINIMIZED: u8 = 4;
+    const NONE: Self = Self(0);
+    pub const OCCLUDED: u8 = 1;
+    pub const HIDDEN: u8 = 2;
+    pub const MINIMIZED: u8 = 4;
 
     #[inline]
-    pub(super) const fn is_empty(self) -> bool {
+    const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     #[inline]
-    pub(super) const fn with(self, flag: u8, active: bool) -> Self {
+    const fn with(self, flag: u8, active: bool) -> Self {
         Self(if active { self.0 | flag } else { self.0 & !flag })
     }
 }
@@ -37,20 +37,20 @@ impl Obstruction {
 /// Separate screen-lock and console-session-inactivity bitflags so `SessionActive` can never
 /// release held alerts while `ScreenLocked` is still active (and vice versa).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct LockMask(u8);
+pub struct LockMask(u8);
 
 impl LockMask {
-    pub(super) const NONE: Self = Self(0);
-    pub(super) const SCREEN_LOCKED: u8 = 1;
-    pub(super) const SESSION_INACTIVE: u8 = 2;
+    const NONE: Self = Self(0);
+    pub const SCREEN_LOCKED: u8 = 1;
+    pub const SESSION_INACTIVE: u8 = 2;
 
     #[inline]
-    pub(super) const fn is_empty(self) -> bool {
+    const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     #[inline]
-    pub(super) const fn with(self, flag: u8, active: bool) -> Self {
+    const fn with(self, flag: u8, active: bool) -> Self {
         Self(if active { self.0 | flag } else { self.0 & !flag })
     }
 }
@@ -148,11 +148,11 @@ enum ServerSync<B> {
 
 /// Highest-priority reconciled sound clip queued for end-of-tick flush.
 #[derive(Default)]
-enum PendingSound {
+enum PendingSound<P> {
     #[default]
     Quiet,
     Queued {
-        prio: crate::sounds::ResyncSoundPriority,
+        prio: P,
         clip: String,
     },
 }
@@ -166,13 +166,13 @@ enum TimeoutWake {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::session::events::incoming) enum PollAction {
+pub enum PollAction {
     Normal,
     SkipHeard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PowerKind {
+pub enum PowerKind {
     WillSleep,
     DidWake,
     Lock { flag: u8, active: bool },
@@ -180,14 +180,14 @@ pub(super) enum PowerKind {
 
 /// Clock-free backlog probe for one server on obstruction/lock resume.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ResumeProbe {
-    pub(super) server: ServerKey,
-    pub(super) shared_unpolled: u64,
-    pub(super) member_unpolled: u64,
-    pub(super) phase_busy: bool,
+pub struct ResumeProbe {
+    pub server: ServerKey,
+    pub shared_unpolled: u64,
+    pub member_unpolled: u64,
+    pub phase_busy: bool,
 }
 
-pub(super) enum Event<B> {
+pub enum Event<B, P> {
     BootSynced {
         server: ServerKey,
     },
@@ -200,7 +200,7 @@ pub(super) enum Event<B> {
         wall_ms: i64,
     },
     SoundQueued {
-        prio: crate::sounds::ResyncSoundPriority,
+        prio: P,
         clip: String,
     },
     FlushSound,
@@ -252,7 +252,7 @@ pub(super) enum Event<B> {
     },
 }
 
-pub(super) enum Effect<B> {
+pub enum Effect<B> {
     ArmAllBaselines,
     SuspendAllForSleep,
     WakeNativeStreams,
@@ -277,15 +277,15 @@ pub(super) enum Effect<B> {
 }
 
 /// Private-field catch-up state; all mutations flow exclusively through [`step`].
-pub(in crate::session::events::incoming) struct State<B> {
+pub struct State<B, P> {
     mode: Mode,
     ever_synced: HashSet<ServerKey>,
     servers: HashMap<ServerKey, ServerSync<B>>,
-    pending_sound: PendingSound,
+    pending_sound: PendingSound<P>,
     timeout_wake: TimeoutWake,
 }
 
-impl<B> Default for State<B> {
+impl<B, P> Default for State<B, P> {
     fn default() -> Self {
         Self {
             mode: Mode::default(),
@@ -297,9 +297,9 @@ impl<B> Default for State<B> {
     }
 }
 
-impl<B> State<B> {
+impl<B, P> State<B, P> {
     #[inline]
-    pub(in crate::session::events::incoming) fn needs_poll(&self) -> bool {
+    pub fn needs_poll(&self) -> bool {
         matches!(self.mode, Mode::Sleeping { .. })
             || !matches!(self.pending_sound, PendingSound::Quiet)
             || !matches!(self.timeout_wake, TimeoutWake::Idle)
@@ -307,12 +307,12 @@ impl<B> State<B> {
     }
 
     #[inline]
-    pub(super) fn is_sleeping(&self) -> bool {
+    pub fn is_sleeping(&self) -> bool {
         matches!(self.mode, Mode::Sleeping { .. })
     }
 
     #[inline]
-    pub(super) fn alerts_held(&self, server: &ServerKey) -> bool {
+    pub fn alerts_held(&self, server: &ServerKey) -> bool {
         matches!(self.mode, Mode::Locked { .. } | Mode::Sleeping { .. })
             || matches!(
                 self.servers.get(server),
@@ -321,27 +321,27 @@ impl<B> State<B> {
     }
 
     #[inline]
-    pub(super) fn is_ever_synced(&self, server: &ServerKey) -> bool {
+    pub fn is_ever_synced(&self, server: &ServerKey) -> bool {
         self.ever_synced.contains(server)
     }
 
     #[inline]
-    pub(super) fn is_resyncing(&self, server: &ServerKey) -> bool {
+    pub fn is_resyncing(&self, server: &ServerKey) -> bool {
         matches!(self.servers.get(server), Some(ServerSync::Resyncing { .. }))
     }
 
     #[inline]
-    pub(super) fn has_server_entry(&self, server: &ServerKey) -> bool {
+    pub fn has_server_entry(&self, server: &ServerKey) -> bool {
         self.servers.contains_key(server)
     }
 
     #[inline]
-    pub(super) fn would_resume_from_obstruction(&self, flag: u8, active: bool) -> bool {
+    pub fn would_resume_from_obstruction(&self, flag: u8, active: bool) -> bool {
         matches!(self.mode, Mode::Obstructed { obstruction, .. } if obstruction.with(flag, active).is_empty())
     }
 
     #[inline]
-    pub(super) fn would_unlock(&self, kind: PowerKind) -> bool {
+    pub fn would_unlock(&self, kind: PowerKind) -> bool {
         matches!(
             (self.mode, kind),
             (Mode::Locked { locks, .. }, PowerKind::Lock { flag, active: false })
@@ -351,7 +351,7 @@ impl<B> State<B> {
 
     /// True when an idle active-server poll should sample `wall_ms` against `ClockAnchor`.
     #[inline]
-    pub(super) fn needs_clock_sample(&self, mono_secs: f64) -> bool {
+    pub fn needs_clock_sample(&self, mono_secs: f64) -> bool {
         match self.mode {
             Mode::Live { clock } | Mode::Obstructed { clock, .. } => match clock {
                 ClockAnchor::Unseeded => true,
@@ -363,7 +363,7 @@ impl<B> State<B> {
 
     /// Pure read-only check whether `(mono_secs, wall_ms)` crosses `WALL_JUMP_MS`.
     #[inline]
-    pub(super) fn clock_would_jump(&self, mono_secs: f64, wall_ms: i64) -> bool {
+    pub fn clock_would_jump(&self, mono_secs: f64, wall_ms: i64) -> bool {
         match self.mode {
             Mode::Live { clock } | Mode::Obstructed { clock, .. } => clock.jumped(mono_secs, wall_ms),
             Mode::Locked { .. } | Mode::Sleeping { .. } => false,
@@ -371,7 +371,7 @@ impl<B> State<B> {
     }
 }
 
-fn sync_timeout_wake<B>(state: &mut State<B>, effects: &mut Vec<Effect<B>>, now: rune::time::Instant) {
+fn sync_timeout_wake<B, P>(state: &mut State<B, P>, effects: &mut Vec<Effect<B>>, now: rune::time::Instant) {
     let want_due = if matches!(state.mode, Mode::Sleeping { .. }) {
         None
     } else {
@@ -398,7 +398,7 @@ fn sync_timeout_wake<B>(state: &mut State<B>, effects: &mut Vec<Effect<B>>, now:
     }
 }
 
-fn settle_server<B>(state: &mut State<B>, server: &ServerKey, effects: &mut Vec<Effect<B>>, now: rune::time::Instant) {
+fn settle_server<B, P>(state: &mut State<B, P>, server: &ServerKey, effects: &mut Vec<Effect<B>>, now: rune::time::Instant) {
     let Some(entry) = state.servers.remove(server) else { return };
     match entry {
         ServerSync::Resyncing { baseline, pending_min_epoch, .. } => {
@@ -424,7 +424,7 @@ fn settle_server<B>(state: &mut State<B>, server: &ServerKey, effects: &mut Vec<
 
 /// Drops `ServerSync::Armed` baselines captured while alerts were NOT held (e.g. `Obstructed`),
 /// preserving any in-flight `Resyncing` or `SettledWhileLocked` entries whose alerts were held.
-fn drop_unheld_armed_baselines<B>(state: &mut State<B>, effects: &mut Vec<Effect<B>>) {
+fn drop_unheld_armed_baselines<B, P>(state: &mut State<B, P>, effects: &mut Vec<Effect<B>>) {
     let armed_keys: Vec<ServerKey> = state
         .servers
         .iter()
@@ -437,7 +437,7 @@ fn drop_unheld_armed_baselines<B>(state: &mut State<B>, effects: &mut Vec<Effect
     }
 }
 
-fn convert_all_to_armed<B>(state: &mut State<B>) {
+fn convert_all_to_armed<B, P>(state: &mut State<B, P>) {
     let entries = std::mem::take(&mut state.servers);
     for (key, sync) in entries {
         let baseline = match sync {
@@ -450,7 +450,7 @@ fn convert_all_to_armed<B>(state: &mut State<B>) {
 }
 
 /// Pure transition function advancing [`State`] on one [`Event`] and returning all [`Effect`]s.
-pub(super) fn step<B>(state: &mut State<B>, event: Event<B>) -> Vec<Effect<B>> {
+pub fn step<B, P: Copy + Ord>(state: &mut State<B, P>, event: Event<B, P>) -> Vec<Effect<B>> {
     let mut effects = Vec::new();
     match event {
         Event::BootSynced { server } => {

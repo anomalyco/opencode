@@ -36,11 +36,11 @@ pub(crate) fn any_other_window_page_work_in_flight(_exclude_id: &str) -> bool {
 mod native {
     use std::cell::RefCell;
 
+    use opencode_feature_windows::host::ShownContent;
+    use opencode_feature_windows::{registry, shown};
     use opencode_kit::servers::ServerKey;
     use rune::Tracked;
 
-    use super::super::super::host::ShownContent;
-    use super::super::super::{registry, shown};
     use crate::App;
     use crate::servers::runtime::{self, ShownStamp};
     use crate::session_pages::CacheRef;

@@ -11,6 +11,7 @@ use opencode_kit::path;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets;
 use rune::{Align, Color, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
@@ -150,7 +151,7 @@ fn project_list<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str
     let alone = projects.len() == 1;
     let n = projects.len();
     let mut list = col()
-        .key(key.to_owned())
+        .key(key)
         .role("list")
         .w_full()
         .radius(8.0)
@@ -158,17 +159,17 @@ fn project_list<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str
         .box_shadow(Pal::ring_in(p.border_muted))
         .clip_rounded(8.0);
     for (i, x) in projects.iter().enumerate() {
-        let target = format!("project-{}", x.directory);
         let card = card(s, p, x, others, alone);
-        let shell = col()
-            .key(format!("setting-{target}"))
+        let shell = with_prefixed_key("setting-project-", &x.directory, |k| col().key(k))
             .w_full()
             .px(if alone { 0.0 } else { 4.0 })
             .py(if alone { 0.0 } else { 4.0 })
             .child(card)
             // `.settings-project-row-shell` (`margin-inline: 4px`) + `::after { inset-inline: 12px }` = 16 pt from card edge.
             .children((i + 1 < n).then(|| el().pin(Some(16.0), None, Some(16.0), Some(0.0)).h(0.5).fill(p.border)));
-        list = list.child(super::revealable(s, p, &target, 0.0, shell));
+        list = list.child(with_prefixed_key("project-", &x.directory, |target| {
+            super::revealable(s, p, target, 0.0, shell)
+        }));
     }
     list
 }
@@ -176,12 +177,10 @@ fn project_list<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str
 /// `SettingsProjectRow`: the project's avatar and name, which open its own pages, and its menu.
 fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project, _other: bool, alone: bool) -> El {
     let label = name(x);
-    let menu_key = format!("settings-project-menu-{}", x.directory);
-    let menu_open = s.popup().open_at(&menu_key);
+    let menu_open = with_prefixed_key("settings-project-menu-", &x.directory, |k| s.popup().open_at(k));
     let st = &s.settings_pages().project;
     let renaming = st.renaming.as_deref() == Some(x.directory.as_str());
-    let card = row()
-        .key(format!("settings-project-{}", x.directory))
+    let card = with_prefixed_key("settings-project-", &x.directory, |k| row().key(k))
         .role("listitem")
         .label(label.clone())
         .w_full()
@@ -229,7 +228,10 @@ fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, x: &Project, _oth
         .on_press(move |s: &mut H, tx: &mut Tx| open_project_general(s, &dir, tx))
         .child(SettingsHost::project_badge(s, p, Some(x), &label))
         .child(text(label).font(NAME).color(p.text).truncate());
-    card.child(open).child(rune::spacer()).child(super::project::options_with(s, p, x, &menu_key, 20.0, true))
+    let menu = with_prefixed_key("settings-project-menu-", &x.directory, |k| {
+        super::project::options_with(s, p, x, k, 20.0, true)
+    });
+    card.child(open).child(rune::spacer()).child(menu)
 }
 
 /// A row's field lost focus: the rename is dropped, as a click away drops Desktop's.

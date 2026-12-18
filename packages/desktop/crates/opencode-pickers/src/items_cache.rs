@@ -315,6 +315,12 @@ impl Pickers {
                 total = total.saturating_add(k.capacity());
             }
         }
+        total = total.saturating_add(
+            s.collapsed_providers.capacity().saturating_mul(size_of::<String>() + 1),
+        );
+        for k in &s.collapsed_providers {
+            total = total.saturating_add(k.capacity());
+        }
         if let Ok(cache) = s.items_cache.0.try_borrow()
             && let Some(entry) = cache.as_ref()
         {

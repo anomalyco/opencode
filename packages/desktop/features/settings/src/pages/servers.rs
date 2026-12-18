@@ -336,14 +336,21 @@ fn servers_single_sections(p: &Pal, conn_row: El, pref_rows: Option<Vec<El>>) ->
 #[inline(never)]
 fn servers_multi_card(s: &dyn SettingsHost, p: &Pal, server: &Server, ready: bool, row: El) -> El {
     let selected = &s.settings_pages().server.key;
-    let row = if ready {
-        let target = |id: &str| if server.key == *selected { id.to_owned() } else { format!("{id}:{}", server.key) };
-        let lit = crate::search::reveal_of(s, &target("settings-shell")).or_else(|| crate::search::reveal_of(s, &target("settings-compaction")));
-        super::revealed(p, lit, 20.0, row)
-    } else {
+    let reveal = |target: &str| crate::search::reveal_of(s, target);
+    let row = if !ready {
         row
+    } else if server.key == *selected {
+        super::revealed(p, reveal("settings-shell").or_else(|| reveal("settings-compaction")), 20.0, row)
+    } else {
+        let key = server.key.as_str();
+        let lit = with_prefixed_key("settings-shell:", key, reveal).or_else(|| with_prefixed_key("settings-compaction:", key, reveal));
+        super::revealed(p, lit, 20.0, row)
     };
-    col().key(format!("settings-server-{}", server.key)).role("region").label(server.name.clone()).w_full().child(card(p, vec![row]))
+    with_prefixed_key("settings-server-", server.key.as_str(), |k| col().key(k))
+        .role("region")
+        .label(server.name.clone())
+        .w_full()
+        .child(card(p, vec![row]))
 }
 
 #[inline(never)]
@@ -385,8 +392,9 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 fn shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server) -> El {
     let st = s.settings_pages().servers.shells.get(&server.key).cloned().unwrap_or_default();
     let key = server.key.clone();
-    let anchor = format!("settings-shell-select-{}", server.key);
-    let control = select_cb(s, p, &anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value));
+    let control = with_prefixed_key("settings-shell-select-", server.key.as_str(), |anchor| {
+        select_cb(s, p, anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value))
+    });
     setting(p, "settings-shell", t!("settings.general.row.shell.title"), t!("settings.general.row.shell.description"), control)
 }
 
@@ -395,12 +403,13 @@ fn compaction_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server:
     let opts = compaction::options(&current);
     let labels = opts.iter().map(|b| (b.id(), b.label())).collect();
     let key = server.key.clone();
-    let anchor = format!("settings-compaction-select-{}", server.key);
     let title = t!("rune.settings.server.row.compaction.title");
-    let control = select_cb(s, p, &anchor, title, labels, &current.id(), move |s, id, _| {
-        if let Some(value) = opts.iter().find(|b| b.id() == id) {
-            set_compaction(s, &key, value.clone());
-        }
+    let control = with_prefixed_key("settings-compaction-select-", server.key.as_str(), |anchor| {
+        select_cb(s, p, anchor, title, labels, &current.id(), move |s, id, _| {
+            if let Some(value) = opts.iter().find(|b| b.id() == id) {
+                set_compaction(s, &key, value.clone());
+            }
+        })
     });
     setting(p, "settings-compaction", title, t!("rune.settings.server.row.compaction.description"), control)
 }
@@ -429,12 +438,12 @@ fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
 fn plugin_server_row_wrap(s: &dyn SettingsHost, p: &Pal, server_key: &ServerKey, rec_name: &str, hidden: bool) -> El {
     let drawn = s.plugin_server_row(p, server_key.as_str()).unwrap_or_else(|| text(rec_name.to_owned()).font(BODY_MED.lh(16.0)).color(p.text));
     let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
-    col().key(format!("settings-server-row-{server_key}")).w_full().py(20.0).child(drawn)
+    with_prefixed_key("settings-server-row-", server_key.as_str(), |k| col().key(k)).w_full().py(20.0).child(drawn)
 }
 
 #[inline(never)]
 fn http_server_row_wrap(server_key: &ServerKey, inner: El) -> El {
-    col().key(format!("settings-server-row-{server_key}")).w_full().py(20.0).child(inner)
+    with_prefixed_key("settings-server-row-", server_key.as_str(), |k| col().key(k)).w_full().py(20.0).child(inner)
 }
 
 fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, prefs_menu: bool) -> El {
@@ -693,11 +702,11 @@ fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSe
     let dots = server_dots::<H>(p, anchor, server_key, Some(server.url.clone()), prefs_key, open);
     let authenticate = is_unauthorized(health).then(|| {
         let url = server.url.clone();
-        widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)
+        let btn = widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
             .on_press(move |s: &mut H, tx: &mut Tx| open_edit_http(s, &url, tx))
-            .build(&kit(p))
-            .key(format!("settings-server-authenticate-{}", server.url))
+            .build(&kit(p));
+        with_prefixed_key("settings-server-authenticate-", &server.url, |k| btn.key(k))
     });
     http_row_frame(p, server, health, hidden, authenticate, dots)
 }
