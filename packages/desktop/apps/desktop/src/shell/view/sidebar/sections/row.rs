@@ -163,7 +163,7 @@ fn touch_action_cap(sidebar_w: f32, gutter_w: f32, has_avatar: bool, max_actions
 
 /// Coarse `(with_avatar, without_avatar)` inline action-count caps beside the 42×20 touch
 /// status+close pair, so live sidebar drag rebuilds only when a fitting-count threshold crosses.
-pub(super) fn touch_action_buckets(sidebar_w: f32, gutter_w: f32, max_actions: usize) -> (u8, u8) {
+pub(crate) fn touch_action_buckets(sidebar_w: f32, gutter_w: f32, max_actions: usize) -> (u8, u8) {
     (
         touch_action_cap(sidebar_w, gutter_w, true, max_actions),
         touch_action_cap(sidebar_w, gutter_w, false, max_actions),
