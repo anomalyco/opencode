@@ -103,6 +103,11 @@ impl PendingDescribe {
     }
 
     pub fn poll(app: &mut dyn BrowserSurfaceHost) -> bool {
+        // Avoid bumping `Tracked<BrowserPane>` when idle or while no CDP response is unblocked.
+        let b_u = app.browser_untracked();
+        if b_u.overlay.describe.is_idle() || !b_u.host.has_ready_cdp_responses() {
+            return false;
+        }
         let b = app.browser_mut();
         let mut changed = false;
         if let Some((tab_id, req_id)) = b.overlay.describe.resolve
