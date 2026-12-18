@@ -295,6 +295,19 @@ it.live(
       expect(partialLarge.headers.get("content-length")).toBe(String(sliceEnd - sliceStart + 1))
       const partialLargeReceived = new Uint8Array(yield* Effect.promise(() => partialLarge.arrayBuffer()))
       expect(Buffer.compare(partialLargeReceived, largeBytes.subarray(sliceStart, sliceEnd + 1))).toBe(0)
+
+      const tail = largeBytes.subarray(-10_000)
+      const start = largeBytes.length - tail.length
+      yield* Effect.forEach([`bytes=${start}-`, `bytes=-${tail.length}`], (range) =>
+        Effect.gen(function* () {
+          const partial = yield* request("large.mp4", { headers: { Range: range } })
+          expect({ range, status: partial.status }).toEqual({ range, status: 206 })
+          expect(partial.headers.get("content-range")).toBe(`bytes ${start}-${largeBytes.length - 1}/${largeBytes.length}`)
+          expect(partial.headers.get("content-length")).toBe(String(tail.length))
+          const received = new Uint8Array(yield* Effect.promise(() => partial.arrayBuffer()))
+          expect(Buffer.compare(received, tail)).toBe(0)
+        }),
+      )
     }),
   15_000,
 )

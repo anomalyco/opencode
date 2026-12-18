@@ -296,7 +296,8 @@ fn dispatch_preview_fetch(
                 req_abort.abort();
                 return reject_head(&responder, req_id, 403);
             }
-            let (mut head_sent, mut accepted, mut is_416) = (false, false, false);
+            enum Finish { Reject(u16), Disconnected, Empty, Stream }
+            let mut finish = Finish::Reject(502);
             let ok = bound.server.preview_stream(
                 method,
                 &route,
@@ -304,9 +305,8 @@ fn dispatch_preview_fetch(
                 max_bytes,
                 &req_abort,
                 |head| {
-                    head_sent = true;
                     if !bound.is_active() || req_abort.is_aborted() {
-                        reject_head(&responder, req_id, 403);
+                        finish = Finish::Reject(403);
                         return false;
                     }
                     if is_artifact_entry && head.status == 404 {
@@ -314,38 +314,36 @@ fn dispatch_preview_fetch(
                         err_pending.store(true, Ordering::Release);
                         if let Some(w) = &waker { w(); }
                     }
-                    let (valid_status, effective_len) = if is_artifact || range.is_none() {
-                        (head.status == 200, head.content_length)
-                    } else {
-                        match head.status {
-                            200 => (head.content_length.is_some(), head.content_length),
-                            416 => (true, head.content_length),
-                            206 => match parse_content_range(head.content_range.as_deref()) {
-                                Some((start, end, total)) => {
-                                    let slice_len = end - start + 1;
-                                    let ok = total <= max_bytes
-                                        && slice_len <= max_bytes
-                                        && matches!(
-                                            parse_range(range.as_deref(), total),
-                                            RangeSpec::Partial { start: ws, end: we, .. }
-                                                if start == ws
-                                                    && end <= we
-                                                    && head.content_length.is_none_or(|cl| cl == slice_len)
-                                        );
-                                    (ok, head.content_length.or(Some(slice_len)))
-                                }
-                                None => (false, head.content_length),
-                            },
-                            _ => (false, head.content_length),
+                    finish = Finish::Reject(head.status);
+                    if head.content_length.is_some_and(|n| n > max_bytes) { return false; }
+                    let length = match head.status {
+                        200 if range.is_none() || head.content_length.is_some() => head.content_length,
+                        416 if range.is_some() => Some(0),
+                        206 if range.is_some() => {
+                            let Some((start, end, total)) = parse_content_range(head.content_range.as_deref()) else {
+                                return false;
+                            };
+                            let length = end - start + 1;
+                            if total > max_bytes || head.content_length.is_some_and(|n| n != length) {
+                                return false;
+                            }
+                            if !matches!(
+                                parse_range(range.as_deref(), total),
+                                RangeSpec::Partial { start: ws, end: we, .. } if start == ws && end <= we
+                            ) {
+                                return false;
+                            }
+                            Some(length)
                         }
+                        _ => return false,
                     };
-                    let over_cap = effective_len.is_some_and(|n| n > max_bytes);
-                    let head_ok = valid_status && !over_cap;
-                    is_416 = head_ok && head.status == 416;
                     let mime = sanitize_response_mime(&head.content_type, &mime_hint, prefer_server_mime);
-                    let sent = responder.send_head(req_id, head_ok, head.status, mime, effective_len, head.content_range.clone());
-                    accepted = sent && head_ok && !is_416;
-                    accepted
+                    finish = match responder.send_head(req_id, true, head.status, mime, length, head.content_range.clone()) {
+                        false => Finish::Disconnected,
+                        true if head.status == 416 => Finish::Empty,
+                        true => Finish::Stream,
+                    };
+                    matches!(finish, Finish::Stream)
                 },
                 |chunk| {
                     if !bound.is_active() || req_abort.is_aborted() {
@@ -355,15 +353,13 @@ fn dispatch_preview_fetch(
                     responder.send_chunk(req_id, chunk.len(), b64, &bound.alive)
                 },
             );
-            if !head_sent {
-                reject_head(&responder, req_id, 502);
-            } else if is_416 {
-                responder.send_end(req_id, true);
-            } else if accepted {
-                responder.send_end(req_id, ok && bound.is_active() && !req_abort.is_aborted());
-            } else {
-                responder.finish_request(req_id);
-            }
+            let end_ok = match finish {
+                Finish::Reject(status) => return reject_head(&responder, req_id, status),
+                Finish::Disconnected => return responder.finish_request(req_id),
+                Finish::Empty => true,
+                Finish::Stream => ok && bound.is_active() && !req_abort.is_aborted(),
+            };
+            responder.send_end(req_id, end_ok);
         },
     );
     if !spawned {
