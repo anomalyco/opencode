@@ -236,8 +236,8 @@ pub fn collect_turns(app: &App, sid: &str) -> Vec<TurnSummary> {
     let revert = app.session(sid).and_then(opencode_kit::model::SessionInfo::revert);
     let busy = app.busy(sid);
     if t.messages.is_empty() { return Vec::new(); }
-    let stamp = (rune::Tracked::id(&app.transcripts), app.own_transcript_version(sid), opencode_kit::model::prompt_extras_generation(), busy);
-    if let Some(cached) = lookup_turns(sid, stamp, revert) { return cached.to_vec(); }
+    let stamp = (rune::Tracked::id(&app.transcripts), app.own_transcript_version(sid), busy);
+    if let Some(out) = lookup_turns(sid, stamp, revert) { return out; }
     let mut out = Vec::new();
     struct PendingAssistant {
         id: String,
@@ -342,35 +342,34 @@ fn seeking_prompt<'a>(app: &'a App, sid: &str) -> Option<&'a str> {
 /// Cheap O(1) anchor stamp read by `plugin_watched_stamp`, `surfaces_version`,
 /// `stamp_surface_deps`, and `dep_version` without projecting timeline rows on 120 Hz scroll ticks.
 pub fn active_anchor_stamp(app: &App) -> u64 {
+    use session_view::TimelineHost as H;
     let mut h = std::hash::DefaultHasher::new();
-    let Some(sid) = app.active_session_id() else {
-        return 0;
-    };
+    let Some(sid) = app.active_session_id() else { return 0; };
     sid.hash(&mut h);
-    if let Some(prompt) = seeking_prompt(app, sid) {
-        (1u8, prompt).hash(&mut h);
-        return h.finish();
+    if let Some(prompt) = seeking_prompt(app, sid) { (1u8, prompt).hash(&mut h); return h.finish(); }
+    let Some((row_key, _)) = app.timeline_fx.ends.recall.place(sid) else { return h.finish(); };
+    (2u8, &row_key).hash(&mut h);
+    if row_key.starts_with("u-") || row_key.starts_with("ui-") { return h.finish(); }
+    let Some(t) = rune::Tracked::untracked(&app.transcripts).get(sid) else { 0u8.hash(&mut h); return h.finish(); };
+    let revert = app.session_untracked(sid).and_then(opencode_kit::model::SessionInfo::revert);
+    // Keep the tracked `app.settings` read previously made inside `session_view::timeline::rows`.
+    let s = &*app.settings;
+    (1u8, app.own_transcript_summary_version(sid), revert, s.turn_diffs, s.timeline_detail, s.new_code_mode_timeline(), H::full_codemode(app, sid)).hash(&mut h);
+    let base = row_key.strip_prefix("gap-").unwrap_or(&row_key);
+    let pending_gap = row_key.strip_prefix("gap-u-").or_else(|| row_key.strip_prefix("gap-ui-"));
+    if base.starts_with("pending-footer-") || base.starts_with("cmpq-") || pending_gap.is_some_and(|id| !t.contains_hot_id(id)) {
+        (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
+    } else if let Some(id) = row_key.strip_prefix("c-ev-").or_else(|| row_key.strip_prefix("a-")).or_else(|| row_key.strip_prefix("c-")).or_else(|| row_key.strip_prefix("n-")) {
+        rune::Tracked::untracked(&app.inboxes).get(sid).is_some_and(|i| i.waiting_notices().any(|n| n.id == id)).hash(&mut h);
+    } else if base == "fork-origin" {
+        (H::session_fork(app, sid), H::more_above(app, sid)).hash(&mut h);
+    } else if row_key.starts_with("tail-") || row_key.starts_with("gap-reply-") {
+        let run = H::run_state(app, sid);
+        let hint = H::turn_tail_extra_version(app, sid).map(|(k, _)| (k, H::working_state(app).session_stamp(sid)));
+        let inbox = rune::Tracked::untracked(&app.inboxes).get(sid).map_or((false, false, false), |i| (i.compaction.is_some(), i.steering().next().is_some(), i.waiting_notices().next().is_some()));
+        (run.is_running(), run.stopped(), H::is_session_executing(app, sid), H::working_label_for(app, sid).is_some(), H::session_waiting(app, sid).is_some(), hint, inbox).hash(&mut h);
     }
-    if let Some((row_key, _)) = app.timeline_fx.ends.recall.place(sid) {
-        (2u8, &row_key).hash(&mut h);
-        // Non-user row keys resolve via projected transcript rows in `active_message`; capture
-        // this session's structural summary version (invariant across open-step text/reasoning
-        // streaming deltas and other sessions' edits), revert, and queued steers for pending-footer.
-        if !row_key.starts_with("u-") && !row_key.starts_with("ui-") {
-            (
-                app.own_transcript_summary_version(sid),
-                app.session_untracked(sid)
-                    .and_then(opencode_kit::model::SessionInfo::revert),
-            )
-                .hash(&mut h);
-            let pending_gap = row_key.strip_prefix("gap-u-").or_else(|| row_key.strip_prefix("gap-ui-"));
-            if row_key.starts_with("pending-footer-") || row_key.starts_with("cmpq-")
-                || pending_gap.is_some_and(|id| rune::Tracked::untracked(&app.transcripts).get(sid).is_none_or(|t| !t.contains_hot_id(id)))
-            {
-                (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
-            }
-        }
-    }
+    if pending_gap.is_some() || row_key.starts_with("gap-reply-ui-") { opencode_kit::model::prompt_extras_generation().hash(&mut h); }
     h.finish()
 }
 
@@ -609,7 +608,7 @@ pub fn highlighted_row<'a>(app: &'a App, session: &str) -> Option<&'a str> {
     }
 }
 
-type TurnsStamp = (u64, u64, u64, bool);
+type TurnsStamp = (u64, u64, bool);
 struct TurnsEntry { session: String, stamp: TurnsStamp, revert: Option<Box<str>>, turns: Rc<[TurnSummary]> }
 
 thread_local! {
@@ -623,8 +622,8 @@ thread_local! {
     static TURNS_REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn lookup_turns(sid: &str, stamp: TurnsStamp, revert: Option<&str>) -> Option<Rc<[TurnSummary]>> {
-    TURNS_CACHE.with(|slot| {
+fn lookup_turns(sid: &str, stamp: TurnsStamp, revert: Option<&str>) -> Option<Vec<TurnSummary>> {
+    let cached = TURNS_CACHE.with(|slot| {
         let mut cache = slot.try_borrow_mut().ok()?;
         let idx = cache.iter().position(|e| e.stamp == stamp && e.session == sid && e.revert.as_deref() == revert)?;
         if idx + 1 == cache.len() { return Some(Rc::clone(&cache.back()?.turns)); }
@@ -632,7 +631,12 @@ fn lookup_turns(sid: &str, stamp: TurnsStamp, revert: Option<&str>) -> Option<Rc
         let turns = Rc::clone(&entry.turns);
         cache.push_back(entry);
         Some(turns)
-    })
+    })?;
+    let mut out = cached.to_vec();
+    for turn in &mut out {
+        if turn.role == spec::TurnRole::User { turn.timestamp = opencode_kit::model::user_created(&turn.id).unwrap_or(0) as f64; }
+    }
+    Some(out)
 }
 
 fn store_turns(sid: &str, stamp: TurnsStamp, revert: Option<&str>, out: &[TurnSummary]) {
