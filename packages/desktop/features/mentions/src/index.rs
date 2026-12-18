@@ -124,8 +124,7 @@ pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -
         }
     }
     let mut all: Vec<&SessionInfo> = by_id.into_values().collect();
-    // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
-    // then by id, a code unit at a time.
+    // Newest idle activity first, then by id, a code unit at a time.
     all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
     all
 }

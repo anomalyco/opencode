@@ -212,7 +212,7 @@ impl Remote {
             .get(s.id.as_str())
             .or_else(|| self.base_indexed.get(s.id.as_str()))
         {
-            Some(&(indexed_updated, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_updated,
+            Some(&(indexed_activity, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_activity,
             _ => s.active_ms(),
         }
     }

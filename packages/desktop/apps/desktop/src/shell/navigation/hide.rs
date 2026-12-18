@@ -4,7 +4,9 @@
 use super::view_model::{NavSession, Status};
 use crate::{App, Route};
 
-/// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer working.
+/// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer
+/// working. Activity is the session's last idle time, which only advances when an execution
+/// terminates, unlike `time.updated` which also moves on metadata updates such as permission syncs.
 pub fn replied_since(session: &NavSession, hidden_at: i64) -> bool {
     session.request_since.is_some_and(|t| t > hidden_at)
         || (session.activity > hidden_at && session.status != Status::Working)

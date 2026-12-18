@@ -328,8 +328,7 @@ fn merged_roots_by<'a>(
         }
     }
     let mut all: Vec<(i64, &'a SessionInfo)> = by_id.into_values().map(|s| (active_ms(s), s)).collect();
-    // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
-    // then by id, a code unit at a time (unique IDs make this a strict total order).
+    // Newest activity first, then by id, a code unit at a time (unique IDs make this a strict total order).
     all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.encode_utf16().cmp(b.1.id.encode_utf16())));
     all.into_iter().map(|(_, s)| s).collect()
 }
