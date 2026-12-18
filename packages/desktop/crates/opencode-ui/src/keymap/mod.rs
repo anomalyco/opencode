@@ -392,7 +392,19 @@ pub fn modifier_label(m: rune::ChordMod) -> String {
 
 /// The bindings `ev` is, here.
 pub fn hits<'a>(ev: &'a KeyEvent, tx: &'a Tx) -> impl Iterator<Item = Bind> + 'a {
-    all().iter().filter(move |b| b.bind.matches_tx(ev, tx)).map(|b| b.bind)
+    let has_overrides = overrides::has_table();
+    all()
+        .iter()
+        .filter(move |b| {
+            sequence::fired_is(b.id).unwrap_or_else(|| {
+                if has_overrides {
+                    b.bind.keybind().matches_tx(ev, tx)
+                } else {
+                    b.keybind.matches_tx(ev, tx)
+                }
+            })
+        })
+        .map(|b| b.bind)
 }
 
 impl Bind {
@@ -442,16 +454,33 @@ impl Bind {
         Self::TABS.iter().position(|b| b.matches_tx(ev, tx))
     }
 
+    fn with_strokes<R>(self, f: impl FnOnce(&[Chord]) -> R) -> R {
+        if overrides::has_table()
+            && let Some(kb) = overrides::bindings(self.id())
+        {
+            let strokes = match kb.first() {
+                Some(seq) => seq.chords(),
+                None => &[],
+            };
+            return f(strokes);
+        }
+        let strokes = match self.default_keybind().chords().first() {
+            Some(chord) => std::slice::from_ref(chord),
+            None => &[],
+        };
+        f(strokes)
+    }
+
     /// How the first chord reads here: "⇧⌘T" on macOS, "Ctrl+Shift+T" elsewhere, and a chord of
     /// several strokes with a space between them ("Ctrl+K Ctrl+C"). "" when unbound.
     pub fn label(self) -> String {
-        sequence::label(&self.strokes())
+        self.with_strokes(sequence::label)
     }
 
     /// One string per keycap, modifiers first, as Desktop's keybind chips draw it; a chord of
     /// several strokes gives one per stroke.
     pub fn keycaps(self) -> Vec<String> {
-        sequence::caps(&self.strokes())
+        self.with_strokes(sequence::caps)
     }
 
     /// The first chord here, if any.
@@ -462,10 +491,7 @@ impl Bind {
     /// The strokes its labels show: its first saved alternative when overridden, else its first
     /// default chord alone. Empty when unbound.
     pub fn strokes(self) -> Vec<Chord> {
-        overrides::bindings(self.id()).map_or_else(
-            || self.default_keybind().chords().first().copied().into_iter().collect(),
-            |kb| kb.first().map_or_else(Vec::new, |s| s.chords().to_vec()),
-        )
+        self.with_strokes(|s| s.to_vec())
     }
 
     /// The first chord as a menu item's key equivalent.
