@@ -8,8 +8,7 @@
 use rune::Tx;
 
 pub use super::adapter::{
-    language_apply as apply, language_poll as poll, language_set as set,
-    language_sync_setting as sync_setting,
+    language_poll as poll, language_set as set, language_sync_setting as sync_setting,
 };
 use super::host::{self, AppearanceHost};
 

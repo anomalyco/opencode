@@ -510,10 +510,6 @@ pub fn background_hint(s: &App, p: &Pal, session: &str, turn: &str) -> Option<El
     super::background::hint_host(s, p, session, turn)
 }
 
-pub fn language_apply(s: &mut App) {
-    super::language::apply_host(s);
-}
-
 pub fn language_set(s: &mut App, id: &str) {
     super::language::set_host(s, id);
 }
@@ -556,10 +552,6 @@ pub fn knobs_mark_synced(s: &App) {
 
 pub fn knobs_persist(s: &App) {
     super::knobs::persist_host(s);
-}
-
-pub fn knobs_apply_table_look(s: &mut App, name: &str) {
-    super::knobs::apply_table_look_host(s, name);
 }
 
 pub fn knobs_apply_preset(s: &mut App, name: &str) {

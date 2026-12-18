@@ -11,12 +11,11 @@ use rune_knobs::{Group, Knob};
 #[allow(unused_imports)]
 pub use super::adapter::{CAPSULE_FILL, CAPSULE_RING};
 pub use super::adapter::{
-    knobs_apply_arg as apply_arg, knobs_apply_preset as apply_preset,
-    knobs_apply_table_look as apply_table_look, knobs_key as key, knobs_layer as layer,
-    knobs_mark_synced as mark_synced, knobs_open_key as open_key, knobs_persist as persist,
-    knobs_pull_settings as pull_settings, knobs_reseed_mirrors as reseed_mirrors,
-    knobs_restore as restore, knobs_sync as sync, knobs_time_scale as time_scale,
-    knobs_toggle as toggle,
+    knobs_apply_arg as apply_arg, knobs_apply_preset as apply_preset, knobs_key as key,
+    knobs_layer as layer, knobs_mark_synced as mark_synced, knobs_open_key as open_key,
+    knobs_persist as persist, knobs_pull_settings as pull_settings,
+    knobs_reseed_mirrors as reseed_mirrors, knobs_restore as restore, knobs_sync as sync,
+    knobs_time_scale as time_scale, knobs_toggle as toggle,
 };
 use super::host::{self, AppearanceHost};
 
