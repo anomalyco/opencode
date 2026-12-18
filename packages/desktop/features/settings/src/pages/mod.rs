@@ -522,7 +522,8 @@ pub(crate) fn filter_field_with<H: SettingsHost + 'static>(p: &Pal, key: &str, p
     let input = filter_input_face(p, key, placeholder, edit)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
         .on_input_change(|_: &mut H, tx: &mut Tx| tx.instant())
-        .on_input_key(move |s: &mut H, ev, tx| filter_field_escape(s, field, ev, tx));
+        .on_input_key(move |s: &mut H, ev, tx| filter_field_escape(s, field, ev, tx))
+        .on_focus_change(|s: &mut H, focused, tx| { if focused { shortcuts::cancel_on_input_focus(s, tx); } });
     filter_box(p, key, edit.focused, typed, input, clear, trailing)
 }
 

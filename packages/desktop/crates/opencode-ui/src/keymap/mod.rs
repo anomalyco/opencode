@@ -152,16 +152,20 @@ pub enum KeyScope {
 }
 
 /// Whether two shortcut scopes can be active at the same time (symmetric).
+///
+/// Focused-surface and modal scopes (`Browser`, `Question`, `Picker`, `Pane`, `Terminal`, `Demo`)
+/// intentionally shadow window-wide chords while active (for example `browser.newTab` on `mod+t`,
+/// `browser.address` on `mod+l`, `project.open` on `mod+o`, and `session.question.back` on `mod+[`).
 pub const fn scopes_overlap(a: KeyScope, b: KeyScope) -> bool {
     use KeyScope::*;
     matches!(
         (a, b),
-        (Global, Global | Session | Draft | Settings | Prompt | Browser)
+        (Global, Global | Session | Draft | Settings | Prompt)
             | (Session, Global | Session | Prompt)
             | (Draft, Global | Draft | Prompt)
             | (Settings, Global | Settings)
             | (Prompt, Global | Session | Draft | Prompt)
-            | (Browser, Global | Browser)
+            | (Browser, Browser)
             | (Question, Question)
             | (Picker, Picker)
             | (Pane, Pane)
@@ -176,9 +180,13 @@ pub fn command_scope(id: &str) -> KeyScope {
         return bind.scope();
     }
     match id {
-        "terminal.toggle" | "terminal.new" | "browser.open" | "review.open" | "file.browse" | "details.toggle" => {
-            KeyScope::Session
-        }
+        "terminal.toggle"
+        | "terminal.new"
+        | "browser.open"
+        | "browser.reload"
+        | "review.open"
+        | "file.browse"
+        | "details.toggle" => KeyScope::Session,
         "settings" | "settings.open" | "settings.openWindow" => KeyScope::Global,
         "model.preset.1" | "model.preset.2" | "model.preset.3" | "model.preset.4" | "model.preset.5"
         | "model.preset.6" | "model.preset.7" | "model.preset.8" | "model.preset.9" => KeyScope::Prompt,

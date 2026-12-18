@@ -247,6 +247,15 @@ fn chord_of(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
     Some(chord)
 }
 
+/// Cancels any active capture or inline conflict prompt when focus moves into a text input.
+pub(crate) fn cancel_on_input_focus(s: &mut dyn SettingsHost, tx: &mut Tx) {
+    let capture = &s.settings_pages().shortcuts.capture;
+    if capture.is_capturing() || capture.is_conflicting() {
+        tx.instant();
+        dispatch(s, Event::Cancelled, tx);
+    }
+}
+
 /// Captures keys while recording or searching by keys before Rune's focus traversal (`Tab`,
 /// `Shift+Tab`, `Option+Tab`, `F6`) and button `Space` activation consume them, and lets `Escape`
 /// cancel an inline conflict bar without closing Settings.
@@ -270,12 +279,9 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         || s.settings_pages().find.query.focused
         || tx.text_focused();
     if editing {
-        let capture = &s.settings_pages().shortcuts.capture;
-        if capture.is_capturing() || capture.is_conflicting() {
-            tx.instant();
-            dispatch(s, Event::Cancelled, tx);
-        }
-        return false;
+        let was_capturing = s.settings_pages().shortcuts.capture.is_capturing();
+        cancel_on_input_focus(s, tx);
+        return was_capturing;
     }
     if s.settings_pages().shortcuts.capture.is_conflicting() {
         if ev.key == Key::Escape {

@@ -135,6 +135,14 @@ pub(super) fn keybind_bindings(kb: &Keybind) -> KeyBindings {
     )
 }
 
+fn catalog_default_bindings(c: &CommandItem) -> KeyBindings {
+    c.keybind
+        .as_ref()
+        .map(keybind_bindings)
+        .or_else(|| c.chord.map(KeyBindings::from))
+        .unwrap_or_default()
+}
+
 /// Canonical default [`KeyBindings`] for command `id` on the current platform, if known.
 pub(super) fn default_bindings_for(s: &dyn SettingsHost, id: &str) -> Option<KeyBindings> {
     if let Some(bind) = Bind::by_id(id) {
@@ -143,10 +151,7 @@ pub(super) fn default_bindings_for(s: &dyn SettingsHost, id: &str) -> Option<Key
     if let Some(entry) = entries(s).iter().find(|e| e.id == id) {
         return Some(entry.default_bindings.clone());
     }
-    s.commands_catalog()
-        .into_iter()
-        .find(|c| c.id == id)
-        .map(|c| c.chord.map(KeyBindings::from).unwrap_or_default())
+    s.commands_catalog().into_iter().find(|c| c.id == id).map(|c| catalog_default_bindings(&c))
 }
 
 /// `groupFor`: a command without a section of its own goes by its id's prefix.
@@ -171,7 +176,16 @@ fn hash_catalog(catalog: &[CommandItem]) -> u64 {
     let mut h = DefaultHasher::new();
     catalog.len().hash(&mut h);
     for c in catalog {
-        (c.id, c.title.as_str(), c.section.map(section_index), c.chord, c.has_keys, c.follows).hash(&mut h);
+        (
+            c.id,
+            c.title.as_str(),
+            c.section.map(section_index),
+            c.chord,
+            c.keybind.as_ref().map(Keybind::chords),
+            c.has_keys,
+            c.follows,
+        )
+            .hash(&mut h);
     }
     h.finish()
 }
@@ -255,7 +269,7 @@ pub(super) fn cached_entries(s: &dyn SettingsHost) -> CachedEntries {
             continue;
         }
         seen.insert(c.id);
-        let default_bindings = c.chord.map(KeyBindings::from).unwrap_or_default();
+        let default_bindings = catalog_default_bindings(&c);
         let section = c.section.unwrap_or_else(|| group_for(c.id));
         out.push(make_entry(c.id.to_owned(), c.title, section, default_bindings, stored, platform));
     }
