@@ -640,13 +640,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // Back/Forward side buttons step it on release; wasm32 lets the host browser traverse its own.
     #[cfg(not(target_arch = "wasm32"))]
     {
-        body = body
-            .pointer_buttons([rune::PointerButton::Back, rune::PointerButton::Forward])
-            .on_background_press(|s: &mut App, tx: &mut Tx| match tx.button() {
-                rune::PointerButton::Back => { s.navigate(false, tx); }
-                rune::PointerButton::Forward => { s.navigate(true, tx); }
-                _ => {}
-            });
+        body = body.on_button(|s: &mut App, button, tx| match button {
+            rune::PointerButton::Back => { s.navigate(false, tx); true }
+            rune::PointerButton::Forward => { s.navigate(true, tx); true }
+            _ => false,
+        });
     }
     body = body
         .children(band_below)
