@@ -35,7 +35,7 @@ impl Heading {
         // commentary change which notice names the group. Calls and file changes do.
         let mut work = steps.iter().filter(|s| !matches!(s, Step::Thought { .. } | Step::Text { .. }));
         if let (Some(Step::Notice(n)), None) = (work.next(), work.next())
-            && let Some(heading) = NoticeHeading::new(&n.kind)
+            && let Some(heading) = NoticeHeading::new(n)
         {
             return Self::Notice(heading);
         }
