@@ -421,7 +421,7 @@ pub fn server_for_session(s: &App, sid: &str) -> Option<ServerKey> {
     if let Some((k, ..)) = s.checkout.slot.parked.iter().find(|(k, _, h)| Tracked::untracked(&h.store).has_session(sid) && alive(k)) {
         return Some(k.clone());
     }
-    s.checkout.state.snaps.iter().find_map(|((k, id), snap)| (id == sid && snap.known && alive(k)).then(|| k.clone()))
+    s.checkout.state.snaps.iter().find_map(|(k, m)| (m.get(sid).is_some_and(|sn| sn.known) && alive(k)).then(|| k.clone()))
 }
 
 /// Alias for [`server_for_session`] kept for internal callers.
@@ -435,7 +435,7 @@ pub(crate) fn unique_session_server_key(s: &App, sid: &str) -> Option<ServerKey>
     let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || tabs.iter().any(|t| t.server == *k);
     if s.session_untracked(sid).is_some() && !seen(&s.checkout.slot.active) { return None; }
     if s.checkout.slot.parked.iter().any(|(k, _, h)| Tracked::untracked(&h.store).has_session_untracked(sid) && alive(k) && !seen(k)) { return None; }
-    if Tracked::untracked(&s.checkout.state).snaps.iter().any(|((k, id), sn)| id == sid && sn.known && alive(k) && !seen(k)) { return None; }
+    if Tracked::untracked(&s.checkout.state).snaps.iter().any(|(k, m)| m.get(sid).is_some_and(|sn| sn.known) && alive(k) && !seen(k)) { return None; }
     found
 }
 

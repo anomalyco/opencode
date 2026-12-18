@@ -19,12 +19,14 @@ pub mod machine;
 
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::machine::Attempt;
 use rune::{El, PointerEvent, ScrollPos, ScrollSource, Tx, WakeKey};
+use rustc_hash::FxHasher;
 
-use super::{Kind, PickerHost};
+use super::{Item, Kind, PickerHost};
 use machine::{Effect, Event, Onto, Point, Rect, State, Timer};
 
 /// Settle delay after the last scroll tick before committing hover-driven row/flyout updates.
@@ -84,6 +86,8 @@ impl Pointer {
     }
 }
 
+type RowsHash = RefCell<Option<(Weak<[Item]>, u64)>>;
+
 #[derive(Clone, Debug, Default)]
 pub struct Hover {
     state: State,
@@ -96,6 +100,10 @@ pub struct Hover {
     pub navigated: bool,
     /// The query and the rows the list last revealed its highlight for.
     revealed: Option<(String, u64)>,
+    /// Cached `FxHasher` digest of the last [`super::PickerItems`] slice keyed by a [`Weak`]
+    /// allocation handle so steady-state polls skip re-hashing without ABA pointer reuse or
+    /// bumping `Tracked` state.
+    rows_hash: RowsHash,
     /// Where the list and the flyout draw, in window points ([`El::on_drawn_layout_tx`]): the
     /// flyout flips beside its row where it doesn't fit, which layout doesn't know.
     list: Cell<Option<Rect>>,
@@ -145,51 +153,116 @@ impl Hover {
     }
 }
 
+fn hash_items(items: &Rc<[Item]>, cache: &RowsHash) -> u64 {
+    if let Some((prev, hash)) = cache.borrow().as_ref()
+        && prev.upgrade().is_some_and(|live| Rc::ptr_eq(&live, items))
+    {
+        return *hash;
+    }
+    let mut hasher = FxHasher::default();
+    for item in items.iter() {
+        item.key.hash(&mut hasher);
+    }
+    let hash = hasher.finish();
+    *cache.borrow_mut() = Some((Rc::downgrade(items), hash));
+    hash
+}
+
+fn is_option_path(path: &str) -> bool {
+    path.split('/').any(|seg| seg.starts_with("option-"))
+}
+
+mod ops {
+    use rune::Tx;
+
+    use super::super::{PickerHost, PickerItems, Pickers};
+    use super::{Onto, Point, is_option_path};
+
+    /// Dyn-compatible host boundary for non-`El` hover helpers in this module.
+    ///
+    /// Kept inside a private submodule so generic `El` builders in `super` do not hit method
+    /// ambiguity with [`PickerHost`].
+    pub(super) trait HoverOps: 'static {
+        fn pickers(&self) -> &Pickers;
+        fn pickers_mut(&mut self) -> &mut Pickers;
+        fn picker_active(&self) -> Option<String>;
+        fn picker_items(&self) -> PickerItems;
+        fn probe_onto(&self, over_flyout: bool, at: Point, tx: &mut Tx, then: fn(&mut dyn HoverOps, Onto, Point, &mut Tx));
+    }
+
+    const _: Option<&dyn HoverOps> = None;
+
+    impl<S: PickerHost> HoverOps for S {
+        fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
+        fn pickers_mut(&mut self) -> &mut Pickers { <S as PickerHost>::pickers_mut(self) }
+        fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
+        fn picker_items(&self) -> PickerItems { <S as PickerHost>::picker_items(self) }
+        fn probe_onto(&self, over_flyout: bool, at: Point, tx: &mut Tx, then: fn(&mut dyn HoverOps, Onto, Point, &mut Tx)) {
+            if over_flyout {
+                tx.element_at_in("effort-flyout", at[0], at[1], move |s: &mut S, _, tx: &mut Tx| then(s, Onto::Flyout, at, tx));
+            } else {
+                tx.element_at_in("picker-scroll", at[0], at[1], move |s: &mut S, picked, tx: &mut Tx| {
+                    let hit = if picked.is_some_and(|p| is_option_path(p.path())) { Onto::Row } else { Onto::Outside };
+                    then(s, hit, at, tx);
+                });
+            }
+        }
+    }
+}
+
 /// What the pointer at `at` is over, as Desktop's `relatedTarget` and `event.target` say: the
 /// flyout, a model row (`[data-slot="search-list-row"]`) rather than a header or the list's
 /// padding, or anything else. `then` hears it after the handler.
-fn onto<S: PickerHost>(s: &S, at: Point, tx: &mut Tx, then: impl FnOnce(&mut S, Onto, &mut Tx) + 'static) {
-    if s.pickers().hover.flyout.get().is_some_and(|f| at[0] >= f[0] && at[0] <= f[0] + f[2] && at[1] >= f[1] && at[1] <= f[1] + f[3]) {
-        return tx.element_at_in("effort-flyout", at[0], at[1], move |s: &mut S, _, tx: &mut Tx| then(s, Onto::Flyout, tx));
-    }
-    tx.element_at_in("picker-scroll", at[0], at[1], move |s: &mut S, picked, tx: &mut Tx| {
-        let row = picked.is_some_and(|p| p.path().split('/').any(|seg| seg.starts_with("option-")));
-        then(s, if row { Onto::Row } else { Onto::Outside }, tx)
-    });
+fn onto(s: &dyn ops::HoverOps, at: Point, tx: &mut Tx, then: fn(&mut dyn ops::HoverOps, Onto, Point, &mut Tx)) {
+    let over_flyout = s.pickers().hover.flyout.get().is_some_and(|f| at[0] >= f[0] && at[0] <= f[0] + f[2] && at[1] >= f[1] && at[1] <= f[1] + f[3]);
+    s.probe_onto(over_flyout, at, tx, then);
 }
 
-/// The model list's pointer, wheel and keys, for any [`PickerHost`].
-pub trait ModelHover: PickerHost + Sized + 'static {
-    /// Runs `event` through the flyout's machine and its effects (`runFlyoutEffect`).
-    fn flyout_event(&mut self, event: Event<'_>, tx: &mut Tx) {
-        if matches!(event, Event::Keyboard { .. } | Event::Highlight { .. } | Event::Dismissed) {
-            self.pickers().hover.clear_scroll(tx);
-        }
-        let before = self.pickers().hover.flyout_model().map(str::to_owned);
-        let effects = machine::step(&mut self.pickers_mut().hover.state, event);
-        for effect in effects {
-            match effect {
-                Effect::Activate(id) => {
-                    tx.instant();
-                    opencode_ui::popover::jump_highlight();
-                    self.pickers_mut().point(id);
-                }
-                Effect::Schedule { kind, attempt, delay } => {
-                    let at = tx.clock() + delay;
-                    self.pickers_mut().hover.wait = Wait::Due { kind, attempt, at };
-                    tx.wake_at(at);
-                }
-                Effect::Cancel => self.pickers_mut().hover.wait = Wait::Idle,
+fn finish_row_left(s: &mut dyn ops::HoverOps, onto: Onto, point: Point, tx: &mut Tx) {
+    let flyout = s.pickers().hover.flyout.get();
+    flyout_event_ops(s, Event::RowLeft { onto, point, flyout }, tx);
+}
+
+fn finish_pointer_moved(s: &mut dyn ops::HoverOps, onto: Onto, at: Point, tx: &mut Tx) {
+    if onto == Onto::Outside {
+        let flyout = s.pickers().hover.flyout.get();
+        flyout_event_ops(s, Event::PointerOutside { point: at, flyout }, tx);
+    } else {
+        tx.live_only();
+    }
+}
+
+#[inline(never)]
+fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
+    if matches!(event, Event::Keyboard { .. } | Event::Highlight { .. } | Event::Dismissed) {
+        s.pickers().hover.clear_scroll(tx);
+    }
+    let before = s.pickers().hover.flyout_model().map(str::to_owned);
+    let effects = machine::step(&mut s.pickers_mut().hover.state, event);
+    for effect in effects {
+        match effect {
+            Effect::Activate(id) => {
+                tx.instant();
+                opencode_ui::popover::jump_highlight();
+                s.pickers_mut().point(id);
             }
-        }
-        if self.pickers().hover.flyout_model() != before.as_deref() {
-            tx.instant();
+            Effect::Schedule { kind, attempt, delay } => {
+                let at = tx.clock() + delay;
+                s.pickers_mut().hover.wait = Wait::Due { kind, attempt, at };
+                tx.wake_at(at);
+            }
+            Effect::Cancel => s.pickers_mut().hover.wait = Wait::Idle,
         }
     }
+    if s.pickers().hover.flyout_model() != before.as_deref() {
+        tx.instant();
+    }
+}
 
-    /// The pointer moved on the model row `key` (Desktop's row `onMouseMove`).
-    fn model_row_moved(&mut self, key: &str, at: Point, tx: &mut Tx) {
-        let h = &self.pickers().hover;
+#[inline(never)]
+fn model_row_moved_ops(s: &mut dyn ops::HoverOps, key: &str, at: Point, tx: &mut Tx) {
+    let flyout = {
+        let h = &s.pickers().hover;
         if h.row_at.get() == Some(at) {
             tx.live_only();
             return;
@@ -216,152 +289,179 @@ pub trait ModelHover: PickerHost + Sized + 'static {
             tx.live_only();
             return;
         }
-        let flyout = h.flyout.get();
-        let active = self.picker_active();
-        self.flyout_event(Event::RowMoved { id: key, active: active.as_deref(), point: at, flyout }, tx);
+        h.flyout.get()
+    };
+    let active = s.picker_active();
+    flyout_event_ops(s, Event::RowMoved { id: key, active: active.as_deref(), point: at, flyout }, tx);
+}
+
+#[inline(never)]
+fn model_row_hovered_ops(s: &mut dyn ops::HoverOps, key: &str, inside: bool, tx: &mut Tx) {
+    let now = tx.clock();
+    let deferred = {
+        let mut g = s.pickers().hover.scroll.borrow_mut();
+        match &mut g.phase {
+            ScrollPhase::Idle => None,
+            ScrollPhase::Scrolling { until, .. } if now + 1e-6 >= *until => {
+                g.phase = ScrollPhase::Idle;
+                None
+            }
+            ScrollPhase::Scrolling { until, pending, .. } => {
+                if inside {
+                    *pending = PendingScrollRow::Row(key.to_owned());
+                } else if matches!(pending, PendingScrollRow::Unchanged)
+                    || matches!(pending, PendingScrollRow::Row(cur) if cur == key)
+                {
+                    *pending = PendingScrollRow::Left;
+                }
+                *until = (*until).max(now + SCROLL_HOVER_SETTLE_SECS);
+                Some(*until)
+            }
+        }
+    };
+    if let Some(wake_at) = deferred {
+        tx.wake_at_key(SCROLL_HOVER_WAKE_KEY, wake_at);
+        tx.live_only();
+        return;
     }
+    let pointer = s.pickers().hover.pointer.get();
+    if inside {
+        if let Pointer::Still(point) = pointer
+            && machine::follows_pointer(&s.pickers().hover.state)
+        {
+            tx.instant();
+            opencode_ui::popover::jump_highlight();
+            flyout_event_ops(s, Event::Scrolled { target: Some((key, point)) }, tx);
+        } else {
+            tx.live_only();
+        }
+        return;
+    }
+    let Some(point) = pointer.point() else {
+        tx.live_only();
+        return;
+    };
+    enum Leave { None, Opening, Probe }
+    let leave = match &s.pickers().hover.state {
+        // Rune hears a row's move before the last row's leave, so an opening that has moved
+        // on to the next row is that row's.
+        State::Opening { id, .. } if id == key => Leave::Opening,
+        State::Open { .. } | State::Aiming { .. } => Leave::Probe,
+        _ => Leave::None,
+    };
+    match leave {
+        Leave::Opening => {
+            let flyout = s.pickers().hover.flyout.get();
+            flyout_event_ops(s, Event::RowLeft { onto: Onto::Outside, point, flyout }, tx);
+        }
+        Leave::Probe => onto(s, point, tx, finish_row_left),
+        Leave::None => tx.live_only(),
+    }
+}
+
+#[inline(never)]
+fn model_list_wheeled_ops(h: &Hover, tx: &mut Tx) {
+    let next_until = tx.clock() + SCROLL_HOVER_SETTLE_SECS;
+    let wake_at = {
+        let mut g = h.scroll.borrow_mut();
+        match &mut g.phase {
+            ScrollPhase::Idle => {
+                g.phase = ScrollPhase::Scrolling {
+                    until: next_until,
+                    pending: PendingScrollRow::Unchanged,
+                    wheeled: true,
+                };
+                next_until
+            }
+            ScrollPhase::Scrolling { until, wheeled, .. } => {
+                *until = (*until).max(next_until);
+                *wheeled = true;
+                *until
+            }
+        }
+    };
+    tx.wake_at_key(SCROLL_HOVER_WAKE_KEY, wake_at);
+}
+
+#[inline(never)]
+fn model_keyed_ops(s: &mut dyn ops::HoverOps, tx: &mut Tx) {
+    let id = s.picker_active();
+    flyout_event_ops(s, Event::Keyboard { id: id.as_deref() }, tx);
+}
+
+#[inline(never)]
+fn model_pointer_moved_ops(s: &mut dyn ops::HoverOps, at: Point, tx: &mut Tx) {
+    let has_flyout = {
+        let h = &s.pickers().hover;
+        if h.pointer.get().point() != Some(at) {
+            h.pointer.set(Pointer::Moved(at));
+        }
+        h.flyout_model().is_some()
+    };
+    if !has_flyout {
+        tx.live_only();
+        return;
+    }
+    onto(s, at, tx, finish_pointer_moved);
+}
+
+#[inline(never)]
+fn pin_effort_flyout_ops(s: &mut dyn ops::HoverOps, key: &str, tx: &mut Tx) {
+    if s.pickers().hover.flyout_model() == Some(key) {
+        return flyout_event_ops(s, Event::Dismissed, tx);
+    }
+    let point = s.pickers().hover.pointer.get().point().unwrap_or_default();
+    flyout_event_ops(s, Event::Scrolled { target: Some((key, point)) }, tx);
+}
+
+/// The model list's pointer, wheel and keys, for any [`PickerHost`].
+pub trait ModelHover: PickerHost + Sized + 'static {
+    /// Runs `event` through the flyout's machine and its effects (`runFlyoutEffect`).
+    #[inline]
+    fn flyout_event(&mut self, event: Event<'_>, tx: &mut Tx) { flyout_event_ops(self, event, tx); }
+
+    /// The pointer moved on the model row `key` (Desktop's row `onMouseMove`).
+    #[inline]
+    fn model_row_moved(&mut self, key: &str, at: Point, tx: &mut Tx) { model_row_moved_ops(self, key, at, tx); }
 
     /// The pointer came onto (`inside`) or left the model row `key`. Onto it under a still
     /// pointer, the list scrolled it there (Desktop's `follow`); off it, the row the pointer
     /// enters, the flyout or anything else decides (Desktop's row `onMouseLeave`).
-    fn model_row_hovered(&mut self, key: &str, inside: bool, tx: &mut Tx) {
-        let now = tx.clock();
-        let deferred = {
-            let mut g = self.pickers().hover.scroll.borrow_mut();
-            match &mut g.phase {
-                ScrollPhase::Idle => None,
-                ScrollPhase::Scrolling { until, .. } if now + 1e-6 >= *until => {
-                    g.phase = ScrollPhase::Idle;
-                    None
-                }
-                ScrollPhase::Scrolling { until, pending, .. } => {
-                    if inside {
-                        *pending = PendingScrollRow::Row(key.to_owned());
-                    } else if matches!(pending, PendingScrollRow::Unchanged)
-                        || matches!(pending, PendingScrollRow::Row(cur) if cur == key)
-                    {
-                        *pending = PendingScrollRow::Left;
-                    }
-                    *until = (*until).max(now + SCROLL_HOVER_SETTLE_SECS);
-                    Some(*until)
-                }
-            }
-        };
-        if let Some(wake_at) = deferred {
-            tx.wake_at_key(SCROLL_HOVER_WAKE_KEY, wake_at);
-            tx.live_only();
-            return;
-        }
-        let pointer = self.pickers().hover.pointer.get();
-        if inside {
-            if let Pointer::Still(point) = pointer
-                && machine::follows_pointer(&self.pickers().hover.state)
-            {
-                tx.instant();
-                opencode_ui::popover::jump_highlight();
-                self.flyout_event(Event::Scrolled { target: Some((key, point)) }, tx);
-            } else {
-                tx.live_only();
-            }
-            return;
-        }
-        let Some(point) = pointer.point() else {
-            tx.live_only();
-            return;
-        };
-        match &self.pickers().hover.state {
-            // Rune hears a row's move before the last row's leave, so an opening that has moved
-            // on to the next row is that row's.
-            State::Opening { id, .. } if id == key => {
-                let flyout = self.pickers().hover.flyout.get();
-                self.flyout_event(Event::RowLeft { onto: Onto::Outside, point, flyout }, tx);
-            }
-            State::Open { .. } | State::Aiming { .. } => onto(self, point, tx, move |s: &mut Self, onto, tx: &mut Tx| {
-                let flyout = s.pickers().hover.flyout.get();
-                s.flyout_event(Event::RowLeft { onto, point, flyout }, tx);
-            }),
-            _ => tx.live_only(),
-        }
-    }
+    #[inline]
+    fn model_row_hovered(&mut self, key: &str, inside: bool, tx: &mut Tx) { model_row_hovered_ops(self, key, inside, tx); }
 
     /// A wheel scroll over the list: defers hover-driven activation until scrolling settles.
-    fn model_list_wheeled(&mut self, tx: &mut Tx) {
-        let next_until = tx.clock() + SCROLL_HOVER_SETTLE_SECS;
-        let wake_at = {
-            let mut g = self.pickers().hover.scroll.borrow_mut();
-            match &mut g.phase {
-                ScrollPhase::Idle => {
-                    g.phase = ScrollPhase::Scrolling {
-                        until: next_until,
-                        pending: PendingScrollRow::Unchanged,
-                        wheeled: true,
-                    };
-                    next_until
-                }
-                ScrollPhase::Scrolling { until, wheeled, .. } => {
-                    *until = (*until).max(next_until);
-                    *wheeled = true;
-                    *until
-                }
-            }
-        };
-        tx.wake_at_key(SCROLL_HOVER_WAKE_KEY, wake_at);
-    }
+    #[inline]
+    fn model_list_wheeled(&mut self, tx: &mut Tx) { model_list_wheeled_ops(&self.pickers().hover, tx); }
 
     /// The arrow keys moved the highlight, the query changed, a favorite was toggled or an
     /// effort staged from the keyboard: the flyout shows beside the highlighted row, if any.
-    fn model_list_keyed(&mut self) {
-        self.model_keyed(&mut Tx::default());
-    }
+    #[inline]
+    fn model_list_keyed(&mut self) { self.model_keyed(&mut Tx::default()); }
 
     /// [`ModelHover::model_list_keyed`] in a handler that commits what it changes.
-    fn model_keyed(&mut self, tx: &mut Tx) {
-        let id = self.picker_active();
-        self.flyout_event(Event::Keyboard { id: id.as_deref() }, tx);
-    }
+    #[inline]
+    fn model_keyed(&mut self, tx: &mut Tx) { model_keyed_ops(self, tx); }
 
     /// The flyout's row moved or went without the pointer: it closes, and nothing opens at once.
-    fn model_flyout_dismissed(&mut self, tx: &mut Tx) {
-        self.flyout_event(Event::Dismissed, tx);
-    }
+    #[inline]
+    fn model_flyout_dismissed(&mut self, tx: &mut Tx) { flyout_event_ops(self, Event::Dismissed, tx); }
 
     /// The pointer anywhere in the window (Desktop's document `pointermove`): off the rows and
     /// the flyout, leaving the triangle closes the flyout.
-    fn model_pointer_moved(&mut self, at: Point, tx: &mut Tx) {
-        let h = &self.pickers().hover;
-        if h.pointer.get().point() != Some(at) {
-            h.pointer.set(Pointer::Moved(at));
-        }
-        if h.flyout_model().is_none() {
-            tx.live_only();
-            return;
-        }
-        onto(self, at, tx, move |s: &mut Self, onto, tx: &mut Tx| {
-            if onto == Onto::Outside {
-                let flyout = s.pickers().hover.flyout.get();
-                s.flyout_event(Event::PointerOutside { point: at, flyout }, tx);
-            } else {
-                tx.live_only();
-            }
-        });
-    }
+    #[inline]
+    fn model_pointer_moved(&mut self, at: Point, tx: &mut Tx) { model_pointer_moved_ops(self, at, tx); }
 
     /// Opens the model `key`'s flyout beside its row at once, or closes it when it's open (the
     /// storybook's O; Desktop's flyout opens only on hover).
-    fn pin_effort_flyout(&mut self, key: &str, tx: &mut Tx) {
-        if self.pickers().hover.flyout_model() == Some(key) {
-            return self.flyout_event(Event::Dismissed, tx);
-        }
-        let point = self.pickers().hover.pointer.get().point().unwrap_or_default();
-        self.flyout_event(Event::Scrolled { target: Some((key, point)) }, tx);
-    }
+    #[inline]
+    fn pin_effort_flyout(&mut self, key: &str, tx: &mut Tx) { pin_effort_flyout_ops(self, key, tx); }
 }
 
 impl<S: PickerHost + 'static> ModelHover for S {}
 
-/// Fires the flyout's due timer, follows the query and the results, and closes a flyout whose
-/// row left the results or moved with the window.
-pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn poll_ops(s: &mut dyn ops::HoverOps, now: f64, tx: &mut Tx) -> bool {
     if s.pickers().open() != Some(Kind::Model) {
         return false;
     }
@@ -370,18 +470,20 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     if let Pointer::Moved(p) = h.pointer.get() {
         h.pointer.set(Pointer::Still(p));
     }
-    let query = s.pickers().search.text.clone();
     let items = s.picker_items();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    items.iter().for_each(|i| i.key.hash(&mut hasher));
-    let rows = hasher.finish();
-    let revealed = s.pickers().hover.revealed.clone();
-    let fresh = revealed.as_ref().is_none_or(|(q, _)| *q != query);
-    let changed = revealed.as_ref().is_some_and(|(q, r)| *q == query && *r != rows);
+    let (rows, fresh, changed) = {
+        let pk = s.pickers();
+        let query = pk.search.text.as_str();
+        let rows = hash_items(items.as_rc(), &pk.hover.rows_hash);
+        let revealed = pk.hover.revealed.as_ref();
+        let fresh = revealed.is_none_or(|(q, _)| q.as_str() != query);
+        let changed = revealed.is_some_and(|(q, r)| q.as_str() == query && *r != rows);
+        (rows, fresh, changed)
+    };
     if fresh {
         // A new query starts from its first row at the top, the flyout beside it
         // (`search-list.tsx:132-140`, `select-dialog.tsx:689-692`); so does the dialog opening.
-        s.model_keyed(tx);
+        model_keyed_ops(s, tx);
         s.pickers_mut().hover.navigated = false;
         tx.scroll_to_y("picker-scroll", 0.0);
     } else if changed {
@@ -393,22 +495,27 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         let pointed = active.as_deref().is_some_and(|a| s.pickers().active.pointed(a));
         match active.filter(|a| items.first().is_some_and(|i| i.key != *a)) {
             _ if pointed => {}
-            Some(key) => tx.scroll_into_view_in("picker-scroll", format!("option-{key}")),
+            Some(key) => with_prefixed_key("option-", &key, |k| tx.scroll_into_view_in("picker-scroll", k)),
             None => tx.scroll_to_y("picker-scroll", 0.0),
         }
         // The keys' flyout follows the highlight onto the rows that landed (`onActive`).
         if machine::keyboard_driven(&s.pickers().hover.state) {
-            s.model_keyed(tx);
+            model_keyed_ops(s, tx);
         }
     }
-    if fresh || changed {
+    if fresh {
+        let query = s.pickers().search.text.clone();
         s.pickers_mut().hover.revealed = Some((query, rows));
+    } else if changed
+        && let Some((_, r)) = &mut s.pickers_mut().hover.revealed
+    {
+        *r = rows;
     }
     // The flyout's row left the results, such as when the models change.
     if let Some(model) = s.pickers().hover.flyout_model()
         && !items.iter().any(|i| i.key == model)
     {
-        s.model_flyout_dismissed(tx);
+        flyout_event_ops(s, Event::Dismissed, tx);
     }
     enum ScrollTick {
         Idle,
@@ -437,7 +544,7 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         ScrollTick::Settle { pending, wheeled } => {
             tx.cancel_wake(SCROLL_HOVER_WAKE_KEY);
             if wheeled && matches!(s.pickers().hover.state, State::Closed { input: machine::Input::Keyboard, .. }) {
-                s.flyout_event(Event::Wheel, tx);
+                flyout_event_ops(s, Event::Wheel, tx);
             }
             match pending {
                 PendingScrollRow::Row(row_key)
@@ -447,7 +554,7 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
                     let point = s.pickers().hover.pointer.get().point().unwrap_or_default();
                     tx.instant();
                     opencode_ui::popover::jump_highlight();
-                    s.flyout_event(Event::Scrolled { target: Some((&row_key, point)) }, tx);
+                    flyout_event_ops(s, Event::Scrolled { target: Some((&row_key, point)) }, tx);
                     settled_change = true;
                 }
                 PendingScrollRow::Left
@@ -455,7 +562,7 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
                 {
                     let point = s.pickers().hover.pointer.get().point().unwrap_or_default();
                     let flyout = s.pickers().hover.flyout.get();
-                    s.flyout_event(Event::RowLeft { onto: Onto::Outside, point, flyout }, tx);
+                    flyout_event_ops(s, Event::RowLeft { onto: Onto::Outside, point, flyout }, tx);
                     settled_change = true;
                 }
                 _ => {}
@@ -475,21 +582,27 @@ pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         Timer::Aim => Event::AimDue { attempt, point },
         Timer::Warm => Event::WarmExpired { attempt },
     };
-    s.flyout_event(event, tx);
+    flyout_event_ops(s, event, tx);
     true
+}
+
+/// Fires the flyout's due timer, follows the query and the results, and closes a flyout whose
+/// row left the results or moved with the window.
+#[inline]
+pub fn poll<S: PickerHost + 'static>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    poll_ops(s, now, tx)
 }
 
 /// The model list's row `key`: the pointer moving on it lights it and opens its efforts.
 pub fn row<S: PickerHost + 'static>(e: El, key: &str) -> El {
-    let (moved, hovered) = (key.to_owned(), key.to_owned());
+    let moved: Rc<str> = Rc::from(key);
+    let hovered = Rc::clone(&moved);
     e.on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| s.model_row_moved(&moved, [p.window_x, p.window_y], tx))
         .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| s.model_row_hovered(&hovered, inside, tx))
 }
 
-/// Observes scroll-offset movement on the model list viewport so hover-driven row activation and
-/// flyout updates stay suppressed through native scroll ownership and trackpad momentum.
-pub fn watch_scroll<S: PickerHost>(s: &S) -> impl Fn(ScrollPos) + 'static {
-    let gate = s.pickers().hover.scroll.clone();
+#[inline(never)]
+fn watch_scroll_gate(gate: Rc<RefCell<ScrollGate>>) -> impl Fn(ScrollPos) + 'static {
     move |at: ScrollPos| {
         let mut g = gate.borrow_mut();
         let moved = g.last_offset.is_some_and(|prev| {
@@ -515,6 +628,13 @@ pub fn watch_scroll<S: PickerHost>(s: &S) -> impl Fn(ScrollPos) + 'static {
             }
         }
     }
+}
+
+/// Observes scroll-offset movement on the model list viewport so hover-driven row activation and
+/// flyout updates stay suppressed through native scroll ownership and trackpad momentum.
+#[inline]
+pub fn watch_scroll<S: PickerHost>(s: &S) -> impl Fn(ScrollPos) + 'static {
+    watch_scroll_gate(s.pickers().hover.scroll.clone())
 }
 
 /// The model list's scroll: where it draws, and a wheel scroll suppressing speculative hover
@@ -550,15 +670,20 @@ pub fn flyout<S: PickerHost + 'static>(e: El) -> El {
     })
 }
 
-/// One of the flyout's options: the pointer on it lights it.
-pub fn option_hovered<S: PickerHost>(s: &mut S, option: &str, inside: bool) {
-    let h = &mut s.pickers_mut().hover;
+#[inline(never)]
+fn option_hovered_inner(h: &mut Hover, option: &str, inside: bool) {
     let Some(model) = h.flyout_model().map(str::to_owned) else { return };
     if inside {
         h.lit = Some((model, option.to_owned()));
     } else if h.lit() == Some(option) {
         h.lit = None;
     }
+}
+
+/// One of the flyout's options: the pointer on it lights it.
+#[inline]
+pub fn option_hovered<S: PickerHost>(s: &mut S, option: &str, inside: bool) {
+    option_hovered_inner(&mut s.pickers_mut().hover, option, inside);
 }
 
 /// The layer under the open list: the pointer leaving the rows, the flyout and the triangle

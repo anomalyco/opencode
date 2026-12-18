@@ -8,16 +8,17 @@
 //! shows it (`items`, then `split`), so a section's tabs stay together and ⌘1–9, Ctrl+Tab and top
 //! tabs keep the order a person sees.
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 
 /// Shared vertical geometry of the sections list (matching `TabStrip`'s 28 pt rows and 3 pt gap).
 pub const ROW_H: f32 = 28.0;
 pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
-/// A header's height: the sidebar's one header look (`view::sidebar::section_head::H`).
-pub const HEAD_H: f32 = crate::view::sidebar::section_head::H;
+/// A header's height: matches `view::sidebar::section_head::H` (asserted in `opencode-desktop`).
+pub const HEAD_H: f32 = 24.0;
+/// Two-line session row pill height: matches `shell::navigation::row::TWO_LINE_H` (asserted in `opencode-desktop`).
+pub const TWO_LINE_H: f32 = 47.0;
 pub const SECTION_GAP: f32 = 12.0;
 
 /// Settled section framing, shared by the view, overlay drag preview, and hit-testing
@@ -43,7 +44,7 @@ impl SectionStyle {
     /// The pill height of tab `uid`'s row, `grouped` under a project's group.
     pub fn row_h(self, uid: &str, grouped: bool) -> f32 {
         match (if grouped { self.grouped } else { self.loose }, lasting(uid)) {
-            (Lines::Two, true) => crate::shell::navigation::row::TWO_LINE_H,
+            (Lines::Two, true) => TWO_LINE_H,
             _ => ROW_H,
         }
     }
@@ -382,7 +383,7 @@ pub fn is_group(id: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grouping {
     /// Each open tab's group (`Tab::uid` to group id).
-    pub of: HashMap<String, String>,
+    pub of: FxHashMap<String, String>,
     /// Every group, id and name, in the order they show.
     pub groups: Vec<(String, String)>,
     /// The groups folded.

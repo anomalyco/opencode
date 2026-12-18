@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use rune::present::RetainedLayerId;
 
 use opencode_kit::model::{Message, Part, Transcript};
+use opencode_ui::virtual_key::format_u64;
 
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use crate::TimelineHost;
@@ -123,19 +124,6 @@ fn format_anchor_key(buf: &mut [u8; 16], mut anchor: u32) -> &str {
     std::str::from_utf8(&buf[end..]).unwrap_or("")
 }
 
-fn format_usize(buf: &mut [u8; 24], mut n: usize) -> &str {
-    let mut end = buf.len();
-    loop {
-        end -= 1;
-        buf[end] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[end..]).unwrap_or("")
-}
-
 #[inline]
 fn is_anchor_sticky_open_or_shutting(
     expanded: &Disclosures,
@@ -174,8 +162,8 @@ fn has_open_turn_diff_file(expanded: &Disclosures, td_id: &str) -> bool {
 
 /// Matches canonical `tool:{msg}-{script}-file-{index}/file:{path}` keys (`tools::script::change_id`).
 fn has_open_script_file(expanded: &Disclosures, msg: &str, script: &str, index: usize) -> bool {
-    let mut buf = [0u8; 24];
-    let idx = format_usize(&mut buf, index);
+    let mut buf = [0u8; 20];
+    let idx = format_u64(index as u64, &mut buf);
     expanded.iter().any(|k| {
         k.strip_prefix("tool:")
             .and_then(|rest| rest.strip_prefix(msg))

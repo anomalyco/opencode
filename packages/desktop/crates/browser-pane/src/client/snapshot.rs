@@ -18,6 +18,9 @@ fn cache_url_favicon(url_favs: &mut HashMap<String, String>, url: &str, fav: Opt
         && !url.is_empty()
         && url != "about:blank"
     {
+        if url_favs.get(url).is_some_and(|cur| cur == fav) {
+            return;
+        }
         if url_favs.len() >= 32 && !url_favs.contains_key(url) {
             url_favs.clear();
         }
@@ -84,22 +87,25 @@ impl BrowserHost {
             let resolved_title = if keep_title { t.title.clone() } else { snap.title };
             let (last_eng_fav, url_favs) = self.tab_favicons.entry(snap.tab_id).or_default();
             let engine_fav_changed = *last_eng_fav != snap.favicon;
-            last_eng_fav.clone_from(&snap.favicon);
-            let resolved_favicon = if engine_fav_changed {
-                snap.favicon
+            let next_favicon = if engine_fav_changed {
+                last_eng_fav.clone_from(&snap.favicon);
+                Some(snap.favicon)
             } else if url_changed {
-                url_favs
-                    .get(&snap.url)
-                    .cloned()
-                    .or(snap.favicon)
-                    .or_else(|| (snap.loading && same_origin).then(|| t.favicon.clone()).flatten())
+                Some(
+                    url_favs
+                        .get(&snap.url)
+                        .cloned()
+                        .or(snap.favicon)
+                        .or_else(|| (snap.loading && same_origin).then(|| t.favicon.clone()).flatten()),
+                )
             } else {
-                t.favicon.clone()
+                None
             };
             // A page that shares its icon with the one before it never reports a changed favicon,
             // so each settled page's icon is kept too, not only the ones that changed.
             if engine_fav_changed || (!url_changed && !snap.loading) {
-                cache_url_favicon(url_favs, &snap.url, resolved_favicon.as_ref());
+                let current_fav = next_favicon.as_ref().unwrap_or(&t.favicon);
+                cache_url_favicon(url_favs, &snap.url, current_fav.as_ref());
             }
             let audio_changed = t.audio.on_snapshot(snap.document, snap.playback, snap.muted);
             let non_cursor_changed = url_changed
@@ -111,7 +117,7 @@ impl BrowserHost {
                 || t.can_go_forward != snap.can_go_forward
                 || zoom_changed
                 || t.load_error != snap.load_error
-                || t.favicon != resolved_favicon
+                || next_favicon.as_ref().is_some_and(|fav| t.favicon != *fav)
                 || clear_refusal
                 || !cancel_perms.is_empty()
                 || !cancel_auth.is_empty();
@@ -156,7 +162,9 @@ impl BrowserHost {
             } else {
                 snap.load_error
             };
-            t.favicon = resolved_favicon;
+            if let Some(favicon) = next_favicon {
+                t.favicon = favicon;
+            }
             if snap.preview.is_some() {
                 t.preview = snap.preview;
             }
@@ -166,14 +174,16 @@ impl BrowserHost {
             }
             t.has_engine_tab = true;
             t.engine_confirmed = true;
-            let awake = self.visible_tabs.contains(&snap.tab_id) || self.unthrottled_tabs.contains(&snap.tab_id);
-            step(
-                &mut t.residency,
-                ResidencyEvent::EngineConfirmed {
-                    awake,
-                    now: rune::time::Instant::now(),
-                },
-            );
+            if t.residency.is_waking() {
+                let awake = self.visible_tabs.contains(&snap.tab_id) || self.unthrottled_tabs.contains(&snap.tab_id);
+                step(
+                    &mut t.residency,
+                    ResidencyEvent::EngineConfirmed {
+                        awake,
+                        now: rune::time::Instant::now(),
+                    },
+                );
+            }
             if sync_engine_zoom {
                 self.send(HostMsg::SetZoom { tab_id: snap.tab_id, factor: target_zoom });
             }
@@ -192,9 +202,15 @@ impl BrowserHost {
             if first_confirm {
                 self.apply_agent_mute(snap.tab_id);
             }
-            self.sync_tab_mute(snap.tab_id);
-            self.sync_has_tabs();
-            self.note_tab_confirmed();
+            if first_confirm || !was_engine || audio_changed {
+                self.sync_tab_mute(snap.tab_id);
+            }
+            if !was_engine {
+                self.sync_has_tabs();
+            }
+            if first_confirm || !was_engine {
+                self.note_tab_confirmed();
+            }
             if changed || first_confirm || !was_engine || preview_changed || agent_changed {
                 self.bump_tabs_seq();
             }

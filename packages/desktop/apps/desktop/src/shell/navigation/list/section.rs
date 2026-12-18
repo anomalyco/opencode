@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::rc::Rc;
 
 use opencode_i18n::{plural, t};
@@ -46,15 +45,15 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
     let Some(heading) = &sec.heading else {
         return with_prefixed_key("nav-sec-hdr-", &sec.id, |key| el().key(key).w_full());
     };
-    let proj: Option<Cow<'_, Project>> = match heading {
+    let (active_proj, parked_proj): (Option<&Project>, Option<(&ServerKey, &str)>) = match heading {
         SectionHeading::Project { server, project_id: Some(pid), .. } => {
             let active_srv = crate::servers::runtime::active(s);
             match server {
-                Some(srv) if srv != active_srv => s.checkout.parked_project(srv, pid).map(Cow::Owned),
-                _ => s.project(pid).map(Cow::Borrowed),
+                Some(srv) if srv != active_srv => (None, Some((srv, pid.as_str()))),
+                _ => (s.project(pid), None),
             }
         }
-        _ => None,
+        _ => (None, None),
     };
     let icons_ver = matches!(heading, SectionHeading::Project { project_id: Some(_), .. }).then(|| {
         let _ = &*s.appearance_state.icons;
@@ -73,10 +72,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         && sec.hidden_sessions.iter().any(|(srv, id)| crate::view::sidebar::pins::session_has_draft(s, srv, id, false));
     let hdr_ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
+        fn hash_proj(h: &mut DefaultHasher, pr: Option<&Project>) {
+            pr.map(|x| {
+                (x.id.as_str(), x.name.as_str(), x.directory.as_str(), x.icon.source(&x.id), x.icon.color.as_str())
+            })
+            .hash(h);
+        }
         let mut h = DefaultHasher::new();
-        let proj_key = proj.as_deref().map(|pr| {
-            (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
-        });
         (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
@@ -84,11 +86,16 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8), hidden_draft),
             (sec.hidden_sessions.len(), sec.rows.len()),
-            (proj_key, projectless),
+            projectless,
             menu_server.map(ServerKey::as_str),
             (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
         )
             .hash(&mut h);
+        if let Some((srv, pid)) = parked_proj {
+            s.checkout.with_parked_project(srv, pid, |pr| hash_proj(&mut h, pr));
+        } else {
+            hash_proj(&mut h, active_proj);
+        }
         match heading {
             SectionHeading::Status(b) => (1u8, *b as u8).hash(&mut h),
             SectionHeading::Project { server, project_id, name, shelf } => (
@@ -122,7 +129,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         // avatar or server icon, followed by title and chevron.
         let leading = match heading {
             SectionHeading::Project { project_id: Some(_), name, .. } => {
-                Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj.as_deref(), name)))
+                let parked = parked_proj.and_then(|(srv, pid)| s.checkout.parked_project(srv, pid));
+                let proj = parked.as_ref().or(active_proj);
+                Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj, name)))
             }
             SectionHeading::Project { project_id: None, .. } if projectless => {
                 Some(el().key("no-project-icon").size(16.0, 16.0).center().child(icon(&ic::FOLDER, 14.0).color(p.icon_muted)))

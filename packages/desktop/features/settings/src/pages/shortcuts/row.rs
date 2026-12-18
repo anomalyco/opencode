@@ -5,6 +5,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::sequence;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Chord, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -24,8 +25,12 @@ pub(super) fn modified_dot(p: &Pal) -> El {
 }
 
 /// 24×24 icon button that resets a single shortcut back to its default.
-#[inline(never)]
 pub(super) fn reset_button_face(p: &Pal, key: String, title: &str) -> El {
+    reset_button_face_inner(p, &key, title)
+}
+
+#[inline(never)]
+fn reset_button_face_inner(p: &Pal, key: &str, title: &str) -> El {
     row()
         .key(key)
         .role("button")
@@ -71,8 +76,7 @@ fn shortcut_row_frame(
         .child(title_el)
         .children(show_dot.then(|| modified_dot(p)));
     let main = row().w_full().gap(16.0).center_y().child(heading).child(ctrls);
-    let container = col()
-        .key(format!("setting-shortcut-{id}"))
+    let container = with_prefixed_key("setting-shortcut-", id, |k| col().key(k))
         .w_full()
         .gap(if conflict.is_some() { 10.0 } else { 0.0 })
         .pb(if ruled { 16.0 } else { 0.0 })
@@ -114,8 +118,7 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
         let caps = sequence::caps(first);
         (keys.to_owned(), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
     };
-    let mut button = row()
-        .key(format!("shortcut-button-{}", e.id))
+    let mut button = with_prefixed_key("shortcut-button-", &e.id, |k| row().key(k))
         .role("button")
         .label(format!("{}: {a11y_words}", e.title))
         .h(26.0)
@@ -142,8 +145,7 @@ fn shortcut_button_face(p: &Pal, capture: &Capture, e: &Entry) -> (El, bool, boo
 
 #[inline(never)]
 fn unbind_button_face(p: &Pal, id: &str, title: &str) -> El {
-    row()
-        .key(format!("shortcut-unbind-{id}"))
+    with_prefixed_key("shortcut-unbind-", id, |k| row().key(k))
         .role("button")
         .label(t!("rune.settings.shortcuts.unbindFor", title = title))
         .h(24.0)
@@ -158,8 +160,7 @@ fn unbind_button_face(p: &Pal, id: &str, title: &str) -> El {
 
 #[inline(never)]
 fn add_key_button_face(p: &Pal, id: &str, title: &str) -> El {
-    row()
-        .key(format!("shortcut-add-key-{id}"))
+    with_prefixed_key("shortcut-add-key-", id, |k| row().key(k))
         .role("button")
         .label(t!("rune.settings.shortcuts.addKeyFor", title = title))
         .w(24.0)
@@ -197,8 +198,10 @@ fn controls<H: SettingsHost + 'static>(p: &Pal, capture: &Capture, e: &Entry) ->
     });
     let reset = show_reset.then(|| {
         let id = e.id.clone();
-        reset_button_face(p, format!("shortcut-reset-{}", e.id), &e.title)
-            .on_press(move |s: &mut H, tx: &mut Tx| reset_one_shortcut(s, &id, tx))
+        with_prefixed_key("shortcut-reset-", &e.id, |k| {
+            reset_button_face_inner(p, k, &e.title)
+        })
+        .on_press(move |s: &mut H, tx: &mut Tx| reset_one_shortcut(s, &id, tx))
     });
     let add = extendable.then(|| {
         let (id, chord) = (e.id.clone(), e.first().to_vec());
@@ -211,8 +214,7 @@ fn controls<H: SettingsHost + 'static>(p: &Pal, capture: &Capture, e: &Entry) ->
 
 #[inline(never)]
 fn conflict_cancel_face(p: &Pal, id: &str) -> El {
-    row()
-        .key(format!("shortcut-cancel-{id}"))
+    with_prefixed_key("shortcut-cancel-", id, |k| row().key(k))
         .role("button")
         .label_static(t!("common.cancel"))
         .h(24.0)
@@ -227,8 +229,7 @@ fn conflict_cancel_face(p: &Pal, id: &str) -> El {
 
 #[inline(never)]
 fn conflict_replace_face(p: &Pal, id: &str, title: &str) -> El {
-    row()
-        .key(format!("shortcut-replace-{id}"))
+    with_prefixed_key("shortcut-replace-", id, |k| row().key(k))
         .role("button")
         .label(t!("rune.settings.shortcuts.replaceFor", title = title))
         .h(24.0)
@@ -262,7 +263,7 @@ fn conflict_bar_frame(
     } else {
         row().gap(10.0).center_y().child(lead.grow(1.0).shrink().min_w(0.0)).child(actions)
     };
-    bar.key(format!("shortcut-conflict-{id}"))
+    with_prefixed_key("shortcut-conflict-", id, |k| bar.key(k))
         .role("alert")
         .w_full()
         .px(10.0)

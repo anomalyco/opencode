@@ -489,13 +489,17 @@ pub(crate) fn apply_listed(
     tx.instant();
 }
 
-/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`: a
-/// zero-alloc ASCII byte prefix check when both are ASCII, the Unicode lowercase otherwise.
+/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`:
+/// zero-alloc ASCII prefix check or streaming `char::to_lowercase` (allocating only for `'Σ'`).
 fn starts_with_fold(hay: &str, prefix_lower: &str) -> bool {
     if hay.is_ascii() && prefix_lower.is_ascii() {
         return hay.as_bytes().get(..prefix_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix_lower.as_bytes()));
     }
-    hay.to_lowercase().starts_with(prefix_lower)
+    if hay.contains('Σ') {
+        return hay.to_lowercase().starts_with(prefix_lower);
+    }
+    let mut chars = hay.chars().flat_map(char::to_lowercase);
+    prefix_lower.chars().all(|c| chars.next() == Some(c))
 }
 
 /// The path field changed: its folder's matching folders are suggested.

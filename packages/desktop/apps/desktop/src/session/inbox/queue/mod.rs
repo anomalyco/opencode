@@ -21,6 +21,7 @@ use opencode_kit::model::{Attachment, Delivery, Inbox, PromptComment, Transcript
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use rune::{KeyEvent, TextEdit, Tx};
+use rustc_hash::FxHashMap;
 
 use crate::{App, Route, Source};
 
@@ -28,15 +29,15 @@ use crate::{App, Route, Source};
 /// across active and parked servers.
 #[derive(Default)]
 pub(crate) struct ServerQueues {
-    by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
+    by_server: FxHashMap<ServerKey, HashMap<String, machine::Queue>>,
     /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
-    parked_drafts: HashMap<ServerKey, HashMap<String, drafts::ParkedDraft>>,
+    parked_drafts: FxHashMap<ServerKey, FxHashMap<String, drafts::ParkedDraft>>,
     /// Monotonic revision bumped whenever `parked_drafts` mutates (for full draft syncs).
     parked_drafts_rev: u64,
     /// Skips `resume_queue_edit` right after `park_queue_edit` ignores an alias-equivalent
     /// same-session server transition in `show_draft`.
     alias_resume_skip: RefCell<Option<(ServerKey, String)>>,
-    reveals: RefCell<HashMap<ServerKey, RowReveals>>,
+    reveals: RefCell<FxHashMap<ServerKey, RowReveals>>,
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     armed_wake: Cell<Option<f64>>,
@@ -124,7 +125,7 @@ impl ServerQueues {
     }
 }
 
-fn peer_key<V>(map: &HashMap<ServerKey, V>, server: &ServerKey) -> Option<ServerKey> {
+fn peer_key<V>(map: &FxHashMap<ServerKey, V>, server: &ServerKey) -> Option<ServerKey> {
     if map.contains_key(server) {
         Some(server.clone())
     } else {
@@ -134,7 +135,7 @@ fn peer_key<V>(map: &HashMap<ServerKey, V>, server: &ServerKey) -> Option<Server
     }
 }
 
-fn peer_get<'a, V>(map: &'a HashMap<ServerKey, V>, server: &ServerKey) -> Option<&'a V> {
+fn peer_get<'a, V>(map: &'a FxHashMap<ServerKey, V>, server: &ServerKey) -> Option<&'a V> {
     map.get(server).or_else(|| {
         map.iter()
             .find(|(k, _)| crate::servers::runtime::same_peer_key(k, server))
@@ -144,13 +145,13 @@ fn peer_get<'a, V>(map: &'a HashMap<ServerKey, V>, server: &ServerKey) -> Option
 
 #[derive(Default)]
 struct ServerDrags {
-    by_server: HashMap<ServerKey, drag::Drag>,
+    by_server: FxHashMap<ServerKey, drag::Drag>,
     empty: drag::Drag,
 }
 
 #[derive(Default)]
 struct ServerRuns {
-    by_server: HashMap<ServerKey, run::Runs>,
+    by_server: FxHashMap<ServerKey, run::Runs>,
     empty: run::Runs,
 }
 

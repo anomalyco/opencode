@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::Slot;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, RetainedRegion, Transition, col};
 
 /// Per-window isolated [`RetainedRegion`] handles for the session composer, draft composer, and
@@ -586,6 +586,12 @@ pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
     composer_dock_with(s, p, stamp)
 }
 
+fn hex_u64(dh: u64, buf: &mut [u8; 16]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (i, byte) in buf.iter_mut().enumerate() { *byte = HEX[((dh >> (60 - i * 4)) & 0xf) as usize]; }
+    std::str::from_utf8(buf).unwrap_or_default()
+}
+
 pub(in crate::shell::view) fn composer_dock_with(
     s: &App,
     p: &Pal,
@@ -643,7 +649,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         };
         let child = match active_dock_region {
             None => with_prefixed_key("composer-child-", id, build),
-            Some(dh) => build(&format!("composer-child-{id}-{dh:016x}")),
+            Some(dh) => { let mut hex = [0u8; 16]; with_stack_key_parts(&["composer-child-", id.as_str(), "-", hex_u64(dh, &mut hex)], build) }
         };
         return dock.child(child);
     }
@@ -700,31 +706,25 @@ pub(in crate::shell::view) fn composer_dock_with(
         // Plain composer stays on `"composer-body"`; active docks use a per-(session, server,
         // request) region key so Rune never reuses retained dock elements or handlers across tabs.
         let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut body_key_buf = [0u8; 35];
-        let body_key = match active_dock_region {
-            Some(dh) => {
-                body_key_buf[..19].copy_from_slice(b"composer-body-dock-");
-                for (i, byte) in body_key_buf[19..].iter_mut().enumerate() {
-                    *byte = HEX[((dh >> (60 - i * 4)) & 0xf) as usize];
-                }
-                std::str::from_utf8(&body_key_buf).unwrap_or("composer-body-dock")
+        let build_body = |body_key: &str| {
+            if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
+                rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
+                    let inner = composer_retained(s, p, &slot.region);
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    col().transition(Transition::none()).w_full().center().child(inner)
+                })
+            } else {
+                let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
+                rune::memo(body_key, body_ver, || {
+                    let inner = composer(s, p);
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    col().transition(Transition::none()).w_full().center().child(inner)
+                })
             }
-            None => "composer-body",
         };
-        if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
-            rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
-                let inner = composer_retained(s, p, &slot.region);
-                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                col().transition(Transition::none()).w_full().center().child(inner)
-            })
-        } else {
-            let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
-            rune::memo(body_key, body_ver, || {
-                let inner = composer(s, p);
-                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                col().transition(Transition::none()).w_full().center().child(inner)
-            })
+        match active_dock_region {
+            None => build_body("composer-body"),
+            Some(dh) => { let mut hex = [0u8; 16]; with_prefixed_key("composer-body-dock-", hex_u64(dh, &mut hex), build_body) }
         }
     };
     dock.children(queue).children(above).children(plugin_before).child(body)

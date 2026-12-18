@@ -13,8 +13,9 @@
 //!   cancel springs everything back cleanly; trailing clicks are swallowed only when released over
 //!   the pressed element itself.
 
-use std::collections::HashMap;
 use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
 
 use super::model::{
     self, BlockPos, Drop, HEAD_H, Item, Layout, REACH, RowPos, SECTION_GAP, SectionStyle,
@@ -40,9 +41,9 @@ pub enum Settling {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shifts {
-    pub tabs: HashMap<String, f32>,
-    pub heads: HashMap<String, f32>,
-    pub blocks: HashMap<String, f32>,
+    pub tabs: FxHashMap<String, f32>,
+    pub heads: FxHashMap<String, f32>,
+    pub blocks: FxHashMap<String, f32>,
     pub dissolve_heads: Vec<String>,
     pub end_line: Option<f32>,
 }
@@ -502,7 +503,7 @@ fn zone_at(layout: &Layout, style: SectionStyle, carried: &[String], y: f32) -> 
     Some(Drop::End)
 }
 
-fn record_tab_shift(after: &Layout, r: &RowPos, out: &mut HashMap<String, f32>) -> bool {
+fn record_tab_shift(after: &Layout, r: &RowPos, out: &mut FxHashMap<String, f32>) -> bool {
     if let Some(ar) = after.tab(&r.uid) {
         let d = ar.slot_top - r.slot_top;
         if d.abs() > 0.01 {
