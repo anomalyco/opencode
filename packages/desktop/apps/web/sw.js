@@ -452,6 +452,77 @@ self.addEventListener('message', event => {
   }
 });
 
+function normalizeNotificationServer(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+function clientServerOf(clientUrl, mountBase) {
+  try {
+    const parsed = new URL(clientUrl);
+    const rawServers = parsed.searchParams.getAll('server');
+    if (rawServers.length > 0) {
+      let resolved = null;
+      for (const raw of rawServers) {
+        const norm = normalizeNotificationServer(raw);
+        if (!norm || (resolved !== null && resolved !== norm)) return null;
+        resolved = norm;
+      }
+      return resolved;
+    }
+    return mountBase;
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const data = event.notification.data;
+  const id = typeof data?.id === 'string' ? data.id : (event.notification.tag || '');
+  const info = Array.isArray(data?.info) ? data.info : [];
+  const infoVal = key => info.find(pair => Array.isArray(pair) && pair[0] === key)?.[1];
+  const sid = typeof data?.session === 'string' ? data.session : infoVal('session');
+  const rawServer = typeof data?.server === 'string' && data.server ? data.server : infoVal('server');
+  const targetServer = rawServer && rawServer !== 'sidecar' ? normalizeNotificationServer(rawServer) : null;
+  const mountBase = scope.href.replace(/\/+$/, '');
+  event.waitUntil((async () => {
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const inScope = list.filter(c => typeof c.url === 'string' && c.url.startsWith(scope.href));
+    const candidates = targetServer
+      ? inScope.filter(c => clientServerOf(c.url, mountBase) === targetServer)
+      : inScope;
+    const target = candidates.find(c => c.focused) ?? candidates[0];
+    if (target) {
+      try { target.postMessage({ type: 'NOTIFICATION_CLICK', id, info }); } catch {}
+      if (typeof target.focus === 'function') {
+        try { await target.focus(); } catch {}
+      }
+      return;
+    }
+    if (typeof self.clients.openWindow === 'function') {
+      const url = new URL(scope.href);
+      if (url.origin !== self.location.origin) return;
+      if (targetServer && targetServer !== mountBase) {
+        url.searchParams.set('server', targetServer);
+      }
+      if (typeof sid === 'string' && /^ses_[A-Za-z0-9_-]+$/.test(sid)) {
+        url.searchParams.set('session', sid);
+      }
+      try { await self.clients.openWindow(url.href); } catch {}
+    }
+  })());
+});
+
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     servingCachePromise = null;
