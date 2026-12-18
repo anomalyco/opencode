@@ -335,7 +335,7 @@ impl BrowserHost {
             .w(w_pt)
             .h(h_pt)
             .focusable(true)
-            .pointer_buttons([PointerButton::Middle]);
+            .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
         Some(
             wire_osr_pointer_and_keys(node, surface, tab_id, z, access, OsrTarget::Popup)
                 .on_focus_change(move |s: &mut S, focused: bool, _tx| {

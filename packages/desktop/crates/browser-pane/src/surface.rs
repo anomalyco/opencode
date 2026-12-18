@@ -1,5 +1,6 @@
 //! The one-line Rune element that shows a tab's frames and forwards its input.
 
+mod drag;
 mod ime;
 mod viewport;
 
@@ -15,6 +16,7 @@ use crate::client::{BrowserHost, KeyForward};
 use crate::frame::{self, TabSurface};
 use crate::protocol::{HostMsg, PointerBtn, pack_mods};
 
+use self::drag::{SecondaryUpStamp, consume_secondary_up, with_drag_track};
 use self::ime::WheelZoom;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -24,7 +26,7 @@ struct HoveredCursor {
     applied: Option<Cursor>,
 }
 
-const HOVER_CAP: usize = 32;
+pub(super) const HOVER_CAP: usize = 32;
 
 thread_local! {
     /// Per-host hovered browser tab and last cursor applied via `Tx::set_cursor` so cursor-only
@@ -173,7 +175,10 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                     note_hovered_tab(host, sid, tab_id, tx);
                 }
             }
-            host.send_mouse_move(tab_id, p.x * z, p.y * z, pack_mods(tx.mods()), false);
+            // `on_drag(Phase::Move)` already forwards every move while a drag is active.
+            if !with_drag_track(host, tab_id, |st| st.active.is_some()) {
+                host.send_mouse_move(tab_id, p.x * z, p.y * z, pack_mods(tx.mods()), false);
+            }
             tx.live_only();
         })
         .on_hover_change(move |s: &mut S, inside: bool, tx| {
@@ -202,12 +207,10 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 };
                 !is_popup && host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal())
             };
-            if modal {
-                return;
-            }
             let (mods, btn) = (pack_mods(tx.mods()), PointerBtn::from(tx.button()));
             match d.phase {
                 Phase::Down => {
+                    if modal { return; }
                     match target {
                         OsrTarget::Tab { pressed } => pressed(s, tab_id),
                         OsrTarget::Popup => access(s).set_popup_focused(true),
@@ -216,8 +219,11 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                     if !is_popup && let Some(t) = host.tab_mut(tab_id) {
                         t.prompts.record_document_input();
                     }
-                    if matches!(btn, PointerBtn::Primary) {
+                    if matches!(btn, PointerBtn::Primary | PointerBtn::Secondary) {
                         host.set_surface_ime_anchor(tab_id, d.x, d.y);
+                    }
+                    if let Some(prev) = with_drag_track(host, tab_id, |st| st.active.replace(btn)) {
+                        host.send_mouse_button(tab_id, d.x * z, d.y * z, prev, true, 1, mods);
                     }
                     host.send_mouse_button(tab_id, d.x * z, d.y * z, btn, false, d.clicks, mods);
                 }
@@ -226,7 +232,9 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                         Some(r) => r(s),
                         None => access(s),
                     };
-                    host.send_mouse_move(tab_id, d.x * z, d.y * z, mods, false);
+                    if !modal && with_drag_track(host, tab_id, |st| st.active.is_some()) {
+                        host.send_mouse_move(tab_id, d.x * z, d.y * z, mods, false);
+                    }
                     tx.live_only();
                 }
                 Phase::Up => {
@@ -234,7 +242,17 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                         Some(r) => r(s),
                         None => access(s),
                     };
-                    host.send_mouse_button(tab_id, d.x * z, d.y * z, btn, true, d.clicks, mods);
+                    // Always release a button we previously pressed, even if a modal opened mid-drag.
+                    let stamp = (!d.cancelled()).then(|| SecondaryUpStamp::from_drag(d, tx));
+                    if let Some(held) = with_drag_track(host, tab_id, |st| {
+                        let held = st.active.take();
+                        if held == Some(PointerBtn::Secondary) {
+                            st.last_secondary_up = stamp;
+                        }
+                        held
+                    }) {
+                        host.send_mouse_button(tab_id, d.x * z, d.y * z, held, true, d.clicks, mods);
+                    }
                     tx.live_only();
                 }
             }
@@ -528,7 +546,7 @@ impl BrowserHost {
             .cursor(tab.cursor.to_rune())
             // The engine takes the primary, middle and secondary buttons (CEF has no others): a
             // Back or Forward press would reach the page as a primary click on what's under it.
-            .pointer_buttons([PointerButton::Middle])
+            .pointer_buttons([PointerButton::Middle, PointerButton::Secondary])
             .children(ime_child);
         wire_osr_pointer_and_keys_inner(
             page,
@@ -549,6 +567,12 @@ impl BrowserHost {
                     Some(r) => r(s),
                     None => access(s),
                 };
+                if let Some(held) = with_drag_track(host, tab_id, |st| {
+                    st.last_secondary_up = None;
+                    st.active.take()
+                }) {
+                    host.send_mouse_button(tab_id, -1.0, -1.0, held, true, 1, pack_mods(tx.mods()));
+                }
                 let require_tab = tx.is_hovered(&unmount_key).then_some(tab_id);
                 clear_hovered_cursor(host, surface_id, require_tab, tx);
                 tx.live_only();
@@ -564,6 +588,17 @@ impl BrowserHost {
                 viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, (tab_id, scale, z, true), rect, tx);
             })
             .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
+                let stamp = SecondaryUpStamp::from_pointer(&p, tx);
+                if tx.press_clicks() > 0 && {
+                    let host: &BrowserHost = match read {
+                        Some(r) => r(s),
+                        None => access(s),
+                    };
+                    consume_secondary_up(host, tab_id, stamp)
+                } {
+                    tx.live_only();
+                    return;
+                }
                 if access(s).tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
                     return;
                 }
