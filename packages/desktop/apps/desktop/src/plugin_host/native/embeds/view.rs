@@ -50,18 +50,20 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 && host.has_tab(tab_id)
             {
                 super::note_embed_drawn(tab_id);
+                let node_key = match a.get("key") {
+                    Some(rune_psychoscript::Prop::String(s)) => Some(s.clone()),
+                    Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
+                    _ => None,
+                };
                 let (surface, node_key) = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
                     // Ensure NativeSurface frame pushes wake the auxiliary window at 120 Hz.
                     if let Some(waker) = aux_waker {
                         on_parent(&parent_handle, move |host| host.set_tab_aux_waker(tab_id, Some(waker)));
                     }
-                    (aux_embed_surface(app, &embed_id, tab_id, parent_handle), None)
+                    let surface_id = crate::surfaces::browser::view::surface_instance_id(5, &plugin, &embed_id, node_key.as_deref());
+                    let slot = (app.workspace_panes.browser.host.host_key(), surface_id);
+                    (aux_embed_surface(app, &embed_id, slot, tab_id, parent_handle), None)
                 } else {
-                    let node_key = match a.get("key") {
-                        Some(rune_psychoscript::Prop::String(s)) => Some(s.clone()),
-                        Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
-                        _ => None,
-                    };
                     let surface_id = crate::surfaces::browser::view::surface_instance_id(1, &plugin, &embed_id, node_key.as_deref());
                     let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                     let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
@@ -135,41 +137,99 @@ thread_local! {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+type AuxSlot = (usize, u64);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+struct AuxActiveDrag { tab_id: u64, button: rune::PointerButton, x: f32, y: f32, mods: rune::Mods }
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AuxSecondaryStamp { frame_id: u64, clock_bits: u64, x_bits: u32, y_bits: u32, touch: bool }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Default)]
-struct AuxDragTrack { active: Option<rune::PointerButton>, last_secondary_up: Option<AuxSecondaryStamp> }
-
-#[cfg(not(target_arch = "wasm32"))]
-thread_local! {
-    static AUX_DRAGS: std::cell::RefCell<Vec<(u64, AuxDragTrack)>> = const { std::cell::RefCell::new(Vec::new()) };
+struct AuxDragTrack {
+    active: Option<AuxActiveDrag>,
+    last_secondary_up: Option<(u64, AuxSecondaryStamp)>,
+    suppress_secondary_up: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn with_aux_drag<R>(tab_id: u64, f: impl FnOnce(&mut AuxDragTrack) -> R) -> R {
+impl AuxDragTrack {
+    fn is_empty(self) -> bool {
+        self.active.is_none() && self.last_secondary_up.is_none() && !self.suppress_secondary_up
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Per-mounted auxiliary embed drag state keyed by `(parent_host_key, surface_id)` so
+    /// in-place tab swaps release the prior tab and sibling unmounts never cancel another drag.
+    static AUX_DRAGS: std::cell::RefCell<Vec<(AuxSlot, AuxDragTrack)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_aux_drag<R>(slot: AuxSlot, f: impl FnOnce(&mut AuxDragTrack) -> R) -> R {
     AUX_DRAGS.with_borrow_mut(|entries| {
-        if let Some(i) = entries.iter().position(|(id, _)| *id == tab_id) {
+        if let Some(i) = entries.iter().position(|(k, _)| *k == slot) {
             let out = f(&mut entries[i].1);
-            if entries[i].1.active.is_none() && entries[i].1.last_secondary_up.is_none() { entries.swap_remove(i); }
+            if entries[i].1.is_empty() { entries.swap_remove(i); }
             return out;
         }
         let mut st = AuxDragTrack::default();
         let out = f(&mut st);
-        if st.active.is_some() || st.last_secondary_up.is_some() {
-            if entries.len() >= 16 { entries.remove(0); }
-            entries.push((tab_id, st));
+        if !st.is_empty() {
+            if entries.len() >= 16 {
+                let evict = entries.iter().position(|(_, e)| e.active.is_none()).unwrap_or(0);
+                entries.remove(evict);
+            }
+            entries.push((slot, st));
         }
         out
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn send_aux_release(parent: &rune::AppHandle<App>, held: AuxActiveDrag) {
+    on_parent(parent, move |host| host.embed_mouse_button(held.tab_id, held.x, held.y, held.button, true, 1, held.mods));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn release_aux_slot(slot: AuxSlot, parent: &rune::AppHandle<App>) {
+    let held = AUX_DRAGS.with_borrow_mut(|entries| {
+        let i = entries.iter().position(|(k, _)| *k == slot)?;
+        entries.swap_remove(i).1.active
+    });
+    if let Some(held) = held { send_aux_release(parent, held); }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn retarget_aux_slot(slot: AuxSlot, tab_id: u64, parent: &rune::AppHandle<App>) {
+    let stale = AUX_DRAGS.with_borrow(|entries| {
+        entries.iter().find(|(k, _)| *k == slot).is_some_and(|(_, st)| {
+            st.active.is_some_and(|a| a.tab_id != tab_id)
+                || st.last_secondary_up.is_some_and(|(tid, _)| tid != tab_id)
+        })
+    });
+    if !stale { return; }
+    if let Some(held) = with_aux_drag(slot, |st| {
+        if st.last_secondary_up.is_some_and(|(tid, _)| tid != tab_id) { st.last_secondary_up = None; }
+        let held = st.active.take_if(|a| a.tab_id != tab_id)?;
+        if held.button == rune::PointerButton::Secondary { st.suppress_secondary_up = true; }
+        Some(held)
+    }) {
+        send_aux_release(parent, held);
+    }
+}
+
 /// Renders an embedded `NativeSurface` inside a plugin auxiliary window, forwarding layout,
 /// pointer, right-click, wheel, keyboard, clipboard paste, and IME focus back to the parent.
 #[cfg(not(target_arch = "wasm32"))]
-fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHandle<App>) -> El {
+fn aux_embed_surface(app: &App, embed_id: &str, slot: AuxSlot, tab_id: u64, parent: rune::AppHandle<App>) -> El {
+    retarget_aux_slot(slot, tab_id, &parent);
     let Some(tab) = app.workspace_panes.browser.host.tab(tab_id) else {
+        release_aux_slot(slot, &parent);
         return el().key(["plugin-embed-aux-", embed_id].concat());
     };
     let blocked = tab.prompts.has_blocking_modal();
@@ -195,7 +255,10 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             tx.live_only();
         })
         .on_pointer_move_local(move |_: &mut App, pt: rune::PointerEvent, tx| {
-            if !with_aux_drag(tab_id, |st| st.active.is_some()) {
+            let dragging = AUX_DRAGS.with_borrow(|entries| {
+                entries.iter().find(|(k, _)| *k == slot).is_some_and(|(_, st)| st.active.is_some_and(|a| a.tab_id == tab_id))
+            });
+            if !dragging {
                 let mods = tx.mods();
                 on_parent(&p_move, move |host| host.embed_mouse_move(tab_id, pt.x, pt.y, mods, false));
             }
@@ -213,17 +276,29 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             match phase {
                 rune::Phase::Down => {
                     crate::plugin_host::aux_windows::set_aux_focused_embed(aux, Some(tab_id));
-                    let prev = with_aux_drag(tab_id, |st| st.active.replace(btn));
+                    // Pinned Rune holds only one `pointer.press` at a time, so `prev` only occurs
+                    // after a lost release (not independent chording); release its original tab.
+                    let prev = with_aux_drag(slot, |st| {
+                        st.last_secondary_up = None;
+                        st.suppress_secondary_up = false;
+                        st.active.replace(AuxActiveDrag { tab_id, button: btn, x, y, mods })
+                    });
                     on_parent(&p_drag, move |host| {
                         host.focus_embed_tab(tab_id);
                         if let Some(prev) = prev {
-                            host.embed_mouse_button(tab_id, x, y, prev, true, 1, mods);
+                            host.embed_mouse_button(prev.tab_id, prev.x, prev.y, prev.button, true, 1, prev.mods);
                         }
                         host.embed_mouse_button(tab_id, x, y, btn, false, clicks, mods);
                     });
                 }
                 rune::Phase::Move => {
-                    if with_aux_drag(tab_id, |st| st.active.is_some()) {
+                    let active = AUX_DRAGS.with_borrow_mut(|entries| {
+                        let Some((_, st)) = entries.iter_mut().find(|(k, _)| *k == slot) else { return false; };
+                        let Some(act) = st.active.as_mut().filter(|a| a.tab_id == tab_id) else { return false; };
+                        (act.x, act.y, act.mods) = (x, y, mods);
+                        true
+                    });
+                    if active {
                         on_parent(&p_drag, move |host| host.embed_mouse_move(tab_id, x, y, mods, false));
                     }
                 }
@@ -235,25 +310,29 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
                         y_bits: d.window[1].to_bits(),
                         touch: d.touch,
                     });
-                    if let Some(held) = with_aux_drag(tab_id, |st| {
+                    if let Some(held) = with_aux_drag(slot, |st| {
                         let held = st.active.take();
-                        if held == Some(rune::PointerButton::Secondary) { st.last_secondary_up = stamp; }
+                        let retargeted_sec = held.is_none()
+                            && btn == rune::PointerButton::Secondary
+                            && std::mem::take(&mut st.suppress_secondary_up);
+                        if retargeted_sec || held.is_some_and(|a| a.button == rune::PointerButton::Secondary) {
+                            st.last_secondary_up = stamp.map(|s| (tab_id, s));
+                        }
                         held
                     }) {
-                        on_parent(&p_drag, move |host| host.embed_mouse_button(tab_id, x, y, held, true, clicks, mods));
+                        let (rx, ry, rmods, rclicks) = if held.tab_id == tab_id {
+                            (x, y, mods, clicks)
+                        } else {
+                            (held.x, held.y, held.mods, 1)
+                        };
+                        on_parent(&p_drag, move |host| host.embed_mouse_button(held.tab_id, rx, ry, held.button, true, rclicks, rmods));
                     }
                 }
             }
             tx.live_only();
         })
         .on_unmount(move |_: &mut App, tx| {
-            if let Some(held) = with_aux_drag(tab_id, |st| {
-                st.last_secondary_up = None;
-                st.active.take()
-            }) {
-                let mods = tx.mods();
-                on_parent(&p_unmount, move |host| host.embed_mouse_button(tab_id, -1.0, -1.0, held, true, 1, mods));
-            }
+            release_aux_slot(slot, &p_unmount);
             tx.live_only();
         })
         .on_secondary_press_local(move |aux: &mut App, pt: rune::PointerEvent, tx| {
@@ -264,9 +343,9 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
                 y_bits: pt.window_y.to_bits(),
                 touch: pt.touch(),
             };
-            let dup = with_aux_drag(tab_id, |st| {
-                let matched = tx.press_clicks() > 0 && st.last_secondary_up.take_if(|u| *u == stamp).is_some();
-                if !matched && st.last_secondary_up.is_some_and(|u| u.frame_id != stamp.frame_id) {
+            let dup = tx.press_clicks() > 0 && with_aux_drag(slot, |st| {
+                let matched = st.last_secondary_up.take_if(|(tid, u)| *tid == tab_id && *u == stamp).is_some();
+                if !matched && st.last_secondary_up.is_some_and(|(_, u)| u.frame_id != stamp.frame_id) {
                     st.last_secondary_up = None;
                 }
                 matched
@@ -279,6 +358,8 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             crate::plugin_host::aux_windows::set_aux_focused_embed(aux, Some(tab_id));
             on_parent(&p_sec, move |host| {
                 host.focus_embed_tab(tab_id);
+                // Reaches here for Menu/Shift+F10, Windows `DismissRepost`, and chorded clicks
+                // where pinned Rune rejected `secondary_drag_down` while another button was held.
                 for up in [false, true] {
                     host.embed_mouse_button(tab_id, pt.x, pt.y, rune::PointerButton::Secondary, up, 1, mods);
                 }

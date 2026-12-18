@@ -217,6 +217,7 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
                 .host
                 .popup_surface_el(
                     "browser-ext-popup",
+                    surface_id,
                     scale / zoom,
                     zoom,
                     |app: &mut H| &mut app.browser_mut().host,
