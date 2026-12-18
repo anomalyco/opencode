@@ -155,14 +155,14 @@ fn code_ch(font: rune::TextStyle) -> f32 {
 }
 
 impl Look {
-    fn new(p: &Pal, fd: &FileDiff, plain_add: bool) -> Look {
+    fn new(p: &Pal, fd: &FileDiff, plain_add: bool, lang: Option<&str>) -> Look {
         let font = CODE.lh(ROW);
         let ch = code_ch(font);
         let most = fd.last_line().max(1);
         // Numbers sit 2ch in (room for the bar), right-aligned in at least 3ch; code starts 2ch on.
         let digits = most.checked_ilog10().map_or(1, |d| d as usize + 1).max(3);
         let numbers = ch * (2.0 + digits as f32);
-        let theme = syntax(p);
+        let theme = p.syntax.syntax_for_lang(SyntaxTheme::from_kit(&crate::palette::kit(p)), p.diff_add, p.diff_del, lang);
         let pal_stamp = pal_stamp(p, &theme, ch, numbers);
         Look {
             p: *p,
@@ -389,8 +389,9 @@ impl VirtualItems {
 /// `scope` identifying this mounted diff instance so virtualized row memos never collide across
 /// cards sharing a [`PreparedDiff`].
 pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {
-    let look = Look::new(p, &fd, plain_add);
-    let prepared = super::diff_cache::prepare(&fd, language(&fd));
+    let lang = language(&fd);
+    let look = Look::new(p, &fd, plain_add, lang);
+    let prepared = super::diff_cache::prepare(&fd, lang);
     let (expanded, expand_stamp, open_count) = resolve_items(s, &prepared, gap_prefix);
     let items: &[Item] = expanded.as_deref().unwrap_or_else(|| prepared.items());
     let card_key = StackRowKey::card_root(scope);
