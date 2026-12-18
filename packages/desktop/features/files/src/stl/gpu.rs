@@ -35,7 +35,7 @@ pub(crate) enum Gpu {
 impl Gpu {
     /// Renders one frame as tightly packed RGBA rows, or `None` when the GPU path is unavailable
     /// and the caller should take the CPU renderer.
-    pub(crate) fn render(&mut self, mesh: &Arc<Mesh>, yaw: f32, pitch: f32, width: u32, height: u32) -> Option<Vec<u8>> {
+    pub(crate) fn render(&mut self, mesh: &Arc<Mesh>, pose: stl::Pose, width: u32, height: u32) -> Option<Vec<u8>> {
         if matches!(self, Gpu::Init) {
             *self = match Ready::new() {
                 Ok(ready) => Gpu::Ready(Box::new(ready)),
@@ -46,7 +46,7 @@ impl Gpu {
             };
         }
         let Gpu::Ready(ready) = self else { return None };
-        match ready.frame(mesh, yaw, pitch, width, height) {
+        match ready.frame(mesh, pose, width, height) {
             Ok(rgba) => Some(rgba),
             Err(why) => {
                 eprintln!("stl preview: GPU render failed ({why}), using the CPU renderer");
@@ -217,9 +217,9 @@ impl Ready {
 
     /// One frame: draw, copy out, unpad. A frame too small to draw gives the CPU renderer's
     /// transparent frame without touching the GPU.
-    fn frame(&mut self, mesh: &Arc<Mesh>, yaw: f32, pitch: f32, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    fn frame(&mut self, mesh: &Arc<Mesh>, pose: stl::Pose, width: u32, height: u32) -> Result<Vec<u8>, String> {
         let (w, h) = (width as usize, height as usize);
-        let Some(cam) = stl::camera(mesh.radius(), yaw, pitch, w as f32, h as f32).filter(|_| !mesh.is_empty()) else {
+        let Some(cam) = stl::camera(mesh.radius(), pose, w as f32, h as f32).filter(|_| !mesh.is_empty()) else {
             return Ok(vec![0; w * h * 4]);
         };
         // Every corner sits within `radius` of the origin, so depth spans `dist ± radius`; a hair
@@ -227,7 +227,7 @@ impl Ready {
         let (near, far) = (cam.dist - mesh.radius() * 1.01, cam.dist + mesh.radius() * 1.01);
         let view = [
             cam.sin_yaw, cam.cos_yaw, cam.sin_pitch, cam.cos_pitch,
-            cam.dist, cam.fit, w as f32 / 2.0, h as f32 / 2.0,
+            cam.dist, cam.fit, cam.cx, cam.cy,
             w as f32, h as f32, near, far / (far - near),
         ];
         self.upload_mesh(mesh);
@@ -383,7 +383,8 @@ struct Out {{ @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat)
 fn turn(v: vec3<f32>) -> vec3<f32> {{
     let x1 = v.x * u.rot.y + v.z * u.rot.x;
     let z1 = -v.x * u.rot.x + v.z * u.rot.y;
-    return vec3<f32>(x1, v.y * u.rot.w - z1 * u.rot.z, v.y * u.rot.z + z1 * u.rot.w);
+    // View-space x flips sign, as `stl::rotate` explains: otherwise the frame is a mirror image.
+    return vec3<f32>(-x1, v.y * u.rot.w - z1 * u.rot.z, v.y * u.rot.z + z1 * u.rot.w);
 }}
 
 @vertex

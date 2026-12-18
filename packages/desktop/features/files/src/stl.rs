@@ -1,6 +1,6 @@
 //! STL (3D mesh) previews in the Files panel: extension detection, bounded parsing of ASCII and
 //! binary STL files, a CPU rasterizer that shades the mesh into RGBA pixels, the per-file view
-//! state (mesh + drag-to-rotate angles), the rotation stage, and the background worker that
+//! state (mesh + rotate/pan/zoom pose), the stage, and the background worker that
 //! re-renders a rotated view. The opening frame also enters the image pipeline
 //! (`ImageCache::rgba`) for its eviction and memory budgets; rotated frames stream straight into
 //! the view's [`rune::Pixels`] (GPU-rendered where available, see `gpu`), and drag rotation asks
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 
 use opencode_ui::palette::Pal;
-use rune::{Drag, El, Phase, SurfaceFit, el};
+use rune::{Drag, El, MagnifyEvent, Phase, SurfaceFit, WheelEvent, el};
 
 use crate::{FilesHost, SessionFiles};
 
@@ -27,9 +27,26 @@ pub const MAX_STL_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum triangles parsed into a previewable mesh; beyond it the file shows the fallback stage.
 pub const MAX_STL_TRIANGLES: usize = 1_000_000;
 
-/// The opening view's angles: a three-quarter turn showing two faces, tilted to show the top.
-pub const DEFAULT_YAW: f32 = 0.62;
-pub const DEFAULT_PITCH: f32 = 0.38;
+/// Where the preview looks from: the model's turn (`yaw` around the vertical axis, `pitch`
+/// around the horizontal), the zoom over the fitted size, and the pan of the model's centre from
+/// the frame's in fractions of the frame's shorter side, so draft and full frames agree.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Pose {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+}
+
+impl Pose {
+    /// The opening view: a three-quarter turn showing two faces, tilted to show the top, fitted
+    /// and centred.
+    pub const OPENING: Pose = Pose { yaw: 0.62, pitch: 0.38, zoom: 1.0, pan: [0.0, 0.0] };
+}
+
+/// How far the wheel or a pinch may zoom out from, and in over, the fitted size.
+const ZOOM_MIN: f32 = 0.2;
+const ZOOM_MAX: f32 = 40.0;
 
 /// Radians one dragged point turns the model.
 const ROTATE_SENSITIVITY: f32 = 0.008;
@@ -238,8 +255,8 @@ pub(crate) const FILL_STRENGTH: f32 = 0.3;
 pub(crate) const BASE_COLOR: [f32; 3] = [0.76, 0.78, 0.81];
 
 /// One frame's camera: the yaw-then-pitch rotation, the camera's distance from the model's
-/// center, and the screen fit. The fit keeps the model's bounding sphere inside the frame with a
-/// margin, centred, so the model holds its size and place however it turns.
+/// center, the screen fit and the model centre's pixel. At zoom 1 the fit keeps the model's
+/// bounding sphere inside the frame with a margin, so the model holds its size however it turns.
 #[derive(Clone, Copy)]
 pub(crate) struct Camera {
     pub(crate) sin_yaw: f32,
@@ -248,34 +265,37 @@ pub(crate) struct Camera {
     pub(crate) cos_pitch: f32,
     /// The camera sits at `-dist` looking toward the origin; every point keeps a positive depth.
     pub(crate) dist: f32,
-    /// Pixels per unit of projected screen space (`x / depth`).
+    /// Pixels per unit of projected screen space (`x / depth`), zoom included.
     pub(crate) fit: f32,
+    /// The pixel the model's centre projects to: the frame's centre moved by the pan.
+    pub(crate) cx: f32,
+    pub(crate) cy: f32,
 }
 
-/// The camera for `radius` at the given angles in a `w` x `h` frame, or `None` when the frame or
-/// the mesh is too small or degenerate to draw.
-pub(crate) fn camera(radius: f32, yaw: f32, pitch: f32, w: f32, h: f32) -> Option<Camera> {
+/// The camera for `radius` at `pose` in a `w` x `h` frame, or `None` when the frame or the mesh
+/// is too small or degenerate to draw.
+pub(crate) fn camera(radius: f32, pose: Pose, w: f32, h: f32) -> Option<Camera> {
     if w < 2.0 || h < 2.0 || !radius.is_finite() || radius <= 0.0 {
         return None;
     }
-    let (sin_yaw, cos_yaw) = yaw.sin_cos();
-    let (sin_pitch, cos_pitch) = pitch.sin_cos();
+    let (sin_yaw, cos_yaw) = pose.yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = pose.pitch.sin_cos();
     let dist = radius * 2.8 + 1e-3;
     // The sphere's silhouette half-width in projected units: the tangent of its half-angle.
     let half = radius / (dist * dist - radius * radius).sqrt();
-    let fit = (w.min(h) / 2.0 - 0.06 * w.min(h)).max(1.0) / half;
-    Some(Camera { sin_yaw, cos_yaw, sin_pitch, cos_pitch, dist, fit })
+    let fit = (w.min(h) / 2.0 - 0.06 * w.min(h)).max(1.0) / half * pose.zoom;
+    let (cx, cy) = (w / 2.0 + pose.pan[0] * w.min(h), h / 2.0 + pose.pan[1] * w.min(h));
+    Some(Camera { sin_yaw, cos_yaw, sin_pitch, cos_pitch, dist, fit, cx, cy })
 }
 
-/// Renders `mesh` from `yaw` (around the vertical axis) and `pitch` (around the horizontal) into
-/// a `width` x `height` RGBA buffer: perspective-projected, fit by [`camera`], flat-shaded with a
+/// Renders `mesh` at `pose` into a `width` x `height` RGBA buffer: perspective-projected, fit by [`camera`], flat-shaded with a
 /// key and a fill light over a transparent ground, occluded by a perspective-correct depth
 /// buffer. The CPU fallback for the GPU path; runs on a background worker, never the UI thread.
-pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec<u8> {
+pub fn render(mesh: &Mesh, pose: Pose, width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut rgba = vec![0u8; w * h * 4];
     let (w_f, h_f) = (w as f32, h as f32);
-    let Some(cam) = camera(mesh.radius, yaw, pitch, w_f, h_f).filter(|_| !mesh.tris.is_empty()) else {
+    let Some(cam) = camera(mesh.radius, pose, w_f, h_f).filter(|_| !mesh.tris.is_empty()) else {
         return rgba;
     };
     // Screen-space barycentrics interpolate `1 / depth` exactly under perspective (depth itself
@@ -284,7 +304,7 @@ pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec
     let corner = |p: [f32; 3]| {
         let r = rotate(p, cam.sin_yaw, cam.cos_yaw, cam.sin_pitch, cam.cos_pitch);
         let inv = 1.0 / (cam.dist + r[2]);
-        [r[0] * inv * cam.fit + w_f / 2.0, -r[1] * inv * cam.fit + h_f / 2.0, inv]
+        [r[0] * inv * cam.fit + cam.cx, -r[1] * inv * cam.fit + cam.cy, inv]
     };
     for t in &mesh.tris {
         let [x0, y0, z0] = corner(t.v[0]);
@@ -341,10 +361,14 @@ pub fn render(mesh: &Mesh, yaw: f32, pitch: f32, width: u32, height: u32) -> Vec
     rgba
 }
 
-/// Turns a vector by the view's yaw-then-pitch rotation, the same one the corners take.
+/// Turns a vector by the view's yaw-then-pitch rotation into view space, the same one the corners
+/// take. View space is screen-right `x`, up `y`, away from the camera `z`: the camera looks along
+/// the model's `+z` with `+y` up, where its right-handed `+x` points to the screen's left, so
+/// `x` flips sign (for normals too, keeping the lights screen-relative); without the flip every
+/// frame is the model's mirror image.
 pub(crate) fn rotate(v: [f32; 3], sin_yaw: f32, cos_yaw: f32, sin_pitch: f32, cos_pitch: f32) -> [f32; 3] {
     let (x1, z1) = (v[0] * cos_yaw + v[2] * sin_yaw, -v[0] * sin_yaw + v[2] * cos_yaw);
-    [x1, v[1] * cos_pitch - z1 * sin_pitch, v[1] * sin_pitch + z1 * cos_pitch]
+    [-x1, v[1] * cos_pitch - z1 * sin_pitch, v[1] * sin_pitch + z1 * cos_pitch]
 }
 
 fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -368,62 +392,134 @@ pub fn render_size(stage: [f32; 2], scale: f32) -> [u32; 2] {
     [(w * shrink).round().max(2.0) as u32, (h * shrink).round().max(2.0) as u32]
 }
 
-/// One press's rotation gesture on a file's [`StlView`]: idle between gestures, or turning —
-/// `applied` is the pointer travel (`Drag`'s `dx`/`dy`, counted from the press) already applied
-/// to the model, and `turned` records whether any move turned at all: a press that never moved
-/// needs no final re-render.
+/// One press's gesture on a file's [`StlView`]: idle between gestures, turning the model (a
+/// plain drag) or panning it (Cmd+drag on macOS, Ctrl+drag elsewhere: [`rune::Mods::cmd`]). `applied` is the pointer travel (`Drag`'s `dx`/`dy`, counted from the press) already
+/// applied, and `moved` whether any move changed the view: a press that never moved needs no
+/// final re-render.
 #[derive(Clone, Copy)]
 enum StlDrag {
     Idle,
-    Turning { applied: [f32; 2], turned: bool },
+    Turning { applied: [f32; 2], moved: bool },
+    Panning { applied: [f32; 2], moved: bool },
 }
 
-/// One open STL's parsed mesh, its file size, and its drag-to-rotate view angles. The angles live
-/// in `Cell`s so dragging never invalidates the tracked pane; a landed re-render swaps the image.
+/// What one drag event asks of the view: nothing, a turn or a pan by the travel since the last
+/// applied move (drafts), the settled pose at full resolution, or the opening pose.
+enum DragEffect {
+    None,
+    Turn([f32; 2]),
+    Pan([f32; 2]),
+    Settle,
+    Reset,
+}
+
+impl StlDrag {
+    /// The gesture's one transition: a press starts turning (panning with Cmd/Ctrl held, and
+    /// resetting the view on a double-click), a move applies the travel since the last one, and
+    /// the release (or a cancel, which ends like one) settles a gesture that moved.
+    fn step(self, drag: &Drag) -> (StlDrag, DragEffect) {
+        let travel = [drag.dx, drag.dy];
+        match (drag.phase, self) {
+            (Phase::Down, _) if drag.clicks >= 2 => (StlDrag::Idle, DragEffect::Reset),
+            (Phase::Down, _) => {
+                // The primary shortcut modifier: Cmd on macOS (where Ctrl+click is the
+                // context-menu click), Ctrl elsewhere.
+                let start = if drag.press_mods().cmd {
+                    StlDrag::Panning { applied: [0.0, 0.0], moved: false }
+                } else {
+                    StlDrag::Turning { applied: [0.0, 0.0], moved: false }
+                };
+                (start, DragEffect::None)
+            }
+            (Phase::Move, StlDrag::Turning { applied, moved }) if travel == applied => {
+                (StlDrag::Turning { applied, moved }, DragEffect::None)
+            }
+            (Phase::Move, StlDrag::Panning { applied, moved }) if travel == applied => {
+                (StlDrag::Panning { applied, moved }, DragEffect::None)
+            }
+            (Phase::Move, StlDrag::Turning { applied, .. }) => (
+                StlDrag::Turning { applied: travel, moved: true },
+                DragEffect::Turn([travel[0] - applied[0], travel[1] - applied[1]]),
+            ),
+            (Phase::Move, StlDrag::Panning { applied, .. }) => (
+                StlDrag::Panning { applied: travel, moved: true },
+                DragEffect::Pan([travel[0] - applied[0], travel[1] - applied[1]]),
+            ),
+            (Phase::Up, StlDrag::Turning { moved: true, .. } | StlDrag::Panning { moved: true, .. }) => {
+                (StlDrag::Idle, DragEffect::Settle)
+            }
+            (Phase::Move | Phase::Up, _) => (StlDrag::Idle, DragEffect::None),
+        }
+    }
+}
+
+/// One open STL's parsed mesh, its file size, and its view [`Pose`]. The pose lives in a `Cell`
+/// so dragging, wheeling and pinching never invalidate the tracked pane; frames stream into
+/// `pixels`.
 pub struct StlView {
     /// The parsed mesh, shared with in-flight re-render requests.
     pub mesh: Arc<Mesh>,
     /// The file's size in bytes, for the toolbar meta and re-rendered frames.
     pub bytes: usize,
-    /// The frame the stage shows, seeded with the opening frame. Rotation renders stream into it
-    /// from the worker ([`rune::Pixels::set`]): no per-frame image, decode or swap, and the last
-    /// frame stays up until the next one uploads.
+    /// The frame the stage shows, seeded with the opening frame. Renders stream into it from the
+    /// worker ([`rune::Pixels::set`]): no per-frame image, decode or swap, and the last frame
+    /// stays up until the next one uploads.
     pub pixels: rune::Pixels,
-    yaw: Cell<f32>,
-    pitch: Cell<f32>,
-    /// The file's in-progress rotation gesture.
+    pose: Cell<Pose>,
+    /// The file's in-progress drag gesture.
     drag: Cell<StlDrag>,
 }
 
 impl StlView {
-    /// A new view at the opening angles.
+    /// A new view at the opening pose.
     pub fn new(mesh: Arc<Mesh>, bytes: usize, pixels: rune::Pixels) -> Self {
-        Self {
-            mesh,
-            bytes,
-            pixels,
-            yaw: Cell::new(DEFAULT_YAW),
-            pitch: Cell::new(DEFAULT_PITCH),
-            drag: Cell::new(StlDrag::Idle),
-        }
+        Self { mesh, bytes, pixels, pose: Cell::new(Pose::OPENING), drag: Cell::new(StlDrag::Idle) }
     }
 
-    /// Applies one drag's relative travel (points, right/down positive) and returns the new
-    /// angles: the model turns with the pointer as if grabbed — a right or down drag brings the
-    /// model's front toward the pointer. Yaw turns freely; pitch stops before the model is seen
-    /// edge-on. The camera looks from `-dist` toward the origin and the projection flips both
-    /// axes' screen signs, so both angles subtract the travel.
-    pub fn turn(&self, dx: f32, dy: f32) -> (f32, f32) {
-        let yaw = self.yaw.get() - dx * ROTATE_SENSITIVITY;
-        let pitch = (self.pitch.get() - dy * ROTATE_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
-        self.yaw.set(yaw);
-        self.pitch.set(pitch);
-        (yaw, pitch)
+    /// The view's current pose.
+    pub fn pose(&self) -> Pose {
+        self.pose.get()
     }
 
-    /// The view's current angles, for the release's final full-resolution render.
-    pub fn angles(&self) -> (f32, f32) {
-        (self.yaw.get(), self.pitch.get())
+    /// Applies one drag's relative travel (points, right/down positive) to the turn: the model
+    /// turns with the pointer as if grabbed — a right or down drag brings the model's front
+    /// toward the pointer. Yaw turns freely; pitch stops before the model is seen edge-on. A
+    /// growing yaw carries the near side to the screen's right ([`rotate`]), so yaw adds the
+    /// horizontal travel; a growing pitch lifts the near side, so pitch subtracts the vertical.
+    fn turn(&self, [dx, dy]: [f32; 2]) -> Pose {
+        let mut pose = self.pose.get();
+        pose.yaw += dx * ROTATE_SENSITIVITY;
+        pose.pitch = (pose.pitch - dy * ROTATE_SENSITIVITY).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.pose.set(pose);
+        pose
+    }
+
+    /// Moves the model with the pointer by one drag's relative travel on a `stage` (points).
+    fn pan_by(&self, [dx, dy]: [f32; 2], stage: [f32; 2]) -> Pose {
+        let unit = stage[0].min(stage[1]).max(1.0);
+        let mut pose = self.pose.get();
+        pose.pan = [pose.pan[0] + dx / unit, pose.pan[1] + dy / unit];
+        self.pose.set(pose);
+        pose
+    }
+
+    /// Back to the opening pose.
+    fn reset(&self) -> Pose {
+        self.pose.set(Pose::OPENING);
+        Pose::OPENING
+    }
+
+    /// Zooms by `factor` about `at` (stage points), keeping the model point under it in place.
+    fn zoom_at(&self, factor: f32, at: [f32; 2], stage: [f32; 2]) -> Pose {
+        let unit = stage[0].min(stage[1]).max(1.0);
+        let mut pose = self.pose.get();
+        let zoom = (pose.zoom * factor).clamp(ZOOM_MIN, ZOOM_MAX);
+        let k = zoom / pose.zoom;
+        let c = [(at[0] - stage[0] / 2.0) / unit, (at[1] - stage[1] / 2.0) / unit];
+        pose.pan = [c[0] - (c[0] - pose.pan[0]) * k, c[1] - (c[1] - pose.pan[1]) * k];
+        pose.zoom = zoom;
+        self.pose.set(pose);
+        pose
     }
 
     /// The toolbar meta line: the file's size, as the image and binary stages show it.
@@ -437,8 +533,7 @@ pub struct RenderRequest {
     pub(crate) sid: String,
     pub(crate) path: String,
     pub(crate) mesh: Arc<Mesh>,
-    pub(crate) yaw: f32,
-    pub(crate) pitch: f32,
+    pub(crate) pose: Pose,
     pub(crate) size: [u32; 2],
     /// The view's frame handle the worker writes into.
     pub(crate) pixels: rune::Pixels,
@@ -501,11 +596,11 @@ fn spawn_worker() -> Worker {
             }
             for req in batch {
                 let [rw, rh] = req.size;
-                let (mesh, yaw, pitch) = (&req.mesh, req.yaw, req.pitch);
+                let (mesh, pose) = (&req.mesh, req.pose);
                 #[cfg(not(target_arch = "wasm32"))]
-                let rgba = gpu.render(mesh, yaw, pitch, rw, rh).unwrap_or_else(|| render(mesh, yaw, pitch, rw, rh));
+                let rgba = gpu.render(mesh, pose, rw, rh).unwrap_or_else(|| render(mesh, pose, rw, rh));
                 #[cfg(target_arch = "wasm32")]
-                let rgba = render(mesh, yaw, pitch, rw, rh);
+                let rgba = render(mesh, pose, rw, rh);
                 req.pixels.set(rw, rh, rgba);
             }
         }
@@ -520,18 +615,32 @@ fn spawn_worker() -> Worker {
 /// Requests `path`'s next rotation render: `mesh` at the angles drawn into the session's image
 /// cache at `size` render pixels — a draft while a drag turns, full resolution once the gesture
 /// releases.
-fn request_turn<H: FilesHost>(s: &mut H, sid: &str, path: &str, (yaw, pitch): (f32, f32), size: [u32; 2]) {
+fn request_turn<H: FilesHost>(s: &mut H, sid: &str, path: &str, pose: Pose, size: [u32; 2]) {
     let Some(view) = s.files().sessions.get(sid).and_then(|w| w.stl_views.get(path)) else { return };
     let (mesh, pixels) = (view.mesh.clone(), view.pixels.clone());
     s.files_mut().stl_renders.request(RenderRequest {
         sid: sid.to_owned(),
         path: path.to_owned(),
         mesh,
-        yaw,
-        pitch,
+        pose,
         size,
         pixels,
     });
+}
+
+/// Applies `change` to `path`'s view (given the stage's size in points) and renders the pose it
+/// returns at `scale` render pixels per point.
+fn change_view<H: FilesHost>(
+    s: &mut H,
+    sid: &str,
+    path: &str,
+    scale: f32,
+    change: impl FnOnce(&StlView, [f32; 2]) -> Pose,
+) {
+    let stage = s.files().stage_size.get();
+    let Some(view) = s.files().sessions.get(sid).and_then(|w| w.stl_views.get(path)) else { return };
+    let pose = change(view, stage);
+    request_turn(s, sid, path, pose, render_size(stage, scale));
 }
 
 /// Re-renders `path`'s settled frame after the stage's size changed, so a resized panel (or a
@@ -548,13 +657,14 @@ fn rerender_settled<H: FilesHost>(s: &mut H, sid: &str, path: &str, stage: [f32;
     if view.pixels.size() == (want[0], want[1]) {
         return;
     }
-    let angles = view.angles();
-    request_turn(s, sid, path, angles, want);
+    let pose = view.pose();
+    request_turn(s, sid, path, pose, want);
 }
 
-/// The rotation-only stage for an open STL: the rendered frame fitted to the panel, dragged to
-/// turn the model. Unlike the image stage this uses no `rune_kit::Stage` (its pan drag conflicts
-/// with the rotation drag) and no zoom controls — rotation and the image fit carry the view.
+/// The stage for an open STL: the rendered frame fitted to the panel. A drag turns the model,
+/// Cmd+drag (Ctrl+drag off macOS) pans it, the wheel or a pinch zooms about the pointer, and a
+/// double-click goes back to the opening view. Unlike the image stage this uses no
+/// `rune_kit::Stage`: its pan drag and fit zoom act on a flat picture, not on the camera.
 pub fn stage<H: FilesHost + 'static>(
     s: &H,
     p: &Pal,
@@ -567,16 +677,30 @@ pub fn stage<H: FilesHost + 'static>(
     };
     // `pixels_fit` letterboxes inside the element's own rect, which layout derives from the
     // element's bounds — a bare `pixels_fit` under `.center()` lays out at 0x0 and draws
-    // nothing. `aspect_fit` with the frame's ratio takes the largest box of that ratio inside
-    // the stage, the documented idiom for a picture in a bounded cell.
+    // nothing. `aspect_fit` with the stage's ratio takes the largest box of that ratio inside
+    // the stage, the documented idiom for a picture in a bounded cell. The ratio tracks the
+    // sizer's stage, not the frame's: frames render at the stage's aspect (`render_size`), and
+    // a frame landing only wakes a redraw, never rebuilding — a ratio baked from a stale frame
+    // (say the pre-layout clamp's) would letterbox the stage and skew the wheel anchor's
+    // stage-to-frame mapping until an unrelated rebuild. Pre-layout stages fall back to the
+    // frame's ratio.
     let (fw, fh) = view.pixels.size();
-    let ratio = if fw > 0 && fh > 0 { fw as f32 / fh as f32 } else { 1.0 };
+    let stage_size = s.files().stage_size.get();
+    let ratio = if stage_size[0] > 0.5 && stage_size[1] > 0.5 {
+        stage_size[0] / stage_size[1]
+    } else if fw > 0 && fh > 0 {
+        fw as f32 / fh as f32
+    } else {
+        1.0
+    };
     let picture = el()
         .key("artifact-media")
         .aspect_fit(ratio)
         .pixels_fit(&view.pixels, SurfaceFit::Fit);
     let (sid, path) = (sid.to_owned(), path.to_owned());
     let (layout_sid, layout_path) = (sid.clone(), path.clone());
+    let (wheel_sid, wheel_path) = (sid.clone(), path.clone());
+    let (pinch_sid, pinch_path) = (sid.clone(), path.clone());
     let stage = el()
         .key("artifact-stage")
         .grow(1.0)
@@ -585,45 +709,44 @@ pub fn stage<H: FilesHost + 'static>(
         .fill(p.bg_base)
         .center()
         .child(picture)
-        // One gesture per press: `Drag`'s `dx`/`dy` count from the press, so each move turns
-        // only the travel since the last applied one. Moves re-render at draft resolution to
-        // track the pointer; the release re-renders once at full resolution (a press that never
-        // moved shows the frame it already has). A cancelled gesture ends like a release — the
-        // rotation stays where the pointer left it, crisp.
+        // Moves re-render at draft resolution to track the pointer; the release re-renders once
+        // at full resolution (a press that never moved shows the frame it already has).
         .on_drag(move |s: &mut H, drag: &mut Drag, tx| {
             let Some(view) = s.files().sessions.get(&sid).and_then(|w| w.stl_views.get(&path)) else {
                 tx.live_only();
                 return;
             };
-            let stage_size = s.files().stage_size.get();
-            match drag.phase {
-                Phase::Down => view.drag.set(StlDrag::Turning { applied: [0.0, 0.0], turned: false }),
-                Phase::Move => {
-                    let StlDrag::Turning { applied, .. } = view.drag.get() else {
-                        tx.live_only();
-                        return;
-                    };
-                    let (dx, dy) = (drag.dx - applied[0], drag.dy - applied[1]);
-                    if dx != 0.0 || dy != 0.0 {
-                        let (yaw, pitch) = view.turn(dx, dy);
-                        view.drag.set(StlDrag::Turning { applied: [drag.dx, drag.dy], turned: true });
-                        request_turn(s, &sid, &path, (yaw, pitch), render_size(stage_size, DRAG_SCALE));
-                    }
-                    tx.live_only();
-                }
-                Phase::Up => {
-                    let StlDrag::Turning { turned, .. } = view.drag.get() else {
-                        tx.live_only();
-                        return;
-                    };
-                    view.drag.set(StlDrag::Idle);
-                    if turned {
-                        let angles = view.angles();
-                        request_turn(s, &sid, &path, angles, render_size(stage_size, FULL_SCALE));
-                    }
-                    tx.live_only();
-                }
+            let (next, effect) = view.drag.get().step(drag);
+            view.drag.set(next);
+            match effect {
+                DragEffect::None => {}
+                DragEffect::Turn(d) => change_view(s, &sid, &path, DRAG_SCALE, |v, _| v.turn(d)),
+                DragEffect::Pan(d) => change_view(s, &sid, &path, DRAG_SCALE, |v, stage| v.pan_by(d, stage)),
+                DragEffect::Settle => change_view(s, &sid, &path, FULL_SCALE, |v, _| v.pose()),
+                DragEffect::Reset => change_view(s, &sid, &path, FULL_SCALE, |v, _| v.reset()),
             }
+            tx.live_only();
+        })
+        // The wheel zooms about the pointer at full resolution (the worker keeps only the newest
+        // pose, so a fast wheel costs no backlog), with the image stage's Ctrl+wheel curve.
+        .on_wheel(move |s: &mut H, e: WheelEvent, tx| {
+            if e.dy == 0.0 || !e.dy.is_finite() {
+                return false;
+            }
+            let factor = (e.dy.clamp(-30.0, 30.0) / 100.0).exp();
+            change_view(s, &wheel_sid, &wheel_path, FULL_SCALE, |v, stage| v.zoom_at(factor, [e.x, e.y], stage));
+            tx.live_only();
+            true
+        })
+        // A trackpad pinch (and Ctrl+wheel, which Rune routes here) zooms the same way.
+        .on_magnify(move |s: &mut H, e: MagnifyEvent, tx| {
+            if !e.delta.is_finite() {
+                return false;
+            }
+            let factor = (1.0 + e.delta).max(0.1);
+            change_view(s, &pinch_sid, &pinch_path, FULL_SCALE, |v, stage| v.zoom_at(factor, [e.x, e.y], stage));
+            tx.live_only();
+            true
         });
     let sizer = s.files().stage_size.clone();
     stage.on_layout_tx(move |s: &mut H, [_, _, w, h], tx| {

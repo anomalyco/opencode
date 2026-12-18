@@ -167,8 +167,7 @@ impl Body {
                         let pixels = rune::Pixels::new();
                         let image = image_cache.map(|c| {
                             let [w, h] = super::stl::render_size(stage, super::stl::FULL_SCALE);
-                            let (yaw, pitch) = (super::stl::DEFAULT_YAW, super::stl::DEFAULT_PITCH);
-                            let rgba: Arc<[u8]> = super::stl::render(&mesh, yaw, pitch, w, h).into();
+                            let rgba: Arc<[u8]> = super::stl::render(&mesh, super::stl::Pose::OPENING, w, h).into();
                             pixels.set_shared(w, h, rgba.clone());
                             c.rgba(w, h, rgba)
                         });
