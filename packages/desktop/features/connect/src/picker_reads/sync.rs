@@ -164,7 +164,10 @@ pub fn refresh(host: &mut dyn ConnectHost) {
 /// Records the active server's default directory (`GET /api/location`) so reads against that
 /// directory share the server-default (`""`) slot instead of firing duplicate GETs.
 pub fn set_server_directory(host: &mut dyn ConnectHost, dir: &str) {
-    host.picker_reads_mut().set_server_dir(dir);
+    if host.picker_reads_mut().set_server_dir(dir) {
+        let server = host.server_key();
+        host.catalogs_mut().invalidate_default(&server);
+    }
 }
 
 /// One-shot empty-model recovery when initial `DefaultDirectory` arrives: skips while `Models`

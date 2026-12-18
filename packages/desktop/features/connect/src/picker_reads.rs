@@ -622,10 +622,12 @@ impl Default for PickerReads {
 }
 
 impl PickerReads {
-    pub fn set_server_dir(&mut self, dir: &str) {
+    /// Records the server's reported default directory and returns `true` when it changed away
+    /// from a previously known directory (after dropping obsolete `""` default-alias slots).
+    pub fn set_server_dir(&mut self, dir: &str) -> bool {
         let next = (!dir.is_empty()).then_some(dir);
         if self.default_dir.as_deref() == next {
-            return;
+            return false;
         }
         // Preserve an initial cold-boot `""` slot when learning `default_dir` for the first time
         // (`None -> Some`), and drop obsolete `""` aliases whenever a known default changes or clears.
@@ -644,6 +646,7 @@ impl PickerReads {
         }
         self.default_dir = next.map(str::to_owned);
         self.rev = self.rev.wrapping_add(1);
+        changed_from_known
     }
 
     fn default_dir(&self) -> Option<&str> {
