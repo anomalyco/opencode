@@ -45,6 +45,7 @@ const integrations = Layer.mock(Integration.Service, {
   revision: () => 0,
   connection: {
     active: () => Effect.undefined,
+    pinned: () => Effect.die("unused"),
     resolve: () => Effect.die("unused"),
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
@@ -426,6 +427,7 @@ describe("image and decision generation", () => {
               })
             : undefined,
         ),
+      pinned: () => Effect.die("unused"),
       resolve: () =>
         Effect.succeed(
           Credential.OAuth.make({

@@ -507,6 +507,24 @@ impl Server {
         self.call("POST", &format!("/api/credential/{}/activate", encode_component(credential)), None).await.map(|_| ())
     }
 
+    /// The accounts a session is pinned to, as `(integration, credential)` pairs
+    /// (`GET /api/session/:id`, `experimental.credentials`). Integrations without a pair follow
+    /// their active account.
+    pub async fn session_credentials(&self, session: &str) -> Result<Vec<(String, String)>, String> {
+        let answer = self.call("GET", &format!("/api/session/{}", encode_component(session)), None).await?;
+        let Some(pins) = answer["experimental"]["credentials"].as_object() else {
+            return Ok(Vec::new());
+        };
+        Ok(pins.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
+    }
+
+    /// Pins one session to a stored credential, or clears the pin so it follows the active account again.
+    pub async fn session_switch_credential(&self, session: &str, integration: &str, credential: Option<&str>) -> Result<(), String> {
+        let path = format!("/api/experimental/session/{}/credential", encode_component(session));
+        let body = json!({ "integrationID": integration, "credentialID": credential });
+        self.call("POST", &path, Some(body)).await.map(|_| ())
+    }
+
     pub async fn credential_rename(&self, credential: &str, label: &str) -> Result<(), String> {
         self.call("PATCH", &format!("/api/credential/{}", encode_component(credential)), Some(json!({ "label": label }))).await.map(|_| ())
     }

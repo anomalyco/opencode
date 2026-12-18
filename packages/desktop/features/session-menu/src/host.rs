@@ -42,6 +42,17 @@ pub struct SessionMarks {
 
 pub use opencode_runtime::TabSummary;
 
+/// One integration's saved accounts, for the `Account >` submenu (`crate::accounts`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountGroup {
+    /// The integration's ID (`anthropic`, `opencode`, ...), as the pin names it.
+    pub integration: String,
+    /// The integration's display name, shown as the group's heading.
+    pub name: String,
+    /// Its saved accounts as `(credential, label)`, in the order the integration lists them.
+    pub accounts: Vec<(String, String)>,
+}
+
 /// Callback invoked when a session context menu closes with the picked item ID (or `None`).
 pub type MenuPick = Box<dyn FnOnce(&mut dyn SessionMenuHost, Option<&str>, &mut Tx)>;
 
@@ -259,6 +270,20 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         let _ = (server, id, tx);
     }
+    /// Whether session `(server, id)` can be pinned to a saved account, readying whatever the
+    /// host needs to answer [`SessionMenuHost::session_account_groups`] (such as reading the
+    /// server's integrations). `false` keeps the `Account >` submenu off and its pins unread.
+    fn prepare_session_accounts(&mut self, server: &ServerKey, id: &str) -> bool {
+        let _ = (server, id);
+        false
+    }
+    /// The integrations session `(server, id)` can pin an account of: those with more than one
+    /// saved account. Empty while the host knows of none.
+    fn session_account_groups(&self, server: &ServerKey, id: &str) -> Vec<AccountGroup> {
+        let _ = (server, id);
+        Vec::new()
+    }
+
     /// Pin rows (Pin or Unpin) the host adds to session `id`'s header menu; none by default.
     fn pin_menu_extra(&self, _server: &ServerKey, _id: &str) -> Vec<crate::Line> {
         Vec::new()

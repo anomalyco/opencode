@@ -566,6 +566,16 @@ pub fn experimental_session_export(input: &ExperimentalSessionExportInput) -> Ca
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/credential` (`switchCredential`)
+pub fn experimental_session_switch_credential(input: &ExperimentalSessionSwitchCredentialInput) -> Call<()> {
+    let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/session/{}/credential", call.param(&input.session_id));
+    call.object();
+    call.field("integrationID", &input.integration_id);
+    call.field("credentialID", &input.credential_id);
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/skill` (`skill`)
 pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 409, 502]);
@@ -2898,6 +2908,14 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_session_export(&ExperimentalSessionExportInput {
                 session_id: field(input, "sessionID")?,
                 sanitize: field(input, "sanitize")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.switchCredential" => Some((|| {
+            Ok(experimental_session_switch_credential(&ExperimentalSessionSwitchCredentialInput {
+                session_id: field(input, "sessionID")?,
+                integration_id: field(input, "integrationID")?,
+                credential_id: field(input, "credentialID")?,
             })
             .cast())
         })()),

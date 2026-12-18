@@ -2000,6 +2000,105 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/credential": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.switchCredential",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Pin this session to one of an integration's saved accounts instead of its active one, so two sessions can run on two accounts of the same provider at once. The session keeps one pin per integration. Requires experimental.session_credential. Experimental: may change without compatibility guarantees.",
+        "summary": "Switch session credential",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "integrationID": {
+                    "$ref": "#/components/schemas/Integration.ID"
+                  },
+                  "credentialID": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Credential.ID"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The saved account this session should use, or null to go back to the integration's active one."
+                  }
+                },
+                "required": ["integrationID", "credentialID"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/session/{sessionID}/move": {
       "post": {
         "tags": ["session"],
@@ -11480,6 +11579,7 @@
                     "session.created",
                     "session.agent.selected",
                     "session.model.selected",
+                    "session.credential.selected",
                     "session.moved",
                     "session.renamed",
                     "session.metadata.updated",
@@ -11598,6 +11698,7 @@
                           "session.created",
                           "session.agent.selected",
                           "session.model.selected",
+                          "session.credential.selected",
                           "session.moved",
                           "session.renamed",
                           "session.metadata.updated",
@@ -21977,6 +22078,9 @@
               "env_secrets": {
                 "type": "boolean"
               },
+              "session_credential": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
@@ -29107,6 +29211,9 @@
             "$ref": "#/components/schemas/session.model.selected"
           },
           {
+            "$ref": "#/components/schemas/session.credential.selected"
+          },
+          {
             "$ref": "#/components/schemas/session.moved"
           },
           {
@@ -29671,6 +29778,18 @@
           },
           "revert": {
             "$ref": "#/components/schemas/Session.Revert"
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "credentials": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Credential.ID"
+                }
+              }
+            },
+            "additionalProperties": false
           },
           "location": {
             "$ref": "#/components/schemas/Location.PublicRef"
@@ -32482,6 +32601,9 @@
             "$ref": "#/components/schemas/session.model.selected"
           },
           {
+            "$ref": "#/components/schemas/session.credential.selected"
+          },
+          {
             "$ref": "#/components/schemas/session.moved"
           },
           {
@@ -35189,6 +35311,68 @@
               }
             },
             "required": ["sessionID", "projectID", "location", "slug", "version"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.credential.selected": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.credential.selected"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "integrationID": {
+                "$ref": "#/components/schemas/Integration.ID"
+              },
+              "credentialID": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Credential.ID"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["sessionID", "integrationID", "credentialID"],
             "additionalProperties": false
           }
         },

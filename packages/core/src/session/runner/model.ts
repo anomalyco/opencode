@@ -6,6 +6,7 @@ import { Model } from "@opencode/schema/model"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
+import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { ModelResolver } from "../../model-resolver.js"
@@ -92,6 +93,7 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
+    const flags = yield* Flag.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
@@ -122,6 +124,16 @@ const layer = Layer.effect(
       if (info) return { info, variant: undefined }
       return yield* new ModelNotSelectedError({ sessionID: session.id })
     })
+    // A Session pins one account per integration, so the pin follows the provider rather than a single model of it.
+    const pinnedCredential = Effect.fn("SessionRunnerModel.credential")(function* (
+      session: SessionSchema.Info,
+      providerID: Provider.ID,
+    ) {
+      const pins = session.experimental?.credentials
+      if (!pins || !(yield* flags.enabled("session_credential"))) return undefined
+      const provider = yield* providers.get(providerID)
+      return pins[provider?.integrationID ?? Integration.ID.make(providerID)]
+    })
     return Service.of({
       select,
       resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, available, request) {
@@ -137,10 +149,11 @@ const layer = Layer.effect(
           kind: request.kind,
           model: ref,
         })).model
+        const pinned = yield* pinnedCredential(session, selected.info.providerID)
         if (model.providerID === ref.providerID && model.id === ref.id && model.variant === ref.variant)
-          return yield* resolver.resolveModel(selected.info, selected.variant)
+          return yield* resolver.resolveModel(selected.info, selected.variant, pinned)
         // Same provider only: the model may be hidden from the picker, and its credentials and hooks stay the selection's.
-        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model) : undefined
+        const resolved = model.providerID === ref.providerID ? yield* resolver.resolve(model, pinned) : undefined
         if (resolved) return resolved
         return yield* new ModelUnavailableError({ providerID: model.providerID, modelID: model.id })
       }),
@@ -151,5 +164,13 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node, Provider.node, Identity.node],
+  deps: [
+    ModelResolver.node,
+    Agent.node,
+    PluginHooks.node,
+    SessionStore.node,
+    Provider.node,
+    Identity.node,
+    Flag.node,
+  ],
 })

@@ -7,6 +7,8 @@ import type { BlobStore } from "@opencode/schema/blob-store"
 import type { SessionMessage } from "./message.js"
 import type { SessionInbox } from "./inbox.js"
 import type { Agent } from "@opencode/schema/agent"
+import type { Credential } from "@opencode/schema/credential"
+import type { IntegrationID } from "@opencode/schema/integration-id"
 import type { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
 import type { Project } from "@opencode/schema/project"
@@ -65,6 +67,8 @@ export const SessionTable = sqliteTable(
       providerID: string
       variant?: string
     }>(),
+    /** Pinned account per integration; integrations without an entry use the active one. */
+    credentials: text({ mode: "json" }).$type<Record<IntegrationID, Credential.ID>>(),
     ...Timestamps,
     time_busy: integer(),
     time_idle: integer(),
