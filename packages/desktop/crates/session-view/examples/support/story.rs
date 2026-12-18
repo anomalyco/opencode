@@ -10,14 +10,14 @@ use opencode_kit::model::{Attachment, Message, Part, Transcript};
 use rune::{Cx, El, Key, KeyEvent, Play, TextEdit, Tx, Waker, col, el};
 use rune_knobs::Knobs;
 
-use crate::composer::attachments::push_unique;
-use crate::composer::history::{Entry, PromptHistory, arrow_up};
-use crate::composer::{ComposerHost, dock, is_stop_shortcut_tx, land};
-use crate::arrivals::{Arrivals, Seen};
-use crate::fixture::{SESSION_ID, transcript};
-use crate::palette::{Pal, pal};
-use crate::style::INSTANT;
-use crate::{TimelineHost, ViewState};
+use session_view::composer::attachments::push_unique;
+use session_view::composer::history::{Entry, PromptHistory, arrow_up};
+use session_view::composer::{ComposerHost, dock, is_stop_shortcut_tx, land};
+use session_view::arrivals::{Arrivals, Seen};
+use super::fixture::{SESSION_ID, transcript};
+use session_view::palette::{Pal, pal};
+use session_view::style::INSTANT;
+use session_view::{TimelineHost, ViewState};
 
 pub const DIAGRAM_SRC: &str = "graph LR\n  Kit[opencode-kit] --> View[session-view]\n  View --> Desktop[opencode-desktop]\n  View --> Embed[embedder-app]\n";
 
@@ -129,7 +129,7 @@ impl TimelineHost for Host {
     fn user_glow_at(&self, id: &str) -> Option<f64> {
         self.arrivals.glow_at(id)
     }
-    crate::delegate_view_state!(view);
+    session_view::delegate_view_state!(view);
 }
 
 impl ComposerHost for Host {
@@ -170,7 +170,7 @@ impl ComposerHost for Host {
         &self.files
     }
     fn composer_remove_attachment(&mut self, id: &str) {
-        self.files.retain(|f| crate::images::identity(f) != id);
+        self.files.retain(|f| session_view::images::identity(f) != id);
     }
     fn composer_paste_attachment(&mut self, a: Attachment) -> bool {
         push_unique(&mut self.files, a);
@@ -201,13 +201,13 @@ pub fn setup(s: &mut Host, waker: Waker) {
 pub fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
     s.now_ms = s.base_ms + (now * 1000.0) as i64;
-    let held = crate::jump::held(s);
-    s.arrivals.poll(&s.knobs, now, tx, held.as_ref()) | crate::poll(s, now, tx)
+    let held = session_view::jump::held(s);
+    s.arrivals.poll(&s.knobs, now, tx, held.as_ref()) | session_view::poll(s, now, tx)
 }
 
 pub fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape && s.view.diagram.is_open() {
-        crate::diagram::close(s, tx);
+        session_view::diagram::close(s, tx);
         return true;
     }
     false
@@ -224,15 +224,15 @@ pub fn is_dark(cx: &Cx<Host>) -> bool {
 /// Renders the read-only session timeline inside a centered panel stage, at `s.zoom` (`Cx::zoom`).
 pub fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     cx.zoom(s.zoom);
-    crate::scroller::set_device_scale(cx.env().scale);
-    crate::themes::set_active(&s.theme);
+    session_view::scroller::set_device_scale(cx.env().scale);
+    session_view::themes::set_active(&s.theme);
     let p: &Pal = &pal(is_dark(cx));
     let body = if s.show_composer {
-        s.with_transcript(SESSION_ID, |t| crate::timeline_area(s, p, SESSION_ID, Some(t), Vec::new(), None))
-            .unwrap_or_else(|| crate::timeline_area(s, p, SESSION_ID, None, Vec::new(), None))
+        s.with_transcript(SESSION_ID, |t| session_view::timeline_area(s, p, SESSION_ID, Some(t), Vec::new(), None))
+            .unwrap_or_else(|| session_view::timeline_area(s, p, SESSION_ID, None, Vec::new(), None))
     } else {
-        s.with_transcript(SESSION_ID, |t| crate::read_only(s, p, SESSION_ID, Some(t)))
-            .unwrap_or_else(|| crate::read_only(s, p, SESSION_ID, None))
+        s.with_transcript(SESSION_ID, |t| session_view::read_only(s, p, SESSION_ID, Some(t)))
+            .unwrap_or_else(|| session_view::read_only(s, p, SESSION_ID, None))
     };
     let card = col()
         .key("session-stage")
@@ -254,7 +254,7 @@ pub fn view(s: &Host, cx: &mut Cx<Host>) -> El {
         .padding(16.0)
         .center()
         .child(card)
-        .children(crate::overlays(s, p, cx));
+        .children(session_view::overlays(s, p, cx));
     el().key("zoom")
         .w_full()
         .h_full()
@@ -276,12 +276,12 @@ pub fn open_read_only(s: &mut Host, _tx: &mut Play<Host>) {
 pub fn toggle_fold(s: &mut Host, tx: &mut Tx) {
     let last = s.with_transcript(SESSION_ID, |t| {
         t.messages.iter().rev().find_map(|m| match m {
-            Message::User { id, text } if text.with_str(|s| s.lines().count()) > crate::fold::OVER => Some(id.clone()),
+            Message::User { id, text } if text.with_str(|s| s.lines().count()) > session_view::fold::OVER => Some(id.clone()),
             _ => None,
         })
     }).flatten();
     if let Some(id) = last {
-        crate::fold::flip(s, &id, false, tx);
+        session_view::fold::flip(s, &id, false, tx);
     }
 }
 
@@ -295,7 +295,7 @@ pub fn open_diagram_story(s: &mut Host, tx: &mut Play<Host>) {
     s.reload(false);
     s.view.diagram = Default::default();
     tx.after(0.4, |s, tx| {
-        crate::diagram::open_source(s, DIAGRAM_SRC, tx);
+        session_view::diagram::open_source(s, DIAGRAM_SRC, tx);
     });
 }
 
@@ -307,7 +307,7 @@ pub fn open_composer_story(s: &mut Host, _tx: &mut Play<Host>) {
 pub fn start_motion(s: &mut Host) {
     s.fold_user = true;
     s.view.expanded.clear();
-    *s.talk.borrow_mut() = Some(crate::fixture::motion(s.now_ms));
+    *s.talk.borrow_mut() = Some(super::fixture::motion(s.now_ms));
 }
 
 /// Adds `more` to the streaming reply's text.
@@ -342,11 +342,11 @@ pub fn arrive(s: &mut Host) {
 /// and a prompt arrives from another client. R replays.
 pub fn open_motion(s: &mut Host, tx: &mut Play<Host>) {
     start_motion(s);
-    for (i, more) in crate::fixture::MOTION_STREAM.iter().enumerate() {
+    for (i, more) in super::fixture::MOTION_STREAM.iter().enumerate() {
         tx.after(0.6 + 0.5 * i as f64, move |s, _| stream(s, more));
     }
-    tx.after(3.0, |s, tx| crate::disclosure::toggle_group::<Host>("c-prt_m1".into())(s, tx));
-    tx.after(4.2, |s, tx| crate::disclosure::toggle_group::<Host>("c-prt_m1".into())(s, tx));
+    tx.after(3.0, |s, tx| session_view::disclosure::toggle_group::<Host>("c-prt_m1".into())(s, tx));
+    tx.after(4.2, |s, tx| session_view::disclosure::toggle_group::<Host>("c-prt_m1".into())(s, tx));
     tx.after(5.2, |s, _| arrive(s));
 }
 
