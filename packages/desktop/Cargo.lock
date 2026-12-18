@@ -1037,6 +1037,7 @@ dependencies = [
  "opencode-feature-switcher",
  "opencode-feature-tab-preview",
  "opencode-feature-terminal-surface",
+ "opencode-feature-tick-cadence",
  "opencode-feature-timeline-extras",
  "opencode-feature-tips",
  "opencode-feature-updater",
@@ -1605,6 +1606,14 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "terminal",
+]
+
+[[package]]
+name = "opencode-feature-tick-cadence"
+version = "0.0.1"
+dependencies = [
+ "rune",
+ "session-view",
 ]
 
 [[package]]
