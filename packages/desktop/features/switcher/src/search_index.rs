@@ -207,6 +207,10 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     } else {
         Demand::Open
     };
+    // `State::Empty` ignores closed polls; skip version reads and `Instant::now()`.
+    if !changed && demand == Demand::Closed && host.session_search().is_empty() {
+        return false;
+    }
     let version = session_version(host);
     let effect = host.session_search_mut().state.get_mut().step(Event::Poll { version, now, wall: Instant::now(), demand });
     match effect {
