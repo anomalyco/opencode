@@ -33,6 +33,7 @@ import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
+import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
@@ -66,7 +67,10 @@ export interface Options {
 
 const DEFAULT_MAX_ATTEMPTS = 10
 
-type Notices = Pick<Session.Interface, "synthetic">
+type Notices = Pick<Session.Interface, "synthetic"> & {
+  /** Wakes the session now or after the sweep's attempt accounting; false while suspended, which keeps its claim. */
+  readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+}
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
 const CodeModeRunData = Schema.Struct({ runID: Schema.String })
@@ -134,6 +138,23 @@ export const layer = (options?: Options) =>
         if (owner && !owner.revert) yield* execution.wake(sessionID)
       })
       const { stopTree } = SessionStopTree.make(sessions, jobs)
+
+      // A notice reconciled with an already promoted message is consumed work: it must not wake the session again.
+      const hasPendingNotice = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, id: SessionMessage.ID) {
+        const row = yield* db
+          .select({ id: SessionInboxTable.id })
+          .from(SessionInboxTable)
+          .where(
+            and(
+              eq(SessionInboxTable.id, id),
+              eq(SessionInboxTable.session_id, sessionID),
+              eq(SessionInboxTable.type, "synthetic"),
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        return row !== undefined
+      })
 
       // The boot-only Code Mode cleanup depends on data and retained shells that only full_codemode writes.
       const fullCodemode = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
@@ -257,7 +278,7 @@ export const layer = (options?: Options) =>
             ...restartMessage(background, recovery, failure),
             // Restart notices must not revive idle owners of long-lived background tools.
             // Interrupted executions resume separately after their notices are admitted.
-            resume: notice?.resume ?? false,
+            resume: false,
           })
           .pipe(
             Effect.as(true),
@@ -284,7 +305,16 @@ export const layer = (options?: Options) =>
             ),
           )
         if (!delivered) return delivered
-        yield* jobs.completeBackground(background.notificationID)
+        // Transfer a Code Mode notice's wake to the admitted row before losing the outbox, so a crash before
+        // the wake replays it from the row's durable mark. A suspended owner keeps its claim for that replay, and a
+        // promoted notice is consumed work, so neither leaves a mark that can wake a later boot.
+        const wakeParent =
+          notice?.resume &&
+          (yield* hasPendingNotice(recovery.sessionID, background.notificationID)) &&
+          (yield* notice.notices.wake(recovery.sessionID))
+            ? recovery.sessionID
+            : undefined
+        yield* jobs.completeBackground(background.notificationID, wakeParent)
         return delivered
       })
 
@@ -605,14 +635,11 @@ export const layer = (options?: Options) =>
         notices: Notices,
       ) {
         yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
-        // A running job this boot cannot resume has no execution left to report it, so its interruption notice wakes
-        // an idle non-worker like the job's own delivery would. A worker is never revived, and with the flag off the
-        // notice stays admit-only for every background tool.
+        // A job this boot cannot resume has no execution left to report it, whether it was still running or settled
+        // before its notice was admitted. Its notice wakes an idle non-worker like the job's own delivery would. A
+        // worker is never revived, and with the flag off the notice stays admit-only for every background tool.
         const resume =
-          background.status === "running" &&
-          session !== undefined &&
-          !CodeModeAgents.isWorkerSession(session) &&
-          (yield* fullCodemode(session.id))
+          session !== undefined && !CodeModeAgents.isWorkerSession(session) && (yield* fullCodemode(session.id))
         const delivered = yield* recoverToolJob(background, recovery, { notices, resume })
         if (call === undefined) return
         settled.add(call.callID)
@@ -1174,7 +1201,21 @@ export const layer = (options?: Options) =>
             .where(eq(SessionInboxTable.wake_on_restart, true))
             .all()
             .pipe(Effect.orDie)
-          const wakes = new Set(marked.map((row) => row.sessionID).filter((id) => !suspended.has(id)))
+          const wakes = new Set<SessionSchema.ID>()
+          // Marked rows on a dead worker tree are retired below rather than woken; an adopted child is removed from
+          // this set once the resumed run that keeps it is known.
+          const deadMarked = new Set<SessionSchema.ID>()
+          for (const { sessionID } of marked) {
+            if (suspended.has(sessionID)) continue
+            // A dead worker tree is cleaned below, and a worker is never revived by a restart wake.
+            if (yield* isDeadWorkerTree(sessionID)) {
+              deadMarked.add(sessionID)
+              continue
+            }
+            const session = yield* store.get(sessionID)
+            if (session && CodeModeAgents.isWorkerSession(session)) continue
+            wakes.add(sessionID)
+          }
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {
               state.defer = false
@@ -1185,6 +1226,12 @@ export const layer = (options?: Options) =>
           // Hold notice wakes until every suspended session has counted its attempt, so a woken
           // child cannot settle mid-sweep and wake its parent past that budget.
           const notices: Notices = {
+            wake: (sessionID) => {
+              if (suspended.has(sessionID)) return Effect.succeed(false)
+              if (!state.defer) return wake(sessionID).pipe(Effect.as(true))
+              wakes.add(sessionID)
+              return Effect.succeed(true)
+            },
             synthetic: (input) =>
               sessions.synthetic({ ...input, resume: false }).pipe(
                 Effect.tap(() => {
@@ -1315,10 +1362,12 @@ export const layer = (options?: Options) =>
             if (adopted.length === 0) break
             const adoptedIDs = new Set(adopted.map((session) => session.id))
             for (const session of adopted) {
-              // No longer a dead worker: it resumes as a living session and the later sweep leaves it alone.
+              // No longer a dead worker: it resumes as a living session and the later sweep leaves it alone. Its
+              // resumed run's wait owns it, so a restart wake must not race that wait.
               deadSessions.delete(session.id)
               orphanedWorkers.delete(session.id)
               suspended.add(session.id)
+              deadMarked.delete(session.id)
             }
             yield* recoverCodeModeSession(adoptedIDs)
             const moved: Job.Background[] = []
@@ -1334,6 +1383,10 @@ export const layer = (options?: Options) =>
             }
             yield* recoverCodeModeJobs(moved)
           }
+          // A stale mark on a dead worker tree would wake it on a later boot. Adopted children were removed above;
+          // every other dead session or descendant loses its durable wake here, though its pending notice remains.
+          for (const sessionID of new Set([...deadSessions.keys(), ...orphanedWorkers.keys(), ...deadMarked]))
+            yield* SessionInbox.retireWakes(db, sessionID)
           // Dead-worker and shell cleanup now that recovery has taken over what it could. A dead worker is never told
           // its script was interrupted: the notice would wake it for a turn nobody waits on, so only its part is
           // settled, which the next boot cannot report again.
