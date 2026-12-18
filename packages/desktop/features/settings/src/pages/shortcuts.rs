@@ -66,6 +66,7 @@ fn sequence_starts_with(sequence: &[Chord], strokes: &[Chord]) -> bool {
 pub struct State {
     pub filter: TextEdit,
     pub capture: Capture,
+    instance_id: cache::InstanceId,
 }
 
 /// Recording a shortcut (`KeybindCaptureState`, `keybinds/machine.ts`) or recording keys to
