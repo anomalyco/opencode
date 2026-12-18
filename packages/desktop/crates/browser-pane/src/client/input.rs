@@ -124,6 +124,100 @@ impl BrowserHost {
         self.suppressed_keys.clear();
     }
 
+    /// Whether `ev` is `Ctrl+F6` (or `Ctrl+Shift+F6`), which strips `Ctrl` and forwards `F6` to
+    /// the page rather than invoking Rune's `F6` landmark cycle.
+    pub fn is_ctrl_f6_passthrough(ev: &KeyEvent) -> bool {
+        ev.key == Key::Function(6)
+            && ev.mods.ctrl
+            && !ev.mods.alt
+            && !ev.mods.logo
+            && (!cfg!(target_os = "macos") || !ev.mods.cmd)
+    }
+
+    /// Synchronously predicts the [`crate::EmbedKeyOutcome`] of [`Self::embed_key`] for a detached
+    /// auxiliary window whose `AppHandle::update_if` queues asynchronously and returns `()`.
+    pub fn predict_embed_key(
+        ev: &KeyEvent,
+        down: bool,
+        has_blocking_modal: bool,
+        host_clipboard: bool,
+        f6_forwarded: bool,
+        claimed_shortcut: bool,
+    ) -> crate::EmbedKeyOutcome {
+        use crate::EmbedKeyOutcome;
+        if has_blocking_modal {
+            return EmbedKeyOutcome::Ignored;
+        }
+        if ev.key == Key::Function(6) {
+            if !down && f6_forwarded {
+                return EmbedKeyOutcome::Handled;
+            }
+            if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
+                return EmbedKeyOutcome::Ignored;
+            }
+            if Self::is_ctrl_f6_passthrough(ev) {
+                return if down {
+                    EmbedKeyOutcome::Handled
+                } else {
+                    EmbedKeyOutcome::Ignored
+                };
+            }
+        }
+        if claimed_shortcut {
+            return EmbedKeyOutcome::Ignored;
+        }
+        if page_zoom_dir(ev).is_some() {
+            return EmbedKeyOutcome::Handled;
+        }
+        if host_clipboard {
+            if ev.key == Key::Insert
+                && ev.mods.ctrl
+                && !ev.mods.shift
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                return EmbedKeyOutcome::Handled;
+            }
+            if ev.key == Key::Insert
+                && ev.mods.shift
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+            {
+                return if down {
+                    EmbedKeyOutcome::PasteHost
+                } else {
+                    EmbedKeyOutcome::Handled
+                };
+            }
+            let no_extra_mods = !ev.mods.alt
+                && if cfg!(target_os = "macos") {
+                    !ev.mods.ctrl
+                } else {
+                    !ev.mods.logo
+                };
+            if let Key::Command(c) = ev.key
+                && no_extra_mods
+                && c.eq_ignore_ascii_case(&'v')
+            {
+                return if down {
+                    EmbedKeyOutcome::PasteHost
+                } else {
+                    EmbedKeyOutcome::Handled
+                };
+            }
+        }
+        let encodes = matches!(ev.key, Key::Text(_) | Key::Command(_))
+            || (matches!(ev.key, Key::Function(1..=12)) && !ev.mods.alt)
+            || named_key_str(&ev.key).is_some();
+        if encodes {
+            EmbedKeyOutcome::Handled
+        } else {
+            EmbedKeyOutcome::Ignored
+        }
+    }
+
     fn record_suppressed_key(&mut self, key: &Key) {
         if let Some(sk) = suppressed_key_for(key) {
             self.suppressed_keys.insert(sk);
@@ -132,6 +226,10 @@ impl BrowserHost {
 
     pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
+            if !down && ev.key == Key::Function(6) {
+                self.suppressed_keys
+                    .remove(&SuppressedKey::F6Forwarded(tab_id));
+            }
             return KeyForward::Ignored;
         }
         if !down
@@ -174,11 +272,7 @@ impl BrowserHost {
             if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
                 return KeyForward::Ignored;
             }
-            if ev.mods.ctrl
-                && !ev.mods.alt
-                && !ev.mods.logo
-                && (!cfg!(target_os = "macos") || !ev.mods.cmd)
-            {
+            if Self::is_ctrl_f6_passthrough(ev) {
                 if !down {
                     return KeyForward::Ignored;
                 }
