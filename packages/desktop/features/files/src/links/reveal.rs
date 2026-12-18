@@ -34,13 +34,20 @@ pub(super) fn reveal_reply_file(host: &mut dyn FilesHost, sid: &str, href: &str)
                 host.toast_fail(opencode_i18n::t!("rune.openIn.failed").to_owned(), path);
                 return true;
             }
-            // `session_physical_directory` is `None` where the pin refused a broad folder such as
-            // `$HOME` (the browser preview scope, `is_safe_workspace_root`): fall back to `dir`
-            // as `ops::ensure_file_loaded` does. The reveal still verifies the file's whole path
-            // (`verify_local_path`: `O_NOFOLLOW`, local fixed drive), so a symlinked, UNC or
-            // network root stays refused.
-            let root = phys.unwrap_or(dir);
-            reveal_outside_file(host, &opencode_kit::path::absolute(&root, &path));
+            let root = phys.as_deref().unwrap_or(&dir);
+            let candidate = opencode_kit::path::absolute(root, &path);
+            // On an explicit reveal, resolve a local symlink only with a pinned workspace
+            // and only when its regular-file target stays within that physical root.
+            if let Some(root) = phys.as_deref()
+                && !crate::data::is_virtual(&path)
+                && host.live_server().is_some_and(|server| server.is_local())
+                && let Ok(target) = browser_policy::verify_local_regular_file_within_root(&candidate, root)
+            {
+                reveal_outside_file(host, &target.path);
+            } else {
+                // Keep the normal no-symlink policy for directories and unpinned workspaces.
+                reveal_outside_file(host, &candidate);
+            }
             true
         }
         Link::Outside { path, .. } => {
