@@ -7,7 +7,7 @@
     </picture>
   </a>
 </p>
-<p align="center">סוכן קידוד AI בקוד פתוח.</p>
+<p align="center" dir="rtl">סוכן פיתוח תוכנה AI בקוד פתוח.</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
@@ -40,11 +40,11 @@
   <a href="README.he.md">עברית</a>
 </p>
 
-[![OpenCode Terminal UI](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
+[![ממשק הטרמינל של OpenCode](services/site/public/v1/docs/assets/lander/screenshot.png)](https://opencode.ai)
 
 ---
 
-### התקנה
+### הורדה
 
 ```bash
 # YOLO
@@ -52,10 +52,10 @@ curl -fsSL https://opencode.ai/v2/install | bash
 
 # מנהלי חבילות
 npm i -g @opencode/cli@latest          # או bun/pnpm/yarn
-brew install anomalyco/tap/opencode-v2 # macOS ו-Linux (מומלץ, תמיד עדכני)
+brew install anomalyco/tap/opencode-v2 # macOS ו-Linux (מומלץ, תמיד מעודכן)
 brew install opencode                  # macOS ו-Linux (החבילה הרשמית של brew, מתעדכנת פחות)
-sudo pacman -S opencode                # Arch Linux (יציב)
-paru -S opencode-beta                  # Arch Linux (גרסה אחרונה מ-AUR)
+sudo pacman -S opencode                # Arch Linux (גרסה יציבה)
+paru -S opencode-beta                  # Arch Linux (הגרסה האחרונה מ-AUR)
 mise use -g opencode                   # כל מערכת הפעלה
 nix run github:anomalyco/opencode      # Nix
 ```
@@ -65,21 +65,21 @@ nix run github:anomalyco/opencode      # Nix
 
 ### אפליקציית שולחן עבודה (BETA)
 
-OpenCode זמין גם כאפליקציית שולחן עבודה (Desktop). ניתן להוריד אותה מ-[opencode.ai/download](https://opencode.ai/download).
+קיימת גם אפליקציית שולחן עבודה ל-OpenCode. ניתן להוריד אותה מ-[opencode.ai/download](https://opencode.ai/download).
 
 | פלטפורמה              | הורדה                            |
 | --------------------- | -------------------------------- |
 | macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg` |
 | macOS (Intel)         | `opencode-desktop-mac-x64.dmg`   |
 | Windows               | `opencode-desktop-win-x64.exe`   |
-| Linux                 | `.deb`, `.rpm`, או `.AppImage`   |
+| Linux                 | `.deb`, `.rpm` או `.AppImage`    |
 
 ```bash
 # macOS (Homebrew)
 brew install --cask opencode-desktop
 ```
 
-כדי לבנות את OpenCode (Rune) מקוד המקור או לנסות גרסאות `dev` לשולחן העבודה, עיינו ב-[`packages/desktop`](./packages/desktop).
+כדי לבנות את OpenCode (Rune) מקוד המקור או לנסות גרסאות `dev` לשולחן העבודה, ראו [`packages/desktop`](./packages/desktop).
 
 #### תיקיית ההתקנה
 
@@ -87,22 +87,22 @@ brew install --cask opencode-desktop
 
 ### סוכנים (Agents)
 
-OpenCode כולל שני סוכנים מובנים שניתן לעבור ביניהם באמצעות מקש `Tab`.
+ב-OpenCode מובנים שני סוכנים שניתן לעבור ביניהם באמצעות מקש `Tab`.
 
-- **build** - סוכן ברירת המחדל, עם גישה מלאה לעבודת פיתוח
-- **plan** - סוכן לקריאה בלבד לניתוח וחקירת קוד
+- סוכן **build** - ברירת המחדל, עם גישה מלאה לעבודת פיתוח
+- סוכן **plan** - לקריאה בלבד, לניתוח וחקירת קוד
   - חוסם עריכת קבצים כברירת מחדל
   - מבקש אישור לפני הרצת פקודות bash
-  - אידיאלי להכרת בסיסי קוד לא מוכרים או לתכנון שינויים
+  - אידיאלי לחקירת קוד לא מוכר או לתכנון שינויים
 
-בנוסף קיים תת-סוכן בשם **general** לחיפושים מורכבים ולמשימות רב-שלביות.
-הוא משמש באופן פנימי וניתן להפעיל אותו באמצעות `@general` בהודעות.
+בנוסף קיים תת-סוכן בשם **general** לחיפושים מורכבים ומשימות רב-שלביות.
+הוא משמש לפעולות פנימיות וניתן להפעיל אותו באמצעות `@general` בהודעות.
 
 קראו עוד על [סוכנים](https://opencode.ai/docs/agents).
 
 ### תיעוד
 
-למידע נוסף על אופן ההגדרה של OpenCode, [**עברו לתיעוד שלנו**](https://opencode.ai/docs).
+למידע נוסף על הגדרת OpenCode, [**עברו לתיעוד שלנו**](https://opencode.ai/docs).
 
 ### תרומה לפרויקט
 
@@ -110,7 +110,7 @@ OpenCode כולל שני סוכנים מובנים שניתן לעבור בינ�
 
 ### בנייה על בסיס OpenCode
 
-אם אתם עובדים על פרויקט הקשור ל-OpenCode ומשתמשים ב-"opencode" כחלק משמו, לדוגמה "opencode-dashboard" או "opencode-mobile", אנא הוסיפו הערה ב-README שלכם המבהירה שהפרויקט אינו נבנה על ידי צוות OpenCode ואינו קשור אלינו בשום צורה.
+אם אתם עובדים על פרויקט הקשור ל-OpenCode ומשתמשים ב-"opencode" כחלק משמו, לדוגמה "opencode-dashboard" או "opencode-mobile", אנא הוסיפו הערה ב-README שלכם המבהירה שהפרויקט לא נבנה על ידי צוות OpenCode ואינו קשור אלינו בשום צורה.
 
 ---
 
