@@ -301,6 +301,10 @@ impl Server {
         let first_byte = Instant::now();
         let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let (status, content_type, location) = (resp.status().as_u16(), header("content-type").unwrap_or_default(), header("location"));
+        #[cfg(target_arch = "wasm32")]
+        let www_authenticate = matches!(status, 401 | 403)
+            .then(|| header("www-authenticate"))
+            .flatten();
         let retry_after = Answer::parse_retry_after(resp.headers());
         #[cfg(not(target_arch = "wasm32"))]
         let resp_etag = (cache.is_some() && matches!(status, 200 | 304)).then(|| header("etag")).flatten();
@@ -320,10 +324,6 @@ impl Server {
                 }
                 return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
             }
-        }
-        #[cfg(target_arch = "wasm32")]
-        if matches!(status, 401 | 403) {
-            super::web::handle_auth_status(self, status, path == "/api/info");
         }
         // An error's body is only its explanation: a little of it is enough.
         let length = header("content-length").and_then(|s| s.parse::<u64>().ok());
@@ -430,6 +430,26 @@ impl Server {
                 resp.body_mut().with_config().limit(limit).read_to_vec().map_err(|e| fail(transport(e)))?
             }
         };
+        #[cfg(target_arch = "wasm32")]
+        if matches!(status, 401 | 403)
+            && super::web::handle_auth_response(
+                self,
+                super::web::AuthResponse {
+                    status,
+                    from_info: path == "/api/info",
+                    redirected: false,
+                    content_type: &content_type,
+                    www_authenticate: www_authenticate.as_deref(),
+                    body: if method == "HEAD" {
+                        super::web::AuthBody::Head
+                    } else {
+                        super::web::AuthBody::Bytes(&body)
+                    },
+                },
+            )
+        {
+            return Err(fail(WireKind::Redirected { status, location }));
+        }
         if status == 429 && body.is_empty() && let Some(delay) = retry_after {
             let secs = delay.as_secs().max(1);
             return Ok(Answer {
