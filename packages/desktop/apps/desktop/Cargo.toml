@@ -26,7 +26,7 @@ embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:rune-
 # sidecar and WGPU bitmap compositor. A build without it shows Office files as binary.
 office = ["dep:opencode-feature-office"]
 # Live GPU performance monitor panel and trace export (`rune-perf-monitor`).
-perf-monitor = ["dep:rune-perf-monitor", "opencode-feature-browser/perf-monitor", "opencode-feature-export-logs/perf-monitor"]
+perf-monitor = ["dep:rune-perf-monitor", "opencode-feature-browser/perf-monitor", "opencode-feature-export-logs/perf-monitor", "opencode-feature-mcp-apps/perf-monitor"]
 # Standalone storybook modules under `stories/{composer,shell,timeline}/`.
 stories = ["opencode-feature-automations/stories"]
 # The embedded browser's engine. Enabled on macOS, Windows and Linux below.
@@ -60,6 +60,7 @@ opencode-feature-find = { path = "../../features/find" }
 opencode-feature-history = { path = "../../features/history" }
 opencode-feature-inbox = { path = "../../features/inbox" }
 opencode-feature-mcp = { path = "../../features/mcp" }
+opencode-feature-mcp-apps = { path = "../../features/mcp-apps" }
 opencode-feature-mentions = { path = "../../features/mentions" }
 opencode-feature-narrow = { path = "../../features/narrow" }
 opencode-feature-notifications = { path = "../../features/notifications" }
