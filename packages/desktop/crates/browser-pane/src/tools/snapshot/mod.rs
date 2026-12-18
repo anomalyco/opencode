@@ -6,6 +6,7 @@ mod format;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -172,11 +173,11 @@ impl PreparedSnapshot {
 
 /// Walks a CDP `Accessibility.getFullAXTree` `nodes` array into a [`PreparedSnapshot`].
 /// Never descends into editable subtrees (`snapshot.ts:101, 254`).
-pub fn prepare_snapshot(
+pub fn prepare_snapshot<S1: BuildHasher, S2: BuildHasher>(
     nodes: &[Value],
     opts: SnapshotOptions,
-    previous: &HashMap<i64, String>,
-    picked: &HashMap<i64, String>,
+    previous: &HashMap<i64, String, S1>,
+    picked: &HashMap<i64, String, S2>,
 ) -> Result<PreparedSnapshot, String> {
     let mut index: HashMap<&str, usize> = HashMap::with_capacity(nodes.len());
     let mut root_idx: Option<usize> = if opts.root.is_none() && !nodes.is_empty() { Some(0) } else { None };

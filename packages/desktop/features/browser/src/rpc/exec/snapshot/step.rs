@@ -1,11 +1,10 @@
 //! The snapshot stage machine's step: accessibility tree, field and box probes, then the output.
 
-use std::collections::HashMap;
-
 use browser_pane::tools::field_value::{DESCRIBE_FIELD_JS, FieldInfo, readable_field};
 use browser_pane::tools::frames::parse_frame_tree;
 use browser_pane::tools::snapshot::{PreparedSnapshot, prepare_snapshot};
 use opencode_kit::browser_rpc::{Outcome, failure_code};
+use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 
 use super::super::super::session::SessionAttachment;
@@ -24,8 +23,8 @@ const MAX_SNAPSHOT_PROBES: usize = 200;
 fn snapshot_prev_and_picked<'a>(
     att: &'a SessionAttachment,
     st: &SnapshotState,
-    empty: &'a HashMap<i64, String>,
-) -> (HashMap<i64, String>, &'a HashMap<i64, String>) {
+    empty: &'a FxHashMap<i64, String>,
+) -> (FxHashMap<i64, String>, &'a FxHashMap<i64, String>) {
     let prev = att
         .refs
         .get(&st.host_id)
@@ -99,7 +98,7 @@ pub(in super::super) fn step_snapshot(
                 Err(e) => return Some(op_fail(cdp_err_msg(&e))),
             };
             let nodes = val.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-            let empty_map = HashMap::new();
+            let empty_map = FxHashMap::default();
             let (prev, picked) = snapshot_prev_and_picked(att, st, &empty_map);
             let prepared = match prepare_snapshot(nodes, st.opts.clone(), &prev, picked) {
                 Ok(p) => p,
@@ -122,19 +121,19 @@ pub(in super::super) fn step_snapshot(
                         st.stage = SnapshotStage::ResolveFields(Box::new(ResolveFieldsStage {
                             prepared,
                             queue: val_queue,
-                            readable: HashMap::new(),
-                            boxes: HashMap::new(),
+                            readable: FxHashMap::default(),
+                            boxes: FxHashMap::default(),
                             box_queue,
                             step: FieldResolveStep::ResolveNode { id: first_id, name: first_name, cdp_req: req },
                         }));
                         None
                     }
-                    Err(_) => Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter)),
+                    Err(_) => Some(finish_snapshot(att, app, st, prepared, &FxHashMap::default(), &FxHashMap::default(), ref_counter)),
                 }
             } else if !box_queue.is_empty() {
-                advance_boxes_or_finish(att, app, st, prepared, HashMap::new(), HashMap::new(), box_queue, ref_counter)
+                advance_boxes_or_finish(att, app, st, prepared, FxHashMap::default(), FxHashMap::default(), box_queue, ref_counter)
             } else {
-                Some(finish_snapshot(att, app, st, prepared, &HashMap::new(), &HashMap::new(), ref_counter))
+                Some(finish_snapshot(att, app, st, prepared, &FxHashMap::default(), &FxHashMap::default(), ref_counter))
             }
         }
         SnapshotStage::ResolveFields(stage) => {
@@ -228,8 +227,8 @@ fn advance_boxes_or_finish(
     app: &mut dyn BrowserRpcHost,
     st: &mut SnapshotState,
     prepared: PreparedSnapshot,
-    readable: HashMap<i64, bool>,
-    boxes: HashMap<i64, String>,
+    readable: FxHashMap<i64, bool>,
+    boxes: FxHashMap<i64, String>,
     mut box_queue: Vec<i64>,
     ref_counter: &mut u64,
 ) -> Option<Outcome> {
@@ -268,8 +267,8 @@ fn finish_snapshot(
     app: &dyn BrowserRpcHost,
     st: &SnapshotState,
     prepared: PreparedSnapshot,
-    readable: &HashMap<i64, bool>,
-    boxes: &HashMap<i64, String>,
+    readable: &FxHashMap<i64, bool>,
+    boxes: &FxHashMap<i64, String>,
     ref_counter: &mut u64,
 ) -> Outcome {
     // Re-verify generation and target before returning snapshot output so a redirect mid-snapshot
@@ -284,7 +283,7 @@ fn finish_snapshot(
         return o;
     }
     let host_id = st.host_id;
-    let empty_map = HashMap::new();
+    let empty_map = FxHashMap::default();
     let (prev, picked) = snapshot_prev_and_picked(att, st, &empty_map);
     let out = prepared.finish(readable, boxes, &prev, picked, &mut || {
         *ref_counter = ref_counter.saturating_add(1);

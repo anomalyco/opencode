@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 use serde_json::Value;
@@ -12,12 +13,12 @@ use super::{Area, Line, NodeProps, PreparedSnapshot, ReadingKind, SnapshotOutput
 impl PreparedSnapshot {
     /// Formats the final bounded snapshot (`snapshot.ts:280-440`), printing `value=<hidden>` for any
     /// field whose ID is absent or `false` in `readable`.
-    pub fn finish(
+    pub fn finish<S1: BuildHasher, S2: BuildHasher, S3: BuildHasher, S4: BuildHasher>(
         mut self,
-        readable: &HashMap<i64, bool>,
-        boxes: &HashMap<i64, String>,
-        previous: &HashMap<i64, String>,
-        picked: &HashMap<i64, String>,
+        readable: &HashMap<i64, bool, S1>,
+        boxes: &HashMap<i64, String, S2>,
+        previous: &HashMap<i64, String, S3>,
+        picked: &HashMap<i64, String, S4>,
         next_ref: &mut impl FnMut() -> String,
     ) -> SnapshotOutput {
         let mut refs: BTreeMap<String, i64> = BTreeMap::new();

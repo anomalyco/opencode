@@ -20,7 +20,7 @@ use crate::{App, Route, files, windows};
 /// packing are owned separately by `tab_hibernate.rs`).
 pub(super) struct ServerKeep<'a> {
     srv: &'a ServerKey,
-    shown: HashSet<&'a str>,
+    shown: FxHashSet<&'a str>,
     starts: &'a crate::new_session::Starts,
     sessions_tracked: &'a Tracked<Vec<SessionInfo>>,
     sessions: &'a [SessionInfo],
