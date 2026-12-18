@@ -1,7 +1,7 @@
 //! List options menu for New navigation's Sessions sidebar
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`).
 
-use opencode_feature_settings::new_navigation::GroupBy;
+use opencode_feature_settings::new_navigation::{GroupBy, preview_options};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -57,21 +57,39 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
             s.touch_project(id);
         }
     });
-    let section = format!("project:{}\0{id}", server.as_str());
-    super::state_mut(s).collapsed.remove(&section);
+    if super::state_mut(s).collapsed.remove(&format!("server:{}", server.as_str())) {
+        super::groups::save_collapsed_projects(s);
+    }
+    let (_, view) = super::cached_view(s);
+    let Some(section) = view.sections.iter().find(|sec| matches!(&sec.heading,
+        Some(super::model::SectionHeading::Project { server: srv, project_id: Some(pid), .. })
+            if srv == server && pid == id
+    )) else { return };
+    if super::state_mut(s).collapsed.remove(&section.id) {
+        super::groups::save_collapsed_projects(s);
+    }
+    let section = &section.id;
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
 fn build_menu(s: &App) -> Menu {
     let nav = &s.settings.new_navigation;
-    let servers = crate::servers::registry::visible(s).len();
-    let eff_group = nav.group_by.effective(servers);
+    let current = nav.group_by.effective();
+    let choices = GroupBy::choices().iter().map(|&group| {
+        Item::new(format!("navv:groupBy:{}", group.name()), group.label()).radio(group == current)
+    });
+    let grouping = Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0).items(choices);
 
-    Menu::new(t!("navigation.view.title"))
+    let menu = Menu::new(t!("navigation.view.title"))
         .align(Align::End)
         .min_width(220.0)
         .gap(4.0)
-        .item(Item::new("navv:toggle:groupStatus", t!("rune.navigation.groupByStatus")).checked(eff_group == GroupBy::Status))
+        .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), current.label(), grouping);
+    if !preview_options() {
+        return menu;
+    }
+    let servers = crate::servers::registry::visible(s).len();
+    menu
         .separator()
         .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
         .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)))
@@ -79,10 +97,11 @@ fn build_menu(s: &App) -> Menu {
 
 fn handle_pick(s: &mut App, picked: &str, _tx: &mut Tx) {
     let Some(rest) = picked.strip_prefix("navv:") else { return };
+    if let Some(value) = rest.strip_prefix("groupBy:") {
+        s.change_settings(|x| x.new_navigation.group_by = GroupBy::parse(Some(value)));
+        return;
+    }
     match rest {
-        "toggle:groupStatus" => s.change_settings(|x| {
-            x.new_navigation.group_by = if x.new_navigation.group_by == GroupBy::Status { GroupBy::None } else { GroupBy::Status };
-        }),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
         _ => {}

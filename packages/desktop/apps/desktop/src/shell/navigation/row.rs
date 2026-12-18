@@ -105,10 +105,14 @@ pub(super) fn render_row(
     // mounts under a new key: it flies from where it was drawn on the list's growth spring
     // rather than fading out and in. A row new to the list slides down into its slot as the
     // slot grows open. Reduce Motion turns both into Rune's short fade in place.
-    el.matched(["nav-fly-", r.uid()].concat())
+    let el = el.matched(["nav-fly-", r.uid()].concat())
         .matched_crop()
-        .matched_motion(GrowthSpec::default().spring)
-        .transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
+        .matched_motion(GrowthSpec::default().spring);
+    if under_project {
+        // The list reveals these rows together under one moving edge.
+        return el;
+    }
+    el.transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
 }
 
 pub(super) fn render_section_rows(
@@ -277,7 +281,7 @@ fn detailed_line_meta(
         RowItem::Title | RowItem::Time => true,
         RowItem::ProjectName => !under_project && !info.project_name.is_empty(),
         RowItem::Branch => info.branch.is_some() || info.detached,
-        RowItem::Worktree => info.worktree.is_some(),
+        RowItem::Worktree => info.worktree().is_some(),
         RowItem::Server => !under_server && servers_multi,
         RowItem::Subagents => info.running_children > 0,
     };
@@ -379,7 +383,7 @@ fn render_session_row(
             hover_none,
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
-            (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
+            (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree()),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),

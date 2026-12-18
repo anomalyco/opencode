@@ -423,7 +423,7 @@ fn actions(p: &Pal, home: bool, automations_open: bool) -> Vec<El> {
     let new = action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
+        .on_press(crate::start_location::sidebar_session)
         .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx));
     let home = action_row(p, "home", &pinned_area::SESSIONS_STACK, t!("home.title"), crate::keymap::Bind::Home.keycaps(), home)
         .matched(super::titlebar::NAV_HOME).matched_crop().motion(GLIDE)

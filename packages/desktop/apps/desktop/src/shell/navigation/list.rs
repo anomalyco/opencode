@@ -16,7 +16,7 @@ use rune_theme_opencode::icons as ic;
 
 use super::groups;
 use super::row::{ROW_GAP, has_compact_subtitle, render_row, render_section_rows};
-use super::view_model::{ListView, NavLine, Row, Section, SectionHeading, SectionKind};
+use super::view_model::{ListView, NavLine, Row, Section, SectionHeading, SectionKind, PROJECT_STEP};
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
 use crate::{App, Route};
@@ -38,6 +38,9 @@ fn space_above(view: &ListView, lines: &[NavLine], i: usize) -> f32 {
     // `navigation.css` `[data-kind="group"][data-collapsed] + [data-kind="group"]`, `opencode#68927`).
     let prev_sec = &view.sections[prev.sec() as usize];
     let cur_sec = &view.sections[lines[i].sec() as usize];
+    if prev_sec.kind == SectionKind::ProjectServer && !prev_sec.collapsed {
+        return 4.0;
+    }
     if prev_sec.kind == SectionKind::Group && prev_sec.collapsed && prev_sec.rows.is_empty() && cur_sec.kind == SectionKind::Group {
         6.0
     } else {
@@ -197,6 +200,33 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
             }
         }
     }
+    if let Some(key) = sec.more_key.as_deref() {
+        push(&|| key.to_owned(), key.to_owned(), false);
+    }
+}
+
+fn project_more(p: &Pal, sec: &Section) -> El {
+    let id = sec.id.clone();
+    let key = sec.more_key.as_deref().expect("project footer has a key").to_owned();
+    let label = t!("sidebar.organize.showMore");
+    row().key(key.clone()).role("button").label_static(label)
+        .w_full().h(26.0).px(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            let limits = &mut super::state_mut(s).project_limits;
+            let limit = limits.entry(id.clone()).or_insert(PROJECT_STEP);
+            let first = *limit;
+            *limit += PROJECT_STEP;
+            if tx.focused() == Some(key.as_str()) {
+                let (_, view) = super::cached_view(s);
+                if let Some(section) = view.sections.iter().find(|sec| sec.id == id)
+                    && let Some(row) = section.rows.get(first)
+                {
+                    tx.scroll_into_view_in(SCROLL_KEY, row.vkey(&id));
+                    tx.focus_when_shown(row.element_key(), true);
+                }
+            }
+        })
+        .child(text(label).font(UI_MED).color(p.muted).truncate())
 }
 
 fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -275,7 +305,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .key("nav-sessions-actions")
         .w_full()
         .gap(3.0)
-        .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
+        .child(new_btn.on_press(crate::start_location::sidebar_session))
         .child(home.on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_home(tx);
         }))
@@ -285,7 +315,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     // 2 pt right padding centres the 24 pt options button 14 pt from the edge, on the rows' status
     // column (a 16 pt slot inside ROW_END_PAD's 6 pt).
     let bar = row().key("nav-sessions-bar").w_full().h(28.0).mt(10.0).mb(4.0).pl(8.0).pr(2.0).center_y().justify_between();
-    let bar = bar.child(text(t!("navigation.section.recent")).font(SECTION_HEAD).color(p.muted)).children(opencode_feature_settings::new_navigation::options_available().then(|| customize::button(s, p)));
+    let bar = bar.child(text(t!("navigation.section.recent")).font(SECTION_HEAD).color(p.muted)).child(customize::button(s, p));
 
     let shelf_idx = settings.running_at_bottom.then_some(list_view.shelf_idx).flatten();
     let (lines, version) = if settings.running_at_bottom {
@@ -334,6 +364,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                             render_section_header(s, &pal, &built_view.sections[sec as usize]).transition(rune::Transition::opacity()),
                             false,
                         ),
+                        NavLine::More { sec } => (project_more(&pal, &built_view.sections[sec as usize]), false),
                         NavLine::Row { sec, row, pos, size } => {
                             let section = &built_view.sections[sec as usize];
                             let row_idx = row as usize;
@@ -342,7 +373,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                                 super::view_model::Row::Draft(_) => None,
                             });
                             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-                            let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+                            let under_server = under_project || matches!(section.heading, Some(SectionHeading::Server { .. }));
                             let (row, pos, size) = (&section.rows[row_idx], pos as usize, size as usize);
                             let (layout, servers) = (built_layout.as_ref(), &built_input.servers);
                             let padded = detailed
@@ -354,27 +385,38 @@ pub fn view(s: &App, p: &Pal) -> El {
                             )
                         }
                     };
-                    // Manual group sessions indent 18 pt to align with the group name and carry a
-                    // 1 pt rail at x = 12.5 centered under the 10x10 group square (`opencode#68927`).
+                    // Align titles with the header text and center the rail under its icon.
                     let section = &built_view.sections[line.sec() as usize];
-                    let is_group_body = !matches!(line, NavLine::Header { .. })
-                        && matches!(section.heading, Some(SectionHeading::Group(_)));
-                    if is_group_body {
+                    let inset = if matches!(section.heading, Some(SectionHeading::Project { .. })) { 12.0 } else { 0.0 };
+                    let icon_width = match (&line, &section.heading) {
+                        (NavLine::Row { .. }, Some(SectionHeading::Group(_))) => Some(10.0),
+                        (NavLine::Row { .. } | NavLine::More { .. }, Some(SectionHeading::Project { .. })) => Some(16.0),
+                        _ => None,
+                    };
+                    let line = if let Some(width) = icon_width {
                         let is_first = matches!(line, NavLine::Row { row: 0, .. });
-                        let is_last = matches!(line, NavLine::Row { row, size, .. } if row + 1 == size);
+                        let is_last = matches!(line, NavLine::More { .. })
+                            || (section.more_key.is_none() && matches!(line, NavLine::Row { row, size, .. } if row + 1 == size));
                         let rail_top = if is_first { above } else { 0.0 };
                         let rail_bottom = if !is_last { 0.0 } else if padded_row { 8.0 } else { 6.0 };
                         el().w_full()
-                            .child(el().w_full().pt(above).pl(18.0).child(child))
+                            .child(el().w_full().pt(above).pl(inset + width + 8.0).child(child))
                             .child(
                                 el().key("group-rail")
-                                    .pin(Some(12.5), Some(rail_top), None, Some(rail_bottom))
+                                    .pin(Some(inset + 7.5 + width / 2.0), Some(rail_top), None, Some(rail_bottom))
                                     .w(1.0)
                                     .fill(pal.q.border_strong),
                             )
                             .focus_return("nav-sessions-panes")
                     } else {
-                        el().w_full().pt(above).child(child).focus_return("nav-sessions-panes")
+                        el().w_full().pt(above).pl(inset).child(child).focus_return("nav-sessions-panes")
+                    };
+                    // Regular growth rows wait for a fade before closing. Fold immediately
+                    // on the docked sidebar's spring, including mid-flight reversals.
+                    if groups::project_section(&section.id) {
+                        line.fold_glide(crate::panels::view::SIDE_SPRING).fold_feather(0.0).motion_snaps()
+                    } else {
+                        line
                     }
                 },
             )
@@ -402,7 +444,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                     let NavLine::Row { sec, row, .. } = est_lines[i] else { return None };
                     let section = &est_view.sections[sec as usize];
                     let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-                    let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+                    let under_server = under_project || matches!(section.heading, Some(SectionHeading::Server { .. }));
                     has_compact_subtitle(&section.rows[row as usize], show_project, show_server, servers_multi, under_project, under_server)
                         .then_some(DETAILED_EST)
                 })

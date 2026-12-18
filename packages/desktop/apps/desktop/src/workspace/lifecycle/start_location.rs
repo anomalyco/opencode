@@ -9,7 +9,28 @@ use opencode_kit::servers::ServerKey;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::settings::{StartIn, Worktree};
-use crate::{App, Source};
+use crate::{App, Route, Source};
+
+/// The sidebar starts in the focused project even when the general New Session
+/// command is configured to use the server's default directory.
+pub(crate) fn sidebar_session(s: &mut App, tx: &mut rune::Tx) {
+    let directory = match &*s.route {
+        Route::Session { id, .. } => s.session(id).filter(|info| !info.is_projectless()).map(|info| {
+            s.project_for_session(info).map_or(info.directory.as_str(), |p| p.directory.as_str())
+        }),
+        Route::Draft(_) => {
+            let dir = s.draft_dir();
+            Some(s.project_at(dir).map_or(dir, |p| p.directory.as_str()))
+        }
+        Route::Home | Route::Automations => None,
+    };
+    let target = directory.filter(|dir| !dir.is_empty() && !opencode_kit::path::is_scratch(dir))
+        .or_else(|| s.last_used_project().map(|p| p.directory.as_str()));
+    match target.map(str::to_owned) {
+        Some(dir) => s.new_session_in(&dir, tx),
+        None => s.new_session(tx),
+    }
+}
 
 /// Each server's default directory, once it has said, plus which servers have already triggered
 /// the one-shot empty-model catalog refresh on initial `DefaultDirectory`. Keyed by the app's own

@@ -86,7 +86,7 @@ pub(super) fn item_shows(sr: &SessionRow, ctx: &LayoutCtx<'_>, item: RowItem) ->
         RowItem::Title | RowItem::Time => true,
         RowItem::ProjectName => !ctx.under_project && !info.project_name.is_empty(),
         RowItem::Branch => branch_label(info).is_some(),
-        RowItem::Worktree => info.worktree.is_some(),
+        RowItem::Worktree => info.worktree().is_some(),
         RowItem::Server => !ctx.under_server && ctx.servers.len() > 1,
         RowItem::Subagents => info.running_children > 0,
     }
@@ -179,7 +179,7 @@ impl LayoutCtx<'_> {
                 out.push(meta_chip(p, &ic::BRANCH, br.to_owned(), self.layout.form(FormItem::Branch) == ItemForm::Name, None, None, false));
             }
             RowItem::Worktree => {
-                if let Some(wt) = info.worktree.as_deref() {
+                if let Some(wt) = info.worktree() {
                     let short = opencode_kit::path::basename(wt);
                     let show_name = self.layout.form(FormItem::Worktree) == ItemForm::Name;
                     // In the branch run a long worktree name truncates rather than squeezing project and branch (`opencode#69404`).

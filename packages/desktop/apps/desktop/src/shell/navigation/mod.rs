@@ -140,6 +140,7 @@ pub(crate) enum DeferredFocus {
 pub struct NavState {
     pub groups: groups::Store,
     pub collapsed: model::Shared<HashSet<String>>,
+    pub project_limits: model::Shared<HashMap<String, usize>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
     pub(crate) last_auto_archive: std::cell::Cell<Option<f64>>,
@@ -216,6 +217,15 @@ fn collapsed_rc_bytes(set: &Rc<HashSet<String>>, seen_bytes: &mut HashSet<usize>
 }
 
 #[cfg(feature = "perf-monitor")]
+fn project_limit_bytes(limits: &Rc<HashMap<String, usize>>, seen: &mut HashSet<usize>) -> usize {
+    if !seen.insert(Rc::as_ptr(limits).addr()) {
+        return 0;
+    }
+    size_of::<HashMap<String, usize>>() + limits.capacity() * (size_of::<(String, usize)>() + 1)
+        + limits.keys().map(String::capacity).sum::<usize>()
+}
+
+#[cfg(feature = "perf-monitor")]
 fn nav_draft_bytes(d: &model::NavDraft) -> usize {
     d.key
         .len()
@@ -245,16 +255,17 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
     let mut total = size_of::<model::Section>()
         .saturating_add(sec.id.capacity())
         .saturating_add(sec.vhdr_key.capacity())
+        .saturating_add(sec.more_key.as_deref().map_or(0, str::len))
         .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
         .saturating_add(section_keys_rc_bytes(&sec.hidden_sessions, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.unread, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.read, seen_bytes));
     if let Some(h) = &sec.heading {
         total = total.saturating_add(match h {
-            model::SectionHeading::Project { project_id, name, shelf, .. } => project_id
+            model::SectionHeading::Project { project_id, directory, shelf, .. } => project_id
                 .as_ref()
                 .map_or(0, String::capacity)
-                .saturating_add(name.capacity())
+                .saturating_add(directory.capacity())
                 .saturating_add(shelf.as_ref().map_or(0, |l| source::rc_str_bytes(&l.first_uid, seen_bytes))),
             model::SectionHeading::Server { name } => name.capacity(),
             model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
@@ -297,6 +308,7 @@ impl NavState {
             .map_or(0, |cache| cache.estimated_bytes(seen_bytes))
             .saturating_add(groups_doc_bytes(&self.groups.doc))
             .saturating_add(collapsed_rc_bytes(self.collapsed.as_rc(), seen_bytes))
+            .saturating_add(project_limit_bytes(self.project_limits.as_rc(), seen_bytes))
             .saturating_add(self.subagents.capacity().saturating_mul(size_of::<(String, model::SubagentView)>()));
         for (k, _) in &self.subagents {
             total = total.saturating_add(k.capacity());
@@ -317,6 +329,7 @@ impl NavState {
                     .saturating_add(input.selected.as_ref().map_or(0, String::capacity))
                     .saturating_add(source::nav_projects_rc_bytes(Some(&input.projects), seen_bytes))
                     .saturating_add(collapsed_rc_bytes(&input.collapsed, seen_bytes))
+                    .saturating_add(project_limit_bytes(&input.project_limits, seen_bytes))
                     .saturating_add(subagents_rc_bytes(&input.subagents, seen_bytes));
                 if seen_bytes.insert(Rc::as_ptr(input.sessions.as_rc()).cast::<()>().addr()) {
                     total = total.saturating_add(input.sessions.len().saturating_mul(size_of::<Rc<model::NavSession>>()));

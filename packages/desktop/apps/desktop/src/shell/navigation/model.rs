@@ -129,11 +129,13 @@ pub struct NavSession {
     pub parent_id: OptParentId,
     pub title: Box<str>,
     pub directory: InternedDir,
+    pub projectless: bool,
     pub project_id: Option<Rc<str>>,
     pub project_name: Rc<str>,
     pub branch: Option<Rc<str>>,
     pub detached: bool,
-    pub worktree: Option<Rc<str>>,
+    /// Owning checkout when this session runs outside the project's root.
+    pub project_root: InternedDir,
     pub running_children: usize,
     pub status: Status,
     pub request_since: Option<i64>,
@@ -142,6 +144,12 @@ pub struct NavSession {
     pub archived: bool,
     pub hidden: bool,
     pub hidden_at: Option<i64>,
+}
+
+impl NavSession {
+    pub fn worktree(&self) -> Option<&str> {
+        (!self.project_root.is_empty()).then(|| self.directory.as_str())
+    }
 }
 
 impl Clone for NavSession {
@@ -154,11 +162,12 @@ impl Clone for NavSession {
             parent_id: self.parent_id.clone(),
             title: self.title.clone(),
             directory: self.directory.share(),
+            projectless: self.projectless,
             project_id: self.project_id.clone(),
             project_name: Rc::clone(&self.project_name),
             branch: self.branch.clone(),
             detached: self.detached,
-            worktree: self.worktree.clone(),
+            project_root: self.project_root.share(),
             running_children: self.running_children,
             status: self.status,
             request_since: self.request_since,
@@ -215,6 +224,7 @@ pub struct ViewInput {
     pub servers: SharedSlice<NavServer>,
     pub projects: Rc<[NavProject]>,
     pub collapsed: Rc<HashSet<String>>,
+    pub project_limits: Rc<HashMap<String, usize>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
 }
 
@@ -235,6 +245,7 @@ impl ViewInput {
             && (self.drafts.ptr_eq(&other.drafts) || self.drafts == other.drafts)
             && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
             && rc_eq(&self.collapsed, &other.collapsed)
+            && rc_eq(&self.project_limits, &other.project_limits)
             && rc_eq(&self.subagents, &other.subagents)
             && rc_eq(&self.groups, &other.groups)
             && (self.sessions.ptr_eq(&other.sessions)
@@ -246,6 +257,7 @@ impl ViewInput {
 pub enum SectionKind {
     Drafts,
     Pinned,
+    ProjectServer,
     Group,
     Main,
     Working,
@@ -290,7 +302,7 @@ impl DateSection {
 pub enum SectionHeading {
     Status(StatusBucket),
     Date(DateSection),
-    Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
+    Project { server: ServerKey, project_id: Option<String>, directory: String, shelf: Option<RunningLink> },
     Server { name: String },
     Group(NavGroup),
     Running,
@@ -456,10 +468,14 @@ impl Row {
     }
 }
 
-/// One virtualized line inside `nav-sessions-scroll` (header or row).
+/// The customized sidebar's `RECENT_STEP`, applied to top-level chats only.
+pub const PROJECT_STEP: usize = 5;
+
+/// One virtualized line inside `nav-sessions-scroll`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavLine {
     Header { sec: u32 },
+    More { sec: u32 },
     Row { sec: u32, row: u32, pos: u32, size: u32 },
 }
 
@@ -467,7 +483,7 @@ impl NavLine {
     #[inline]
     pub fn sec(self) -> u32 {
         match self {
-            Self::Header { sec } | Self::Row { sec, .. } => sec,
+            Self::Header { sec } | Self::More { sec } | Self::Row { sec, .. } => sec,
         }
     }
 }
@@ -478,9 +494,10 @@ pub struct Section {
     pub vhdr_key: String,
     pub kind: SectionKind,
     pub heading: Option<SectionHeading>,
-    /// Whether its header folds it: every headed section but Group by Date's Today.
+    /// Every heading except Group by Date's Today can fold.
     pub collapsible: bool,
     pub collapsed: bool,
+    pub more_key: Option<Box<str>>,
     pub rows: Vec<Row>,
     pub hidden_mark: Option<HiddenMark>,
     /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
@@ -518,6 +535,11 @@ impl ListView {
 pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, emit: &mut dyn FnMut(&str)) {
     match line {
         NavLine::Header { sec } => emit(&sections[sec as usize].vhdr_key),
+        NavLine::More { sec } => {
+            if let Some(key) = &sections[sec as usize].more_key {
+                emit(key);
+            }
+        }
         NavLine::Row { sec, row, .. } => {
             let section = &sections[sec as usize];
             section.rows[row as usize].emit_vkey(&section.id, emit);

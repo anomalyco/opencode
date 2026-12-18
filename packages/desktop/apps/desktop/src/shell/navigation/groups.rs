@@ -19,6 +19,7 @@ use crate::session_menu::Line;
 use crate::tabs::pins::{AUTO_COLORS, PinColor};
 
 const KEY: &str = "navigation.groups";
+const COLLAPSED_PROJECTS: &str = "navigation.collapsedProjects";
 
 /// Element key for the inline manual group rename input.
 pub const RENAME_FIELD: &str = "nav-group-name";
@@ -217,9 +218,27 @@ pub fn restore(s: &mut App) {
         .map(|v| GroupsDoc::from_json(&v))
         .unwrap_or_default();
     let nav = super::state_mut(s);
+    if let Some(Value::Array(ids)) = crate::storage::json(crate::restore::GLOBAL, COLLAPSED_PROJECTS) {
+        nav.collapsed.retain(|id| !project_section(id));
+        nav.collapsed.extend(ids.into_iter().filter_map(|v| match v {
+            Value::String(id) if project_section(&id) => Some(id),
+            _ => None,
+        }));
+    }
     nav.rename_arm_deadline.set(None);
     nav.groups.doc = doc;
     nav.groups.rename = Rename::Idle;
+}
+
+pub(super) fn project_section(id: &str) -> bool {
+    id.starts_with("project:") || id.starts_with("server:")
+}
+
+pub fn save_collapsed_projects(s: &App) {
+    if s.persists() {
+        let ids = super::state(s).collapsed.iter().filter(|id| project_section(id)).collect::<BTreeSet<_>>();
+        crate::storage::set_json(crate::restore::GLOBAL, COLLAPSED_PROJECTS, &json!(ids));
+    }
 }
 
 pub fn update(s: &mut App, f: impl FnOnce(&mut GroupsDoc) -> bool) {

@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 
 use super::{
     DateSection, FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SessionEntry, Spec, SpecEntries,
-    Status, ViewInput,
+    Status, ViewInput, SectionKind, PROJECT_STEP,
 };
 
 pub(super) fn finish(
@@ -21,6 +21,12 @@ pub(super) fn finish(
     // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
     let collapsible = item.heading.is_some() && !matches!(item.heading, Some(SectionHeading::Date(DateSection::Today)));
     let collapsed = collapsible && input.collapsed.contains(&item.id);
+    let limit = if matches!(item.heading, Some(SectionHeading::Project { .. })) {
+        input.project_limits.get(&item.id).copied().unwrap_or(PROJECT_STEP)
+    } else {
+        usize::MAX
+    };
+    let mut more_key = None;
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {
@@ -42,21 +48,28 @@ pub(super) fn finish(
                     Status::Approval | Status::Question => {}
                 }
             }
-            // A collapsed section keeps only the selected row.
-            let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
+            // Project folds keep the selected chat; a server fold hides its entire subtree.
+            let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len().min(limit) });
+            let mut roots = 0;
             let mut hidden_mark = None;
             let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
             for mut e in entries {
                 let ses = &input.sessions[e.idx];
-                if !collapsed {
+                if e.depth == 0 {
+                    roots += 1;
+                }
+                if !collapsed && roots <= limit {
                     rows.push(make_session_row(e));
                     continue;
                 }
-                if selected_key == Some(ses.key.as_ref()) {
+                if item.kind != SectionKind::ProjectServer && selected_key == Some(ses.key.as_ref()) {
                     e.subagents = None;
                     e.more.clear();
                     rows.push(make_session_row(e));
                     continue;
+                }
+                if !collapsed {
+                    more_key.get_or_insert_with(|| format!("nav-project-more-{}", item.id).into_boxed_str());
                 }
                 hidden_sessions.push((ses.server.clone(), ses.id.clone()));
                 let st = status_of(e.idx, ses);
@@ -71,5 +84,5 @@ pub(super) fn finish(
             (rows, hidden_mark, Rc::from(hidden_sessions), Rc::from(unread), Rc::from(read), running)
         }
     };
-    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, hidden_mark, hidden_sessions, unread, read, running }
+    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, more_key, rows, hidden_mark, hidden_sessions, unread, read, running }
 }

@@ -6,9 +6,8 @@ use serde_json::{Value, json};
 use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
 
-/// Whether this build shows the sidebar's options menu (local, dev and PR builds). Elsewhere the
-/// sidebar is always its plain list: pinned sessions, then the rest newest first.
-pub fn options_available() -> bool {
+/// Status grouping and second-line details are still in preview.
+pub fn preview_options() -> bool {
     let channel = crate::build_channel();
     matches!(channel, "local" | "dev") || channel.starts_with("pr-")
 }
@@ -39,15 +38,12 @@ named_enum! {
 }
 
 impl GroupBy {
-    /// Group by choices to offer: Server only once there are two servers (`groupBysFor`, `opencode#69103`).
-    /// The Group by choices the sidebar offers: one list, or grouped by status.
-    pub fn for_servers(_servers: usize) -> Vec<Self> {
-        vec![Self::None, Self::Status]
+    pub fn choices() -> &'static [Self] {
+        if preview_options() { &[Self::None, Self::Project, Self::Status] } else { &[Self::None, Self::Project] }
     }
 
-    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
-    pub fn effective(self, _servers: usize) -> Self {
-        if self == Self::Status { Self::Status } else { Self::None }
+    pub fn effective(self) -> Self {
+        if Self::choices().contains(&self) { self } else { Self::None }
     }
 }
 
@@ -152,12 +148,6 @@ impl Default for NavigationSettings {
 impl NavigationSettings {
     /// Rows are always compact for now; the project and server second line replaces the
     /// Detailed and Custom layouts.
-    /// The plain sidebar: no grouping and no second line.
-    /// Builds without the options menu always use it, whatever an earlier build saved.
-    fn plain(self) -> Self {
-        Self { group_by: GroupBy::None, show_project: false, show_server: false, ..self }
-    }
-
     pub fn shown_layout(&self) -> Option<RowLayout> {
         None
     }
@@ -203,20 +193,19 @@ impl NavigationSettings {
             .as_array()
             .map(|a| normalize_row_actions(&a.iter().filter_map(|x| RowAction::parse(x.as_str()?)).collect::<Vec<_>>()))
             .unwrap_or(d.row_actions);
-        let parsed = Self {
+        Self {
             mode: NavMode::parse(v["mode"].as_str()),
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
-            show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
-            show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
+            show_project: preview_options() && v["showProject"].as_bool().unwrap_or(d.show_project),
+            show_server: preview_options() && v["showServer"].as_bool().unwrap_or(d.show_server),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
             subagents: false,
             archived: false,
             running_at_bottom: false,
             auto_archive: AutoArchive::parse(v["autoArchive"].as_str()),
-        };
-        if options_available() { parsed } else { parsed.plain() }
+        }
     }
 }

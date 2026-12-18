@@ -323,7 +323,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         body_sessions.into_iter().filter(|&idx| ungrouped(idx)).collect()
     };
 
-    match settings.group_by.effective(input.servers.len()) {
+    match settings.group_by.effective() {
         GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
         GroupBy::Status => {
             // Needs you: waiting on an approval or answer, failed, or finished and unread.
@@ -348,53 +348,76 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
         GroupBy::Project => {
             struct ProjectBucket {
+                activity: i64,
+                server: opencode_kit::servers::ServerKey,
                 rank: usize,
-                server: Option<opencode_kit::servers::ServerKey>,
                 project_id: Option<String>,
-                name: String,
+                directory: String,
                 list: Vec<usize>,
                 shelf: Option<RunningLink>,
             }
-            // Buckets borrow `(server, project)`: the section id, server key, owned project id and
-            // name are built once per bucket (its first session) instead of once per session.
-            let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
+            // Use the root resolved by project ID, even for a worktree no longer
+            // listed by Git. Keep the root path as the persisted collapse key.
+            let mut directories = FxHashMap::default();
+            let mut buckets: FxHashMap<Rc<str>, ProjectBucket> = FxHashMap::default();
             // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
             // loses the project (and its menu) as soon as its last visible session starts.
             // Count shelved roots in tray order, but keep each row in just one place.
             let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some() && ungrouped(e.idx));
             for (idx, on_shelf) in ungrouped_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
                 let s = &input.sessions[idx];
-                let pid = s.project_id.as_deref();
-                let bucket = buckets
-                    .entry(pid.map(|pid| (s.server.as_str(), pid)))
-                    .or_insert_with(|| match pid {
-                        Some(pid) => {
-                            let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
-                                .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
-                        }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
-                    });
+                let dir = if s.projectless {
+                    ""
+                } else if !s.project_root.is_empty() {
+                    s.project_root.as_str()
+                } else {
+                    s.directory.as_str()
+                };
+                let id = Rc::clone(directories.entry((s.server.as_str(), dir)).or_insert_with(|| {
+                    Rc::from(format!("project:{}\0{}", s.server.as_str(), opencode_servers::home::same_directory_key(dir)))
+                }));
+                let bucket = buckets.entry(id).or_insert_with(|| ProjectBucket {
+                    activity: s.activity,
+                    server: s.server.clone(),
+                    rank: input.servers.iter().position(|srv| srv.key == s.server).unwrap_or(input.servers.len()),
+                    project_id: None,
+                    directory: dir.to_owned(),
+                    list: Vec::new(),
+                    shelf: None,
+                });
+                bucket.activity = bucket.activity.max(s.activity);
+                if !dir.is_empty() && bucket.project_id.is_none() {
+                    bucket.project_id = s.project_id.as_deref().map(str::to_owned);
+                }
                 if on_shelf {
                     bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
                 } else {
                     bucket.list.push(idx);
                 }
             }
-            let mut ordered: Vec<(String, ProjectBucket)> = buckets
-                .into_iter()
-                .map(|(key, bucket)| {
-                    let id = match key {
-                        Some((server, pid)) => format!("project:{server}\0{pid}"),
-                        None => "project:none".to_owned(),
-                    };
-                    (id, bucket)
-                })
-                .collect();
-            ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
-            for (id, b) in ordered {
-                let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+            let mut ordered: Vec<_> = buckets.into_iter().collect();
+            ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank)
+                .then_with(|| a.1.server.as_str().cmp(b.1.server.as_str()))
+                .then_with(|| b.1.activity.cmp(&a.1.activity))
+                .then_with(|| a.0.cmp(&b.0)));
+            let mut projects = ordered.into_iter().peekable();
+            while let Some((_, first)) = projects.peek() {
+                let server = first.server.clone();
+                let name = input.servers.get(first.rank).map_or_else(|| crate::servers::runtime::label(&server), |srv| srv.name.clone());
+                let id = format!("server:{}", server.as_str());
+                let children = std::iter::from_fn(|| projects.next_if(|(_, b)| b.server == server));
+                let heading = Some(SectionHeading::Server { name });
+                if input.collapsed.contains(&id) {
+                    // Aggregate hidden activity on the server without changing any project folds.
+                    let roots = children.flat_map(|(_, b)| b.list).collect();
+                    specs.push(Spec::sessions(id, SectionKind::ProjectServer, heading, flatten.flatten_roots(roots)));
+                    continue;
+                }
+                specs.push(Spec::sessions(id, SectionKind::ProjectServer, heading, Vec::new()));
+                for (id, b) in children {
+                    let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, directory: b.directory, shelf: b.shelf };
+                    specs.push(Spec::sessions(id.to_string(), SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+                }
             }
         }
         GroupBy::Server => {
@@ -455,7 +478,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         .into_iter()
         .filter_map(|item| {
             let empty = item.entries.is_empty();
-            if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
+            if empty && item.kind != SectionKind::ProjectServer && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
                 return None;
             }
             let mut sec = finish(item, input, &requests, &status_of, &make_session_row);
@@ -498,6 +521,9 @@ fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, 
         }
         let size = sec.rows.len() as u32;
         lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
+        if sec.more_key.is_some() {
+            lines.push(NavLine::More { sec: sec_idx as u32 });
+        }
     }
     let version = compute_lines_version(sections, &lines);
     (Rc::from(lines), version)
@@ -509,6 +535,7 @@ fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
     lines.len().hash(&mut h);
     for &line in lines {
         match line {
+            NavLine::More { .. } => 2u8.hash(&mut h),
             NavLine::Header { sec } => {
                 0u8.hash(&mut h);
                 sections[sec as usize].collapsed.hash(&mut h);
@@ -560,6 +587,8 @@ pub(super) fn try_patch_selection(
                     }
                     Row::Session(sr) if &*sr.session.key == key => {
                         if sec.collapsed
+                            || (matches!(sec.heading, Some(SectionHeading::Project { .. }))
+                                && ri >= prev_input.project_limits.get(&sec.id).copied().unwrap_or(PROJECT_STEP))
                             || sr.archived
                             || sr.session.archived
                             || sr.session.hidden

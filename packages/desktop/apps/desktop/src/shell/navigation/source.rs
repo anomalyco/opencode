@@ -81,7 +81,7 @@ pub(super) fn nav_session_rc_bytes(n: &Rc<NavSession>, seen_bytes: &mut HashSet<
         .saturating_add(n.directory.heap_bytes(seen_bytes) + rc_str_bytes(&n.project_name, seen_bytes))
         .saturating_add(n.project_id.as_ref().map_or(0, |s| rc_str_bytes(s, seen_bytes)))
         .saturating_add(n.branch.as_ref().map_or(0, |s| rc_str_bytes(s, seen_bytes)))
-        .saturating_add(n.worktree.as_ref().map_or(0, |s| rc_str_bytes(s, seen_bytes)))
+        .saturating_add(n.project_root.heap_bytes(seen_bytes))
 }
 
 impl SessionCache {
@@ -436,8 +436,8 @@ fn collect_server<'a>(
             let updated = Rc::new(NavSession {
                 key: Rc::clone(&c.nav.key), uid: Rc::clone(&c.nav.uid), server: snap.server.clone(),
                 id: c.nav.id.clone(), parent_id: info.parent.clone(), title: info.title.clone(),
-                directory: c.nav.directory.share(), project_id: c.nav.project_id.clone(),
-                project_name: Rc::clone(&c.nav.project_name), branch, detached, worktree: c.nav.worktree.clone(),
+                directory: c.nav.directory.share(), projectless: c.nav.projectless, project_id: c.nav.project_id.clone(),
+                project_name: Rc::clone(&c.nav.project_name), branch, detached, project_root: c.nav.project_root.share(),
                 running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
             });
             c.nav = Rc::clone(&updated);
@@ -470,9 +470,9 @@ fn collect_server<'a>(
             } else {
                 path::basename(&info.directory)
             }));
-        let worktree: Option<Rc<str>> = project
-            .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
-            .map(|_| Rc::from(info.directory.as_str()));
+        let project_root = project
+            .filter(|p| p.id != "global" && !path::same(path::trim(&p.directory), path::trim(&info.directory)))
+            .map_or(InternedDir::EMPTY, |p| InternedDir::from(&p.directory));
         let nav = Rc::new(NavSession {
             key: Rc::from(nav_key(snap.server, &info.id)),
             uid: Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
@@ -481,7 +481,7 @@ fn collect_server<'a>(
             parent_id: info.parent.clone(),
             title: info.title.clone(),
             directory: info.directory.share(),
-            project_id, project_name, branch: branch_str.map(Rc::from), detached, worktree,
+            projectless, project_id, project_name, branch: branch_str.map(Rc::from), detached, project_root,
             running_children, status: st, request_since, run_since, activity, archived, hidden, hidden_at,
         });
         sc.by_id.insert(
@@ -754,6 +754,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
+        project_limits: nav_state.project_limits.share(),
         subagents,
     }
 }
