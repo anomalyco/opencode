@@ -5,9 +5,25 @@
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use rune::{Chord, ChordKey, KeyEvent, KeyPlatform, Keybind, Tx};
+use rune::{Chord, ChordKey, Key, KeyEvent, KeyPlatform, Keybind, Tx};
 
 use KeyPlatform::{Linux, Mac, Windows};
+
+/// Whether `ev` is a plain or Shift-only printable text key while a text field holds focus.
+///
+/// Named keys (`Escape`, `Tab`, `Enter`, `F1`–`F24`, arrows) and modified chords (including
+/// `Hyper` and XKB `Meta`) return `false` so typing never fires a bare custom shortcut such as
+/// `Space` or `a` while a field is focused.
+pub fn types_plain_text_in_field(ev: &KeyEvent, tx: &Tx) -> bool {
+    if !tx.text_focused() {
+        return false;
+    }
+    let ext = tx.key_modifier_state();
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.logo || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    matches!(&ev.key, Key::Text(text) if !text.is_empty() && !text.chars().any(char::is_control))
+}
 
 /// Borrowed default or shared override [`Keybind`].
 ///
@@ -109,7 +125,8 @@ impl Bind {
     }
 
     pub fn matches_tx(self, ev: &KeyEvent, tx: &Tx) -> bool {
-        self.fired().unwrap_or_else(|| self.keybind().matches_tx(ev, tx))
+        self.fired()
+            .unwrap_or_else(|| !types_plain_text_in_field(ev, tx) && self.keybind().matches_tx(ev, tx))
     }
 
     /// While a key chord's command is fired (`sequence::with_fired`): whether it is the table
