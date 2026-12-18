@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use rune::{Color, Direction, El, Shadow, col, el};
 
-use super::lines::{LineLayout, build_lines, build_oversized_preview, oversized_banner};
+use super::lines::{LineLayout, PreparedLines, build_lines, build_oversized_preview, oversized_banner};
 use super::tree::{TreeLine, build_tree_lines};
 use super::{LINE_H, OVERSIZED_BANNER_H, PAD_Y};
 use crate::TimelineHost;
@@ -76,16 +76,17 @@ pub(super) struct ZoneSpec<'a> {
     pub(super) id: &'a str,
     pub(super) part: &'static str,
     pub(super) region_label: &'static str,
-    pub(super) copy_text: &'a str,
+    pub(super) copy_text: Rc<str>,
     pub(super) copy_label: &'static str,
     pub(super) is_error: bool,
+    pub(super) lines: Option<&'a PreparedLines>,
 }
 
 pub(super) struct OversizedZone {
     pub(super) session: String,
     pub(super) call_id: String,
-    pub(super) first: String,
-    pub(super) last: String,
+    pub(super) first: Rc<str>,
+    pub(super) last: Rc<str>,
     pub(super) bytes: usize,
 }
 
@@ -107,15 +108,15 @@ pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpe
 
     let (top_banner, scroll_body, viewport_max_h, overflows_x, allow_triple) = match content {
         ZoneContent::Plain(raw) => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, None, f.layout);
+            let (rows, min_w) = build_lines::<S>(p, raw, None, None, f.layout, spec.lines);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Syntax { raw, lang, limit } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, f.layout);
+            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, f.layout, spec.lines);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Ink { raw, color } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), f.layout);
+            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), f.layout, spec.lines);
             (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
         }
         ZoneContent::Tree(lines) => {
@@ -132,7 +133,7 @@ pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpe
 
     let mut viewport = viewport_face(viewport_max_h, spec.region_label);
     if allow_triple {
-        let (copy_key, copied) = (copy_key.clone(), spec.copy_text.to_owned());
+        let (copy_key, copied) = (copy_key.clone(), Rc::clone(&spec.copy_text));
         let (copy_right, overflows_y, gutter_w) = (f.copy_right, f.overflows_y, spec.gutter_w);
         viewport = viewport.on_any_press(move |s: &mut S, btn, pe, tx| {
             let inside = (0.0..=pe.w).contains(&pe.x) && (0.0..=pe.h).contains(&pe.y);
@@ -154,8 +155,16 @@ pub(super) fn zone<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, spec: ZoneSpe
         .build::<S>(p, viewport, scroll_body);
 
     let glyph = crate::copied::glyph(s, &copy_key, 14.0, if done { p.success } else { p.icon_muted });
-    let button = crate::copied::icon_button::<S>(
-        p, "copy", copy_key, done, spec.copy_label, true, glyph, spec.copy_text.to_owned(),
+    let copied = spec.copy_text;
+    let button = crate::copied::icon_button_with::<S>(
+        p,
+        "copy",
+        copy_key,
+        done,
+        spec.copy_label,
+        true,
+        glyph,
+        move |_| Some(copied.as_ref().to_owned()),
     )
     .hover_group_focus();
 

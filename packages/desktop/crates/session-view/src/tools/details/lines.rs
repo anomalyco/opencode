@@ -3,6 +3,7 @@
 //! virtualized long bodies, and the oversized-output preview with its save banner.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, el, row, text};
@@ -15,6 +16,9 @@ use crate::palette::Pal;
 use crate::style::{UI, UI_MED, align_baseline, readable};
 
 pub(super) const VIRTUAL_LINES: usize = 120;
+/// Cap retained `VisualRow` storage per zone in `PreparedDetails` (`1 MiB`) so an extreme
+/// newline-dense output stays bounded; larger zones re-wrap on demand.
+const MAX_CACHED_VROWS_BYTES: usize = 1 << 20;
 
 /// Monospace display columns for `s` (`\t` = 2 spaces, East Asian Wide / Emoji = 2 cols,
 /// combining / variation selectors = 0 cols, other chars = 1 col) so UTF-8 text never inflates
@@ -210,32 +214,98 @@ pub(super) fn wrapped_counts(raw: &str, wrap: Option<usize>) -> (usize, usize) {
     (phys, expand_visual_rows(raw, wrap).0.len())
 }
 
+/// Wrapped visual-row geometry and lazy, theme-independent syntax highlights for one zone of
+/// `PreparedDetails`, reused across frames while the owning cache entry stays valid.
+pub(super) struct PreparedLines {
+    raw: Rc<str>,
+    wrap: Option<usize>,
+    vrows: Option<Rc<[VisualRow]>>,
+    row_count: usize,
+    max_cols: usize,
+    ascii: bool,
+    /// Populated on the first rendered frame that requests syntax highlighting, so folded `Code` is
+    /// never lexed while closed. `Side` holds theme-independent `Rc<[Highlight]>` shared with
+    /// Rune's built-in highlight cache; `SyntaxTheme` is resolved fresh from `Pal` each frame.
+    paint: OnceCell<Side>,
+}
+
+impl PreparedLines {
+    pub(super) fn new(raw: Rc<str>, wrap: Option<usize>) -> Self {
+        let (vrows, max_cols) = expand_visual_rows(&raw, wrap);
+        let row_count = vrows.len();
+        let vrows = (row_count.saturating_mul(std::mem::size_of::<VisualRow>()) <= MAX_CACHED_VROWS_BYTES)
+            .then(|| Rc::<[VisualRow]>::from(vrows));
+        let ascii = raw.len() <= 65_536 && raw.is_ascii();
+        Self { raw, wrap, vrows, row_count, max_cols, ascii, paint: OnceCell::new() }
+    }
+
+    pub(super) fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    pub(super) fn raw_rc(&self) -> Rc<str> {
+        Rc::clone(&self.raw)
+    }
+
+    pub(super) fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    fn paint_for(&self, lang: &'static str, limit: usize) -> (Side, usize) {
+        let side = self.paint.get_or_init(|| highlight_prefix(&self.raw, lang, limit));
+        (side.clone(), limit)
+    }
+}
+
+fn highlight_prefix(raw: &str, lang: &'static str, limit: usize) -> Side {
+    let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
+    Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix))
+}
+
 pub(super) fn build_lines<S: TimelineHost>(
     p: &Pal,
     raw: &str,
     lang: Option<(&'static str, usize)>,
     ink: Option<Color>,
     layout: LineLayout,
+    cached: Option<&PreparedLines>,
 ) -> (El, f32) {
-    let theme = syntax(p);
-    let paint = lang.map(|(l, limit)| {
-        let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
-        (Side(rune_kit::syntax::Highlighter::builtin().highlight(Some(l), prefix)), limit)
+    let cached = cached.filter(|c| c.wrap == layout.wrap_cols);
+    let theme = lang.is_some().then(|| syntax(p));
+    let paint = lang.map(|(l, limit)| match cached {
+        Some(c) => c.paint_for(l, limit),
+        None => (highlight_prefix(raw, l, limit), limit),
     });
 
-    let (vrows, max_cols) = expand_visual_rows(raw, layout.wrap_cols);
-    let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
-    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * max_cols as f32 + CODE_PR);
-    let ascii = raw.len() <= 65_536 && raw.is_ascii();
+    let (rows, max_cols, ascii) = match cached {
+        Some(c) => {
+            let rows = match &c.vrows {
+                Some(vr) => Cow::Borrowed(vr.as_ref()),
+                None => Cow::Owned(expand_visual_rows(raw, layout.wrap_cols).0),
+            };
+            (rows, c.max_cols, c.ascii)
+        }
+        None => {
+            let (vr, mc) = expand_visual_rows(raw, layout.wrap_cols);
+            (Cow::Owned(vr), mc, raw.len() <= 65_536 && raw.is_ascii())
+        }
+    };
+    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * max_cols as f32 + CODE_PR);
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
 
-    if vrows.len() <= VIRTUAL_LINES {
-        let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
-        return (static_rows(p, raw, &vrows, paint_ref, ink, layout, list), min_w);
-
+    if rows.len() <= VIRTUAL_LINES {
+        let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
+        return (static_rows(p, raw, &rows, paint_ref, ink, layout, list), min_w);
     }
-    let (count, raw_rc, vrows, pal) = (vrows.len(), Rc::<str>::from(raw), Rc::new(vrows), *p);
+    let count = rows.len();
+    let raw_rc = cached.map_or_else(|| Rc::<str>::from(raw), PreparedLines::raw_rc);
+    let vrows: Rc<[VisualRow]> = match (cached.and_then(|c| c.vrows.as_ref()), rows) {
+        (Some(vr), _) => Rc::clone(vr),
+        (None, Cow::Owned(v)) => Rc::from(v),
+        (None, Cow::Borrowed(s)) => Rc::from(s),
+    };
+    let pal = *p;
     let el = list
         .growth(GrowthSpec::default())
         .virtual_rows_key_with(
@@ -243,7 +313,7 @@ pub(super) fn build_lines<S: TimelineHost>(
             LINE_H,
             |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
             move |_: &S, idx| {
-                let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
+                let paint_ref = paint.as_ref().zip(theme.as_ref()).map(|((side, limit), t)| (side, t, *limit));
                 shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)
             },
         )
@@ -296,8 +366,7 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     for (i, r) in last_rows.iter_mut().enumerate() {
         r.mark = if i == 0 { GutterMark::Blank } else { GutterMark::Glyph("↪") };
     }
-    let code_ch = rune::text::measure("0", &[], CODE_FONT, None).0;
-    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + code_ch * c1.max(c2).max(1) as f32 + CODE_PR);
+    let min_w = layout.dialog_w.max(layout.gutter_w + CODE_PL + layout.ch * c1.max(c2).max(1) as f32 + CODE_PR);
     let ascii = first.len() + last.len() <= 65_536 && first.is_ascii() && last.is_ascii();
     let layout = LineLayout { sticky_gutter: !ascii || min_w - layout.dialog_w > 0.5, ..layout };
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
