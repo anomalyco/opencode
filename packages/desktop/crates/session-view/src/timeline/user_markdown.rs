@@ -92,7 +92,14 @@ struct PreparedMentions {
     tips: Vec<(String, String)>,
 }
 
-fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessions: bool) -> PreparedMentions {
+#[inline(never)]
+fn prepare_mentions(
+    id: &str,
+    body: &str,
+    rewrite_sessions: bool,
+    session_ref: &dyn Fn(&str) -> Option<crate::session_chips::SessionRef>,
+    session_title: &dyn Fn(&str) -> Option<String>,
+) -> PreparedMentions {
     let mentions = mention::user_mentions(id);
     let has_session_tok = rewrite_sessions && body.contains("@session:ses_");
     if mentions.is_empty() && !has_session_tok {
@@ -127,13 +134,13 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
         }
         out.push_str(&body[at..r.start]);
         let before = out.len();
-        let info = s.session_ref(sid);
+        let info = session_ref(sid);
         let title = info
             .as_ref()
             .map(|i| i.title.as_str())
             .filter(|t| !t.trim().is_empty())
             .map(str::to_owned)
-            .or_else(|| s.session_title(sid));
+            .or_else(|| session_title(sid));
         let shown = title
             .as_deref()
             .map(crate::session_chips::short_session_label)
@@ -156,60 +163,99 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
 /// Bucketed timeline viewport width for `MarkdownStyle::text_width` inside user bubbles with
 /// code blocks or table pipes, keeping narrow-pane table and code-overflow sizing accurate
 /// without subscribing ordinary bubbles to pane resize drags.
+#[inline]
 pub(crate) fn block_viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
     let sid = (!session.is_empty()).then_some(session);
     crate::genui::block_width_for(s, sid) + crate::style::sides()
 }
 
-fn memo_aux_with<S: TimelineHost>(
-    s: &S,
-    session: &str,
+struct MemoAuxHost<'a> {
+    wrap_code_blocks: &'a dyn Fn() -> bool,
+    code_wrap_row_stamp: &'a dyn Fn() -> u64,
+    copied_stamp: &'a dyn Fn() -> u64,
+    session_dir: &'a dyn Fn() -> Option<&'a str>,
+    code_links_version: &'a dyn Fn() -> u64,
+    diagram_open_id: &'a dyn Fn() -> Option<u64>,
+    media_store: &'a dyn Fn() -> &'a crate::images::MediaStore,
+    block_viewport: &'a dyn Fn() -> f32,
+}
+
+#[inline(never)]
+fn memo_aux_in(
     row_key: &str,
     scan: UserMarkdownScan,
-    hidden_diagram: impl FnOnce() -> Option<u64>,
+    host: &MemoAuxHost<'_>,
+    hidden_diagram: &dyn Fn() -> Option<u64>,
 ) -> u64 {
-    if !scan.is_active() {
-        return 0;
-    }
     let mut h = DefaultHasher::new();
     if scan.has_code_block() {
-        s.wrap_code_blocks().hash(&mut h);
-        s.code_wrap_row_info(row_key).0.hash(&mut h);
-        crate::copied::stamp(s).hash(&mut h);
+        (host.wrap_code_blocks)().hash(&mut h);
+        (host.code_wrap_row_stamp)().hash(&mut h);
+        (host.copied_stamp)().hash(&mut h);
     }
     let has_tick = scan.has_tick();
     let has_media = scan.has_media();
     if has_tick || has_media {
-        s.session_directory(session).hash(&mut h);
+        (host.session_dir)().hash(&mut h);
     }
     if has_tick {
-        s.code_links_version(session).hash(&mut h);
+        (host.code_links_version)().hash(&mut h);
     }
     if scan.has_mermaid() {
-        let open_id = s.diagrams().open_id();
+        let open_id = (host.diagram_open_id)();
         let hidden = open_id.and_then(|_| hidden_diagram());
         (crate::diagram::shown_id(), open_id, hidden, rune_kit::mermaid::web_ready_generation())
             .hash(&mut h);
     }
     if has_media {
-        let m = s.media_store();
+        let m = (host.media_store)();
         (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str())).hash(&mut h);
     }
     if scan.has_math() {
         super::row_height::math_row_version_tracked(row_key).hash(&mut h);
     }
     if scan.needs_block_width() {
-        block_viewport(s, session).to_bits().hash(&mut h);
+        (host.block_viewport)().to_bits().hash(&mut h);
     }
     h.finish().max(1)
 }
 
-/// Auxiliary memo stamp for Markdown-specific host state on a user row (`0` for plain rows).
-/// Note: callers (`memo_user_row`, `memo_pending_row`) already bail on `"ses_"`.
-pub fn memo_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, body: &str) -> u64 {
-    memo_aux_with(s, session, row_key, scan_str(body), || s.diagrams().hidden_in(body))
+#[inline]
+fn memo_aux_with<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    row_key: &str,
+    scan: UserMarkdownScan,
+    hidden_diagram: &dyn Fn() -> Option<u64>,
+) -> u64 {
+    if !scan.is_active() {
+        return 0;
+    }
+    memo_aux_in(
+        row_key,
+        scan,
+        &MemoAuxHost {
+            wrap_code_blocks: &|| s.wrap_code_blocks(),
+            code_wrap_row_stamp: &|| s.code_wrap_row_info(row_key).0,
+            copied_stamp: &|| crate::copied::stamp(s),
+            session_dir: &|| s.session_directory(session),
+            code_links_version: &|| s.code_links_version(session),
+            diagram_open_id: &|| s.diagrams().open_id(),
+            media_store: &|| s.media_store(),
+            block_viewport: &|| block_viewport(s, session),
+        },
+        hidden_diagram,
+    )
 }
 
+/// Auxiliary memo stamp for Markdown-specific host state on a user row (`0` for plain rows).
+/// Note: callers (`memo_user_row`, `memo_pending_row`) already bail on `"ses_"`.
+#[inline]
+pub fn memo_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, body: &str) -> u64 {
+    memo_aux_with(s, session, row_key, scan_str(body), &|| s.diagrams().hidden_in(body))
+}
+
+#[inline]
 pub(crate) fn memo_aux_scan<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -217,9 +263,10 @@ pub(crate) fn memo_aux_scan<S: TimelineHost>(
     body: &str,
     scan: UserMarkdownScan,
 ) -> u64 {
-    memo_aux_with(s, session, row_key, scan, || s.diagrams().hidden_in(body))
+    memo_aux_with(s, session, row_key, scan, &|| s.diagrams().hidden_in(body))
 }
 
+#[inline]
 pub(crate) fn memo_aux_prose<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -227,9 +274,7 @@ pub(crate) fn memo_aux_prose<S: TimelineHost>(
     text: &opencode_kit::model::ProseText,
     scan: UserMarkdownScan,
 ) -> u64 {
-    memo_aux_with(s, session, row_key, scan, || {
-        text.with_str(|b| s.diagrams().hidden_in(b))
-    })
+    memo_aux_with(s, session, row_key, scan, &|| text.with_str(|b| s.diagrams().hidden_in(b)))
 }
 
 /// Renders `body` as compact user-bubble Markdown (`rune_kit::Markdown`) with `bubble_font`,
@@ -266,7 +311,8 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     row_key.push_str("u-");
     row_key.push_str(id);
     let has_find_hits = !pending && s.find_row_hits(&row_key).is_some();
-    let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } = prepare_mentions(s, id, body, !has_find_hits);
+    let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } =
+        prepare_mentions(id, body, !has_find_hits, &|sid| s.session_ref(sid), &|sid| s.session_title(sid));
     let after_sessions = session_src.as_deref().unwrap_or(body);
     let chip_src = if !has_find_hits {
         crate::session_chips::rewrite_tracked_with_tips(s, after_sessions).map(|(chips, edits)| {
