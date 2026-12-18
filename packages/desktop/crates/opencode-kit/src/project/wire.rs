@@ -31,7 +31,7 @@ pub struct WireProject {
     pub(super) sandboxes: Vec<String>,
 }
 
-/// Matches `opt_int_of(v: &Value)`: `v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))`.
+/// Matches `opt_int_of(v: &Value)`: `v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))`.
 struct StrictLossyI64(Option<i64>);
 
 impl<'de> Deserialize<'de> for StrictLossyI64 {
@@ -58,7 +58,7 @@ impl<'de> Deserialize<'de> for StrictLossyI64 {
                 Ok(StrictLossyI64(Some(i64::try_from(v).unwrap_or(v as f64 as i64))))
             }
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(Some(v as i64)))
+                Ok(StrictLossyI64((v.is_finite() && v >= 0.0).then_some(v as i64)))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
                 Ok(StrictLossyI64(None))

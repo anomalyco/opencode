@@ -69,7 +69,7 @@ fn str_of(v: &Value) -> String {
 }
 
 fn opt_int_of(v: &Value) -> Option<i64> {
-    v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))
+    v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
 type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
