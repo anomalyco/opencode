@@ -351,7 +351,11 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
         .state
         .held_height()
         .map(f32::to_bits);
-    let active_option = session_view::TimelineHost::assistive(s).then(|| s.composer_active_option());
+    let assistive = session_view::TimelineHost::assistive(s);
+    let active_popup = (assistive && !shell_mode)
+        .then(|| s.composer_active_popup())
+        .flatten();
+    let active_option = assistive.then(|| s.composer_active_option());
     let mut h = DefaultHasher::new();
     (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -378,6 +382,7 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
             *s.kernel.slots.untracked(&crate::attachments::SHIFT_HELD),
             *s.kernel.slots.untracked(&crate::attachments::ALT_HELD),
             crate::mentions::MentionsHost::mention_active(s),
+            active_popup,
             active_option,
         ),
         (

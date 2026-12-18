@@ -2,8 +2,9 @@
 //! files a filter finds. The file plugin places it (`ui.fileTree`); the narrow Files view
 //! draws it under its own filter.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use opencode_ui::keymap::Bind;
 use opencode_ui::panel_chrome as chrome;
@@ -226,6 +227,9 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
 ) -> El {
     // Reuse cached non-placeholder visible row indices & version across redraws.
     let (visible_indices, version) = ws.visible_tree_rows();
+    let sibling_pos = cached_sibling_positions(&visible_indices, version, |idx| {
+        ws.tree.row(idx).map(|(_, row)| row.depth)
+    });
     let count = visible_indices.len();
     let idx_keys = Rc::clone(&visible_indices);
     let sid_keys = session_id.to_owned();
@@ -277,9 +281,7 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
                 let id_click = Rc::clone(&id);
                 let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
                 let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
-                let (pos, size) = sibling_position(&visible_indices, i, tr.depth, |idx| {
-                    w.tree.row(idx).map(|(_, row)| row.depth)
-                });
+                let (pos, size) = sibling_pos.get(i).copied().unwrap_or((1, 1));
                 let mut r = chrome::tree_row_in(
                     &pal,
                     &node.name,
@@ -312,34 +314,72 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
     tree_scroll::<H>(p, "files-tree", session_id, list)
 }
 
-/// Computes 1-based `(position, size)` for row `index` among visible siblings sharing its parent.
-fn sibling_position<D: Copy + Ord>(
-    visible: &[usize],
-    index: usize,
-    depth: D,
+type SiblingPosCache = (Weak<[usize]>, u64, Rc<Vec<(usize, usize)>>);
+
+thread_local! {
+    static SIBLING_POS_CACHE: RefCell<Option<SiblingPosCache>> = const { RefCell::new(None) };
+}
+
+/// Computes and caches 1-based `(position, size)` within each visible row's immediate parent in a
+/// single O(N) pass, using intrusive previous-sibling links inside the output `Vec` so nested
+/// levels allocate no per-group vectors.
+fn cached_sibling_positions<D: Copy + Ord>(
+    visible: &Rc<[usize]>,
+    version: u64,
     mut depth_at: impl FnMut(usize) -> Option<D>,
-) -> (usize, usize) {
-    let mut before = 0usize;
-    for &raw in visible[..index].iter().rev() {
-        let Some(d) = depth_at(raw) else { continue };
-        if d < depth {
-            break;
+) -> Rc<Vec<(usize, usize)>> {
+    if let Some(cached) = SIBLING_POS_CACHE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(weak, ver, _)| {
+                *ver == version
+                    && weak.strong_count() > 0
+                    && std::ptr::eq(weak.as_ptr(), Rc::as_ptr(visible))
+            })
+            .map(|(_, _, positions)| Rc::clone(positions))
+    }) {
+        return cached;
+    }
+    let mut out = vec![(1usize, 1usize); visible.len()];
+    let mut stack: Vec<(D, usize, usize)> = Vec::new();
+    let finalize = |head: usize, size: usize, out: &mut [(usize, usize)]| {
+        let mut cur = head;
+        loop {
+            let prev = out[cur].1;
+            out[cur].1 = size;
+            if prev == usize::MAX {
+                break;
+            }
+            cur = prev;
         }
-        if d == depth {
-            before += 1;
+    };
+    for (i, &raw) in visible.iter().enumerate() {
+        let Some(d) = depth_at(raw) else { continue };
+        while let Some(&(top, _, _)) = stack.last()
+            && top > d
+        {
+            if let Some((_, size, head)) = stack.pop() {
+                finalize(head, size, &mut out);
+            }
+        }
+        if let Some((top, count, head)) = stack.last_mut()
+            && *top == d
+        {
+            *count += 1;
+            out[i] = (*count, *head);
+            *head = i;
+        } else {
+            out[i] = (1, usize::MAX);
+            stack.push((d, 1, i));
         }
     }
-    let mut after = 0usize;
-    for &raw in &visible[index + 1..] {
-        let Some(d) = depth_at(raw) else { continue };
-        if d < depth {
-            break;
-        }
-        if d == depth {
-            after += 1;
-        }
+    while let Some((_, size, head)) = stack.pop() {
+        finalize(head, size, &mut out);
     }
-    (before + 1, before + 1 + after)
+    let positions = Rc::new(out);
+    SIBLING_POS_CACHE.with_borrow_mut(|slot| {
+        *slot = Some((Rc::downgrade(visible), version, Rc::clone(&positions)));
+    });
+    positions
 }
 
 enum TreeAction {

@@ -619,7 +619,7 @@ fn server_indicator(a: &mut NodeArgs) -> Result<El, String> {
     if a.flag("connecting") || *field("checking") == Data::Bool(true) {
         return Ok(slot()
             .role("status")
-            .label_static(opencode_i18n::t!("server.status.connecting"))
+            .label_static(opencode_i18n::t!("plugin.details.connecting"))
             .child(Loader::new().size(12.0).build(&kit(&pal))));
     }
     if *field("incompatible") == Data::Bool(true) {

@@ -159,22 +159,10 @@ struct PromptFieldSpec<'a> {
     min_editor_h: f32,
     shell: bool,
     assistive: bool,
+    active_popup: Option<&'static str>,
     active_option: Option<String>,
     placeholder: (String, Color),
     spellcheck: bool,
-}
-
-fn composer_popup_key(active_option: Option<&str>) -> Option<&'static str> {
-    let key = active_option?;
-    if key.starts_with("mention-") {
-        Some("mentions")
-    } else if key.starts_with("directory-") {
-        Some("directory")
-    } else if key.starts_with("command-") {
-        Some("commands")
-    } else {
-        None
-    }
 }
 
 #[inline(never)]
@@ -184,17 +172,18 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
     if spec.assistive {
         prompt = prompt.label_static(opencode_i18n::t!("ui.promptInput.label"));
         if !spec.shell {
-            let popup = composer_popup_key(spec.active_option.as_deref());
             prompt = prompt
                 .role("combobox")
                 .has_popup(rune::HasPopup::Listbox)
                 .auto_complete(rune::AutoComplete::List)
-                .expanded(popup.is_some());
-            if let Some(listbox) = popup {
+                .expanded(spec.active_popup.is_some());
+            if let Some(listbox) = spec.active_popup {
                 prompt = prompt.controls(listbox);
             }
         }
-        prompt = prompt.active_descendant(spec.active_option.unwrap_or_default());
+        if let Some(active) = spec.active_option {
+            prompt = prompt.active_descendant(active);
+        }
     }
     prompt
         // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
@@ -446,6 +435,9 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         _ => (String::new(), p.faint),
     };
     let assistive = s.assistive();
+    let active_popup = (assistive && !shell)
+        .then(|| s.composer_active_popup())
+        .flatten();
     let active_option = assistive.then(|| s.composer_active_option()).flatten();
     let prompt = prompt_field_face(
         p,
@@ -455,6 +447,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             min_editor_h,
             shell,
             assistive,
+            active_popup,
             active_option,
             placeholder,
             spellcheck: s.composer_spellcheck() && !shell,

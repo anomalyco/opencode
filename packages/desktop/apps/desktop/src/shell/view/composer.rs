@@ -223,6 +223,23 @@ impl ComposerHost for App {
             .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
             .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
     }
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        let suggest = self.kernel.slots.get(&crate::suggestions::SUGGEST);
+        if suggest.search.focused {
+            return None;
+        }
+        if self.mention_query().is_some() {
+            Some("mentions")
+        } else if suggest.state.directory().is_some()
+            && !crate::mentions::directory::paths(self).is_empty()
+        {
+            Some("directory")
+        } else if suggest.state.commands().is_some() {
+            Some("commands")
+        } else {
+            None
+        }
+    }
     fn composer_edit(&self) -> &TextEdit {
         rune::Tracked::untracked(&self.composer)
     }
