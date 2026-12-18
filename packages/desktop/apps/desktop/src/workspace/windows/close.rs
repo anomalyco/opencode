@@ -4,11 +4,25 @@
 //! than closing, so the app keeps running and its Dock icon brings the window back (Rune's
 //! reopen shows the window it hid last).
 
-use rune::Tx;
+use rune::{Tx, WindowHandle};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{OPEN, life};
 use crate::App;
+
+/// Window `id`'s native handle, while it's open (always `None` on single-window `wasm32`).
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn handle(_id: &str) -> Option<WindowHandle> {
+    None
+}
+
+/// Window `id`'s native handle, while it's open (a kept window has closed: its frame was saved
+/// as it did).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn handle(id: &str) -> Option<WindowHandle> {
+    OPEN.with(|o| o.borrow().iter().find(|w| w.id == id && w.life != life::Life::Kept).map(|w| w.handle.clone()))
+}
 
 /// Window `id`'s `AppHandle<App>`, while it is open (excludes closed `Life::Kept` records).
 #[cfg(not(target_arch = "wasm32"))]

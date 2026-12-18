@@ -139,6 +139,10 @@ impl Drop for Notifier {
         if let Some((id, _)) = self.waker.take() {
             let mut all = WAKERS.lock().unwrap_or_else(|e| e.into_inner());
             all.retain(|(entry_id, weak)| *entry_id != id && weak.strong_count() > 0);
+            drop(all);
+            if actions::has_queued_clicks() {
+                wake_all();
+            }
         }
     }
 }
@@ -151,7 +155,7 @@ static NEXT_WAKER_ID: AtomicU64 = AtomicU64::new(1);
 /// changed (Linux `rune_notify::on_permission_change` transitions or Windows identity adoption).
 static STATUS_EPOCH: AtomicU64 = AtomicU64::new(0);
 
-fn wake_all() {
+pub(crate) fn wake_all() {
     let live: Vec<Waker> = {
         let mut all = WAKERS.lock().unwrap_or_else(|e| e.into_inner());
         let mut live = Vec::with_capacity(all.len());
@@ -530,7 +534,7 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
     sync_sink(host, false);
     let mut opened = false;
     let mut waiting = false;
-    for mut queued in actions::take_queued(host) {
+    for mut queued in actions::take_and_wake(host) {
         let click = &queued.click;
         if click.get("kind") == Some("plugin") {
             let plugin_id = click.get("plugin_id").unwrap_or("").to_owned();
@@ -580,20 +584,21 @@ pub fn poll(host: &mut dyn NotificationsHost, tx: &mut Tx) -> bool {
             }
             actions::Outcome::Open => {}
         }
-        let click = &queued.click;
-        let (session, from) = (click.get("session").unwrap_or(""), click.get("server").unwrap_or(""));
+        let session = queued.click.get("session").unwrap_or("").to_owned();
         if session.is_empty() {
             continue;
         }
-        if click.id.starts_with("run-") {
-            host.notifier_mut().force_remove_delivered(&click.id);
+        let from = queued.click.get("server").unwrap_or("").to_owned();
+        let own_base = host.own_server_base();
+        let server = click_server(own_base.as_deref(), &from);
+        let Some(queued) = actions::reroute_open(host, &server, &session, queued) else { continue };
+        if queued.click.id.starts_with("run-") {
+            host.notifier_mut().force_remove_delivered(&queued.click.id);
         }
         if host.is_live() {
-            host.activate_window(click.activation_token());
+            host.activate_window(queued.click.activation_token());
         }
-        let own_base = host.own_server_base();
-        let server = click_server(own_base.as_deref(), from);
-        host.open_session_from_notification(&server, session, tx);
+        host.open_session_from_notification(&server, &session, tx);
         opened = true;
     }
     if waiting {

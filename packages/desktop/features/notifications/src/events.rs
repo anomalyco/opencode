@@ -2,7 +2,15 @@
 
 use serde_json::Value;
 
+use opencode_kit::servers::ServerKey;
+
 use crate::{Ask, COORDINATOR, Kind, Note, NotificationsHost, actions, preview};
+
+fn target_window(host: &dyn NotificationsHost, server: &ServerKey, session: &str) -> String {
+    let own = host.window_id();
+    let posting = (!own.is_empty()).then_some(own);
+    host.preferred_window_for_session(server, session, posting).unwrap_or_else(|| own.to_owned())
+}
 
 fn apply_request_privacy(session_body: String, ask: Ask, previews: bool) -> (String, Ask) {
     if previews {
@@ -128,7 +136,8 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
         return false;
     };
     // The click opens the session on its own server (`openNotificationSession`).
-    let server = host.active_server_key().as_str().to_owned();
+    let server_key = host.active_server_key();
+    let server = server_key.as_str().to_owned();
     if matches!(ty, "permission.asked" | "form.created") {
         let id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
         let id = id.as_str().unwrap_or("");
@@ -146,7 +155,7 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
         }
         None => (crate::note_os_id("run", &server, &session), body, None),
     };
-    let window = host.window_id().to_owned();
+    let window = target_window(host, &server_key, &session);
     let focused = host.is_window_focused();
     let note = Note { id, kind, title, body, session, ask, window };
     host.notifier_mut().post(note, &server, focused);
@@ -185,8 +194,9 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
         let body = if tab_title.is_empty() { sid.to_owned() } else { tab_title };
         (Kind::Agent, Kind::Agent.title(), body)
     };
-    let server = host.active_server_key().as_str().to_owned();
-    let window = host.window_id().to_owned();
+    let server_key = host.active_server_key();
+    let server = server_key.as_str().to_owned();
+    let window = target_window(host, &server_key, sid);
     let note = Note {
         id: crate::note_os_id("run", &server, sid),
         kind,
@@ -240,13 +250,14 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
     if host.tab_title(&target).is_none() {
         return false;
     }
-    let server = host.active_server_key().as_str().to_owned();
+    let server_key = host.active_server_key();
+    let server = server_key.as_str().to_owned();
     if !COORDINATOR.with_borrow_mut(|c| c.claim(&server, req_id)) {
         return false;
     }
     let session_body = host.session_title(asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.to_owned());
     let (body, ask) = apply_request_privacy(session_body, actions::ask_from_pending(pending), prefs.previews);
-    let window = host.window_id().to_owned();
+    let window = target_window(host, &server_key, &target);
     let note = Note {
         id: crate::note_os_id("req", &server, req_id),
         kind,

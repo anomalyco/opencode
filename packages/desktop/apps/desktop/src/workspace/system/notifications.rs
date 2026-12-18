@@ -98,6 +98,31 @@ impl NotificationsHost for App {
         crate::windows::handle(window_id).is_some()
     }
 
+    fn preferred_window_for_session(
+        &self,
+        server: &ServerKey,
+        session_id: &str,
+        posting_window: Option<&str>,
+    ) -> Option<String> {
+        if session_id.is_empty() {
+            return None;
+        }
+        crate::windows::sync_shown(self);
+        let root = self.root_session_on(server, session_id);
+        crate::windows::session_window(server, session_id, &root, posting_window)
+    }
+
+    fn wake_window_for_notifications(&self, window_id: &str) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(app) = crate::windows::app_handle_of(window_id) {
+            app.update_if(|win, tx| crate::notifications::poll(win, tx));
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = window_id;
+        false
+    }
+
     fn active_server_key(&self) -> ServerKey {
         crate::servers::runtime::active(self).clone()
     }
@@ -240,18 +265,34 @@ impl NotificationsHost for App {
     }
 
     fn activate_window(&mut self, token: Option<&str>) {
+        let revealed = self.reveal();
         #[cfg(target_os = "linux")]
         {
             if let Some(handle) = crate::windows::handle(&self.window.id) {
                 match token.filter(|t| !t.is_empty()) {
                     Some(token) => handle.activate(token),
-                    None => handle.focus(),
+                    None if !revealed => handle.focus(),
+                    None => {}
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let _ = token;
+            match crate::windows::handle(&self.window.id) {
+                Some(handle) => {
+                    if !revealed {
+                        handle.open();
+                    }
+                    handle.focus();
+                }
+                None if !revealed => rune_notify::bring_to_front(),
+                None => {}
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (token, revealed);
             rune_notify::bring_to_front();
         }
     }

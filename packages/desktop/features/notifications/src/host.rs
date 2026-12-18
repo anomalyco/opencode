@@ -48,6 +48,21 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         let _ = window_id;
         false
     }
+    /// Best live main window id to handle or open a notification for `session_id` on `server`.
+    fn preferred_window_for_session(
+        &self,
+        server: &ServerKey,
+        session_id: &str,
+        posting_window: Option<&str>,
+    ) -> Option<String> {
+        let _ = (server, session_id, posting_window);
+        None
+    }
+    /// Schedules an immediate notification poll on `window_id`; returns `true` if it is alive.
+    fn wake_window_for_notifications(&self, window_id: &str) -> bool {
+        let _ = window_id;
+        false
+    }
 
     /// Server key the window is currently checked out on.
     fn active_server_key(&self) -> ServerKey {
