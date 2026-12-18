@@ -23,6 +23,8 @@ pub struct Page {
     /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
     /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
     pub(super) entries: HashMap<SharedStr, (i64, i64)>,
+    /// Range of the server page's sort key (`time.updated`, else `time.created`) among entries.
+    /// Kept separate from `active_ms` because the server pages by `time.updated`.
     pub(super) range: Option<(i64, i64)>,
     pub(super) sends: HashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(String, String)>,
@@ -41,6 +43,16 @@ fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     let target = map.len().saturating_add(SHRINK_HEADROOM);
     if map.capacity() > target.saturating_add(32) {
         map.shrink_to(target);
+    }
+}
+
+/// The session list is ordered by `time.updated` on the server, so page membership and bounds
+/// follow that sort key while display activity (`active_ms`) follows `time.idle`.
+pub(super) fn server_ms(session: &SessionInfo) -> i64 {
+    if session.updated > 0 {
+        session.updated
+    } else {
+        session.created
     }
 }
 
@@ -80,18 +92,17 @@ impl Page {
         if self.entries.capacity() > target.saturating_add(32) {
             self.entries.shrink_to(target);
         }
+        let mut min = i64::MAX;
+        let mut max = i64::MIN;
         for session in list {
             self.observe(session);
             self.entries
                 .insert(session.id.clone(), (session.active_ms(), session.idle.unwrap_or(0)));
+            let key = server_ms(session);
+            min = min.min(key);
+            max = max.max(key);
         }
-        let mut min = i64::MAX;
-        let mut max = i64::MIN;
-        for &(t, _) in self.entries.values() {
-            min = min.min(t);
-            max = max.max(t);
-        }
-        self.range = (!self.entries.is_empty()).then_some((min, max));
+        self.range = (!list.is_empty()).then_some((min, max));
     }
 
     /// Whether `record_info(info)` would advance an indexed session's `idle` recency.
