@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use opencode_plugin_spec::{Compat, ContractVersion, Manifest};
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 use crate::catalogs::Catalogs;
 

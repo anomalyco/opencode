@@ -24,11 +24,11 @@ rune-kit.workspace = true
 # Precompiled-bytecode runtime only on wasm32 (drops all 15 oxc_* crates from app_bg.wasm);
 # native desktop re-enables `compiler` below for disk plugins, hot reload, and console eval.
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
+rune-sha.workspace = true
 rune-theme-opencode.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 qrcode = { version = "0.14", default-features = false }
-sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4"

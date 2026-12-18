@@ -7,10 +7,10 @@ license.workspace = true
 
 [dependencies]
 rune-core.workspace = true
+rune-sha.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 indexmap = "2"
-sha2 = "0.10"
 base64.workspace = true
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
 

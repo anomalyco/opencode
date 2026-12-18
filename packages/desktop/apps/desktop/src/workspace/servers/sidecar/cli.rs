@@ -20,8 +20,8 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 use opencode_servers::sidecar::ConnectMode;
+use rune_sha::Sha256;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 /// Canonical internal error returned when no OpenCode CLI executable can be resolved.
 pub(super) const ERR_CLI_NOT_FOUND: &str =

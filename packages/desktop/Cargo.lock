@@ -68,9 +68,9 @@ dependencies = [
  "net-trust",
  "ring",
  "rune-deflate",
+ "rune-sha",
  "serde",
  "serde_json",
- "sha2",
  "ureq",
 ]
 
@@ -90,10 +90,10 @@ dependencies = [
  "ring",
  "rune",
  "rune-dbus",
+ "rune-sha",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "tar-zst",
  "uds_windows",
  "ureq",
@@ -1064,13 +1064,13 @@ dependencies = [
  "rune-perf-monitor",
  "rune-psychoscript",
  "rune-register",
+ "rune-sha",
  "rune-theme-opencode",
  "rune-toml",
  "rustc-hash",
  "serde",
  "serde_json",
  "session-view",
- "sha2",
  "terminal",
  "ureq",
  "ureq-web",
@@ -1336,10 +1336,10 @@ dependencies = [
  "opencode-kernel",
  "opencode-ui",
  "rune",
+ "rune-sha",
  "rune-theme-opencode",
  "rustc-hash",
  "serde_json",
- "sha2",
  "tar-zst",
  "ureq",
  "ureq-web",
@@ -1665,11 +1665,11 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-psychoscript",
+ "rune-sha",
  "rune-theme-opencode",
  "rune-toml",
  "serde",
  "serde_json",
- "sha2",
  "tungstenite",
  "windows-sys 0.61.2",
 ]
@@ -1737,10 +1737,10 @@ dependencies = [
  "opencode-search",
  "opencode-servers",
  "rune-core",
+ "rune-sha",
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "twox-hash",
  "url",
  "wasm-bindgen",
@@ -3490,11 +3490,11 @@ dependencies = [
  "rune-knobs",
  "rune-markdown",
  "rune-parts",
+ "rune-sha",
  "rune-theme-opencode",
  "rustc-hash",
  "serde",
  "serde_json",
- "sha2",
  "unicode-segmentation",
  "wasm-bindgen",
 ]
@@ -3508,27 +3508,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures",
- "digest",
- "sha2-asm",
-]
-
-[[package]]
-name = "sha2-asm"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b845214d6175804686b2bd482bcffe96651bb2d1200742b712003504a2dac1ab"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -3667,8 +3646,8 @@ dependencies = [
  "opencode-kit",
  "polling",
  "rune-core",
+ "rune-sha",
  "serde_json",
- "sha2",
  "tungstenite",
  "ureq-web",
  "wasm-bindgen",

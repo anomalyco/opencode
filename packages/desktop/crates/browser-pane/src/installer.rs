@@ -13,7 +13,7 @@ use net_trust::sidecar::{
 };
 use rune::time::Instant;
 #[cfg(feature = "engine")]
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 pub use crate::ended::Ended;
 #[cfg(feature = "engine")]

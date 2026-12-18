@@ -11,7 +11,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use base64::Engine as _;
+#[cfg(feature = "use-rune-sha")]
+use rune_sha::Sha256;
 use serde_json::Value;
+// `apps/browser-engine` includes this file via `#[path]` without `rune-sha`.
+#[cfg(not(feature = "use-rune-sha"))]
 use sha2::{Digest, Sha256};
 
 #[cfg(not(target_arch = "wasm32"))]
