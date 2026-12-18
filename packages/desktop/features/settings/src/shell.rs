@@ -128,8 +128,23 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
         .pl(pad_start)
         .pr(pad_end)
         .sticky_top(0.0)
-        .child(rune::region_with("settings-nav", nav_inputs, || nav(s, p, nav_w, height)));
-    let page = col().key("settings-content").grow(1.0).shrink().min_w(0.0).max_w(728.0).ml(margin.0).mr(margin.1).child(content);
+        .child(rune::region_with("settings-nav", nav_inputs, || {
+            nav(s, p, nav_w, height)
+        }));
+    let mut page = col()
+        .key("settings-content")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .max_w(728.0)
+        .ml(margin.0)
+        .mr(margin.1);
+    if !search::active(s) {
+        page = page
+            .role("tabpanel")
+            .labelled_by(format!("settings-nav-{}", s.settings_pages().page.id()));
+    }
+    let page = page.child(content);
     col()
         .key("settings-page")
         .w_full()
@@ -357,6 +372,7 @@ fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page) -> El {
         .label(label.clone())
         .focusable(true)
         .focus_selected(on)
+        .controls(if on { "settings-content" } else { "" })
         .w_full()
         .h(28.0)
         .px(6.0)
