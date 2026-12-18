@@ -256,11 +256,9 @@ describe("Watcher lifecycle", () => {
               // Rename the old directory aside until after creating the replacement so its inode
               // cannot be reused on any filesystem.
               const gone = `${root}.gone`
-              yield* Effect.promise(async () => {
-                await fs.rename(root, gone)
-                await fs.mkdir(root, { recursive: true })
-              })
+              yield* Effect.promise(() => fs.rename(root, gone))
               try {
+                yield* Effect.promise(() => fs.mkdir(root, { recursive: true }))
                 const second = yield* consume()
                 yield* Effect.yieldNow
                 expect(counts).toEqual({ subscribes: 2, unsubscribes: 0 })
@@ -318,11 +316,9 @@ describe("Watcher lifecycle", () => {
                 expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
 
                 // Replace the root while native.subscribe #1 is still pending (keep `gone` alive across mkdir).
-                yield* Effect.promise(async () => {
-                  await fs.rename(root, gone)
-                  await fs.mkdir(root, { recursive: true })
-                })
+                yield* Effect.promise(() => fs.rename(root, gone))
                 try {
+                  yield* Effect.promise(() => fs.mkdir(root, { recursive: true }))
                   yield* Deferred.succeed(release, undefined)
                   yield* Deferred.await(ready)
                   expect(counts).toEqual({ subscribes: 2, unsubscribes: 1 })
@@ -375,11 +371,9 @@ describe("Watcher lifecycle", () => {
                   .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
                 yield* Deferred.await(started)
 
-                yield* Effect.promise(async () => {
-                  await fs.rename(root, gone)
-                  await fs.mkdir(root, { recursive: true })
-                })
+                yield* Effect.promise(() => fs.rename(root, gone))
                 try {
+                  yield* Effect.promise(() => fs.mkdir(root, { recursive: true }))
                   // Second caller sees the pending entry's stale identity, invalidates it, and acquires #2.
                   const second = yield* watcher
                     .subscribe({ path: root, type: "directory" }, Deferred.succeed(readySecond, undefined))

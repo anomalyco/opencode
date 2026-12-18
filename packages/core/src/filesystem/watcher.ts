@@ -159,7 +159,7 @@ export const layer = (options?: Options) =>
             }
             const after =
               key.type === "directory" && identity !== undefined ? yield* directoryIdentity(key.target) : undefined
-            if (after !== undefined && after !== identity) {
+            if (key.type === "directory" && identity !== undefined && after !== identity) {
               // Root changed while native.subscribe was pending: mark stale so the caller closes
               // this subscription, invalidates the RcMap entry, and re-acquires once.
               yield* PubSub.shutdown(pubsub)

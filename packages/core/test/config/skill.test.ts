@@ -705,9 +705,12 @@ describe("ConfigSkillPlugin.Plugin", () => {
             const gone = `${first}.gone`
             yield* Effect.promise(async () => {
               await fs.rename(first, gone)
-              await fs.mkdir(path.join(first, "two"), { recursive: true })
-              await write(first, "two", "v1")
-              await fs.rm(gone, { recursive: true, force: true })
+              try {
+                await fs.mkdir(path.join(first, "two"), { recursive: true })
+                await write(first, "two", "v1")
+              } finally {
+                await fs.rm(gone, { recursive: true, force: true })
+              }
             })
             yield* emit(firstKey, { type: "create", path: path.join(first, "two", "SKILL.md") }, oldGen)
             yield* advance(() => reloads === 4)
