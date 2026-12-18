@@ -357,19 +357,24 @@ fn grow() -> Transition {
 }
 
 /// Shared 24 pt ghost copy icon button: shows `"Copied"` with `help_open(done)` while `done`
-/// holds, else `idle_label`, and marks `copy_key` copied whenever `copy(s)` yields text.
+/// holds, else `idle_label`, and on press copies the text yielded by `copy(s)` and marks
+/// `copy_key(&copied)` copied (deferring key hashing/formatting until pressed).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn icon_button_with<S: TimelineHost>(
+pub(crate) fn icon_button_lazy<S: TimelineHost>(
     p: &Pal,
     slot_key: &'static str,
-    copy_key: String,
     done: bool,
     idle_label: &'static str,
     help_above: bool,
     glyph: El,
     copy: impl Fn(&mut S) -> Option<String> + 'static,
+    copy_key: impl Fn(&str) -> String + 'static,
 ) -> El {
-    let label = if done { opencode_i18n::t!("ui.message.copied") } else { idle_label };
+    let label = if done {
+        opencode_i18n::t!("ui.message.copied")
+    } else {
+        idle_label
+    };
     let b = row()
         .key(slot_key)
         .role("button")
@@ -385,12 +390,38 @@ pub(crate) fn icon_button_with<S: TimelineHost>(
         .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if let Some(copied) = copy(s) {
+                let key = copy_key(&copied);
                 tx.copy(copied);
-                mark_copied(s, copy_key.clone(), tx);
+                mark_copied(s, key, tx);
             }
         })
         .child(glyph);
     if help_above { b.help_above() } else { b }
+}
+
+/// Shared 24 pt ghost copy icon button: shows `"Copied"` with `help_open(done)` while `done`
+/// holds, else `idle_label`, and marks `copy_key` copied whenever `copy(s)` yields text.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn icon_button_with<S: TimelineHost>(
+    p: &Pal,
+    slot_key: &'static str,
+    copy_key: String,
+    done: bool,
+    idle_label: &'static str,
+    help_above: bool,
+    glyph: El,
+    copy: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
+    icon_button_lazy::<S>(
+        p,
+        slot_key,
+        done,
+        idle_label,
+        help_above,
+        glyph,
+        copy,
+        move |_| copy_key.clone(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
