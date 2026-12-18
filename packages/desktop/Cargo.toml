@@ -229,8 +229,6 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.thiserror-impl]
 opt-level = 0
-[profile.dev.package.bytemuck_derive]
-opt-level = 0
 [profile.dev.package.phf_macros]
 opt-level = 0
 [profile.dev.package.phf_generator]
