@@ -21,7 +21,7 @@ use super::{
     ExecPhase, StepOutcome, check_page_guards, cmd_tab_id, engine_failure_outcome, op_fail,
     require_str_arg, resolve_guarded_tab, resolve_tab_and_guard, resolve_tab_id,
 };
-use crate::App;
+use super::super::super::host::{AgentTabTarget, BrowserRpcHost, PreviewTarget};
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 const LOAD_SETTLE_GRACE: Duration = Duration::from_millis(1_200);
@@ -113,8 +113,8 @@ pub(super) struct WaitLoadState {
     pub engine_wait: EngineWaitProgress,
 }
 
-pub(super) fn commit_baseline(att: &SessionAttachment, app: &App, host_id: u64, is_new_tab: bool) -> settle::CommitBaseline {
-    let (document, target_blank) = app.workspace_panes.browser.host.tab(host_id)
+pub(super) fn commit_baseline(att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64, is_new_tab: bool) -> settle::CommitBaseline {
+    let (document, target_blank) = app.browser().host.tab(host_id)
         .map_or((0, false), |t| (t.prompts.document, t.url.is_empty() || t.url.eq_ignore_ascii_case("about:blank")));
     let (contexts_cleared, frame_navigations) = att
         .frames
@@ -123,8 +123,8 @@ pub(super) fn commit_baseline(att: &SessionAttachment, app: &App, host_id: u64, 
     settle::CommitBaseline { document, contexts_cleared, frame_navigations, is_new_tab, target_blank }
 }
 
-pub(super) fn tab_rejected_and_loading(app: &App, host_id: u64) -> (u64, bool) {
-    app.workspace_panes.browser.host.tab(host_id).map_or((0, false), |t| (t.rejected, t.loading))
+pub(super) fn tab_rejected_and_loading(app: &dyn BrowserRpcHost, host_id: u64) -> (u64, bool) {
+    app.browser().host.tab(host_id).map_or((0, false), |t| (t.rejected, t.loading))
 }
 
 impl WaitLoadState {
@@ -161,12 +161,12 @@ impl WaitLoadState {
     }
 }
 
-fn ok_wire_tab(att: &SessionAttachment, app: &App, host_id: u64, missing: &str) -> Result<StepOutcome, Outcome> {
+fn ok_wire_tab(att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64, missing: &str) -> Result<StepOutcome, Outcome> {
     let tab = att.wire_tab(app, host_id).ok_or_else(|| op_fail(missing))?;
     Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new())))
 }
 
-fn ok_tabs_state(att: &mut SessionAttachment, app: &mut App) -> Result<StepOutcome, Outcome> {
+fn ok_tabs_state(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost) -> Result<StepOutcome, Outcome> {
     let (state, _) = att.sync_tabs(app);
     Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(state).unwrap_or(Value::Null), Vec::new())))
 }
@@ -179,9 +179,9 @@ fn require_preview_path(cmd: &Command) -> Result<&str, Outcome> {
 }
 
 pub(super) fn prepare_agent_nav(
-    att: &SessionAttachment, app: &mut App, host_id: u64, mark_unseen: bool,
+    att: &SessionAttachment, app: &mut dyn BrowserRpcHost, host_id: u64, mark_unseen: bool,
 ) -> (settle::CommitBaseline, u64) {
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     if mark_unseen {
         app.mark_browser_tab_unseen(host_id);
     }
@@ -191,7 +191,7 @@ pub(super) fn prepare_agent_nav(
 }
 
 fn tab_or_preview_outcome(
-    att: &SessionAttachment, app: &App, host_id: u64, wire_tab_id: &str,
+    att: &SessionAttachment, app: &dyn BrowserRpcHost, host_id: u64, wire_tab_id: &str,
     preview_path: Option<&str>, missing_code: &'static str, missing_msg: &str,
 ) -> Outcome {
     let Some(wire) = att.wire_tab(app, host_id) else {
@@ -215,7 +215,7 @@ fn tab_or_preview_outcome(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish_mock_or_wait_load(
-    att: &mut SessionAttachment, app: &mut App, host_id: u64, wire_tab_id: String,
+    att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, host_id: u64, wire_tab_id: String,
     preview_path: Option<String>, close_on_fail: Option<CloseOnFailMeta>, commit_base: settle::CommitBaseline,
     prev_rejected: u64, now: Instant, missing_code: &'static str, missing_msg: &str,
 ) -> StepOutcome {
@@ -226,7 +226,7 @@ pub(super) fn finish_mock_or_wait_load(
         ));
     }
     let saw_loading = matches!(
-        app.workspace_panes.browser.host.status(),
+        app.browser().host.status(),
         browser_pane::EngineStatus::Ready
     ) && tab_rejected_and_loading(app, host_id).1;
     StepOutcome::Pending(ExecPhase::WaitLoad(WaitLoadState::new(
@@ -237,7 +237,7 @@ pub(super) fn finish_mock_or_wait_load(
 /// Dispatches navigation and tab-lifecycle actions. Returns `None` if the action belongs to
 /// another family.
 pub(super) fn try_start(
-    att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant, tx: &mut Tx,
+    att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, now: Instant, tx: &mut Tx,
 ) -> Option<StepOutcome> {
     let res = match cmd.action_type()? {
         "tabs.list" => ok_tabs_state(att, app),
@@ -256,9 +256,9 @@ pub(super) fn try_start(
     Some(StepOutcome::from_res(res))
 }
 
-fn require_remote_proxy_if_remote(att: &SessionAttachment, app: &App) -> Result<(), Outcome> {
+fn require_remote_proxy_if_remote(att: &SessionAttachment, app: &dyn BrowserRpcHost) -> Result<(), Outcome> {
     let same_machine = att.server_key.is_sidecar() && att.server.is_local();
-    if same_machine || app.workspace_panes.browser.host.remote_proxy(att.server_key.as_str()).is_some() {
+    if same_machine || app.browser().host.remote_proxy(att.server_key.as_str()).is_some() {
         return Ok(());
     }
     Err(Outcome::fail(
@@ -267,7 +267,7 @@ fn require_remote_proxy_if_remote(att: &SessionAttachment, app: &App) -> Result<
     ))
 }
 
-fn normalize_nav_url(att: &SessionAttachment, app: &App, raw_url: &str) -> Result<String, Outcome> {
+fn normalize_nav_url(att: &SessionAttachment, app: &dyn BrowserRpcHost, raw_url: &str) -> Result<String, Outcome> {
     let parsed = parse_agent_url(raw_url).map_err(|msg| Outcome::fail(failure_code::NAVIGATION_FAILED, msg))?;
     app.normalize_browser_url_for_session_for(Some(&att.server_key), Some(&att.session_id), Some(att.location.directory.as_str()), &parsed, true)
         .map_err(|err| Outcome::fail(failure_code::NAVIGATION_FAILED, err))
@@ -275,7 +275,7 @@ fn normalize_nav_url(att: &SessionAttachment, app: &App, raw_url: &str) -> Resul
 
 fn start_tabs_open(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
 ) -> Result<StepOutcome, Outcome> {
@@ -292,32 +292,26 @@ fn start_tabs_open(
 
     let sid = att.session_id.clone();
     let preview = match app.resolve_preview_target_for(Some(&att.server_key), Some(&sid), Some(att.location.directory.as_str()), &target_url, true) {
-        crate::browser::preview::PreviewTarget::Preview { display_url, spec } => Some((display_url, spec)),
-        crate::browser::preview::PreviewTarget::Refused(code) => {
+        PreviewTarget::Preview { display_url, spec } => Some((display_url, spec)),
+        PreviewTarget::Refused(code) => {
             return Err(Outcome::fail(failure_code::NAVIGATION_FAILED, preview_refusal_message(code)));
         }
-        crate::browser::preview::PreviewTarget::NotPreview => None,
+        PreviewTarget::NotPreview => None,
     };
     if let Some(step) = super::reuse::try_reuse_open_tab(att, app, &sid, &target_url, preview.as_ref(), focus, now)? {
         return Ok(step);
     }
+    let is_blank = target_url == "about:blank";
     let opened_in_background = !focus || !shows_on_request(app, &att.server_key, &sid);
-    let open = |app: &mut App| match preview {
-        Some((display_url, spec)) => {
-            Some(app.open_resolved_preview_tab_for(Some(&att.server_key), Some(&sid), &display_url, spec, None, focus, Some(browser_pane::TabDriver::Agent)))
-        }
-        None => Some(app.open_new_agent_browser_tab_for_owner(&att.server_key, Some(&sid), &target_url, None, focus)),
+    let target = match preview {
+        Some((display_url, spec)) => AgentTabTarget::Preview { display_url, spec },
+        None => AgentTabTarget::Web(target_url),
     };
-    let was = crate::panels::panes_shown(app);
-    let opened = if !focus {
-        open_in_background(app, &att.server_key, &sid, open)
-    } else if shows_on_request(app, &att.server_key, &sid) {
-        open(app)
-    } else {
-        open_in_background(app, &att.server_key, &sid, |app| app.keeping_keyboard(open))
-    };
-    if crate::panels::panes_shown(app) != was {
-        crate::panels::state::flight::note_moved(app);
+    let was = app.panes_shown();
+    let keep_keyboard = focus && opened_in_background;
+    let opened = app.open_agent_tab(&att.server_key, &sid, target, focus, opened_in_background, keep_keyboard);
+    if app.panes_shown() != was {
+        app.note_panel_moved();
     }
     let host_id = opened.ok_or_else(|| {
         Outcome::fail(failure_code::NAVIGATION_FAILED, preview_refusal_message("browser.address.workspace"))
@@ -338,7 +332,7 @@ fn start_tabs_open(
     if focus {
         att.agent_tab_id = Some(wire_tab_id.clone());
     }
-    if target_url == "about:blank" {
+    if is_blank {
         return ok_wire_tab(att, app, host_id, "Tab disappeared.");
     }
     let (prev_rejected, _) = tab_rejected_and_loading(app, host_id);
@@ -353,63 +347,31 @@ fn start_tabs_open(
 /// while the strip is on the page for another session of its family (the person reads the parent,
 /// or a sibling subagent): Desktop shows for the routed session only (`presentation.onScreen`,
 /// `packages/gui-plugins/src/browser/model.ts`), and the strip is the whole family's here.
-pub(super) fn shows_on_request(app: &App, server: &opencode_kit::servers::ServerKey, sid: &str) -> bool {
-    *server == *crate::servers::runtime::active(app) && (matches!(&*app.route, crate::Route::Session { server: r, id } if r == server && id == sid) || !app.browser_panel_shows(server, sid))
+pub(super) fn shows_on_request(app: &dyn BrowserRpcHost, server: &opencode_kit::servers::ServerKey, sid: &str) -> bool {
+    *server == *app.active_server() && (app.routed_session().is_some_and(|(r, id)| r == server && id == sid) || !app.browser_panel_shows(server, sid))
 }
 
-/// `tabs.open` with `focus: false` keeps the new tab in the background (`agentTabShow`,
-/// `packages/gui-plugins/src/browser/policy.ts:146-150` at `b9a60d9d`): it joins the session's
-/// strip (its family's: `App::panel_root`), while the pane's open state, the tab it shows and the
-/// focused page stay as they were.
-fn open_in_background(app: &mut App, server: &opencode_kit::servers::ServerKey, sid: &str, open: impl FnOnce(&mut App) -> Option<u64>) -> Option<u64> {
-    let (focused, on_active) = (app.workspace_panes.browser.host.focused_tab_id(), *server == *crate::servers::runtime::active(app));
-    let strip = if on_active { app.panel_root(sid).to_owned() } else { crate::session_state::tab_root_of(app, server, sid).into_owned() };
-    let (before, shared_open, pane_focus) = {
-        let side = app.kernel.slots.get(&crate::panels::SIDE);
-        (side.sessions.get(&strip).cloned(), side.shared_open, side.active_pane_focus)
-    };
-    let id = open(app)?;
-    if on_active && app.active_session_id().is_some_and(|active| app.panel_root(active) == strip) {
-        let _ = crate::plugin_host::ensure_plugin_running(app, crate::surfaces::browser::PLUGIN);
-    }
-    let key = crate::panels::panel_key(crate::surfaces::browser::PLUGIN, &id.to_string());
-    let side = app.kernel.slots.get_mut(&crate::panels::SIDE);
-    side.shared_open = shared_open;
-    side.active_pane_focus = pane_focus;
-    let mut kept = before.unwrap_or_default();
-    if !kept.tab_state.tabs.all.contains(&key) {
-        kept.tab_state.tabs.all.push(key);
-    }
-    side.sessions.insert(strip, kept);
-    if let Some(prev) = focused.filter(|prev| *prev != id) {
-        app.workspace_panes.browser.host.focus_tab(prev);
-    }
-    app.mark_browser_tab_unseen(id);
-    Some(id)
-}
-
-fn exec_tabs_focus(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_tabs_focus(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let (wire_id, host_id) = resolve_tab_id(att, app, cmd)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
-    if att.server_key == *crate::servers::runtime::active(app) { app.workspace_panes.browser.host.focus_tab(host_id); }
-    let key = crate::panels::panel_key(crate::surfaces::browser::PLUGIN, &host_id.to_string());
+    app.browser_mut().host.set_agent_driven(host_id, true);
+    if att.server_key == *app.active_server() { app.browser_mut().host.focus_tab(host_id); }
     let sid = att.session_id.clone();
     if shows_on_request(app, &att.server_key, &sid) {
-        app.open_side_tab_for_owner_keeping_keyboard(&att.server_key, &sid, &key);
+        app.open_side_tab_for_browser_tab(&att.server_key, &sid, host_id);
     }
     att.agent_tab_id = Some(wire_id.to_owned());
     let _ = att.sync_tabs(app);
     ok_wire_tab(att, app, host_id, "Tab unavailable.")
 }
 
-fn exec_tabs_close(att: &mut SessionAttachment, app: &mut App, cmd: &Command, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
+fn exec_tabs_close(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
     let (_, host_id) = resolve_tab_id(att, app, cmd)?;
     let sid = att.session_id.clone();
     app.close_browser_tab_for_session_on(&att.server_key, &sid, host_id, tx);
     ok_tabs_state(att, app)
 }
 
-fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
+fn start_navigate(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     require_remote_proxy_if_remote(att, app)?;
     let wire_id = cmd_tab_id(cmd)?;
     let raw_url = require_str_arg(cmd, "url", "Missing url.")?;
@@ -418,13 +380,13 @@ fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now
     let (mut commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
     commit_base.target_blank = candidate.eq_ignore_ascii_case("about:blank");
     match app.resolve_preview_target_for(Some(&att.server_key), Some(&att.session_id), Some(att.location.directory.as_str()), &candidate, true) {
-        crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
+        PreviewTarget::Preview { display_url, spec } => {
             app.reopen_resolved_preview_tab_for(host_id, Some(&att.server_key), Some(&att.session_id), &display_url, spec);
         }
-        crate::browser::preview::PreviewTarget::Refused(code) => {
+        PreviewTarget::Refused(code) => {
             return Err(Outcome::fail(failure_code::NAVIGATION_FAILED, preview_refusal_message(code)));
         }
-        crate::browser::preview::PreviewTarget::NotPreview => {
+        PreviewTarget::NotPreview => {
             app.navigate_browser_tab(host_id, &candidate);
         }
     }
@@ -436,28 +398,25 @@ fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now
 
 fn start_history(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     now: Instant,
     is_back: bool,
 ) -> Result<StepOutcome, Outcome> {
     let (wire_id, host_id) = resolve_guarded_tab(att, app, cmd, if is_back { "back" } else { "forward" })?;
-    if app.workspace_panes.browser.host.tab(host_id).is_some_and(|t| t.residency().is_hibernated()) {
+    if app.browser().host.tab(host_id).is_some_and(|t| t.residency().is_hibernated()) {
         return Err(Outcome::fail(
             failure_code::NAVIGATION_FAILED,
             "Navigation history is unavailable after tab hibernation.",
         ));
     }
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     app.mark_browser_tab_unseen(host_id);
     let commit_base = commit_baseline(att, app, host_id, false);
     // The tab's history ends are not consulted: the engine refreshes them only when loading
     // changes, so a click-made same-document entry could look absent (READER-12b, #696 F1). With
     // no entry the back does nothing and the wait ends at the grace, as before.
-    let (prev_rejected, url) = app
-        .workspace_panes
-        .browser
-        .host
+    let (prev_rejected, url) = app.browser().host
         .tab(host_id)
         .map(|t| (t.rejected, t.url.clone()))
         .ok_or_else(|| op_fail("Tab unavailable."))?;
@@ -472,12 +431,12 @@ fn start_history(
         let (cid, sid) = f.main_contexts.get(f.main_frame_id.as_ref()?)?;
         sid.is_none().then_some(*cid)
     });
-    let same_doc = SameDocProbe::start(main_context, app.workspace_panes.browser.host.extensions_active());
+    let same_doc = SameDocProbe::start(main_context, app.browser().host.extensions_active());
     let before_takeovers = super::super::agent_tabs::tab_user_takeovers(app, host_id);
     if is_back {
-        app.workspace_panes.browser.host.back(host_id);
+        app.browser_mut().host.back(host_id);
     } else {
-        app.workspace_panes.browser.host.forward(host_id);
+        app.browser_mut().host.forward(host_id);
     }
     super::super::agent_tabs::note_agent_nav(app, host_id, before_takeovers);
     if app.use_mock_browser() {
@@ -490,7 +449,7 @@ fn start_history(
     Ok(StepOutcome::Pending(ExecPhase::WaitLoad(state)))
 }
 
-fn start_reload(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
+fn start_reload(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     let (wire_id, host_id) = resolve_guarded_tab(att, app, cmd, "reload")?;
     let ignore_cache = cmd.action.get("ignoreCache").and_then(Value::as_bool).unwrap_or(false);
     let (commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
@@ -501,15 +460,15 @@ fn start_reload(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: 
     ))
 }
 
-fn exec_stop(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn exec_stop(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let (_, host_id) = resolve_tab_id(att, app, cmd)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
-    app.workspace_panes.browser.host.stop(host_id);
+    app.browser_mut().host.set_agent_driven(host_id, true);
+    app.browser_mut().host.stop(host_id);
     let _ = att.sync_tabs(app);
     ok_wire_tab(att, app, host_id, "Tab unavailable.")
 }
 
-fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
+fn start_preview(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, now: Instant, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
     let path = require_preview_path(cmd)?;
     if !super::super::pending_previews::is_html_preview_request(att, app, path) {
         return Ok(StepOutcome::Done(super::super::pending_previews::request(att, app, path, tx)));
@@ -525,24 +484,21 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
         check_page_guards(app, hid, "navigate")?;
         super::super::hold::acquire_now(att, app, hid);
         att.ensure_tab_cdp(app, hid);
-        app.workspace_panes.browser.host.set_agent_driven(hid, true);
+        app.browser_mut().host.set_agent_driven(hid, true);
         let (prev_rejected, _) = tab_rejected_and_loading(app, hid);
         app.reopen_resolved_preview_tab_for(hid, Some(&att.server_key), Some(&att.session_id), &display_url, spec);
         (hid, wid, None, prev_rejected)
     } else {
         let sid = att.session_id.clone();
         let opened_in_background = !shows_on_request(app, &att.server_key, &sid);
-        let open = |app: &mut App| {
-            Some(app.open_resolved_preview_tab_for(
-                Some(&att.server_key), Some(&sid),
-                &display_url,
-                spec,
-                None,
-                false,
-                Some(browser_pane::TabDriver::Agent),
-            ))
-        };
-        let hid = (if !opened_in_background { open(app) } else { open_in_background(app, &att.server_key, &sid, open) })
+        let hid = app.open_agent_tab(
+            &att.server_key,
+            &sid,
+            AgentTabTarget::Preview { display_url, spec },
+            false,
+            opened_in_background,
+            false,
+        )
             .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Preview tab could not be opened."))?;
         super::super::agent_tabs::note_agent_opened_tab(app, hid);
         let close_meta = CloseOnFailMeta {
@@ -560,7 +516,7 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
         let (prev_rejected, _) = tab_rejected_and_loading(app, hid);
         (hid, wid, Some(close_meta), prev_rejected)
     };
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     att.agent_tab_id = Some(wire_tab_id.clone());
     let commit_base = commit_baseline(att, app, host_id, true);
     Ok(finish_mock_or_wait_load(
@@ -569,7 +525,7 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
     ))
 }
 
-fn start_navigate_path(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
+fn start_navigate_path(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command, now: Instant) -> Result<StepOutcome, Outcome> {
     let wire_id = cmd_tab_id(cmd)?;
     let path = require_preview_path(cmd)?;
     let host_id = resolve_tab_and_guard(att, app, wire_id, "navigate")?;
@@ -586,7 +542,7 @@ fn start_navigate_path(att: &mut SessionAttachment, app: &mut App, cmd: &Command
 
 fn maybe_close_failed_open(
     att: &SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &WaitLoadState,
     reason: Option<&str>,
     tx: &mut Tx,
@@ -606,7 +562,7 @@ fn maybe_close_failed_open(
 
 pub(super) fn step_wait_load(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &mut WaitLoadState,
     now: Instant,
     tx: &mut Tx,
@@ -615,7 +571,7 @@ pub(super) fn step_wait_load(
         maybe_close_failed_open(att, app, st, Some("engine_failed"), tx);
         return Some(fail);
     }
-    let status = app.workspace_panes.browser.host.status();
+    let status = app.browser().host.status();
     if !matches!(status, browser_pane::EngineStatus::Ready) {
         st.saw_loading = false;
         st.engine_wait.extend(&status, now, st.created_at, LOAD_TIMEOUT, &mut st.deadline);
@@ -631,21 +587,21 @@ pub(super) fn step_wait_load(
         return None;
     }
     st.engine_wait.extend(&status, now, st.created_at, LOAD_TIMEOUT, &mut st.deadline);
-    if let Some(site) = app.workspace_panes.browser.host.take_agent_passkey_refused(st.host_id) {
+    if let Some(site) = app.browser_mut().host.take_agent_passkey_refused(st.host_id) {
         return Some(Outcome::fail(
             failure_code::SIGN_IN_REQUIRED,
             browser_pane::prompts::agent_passkey_refusal_message((!site.is_empty()).then_some(site.as_str())),
         ));
     }
     if let (Some(probe), Some(from)) = (st.same_doc.as_mut(), st.history_from.as_ref()) {
-        let url = app.workspace_panes.browser.host.tab(st.host_id).map(|t| t.url.clone()).unwrap_or_default();
+        let url = app.browser().host.tab(st.host_id).map(|t| t.url.clone()).unwrap_or_default();
         probe.step(app, st.host_id, &url, &from.url);
     }
-    if app.workspace_panes.browser.host.tab(st.host_id).is_some_and(browser_pane::BrowserTab::engine_confirmed) {
+    if app.browser().host.tab(st.host_id).is_some_and(browser_pane::BrowserTab::engine_confirmed) {
         att.ensure_tab_cdp(app, st.host_id);
     }
     let (tab_url, tab_loading, tab_doc, tab_load_error) = {
-        let Some(tab) = app.workspace_panes.browser.host.tab(st.host_id) else {
+        let Some(tab) = app.browser().host.tab(st.host_id) else {
             return Some(Outcome::fail(failure_code::NAVIGATION_FAILED, "Browser tab closed while loading."));
         };
         if let Some(origin) = &tab.prompts.agent_auth_required {
@@ -691,7 +647,7 @@ pub(super) fn step_wait_load(
             elapsed: now.duration_since(st.started_at),
             deadline: st.deadline.duration_since(st.started_at),
         };
-        let extensions_active = app.workspace_panes.browser.host.extensions_active();
+        let extensions_active = app.browser().host.extensions_active();
         match settle::settle(&waiting, &st.commit_base, Some(tab_now), frames, extensions_active, LOAD_SETTLE_GRACE) {
             settle::Settle::Wait => return None,
             settle::Settle::Closed => return Some(Outcome::fail(failure_code::NAVIGATION_FAILED, "Browser tab closed while loading.")),
@@ -753,7 +709,7 @@ fn preview_refusal_message(code: &str) -> String {
 
 fn resolve_workspace_preview(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     raw_path: &str,
 ) -> Result<(String, PreviewSpec), String> {
     if !app.browser_preview_supported() {
@@ -782,7 +738,7 @@ fn resolve_workspace_preview(
     };
     // Agent previews strictly refuse hidden/dotfile and secret entry documents (`agent = true`).
     match app.resolve_workspace_file_target_with_suffix(owner, sid, dir, &rel, suffix, true) {
-        crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
+        PreviewTarget::Preview { display_url, spec } => {
             if let PreviewSpec::Local { ref root, ref document } = spec
                 && !Path::new(root).join(document).is_file()
             {
@@ -790,7 +746,7 @@ fn resolve_workspace_preview(
             }
             Ok((display_url, spec))
         }
-        crate::browser::preview::PreviewTarget::Refused(code) => Err(preview_refusal_message(code)),
-        crate::browser::preview::PreviewTarget::NotPreview => Err(preview_refusal_message("browser.address.workspace")),
+        PreviewTarget::Refused(code) => Err(preview_refusal_message(code)),
+        PreviewTarget::NotPreview => Err(preview_refusal_message("browser.address.workspace")),
     }
 }

@@ -12,7 +12,7 @@ use rune::time::Instant;
 use rustc_hash::FxHashSet;
 
 use super::session::SessionAttachment;
-use crate::App;
+use super::super::host::BrowserRpcHost;
 
 /// Official agent rendering cooldown (`packages/gui-plugins/src/browser/agent-rendering.ts`).
 pub const COOLDOWN: Duration = Duration::from_secs(30);
@@ -83,8 +83,8 @@ pub fn step(state: &mut HoldState, event: HoldEvent) -> HoldEffects {
 
 /// Synchronously unthrottles `host_id` before dispatching an RPC command or tab open so the
 /// engine wakes the tab ahead of CDP calls, and records a one-shot touch for cooldown tracking.
-pub(super) fn acquire_now(att: &mut SessionAttachment, app: &mut App, host_id: u64) {
-    app.workspace_panes.browser.host.set_tab_unthrottled(host_id, true);
+pub(super) fn acquire_now(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, host_id: u64) {
+    app.browser_mut().host.set_tab_unthrottled(host_id, true);
     att.hold_touched.push(host_id);
 }
 
@@ -170,10 +170,10 @@ impl RpcHoldManager {
     }
 
     /// Clears every active/cooldown hold immediately and re-throttles any still-open tabs.
-    pub fn clear(&mut self, app: &mut App) {
+    pub fn clear(&mut self, app: &mut dyn BrowserRpcHost) {
         for hid in std::mem::take(&mut self.states).into_keys() {
-            if app.workspace_panes.browser.host.tab(hid).is_some() {
-                app.workspace_panes.browser.host.set_tab_unthrottled(hid, false);
+            if app.browser().host.tab(hid).is_some() {
+                app.browser_mut().host.set_tab_unthrottled(hid, false);
             }
         }
     }
@@ -185,11 +185,11 @@ impl RpcHoldManager {
     /// recordings are all empty.
     pub fn quiet_wake(
         &self,
-        app: &App,
+        app: &dyn BrowserRpcHost,
         sessions: &BTreeMap<(ServerKey, String), SessionAttachment>,
         now: Instant,
     ) -> Option<Option<Instant>> {
-        let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+        let host = &app.browser_untracked().host;
         let mut busy_agent_tabs: Vec<u64> = Vec::new();
         for att in sessions.values() {
             if let Some(wid) = att.agent_tab_id.as_deref()
@@ -225,7 +225,7 @@ impl RpcHoldManager {
     /// cooldown deadline to schedule on `tx.wake_after`.
     pub fn sync(
         &mut self,
-        app: &mut App,
+        app: &mut dyn BrowserRpcHost,
         sessions: &mut BTreeMap<(ServerKey, String), SessionAttachment>,
         now: Instant,
     ) -> Option<Instant> {
@@ -246,7 +246,7 @@ impl RpcHoldManager {
         let mut touched_tabs: FxHashSet<u64> = FxHashSet::default();
         for att in sessions.values_mut() {
             for hid in att.hold_touched.drain(..) {
-                if app.workspace_panes.browser.host.tab(hid).is_some() {
+                if app.browser().host.tab(hid).is_some() {
                     touched_tabs.insert(hid);
                 }
             }
@@ -278,9 +278,9 @@ impl RpcHoldManager {
 
         // Drop state for closed tabs; `BrowserHost::close_tab` / `TabClosed` already cleaned up.
         self.states
-            .retain(|&hid, _| app.workspace_panes.browser.host.tab(hid).is_some());
-        ongoing_tabs.retain(|&hid| app.workspace_panes.browser.host.tab(hid).is_some());
-        touched_tabs.retain(|&hid| app.workspace_panes.browser.host.tab(hid).is_some());
+            .retain(|&hid, _| app.browser().host.tab(hid).is_some());
+        ongoing_tabs.retain(|&hid| app.browser().host.tab(hid).is_some());
+        touched_tabs.retain(|&hid| app.browser().host.tab(hid).is_some());
 
         let mut all_tabs: Vec<u64> = self.states.keys().copied().collect();
         for &hid in ongoing_tabs.iter().chain(touched_tabs.iter()) {
@@ -296,7 +296,7 @@ impl RpcHoldManager {
             let state = self.states.entry(hid).or_default();
             let eff = step(state, HoldEvent::Sync { ongoing, touched, now });
             if let Some(unthrottled) = eff.set_unthrottled {
-                app.workspace_panes.browser.host.set_tab_unthrottled(hid, unthrottled);
+                app.browser_mut().host.set_tab_unthrottled(hid, unthrottled);
             }
             if let Some(w) = eff.wake_at {
                 earliest_wake = Some(earliest_wake.map_or(w, |cur| cur.min(w)));

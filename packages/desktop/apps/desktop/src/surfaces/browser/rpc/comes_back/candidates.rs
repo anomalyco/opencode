@@ -4,125 +4,49 @@
 //! matching official behavior where child grants are not attached while user-owned browser tabs
 //! remain preserved independently.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 
-use opencode_kit::model::{BrowserGrant, Inbox, Pending};
+use opencode_kit::model::BrowserGrant;
 use opencode_kit::servers::ServerKey;
-use rune::Tracked;
 
 use super::super::reconcile::{session_browser_grant_on, session_running_on};
-use super::super::BROWSER_RPC;
+use super::super::super::host::BrowserRpcHost;
 use super::Key;
-use crate::App;
 
 /// Whether `sid` on `server_key` is known to be a child/sub-agent session (`parent.is_some()`).
 /// Checks both session metadata and `session_states` so child sessions are recognized even before
 /// full session metadata hydrates.
 pub(in super::super) fn is_child_session_on(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     server_key: &ServerKey,
     sid: &str,
-    active_srv: &ServerKey,
 ) -> bool {
-    if *server_key == *active_srv {
-        let parent = match app.session_untracked(sid) {
-            Some(info) => info.parent.as_deref(),
-            None => crate::session_state::known_parent_here(app, sid),
-        };
-        return parent.is_some_and(|p| !p.is_empty() && p != sid);
-    }
-    let from_sessions = crate::servers::runtime::with_parked_session_data(app, server_key, |sessions, _| {
-        sessions
-            .iter()
-            .find(|info| info.id == sid)
-            .map(|info| info.parent.as_deref().is_some_and(|p| !p.is_empty() && p != sid))
-    })
-    .flatten();
-    from_sessions.unwrap_or_else(|| {
-        Tracked::untracked(&app.services.session_states)
-            .parent(server_key.as_str(), sid)
-            .is_some_and(|p| !p.is_empty() && p != sid)
-    })
-}
-
-/// Matches `App::inbox_busy` so parked `Delivery::Queue` items and synthetic waiting notices do
-/// not pin idle offscreen `browser-rpc-attach` threads.
-#[inline]
-pub(in super::super) fn inbox_has_work(inbox: &Inbox) -> bool {
-    inbox.steering().next().is_some() || inbox.compaction.is_some()
-}
-
-fn session_has_activity(
-    sid: &str,
-    starting: bool,
-    running: &HashSet<String>,
-    inboxes: &HashMap<String, Inbox>,
-    pending: &[Pending],
-    requests: &HashSet<(String, String)>,
-) -> bool {
-    starting
-        || running.contains(sid)
-        || inboxes.get(sid).is_some_and(inbox_has_work)
-        || pending.iter().any(|p| p.session() == sid)
-        || requests.iter().any(|(s, _)| s == sid)
+    app.is_child_session_on(server_key, sid)
 }
 
 pub(in super::super) fn subagent_busy_or_unsynced(
-    app: &App,
+    app: &dyn BrowserRpcHost,
     key: &Key,
-    active_srv: &ServerKey,
-    active_synced: bool,
     parked_sse_ready: bool,
 ) -> bool {
-    let sid = key.1.as_str();
-    let starting = Tracked::untracked(&app.queue.starts).has(sid);
-    if key.0 == *active_srv {
-        if !active_synced {
-            return true;
-        }
-        return session_has_activity(
-            sid,
-            starting,
-            Tracked::untracked(&app.running),
-            Tracked::untracked(&app.inboxes),
-            Tracked::untracked(&app.pending),
-            Tracked::untracked(&app.requests),
-        );
-    }
-    if !parked_sse_ready {
-        return true;
-    }
-    // Mirror active server 1:1 on parked servers; keep (`true`) when vault is unavailable or unsynced.
-    crate::servers::runtime::with_parked_browser_rpc_data(
-        app,
-        &key.0,
-        |synced, running, inboxes, pending, requests| {
-            !synced || session_has_activity(sid, starting, running, inboxes, pending, requests)
-        },
-    )
-    .unwrap_or(true)
+    app.session_active_or_unsynced_on(&key.0, &key.1, parked_sse_ready)
 }
 
 /// Preserves transiently unhydrated parked non-child attachments across cross-server switches while
 /// never admitting any child/sub-agent session (`parent.is_some()`).
-pub(in super::super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, String>) {
-    let active_srv = crate::servers::runtime::active(app);
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+pub(in super::super) fn keep_subagents(app: &dyn BrowserRpcHost, open_dirs: &mut BTreeMap<Key, String>) {
+    let active_srv = app.active_server();
+    let st = app.rpc_untracked();
     for (key, att) in &st.sessions {
         if open_dirs.contains_key(key)
             || key.0 == *active_srv
             || att.location.directory.is_empty()
-            || is_child_session_on(app, &key.0, &key.1, active_srv)
+            || is_child_session_on(app, &key.0, &key.1)
             || !open_dirs.keys().any(|(srv, _)| *srv == key.0)
         {
             continue;
         }
-        let known_in_parked = crate::servers::runtime::with_parked_session_data(
-            app,
-            &key.0,
-            |sessions, _| sessions.iter().any(|s| s.id == key.1),
-        )
-        .unwrap_or(false);
+        let known_in_parked = app.parked_session_known(&key.0, &key.1);
         if !known_in_parked {
             open_dirs.insert(key.clone(), att.location.directory.clone());
         }
@@ -132,22 +56,21 @@ pub(in super::super) fn keep_subagents(app: &App, open_dirs: &mut BTreeMap<Key, 
 /// Open root sessions that run although nobody has opened them in this window since the app
 /// started, and so attach as the routed one does (`prompt-gate.ts` `attachesUnopened`). Child
 /// sessions (`parent.is_some()`) are never admitted.
-pub(in super::super) fn unopened(app: &App, open_dirs: &BTreeMap<Key, String>) -> Vec<Key> {
-    let active_srv = crate::servers::runtime::active(app);
-    let active_synced = Tracked::untracked(&app.stops).active_sync.synced();
-    let routed = &app.kernel.slots.untracked(&BROWSER_RPC).routed_sessions;
+pub(in super::super) fn unopened(app: &dyn BrowserRpcHost, open_dirs: &BTreeMap<Key, String>) -> Vec<Key> {
+    let active_srv = app.active_server();
+    let active_synced = app.active_sync_synced();
+    let routed = &app.rpc_untracked().routed_sessions;
     open_dirs
         .keys()
         .filter(|k| {
             let synced = if k.0 == *active_srv {
                 active_synced
             } else {
-                crate::servers::runtime::with_parked_browser_rpc_data(app, &k.0, |s, _, _, _, _| s)
-                    .unwrap_or(false)
+                app.parked_server_synced(&k.0)
             };
             !routed.contains(*k)
                 && synced
-                && !is_child_session_on(app, &k.0, &k.1, active_srv)
+                && !is_child_session_on(app, &k.0, &k.1)
                 && session_running_on(app, &k.0, &k.1)
                 && session_browser_grant_on(app, &k.0, &k.1) == Some(BrowserGrant::Free)
         })

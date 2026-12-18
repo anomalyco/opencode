@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::super::session::SessionAttachment;
 use super::{ExecPhase, StepOutcome, cdp_err_msg, check_page_guards};
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 pub(super) struct DialogState {
     pub host_id: u64,
@@ -17,7 +17,7 @@ pub(super) struct DialogState {
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     tx: &mut rune::Tx,
 ) -> Option<(StepOutcome, bool)> {
@@ -29,7 +29,7 @@ pub(super) fn try_start(
 
 fn start_dialog(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     tx: &mut rune::Tx,
 ) -> (StepOutcome, bool) {
@@ -45,10 +45,10 @@ fn start_dialog(
     }
     // The agent acting on a tab takes it over, a dialog included (official `pane.ts` `acquire`):
     // passkeys, file choosers and permissions are restricted from here on.
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     let action = cmd.action.get("action").and_then(Value::as_str).unwrap_or("get");
     let prompt_text = cmd.action.get("promptText").and_then(Value::as_str).unwrap_or("");
-    let engine_prompts = app.workspace_panes.browser.host.engine_prompts();
+    let engine_prompts = app.browser().host.engine_prompts();
 
     if action == "get" {
         let dialog = open_dialog_json(app, host_id);
@@ -73,10 +73,7 @@ fn start_dialog(
     };
     if engine_prompts {
         // Atomic first-answer-wins on UI thread via WS-1 `#268` DialogGate::answer.
-        let open_id = app
-            .workspace_panes
-            .browser
-            .host
+        let open_id = app.browser().host
             .tab(host_id)
             .and_then(|t| t.prompts.dialog.open().map(|d| d.id));
         let Some(dialog_id) = open_id else {
@@ -88,9 +85,7 @@ fn start_dialog(
                 false,
             );
         };
-        app.workspace_panes
-            .browser
-            .host
+        app.browser_mut().host
             .answer_dialog(host_id, dialog_id, accept, prompt_text.to_owned(), false);
         // `browser.poll` already ran before `browser_rpc.poll` on this tick: wake immediately so
         // `prompts::sync_ui` clears `BROWSER_PROMPTS.dialog_target` and restores focus.
@@ -106,10 +101,7 @@ fn start_dialog(
     if accept && !prompt_text.is_empty() {
         params["promptText"] = json!(prompt_text);
     }
-    let step = match app
-        .workspace_panes
-        .browser
-        .host
+    let step = match app.browser_mut().host
         .send_cdp(host_id, "Page.handleJavaScriptDialog", params, None)
     {
         Ok(cdp_req) => StepOutcome::Pending(ExecPhase::Dialog(DialogState { host_id, cdp_req })),
@@ -120,10 +112,10 @@ fn start_dialog(
 
 pub(super) fn step_dialog(
     att: &SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     st: &DialogState,
 ) -> Option<Outcome> {
-    let resp = app.workspace_panes.browser.host.take_cdp_response(st.cdp_req)?;
+    let resp = app.browser_mut().host.take_cdp_response(st.cdp_req)?;
     match resp {
         Ok(_) => {
             let tab = att.wire_tab(app, st.host_id)?;
@@ -133,11 +125,8 @@ pub(super) fn step_dialog(
     }
 }
 
-fn open_dialog_json(app: &App, host_id: u64) -> Value {
-    let Some(d) = app
-        .workspace_panes
-        .browser
-        .host
+fn open_dialog_json(app: &dyn BrowserRpcHost, host_id: u64) -> Value {
+    let Some(d) = app.browser().host
         .tab(host_id)
         .and_then(|t| t.prompts.dialog.open())
     else {

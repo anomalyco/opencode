@@ -17,7 +17,7 @@ use super::{
     ExecPhase, ResolvedRef, StepOutcome, op_fail, require_str_arg,
     resolve_agent_tab, resolve_cmd_ref, resolve_ref_str,
 };
-use crate::App;
+use super::super::super::host::BrowserRpcHost;
 
 type Target = ResolvedRef;
 
@@ -76,16 +76,16 @@ impl InputState {
         }
     }
 
-    pub fn cancel_cleanup(&mut self, app: &mut App) {
+    pub fn cancel_cleanup(&mut self, app: &mut dyn BrowserRpcHost) {
         if let Some(mut p) = self.point.take() {
             p.cancel_cleanup(app);
         }
         if let Some((_, req_id)) = self.current.take() {
-            app.workspace_panes.browser.host.cancel_cdp(req_id);
+            app.browser_mut().host.cancel_cdp(req_id);
         }
         if self.intercepting_drags {
             self.intercepting_drags = false;
-            let _ = app.workspace_panes.browser.host.send_typed_cdp(
+            let _ = app.browser_mut().host.send_typed_cdp(
                 self.host_id,
                 "Input.setInterceptDrags",
                 json!({ "enabled": false }),
@@ -94,7 +94,7 @@ impl InputState {
         }
         // A cancelled or failed press never leaves the button down (official `chromium.ts:1852-1856`).
         if let Some((x, y, button)) = self.pressed.take() {
-            let _ = app.workspace_panes.browser.host.send_typed_cdp(
+            let _ = app.browser_mut().host.send_typed_cdp(
                 self.host_id,
                 "Input.dispatchMouseEvent",
                 json!({ "type": "mouseReleased", "x": x.round(), "y": y.round(), "button": button, "clickCount": 1 }),
@@ -107,7 +107,7 @@ impl InputState {
 
 pub(super) fn try_start(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
 ) -> Option<StepOutcome> {
     let res = match cmd.action_type()? {
@@ -127,7 +127,7 @@ pub(super) fn try_start(
 
 fn start_with_ref(
     att: &mut SessionAttachment,
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     cmd: &Command,
     action: &str,
     build: impl FnOnce(Target, &mut VecDeque<InputStep>) -> Result<(), Outcome>,
@@ -136,11 +136,11 @@ fn start_with_ref(
     let bid = resolve_cmd_ref(att, host_id, cmd, "ref")?;
     let mut steps = VecDeque::new();
     build(bid, &mut steps)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     Ok(launch_steps(att, app, host_id, steps))
 }
 
-fn start_click(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_click(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     start_with_ref(att, app, cmd, "click", |bid, steps| {
         let button = cmd.action.get("button").and_then(Value::as_str).unwrap_or("left").to_owned();
         #[cfg(target_os = "linux")]
@@ -155,7 +155,7 @@ fn start_click(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Res
     })
 }
 
-fn start_hover(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_hover(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     start_with_ref(att, app, cmd, "hover", |bid, steps| {
         steps.push_back(InputStep::ResolvePoint(bid));
         steps.push_back(InputStep::DispatchMouse { kind: "mouseMoved", button: "none".into(), click_count: 0, modifiers: 0 });
@@ -163,11 +163,11 @@ fn start_hover(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Res
     })
 }
 
-fn start_drag(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_drag(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_agent_tab(att, app, cmd, "drag")?;
     let from_bid = resolve_cmd_ref(att, host_id, cmd, "from")?;
     let to_bid = resolve_cmd_ref(att, host_id, cmd, "to")?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     // Match official `chromium.ts:1812-1815`: scroll destination first, then scroll source and
     // save `from`, then re-measure destination WITHOUT scrolling so `from` stays in place.
     let steps = VecDeque::from([
@@ -186,7 +186,7 @@ fn start_drag(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Resu
     Ok(launch_steps(att, app, host_id, steps))
 }
 
-fn start_fill(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_fill(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     start_with_ref(att, app, cmd, "fill", |bid, steps| {
         let text = require_str_arg(cmd, "text", "Missing text.")?;
         push_fill_steps(steps, bid, text.to_owned());
@@ -194,7 +194,7 @@ fn start_fill(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Resu
     })
 }
 
-fn start_select(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_select(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     start_with_ref(att, app, cmd, "select", |bid, steps| {
         let values = str_array(cmd.action.get("values"));
         if values.is_empty() {
@@ -205,7 +205,7 @@ fn start_select(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Re
     })
 }
 
-fn start_check(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_check(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     start_with_ref(att, app, cmd, "check", |bid, steps| {
         let checked = cmd
             .action
@@ -217,7 +217,7 @@ fn start_check(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Res
     })
 }
 
-fn start_fill_form(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_fill_form(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_agent_tab(att, app, cmd, "fill_form")?;
     let fields = cmd
         .action
@@ -235,7 +235,7 @@ fn start_fill_form(att: &mut SessionAttachment, app: &mut App, cmd: &Command) ->
             _ => return Err(op_fail("Unknown fill_form field type.")),
         }
     }
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     if steps.is_empty() {
         let tab = att.wire_tab(app, host_id).ok_or_else(|| op_fail("Tab unavailable."))?;
         return Ok(StepOutcome::Done(Outcome::ok(serde_json::to_value(tab).unwrap_or(Value::Null), Vec::new())));
@@ -243,19 +243,19 @@ fn start_fill_form(att: &mut SessionAttachment, app: &mut App, cmd: &Command) ->
     Ok(launch_steps(att, app, host_id, steps))
 }
 
-fn start_press(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_press(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_agent_tab(att, app, cmd, "press")?;
     let raw_key = require_str_arg(cmd, "key", "Missing key.")?;
     let spec = parse_key_chord(raw_key).map_err(op_fail)?;
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     Ok(launch_steps(att, app, host_id, VecDeque::from([InputStep::DispatchKey(spec)])))
 }
 
-fn start_scroll(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
+fn start_scroll(att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let host_id = resolve_agent_tab(att, app, cmd, "scroll")?;
     let dx = cmd.action.get("deltaX").and_then(Value::as_i64).unwrap_or(0).clamp(-10_000, 10_000);
     let dy = cmd.action.get("deltaY").and_then(Value::as_i64).unwrap_or(0).clamp(-10_000, 10_000);
-    app.workspace_panes.browser.host.set_agent_driven(host_id, true);
+    app.browser_mut().host.set_agent_driven(host_id, true);
     Ok(launch_steps(att, app, host_id, VecDeque::from([InputStep::GetViewportCenter, InputStep::DispatchWheel { dx, dy }])))
 }
 
@@ -284,7 +284,7 @@ fn push_check_steps(steps: &mut VecDeque<InputStep>, bid: Target, checked: bool)
     steps.push_back(InputStep::CallCheckPre { bid, checked });
 }
 
-fn launch_steps(att: &SessionAttachment, app: &mut App, host_id: u64, steps: VecDeque<InputStep>) -> StepOutcome {
+fn launch_steps(att: &SessionAttachment, app: &mut dyn BrowserRpcHost, host_id: u64, steps: VecDeque<InputStep>) -> StepOutcome {
     let mut state = InputState {
         host_id,
         steps,
@@ -308,7 +308,7 @@ fn launch_steps(att: &SessionAttachment, app: &mut App, host_id: u64, steps: Vec
     StepOutcome::Pending(ExecPhase::Input(state))
 }
 
-pub(super) fn step_input(att: &SessionAttachment, app: &mut App, st: &mut InputState, now: Instant) -> Option<Outcome> {
+pub(super) fn step_input(att: &SessionAttachment, app: &mut dyn BrowserRpcHost, st: &mut InputState, now: Instant) -> Option<Outcome> {
     if let Some(mut resolver) = st.point.take() {
         match resolver.step(app) {
             None => {
@@ -330,7 +330,7 @@ pub(super) fn step_input(att: &SessionAttachment, app: &mut App, st: &mut InputS
         }
     }
     if let Some((step, req_id)) = st.current.take() {
-        let Some(resp) = app.workspace_panes.browser.host.take_cdp_response(req_id) else {
+        let Some(resp) = app.browser_mut().host.take_cdp_response(req_id) else {
             st.current = Some((step, req_id));
             return None;
         };

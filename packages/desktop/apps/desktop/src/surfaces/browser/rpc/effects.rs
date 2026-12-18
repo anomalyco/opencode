@@ -9,8 +9,8 @@ use rune::Tx;
 
 use super::start_gate::drain_start_waiters;
 use super::suppression::sync_mcp_suppression;
-use super::{BROWSER_RPC, router, tunnel, workers};
-use crate::App;
+use super::{router, tunnel, workers};
+use super::super::host::BrowserRpcHost;
 
 /// Explicit re-entrancy guard while `BrowserRpcState::sessions` is temporarily moved out of
 /// `BROWSER_RPC` during `poll` step 4 or `apply_batch_effects`. Stored in an untracked `Cell` so
@@ -96,8 +96,8 @@ pub(super) fn step_poll_guard_cell(cell: &Cell<PollGuard>, event: PollGuardEvent
 }
 
 #[inline]
-fn step_slot_poll_guard(app: &App, event: PollGuardEvent) -> PollGuardEffect {
-    let Some(st) = app.kernel.slots.try_untracked(&BROWSER_RPC) else {
+fn step_slot_poll_guard<H: BrowserRpcHost + ?Sized>(app: &H, event: PollGuardEvent) -> PollGuardEffect {
+    let Some(st) = app.try_rpc_untracked() else {
         return PollGuardEffect::None;
     };
     step_poll_guard_cell(&st.poll_guard, event)
@@ -110,15 +110,15 @@ enum PollScopeState {
     Finished,
 }
 
-/// RAII scope guard that enters [`PollGuard`] via `untracked(&BROWSER_RPC)` and guarantees `Exit`
+/// RAII scope guard that enters [`PollGuard`] via `rpc_untracked` and guarantees `Exit`
 /// on drop (even on early return or panic), with zero `StateSlots::get_mut` version bumps.
-pub(super) struct PollScope<'a> {
-    app: &'a mut App,
+pub(super) struct PollScope<'a, H: BrowserRpcHost + ?Sized> {
+    app: &'a mut H,
     state: PollScopeState,
 }
 
-impl<'a> PollScope<'a> {
-    pub(super) fn enter(app: &'a mut App) -> Self {
+impl<'a, H: BrowserRpcHost + ?Sized> PollScope<'a, H> {
+    pub(super) fn enter(app: &'a mut H) -> Self {
         let state = match step_slot_poll_guard(app, PollGuardEvent::Enter) {
             PollGuardEffect::Entered => PollScopeState::Entered,
             PollGuardEffect::None
@@ -129,7 +129,7 @@ impl<'a> PollScope<'a> {
     }
 
     #[inline]
-    pub(super) fn app(&mut self) -> &mut App {
+    pub(super) fn app(&mut self) -> &mut H {
         self.app
     }
 
@@ -142,7 +142,7 @@ impl<'a> PollScope<'a> {
     }
 }
 
-impl Drop for PollScope<'_> {
+impl<H: BrowserRpcHost + ?Sized> Drop for PollScope<'_, H> {
     fn drop(&mut self) {
         if self.state == PollScopeState::Entered {
             self.state = PollScopeState::Finished;
@@ -152,7 +152,7 @@ impl Drop for PollScope<'_> {
 }
 
 pub(super) fn apply_batch_effects(
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     batch: Vec<((ServerKey, String), Vec<AttachEffect>)>,
     mut tx_opt: Option<&mut Tx>,
 ) {
@@ -160,12 +160,10 @@ pub(super) fn apply_batch_effects(
         return;
     }
     let (worker_tx, waker) = {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
+        let st = app.rpc_untracked();
         (
             st.worker_tx.clone(),
-            app.workspace_panes
-                .browser
-                .host
+            app.browser().host
                 .message_waker()
                 .or_else(|| st.waker.clone()),
         )
@@ -175,7 +173,7 @@ pub(super) fn apply_batch_effects(
         {
             let app = scope.app();
             let mut sessions =
-                std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).sessions);
+                std::mem::take(&mut app.rpc_mut().sessions);
             let mut synced_conns: Vec<(router::SessionKey, u64, Option<String>)> =
                 Vec::with_capacity(batch.len());
             for (key, effects) in batch {
@@ -246,7 +244,7 @@ pub(super) fn apply_batch_effects(
                     att.attach.connection_id().map(str::to_owned),
                 ));
             }
-            let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+            let st = app.rpc_mut();
             for (key, generation, conn) in synced_conns {
                 st.router.sync_connection(&key, generation, conn.as_deref());
             }

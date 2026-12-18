@@ -42,7 +42,7 @@ use self::snapshot::{
 };
 use self::wake::WakeState;
 use super::session::SessionAttachment;
-use crate::App;
+use super::super::host::BrowserRpcHost;
 
 /// Explicit non-blocking execution state of one in-flight `experimental.browser` command.
 enum ExecPhase {
@@ -103,7 +103,7 @@ impl ExecPhase {
     pub fn cancel_cleanup(
         &mut self,
         att: &mut SessionAttachment,
-        app: &mut App,
+        app: &mut dyn BrowserRpcHost,
         tx: Option<&mut Tx>,
         other_waking: bool,
     ) {
@@ -111,7 +111,7 @@ impl ExecPhase {
             Self::Wake(st) => st.cancel_cleanup(att, app, other_waking),
             Self::Inspect(st) | Self::VerifyFrames(st) => cancel_cdp_pending(app, &mut st.pending),
             Self::WaitLoad(st) => {
-                app.workspace_panes.browser.host.stop(st.host_id);
+                app.browser_mut().host.stop(st.host_id);
                 if let Some(item) = st.pending_close_tab() {
                     if let Some(tx) = tx {
                         let (server, sid) = (att.server_key.clone(), att.session_id.clone());
@@ -129,9 +129,9 @@ impl ExecPhase {
             Self::Eval(st) => st.cancel_cleanup(app),
             Self::Wait(st) => st.cancel_cleanup(app),
             Self::Screenshot(st) => st.cancel_cleanup(app),
-            Self::NetworkGet(st) => app.workspace_panes.browser.host.cancel_cdp(st.cdp_req),
+            Self::NetworkGet(st) => app.browser_mut().host.cancel_cdp(st.cdp_req),
             Self::Input(st) => st.cancel_cleanup(app),
-            Self::Dialog(st) => app.workspace_panes.browser.host.cancel_cdp(st.cdp_req),
+            Self::Dialog(st) => app.browser_mut().host.cancel_cdp(st.cdp_req),
             Self::Upload(st) => st.cancel_cleanup(app),
             Self::Profile(st) => st.cancel_cleanup(att, app),
         }
@@ -172,14 +172,14 @@ impl ActiveCommand {
         matches!(&self.phase, ExecPhase::Wake(st) if st.host_id == tab_id)
     }
 
-    pub fn cancel_cleanup(&mut self, att: &mut SessionAttachment, app: &mut App, tx: Option<&mut Tx>) {
+    pub fn cancel_cleanup(&mut self, att: &mut SessionAttachment, app: &mut dyn BrowserRpcHost, tx: Option<&mut Tx>) {
         self.phase.cancel_cleanup(att, app, tx, false);
     }
 
     fn cancel_cleanup_with(
         &mut self,
         att: &mut SessionAttachment,
-        app: &mut App,
+        app: &mut dyn BrowserRpcHost,
         tx: Option<&mut Tx>,
         other_waking: bool,
     ) {
@@ -204,19 +204,19 @@ pub(super) fn runs_without_engine(action_type: &str) -> bool {
 /// of memory), so a command that starts now waits for it instead of returning the dead engine's
 /// last stderr forever. Call it only where a command starts (`start_command`), never while one
 /// runs: a respawn mid-command would reopen its tab underneath it.
-pub(super) fn recover_engine(app: &mut App) {
+pub(super) fn recover_engine(app: &mut dyn BrowserRpcHost) {
     if !app.use_mock_browser() {
-        app.workspace_panes.browser.host.recover_transient_fault();
+        app.browser_mut().host.recover_transient_fault();
     }
 }
 
 /// Returns an immediate failure when the browser engine is unavailable or failed (`Unsupported`
 /// or `Failed`), so agent browser commands never hang until their local timeout.
-pub(super) fn engine_failure_outcome(app: &App) -> Option<Outcome> {
+pub(super) fn engine_failure_outcome(app: &dyn BrowserRpcHost) -> Option<Outcome> {
     if app.use_mock_browser() {
         return None;
     }
-    match app.workspace_panes.browser.host.status() {
+    match app.browser().host.status() {
         browser_pane::EngineStatus::Unsupported => {
             Some(Outcome::fail(failure_code::UNSUPPORTED, "Embedded browser engine is unavailable in this build."))
         }
@@ -241,11 +241,11 @@ pub(super) fn engine_failure_outcome(app: &App) -> Option<Outcome> {
 /// 1. Refuses extension pages (`chrome-extension://`, etc.) except leaving navigations.
 /// 2. Refuses when an HTTP 401 auth challenge requires human sign-in (`sign_in_required`).
 /// 3. Refuses when a JS dialog blocks the tab (`[browser.dialog_open]`), except for `dialog`.
-pub(super) fn check_page_guards(app: &App, host_id: u64, action_type: &str) -> Result<(), Outcome> {
+pub(super) fn check_page_guards(app: &dyn BrowserRpcHost, host_id: u64, action_type: &str) -> Result<(), Outcome> {
     if !runs_without_engine(action_type) && let Some(fail) = engine_failure_outcome(app) {
         return Err(fail);
     }
-    let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {
+    let Some(tab) = app.browser().host.tab(host_id) else {
         return Err(op_fail("Browser tab is unavailable."));
     };
     let leaving = matches!(action_type, "navigate" | "back" | "forward" | "stop");
@@ -270,7 +270,7 @@ pub(super) fn check_page_guards(app: &App, host_id: u64, action_type: &str) -> R
 /// Called both right before execution AND right before returning async capture/snapshot outputs.
 pub(super) fn verify_authorized_state(
     att: &SessionAttachment,
-    app: &App,
+    app: &dyn BrowserRpcHost,
     cmd: &Command,
     expected_gen: Option<u64>,
     expected_target: Option<&TargetMeta>,
@@ -362,7 +362,7 @@ pub(super) fn cdp_err_msg(err: &Value) -> String {
 /// Sends a CDP call using `send_typed_cdp` whenever targeting an OOPIF `session_id` (since
 /// `send_cdp` strictly rejects `session_id.is_some()` for untrusted callers).
 pub(super) fn send_rpc_cdp(
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     host_id: u64,
     method: &str,
     params: Value,
@@ -375,14 +375,14 @@ pub(super) fn send_rpc_cdp(
 /// rule there, so tabs with extension frames keep working), raw otherwise. `frame_id` names the
 /// frame an element ref came from.
 pub(super) fn send_rpc_cdp_in_frame(
-    app: &mut App,
+    app: &mut dyn BrowserRpcHost,
     host_id: u64,
     method: &str,
     params: Value,
     session_id: Option<String>,
     frame_id: Option<String>,
 ) -> Result<u64, String> {
-    let host = &mut app.workspace_panes.browser.host;
+    let host = &mut app.browser_mut().host;
     if session_id.is_some() || host.engine_agent_tools() {
         host.send_typed_cdp_in_frame(host_id, method, params, session_id, frame_id)
     } else {
