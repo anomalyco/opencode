@@ -242,7 +242,7 @@ fn render_session_row(
     let sel_key = format!("nav:{}", sr.session.key);
     let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
     let hover_none = session_view::style::hover_none();
-    let age_label = design.shows_time().then(|| crate::switcher::relative_time(s.now_minute_ms(), info.activity));
+    let age_label = design.shows_time().then(|| short_age(s.now_minute_ms(), info.activity));
     let project_ref = (tile || design == Design::Project).then(|| session_project(s, sr)).flatten();
     let project_key = project_ref
         .as_deref()
@@ -478,3 +478,18 @@ fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
 
 /// The spring rows step aside on (`view/sidebar/sections` `GLIDE`).
 const PIN_GLIDE: rune::Spring = rune::Spring::new(0.26, 0.0);
+
+/// A row's age with no "ago": "now", then "5m", "2h", "3d", "2w", "4mo", "1y".
+fn short_age(now: i64, then: i64) -> String {
+    let s = (now - then).div_euclid(1000);
+    let (m, h, d) = (s.div_euclid(60), s.div_euclid(3600), s.div_euclid(86_400));
+    match () {
+        _ if s < 60 => t!("rune.navigation.age.now").into(),
+        _ if m < 60 => t!("rune.navigation.age.minutes", count = m),
+        _ if h < 24 => t!("rune.navigation.age.hours", count = h),
+        _ if d < 7 => t!("rune.navigation.age.days", count = d),
+        _ if d < 35 => t!("rune.navigation.age.weeks", count = d / 7),
+        _ if d / 30 < 12 => t!("rune.navigation.age.months", count = d / 30),
+        _ => t!("rune.navigation.age.years", count = (d / 365).max(1)),
+    }
+}
