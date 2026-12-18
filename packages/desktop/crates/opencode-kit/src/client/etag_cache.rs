@@ -50,16 +50,23 @@ struct CachedEntry {
     etag: String,
     content_type: String,
     body: Vec<u8>,
+    key_bytes: usize,
     last_used: u64,
 }
 
 impl CachedEntry {
     fn size(&self) -> usize {
-        self.etag
-            .len()
-            .saturating_add(self.content_type.len())
-            .saturating_add(self.body.len())
+        self.key_bytes
+            .saturating_add(self.etag.capacity())
+            .saturating_add(self.content_type.capacity())
+            .saturating_add(self.body.capacity())
     }
+}
+
+enum HydrateAction {
+    Keep,
+    Drop,
+    Resized { old_cap: usize, new_cap: usize },
 }
 
 #[derive(Default)]
@@ -70,6 +77,14 @@ struct Inner {
 }
 
 impl Inner {
+    fn shrink_if_sparse(&mut self) {
+        if self.entries.capacity() > SHRINK_CAPACITY
+            && self.entries.len().saturating_mul(4) < self.entries.capacity()
+        {
+            self.entries.shrink_to(self.entries.len().max(MAX_ENTRIES));
+        }
+    }
+
     fn evict_excess(&mut self, keep: Option<&RequestKey>, incoming_bytes: usize) {
         let max_entries = if keep.is_some() {
             MAX_ENTRIES
@@ -90,11 +105,7 @@ impl Inner {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.size());
             }
         }
-        if self.entries.capacity() > SHRINK_CAPACITY
-            && self.entries.len().saturating_mul(4) < self.entries.capacity()
-        {
-            self.entries.shrink_to(self.entries.len().max(MAX_ENTRIES));
-        }
+        self.shrink_if_sparse();
     }
 }
 
@@ -112,66 +123,98 @@ impl EtagCache {
         (entry.body.len() as u64 <= limit).then(|| entry.etag.clone())
     }
 
-    /// Hydrates `(content_type, body)` on a `304 Not Modified` response, optionally updating the
-    /// stored `ETag` and refreshing LRU recency. Returns `None` if concurrently evicted or above
-    /// `limit`.
-    pub(crate) fn hit(
+    /// Hydrates `(content_type, body)` on a `304 Not Modified` response only if the stored entry
+    /// still matches `sent_etag` and fits within `limit`, optionally refreshing the stored `ETag`
+    /// and LRU recency. Returns `None` if evicted, concurrently replaced, or above `limit`.
+    pub(crate) fn hydrate_if_matching(
         &self,
         key: &RequestKey,
-        new_etag: Option<&str>,
+        sent_etag: &str,
         limit: u64,
+        new_etag: Option<&str>,
     ) -> Option<(String, Vec<u8>)> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let next_clock = inner.clock.wrapping_add(1);
-        let (result, resized) = {
+        let (result, action) = {
             let entry = inner.entries.get_mut(key)?;
-            if entry.body.len() as u64 > limit {
+            if entry.body.len() as u64 > limit || entry.etag != sent_etag {
                 return None;
             }
-            let mut resized = None;
+            let mut action = HydrateAction::Keep;
             if let Some(tag) = new_etag
                 .map(str::trim)
                 .filter(|t| !t.is_empty() && t.len() <= MAX_HEADER_BYTES)
                 && entry.etag != tag
             {
-                let old_len = entry.etag.len();
-                entry.etag.clear();
-                entry.etag.push_str(tag);
-                entry.etag.shrink_to_fit();
-                resized = Some((old_len, tag.len()));
+                let next_etag = tag.to_owned();
+                let next_size = entry
+                    .key_bytes
+                    .saturating_add(next_etag.capacity())
+                    .saturating_add(entry.content_type.capacity())
+                    .saturating_add(entry.body.capacity());
+                if next_size > MAX_ENTRY_BYTES || next_size > MAX_TOTAL_BYTES {
+                    action = HydrateAction::Drop;
+                } else {
+                    let old_cap = entry.etag.capacity();
+                    let new_cap = next_etag.capacity();
+                    entry.etag = next_etag;
+                    action = HydrateAction::Resized { old_cap, new_cap };
+                }
             }
             entry.last_used = next_clock;
-            ((entry.content_type.clone(), entry.body.clone()), resized)
+            ((entry.content_type.clone(), entry.body.clone()), action)
         };
         inner.clock = next_clock;
-        if let Some((old_len, new_len)) = resized {
-            inner.total_bytes = inner
-                .total_bytes
-                .saturating_sub(old_len)
-                .saturating_add(new_len);
-            if new_len > old_len {
-                inner.evict_excess(Some(key), 0);
+        match action {
+            HydrateAction::Keep => {}
+            HydrateAction::Drop => {
+                if let Some(removed) = inner.entries.remove(key) {
+                    inner.total_bytes = inner.total_bytes.saturating_sub(removed.size());
+                    inner.shrink_if_sparse();
+                }
+            }
+            HydrateAction::Resized { old_cap, new_cap } => {
+                inner.total_bytes = inner
+                    .total_bytes
+                    .saturating_sub(old_cap)
+                    .saturating_add(new_cap);
+                if new_cap > old_cap {
+                    inner.evict_excess(Some(key), 0);
+                }
             }
         }
         Some(result)
     }
 
-    /// Stores a decoded `200` JSON body and `ETag` when within per-entry and total byte bounds.
+    /// Stores a decoded `200` JSON body and `ETag` when the combined key, header, and body bytes
+    /// fit within per-entry and total bounds; removes any stale entry for `key` otherwise.
     pub(crate) fn insert(&self, key: RequestKey, etag: &str, content_type: &str, body: &[u8]) {
         let etag = etag.trim();
         let content_type = content_type.trim();
+        let key_bytes = key.estimated_bytes();
+        let min_bytes = key_bytes
+            .saturating_add(etag.len())
+            .saturating_add(content_type.len())
+            .saturating_add(body.len());
         if etag.is_empty()
             || etag.len() > MAX_HEADER_BYTES
             || content_type.len() > MAX_HEADER_BYTES
-            || body.len() > MAX_ENTRY_BYTES
+            || min_bytes > MAX_ENTRY_BYTES
+            || min_bytes > MAX_TOTAL_BYTES
         {
+            self.remove(&key);
             return;
         }
-        let entry_bytes = etag
-            .len()
-            .saturating_add(content_type.len())
-            .saturating_add(body.len());
-        if entry_bytes > MAX_TOTAL_BYTES {
+        let mut entry = CachedEntry {
+            etag: etag.to_owned(),
+            content_type: content_type.to_owned(),
+            body: body.to_vec(),
+            key_bytes,
+            last_used: 0,
+        };
+        let entry_bytes = entry.size();
+        if entry_bytes > MAX_ENTRY_BYTES || entry_bytes > MAX_TOTAL_BYTES {
+            self.remove(&key);
             return;
         }
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -181,16 +224,18 @@ impl EtagCache {
         inner.evict_excess(None, entry_bytes);
         let next_clock = inner.clock.wrapping_add(1);
         inner.clock = next_clock;
-        inner.entries.insert(
-            key,
-            CachedEntry {
-                etag: etag.to_owned(),
-                content_type: content_type.to_owned(),
-                body: body.to_vec(),
-                last_used: next_clock,
-            },
-        );
+        entry.last_used = next_clock;
+        inner.entries.insert(key, entry);
         inner.total_bytes = inner.total_bytes.saturating_add(entry_bytes);
+    }
+
+    /// Removes any cached entry for `key` (e.g. on `Cache-Control: no-store`).
+    pub(crate) fn remove(&self, key: &RequestKey) {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(removed) = inner.entries.remove(key) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(removed.size());
+            inner.shrink_if_sparse();
+        }
     }
 
     /// Drops all cached entries and releases the backing map allocation (called on full rest).
@@ -205,17 +250,11 @@ impl EtagCache {
     /// (`0` once cleared; the inline `EtagCache` struct is counted inside `TransportState`).
     pub(crate) fn estimated_bytes(&self) -> usize {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut total = inner
-            .entries
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(RequestKey, CachedEntry)>());
-        for (key, entry) in &inner.entries {
-            total = total
-                .saturating_add(key.estimated_bytes())
-                .saturating_add(entry.etag.capacity())
-                .saturating_add(entry.content_type.capacity())
-                .saturating_add(entry.body.capacity());
-        }
-        total
+        inner.total_bytes.saturating_add(
+            inner
+                .entries
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(RequestKey, CachedEntry)>()),
+        )
     }
 }

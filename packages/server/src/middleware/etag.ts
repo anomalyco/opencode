@@ -19,7 +19,7 @@ const CACHEABLE_PATHS = new Set([
 
 function requestPathname(url: string) {
   const withoutOrigin = url.startsWith("/") ? url : url.replace(/^[^/]*\/\/[^/]*/, "")
-  return withoutOrigin.split(/[?;#]/, 1)[0]
+  return withoutOrigin.split(/[?#]/, 1)[0]
 }
 
 function isJsonContentType(contentType: string | undefined) {
@@ -36,11 +36,27 @@ function stripWeak(tag: string) {
 
 function matchesIfNoneMatch(header: string | undefined, etag: string) {
   if (header === undefined) return false
+  const trimmed = header.trim()
+  if (trimmed === "*") return true
   const target = stripWeak(etag)
-  return header.split(",").some((part) => {
-    const trimmed = part.trim()
-    return trimmed === "*" || stripWeak(trimmed) === target
-  })
+  let matched = false
+  let i = 0
+  while (i < trimmed.length) {
+    while (i < trimmed.length && (trimmed[i] === " " || trimmed[i] === "\t" || trimmed[i] === ",")) i++
+    if (i >= trimmed.length) break
+    if ((trimmed[i] === "W" || trimmed[i] === "w") && trimmed[i + 1] === "/") i += 2
+    if (trimmed[i] !== '"') return false
+    const close = trimmed.indexOf('"', i + 1)
+    if (close === -1) return false
+    if (trimmed.slice(i, close + 1) === target) matched = true
+    i = close + 1
+    while (i < trimmed.length && (trimmed[i] === " " || trimmed[i] === "\t")) i++
+    if (i < trimmed.length) {
+      if (trimmed[i] !== ",") return false
+      i++
+    }
+  }
+  return matched
 }
 
 function mergeVary(existing: string | undefined) {

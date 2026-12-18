@@ -233,22 +233,22 @@ impl Server {
             let mut extra = Vec::with_capacity(headers.len() + 1);
             extra.extend_from_slice(headers);
             extra.push(("If-None-Match", etag.as_str()));
-            self.exchange_once("GET", path, url, None, timeout, &extra, limit, cache_key.map(|k| (k, true))).await?
+            self.exchange_once("GET", path, url, None, timeout, &extra, limit, cache_key.map(|k| (k, Some(etag.as_str())))).await?
         } else {
-            self.exchange_once("GET", path, url, None, timeout, headers, limit, cache_key.map(|k| (k, false))).await?
+            self.exchange_once("GET", path, url, None, timeout, headers, limit, cache_key.map(|k| (k, None))).await?
         };
         if answer.status == 304 && cached_etag.is_some() {
             let remaining = timeout.map(|t| t.saturating_sub(started.elapsed()));
             if remaining == Some(Duration::ZERO) {
                 return Err(WireError::new("GET", path, WireKind::TimedOut));
             }
-            return self.exchange_once("GET", path, url, None, remaining, headers, limit, cache_key.map(|k| (k, false))).await;
+            return self.exchange_once("GET", path, url, None, remaining, headers, limit, cache_key.map(|k| (k, None))).await;
         }
         Ok(answer)
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, #[cfg(not(target_arch = "wasm32"))] cache: Option<(&super::flight::RequestKey, bool)>) -> Result<Answer, WireError> {
+    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, #[cfg(not(target_arch = "wasm32"))] cache: Option<(&super::flight::RequestKey, Option<&str>)>) -> Result<Answer, WireError> {
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
         #[cfg(not(target_arch = "wasm32"))]
@@ -284,13 +284,21 @@ impl Server {
         #[cfg(not(target_arch = "wasm32"))]
         let resp_etag = (cache.is_some() && matches!(status, 200 | 304)).then(|| header("etag")).flatten();
         #[cfg(not(target_arch = "wasm32"))]
-        let no_store = cache.is_some() && status == 200 && header("cache-control").as_deref().is_some_and(super::etag_cache::has_no_store);
+        let no_store = cache.is_some()
+            && resp.headers().get_all("cache-control").iter().filter_map(|v| v.to_str().ok()).any(super::etag_cache::has_no_store);
         #[cfg(not(target_arch = "wasm32"))]
-        if status == 304 && let Some((key, true)) = cache {
-            if let Some((cached_ct, cached_body)) = self.transport.etag.hit(key, resp_etag.as_deref(), limit) {
-                return Ok(Answer { status: 200, content_type: cached_ct, location: None, body: cached_body, first_byte });
+        if let Some((key, sent_etag)) = cache {
+            if no_store {
+                self.transport.etag.remove(key);
+                if status == 304 && sent_etag.is_some() {
+                    return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
+                }
+            } else if status == 304 && let Some(sent_etag) = sent_etag {
+                if let Some((cached_ct, cached_body)) = self.transport.etag.hydrate_if_matching(key, sent_etag, limit, resp_etag.as_deref()) {
+                    return Ok(Answer { status: 200, content_type: cached_ct, location: None, body: cached_body, first_byte });
+                }
+                return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
             }
-            return Ok(Answer { status: 304, content_type, location, body: Vec::new(), first_byte });
         }
         #[cfg(target_arch = "wasm32")]
         if matches!(status, 401 | 403) {
@@ -412,8 +420,12 @@ impl Server {
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if status == 200 && !no_store && is_json(&content_type) && let Some((key, _)) = cache && let Some(ref tag) = resp_etag {
-            self.transport.etag.insert(key.clone(), tag, &content_type, &body);
+        if status == 200 && !no_store && let Some((key, _)) = cache {
+            if is_json(&content_type) && let Some(ref tag) = resp_etag {
+                self.transport.etag.insert(key.clone(), tag, &content_type, &body);
+            } else {
+                self.transport.etag.remove(key);
+            }
         }
         Ok(Answer { status, content_type, location, body, first_byte })
     }

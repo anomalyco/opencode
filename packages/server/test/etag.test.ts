@@ -51,10 +51,25 @@ test("emits weak ETag, Cache-Control, and Vary on allowlisted GET/HEAD JSON and 
   })
   expect(headHit.status).toBe(304)
 
-  const miss = await runMiddleware("/api/model", HttpServerResponse.jsonUnsafe(payload), {
-    headers: { "if-none-match": 'W/"different"' },
+  const withCommaTag = await runMiddleware("/api/model", HttpServerResponse.jsonUnsafe(payload), {
+    headers: { "if-none-match": `"a,*,b", ${etag!}` },
   })
-  expect(miss.status).toBe(200)
+  expect(withCommaTag.status).toBe(304)
+
+  for (const nonMatch of [
+    'W/"different"',
+    'W/"a,*,b"',
+    '"foo, bar"',
+    '"unclosed, *',
+    `${etag!}, "unclosed`,
+    '"other", *',
+    '"a" "b"',
+  ]) {
+    const miss = await runMiddleware("/api/model", HttpServerResponse.jsonUnsafe(payload), {
+      headers: { "if-none-match": nonMatch },
+    })
+    expect(miss.status).toBe(200)
+  }
 })
 
 test("merges existing Vary tokens without duplicates and preserves wildcard Vary", async () => {
@@ -76,6 +91,8 @@ test("skips mutations, unallowlisted paths, existing ETag, no-store, streams, en
   const skipped = [
     await runMiddleware("/api/config", json(), { method: "POST" }),
     await runMiddleware("/api/config/secret", json()),
+    await runMiddleware("/api/config;anything", json()),
+    await runMiddleware("/api/config;v=1?x=1", json()),
     await runMiddleware("/api/event", json()),
     await runMiddleware("/api/config", HttpServerResponse.jsonUnsafe({ ok: false }, { status: 404 })),
     await runMiddleware("/api/config", HttpServerResponse.jsonUnsafe({ ok: true }, { headers: { "cache-control": "private, no-store" } })),
