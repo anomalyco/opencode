@@ -15,6 +15,9 @@ use opencode_search::query::{Highlight, cycle};
 use rune::machine::Attempt;
 use rune::{Key, KeyEvent, TextEdit, Tx, Waker};
 
+use crate::home_project_sessions::{SyncNeed, Target};
+use crate::remote_search::{RemoteSearch, RemoteTarget, RemoteTargetRef};
+
 mod machine;
 
 pub use self::machine::{Effect, Event, Search, Status};
@@ -494,6 +497,15 @@ pub fn release_home_hold(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     !off
 }
 
+/// Owned inputs materialized only for the sub-machines that actually need to sync on this poll.
+struct PollPlan {
+    project: Option<(Option<Target>, Option<Server>)>,
+    remote: Option<(RemoteTarget, bool, Option<Server>)>,
+    query: String,
+    scope: Option<String>,
+    due: Option<f64>,
+}
+
 /// Keeps the search up with its field, focus, scope and lookup.
 pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     let mut changed = release_home_hold(host, tx);
@@ -530,32 +542,103 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     let (scope, connected) = host.home_search_scope();
-    let project_target = host.home_selected().map(|proj| crate::home_project_sessions::Target {
-        server: host.home_server(),
-        scope: scope.clone(),
-        directories: host.project_directories(proj),
-    });
-    let live_server = host.live_server();
     let fetched = host.home_search().project_sessions.take_ready();
-    let can_fetch = connected && live_server.is_some();
-    let dirs_opt = project_target.as_ref().map(|t| t.directories.clone());
-    if (fetched.is_some() || host.home_search().project_sessions.needs_sync(project_target.as_ref(), can_fetch))
-        && host.home_search_mut().project_sessions.poll_with(fetched, project_target, connected, live_server.clone())
+    let remote_fetched = host.home_search().remote_search.take_ready();
+    let now = host.clock();
+    let archived = host.search_archived();
+    let plan = {
+        let h: &dyn HomeSearchHost = &*host;
+        let selected = h.home_selected();
+        let mut live_server: Option<Option<Server>> = None;
+        let mut server: Option<ServerKey> = None;
+        let mut directories: Option<Vec<String>> = None;
+        let get_can_fetch = |live: &mut Option<Option<Server>>| {
+            connected && live.get_or_insert_with(|| h.live_server()).is_some()
+        };
+        let project_sync = if fetched.is_some() {
+            true
+        } else if let Some(proj) = selected {
+            let cf = get_can_fetch(&mut live_server);
+            match h.home_search().project_sessions.sync_need(&scope, cf) {
+                SyncNeed::No => false,
+                SyncNeed::Yes => true,
+                SyncNeed::IfNonEmptyDirs => !directories.get_or_insert_with(|| h.project_directories(proj)).is_empty(),
+                SyncNeed::UnlessMatches(cur) => {
+                    cur.server != *server.get_or_insert_with(|| h.home_server())
+                        || cur.directories != *directories.get_or_insert_with(|| h.project_directories(proj))
+                }
+            }
+        } else {
+            h.home_search().project_sessions.needs_sync(None, false)
+        };
+        let query = h.search_input().text.trim();
+        let remote_sync = if remote_fetched.is_some() {
+            true
+        } else if !RemoteSearch::is_active_query(query) {
+            h.home_search().remote_search.needs_clear()
+        } else {
+            let cf = get_can_fetch(&mut live_server);
+            if let Some(proj) = selected {
+                directories.get_or_insert_with(|| h.project_directories(proj));
+            }
+            let target = RemoteTargetRef {
+                server: server.get_or_insert_with(|| h.home_server()),
+                scope: &scope,
+                directories: directories.as_deref(),
+                archived,
+            };
+            h.home_search().remote_search.needs_sync_ref(query, target, cf, now)
+        };
+        let s = &h.home_search().search;
+        let search_sync = query != s.query || scope != s.scope || connected != s.connected;
+        let due = s.due();
+        let can_fetch = (remote_sync || (project_sync && selected.is_some())) && get_can_fetch(&mut live_server);
+        let query = if remote_sync || search_sync { query.to_owned() } else { String::new() };
+        let (project, remote, search_scope) = match (project_sync, remote_sync) {
+            (false, false) => (None, None, search_sync.then_some(scope)),
+            (true, false) => match selected {
+                Some(proj) => {
+                    let (pt_scope, search_scope) = if search_sync { (scope.clone(), Some(scope)) } else { (scope, None) };
+                    let pt = Target {
+                        server: server.unwrap_or_else(|| h.home_server()),
+                        scope: pt_scope,
+                        directories: directories.unwrap_or_else(|| h.project_directories(proj)),
+                    };
+                    (Some((Some(pt), live_server.flatten())), None, search_scope)
+                }
+                None => (Some((None, None)), None, search_sync.then_some(scope)),
+            },
+            (false, true) => {
+                let (rt_scope, search_scope) = if search_sync { (scope.clone(), Some(scope)) } else { (scope, None) };
+                let rt = RemoteTarget {
+                    server: server.unwrap_or_else(|| h.home_server()),
+                    scope: rt_scope,
+                    directories: selected.map(|proj| directories.unwrap_or_else(|| h.project_directories(proj))),
+                    archived,
+                };
+                (None, Some((rt, can_fetch, live_server.flatten())), search_scope)
+            }
+            (true, true) => {
+                let srv = server.unwrap_or_else(|| h.home_server());
+                let dirs = selected.map(|proj| directories.unwrap_or_else(|| h.project_directories(proj)));
+                let pt = dirs.as_ref().map(|d| Target { server: srv.clone(), scope: scope.clone(), directories: d.clone() });
+                let (rt_scope, search_scope) = if search_sync { (scope.clone(), Some(scope)) } else { (scope, None) };
+                let rt = RemoteTarget { server: srv, scope: rt_scope, directories: dirs, archived };
+                let ls = live_server.flatten();
+                let ps = if pt.is_some() { ls.clone() } else { None };
+                (Some((pt, ps)), Some((rt, can_fetch, ls)), search_scope)
+            }
+        };
+        PollPlan { project, remote, query, scope: search_scope, due }
+    };
+    if let Some((target, server)) = plan.project
+        && host.home_search_mut().project_sessions.poll_with(fetched, target, connected, server)
     {
         tx.instant();
         changed = true;
     }
-    let query = host.search_input().text.trim().to_owned();
-    let now = host.clock();
-    let remote_target = crate::remote_search::RemoteTarget {
-        server: host.home_server(),
-        scope: scope.clone(),
-        directories: dirs_opt,
-        archived: host.search_archived(),
-    };
-    let remote_fetched = host.home_search().remote_search.take_ready();
-    if (remote_fetched.is_some() || host.home_search().remote_search.needs_sync(&query, &remote_target, can_fetch, now))
-        && host.home_search_mut().remote_search.poll_with(remote_fetched, &query, remote_target, can_fetch, live_server, now)
+    if let Some((target, can_fetch, server)) = plan.remote
+        && host.home_search_mut().remote_search.poll_with(remote_fetched, &plan.query, target, can_fetch, server, now)
     {
         tx.instant();
         changed = true;
@@ -563,21 +646,17 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     if let Some(d) = host.home_search().remote_search.due() {
         tx.wake_at(d);
     }
-    let (needs_sync, due) = {
-        let s = &host.home_search().search;
-        (query != s.query || scope != s.scope || connected != s.connected, s.due())
-    };
-    let needs_tick = due.is_some_and(|d| now + 1e-9 >= d);
-    if needs_sync || needs_tick {
+    let needs_tick = plan.due.is_some_and(|d| now + 1e-9 >= d);
+    if plan.scope.is_some() || needs_tick {
         let before = host.home_search().search.mark();
-        if needs_sync {
-            home_search_step(host, Event::Synced { query: &query, scope: &scope, connected, now }, tx);
+        if let Some(scope) = plan.scope {
+            home_search_step(host, Event::Synced { query: &plan.query, scope: &scope, connected, now }, tx);
         }
         if needs_tick {
             home_search_step(host, Event::Tick { now }, tx);
         }
         changed |= host.home_search().search.mark() != before;
-    } else if let Some(d) = due {
+    } else if let Some(d) = plan.due {
         tx.wake_at(d);
     }
     changed
