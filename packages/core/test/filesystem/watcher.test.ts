@@ -2,7 +2,8 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Deferred, Duration, Effect, Fiber, Layer, Logger, Option, Schedule, Stream } from "effect"
+import { Deferred, Duration, Effect, Fiber, Layer, Logger, Option, References, Schedule, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -111,6 +112,8 @@ describe("Watcher lifecycle", () => {
           path: "/shared/opencode.json",
           type: "create",
         })
+        expect(counts).toEqual({ ready: 1, closed: 0 })
+        yield* TestClock.adjust("1 second")
         expect(counts).toEqual({ ready: 1, closed: 1 })
       }).pipe(
         withNative({
@@ -232,8 +235,63 @@ describe("Watcher lifecycle", () => {
 
       yield* Fiber.interrupt(second)
       expect(counts.subscribes).toBe(1)
+      expect(counts.unsubscribes).toBe(0)
+
+      yield* TestClock.adjust("500 millis")
+      expect(counts.unsubscribes).toBe(0)
+
+      yield* TestClock.adjust("500 millis")
       expect(counts.unsubscribes).toBe(1)
     }).pipe(withNative(native))
+  })
+
+  it.effect("retains an active watch across brief release and reacquire within the idle TTL", () => {
+    const { native, counts } = countingNative()
+    return Effect.gen(function* () {
+      const watcher = yield* Watcher.Service
+      const consume = () =>
+        watcher
+          .subscribe({ path: "/reused", type: "directory" })
+          .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+      const first = yield* consume()
+      yield* Effect.yieldNow
+      expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+
+      yield* Fiber.interrupt(first)
+      yield* TestClock.adjust("500 millis")
+      expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+
+      const second = yield* consume()
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("1 second")
+      expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+
+      yield* Fiber.interrupt(second)
+      yield* TestClock.adjust("1 second")
+      expect(counts).toEqual({ subscribes: 1, unsubscribes: 1 })
+    }).pipe(withNative(native))
+  })
+
+  it.effect("logs watcher subscribe at Debug while keeping started and stopped at Info", () => {
+    const { native } = countingNative()
+    const entries: Array<{ level: string; message: unknown }> = []
+    const logger = Logger.make(({ logLevel, message }) => {
+      entries.push({ level: logLevel, message })
+    })
+    const logging = Logger.layer([logger]).pipe(Layer.merge(Layer.succeed(References.MinimumLogLevel, "Debug")))
+    const text = (message: unknown) => (Array.isArray(message) ? message[0] : message)
+    return Effect.gen(function* () {
+      const watcher = yield* Watcher.Service
+      const fiber = yield* watcher
+        .subscribe({ path: "/logged", type: "directory" })
+        .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+      yield* Effect.yieldNow
+      yield* Fiber.interrupt(fiber)
+      yield* TestClock.adjust("1 second")
+      expect(entries.find((e) => text(e.message) === "watcher subscribe")?.level).toBe("Debug")
+      expect(entries.find((e) => text(e.message) === "watcher started")?.level).toBe("Info")
+      expect(entries.find((e) => text(e.message) === "watcher stopped")?.level).toBe("Info")
+    }).pipe(withNative(native), Effect.provide(logging))
   })
 
   it.effect("scope shutdown releases an active subscription exactly once", () => {

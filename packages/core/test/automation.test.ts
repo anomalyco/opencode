@@ -17,6 +17,8 @@ import { Instance } from "@opencode/core/instance/service"
 import { KVTable } from "@opencode/core/kv/sql"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { filesystem } from "@opencode/util/effect/app-node-platform"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
 import { Machines } from "@opencode/core/machine/machines"
@@ -111,7 +113,8 @@ const toggled = Layer.succeed(
     changes: () => Stream.empty,
   }),
 )
-const folders = { missingNow: false }
+const virtualDirectories = new Set([enabledDirectory, disabledDirectory, toggleDirectory, missingDirectory])
+const folders = { missingNow: false, missingLookups: 0 }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
 let availableModels: Model.Info[] = []
@@ -230,6 +233,7 @@ const locations = makeGlobalNode({
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
           if (ref.directory === missingDirectory && folders.missingNow) {
+            folders.missingLookups++
             return Layer.effectDiscard(
               Effect.fail(
                 new FileSystem.DirectoryNotFoundError({ directory: ref.directory, cause: new Error("missing") }),
@@ -322,6 +326,24 @@ const automationLayer = AppNodeBuilder.build(
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
     // Virtual directories have nothing to check on disk.
+    FSUtil.node.replace(
+      makeGlobalNode({
+        service: FSUtil.Service,
+        layer: Layer.effect(
+          FSUtil.Service,
+          Effect.map(FSUtil.Service, (real) =>
+            FSUtil.Service.of({
+              ...real,
+              isDir: (target) =>
+                virtualDirectories.has(target)
+                  ? Effect.sync(() => target !== missingDirectory || !folders.missingNow)
+                  : real.isDir(target),
+            }),
+          ),
+        ).pipe(Layer.provide(FSUtil.layer)),
+        deps: [filesystem],
+      }),
+    ),
     Environments.node.replace(
       Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
     ),
@@ -352,6 +374,7 @@ const setup = (directory = enabledDirectory) =>
     toggle.on = false
     toggle.reads = 0
     folders.missingNow = false
+    folders.missingLookups = 0
     slack.replies = 0
     slack.reads = 0
     slack.messageIDs = []
@@ -1862,6 +1885,26 @@ describe("Automation", () => {
       expect(
         yield* Effect.flip(automations.create({ sessionID, name: "x", trigger: every("1 hour"), action: prompt("x") })),
       ).toMatchObject({ reason: `Directory does not exist: ${missingDirectory}` })
+    }),
+  )
+
+  it.effect("lists and inspects automations for a missing directory without booting its location", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      folders.missingNow = true
+      const map = yield* LocationServiceMap.Service
+      yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) }))
+      folders.missingLookups = 0
+
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
     }),
   )
 

@@ -40,6 +40,7 @@ describe("FileWatch", () => {
       yield* fileWatch.watch(file("a.ts"))
       expect(yield* subscriptions).toBe(1)
       yield* fileWatch.unwatch(file("a.ts"))
+      yield* TestClock.adjust(Duration.seconds(1))
       yield* fileWatch.watch(file("a.ts"))
       expect(yield* subscriptions).toBe(2)
     }),
@@ -74,6 +75,7 @@ describe("FileWatch", () => {
       yield* fileWatch.watch({ location: { directory: AbsolutePath.make("/other") }, file: "/other/a.ts" })
       expect(yield* subscriptions).toBe(FileWatch.MAX_PER_LOCATION + 1)
       yield* fileWatch.watch(file("newest.ts"))
+      yield* TestClock.adjust(Duration.seconds(1))
       yield* fileWatch.watch(file("0.ts"))
       expect(yield* subscriptions).toBe(FileWatch.MAX_PER_LOCATION + 2)
       yield* fileWatch.watch(file("oldest.ts"))

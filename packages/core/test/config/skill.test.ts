@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, PubSub, Schema, Stream } from "effect"
 import { Config } from "@opencode/core/config"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
@@ -397,7 +397,6 @@ describe("ConfigSkillPlugin.Plugin", () => {
             { path: first, type: "directory", ignore: SkillScan.ignore.toSorted() },
             { path: source, type: "file" },
             { path: second, type: "directory", ignore: SkillScan.ignore.toSorted() },
-            { path: source, type: "file" },
           ])
         }),
       ),
@@ -603,6 +602,105 @@ describe("ConfigSkillPlugin.Plugin", () => {
             }),
           ),
         ),
+      ),
+    ),
+  )
+
+  it.effect("keeps unchanged skill watches alive on rescan and drops only removed roots", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const first = path.join(tmp.path, "first")
+          const second = path.join(tmp.path, "second")
+          const claude = path.join(tmp.path, ".claude")
+          const claudeSkills = path.join(claude, "skills")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(first, "one"), { recursive: true })
+            await fs.mkdir(path.join(second, "two"), { recursive: true })
+            await fs.mkdir(path.join(claudeSkills, "compat"), { recursive: true })
+            await write(first, "one", "v1")
+            await write(second, "two", "v1")
+            await write(claudeSkills, "compat", "v1")
+          })
+          const pubsub = yield* PubSub.unbounded<{ readonly target: string; readonly update: Watcher.Update }>()
+          const emit = (target: string, update: Watcher.Update) => PubSub.publish(pubsub, { target, update })
+          const norm = (target: string) => path.resolve(target).toLowerCase()
+          const subscribes: string[] = []
+          const unsubscribes: string[] = []
+          const eventsLayer = Layer.succeed(
+            Watcher.Service,
+            Watcher.Service.of({
+              subscribe: (input) =>
+                Effect.sync(() => {
+                  const key = norm(input.path)
+                  subscribes.push(key)
+                  return Stream.fromPubSub(pubsub).pipe(
+                    Stream.filter((item) => item.target === key),
+                    Stream.map((item) => item.update),
+                    Stream.ensuring(Effect.sync(() => unsubscribes.push(key))),
+                  )
+                }),
+            }),
+          )
+          let reloads = 0
+          yield* Effect.gen(function* () {
+            const configTest = yield* Config.Test
+            const bus = yield* Bus.Service
+            const service = yield* Skill.Service
+            const pluginHost = host({
+              event: { subscribe: () => bus.subscribe(Event.Updated) },
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            })
+            const doc = (skills: string[]) => new Document({ type: "document", info: decode({ skills }) })
+            yield* configTest.setEntries([doc([first, second])])
+            yield* ConfigSkillPlugin.Plugin.effect(pluginHost)
+            yield* ConfigSkillPlugin.CompatibilityPlugin.effect(pluginHost)
+            yield* drain
+            const firstKey = norm(yield* Effect.promise(() => fs.realpath(first)))
+            const secondKey = norm(yield* Effect.promise(() => fs.realpath(second)))
+            const claudeKey = norm(yield* Effect.promise(() => fs.realpath(claudeSkills)))
+            const initialSubscribes = [...subscribes]
+            expect(initialSubscribes).toContain(firstKey)
+            expect(initialSubscribes).toContain(secondKey)
+            expect(initialSubscribes).toContain(claudeKey)
+            expect(unsubscribes).toEqual([])
+
+            // Editing a file inside an unchanged skill dir reloads without stopping or re-subscribing.
+            yield* Effect.promise(() => write(first, "one", "v2"))
+            yield* emit(firstKey, { type: "update", path: path.join(first, "one", "SKILL.md") })
+            yield* advance(() => reloads === 1)
+            expect(subscribes).toEqual(initialSubscribes)
+            expect(unsubscribes).toEqual([])
+
+            // Editing a file inside an unchanged compatibility dir also keeps its watch alive.
+            yield* Effect.promise(() => write(claudeSkills, "compat", "v2"))
+            yield* emit(claudeKey, { type: "update", path: path.join(claudeSkills, "compat", "SKILL.md") })
+            yield* advance(() => reloads === 2)
+            expect(subscribes).toEqual(initialSubscribes)
+            expect(unsubscribes).toEqual([])
+
+            // Removing one configured root drops only that root while keeping `first` alive.
+            yield* configTest.setEntries([doc([first])])
+            yield* bus.publish(Event.Updated, {})
+            yield* advance(() => reloads === 3)
+            yield* drain
+            expect(subscribes).toEqual(initialSubscribes)
+            expect(unsubscribes).toEqual([secondKey])
+          }).pipe(
+            Effect.provide(eventsLayer),
+            Effect.provide(Config.testLayer([], { claude: [AbsolutePath.make(claude)], agents: [] })),
+            Effect.provideService(SkillDiscovery.Service, emptyDiscovery),
+            Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+            ),
+          )
+        }),
       ),
     ),
   )

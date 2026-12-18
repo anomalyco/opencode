@@ -57,6 +57,7 @@ import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
+import { EnvironmentHost } from "./environment/host.js"
 import { FileSystem } from "./filesystem.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
@@ -300,6 +301,7 @@ const layer = Layer.effect(
     const database = yield* Database.Service
     const db = database.db
     const fs = yield* FSUtil.Service
+    const host = yield* EnvironmentHost.Service
     const sessions = yield* Session.Service
     const projects = yield* Project.Service
     const locations = yield* LocationServiceMap.Service
@@ -409,11 +411,16 @@ const layer = Layer.effect(
       }).pipe(inDirectory(directory))
 
     // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
+    // Skip booting a cold local Location when its directory is missing so periodic polls do not churn.
     const visible = (directory: string) =>
-      settings(directory).pipe(
-        Effect.map((value) => value.enabled),
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-      )
+      Effect.gen(function* () {
+        const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })
+        if (host.available && !(yield* locations.has(ref)) && !(yield* fs.isDir(directory))) return true
+        return yield* settings(directory).pipe(
+          Effect.map((value) => value.enabled),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        )
+      })
 
     /** No code path writes a row that doesn't decode, so one that doesn't is a defect. */
     const decoded = (row: Row) =>
@@ -1017,11 +1024,7 @@ const layer = Layer.effect(
         .all()
         .pipe(Effect.orDie)
       for (const row of rows) {
-        const enabled = yield* settings(row.directory).pipe(
-          Effect.map((config) => config.enabled),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-        )
-        if (enabled) return true
+        if (yield* visible(row.directory)) return true
       }
       return false
     })
@@ -1731,6 +1734,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   layer,
   deps: [
     Database.node,
+    EnvironmentHost.node,
     FSUtil.node,
     Session.node,
     SessionExecution.node,

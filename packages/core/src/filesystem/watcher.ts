@@ -6,13 +6,15 @@ import type ParcelWatcher from "@parcel/watcher"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { isRecord } from "@opencode/util/record"
-import { Cause, Context, Effect, FiberSet, Layer, PubSub, RcMap, Stream } from "effect"
+import { Cause, Context, Effect, FiberSet, Layer, MutableHashMap, Option, PubSub, RcMap, Stream } from "effect"
 import { lazy } from "../util/lazy.js"
 import { watch } from "node:fs"
 import path from "path"
 import loadBinding from "./watcher-binding.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
+// Retain live watches briefly across refcount-0 reloads so OS handles are not torn down and reopened.
+const IDLE_TIME_TO_LIVE = "1 second"
 
 const watcher = lazy((): typeof ParcelWatcher | undefined => {
   try {
@@ -122,22 +124,41 @@ export const layer = (options?: Options) =>
             })
             return pubsub
           }),
+        idleTimeToLive: IDLE_TIME_TO_LIVE,
       })
 
       const subscribe = Effect.fnUntraced(function* (input: WatchInput, onReady: Effect.Effect<void> = Effect.void) {
         const target = path.resolve(input.path)
         const ignore = [...new Set(input.type === "directory" ? (input.ignore ?? []) : [])].toSorted()
         const names = [...new Set(input.type === "entries" ? input.names : [])].toSorted()
-        yield* Effect.logInfo("watcher subscribe", {
+        const key: Target =
+          input.type === "entries"
+            ? { type: "entries", target, ignore, names }
+            : { type: input.type, target, ignore, names }
+        yield* Effect.logDebug("watcher subscribe", {
           path: target,
           type: input.type,
           ignores: ignore.length,
         })
         return Stream.unwrap(
           Effect.gen(function* () {
-            const pubsub = yield* RcMap.get(watchers, { type: input.type, target, ignore, names })
+            let acquired = false
+            // Registered before RcMap.get so LIFO finalization runs after RcMap decrements refCount:
+            // if the last waiter is interrupted while lookup is still pending, cancel it immediately
+            // instead of keeping an unacquired native subscription pending for IDLE_TIME_TO_LIVE.
+            yield* Effect.addFinalizer(() => {
+              if (acquired || watchers.state._tag !== "Open") return Effect.void
+              const entry = Option.getOrUndefined(MutableHashMap.get(watchers.state.map, key))
+              return entry && entry.refCount === 0 ? RcMap.invalidate(watchers, key) : Effect.void
+            })
+            const pubsub = yield* RcMap.get(watchers, key)
+            acquired = true
             const subscription = yield* PubSub.subscribe(pubsub)
-            if (yield* PubSub.isShutdown(pubsub)) return Stream.empty
+            if (yield* PubSub.isShutdown(pubsub)) {
+              // Drop unavailable/failed entries immediately instead of pinning a shutdown PubSub for IDLE_TIME_TO_LIVE.
+              yield* RcMap.invalidate(watchers, key)
+              return Stream.empty
+            }
             yield* onReady
             return Stream.fromSubscription(subscription)
           }),
