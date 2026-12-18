@@ -149,9 +149,8 @@ pub(super) fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn hide_window(host: &mut dyn WindowsHost, tx: &mut Tx) {
     host.set_window_focus_flags(Some(true), Some(false));
-    let id = host.window_snapshot().id.to_owned();
-    registry::set_focused(&id, false);
     host.on_window_hidden_changed(true, Some(tx));
+    let id = host.window_snapshot().id.to_owned();
     host::dispatch_app(&id, WindowCommand::Hide);
 }
 
@@ -190,7 +189,8 @@ pub(super) fn close_window_for(host: &mut dyn WindowsHost, tx: &mut Tx) {
         tx.close_window();
         return;
     }
-    finish_main_close(host, other_windows(host), tx);
+    let others = other_windows(host);
+    finish_main_close(host, others, tx);
 }
 
 /// ⌥⇧⌘W and File › Close All (AppKit's alternate of Close Window): every other window closes,

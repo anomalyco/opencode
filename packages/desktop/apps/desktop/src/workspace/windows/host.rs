@@ -198,6 +198,8 @@ pub trait WindowsHost {
     fn defer_last_close(&mut self, tx: &mut Tx) -> bool;
 
     /// Runs desktop-side visibility side effects when the window hides (`true`) or shows (`false`).
+    /// When hiding on native targets, also clears registry focus after the incoming/plugin
+    /// visibility hooks and before hiding auxiliary windows.
     fn on_window_hidden_changed(&mut self, hidden: bool, tx: Option<&mut Tx>);
 
     /// Notifies incoming-stream pacing and tab-preview overlays of effective minimization changes.
@@ -214,8 +216,12 @@ pub trait WindowsHost {
     #[cfg(not(target_arch = "wasm32"))]
     fn owns_temporary_full_screen(&self) -> bool;
 
-    /// Returns the untracked `PersistDefer` cell, creating it on demand when `create` is `true`.
-    fn persist_defer_cell(&self, create: bool) -> Option<&Cell<PersistDefer>>;
+    /// Returns the untracked `PersistDefer` cell if already initialized (`None` when absent).
+    fn persist_defer_cell(&self) -> Option<&Cell<PersistDefer>>;
+
+    /// Returns the untracked `PersistDefer` cell, inserting its default without bumping `Tracked`
+    /// when already populated.
+    fn persist_defer_cell_or_init(&mut self) -> &Cell<PersistDefer>;
 
     /// Whether `windows.persist` may defer heavy persistence because this frame is interactive/busy.
     fn is_persist_frame_busy(&self) -> bool;

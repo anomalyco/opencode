@@ -365,6 +365,8 @@ impl WindowsHost for App {
             ) {
                 crate::plugin_host::bump();
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            registry::set_focused(&self.window.id, false);
             crate::plugin_host::aux_windows::hide_all(self);
             self.sync_visible_browser_tabs();
         } else {
@@ -417,12 +419,12 @@ impl WindowsHost for App {
             .is_some_and(crate::files::FilesPane::owns_window_full_screen)
     }
 
-    fn persist_defer_cell(&self, create: bool) -> Option<&Cell<PersistDefer>> {
-        if create {
-            Some(&self.kernel.slots.get_or_default_untracked(&WINDOWS_PERSIST).0)
-        } else {
-            self.kernel.slots.try_untracked(&WINDOWS_PERSIST).map(|slot| &slot.0)
-        }
+    fn persist_defer_cell(&self) -> Option<&Cell<PersistDefer>> {
+        self.kernel.slots.try_untracked(&WINDOWS_PERSIST).map(|slot| &slot.0)
+    }
+
+    fn persist_defer_cell_or_init(&mut self) -> &Cell<PersistDefer> {
+        &self.kernel.slots.get_or_default_untracked(&WINDOWS_PERSIST).0
     }
 
     fn is_persist_frame_busy(&self) -> bool {

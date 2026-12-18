@@ -109,13 +109,12 @@ pub(super) fn poll(host: &mut dyn WindowsHost, now: f64, tx: &mut Tx) -> bool {
         super::reopen_impl::poll_asked(host);
     }
     let busy = host.is_persist_frame_busy();
-    let effect = if let Some(slot) = host.persist_defer_cell(true) {
+    let effect = {
+        let slot = host.persist_defer_cell_or_init();
         let mut state = slot.get();
         let effect = state.step(PersistDeferEvent::Poll { now, busy });
         slot.set(state);
         effect
-    } else {
-        PersistDeferEffect::Run { cancel_wake: false }
     };
     if !apply_defer_effect(effect, Some(tx)) {
         return false;
@@ -129,7 +128,7 @@ pub(super) fn poll(host: &mut dyn WindowsHost, now: f64, tx: &mut Tx) -> bool {
 /// Flushes deferred `knobs::persist`, drains any queued window reopens when not quitting, and
 /// cancels any armed `WINDOWS_PERSIST_WAKE_KEY` on hide/rest (`tx = Some`) or close/quit (`tx = None`).
 pub(super) fn flush_deferred(host: &dyn WindowsHost, tx: Option<&mut Tx>) {
-    if let Some(slot) = host.persist_defer_cell(false) {
+    if let Some(slot) = host.persist_defer_cell() {
         let mut state = slot.get();
         let effect = state.step(PersistDeferEvent::Flush);
         slot.set(state);
