@@ -6,20 +6,24 @@
 //! `next_dormant_at`, and `now` strictly before `next_vm_timer_at`, `next_dormant_at`, and
 //! `next_sleep_check_at`—`lifecycle::poll` skips `script.poll` FFI, media polls, and sleep sweeps.
 
-mod quiescence;
+#![forbid(unsafe_code)]
 
-use quiescence::QuiescentCleanEntry;
-pub(crate) use quiescence::{
-    ZeroVmStamp, check_quiescent, check_zero_vm_quiescent, is_plugins_quiescent, settle,
-};
+mod quiescence;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Tx, WakeKey};
 
-use crate::App;
-use crate::plugin_host::PluginHost;
+use quiescence::QuiescentCleanEntry;
+pub(crate) use quiescence::{
+    check_quiescent, check_zero_vm_quiescent, is_plugins_quiescent, plugin_quiescent_clean_due,
+    settle,
+};
+pub(crate) use super::dormant::PLUGIN_POLL_STATE;
+use super::dormant::host::PluginDormancyHost;
+pub(crate) use super::dormant::host::ZeroVmStamp;
+pub(super) use super::dormant::poll_media;
 
 /// Active-sleep check cadence (seconds) while awake plugin VMs stay quiescent:
 /// `dormant_sweep::ACTIVE_SWEEP_SECS` is 20 s, so a 1 s wake cadence keeps dormancy responsive
@@ -98,7 +102,7 @@ fn step_dormant_wake(state: &mut DormantWakeState, event: DormantWakeEvent) -> D
 }
 
 /// Per-`Dormant` interior-mutable keyed wake handle with a unique even `WakeKey`.
-pub(super) struct DormantWake {
+pub(crate) struct DormantWake {
     state: Cell<DormantWakeState>,
     key: WakeKey,
 }
@@ -115,7 +119,7 @@ impl Default for DormantWake {
 impl DormantWake {
     /// Syncs this instance's keyed wake against `readiness` on `tx` and returns the armed
     /// `tx.clock()` deadline, if any.
-    pub(super) fn sync(&self, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> {
+    pub(crate) fn sync(&self, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> {
         let now = tx.clock();
         let due_clock = match readiness {
             DormantReadiness::DueAfter(rem) if rem.is_finite() => Some(now + rem.max(0.0)),
@@ -499,35 +503,10 @@ impl PluginPollSlot {
     }
 }
 
-/// Registered in `PluginHostFeature::register`.
-pub(crate) static PLUGIN_POLL_STATE: opencode_kernel::Slot<PluginPollSlot> = opencode_kernel::Slot::new();
-
-/// Polls `images`, `videos`, and `audio` only when `media_wake_seq` advanced or a store has
-/// pending work, skipping 3 `RefCell::borrow_mut()` polls on idle frames.
-pub(super) fn poll_media(
-    plugins: &PluginHost,
-) -> (bool, bool, Vec<opencode_plugin_runtime::audio::CaptureLevel>, Vec<(String, u32)>) {
-    let seq = plugins.media_wake_seq.load(Ordering::Acquire);
-    let woke = plugins.last_media_wake_seq.replace(seq) != seq;
-    let img_due = woke || plugins.shared.images.borrow().has_pending();
-    let img_c = img_due && plugins.shared.images.borrow_mut().poll();
-    let vid_due = woke || plugins.shared.videos.borrow().has_pending();
-    let (vid_c, video_c) = if vid_due {
-        let mut v = plugins.shared.videos.borrow_mut();
-        (v.poll(), v.take_changed())
-    } else { (false, Vec::new()) };
-    let aud_due = woke || plugins.shared.audio.borrow().has_pending();
-    let (aud_c, audio_lv) = if aud_due {
-        let mut a = plugins.shared.audio.borrow_mut();
-        (a.poll(), a.take_level_updates())
-    } else { (false, Vec::new()) };
-    (img_c, vid_c | aud_c, audio_lv, video_c)
-}
-
 /// Forces this window's [`PluginPollState`] to [`PluginPollState::Dirty`] immediately.
 #[inline]
-pub(crate) fn mark_dirty(app: &App) {
-    if let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_POLL_STATE) {
+pub(crate) fn mark_dirty(host: &dyn PluginDormancyHost) {
+    if let Some(slot) = host.poll_slot_untracked() {
         let mut st = slot.state.get();
         let _ = step(&mut st, PollEvent::MarkDirty);
         slot.state.set(st);

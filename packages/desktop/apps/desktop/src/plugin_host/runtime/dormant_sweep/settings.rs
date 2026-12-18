@@ -1,65 +1,73 @@
 //! Page-scoped Settings plugin wake, visibility checks, and watchdog retries.
 //!
-//! Dormant `Record`s already supply rail entries (`settings_page_ids`), search rows
-//! (`contrib::settings_search`), and shortcuts (`commands::commands`), so opening or switching
-//! Settings pages only wakes plugins contributing to the currently visible page.
+//! Dormant `Record`s already supply rail entries, search rows, and shortcuts, so opening or
+//! switching Settings pages only wakes plugins contributing to the currently visible page.
 
+#![forbid(unsafe_code)]
+
+use opencode_plugin_runtime::contribs::Contribs;
 use opencode_plugin_runtime::dormant::Record;
+use opencode_plugin_runtime::machines::LifeEvent;
+use opencode_plugin_runtime::sources::Tier;
 
-use super::source_active;
-use super::super::plugin::Contribs;
-use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Plugin, PluginHost, Tier, drive};
-use crate::settings::pages::Page;
+use super::activity::source_active;
+use super::super::dormant::core::{debug_held, wake_owners_with_id};
+use super::super::dormant::host::{
+    BoolAction, ContribsTarget, DormancyAction, HostQuery, HostU64, PluginDormancyHost, PluginLife,
+    ReadMode, SettingsPage,
+};
 
 /// Maximum startup-watchdog retries per plugin per launch when Settings opens its page.
 const MAX_WATCHDOG_RETRIES: u8 = 1;
 
 /// Whether plugin `id`'s contributions (`c`, live or dormant) draw on Settings page `page`.
-fn plugin_matches_settings_page(id: &str, c: &Contribs, page: &Page) -> bool {
+fn plugin_matches_settings_page(
+    host: &dyn PluginDormancyHost,
+    id: &str,
+    c: &Contribs,
+    page: SettingsPage<'_>,
+) -> bool {
     match page {
-        Page::Plugin(key) => c
-            .settings_pages
-            .iter()
-            .any(|s| s.spec.page.is_none() && (s.key == key.as_str() || s.spec.id == key.as_str())),
-        Page::Servers => {
-            c.settings_pages
-                .iter()
-                .any(|s| s.spec.page.map(|hp| hp.as_str()) == Some("servers"))
-                || (!c.server_sources.is_empty() && source_active(id))
+        SettingsPage::Plugin(key) => {
+            c.settings_pages.iter().any(|s| s.spec.page.is_none() && (s.key == key || s.spec.id == key))
         }
-        Page::Extensions => !c.settings.is_empty(),
+        SettingsPage::Servers => {
+            c.settings_pages.iter().any(|s| s.spec.page.map(|hp| hp.as_str()) == Some("servers"))
+                || (!c.server_sources.is_empty() && source_active(host, id))
+        }
+        SettingsPage::Extensions => !c.settings.is_empty(),
         other => {
             let page_id = other.id();
-            c.settings_pages
-                .iter()
-                .any(|s| s.spec.page.map(|hp| hp.as_str()) == Some(page_id))
+            c.settings_pages.iter().any(|s| s.spec.page.map(|hp| hp.as_str()) == Some(page_id))
         }
     }
 }
 
 /// Whether dormant `record` of plugin `id` draws on the active Settings page (when Settings is open).
-pub(in super::super) fn record_matches_active_settings_page(app: &App, id: &str, record: &Record) -> bool {
-    if !app.settings_open() {
+pub(in super::super) fn record_matches_active_settings_page(
+    host: &dyn PluginDormancyHost,
+    id: &str,
+    record: &Record,
+) -> bool {
+    if !host.query(HostQuery::SettingsOpen) {
         return false;
     }
-    let Some(page) = app.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).map(|st| &st.page) else {
-        return false;
-    };
+    let Some(page) = host.active_settings_page() else { return false };
     let pages = record.window.get("settings_pages").map(Vec::as_slice).unwrap_or(&[]);
     match page {
-        Page::Plugin(key) => pages.iter().any(|e| {
+        SettingsPage::Plugin(key) => pages.iter().any(|e| {
             e.spec.get("page").is_none_or(serde_json::Value::is_null)
-                && (e.key == key.as_str()
-                    || e.spec.get("id").and_then(serde_json::Value::as_str) == Some(key.as_str()))
+                && (e.key == key
+                    || e.spec.get("id").and_then(serde_json::Value::as_str) == Some(key))
         }),
-        Page::Servers => {
+        SettingsPage::Servers => {
             pages
                 .iter()
                 .any(|e| e.spec.get("page").and_then(serde_json::Value::as_str) == Some("servers"))
-                || (record.window.get("server_sources").is_some_and(|es| !es.is_empty()) && source_active(id))
+                || (record.window.get("server_sources").is_some_and(|es| !es.is_empty())
+                    && source_active(host, id))
         }
-        Page::Extensions => record.window.get("settings").is_some_and(|es| !es.is_empty()),
+        SettingsPage::Extensions => record.window.get("settings").is_some_and(|es| !es.is_empty()),
         other => {
             let page_id = other.id();
             pages
@@ -70,35 +78,37 @@ pub(in super::super) fn record_matches_active_settings_page(app: &App, id: &str,
 }
 
 /// Whether plugin `i` (`id`) is rendered by the currently visible Settings page.
-pub(super) fn shown_on_active_settings_page(app: &App, i: usize, id: &str) -> bool {
-    if !app.settings_open() {
+pub(super) fn shown_on_active_settings_page(
+    host: &dyn PluginDormancyHost,
+    i: usize,
+    id: &str,
+) -> bool {
+    if !host.query(HostQuery::SettingsOpen) {
         return false;
     }
-    let Some(page) = app.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).map(|st| &st.page) else {
-        return false;
-    };
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let contribs = plugins.list[i].half.contribs.borrow();
-    plugin_matches_settings_page(id, &contribs, page)
+    let Some(page) = host.active_settings_page() else { return false };
+    host.with_contribs(ContribsTarget::At(i), ReadMode::Untracked, &mut |contribs| {
+        plugin_matches_settings_page(host, id, contribs, page)
+    })
 }
 
 /// Contribution kinds adopted from `boot.later()` on first launches without cached records:
 /// includes `Setting` and `SettingsPage` so rail entries and Settings search stay complete.
-fn later_kinds_for_page(page: &Page) -> &'static [&'static str] {
+fn later_kinds_for_page(page: SettingsPage<'_>) -> &'static [&'static str] {
     match page {
-        Page::Shortcuts => &["Command", "Setting", "SettingsPage"],
-        Page::Servers => &["Setting", "SettingsPage", "ServerSource"],
+        SettingsPage::Shortcuts => &["Command", "Setting", "SettingsPage"],
+        SettingsPage::Servers => &["Setting", "SettingsPage", "ServerSource"],
         _ => &["Setting", "SettingsPage"],
     }
 }
 
-fn errored_matches_page(id: &str, page: &Page) -> bool {
-    let contribs = super::super::sources::contributions(id);
+fn errored_matches_page(host: &dyn PluginDormancyHost, id: &str, page: SettingsPage<'_>) -> bool {
+    let contribs = host.source_contributions(id);
     match page {
-        Page::General => id == "updater",
-        Page::Extensions => contribs.contains(&"Setting"),
-        Page::Servers => contribs.contains(&"ServerSource") && source_active(id),
-        Page::Plugin(key) => {
+        SettingsPage::General => id == "updater",
+        SettingsPage::Extensions => contribs.contains(&"Setting"),
+        SettingsPage::Servers => contribs.contains(&"ServerSource") && source_active(host, id),
+        SettingsPage::Plugin(key) => {
             contribs.contains(&"SettingsPage")
                 && (key == id || key.split('.').next() == Some(id))
         }
@@ -106,40 +116,44 @@ fn errored_matches_page(id: &str, page: &Page) -> bool {
     }
 }
 
-fn is_retryable_watchdog_plugin(plugins: &PluginHost, p: &Plugin, page: &Page) -> bool {
-    p.tier == Tier::Bundled
-        && !plugins.disabled.contains(&p.manifest.id)
-        && matches!(&p.life, Life::Errored { error, .. } if error.contains("watchdog"))
-        && errored_matches_page(&p.manifest.id, page)
-        && plugins.dormant.watchdog_retries.get(&p.manifest.id).copied().unwrap_or(0)
-            < MAX_WATCHDOG_RETRIES
+fn is_retryable_watchdog_plugin(
+    host: &dyn PluginDormancyHost,
+    index: usize,
+    page: SettingsPage<'_>,
+) -> bool {
+    let slot = host.plugin_slot(index, ReadMode::Untracked);
+    slot.tier == Tier::Bundled
+        && !host.query(HostQuery::IsDisabled(slot.id))
+        && slot.life == PluginLife::ErroredWatchdog
+        && errored_matches_page(host, slot.id, page)
+        && host.scalar(HostU64::WatchdogRetries(slot.id)) < u64::from(MAX_WATCHDOG_RETRIES)
 }
 
 /// Fast untracked check for whether the currently visible Settings page needs a dormant,
 /// queued, or watchdog-retryable built-in plugin woken before it can draw.
-pub(in super::super) fn has_shown_dormant_settings(app: &App) -> bool {
-    if !app.settings_open() || super::super::engine::is_failed(app) {
+pub(in super::super) fn has_shown_dormant_settings(host: &dyn PluginDormancyHost) -> bool {
+    if !host.query(HostQuery::SettingsOpen) || host.query(HostQuery::EngineFailed) {
         return false;
     }
-    let Some(page) = app.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).map(|st| &st.page) else {
-        return false;
-    };
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    if plugins.dormant.asleep.keys().any(|id| {
-        !super::super::dormant::debug_held(id)
-            && plugins
-                .half(id)
-                .is_some_and(|h| plugin_matches_settings_page(id, &h.contribs.borrow(), page))
+    let Some(page) = host.active_settings_page() else { return false };
+    if host.asleep(ReadMode::Untracked).keys().any(|id| {
+        !debug_held(id)
+            && host.with_contribs(ContribsTarget::ById(id), ReadMode::Untracked, &mut |c| {
+                plugin_matches_settings_page(host, id, c, page)
+            })
     }) {
         return true;
     }
-    if plugins.list.iter().any(|p| is_retryable_watchdog_plugin(plugins, p, page)) {
+    let count = host.scalar(HostU64::PluginCount(ReadMode::Untracked)) as usize;
+    if (0..count).any(|i| is_retryable_watchdog_plugin(host, i, page)) {
         return true;
     }
-    if crate::storage::is_ready() && !plugins.boot.later().is_empty() {
+    if host.query(HostQuery::StorageReady)
+        && host.scalar(HostU64::DeferredLen(ReadMode::Untracked)) > 0
+    {
         let kinds = later_kinds_for_page(page);
-        if plugins.boot.later().iter().any(|f| {
-            let contrib_kinds = super::super::sources::contributions(&f.manifest.id);
+        if host.any_deferred(ReadMode::Untracked, &mut |f| {
+            let contrib_kinds = host.source_contributions(f.id);
             f.tier != Tier::Bundled || kinds.iter().any(|k| contrib_kinds.contains(k))
         }) {
             return true;
@@ -152,48 +166,38 @@ pub(in super::super) fn has_shown_dormant_settings(app: &App) -> bool {
 /// Settings page (warm launches already have dormant records from `doze_owed`), wakes only
 /// dormant plugins contributing to the active page, and retries any matching bundled settings
 /// plugin killed by a startup watchdog.
-pub fn wake_settings(app: &mut App) -> bool {
-    super::super::boot::doze_owed(app);
-    let Some(active_page) = app
-        .kernel
-        .slots
-        .try_untracked(&crate::settings::SETTINGS_PAGES)
-        .map(|st| st.page.clone())
-    else {
+pub(in super::super) fn wake_settings(host: &mut dyn PluginDormancyHost) -> bool {
+    host.run(DormancyAction::DozeOwed);
+    let Some(active_page) = host.active_settings_page().map(SettingsPage::into_owned) else {
         return false;
     };
-    wake_settings_for_page(app, &active_page)
+    wake_settings_for_page(host, active_page.as_ref())
 }
 
-fn wake_settings_for_page(app: &mut App, page: &Page) -> bool {
-    let adopted = super::super::boot::adopt_later_kinds(app, later_kinds_for_page(page));
-    let woke = super::super::dormant::wake_owners_with_id(app, |id, c| {
-        plugin_matches_settings_page(id, c, page)
-    });
-    let retried = retry_timed_out_settings(app, page);
+fn wake_settings_for_page(host: &mut dyn PluginDormancyHost, page: SettingsPage<'_>) -> bool {
+    let adopted = host.run_bool(BoolAction::AdoptLaterKinds(later_kinds_for_page(page)));
+    let woke = wake_owners_with_id(host, &|ro, id, c| plugin_matches_settings_page(ro, id, c, page));
+    let retried = retry_timed_out_settings(host, page);
     adopted || woke || retried
 }
 
 /// Retries bundled settings plugins relevant to `page` that hit a transient startup watchdog
 /// timeout (at most once per launch), so a CPU burst during boot never permanently drops a
 /// built-in Settings section.
-fn retry_timed_out_settings(app: &mut App, page: &Page) -> bool {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let ids: Vec<(usize, String)> = plugins
-        .list
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| is_retryable_watchdog_plugin(plugins, p, page))
-        .map(|(i, p)| (i, p.manifest.id.clone()))
+fn retry_timed_out_settings(host: &mut dyn PluginDormancyHost, page: SettingsPage<'_>) -> bool {
+    let count = host.scalar(HostU64::PluginCount(ReadMode::Untracked)) as usize;
+    let ids: Vec<(usize, String)> = (0..count)
+        .filter(|&i| is_retryable_watchdog_plugin(host, i, page))
+        .map(|i| (i, host.plugin_slot(i, ReadMode::Untracked).id.to_owned()))
         .collect();
     let mut any = false;
     for (i, id) in ids {
-        let n = app.plugins.dormant.watchdog_retries.entry(id.clone()).or_insert(0);
+        let n = host.watchdog_retries_mut().entry(id.clone()).or_insert(0);
         *n += 1;
         eprintln!(
             "plugins: retrying {id} on Settings open after startup watchdog (attempt {n}/{MAX_WATCHDOG_RETRIES})"
         );
-        drive(app, i, LifeEvent::Load);
+        host.run(DormancyAction::Drive { index: i, event: LifeEvent::Load });
         any = true;
     }
     any
