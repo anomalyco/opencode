@@ -54,10 +54,17 @@ pub fn is_ended(why: &str) -> bool {
     [STOPPED, CANCELLED, LOST, NO_MIC].contains(&why)
 }
 
+/// Default global timeout for `Hex` requests (matches `start`, `stream`, `push`, and model
+/// lookup so hot calls share `Hex::agent`'s config without cloning a request-level `Config`).
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 pub struct Hex {
     base: String,
-    token: String,
+    /// Pre-formatted `Authorization` header value (`Bearer <token>`).
+    auth: String,
+    /// Shared HTTP agent (`Arc`-backed in `ureq`) so calls reuse pooled keep-alive connections.
+    agent: ureq::Agent,
     /// The name Hex shows for who is recording.
     source: String,
     /// What `start` says when this Hex can't record (`OUTDATED`).
@@ -103,13 +110,45 @@ impl Hex {
         let off = || NOT_RUNNING.to_owned();
         let v: Value = serde_json::from_slice(&std::fs::read(file).map_err(|_| off())?).map_err(|_| off())?;
         let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return Err(off()) };
-        Ok(Hex { base: format!("http://127.0.0.1:{port}"), token: token.to_owned(), source: source.to_owned(), outdated: OUTDATED.to_owned() })
+        let base = format!("http://127.0.0.1:{port}");
+        let agent = net_trust::build_agent(
+            net_trust::agent_config_for(&base)
+                .timeout_global(Some(DEFAULT_TIMEOUT))
+                .http_status_as_error(false)
+                .build(),
+        );
+        Ok(Hex { base, auth: format!("Bearer {token}"), agent, source: source.to_owned(), outdated: OUTDATED.to_owned() })
+    }
+
+    /// Applies `wait` as the request's global timeout, skipping the per-request `Config` clone
+    /// when it already matches the agent's [`DEFAULT_TIMEOUT`].
+    #[inline]
+    pub(crate) fn with_timeout<B>(req: ureq::RequestBuilder<B>, wait: Duration) -> ureq::RequestBuilder<B> {
+        if wait == DEFAULT_TIMEOUT {
+            req
+        } else {
+            req.config().timeout_global(Some(wait)).build()
+        }
+    }
+
+    /// Clears the agent's global timeout for long-lived SSE reads while keeping a connect timeout.
+    #[inline]
+    pub(crate) fn with_connect_timeout<B>(req: ureq::RequestBuilder<B>, wait: Duration) -> ureq::RequestBuilder<B> {
+        let cfg = req.config().timeout_global(None);
+        // `ureq-web` lets the browser own connect timeouts and omits `timeout_connect` on `RequestConfig`.
+        #[cfg(not(target_arch = "wasm32"))]
+        let cfg = cfg.timeout_connect(Some(wait));
+        #[cfg(target_arch = "wasm32")]
+        let _ = wait;
+        cfg.build()
     }
 
     /// One request; a reply Hex refused comes back as its code.
     fn call(&self, path: &str, owner: Option<&str>, body: Option<Value>, wait: Duration) -> Result<Value, String> {
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(wait)).http_status_as_error(false).build());
-        let mut req = agent.post(format!("{}{path}", self.base)).header("Authorization", &format!("Bearer {}", self.token));
+        let mut req = Self::with_timeout(
+            self.agent.post(format!("{}{path}", self.base)).header("Authorization", &self.auth),
+            wait,
+        );
         if body.is_some() {
             req = req.header("Content-Type", "application/json");
         }
@@ -142,8 +181,12 @@ impl Hex {
 
     /// What this Hex offers; None when it doesn't answer (it quit, or it's too old to say).
     pub fn capabilities(&self) -> Option<Capabilities> {
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false).build());
-        let mut resp = agent.get(format!("{}/capabilities", self.base)).header("Authorization", &format!("Bearer {}", self.token)).call().ok()?;
+        let mut resp = Self::with_timeout(
+            self.agent.get(format!("{}/capabilities", self.base)).header("Authorization", &self.auth),
+            Duration::from_secs(5),
+        )
+        .call()
+        .ok()?;
         if resp.status().as_u16() >= 400 {
             return None;
         }
@@ -156,7 +199,7 @@ impl Hex {
     /// start yet has its listener off or still loading its model, rather than being too old.
     pub fn start(&self, records: bool) -> Result<Capture, String> {
         let body = json!({ "source": self.source, "partials": true });
-        let v = self.call("/dictations", None, Some(body), Duration::from_secs(10)).map_err(|code| match code.as_str() {
+        let v = self.call("/dictations", None, Some(body), DEFAULT_TIMEOUT).map_err(|code| match code.as_str() {
             "dictation-busy" => BUSY.to_owned(),
             "service-capture-unavailable" | "service-capture-busy" if records => NO_ENGINE.to_owned(),
             // An older Hex has the API but no capture behind it, or no `/dictations` at all.
@@ -179,18 +222,24 @@ impl Hex {
     /// Transcribes a kept recording with the first model Hex has ready.
     pub fn transcribe(&self, wav: &Path) -> Result<String, String> {
         let bytes = whole(std::fs::read(wav).map_err(|_| "the recording is gone".to_owned())?);
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build());
-        let mut resp = agent.get(format!("{}/models", self.base)).header("Authorization", &format!("Bearer {}", self.token)).call().map_err(|_| NOT_RUNNING.to_owned())?;
+        let mut resp = Self::with_timeout(
+            self.agent.get(format!("{}/models", self.base)).header("Authorization", &self.auth),
+            DEFAULT_TIMEOUT,
+        )
+        .call()
+        .map_err(|_| NOT_RUNNING.to_owned())?;
         let models: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
         let ready: Vec<&str> = models.as_array().into_iter().flatten().filter(|m| m["installed"] == true && m["verified"] == true).filter_map(|m| m["id"].as_str()).collect();
         let model = ready.iter().find(|id| id.contains("parakeet")).or(ready.first()).ok_or("Hex has no model ready")?;
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_global(Some(Duration::from_secs(130))).http_status_as_error(false).build());
-        let mut resp = agent
-            .post(format!("{}/transcriptions?model={model}", self.base))
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("Content-Type", "audio/wav")
-            .send(&bytes[..])
-            .map_err(|_| NOT_RUNNING.to_owned())?;
+        let mut resp = Self::with_timeout(
+            self.agent
+                .post(format!("{}/transcriptions?model={model}", self.base))
+                .header("Authorization", &self.auth)
+                .header("Content-Type", "audio/wav"),
+            Duration::from_secs(130),
+        )
+        .send(&bytes[..])
+        .map_err(|_| NOT_RUNNING.to_owned())?;
         let status = resp.status().as_u16();
         let v: Value = serde_json::from_str(&resp.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
         if status >= 400 {
@@ -213,13 +262,15 @@ impl Hex {
     /// `tentative`, which may), until the capture ends. Hex sends them while its model streams
     /// (on a GPU); `finish` has the transcript either way. Read them on their own thread.
     pub fn partials(&self, c: &Capture) -> Result<impl Iterator<Item = (String, String)> + Send + 'static, String> {
-        let agent = net_trust::build_agent(net_trust::agent_config_for(&self.base).timeout_connect(Some(Duration::from_secs(5))).http_status_as_error(false).build());
-        let resp = agent
-            .get(format!("{}/dictations/{}/partials", self.base, c.id))
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("x-hex-dictation-token", &c.owner)
-            .call()
-            .map_err(|_| NOT_RUNNING.to_owned())?;
+        let resp = Self::with_connect_timeout(
+            self.agent
+                .get(format!("{}/dictations/{}/partials", self.base, c.id))
+                .header("Authorization", &self.auth)
+                .header("x-hex-dictation-token", &c.owner),
+            Duration::from_secs(5),
+        )
+        .call()
+        .map_err(|_| NOT_RUNNING.to_owned())?;
         if resp.status().as_u16() >= 400 {
             return Err(format!("partials refused: {}", resp.status().as_u16()));
         }

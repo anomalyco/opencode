@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Hex, NOT_RUNNING};
+use crate::{DEFAULT_TIMEOUT, Hex, NOT_RUNNING};
 
 /// The rate every stream's samples are in.
 pub const STREAM_RATE: u32 = 16_000;
@@ -30,6 +30,8 @@ const MAX_LINE_BUF_CAP: usize = 4096;
 pub struct Stream {
     pub id: u64,
     owner: String,
+    /// Pre-formatted `POST /streams/{id}/audio` URL for this stream.
+    audio_url: String,
     /// The model and language Hex transcribes with: dictation's.
     pub model: String,
     pub language: String,
@@ -177,16 +179,25 @@ impl Hex {
         body: &[u8],
         wait: Duration,
     ) -> Result<Value, String> {
-        let agent = net_trust::build_agent(
-            net_trust::agent_config_for(&self.base)
-                .timeout_global(Some(wait))
-                .http_status_as_error(false)
-                .build(),
+        let url = format!("{}{path}", self.base);
+        self.stream_call_url(&url, s, kind, body, wait)
+    }
+
+    fn stream_call_url(
+        &self,
+        url: &str,
+        s: Option<&Stream>,
+        kind: &str,
+        body: &[u8],
+        wait: Duration,
+    ) -> Result<Value, String> {
+        let mut req = Self::with_timeout(
+            self.agent
+                .post(url)
+                .header("Authorization", &self.auth)
+                .header("Content-Type", kind),
+            wait,
         );
-        let mut req = agent
-            .post(format!("{}{path}", self.base))
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("Content-Type", kind);
         if let Some(s) = s {
             req = req.header("x-hex-stream-token", &s.owner);
         }
@@ -209,7 +220,7 @@ impl Hex {
                 None,
                 "application/json",
                 body.as_bytes(),
-                Duration::from_secs(10),
+                DEFAULT_TIMEOUT,
             )
             .map_err(|code| match code.as_str() {
                 "stream-busy" => STREAM_BUSY.to_owned(),
@@ -225,6 +236,7 @@ impl Hex {
             (Some(id), Some(owner)) => Ok(Stream {
                 id,
                 owner: owner.to_owned(),
+                audio_url: format!("{}/streams/{id}/audio", self.base),
                 model: text("model"),
                 language: text("language"),
                 partials: v["partials"] == true,
@@ -236,15 +248,30 @@ impl Hex {
     /// Sends recorded samples (mono, 16 kHz, -1 to 1) and keeps the stream alive. Fails with
     /// Hex's code: [`BACKLOG_FULL`] means push the same samples again shortly.
     pub fn push(&self, s: &Stream, samples: &[f32]) -> Result<(), String> {
+        let mut bytes = Vec::new();
+        self.push_with_buf(s, samples, &mut bytes)
+    }
+
+    /// [`Self::push`] reusing a caller-owned byte buffer across chunks and calls.
+    pub(crate) fn push_with_buf(
+        &self,
+        s: &Stream,
+        samples: &[f32],
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), String> {
+        bytes.clear();
+        bytes.reserve(samples.len().min(MAX_PUSH_SAMPLES) * 4);
         for piece in samples.chunks(MAX_PUSH_SAMPLES) {
-            let mut bytes: Vec<u8> = Vec::with_capacity(piece.len() * 4);
-            bytes.extend(piece.iter().flat_map(|f| f.to_le_bytes()));
-            self.stream_call(
-                &format!("/streams/{}/audio", s.id),
+            bytes.clear();
+            for &sample in piece {
+                bytes.extend_from_slice(&sample.to_le_bytes());
+            }
+            self.stream_call_url(
+                &s.audio_url,
                 Some(s),
                 "application/octet-stream",
-                &bytes,
-                Duration::from_secs(10),
+                bytes.as_slice(),
+                DEFAULT_TIMEOUT,
             )?;
         }
         Ok(())
@@ -264,18 +291,15 @@ impl Hex {
 
     /// The stream's events, from its start until it ends. Read them on their own thread.
     pub fn stream_events(&self, s: &Stream) -> Result<StreamEvents, String> {
-        let agent = net_trust::build_agent(
-            net_trust::agent_config_for(&self.base)
-                .timeout_connect(Some(Duration::from_secs(5)))
-                .http_status_as_error(false)
-                .build(),
-        );
-        let resp = agent
-            .get(format!("{}/streams/{}/events", self.base, s.id))
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("x-hex-stream-token", &s.owner)
-            .call()
-            .map_err(|_| NOT_RUNNING.to_owned())?;
+        let resp = Self::with_connect_timeout(
+            self.agent
+                .get(format!("{}/streams/{}/events", self.base, s.id))
+                .header("Authorization", &self.auth)
+                .header("x-hex-stream-token", &s.owner),
+            Duration::from_secs(5),
+        )
+        .call()
+        .map_err(|_| NOT_RUNNING.to_owned())?;
         if resp.status().as_u16() >= 400 {
             return Err(format!("events refused: {}", resp.status().as_u16()));
         }

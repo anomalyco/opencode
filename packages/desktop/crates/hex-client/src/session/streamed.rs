@@ -16,6 +16,8 @@ const PUSH_EVERY: Duration = Duration::from_millis(100);
 const WARM_UP: Duration = Duration::from_secs(30);
 /// A quiet stream's heartbeat; Hex ends one that hears nothing for 10 s.
 const BEAT: Duration = Duration::from_secs(3);
+/// Retained capacity cap for `Feed::scratch` (16 KiB ≈ 250 ms at 16 kHz mono f32).
+const MAX_SCRATCH_BYTES: usize = 16 * 1024;
 
 pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, heard: &mut dyn FnMut(Heard)) {
     let mic = match Mic::open() {
@@ -29,7 +31,7 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, heard: &mut dy
     };
     let events = follow(hex, &stream);
     heard(Heard::Ready);
-    let mut feed = Feed { pending: Vec::new(), beat: Instant::now() };
+    let mut feed = Feed { pending: Vec::new(), scratch: Vec::new(), beat: Instant::now() };
     let mut live = Live::default();
     loop {
         match cmds.recv_timeout(PUSH_EVERY) {
@@ -88,6 +90,7 @@ fn follow(hex: &Hex, stream: &Stream) -> Receiver<StreamEvent> {
 /// Recorded samples not yet with Hex, and when Hex last heard from the app.
 struct Feed {
     pending: Vec<f32>,
+    scratch: Vec<u8>,
     beat: Instant,
 }
 
@@ -101,7 +104,12 @@ impl Feed {
             }
             hex.stream_heartbeat(stream)
         } else {
-            hex.push(stream, &self.pending)
+            let res = hex.push_with_buf(stream, &self.pending, &mut self.scratch);
+            self.scratch.clear();
+            if self.scratch.capacity() > MAX_SCRATCH_BYTES {
+                self.scratch.shrink_to(MAX_SCRATCH_BYTES);
+            }
+            res
         };
         match sent {
             Ok(()) => {
