@@ -1,6 +1,7 @@
 //! Plugin discovery, staged startup (first screen before first frame, dormant records, and
 //! one-per-turn deferred loading), plugin folder scanning, and tier adoption.
 
+mod deferred;
 mod later;
 #[cfg(target_arch = "wasm32")]
 mod page_later;
@@ -20,6 +21,11 @@ pub(in crate::plugin_host) use later::{
 #[cfg(target_arch = "wasm32")]
 pub(super) use later::merge_fresh_dormant_records;
 pub(super) use later::{adopt_asked_later, adopt_later_for_session, has_ready_asked};
+#[cfg(not(target_arch = "wasm32"))]
+use deferred::{TurnCommit, run_later_slice};
+use deferred::spawn_read_folders;
+#[cfg(target_arch = "wasm32")]
+use deferred::start_one_later;
 use later::visible_session_tab_plugins;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use page_later::PageLater;
@@ -30,7 +36,7 @@ use rune::{Tx, Waker};
 use super::{app_half, dormant, first_screen, plugin, sources};
 use crate::App;
 use crate::plugin_host::{
-    Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
+    Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores,
 };
 
 /// Starts a single built-in plugin synchronously on `app` when not yet running (used by
@@ -191,7 +197,7 @@ pub(super) fn save_record(app: &App, id: &str, then: Option<SaveRecordCallback>)
 }
 
 /// Starts the plugins waiting for their values: one read for all of them on the storage thread,
-/// then one per turn ([`start_one_later`]).
+/// then within a bounded per-turn slice ([`deferred`]).
 fn start_later(app: &mut App) {
     // Hydrate non-bundled plugins unconditionally (`plugin.schema.json:116`); for bundled plugins,
     // skip store-less/lazy namespaces unless a restored session holds an open `terminal:*` tab.
@@ -253,7 +259,9 @@ fn start_later(app: &mut App) {
         #[cfg(target_arch = "wasm32")]
         schedule_page_later(app, page_later::PAGE_LATER_AFTER);
         #[cfg(not(target_arch = "wasm32"))]
-        start_one_later(app, tx);
+        if run_later_slice(app, tx) == TurnCommit::Visible {
+            tx.instant();
+        }
     });
 }
 
@@ -366,120 +374,6 @@ pub(super) fn start_deferred_app_half(app: &App, found: &sources::Found, entry: 
     }
 }
 
-/// Advances deferred post-first-frame boot by one piece: starts the front plugin's `app_half`
-/// first when needed, otherwise pops and adopts the front plugin (putting newly-recorded bundled
-/// built-ins straight to sleep and persisting partial records immediately on `wasm32`).
-fn step_one_later(app: &mut App, tx: &mut Tx) {
-    let Some(first) = app.plugins.boot.later().first() else { return };
-    if let Some(entry) = first.manifest.app.as_deref()
-        && first.error.is_none()
-        && runs_here(&first.manifest)
-        && !app.plugins.disabled.contains(&first.manifest.id)
-        && first.manifest.id != "opencode"
-        && !(matches!(first.tier, Tier::User | Tier::Package) && sources::builtin_ids().any(|b| b == first.manifest.id.as_str()))
-        && Trust::at_launch(
-            first.tier.needs_trust(),
-            first.hash.as_deref().unwrap_or_default(),
-            app.plugins.trusted.get(&first.manifest.id),
-        )
-        .allows()
-        && !app_half::runs(&first.manifest.id)
-        && stores::answers_for(&first.manifest.id)
-        && (cfg!(not(all(target_arch = "wasm32", rune_wasm_split))) || super::engine::ready(app).is_some())
-    {
-        let entry = entry.to_owned();
-        first_screen::migrate_pairing_keep_screen_active(app, &first.manifest.id.clone());
-        let _ = super::engine::ensure_ready(app, Some(tx));
-        if let Some(first) = app.plugins.boot.later().first() {
-            start_deferred_app_half(app, first, &entry);
-        }
-        tx.instant();
-        return;
-    }
-    let Some(found) = app.plugins.boot.pop_front_later() else { return };
-    let (id, bundled) = (found.manifest.id.clone(), sources::supports_dormancy(found.tier));
-    adopt(app, vec![found]);
-    if bundled {
-        #[cfg(target_arch = "wasm32")]
-        if app.plugins.find(&id).is_some_and(|i| matches!(app.plugins.list[i].life, Life::Loading)) {
-            app.plugins.sleep_after_record.insert(id);
-            tx.instant();
-            return;
-        }
-        super::dormant_sweep::sleep_recorded(app, &id);
-        #[cfg(target_arch = "wasm32")]
-        dormant::save(app);
-    }
-    tx.instant();
-}
-
-/// Starts the next built-in the first screen didn't show, pacing one step per quiet timer turn on
-/// `wasm32` through [`page_later::PageLater`] so browser input, paint, scrolling, and transcript
-/// loads are never stalled behind back-to-back JS VM boots.
-#[cfg(target_arch = "wasm32")]
-fn start_one_later(app: &mut App, tx: &mut Tx, token: u64) {
-    if super::engine::is_failed(app) {
-        let _ = rune::Tracked::untracked(&app.plugins)
-            .page_later
-            .step(page_later::PageLaterEvent::Drained);
-        return;
-    }
-    let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
-    let defer = if has_more { page_later::defer_reason(app, tx) } else { page_later::DeferReason::None };
-    let effect = rune::Tracked::untracked(&app.plugins).page_later.step(
-        page_later::PageLaterEvent::TimerFired { token, has_more, defer },
-    );
-    match effect {
-        page_later::PageLaterEffect::None => {}
-        page_later::PageLaterEffect::ArmTimer { token, after } => spawn_page_later(app, token, after),
-        page_later::PageLaterEffect::RunStep => {
-            step_one_later(app, tx);
-            let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
-            if let page_later::PageLaterEffect::ArmTimer { token, after } =
-                rune::Tracked::untracked(&app.plugins)
-                    .page_later
-                    .step(page_later::PageLaterEvent::StepFinished { has_more })
-            {
-                spawn_page_later(app, token, after);
-            }
-        }
-    }
-}
-
-/// Starts the next built-in the first screen didn't show, and queues the one after for the next turn.
-#[cfg(not(target_arch = "wasm32"))]
-fn start_one_later(app: &mut App, tx: &mut Tx) {
-    if app.plugins.boot.later().is_empty() {
-        return;
-    }
-    // The user's input waiting for this frame goes first: the start waits a turn, so the
-    // input's frame comes without it.
-    if tx.input_waiting() {
-        app.later(Box::new(start_one_later));
-        return;
-    }
-    step_one_later(app, tx);
-    if !app.plugins.boot.later().is_empty() {
-        app.later(Box::new(start_one_later));
-    } else {
-        super::poll_state::mark_dirty(app);
-        crate::purge_free_pages_soft();
-    }
-}
-
-fn spawn_read_folders(app: &mut App) {
-    let deliver = app.deliverer();
-    tasks::run(move || {
-        let found = sources::folders();
-        deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-            adopt(app, found);
-            folders_read(app);
-            app.plugins.boot.step(BootEvent::FoldersLoaded);
-            super::poll_state::mark_dirty(app);
-            tx.instant();
-        }));
-    });
-}
 
 /// Explicit per-slot compilation state for [`adopt_pipelined`], avoiding nested `Option`s and
 /// ensuring every slot terminates in either `Ready` or `Failed` so the UI thread can never hang.
