@@ -74,6 +74,21 @@ pub struct ReviewFileMeta {
     pub listed: usize,
 }
 
+/// One reference root a review fetch asks: its display name (unique against the main root)
+/// and the directory the server reads its diffs in.
+#[derive(Clone, Debug)]
+pub struct RefTarget {
+    pub name: String,
+    pub directory: String,
+}
+
+/// How a reference root's diff fetch went (a failed reference never fails the main root).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefFetchState {
+    Ready { count: usize },
+    Failed { why: String },
+}
+
 pub struct ReviewFetchSpec {
     pub session_id: String,
     pub directory: String,
@@ -81,6 +96,9 @@ pub struct ReviewFetchSpec {
     /// the parsed change list before the tree, list and full payloads are built, so tree paths,
     /// docs, focus and narrow anchors all agree). `None` keeps the bare main-root paths.
     pub prefix: Option<String>,
+    /// Reference roots fetched alongside the main root (Git/Branch modes; empty in Turn) and
+    /// merged into the same parsed change list under their `@<name>/` prefixes.
+    pub refs: Vec<RefTarget>,
     pub mode: ChangeMode,
     pub revision: u64,
     pub diff_mode: DiffMode,
@@ -142,6 +160,8 @@ pub struct FetchedDiffs {
     pub branch_current: Option<String>,
     pub branch_default: Option<String>,
     pub no_git: bool,
+    /// Each reference root's outcome, in the spec's `refs` order.
+    pub refs: Vec<(String, RefFetchState)>,
 }
 
 /// The counted rows and the previewable files are different sets: Git returns one `dir/` row
@@ -302,8 +322,17 @@ pub fn build_change_tree(
     for id in collapsed {
         tree.set_expanded(id, false);
     }
-    // Root folders are `@<root>` paths in a multi-root review: show the bare root name while
-    // the node id keeps the `@` path for tree operations (expand, select, focus).
+    name_roots(&mut tree);
+    if let Some(first) = metas.first() {
+        tree.select(&first.path);
+    }
+    tree
+}
+
+/// Shows root folder rows (`@<root>` ids) by their bare root name; the node id keeps the `@`
+/// path for tree operations (expand, select, focus). Call after `insert_folder_nodes` too, which
+/// adds folder-only roots (`@consul` placeholder rows) that the metas never created.
+pub fn name_roots(tree: &mut TreeModel<FileNode<Arc<ReviewFileMeta>>>) {
     let roots: Vec<String> = tree.children(None).filter(|id| id.starts_with('@')).map(str::to_owned).collect();
     for id in roots {
         let name = id.trim_start_matches('@').to_owned();
@@ -311,10 +340,49 @@ pub fn build_change_tree(
             node.name = name;
         }
     }
-    if let Some(first) = metas.first() {
-        tree.select(&first.path);
+}
+
+/// Prefixes every path of `parsed` (metas, diff file sides, untracked folder placeholders) with
+/// `@<prefix>/` through the kit format.
+fn prefix_change_list(parsed: &mut ChangeList, prefix: &str) {
+    let join = |path: &str| opencode_kit::references::format_reference_path(prefix, path);
+    for meta in &mut parsed.meta {
+        meta.path = join(&meta.path);
     }
-    tree
+    for file in &mut parsed.files {
+        if let Some(path) = &file.old_path {
+            file.old_path = Some(join(path));
+        }
+        if let Some(path) = &file.new_path {
+            file.new_path = Some(join(path));
+        }
+    }
+    for folder in &mut parsed.folders {
+        *folder = join(folder);
+    }
+}
+
+/// Appends `other`'s already-prefixed `ChangeList` after `main`'s: metas re-indexed so their
+/// `listed` order follows the main root's, files and folder placeholders appended, counts summed.
+fn merge_change_list(main: &mut ChangeList, mut other: ChangeList) {
+    let base = main.meta.iter().map(|m| m.listed).max().map_or(0, |m| m + 1);
+    for (index, mut meta) in other.meta.drain(..).enumerate() {
+        meta.listed = base + index;
+        main.meta.push(meta);
+    }
+    main.files.append(&mut other.files);
+    main.folders.append(&mut other.folders);
+    main.count += other.count;
+}
+
+/// Reads one review change list (main root or a reference root) at `url` in `scope`.
+async fn fetch_change_list(server: &Server, url: &str, scope: ReviewFetchScope) -> Result<ChangeList, WireError> {
+    match scope {
+        ReviewFetchScope::SummaryOnly => {
+            server.get_json_within_with(url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes_summary_only).await
+        }
+        ReviewFetchScope::Full => server.get_json_within_with(url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes).await,
+    }
 }
 
 /// Inserts untracked folder placeholders into `tree` and re-sorts folders before sibling files.
@@ -475,42 +543,48 @@ pub async fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> Fet
 }
 
 async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> FetchedDiffs {
-    let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(&spec.directory));
     let ctx = match scope {
         ReviewFetchScope::SummaryOnly => 0,
         ReviewFetchScope::Full => FULL_DIFF_CONTEXT,
     };
-    let url = match spec.mode {
-        ChangeMode::Turn => format!("/api/session/{}/diff?context={ctx}", encode_uri_component(&spec.session_id)),
-        ChangeMode::Branch => format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders&context={ctx}"),
-        ChangeMode::Git => format!("/api/vcs/diff?{loc}&mode=working&untracked=folders&context={ctx}"),
-    };
-    let raw_diff = match scope {
-        ReviewFetchScope::SummaryOnly => {
-            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes_summary_only).await
-        }
-        ReviewFetchScope::Full => {
-            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes).await
+    let diff_url = |directory: &str| {
+        let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(directory));
+        match spec.mode {
+            ChangeMode::Turn => format!("/api/session/{}/diff?context={ctx}", encode_uri_component(&spec.session_id)),
+            ChangeMode::Branch => format!("/api/vcs/diff?{loc}&mode=branch&untracked=folders&context={ctx}"),
+            ChangeMode::Git => format!("/api/vcs/diff?{loc}&mode=working&untracked=folders&context={ctx}"),
         }
     };
+    let raw_diff = fetch_change_list(server, &diff_url(&spec.directory), scope).await;
+    // Reference roots: each is read in the same mode and scope and merged under its `@name/`
+    // prefix; a failed reference records its own state and never fails the main root.
+    let mut ref_lists = Vec::with_capacity(spec.refs.len());
+    let mut ref_states = Vec::with_capacity(spec.refs.len());
+    for target in &spec.refs {
+        match fetch_change_list(server, &diff_url(&target.directory), scope).await {
+            Ok(parsed) => {
+                let count = parsed.count;
+                // A reference root with no changes to show stays out of the diff tree: this is
+                // the changes view, and an empty root is noise (the main root is always shown).
+                if !parsed.meta.is_empty() || !parsed.folders.is_empty() {
+                    ref_lists.push((target.name.clone(), parsed));
+                }
+                ref_states.push((target.name.clone(), RefFetchState::Ready { count }));
+            }
+            Err(error) => {
+                let why = error.message().unwrap_or("failed").to_owned();
+                ref_states.push((target.name.clone(), RefFetchState::Failed { why }));
+            }
+        }
+    }
 
     let changes = raw_diff.map(|mut parsed| {
         if let Some(prefix) = &spec.prefix {
-            let join = |path: &str| opencode_kit::references::format_reference_path(prefix, path);
-            for meta in &mut parsed.meta {
-                meta.path = join(&meta.path);
-            }
-            for file in &mut parsed.files {
-                if let Some(path) = &file.old_path {
-                    file.old_path = Some(join(path));
-                }
-                if let Some(path) = &file.new_path {
-                    file.new_path = Some(join(path));
-                }
-            }
-            for folder in &mut parsed.folders {
-                *folder = join(folder);
-            }
+            prefix_change_list(&mut parsed, prefix);
+        }
+        for (name, mut ref_parsed) in ref_lists {
+            prefix_change_list(&mut ref_parsed, &name);
+            merge_change_list(&mut parsed, ref_parsed);
         }
         let meta: Vec<Arc<ReviewFileMeta>> = parsed.meta.into_iter().map(Arc::new).collect();
         let mut by_server: Vec<_> = meta.iter().collect();
@@ -518,6 +592,16 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         let listed: Vec<String> = by_server.into_iter().map(|m| m.path.clone()).collect();
         let mut tree = build_change_tree(&meta, &spec.collapsed);
         insert_folder_nodes(&mut tree, parsed.folders.iter().map(String::as_str));
+        name_roots(&mut tree);
+        // The main root's folder is always shown, even with no changes, so a multi-root tree
+        // keeps its anchor when only the references differ.
+        if let Some(prefix) = &spec.prefix {
+            let root_id = format!("@{prefix}");
+            if tree.get(&root_id).is_none() {
+                insert_folder_nodes(&mut tree, [root_id.as_str()]);
+                name_roots(&mut tree);
+            }
+        }
         let active_path = spec
             .active_path
             .filter(|p| tree.get(p).is_some_and(|n| !n.dir))
@@ -587,6 +671,7 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         branch_current: None,
         branch_default: None,
         no_git: false,
+        refs: ref_states,
     }
 }
 
