@@ -1,4 +1,5 @@
 use rune::Tx;
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::pickers::PickerHost as _;
@@ -17,39 +18,39 @@ pub(crate) enum NavSurface {
 }
 
 impl App {
-    fn has_stale_tab_titles(&self, here: &opencode_kit::servers::ServerKey) -> bool {
+    /// Syncs cached title and directory on active-server session tabs without bumping
+    /// `Tracked::version(&self.tabs)` when nothing changed. Returns `true` if any tab changed.
+    fn sync_tab_titles(&mut self) -> bool {
+        let here = crate::servers::runtime::active(self);
         let sessions = rune::Tracked::untracked(&self.sessions);
-        !sessions.is_empty()
-            && rune::Tracked::untracked(&self.tabs)
-                .iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == *here)
-                .any(|t| {
-                    sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()).is_some_and(|s| {
-                        &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str()
-                    })
-                })
+        let tabs = rune::Tracked::untracked(&self.tabs);
+        if sessions.is_empty() || !tabs.iter().any(|t| t.kind == TabKind::Session && t.server == *here) { return false; }
+        // Forward insert keeps the last match, matching `sessions.iter().rev().find(...)`.
+        let mut by_id = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+        for s in sessions { by_id.insert(s.id.as_str(), s); }
+        let stale = tabs.iter().filter(|t| t.kind == TabKind::Session && t.server == *here).any(|t| {
+            by_id.get(t.id.as_str()).is_some_and(|&s| &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str())
+        });
+        if !stale { return false; }
+        let here = here.clone();
+        for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
+            if let Some(&s) = by_id.get(t.id.as_str()) {
+                let title: &str = &s.title;
+                let dir = s.directory.as_str();
+                if t.title.as_str() != title { title.clone_into(&mut t.title); }
+                if t.directory.as_str() != dir { dir.clone_into(&mut t.directory); }
+            }
+        }
+        true
     }
 
     pub(crate) fn save_tabs(&mut self) {
-        // Keep titles fresh for sessions outside the loaded list next launch without bumping
-        // `Tracked::version(&self.tabs)` when nothing actually changed.
-        let here = crate::servers::runtime::active(self);
-        if self.has_stale_tab_titles(here) {
-            let here = here.clone();
-            let sessions = rune::Tracked::untracked(&self.sessions);
-            for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
-                if let Some(s) = sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()) {
-                    let title: &str = &s.title;
-                    let dir = s.directory.as_str();
-                    if t.title.as_str() != title {
-                        title.clone_into(&mut t.title);
-                    }
-                    if t.directory.as_str() != dir {
-                        dir.clone_into(&mut t.directory);
-                    }
-                }
-            }
-        }
+        // Keep titles fresh for sessions outside the loaded list next launch.
+        self.sync_tab_titles();
+        self.persist_tabs();
+    }
+
+    fn persist_tabs(&self) {
         if self.persists() {
             // The mixed list and what `tabs.info` keeps of each, as Desktop's window file has them.
             let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = crate::session_menu::tabs_with_pending_deletes(self)
@@ -72,9 +73,8 @@ impl App {
     /// changed is saved again, so a launch that can't reach the server still names its tabs (it was
     /// saved only when the tabs themselves changed).
     pub(crate) fn note_tab_titles(&mut self) {
-        let here = crate::servers::runtime::active(self);
-        if self.has_stale_tab_titles(here) {
-            self.save_tabs();
+        if self.sync_tab_titles() {
+            self.persist_tabs();
         }
     }
 
