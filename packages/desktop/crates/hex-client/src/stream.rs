@@ -5,6 +5,7 @@
 //! while the user dictates. One stream runs at a time, and Hex ends one that gets neither audio
 //! nor a heartbeat for 10 s.
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
@@ -252,6 +253,25 @@ impl Hex {
         self.push_with_buf(s, samples, &mut bytes)
     }
 
+    /// Reuses `s.audio_url` when it matches this client's `base` and `s.id`; otherwise rebuilds
+    /// it from `self.base` so a `Stream` from another `Hex` connection (or with a mutated `id`)
+    /// never sends audio or `self.auth` to the wrong endpoint.
+    fn stream_audio_url<'a>(&self, s: &'a Stream) -> Cow<'a, str> {
+        let base = self.base.as_str();
+        let matches = s
+            .audio_url
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix("/streams/"))
+            .and_then(|rest| rest.strip_suffix("/audio"))
+            .and_then(|id| id.parse::<u64>().ok())
+            == Some(s.id);
+        if matches {
+            Cow::Borrowed(s.audio_url.as_str())
+        } else {
+            Cow::Owned(format!("{base}/streams/{}/audio", s.id))
+        }
+    }
+
     /// [`Self::push`] reusing a caller-owned byte buffer across chunks and calls.
     pub(crate) fn push_with_buf(
         &self,
@@ -260,6 +280,10 @@ impl Hex {
         bytes: &mut Vec<u8>,
     ) -> Result<(), String> {
         bytes.clear();
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let url = self.stream_audio_url(s);
         bytes.reserve(samples.len().min(MAX_PUSH_SAMPLES) * 4);
         for piece in samples.chunks(MAX_PUSH_SAMPLES) {
             bytes.clear();
@@ -267,7 +291,7 @@ impl Hex {
                 bytes.extend_from_slice(&sample.to_le_bytes());
             }
             self.stream_call_url(
-                &s.audio_url,
+                &url,
                 Some(s),
                 "application/octet-stream",
                 bytes.as_slice(),
