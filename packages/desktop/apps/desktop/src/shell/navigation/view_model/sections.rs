@@ -42,7 +42,9 @@ pub(super) fn finish(
                     Status::Approval | Status::Question => {}
                 }
             }
-            // A collapsed section keeps only the selected row.
+            // A collapsed section keeps only the selected row, except the Running tray, which folds
+            // away entirely.
+            let keep_selected = item.kind != super::SectionKind::Working;
             let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
             let mut hidden_mark = None;
             let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
@@ -52,7 +54,7 @@ pub(super) fn finish(
                     rows.push(make_session_row(e));
                     continue;
                 }
-                if selected_key == Some(ses.key.as_ref()) {
+                if keep_selected && selected_key == Some(ses.key.as_ref()) {
                     e.subagents = None;
                     e.more.clear();
                     rows.push(make_session_row(e));

@@ -30,12 +30,33 @@ pub(crate) fn busy_scene(s: &mut App) {
     }
 }
 
-/// Shows the scene in Tabs at the side rather than Desktop's default top tabs.
+/// Shows the scene in side tabs (the Sidebar sorted by Manual) rather than Desktop's default top tabs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn side_tabs(s: &mut App) {
-    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
-    s.settings.new_navigation.tab_position = crate::settings::new_navigation::TabPosition::Side;
+    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+    s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Manual;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
+}
+
+/// Pins two of the fixture's sessions.
+#[cfg(not(target_arch = "wasm32"))]
+fn pin_two(s: &mut App) {
+    let srv = crate::servers::runtime::active(s).clone();
+    for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {
+        crate::tabs::pins::update(s, |d| d.pin(crate::tabs::pins::PinRef::new(srv.clone(), id)));
+    }
+}
+
+/// The Recent sidebar under Group by Status, showing the given Show on row items.
+#[cfg(not(target_arch = "wasm32"))]
+fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
+    busy_scene(s);
+    side_tabs(s);
+    let nav = &mut s.settings.new_navigation;
+    nav.mode = crate::settings::new_navigation::NavMode::Sessions;
+    nav.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
+    nav.group_by = crate::settings::new_navigation::GroupBy::Status;
+    (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -159,6 +180,7 @@ rune_register::register!(SCENE_LIST: Scene = [
         side_tabs(s);
         s.fixture_run.fixture["scratch"] = "/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-f23716d1f6b6".into();
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+        s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
     }),
@@ -167,11 +189,33 @@ rune_register::register!(SCENE_LIST: Scene = [
         busy_scene(s);
         side_tabs(s);
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+        s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
         let srv = crate::servers::runtime::active(s).clone();
         for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {
             crate::tabs::pins::update(s, |d| d.pin(crate::tabs::pins::PinRef::new(srv.clone(), id)));
         }
     }),
+    ("sidebar-rows-none", |s| sidebar_rows(s, false, false, false)),
+    ("sidebar-recent-pinned", |s| {
+        sidebar_rows(s, false, false, false);
+        pin_two(s);
+    }),
+    ("sidebar-manual", |s| {
+        busy_scene(s);
+        side_tabs(s);
+    }),
+    ("sidebar-manual-pinned", |s| {
+        busy_scene(s);
+        side_tabs(s);
+        pin_two(s);
+    }),
+    ("sidebar-rows-time", |s| sidebar_rows(s, true, false, false)),
+    ("sidebar-rows-project", |s| sidebar_rows(s, false, true, false)),
+    ("sidebar-rows-server", |s| sidebar_rows(s, false, false, true)),
+    ("sidebar-rows-time-project", |s| sidebar_rows(s, true, true, false)),
+    ("sidebar-rows-time-server", |s| sidebar_rows(s, true, false, true)),
+    ("sidebar-rows-project-server", |s| sidebar_rows(s, false, true, true)),
+    ("sidebar-rows-time-project-server", |s| sidebar_rows(s, true, true, true)),
     // Running turn with two active subagents so Working sits above the floating subagents pill.
     ("busy-subagents", |s| {
         busy_scene(s);

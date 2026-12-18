@@ -1,7 +1,8 @@
 //! List options menu for New navigation's Sessions sidebar
-//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`).
+//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`); sorted by Manual, only
+//! its Group by.
 
-use opencode_feature_settings::new_navigation::GroupBy;
+use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, toggle_row_action};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -12,7 +13,7 @@ use rune_theme_opencode::icons as ic;
 
 use crate::App;
 
-const ANCHOR: &str = "navigation-view";
+pub(super) const ANCHOR: &str = "navigation-view";
 
 // Close in packages/app/src/shell/navigation/sidebar.tsx hides the project until it's used
 // again. Offer the reverse here too: otherwise even the last project can disappear with no
@@ -62,27 +63,72 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
 
+/// The Sidebar sorted by Manual's menu: only Group by (none, or project).
+fn manual_menu(s: &App) -> Menu {
+    let current = s.settings.new_navigation.manual_group_by;
+    let group_by = ManualGroupBy::ALL.into_iter().fold(
+        Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
+        |m, g| m.item(Item::new(format!("navv:manualGroupBy:{}", g.name()), g.label()).radio(g == current)),
+    );
+    Menu::new(t!("navigation.view.title"))
+        .align(Align::End)
+        .min_width(220.0)
+        .gap(4.0)
+        .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
+}
+
 fn build_menu(s: &App) -> Menu {
+    if s.settings.new_navigation.manual_list() {
+        return manual_menu(s);
+    }
     let nav = &s.settings.new_navigation;
     let servers = crate::servers::registry::visible(s).len();
     let eff_group = nav.group_by.effective(servers);
+    let group_by = GroupBy::for_servers(servers).into_iter().fold(
+        Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
+        |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
+    );
+
+    let row = Menu::new(t!("rune.navigation.view.row"))
+        .min_width(160.0)
+        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time))
+        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
+        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)));
+
+    let actions = RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)))
+    });
 
     Menu::new(t!("navigation.view.title"))
         .align(Align::End)
         .min_width(220.0)
         .gap(4.0)
-        .item(Item::new("navv:toggle:groupStatus", t!("rune.navigation.groupByStatus")).checked(eff_group == GroupBy::Status))
-        .separator()
-        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project))
-        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server)))
+        .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
+        .submenu("navv:row", t!("rune.navigation.view.row"), row)
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions)
 }
 
 fn handle_pick(s: &mut App, picked: &str, _tx: &mut Tx) {
     let Some(rest) = picked.strip_prefix("navv:") else { return };
+    if let Some(v) = rest.strip_prefix("manualGroupBy:") {
+        let next = ManualGroupBy::parse(Some(v));
+        s.change_settings(|x| x.new_navigation.manual_group_by = next);
+        return;
+    }
+    if let Some(v) = rest.strip_prefix("groupBy:") {
+        let next = GroupBy::parse(Some(v));
+        s.change_settings(|x| x.new_navigation.group_by = next);
+        return;
+    }
+    if let Some(action) = rest.strip_prefix("action:").and_then(RowAction::parse) {
+        s.change_settings(|x| {
+            let on = !x.new_navigation.row_actions.contains(&action);
+            x.new_navigation.row_actions = toggle_row_action(&x.new_navigation.row_actions, action, on);
+        });
+        return;
+    }
     match rest {
-        "toggle:groupStatus" => s.change_settings(|x| {
-            x.new_navigation.group_by = if x.new_navigation.group_by == GroupBy::Status { GroupBy::None } else { GroupBy::Status };
-        }),
+        "toggle:time" => s.change_settings(|x| x.new_navigation.show_time = !x.new_navigation.show_time),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
         _ => {}
@@ -105,10 +151,12 @@ pub fn button(s: &App, p: &Pal) -> El {
         .fill(if open { p.pressed } else { Color::TRANSPARENT })
         .hover(if open { p.pressed } else { p.hover })
         .press(p.pressed)
+        // On a section header: the header doesn't light up too.
+        .hover_alone()
         .menu_button(ANCHOR, |s: &mut App, tx: &mut Tx| {
             let mut menu = build_menu(s);
             let mut targets = Vec::new();
-            if s.settings.new_navigation.group_by == GroupBy::Project {
+            if s.settings.new_navigation.recent_list() && s.settings.new_navigation.group_by == GroupBy::Project {
                 let projects = closed_projects(s, &mut targets);
                 if !projects.is_empty() {
                     menu = menu.separator().submenu("navv:open", t!("command.project.open"), projects);

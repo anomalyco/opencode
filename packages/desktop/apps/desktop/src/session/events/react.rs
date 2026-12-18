@@ -379,6 +379,9 @@ impl App {
             self.selected_landed(sid, selected);
         }
         changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
+        if done.info {
+            changed |= self.reconcile_child_tabs(tx.as_deref_mut());
+        }
         if ty == "session.moved" {
             // Re-selecting a restored folder leaves both directory and project unchanged.
             if let Some(directory) = data["location"]["directory"].as_str() {

@@ -4,7 +4,7 @@
 use opencode_kit::servers::ServerKey;
 use serde::Deserialize;
 
-use super::groups::nav_key;
+use super::nav_key;
 use super::model::SubagentView;
 use super::{state, state_mut};
 use crate::App;
@@ -46,8 +46,7 @@ fn remember(s: &mut App, key: String, view: SubagentView) -> bool {
 
 pub(crate) fn enabled(s: &App) -> bool {
     let settings = rune::Tracked::untracked(&s.settings);
-    settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
-        && settings.new_navigation.subagents
+    settings.new_navigation.recent_list() && settings.new_navigation.subagents
 }
 
 /// An empty list from the server retires a stale disclosure. A new child must
