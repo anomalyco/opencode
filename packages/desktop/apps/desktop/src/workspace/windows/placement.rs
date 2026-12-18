@@ -7,13 +7,14 @@
 //! then.
 
 #![cfg(not(target_arch = "wasm32"))]
+#![forbid(unsafe_code)]
 
 use rune::Display;
 use rune::WindowPlacement;
 #[cfg(target_os = "linux")]
 use rune::{NativeDisplayId, WindowGeometry};
 
-use super::store::Frame;
+use opencode_storage::WindowFrame as Frame;
 
 /// Desktop's window size, in points, when none was saved.
 const DEFAULT_SIZE: (f32, f32) = (1280.0, 800.0);
@@ -311,11 +312,11 @@ pub(super) fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &
 
 /// Applies an opening `frame` to `spec`. On Wayland, leaves `position` and `physical_size` unset
 /// so the logical `AppSpec::size` seeded by the caller is used directly.
-pub(super) fn apply_frame(
-    mut spec: rune::WindowSpec<crate::App>,
+pub(super) fn apply_frame<A>(
+    mut spec: rune::WindowSpec<A>,
     frame: Option<Frame>,
     wayland: bool,
-) -> rune::WindowSpec<crate::App> {
+) -> rune::WindowSpec<A> {
     if let Some(f) = frame {
         if !wayland {
             spec.options.position = f.x.zip(f.y);
@@ -456,7 +457,7 @@ pub(super) const PLACEMENT_SAVE_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7
 /// storage at drag frequency. Stationary windows remain in `Unsaved` or `Saved` with zero armed
 /// wakes and zero synchronous OS `placement()` queries.
 #[derive(Clone, Copy, Default, PartialEq)]
-pub(super) enum PlacementSave {
+pub enum PlacementSave {
     #[default]
     Unsaved,
     Saved(Frame),

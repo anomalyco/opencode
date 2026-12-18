@@ -8,6 +8,8 @@
 //! depends on native-only `url`, `opencode-kit`, and `opencode-servers` crates there) and leaves
 //! `opencode.window.browser.dat` untouched for other `?server=` targets or rollback.
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,7 +17,8 @@ use opencode_kit::servers::key::{Route, ServerKey, TabKey, base64_url_encode, no
 use opencode_servers::tabs::Tab;
 use serde_json::{Map, Value, json};
 
-use super::store::count_json_array;
+use super::host;
+use super::store_impl::count_json_array;
 
 const SETTINGS_NS: &str = "opencode.settings";
 const GLOBAL_NS: &str = "opencode.global.dat";
@@ -34,7 +37,7 @@ fn rows_have_closed(rows: &BTreeMap<String, Arc<str>>) -> bool {
 fn bounded_row<'a>(rows: &'a BTreeMap<String, Arc<str>>, key: &str, max_bytes: usize) -> Option<&'a str> {
     rows.get(key).map(Arc::as_ref).filter(|s| s.len() <= max_bytes)
 }
-fn mark_migrated(marker_key: &str) { crate::storage::set_json(SETTINGS_NS, marker_key, &Value::Bool(true)); }
+fn mark_migrated(marker_key: &str) { host::storage_set_json(SETTINGS_NS, marker_key, &Value::Bool(true)); }
 fn is_empty_json_object(raw: &str) -> bool {
     serde_json::from_str::<Value>(raw).ok().and_then(|v| v.as_object().map(Map::is_empty)).unwrap_or(false)
 }
@@ -91,7 +94,7 @@ pub(super) fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String,
             _ => existing.contains_key(&k),
         };
         if !keep_existing {
-            crate::storage::set(&dst_ns, &k, v.to_string());
+            host::storage_set(&dst_ns, &k, v.to_string());
         }
     }
 }
@@ -99,21 +102,21 @@ pub(super) fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String,
 /// Copies and normalizes `opencode.window.browser.dat` into `opencode.window.<base_id>.dat` at
 /// most once per server hash. Returns `true` when open or closed tabs were written into `base_id`.
 pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_server: &str, hash: u64) -> bool {
-    if crate::storage::in_memory() {
+    if host::storage_in_memory() {
         return false;
     }
     let marker_key = format!("browserLegacyMigrated.{hash:016x}");
-    if crate::storage::text_fresh(SETTINGS_NS, &marker_key)
+    if host::storage_text_fresh(SETTINGS_NS, &marker_key)
         .is_some_and(|v| !matches!(v.trim(), "" | "false" | "null"))
     {
         return false;
     }
-    let base_rows = crate::storage::window_rows(base_id);
+    let base_rows = host::storage_window_rows(base_id);
     if rows_have_tabs(&base_rows) {
         mark_migrated(&marker_key);
         return false;
     }
-    let legacy_rows = crate::storage::window_rows(LEGACY_WINDOW_ID);
+    let legacy_rows = host::storage_window_rows(LEGACY_WINDOW_ID);
     if !rows_have_tabs(&legacy_rows) && !rows_have_closed(&legacy_rows) {
         mark_migrated(&marker_key);
         return false;
@@ -207,13 +210,13 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     let dst_ns = opencode_storage::window_namespace(base_id);
     let mut wrote_any = false;
     if let Some(tabs) = final_tabs_raw {
-        crate::storage::set(&dst_ns, "tabs", tabs);
+        host::storage_set(&dst_ns, "tabs", tabs);
         wrote_any = true;
     }
     if let Some(closed) = final_closed_raw
         && !rows_have_closed(&base_rows)
     {
-        crate::storage::set(&dst_ns, "tabs.closed", closed);
+        host::storage_set(&dst_ns, "tabs.closed", closed);
         wrote_any = true;
     }
     if !wrote_any {
@@ -224,12 +227,12 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     if let Some(recent) = remapped_recent
         && !base_rows.get("tabs.recent").is_some_and(|r| recent_has_data(r))
     {
-        crate::storage::set(&dst_ns, "tabs.recent", recent);
+        host::storage_set(&dst_ns, "tabs.recent", recent);
     }
     if let Some(url_json) = resolved_url
         && !base_rows.get("lastActiveUrl").is_some_and(|r| has_non_home_url(r))
     {
-        crate::storage::set(&dst_ns, "lastActiveUrl", url_json);
+        host::storage_set(&dst_ns, "lastActiveUrl", url_json);
     }
     let tabs_info_map = remapped_info
         .as_deref()
@@ -238,7 +241,7 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     if let Some(info) = remapped_info
         && base_rows.get("tabs.info").is_none_or(|r| is_empty_json_object(r))
     {
-        crate::storage::set(&dst_ns, "tabs.info", info);
+        host::storage_set(&dst_ns, "tabs.info", info);
     }
     if base_rows.get("side").is_none_or(|r| is_empty_side(r)) {
         let panes_val = bounded_row(&legacy_rows, "tabs.panes", MAX_WINDOW_VALUE_BYTES)
@@ -246,7 +249,7 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
         let shared_val = bounded_row(&legacy_rows, "tabs.panes.shared", MAX_SMALL_VALUE_BYTES)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-        let raw_layout = crate::storage::text(GLOBAL_NS, "layout")
+        let raw_layout = host::storage_text(GLOBAL_NS, "layout")
             .filter(|raw| raw.len() <= MAX_WINDOW_VALUE_BYTES)
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
         if let Some(side_json) = build_window_side_json(
@@ -257,11 +260,11 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
             raw_layout.as_ref(),
             &orig_servers,
         ) {
-            crate::storage::set(&dst_ns, "side", side_json);
+            host::storage_set(&dst_ns, "side", side_json);
         } else if let Some(raw_side) = bounded_row(&legacy_rows, "side", MAX_WINDOW_VALUE_BYTES)
             && serde_json::from_str::<Value>(raw_side).ok().is_some_and(|v| v.is_object())
         {
-            crate::storage::set(&dst_ns, "side", raw_side.to_owned());
+            host::storage_set(&dst_ns, "side", raw_side.to_owned());
         }
     }
     for key in ["navigation.tabs", "navigation.sessions"] {
@@ -269,7 +272,7 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
             && let Some(raw) = bounded_row(&legacy_rows, key, MAX_WINDOW_VALUE_BYTES)
             && serde_json::from_str::<Value>(raw).is_ok()
         {
-            crate::storage::set(&dst_ns, key, raw.to_owned());
+            host::storage_set(&dst_ns, key, raw.to_owned());
         }
     }
 

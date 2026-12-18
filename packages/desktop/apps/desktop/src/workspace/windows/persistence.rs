@@ -1,60 +1,56 @@
 //! Saves window placement and flushes open windows on close and quit.
 
+#![forbid(unsafe_code)]
+
 /// Browsers run single-window without native OS placement, so quit flushes browser storage
 /// directly and placement/multi-window hooks stay no-ops on `wasm32`.
 #[cfg(target_arch = "wasm32")]
 pub fn quit_saved(_id: &str) {
-    crate::storage::flush(opencode_storage::FlushReason::Quit, true);
+    super::host::storage_flush(opencode_storage::FlushReason::Quit, true);
 }
 
 #[cfg(target_arch = "wasm32")]
-impl crate::App {
-    /// `rune::App::on_placement` discards this callback on `wasm32`, so LTO drops it while
-    /// keeping cross-target visibility hooks wired without desktop placement state.
-    pub(crate) fn on_window_placement(&mut self, p: rune::WindowPlacement, tx: &mut rune::Tx) -> bool {
-        let effective_minimized = p.minimized && !tx.window_visible();
-        crate::incoming::on_minimized(self, effective_minimized, tx);
-        if effective_minimized {
-            crate::view::tab_preview::on_visibility(self, false, tx);
-        }
-        self.set_browser_window_minimized(effective_minimized);
-        let _ = crate::plugin_host::services::app_meta::step_visibility(
-            self,
-            crate::plugin_host::services::app_meta::VisibilityEvent::Minimized(effective_minimized),
-        );
-        false
-    }
+pub(super) fn on_window_placement(
+    host: &mut dyn super::host::WindowsHost,
+    p: rune::WindowPlacement,
+    tx: &mut rune::Tx,
+) -> bool {
+    let effective_minimized = p.minimized && !tx.window_visible();
+    host.on_minimized_changed(effective_minimized, tx);
+    let _ = host.apply_minimized_visibility(effective_minimized);
+    false
+}
 
-    #[inline]
-    pub(crate) fn flush_pending_placement(&self, tx: &mut rune::Tx) {
-        super::persist_poll::flush_deferred(self, Some(tx));
-    }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn flush_pending_placement(host: &dyn super::host::WindowsHost, tx: &mut rune::Tx) {
+    super::persist_poll_impl::flush_deferred(host, Some(tx));
+}
 
-    #[inline]
-    pub(crate) fn poll_window_sync(&mut self) {}
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn window_closed(host: &mut dyn super::host::WindowsHost) {
+    host.set_window_focus_flags(None, Some(false));
+    super::persist_poll_impl::flush_deferred(host, None);
+}
 
-    #[inline]
-    pub(crate) fn poll_placement_save(&self, _now: f64, _tx: &mut rune::Tx) {}
-
-    #[inline]
-    pub(crate) fn window_closed(&mut self) {
-        self.window.focused = false;
-        super::persist_poll::flush_deferred(self, None);
-    }
-
-    #[inline]
-    pub(crate) fn window_quitting(&mut self) {
-        super::persist_poll::flush_deferred(self, None);
-    }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn window_quitting(host: &mut dyn super::host::WindowsHost) {
+    super::persist_poll_impl::flush_deferred(host, None);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::cell::RefCell;
 
+    use super::super::host::{self, WindowsHost};
+    use super::super::life;
+    use super::super::persist_poll_impl;
     use super::super::placement::{PLACEMENT_SAVE_WAKE_KEY, PlacementSaveEffect, PlacementSaveEvent};
-    use super::super::{OPEN, close_settings_window, close_torn, handle, host_window_count, is_torn, life, saved_ids, set_focused, store};
-    use crate::App;
+    use super::super::registry::{self, PreRegEffect, PreRegEvent};
+    use super::super::reopen_impl;
+    use super::super::store_impl::{self, Frame};
 
     thread_local! {
         static QUIT: RefCell<QuitSave> = const { RefCell::new(QuitSave::Idle) };
@@ -100,7 +96,7 @@ mod native {
     /// Window `id` queued what it keeps for the quit; the last window to do so lands every window's
     /// rows in one transaction and waits for it.
     pub fn quit_saved(id: &str) {
-        let open = OPEN.with(|o| o.borrow().iter().map(|w| w.id.clone()).collect());
+        let open = registry::open_ids();
         let effect = QUIT.with(|q| {
             let state = std::mem::take(&mut *q.borrow_mut());
             let (next, effect) = state.step(QuitEvent::Saved { id: id.to_owned(), open });
@@ -108,298 +104,279 @@ mod native {
             effect
         });
         if effect == QuitEffect::Flush {
-            let reason = if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
+            let reason = if host::is_update_restart_quit() {
                 opencode_storage::FlushReason::UpdateRestart
             } else {
                 opencode_storage::FlushReason::Quit
             };
-            crate::storage::flush(reason, true);
+            host::storage_flush(reason, true);
         }
     }
 
-    impl App {
-        fn persists_window(&self) -> bool {
-            !rune::Tracked::untracked(&self.window).id.is_empty() && self.persists()
-        }
+    fn persists_window(host: &dyn WindowsHost) -> bool {
+        !host.window_cells_untracked().id.is_empty() && host.persists()
+    }
 
-        fn run_placement_save(&self, event: PlacementSaveEvent, tx: Option<&mut rune::Tx>) {
-            let win = rune::Tracked::untracked(&self.window);
-            let mut state = win.placement_save.get();
-            let effect = state.step(event);
-            win.placement_save.set(state);
-            match effect {
-                PlacementSaveEffect::None => {}
-                PlacementSaveEffect::WakeAt(due) => {
-                    if let Some(tx) = tx {
-                        tx.wake_at_key(PLACEMENT_SAVE_WAKE_KEY, due);
-                    }
-                }
-                PlacementSaveEffect::CancelWake => {
-                    if let Some(tx) = tx {
-                        tx.cancel_wake(PLACEMENT_SAVE_WAKE_KEY);
-                    }
-                }
-                PlacementSaveEffect::Save { frame, cancel_wake } => {
-                    if cancel_wake && let Some(tx) = tx {
-                        tx.cancel_wake(PLACEMENT_SAVE_WAKE_KEY);
-                    }
-                    store::save_frame(&win.id, self.persistable_frame(frame));
+    fn persistable_frame(host: &dyn WindowsHost, mut frame: Frame) -> Frame {
+        if host.owns_temporary_full_screen() {
+            frame.full_screen = false;
+        }
+        frame
+    }
+
+    fn run_placement_save(host: &dyn WindowsHost, event: PlacementSaveEvent, tx: Option<&mut rune::Tx>) {
+        let win = host.window_cells_untracked();
+        let mut state = win.placement_save.get();
+        let effect = state.step(event);
+        win.placement_save.set(state);
+        match effect {
+            PlacementSaveEffect::None => {}
+            PlacementSaveEffect::WakeAt(due) => {
+                if let Some(tx) = tx {
+                    tx.wake_at_key(PLACEMENT_SAVE_WAKE_KEY, due);
                 }
             }
-        }
-
-        /// `rune::App::on_placement`: receives initial, coalesced, deduplicated native window
-        /// placement (never called on Wayland, headless, or web). Updates browser minimization and
-        /// plugin visibility immediately, and debounces frame persistence without forcing a redraw.
-        pub(crate) fn on_window_placement(&mut self, p: rune::WindowPlacement, tx: &mut rune::Tx) -> bool {
-            // On macOS, AppKit's `isMiniaturized` can stay true briefly into deminiaturize after
-            // `on_visibility(true)` with no later event; keep raw `p` for `Placement::step` and
-            // flush-on-minimize, and gate visibility sync on `!tx.window_visible()`.
-            let effective_minimized = p.minimized && !tx.window_visible();
-            crate::incoming::on_minimized(self, effective_minimized, tx);
-            if effective_minimized {
-                crate::view::tab_preview::on_visibility(self, false, tx);
-            }
-            let (frame, vis_changed) = self.apply_placement(p, effective_minimized);
-            if vis_changed && let Some(w) = &self.plugins.waker {
-                w();
-            }
-            if self.persists_window() {
-                if let Some(frame) = frame {
-                    self.run_placement_save(PlacementSaveEvent::Observed { frame, now: tx.clock() }, Some(tx));
-                } else if p.minimized {
-                    // Persist any unsaved restored frame before the window rests minimized.
-                    self.run_placement_save(PlacementSaveEvent::Flush, Some(tx));
+            PlacementSaveEffect::CancelWake => {
+                if let Some(tx) = tx {
+                    tx.cancel_wake(PLACEMENT_SAVE_WAKE_KEY);
                 }
             }
-            false
-        }
-
-        /// `rune::App::on_window_geometry`: receives native content size, scale, output presence,
-        /// and maximized/full-screen state on Wayland, where `App::on_placement` never fires.
-        /// Wired only when the active Linux backend is Wayland so X11 avoids per-turn server
-        /// queries; never overwrites a `Placed` state.
-        #[cfg(target_os = "linux")]
-        pub(crate) fn on_window_geometry(&mut self, g: rune::WindowGeometry, tx: &mut rune::Tx) -> bool {
-            let win = rune::Tracked::untracked(&self.window);
-            let cur = win.placement.get();
-            if matches!(cur, super::super::placement::Placement::Placed { .. }) {
-                return false;
-            }
-            let display = g.has_output.then(|| super::super::placement::encode_wayland_scale(g.scale_factor)).flatten();
-            let (next, frame) = cur.step_geometry(g, display);
-            if cur != next {
-                win.placement.set(next);
-            }
-            if self.persists_window() {
-                if let Some(frame) = frame.map(|f| self.persistable_frame(f)) {
-                    self.run_placement_save(PlacementSaveEvent::Observed { frame, now: tx.clock() }, Some(tx));
-                } else if !g.has_output {
-                    // Persist any unsaved frame before the window leaves its last output (e.g. unmapped).
-                    self.run_placement_save(PlacementSaveEvent::Flush, Some(tx));
+            PlacementSaveEffect::Save { frame, cancel_wake } => {
+                if cancel_wake && let Some(tx) = tx {
+                    tx.cancel_wake(PLACEMENT_SAVE_WAKE_KEY);
                 }
-            }
-            false
-        }
-
-        /// Flushes any debounced placement frame and deferred window persistence on hide/occlusion
-        /// or rest and cancels their wakes.
-        pub(crate) fn flush_pending_placement(&self, tx: &mut rune::Tx) {
-            super::super::persist_poll::flush_deferred(self, Some(tx));
-            if self.persists_window() {
-                self.run_placement_save(PlacementSaveEvent::Flush, Some(tx));
+                store_impl::save_frame(win.id, persistable_frame(host, frame));
             }
         }
+    }
 
-        /// Synchronous per-frame reconciliation: cancels orphaned tab tear-out drags when active
-        /// (zero storage or OS placement work).
-        pub(crate) fn poll_window_sync(&mut self) {
-            if !matches!(rune::Tracked::untracked(&self.window).tear, super::super::tear::Tear::Idle) {
-                self.poll_tear();
+    /// Receives initial, coalesced, deduplicated native window placement (never called on Wayland,
+    /// headless, or web). Updates browser minimization and plugin visibility immediately, and
+    /// debounces frame persistence without forcing a redraw.
+    pub fn on_window_placement(host: &mut dyn WindowsHost, p: rune::WindowPlacement, tx: &mut rune::Tx) -> bool {
+        // On macOS, AppKit's `isMiniaturized` can stay true briefly into deminiaturize after
+        // `on_visibility(true)` with no later event; keep raw `p` for `Placement::step` and
+        // flush-on-minimize, and gate visibility sync on `!tx.window_visible()`.
+        let effective_minimized = p.minimized && !tx.window_visible();
+        host.on_minimized_changed(effective_minimized, tx);
+        let (frame, vis_changed) = apply_placement(host, p, effective_minimized);
+        if vis_changed {
+            host.wake_plugins();
+        }
+        if persists_window(host) {
+            if let Some(frame) = frame {
+                run_placement_save(host, PlacementSaveEvent::Observed { frame, now: tx.clock() }, Some(tx));
+            } else if p.minimized {
+                // Persist any unsaved restored frame before the window rests minimized.
+                run_placement_save(host, PlacementSaveEvent::Flush, Some(tx));
             }
         }
+        false
+    }
 
-        /// Flushes a debounced placement frame once settled. Performs zero periodic OS `placement()` queries.
-        pub(crate) fn poll_placement_save(&self, now: f64, tx: &mut rune::Tx) {
-            if self.persists_window() {
-                self.run_placement_save(PlacementSaveEvent::Poll { now }, Some(tx));
+    /// Receives native content size, scale, output presence, and maximized/full-screen state on
+    /// Wayland, where `on_placement` never fires.
+    #[cfg(target_os = "linux")]
+    pub fn on_window_geometry(host: &dyn WindowsHost, g: rune::WindowGeometry, tx: &mut rune::Tx) -> bool {
+        let win = host.window_cells_untracked();
+        let cur = win.placement.get();
+        if matches!(cur, super::super::placement::Placement::Placed { .. }) {
+            return false;
+        }
+        let display = g.has_output.then(|| super::super::placement::encode_wayland_scale(g.scale_factor)).flatten();
+        let (next, frame) = cur.step_geometry(g, display);
+        if cur != next {
+            win.placement.set(next);
+        }
+        if persists_window(host) {
+            if let Some(frame) = frame.map(|f| persistable_frame(host, f)) {
+                run_placement_save(host, PlacementSaveEvent::Observed { frame, now: tx.clock() }, Some(tx));
+            } else if !g.has_output {
+                // Persist any unsaved frame before the window leaves its last output (e.g. unmapped).
+                run_placement_save(host, PlacementSaveEvent::Flush, Some(tx));
             }
         }
+        false
+    }
 
-        /// Clears `full_screen` when temporary video full screen currently owns the window's OS
-        /// full-screen state so closing, quitting, or crashing while watching a side-panel video
-        /// never persists a windowed app as full screen.
-        fn persistable_frame(&self, mut frame: store::Frame) -> store::Frame {
-            if self
-                .kernel
-                .slots
-                .try_untracked(&crate::files::FILES)
-                .is_some_and(crate::files::FilesPane::owns_window_full_screen)
-            {
-                frame.full_screen = false;
-            }
-            frame
+    /// Flushes any debounced placement frame and deferred window persistence on hide/occlusion
+    /// or rest and cancels their wakes.
+    pub fn flush_pending_placement(host: &dyn WindowsHost, tx: &mut rune::Tx) {
+        persist_poll_impl::flush_deferred(host, Some(tx));
+        if persists_window(host) {
+            run_placement_save(host, PlacementSaveEvent::Flush, Some(tx));
         }
+    }
 
-        fn apply_placement(&mut self, p: rune::WindowPlacement, minimized: bool) -> (Option<store::Frame>, bool) {
-            self.set_browser_window_minimized(minimized);
-            let vis_changed = crate::plugin_host::services::app_meta::step_visibility(
-                self,
-                crate::plugin_host::services::app_meta::VisibilityEvent::Minimized(minimized),
-            );
-            if vis_changed {
-                crate::plugin_host::bump();
-            }
-            let win = rune::Tracked::untracked(&self.window);
+    /// Flushes a debounced placement frame once settled. Performs zero periodic OS `placement()` queries.
+    pub fn poll_placement_save(host: &dyn WindowsHost, now: f64, tx: &mut rune::Tx) {
+        if persists_window(host) {
+            run_placement_save(host, PlacementSaveEvent::Poll { now }, Some(tx));
+        }
+    }
+
+    fn apply_placement(host: &mut dyn WindowsHost, p: rune::WindowPlacement, minimized: bool) -> (Option<Frame>, bool) {
+        let vis_changed = host.apply_minimized_visibility(minimized);
+        let frame = {
+            let win = host.window_cells_untracked();
             let cur = win.placement.get();
             let (next, frame) = cur.step(p);
             if cur != next {
                 win.placement.set(next);
             }
-            (frame.map(|f| self.persistable_frame(f)), vis_changed)
-        }
+            frame
+        };
+        (frame.map(|f| persistable_frame(host, f)), vis_changed)
+    }
 
-        /// Final synchronous placement sample used only on close and quit (including macOS Space-only
-        /// moves, where `on_placement` does not re-fire). Returns `None` on Wayland (where close/quit
-        /// flushes any unsaved frame from `on_window_geometry`) or while minimized.
-        fn window_frame(&mut self) -> Option<store::Frame> {
-            let p = handle(&rune::Tracked::untracked(&self.window).id)?.placement()?;
-            self.apply_placement(p, p.minimized).0
-        }
+    /// Final synchronous placement sample used only on close and quit (including macOS Space-only
+    /// moves, where `on_placement` does not re-fire). Returns `None` on Wayland (where close/quit
+    /// flushes any unsaved frame from `on_window_geometry`) or while minimized.
+    fn window_frame(host: &mut dyn WindowsHost) -> Option<Frame> {
+        let p = registry::open_handle(host.window_cells_untracked().id)?.placement()?;
+        apply_placement(host, p, p.minimized).0
+    }
 
-        /// The window is closing. Unless it's the last one open or the app is quitting
-        /// (`rune::quitting`: macOS Quit, the end of a Windows session), it's forgotten, files and
-        /// all (Desktop's `registry.closed`); otherwise it opens again next launch where it was.
-        pub(crate) fn window_closed(&mut self) {
-            super::super::persist_poll::flush_deferred(self, None);
-            let id = rune::Tracked::untracked(&self.window).id.clone();
-            let was_opening = super::super::clear_opening(&id);
-            if id.is_empty() {
-                self.run_placement_save(PlacementSaveEvent::Close, None);
-                return;
+    /// The window is closing. Unless it's the last one open or the app is quitting
+    /// (`rune::quitting`: macOS Quit, the end of a Windows session), it's forgotten, files and
+    /// all (Desktop's `registry.closed`); otherwise it opens again next launch where it was.
+    pub fn window_closed(host: &mut dyn WindowsHost) {
+        persist_poll_impl::flush_deferred(host, None);
+        let id = host.window_cells_untracked().id.to_owned();
+        let was_opening = registry::clear_opening(&id);
+        if id.is_empty() {
+            run_placement_save(host, PlacementSaveEvent::Close, None);
+            return;
+        }
+        host.set_window_focus_flags(None, Some(false));
+        registry::set_focused(&id, false);
+        let frame = window_frame(host);
+        if !host.persists() {
+            registry::remove_open(&id);
+            host::on_host_window_closed(registry::host_window_count());
+            run_placement_save(host, PlacementSaveEvent::Close, None);
+            return;
+        }
+        let (latest_raw, pending_raw, is_settings, local_life) = {
+            let win = host.window_cells_untracked();
+            let save_state = win.placement_save.get();
+            (save_state.latest(), save_state.pending(), win.is_settings, win.life)
+        };
+        let latest = latest_raw.map(|f| persistable_frame(host, f));
+        let pending = pending_raw.map(|f| persistable_frame(host, f));
+        if is_settings {
+            registry::life(&id, life::LifeEvent::Closing { keep: true });
+            registry::life(&id, life::LifeEvent::Closed);
+            if let Some(frame) = frame.or(latest) {
+                store_impl::save_frame(&id, frame);
             }
-            self.window.focused = false;
-            set_focused(&id, false);
-            let frame = self.window_frame();
-            if !self.persists() {
-                OPEN.with(|o| o.borrow_mut().retain(|w| w.id != id));
-                crate::plugin_host::on_host_window_closed(host_window_count());
-                self.run_placement_save(PlacementSaveEvent::Close, None);
-                return;
-            }
-            let save_state = rune::Tracked::untracked(&self.window).placement_save.get();
-            let latest = save_state.latest().map(|f| self.persistable_frame(f));
-            let pending = save_state.pending().map(|f| self.persistable_frame(f));
-            if rune::Tracked::untracked(&self.window).is_settings() {
-                life(&id, life::LifeEvent::Closing { keep: true });
-                life(&id, life::LifeEvent::Closed);
-                if let Some(frame) = frame.or(latest) {
-                    store::save_frame(&id, frame);
-                }
-                self.run_placement_save(PlacementSaveEvent::Close, None);
-                return;
-            }
-            // An unpromoted torn-tab preview window (`Life::Torn`) was never a standalone host
-            // window: skip `keep_closed_window` (no bogus Undo toast / `rune.closedWindows` entry)
-            // and `on_host_window_closed`, and unconditionally forget its rows so closing before
-            // `on_created` never strands `opencode.window.<id>.dat` on disk.
-            if is_torn(&id, rune::Tracked::untracked(&self.window).life) {
-                close_torn(&id, was_opening);
-                self.run_placement_save(PlacementSaveEvent::Close, None);
-                return;
-            }
-            let last = !super::super::has_other_saved(&id);
-            let keep = rune::quitting() || last;
-            // A window closed while others stay is kept, to open again (`reopen`).
-            if !keep {
-                // Where it was: as it closed, or (closed minimized) as it last settled.
-                self.keep_closed_window(frame.or(latest));
-            }
-            let registered = OPEN.with(|o| o.borrow().iter().any(|w| w.id == id));
-            let effect = if registered {
-                let effect = life(&id, life::LifeEvent::Closing { keep });
-                life(&id, life::LifeEvent::Closed);
-                effect
-            } else {
-                let was_pending_kept = super::super::step_pre_reg_id(&id, super::super::PreRegEvent::ClearPending)
-                    == super::super::PreRegEffect::ClearedPendingKept;
-                if was_opening || was_pending_kept {
-                    if keep {
-                        super::super::step_pre_reg_id(&id, super::super::PreRegEvent::Keep);
-                        life::LifeEffect::Keep
-                    } else {
-                        store::save_ids(&saved_ids());
-                        store::forget(&id);
-                        life::LifeEffect::None
-                    }
+            run_placement_save(host, PlacementSaveEvent::Close, None);
+            return;
+        }
+        // An unpromoted torn-tab preview window (`Life::Torn`) was never a standalone host
+        // window: skip `keep_closed_window` (no bogus Undo toast / `rune.closedWindows` entry)
+        // and `on_host_window_closed`, and unconditionally forget its rows so closing before
+        // `on_created` never strands `opencode.window.<id>.dat` on disk.
+        if registry::is_torn(&id, local_life) {
+            registry::close_torn(&id, was_opening);
+            run_placement_save(host, PlacementSaveEvent::Close, None);
+            return;
+        }
+        let last = !registry::has_other_saved(&id);
+        let keep = rune::quitting() || last;
+        // A window closed while others stay is kept, to open again (`reopen`).
+        if !keep {
+            // Where it was: as it closed, or (closed minimized) as it last settled.
+            reopen_impl::keep_closed_window(host, frame.or(latest));
+        }
+        let registered = registry::contains_open(&id);
+        let effect = if registered {
+            let effect = registry::life(&id, life::LifeEvent::Closing { keep });
+            registry::life(&id, life::LifeEvent::Closed);
+            effect
+        } else {
+            let was_pending_kept =
+                registry::step_pre_reg_id(&id, PreRegEvent::ClearPending) == PreRegEffect::ClearedPendingKept;
+            if was_opening || was_pending_kept {
+                if keep {
+                    registry::step_pre_reg_id(&id, PreRegEvent::Keep);
+                    life::LifeEffect::Keep
                 } else {
+                    store_impl::save_ids(&registry::saved_ids());
+                    store_impl::forget(&id);
                     life::LifeEffect::None
                 }
-            };
-            if last {
-                close_settings_window();
+            } else {
+                life::LifeEffect::None
             }
-            crate::plugin_host::on_host_window_closed(host_window_count());
-            if effect == life::LifeEffect::Keep
-                && let Some(frame) = frame.or(pending)
-            {
-                store::save_frame(&id, frame);
-            }
-            self.run_placement_save(PlacementSaveEvent::Close, None);
+        };
+        if last {
+            registry::close_settings_window();
         }
+        host::on_host_window_closed(registry::host_window_count());
+        if effect == life::LifeEffect::Keep
+            && let Some(frame) = frame.or(pending)
+        {
+            store_impl::save_frame(&id, frame);
+        }
+        run_placement_save(host, PlacementSaveEvent::Close, None);
+    }
 
-        /// The app starts to quit (`App::on_quit`, in every open window): the open windows' ids,
-        /// this window's frame and everything it keeps go out now, so a quit, an update's restart or
-        /// a Windows logoff opens every window again where it was.
-        pub(crate) fn window_quitting(&mut self) {
-            super::super::persist_poll::flush_deferred(self, None);
-            if !self.persists_window() {
-                return;
-            }
-            let id = rune::Tracked::untracked(&self.window).id.clone();
-            // Programmatic quit runs `on_quit` without `on_close`: forget any unpromoted torn
-            // preview's rows and cancel placement persistence (while leaving `OPEN` intact so
-            // `quit_saved` still completes the quit flush) so next-launch orphan recovery never
-            // archives a ghost window.
-            if !rune::Tracked::untracked(&self.window).is_settings()
-                && is_torn(&id, rune::Tracked::untracked(&self.window).life)
-            {
-                store::forget(&id);
-                self.run_placement_save(PlacementSaveEvent::Close, None);
-                return;
-            }
-            if !rune::Tracked::untracked(&self.window).is_settings() {
-                let mut ids = saved_ids();
-                super::super::reopen::include_pending_for_quit(&mut ids);
-                store::save_ids(&ids);
-            }
-            let pending = rune::Tracked::untracked(&self.window)
-                .placement_save
-                .get()
-                .pending()
-                .map(|f| self.persistable_frame(f));
-            if let Some(frame) = self.window_frame().or(pending) {
-                self.run_placement_save(PlacementSaveEvent::RecordSaved(frame), None);
-                store::save_frame(&id, frame);
-            }
+    /// The app starts to quit (`on_quit`, in every open window): the open windows' ids, this
+    /// window's frame and everything it keeps go out now, so a quit, an update's restart or a
+    /// Windows logoff opens every window again where it was.
+    pub fn window_quitting(host: &mut dyn WindowsHost) {
+        persist_poll_impl::flush_deferred(host, None);
+        if !persists_window(host) {
+            return;
         }
+        let (id, is_settings, local_life, pending_raw) = {
+            let win = host.window_cells_untracked();
+            (win.id.to_owned(), win.is_settings, win.life, win.placement_save.get().pending())
+        };
+        // Programmatic quit runs `on_quit` without `on_close`: forget any unpromoted torn
+        // preview's rows and cancel placement persistence (while leaving `OPEN` intact so
+        // `quit_saved` still completes the quit flush) so next-launch orphan recovery never
+        // archives a ghost window.
+        if !is_settings && registry::is_torn(&id, local_life) {
+            store_impl::forget(&id);
+            run_placement_save(host, PlacementSaveEvent::Close, None);
+            return;
+        }
+        if !is_settings {
+            let mut ids = registry::saved_ids();
+            reopen_impl::include_pending_for_quit(&mut ids);
+            store_impl::save_ids(&ids);
+        }
+        let pending = pending_raw.map(|f| persistable_frame(host, f));
+        if let Some(frame) = window_frame(host).or(pending) {
+            run_placement_save(host, PlacementSaveEvent::RecordSaved(frame), None);
+            store_impl::save_frame(&id, frame);
+        }
+    }
 
-        /// Saves the restored window list (including any pending reopen) when `.on_quit` runs
-        /// after `.on_close` already completed quit teardown for this window.
-        pub(crate) fn save_quit_window_ids(&self) {
-            if !self.persists_window() {
-                return;
-            }
-            let win = rune::Tracked::untracked(&self.window);
-            if win.is_settings() || is_torn(&win.id, win.life) {
-                return;
-            }
-            let mut ids = saved_ids();
-            super::super::reopen::include_pending_for_quit(&mut ids);
-            store::save_ids(&ids);
+    /// Saves the restored window list (including any pending reopen) when `.on_quit` runs
+    /// after `.on_close` already completed quit teardown for this window.
+    pub fn save_quit_window_ids(host: &dyn WindowsHost) {
+        if !persists_window(host) {
+            return;
         }
+        let win = host.window_cells_untracked();
+        if win.is_settings || registry::is_torn(win.id, win.life) {
+            return;
+        }
+        let mut ids = registry::saved_ids();
+        reopen_impl::include_pending_for_quit(&mut ids);
+        store_impl::save_ids(&ids);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::quit_saved;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use native::{
+    flush_pending_placement, on_window_placement, poll_placement_save, save_quit_window_ids,
+    window_closed, window_quitting,
+};
+#[cfg(target_os = "linux")]
+pub(super) use native::on_window_geometry;
