@@ -66,7 +66,8 @@ const OS =
 const description = (shell?: string, codeMode = false, codeModeTimeout = false, persistent = false) =>
   [
     "Execute a shell command and return its output.",
-    ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
+    ...(shell ? [`Commands on this server run on ${OS} using ${shell}.`] : []),
+    "If the workdir names a machine, commands run in that machine's shell, or `sh` when none is named; keep commands POSIX-compatible unless the shell is known.",
     "Quote file paths containing spaces or special characters.",
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
