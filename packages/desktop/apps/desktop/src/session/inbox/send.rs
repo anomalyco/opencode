@@ -634,8 +634,8 @@ impl App {
                 .slots
                 .get(&crate::line_comments::LINE_COMMENTS)
                 .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
-                .list
-                .clone();
+                .list()
+                .to_vec();
             Some((server, sid, list))
         });
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
@@ -656,7 +656,7 @@ impl App {
                 .get_mut(&crate::line_comments::LINE_COMMENTS)
                 .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
         {
-            session.list = list;
+            session.replace_list(list);
         }
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
         let went = q.items.is_empty();
