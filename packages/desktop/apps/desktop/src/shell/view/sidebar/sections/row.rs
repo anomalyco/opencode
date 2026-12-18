@@ -283,17 +283,16 @@ fn tab_meta<'a>(
     TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut, line2, act }
 }
 
-/// A session tab's last activity (as Recent dates its row) and whether it's archived, read on its
-/// own server without subscribing.
+/// A session tab's last activity (last idle, as Recent dates its row) and whether it's archived,
+/// read on its own server without subscribing.
 fn session_facts(s: &App, t: &crate::tabs::Tab) -> (i64, bool) {
     if t.server == *s.checkout.active_untracked() {
-        let page = rune::Tracked::untracked(&s.recent_page);
-        return s.session_untracked(&t.id).map_or((0, false), |i| (page.time(i), i.is_archived()));
+        return s.session_untracked(&t.id).map_or((0, false), |i| (i.activity_ms(), i.is_archived()));
     }
     s.checkout
         .with_parked_nav(&t.server, |link, _, _, _, _| {
-            link.with_nav_data(|_, sessions, page, _, _, _, _, _| {
-                sessions.iter().find(|i| i.id.as_str() == t.id).map(|i| (page.time(i), i.is_archived()))
+            link.with_nav_data(|_, sessions, _, _, _, _, _, _| {
+                sessions.iter().find(|i| i.id.as_str() == t.id).map(|i| (i.activity_ms(), i.is_archived()))
             })
         })
         .flatten()

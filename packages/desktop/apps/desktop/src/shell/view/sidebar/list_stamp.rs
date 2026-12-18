@@ -108,16 +108,16 @@ fn refresh_parked_nav_bounds(
             continue;
         }
         s.checkout.with_parked_nav(key, |link, _, _, _, _| {
-            link.with_nav_data(|_, sessions, recent_page, running, requests, pending, inboxes, _| {
+            link.with_nav_data(|_, sessions, _recent_page, running, requests, pending, inboxes, _| {
                 for info in sessions {
                     if include_subagents || info.parent.is_none() {
-                        out.activity.push(recent_page.time(info));
+                        out.activity.push(info.activity_ms());
                     }
                 }
                 if let Some(arch) = archives.get(key) {
                     for info in &arch.list {
                         if include_subagents || info.parent.is_none() {
-                            out.activity.push(recent_page.time(info));
+                            out.activity.push(info.activity_ms());
                         }
                     }
                 }
@@ -276,7 +276,6 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         };
         let cache = &mut entries[idx];
         let sessions = Tracked::untracked(&s.sessions);
-        let recent_page = Tracked::untracked(&s.recent_page);
         let same_shape = cache.lineage == lineage && cache.key.include_subagents == key.include_subagents;
         if !same_shape {
             cache.order.clear();
@@ -293,8 +292,8 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         }
         ensure_sorted(&mut cache.order, |a, b| {
             let (sa, sb) = (&sessions[a], &sessions[b]);
-            recent_page.time(sb)
-                .cmp(&recent_page.time(sa))
+            sb.activity_ms()
+                .cmp(&sa.activity_ms())
                 .then_with(|| sa.id.as_str().cmp(sb.id.as_str()))
         });
         if cache.parked_bounds.stamp != parked_nav_stamp
@@ -316,7 +315,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         let mut prev_ts: Option<i64> = None;
         for &row_idx in &cache.order {
             let i = &sessions[row_idx];
-            let ts = recent_page.time(i);
+            let ts = i.activity_ms();
             let tied_with_prev = prev_ts == Some(ts);
             prev_ts = Some(ts);
             let age = age_bucket(now_min, ts);
@@ -334,8 +333,6 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
                 age,
             )
                 .hash(&mut h);
-            // Group by Date sections a row by its activity's age.
-            (age_bucket(now_min, ts), age_bucket(now_min, i.updated)).hash(&mut h);
             if !cache.parked_bounds.activity.is_empty() {
                 (
                     cache.parked_bounds.activity.partition_point(|&t| t > ts),

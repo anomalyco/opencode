@@ -4,12 +4,12 @@
 use super::view_model::{NavSession, Status};
 use crate::{App, Route};
 
-/// The agent replied after `hidden_at`: a request arrived, or the session went idle again and it is
-/// no longer working. `time_idle` only advances when an execution terminates, unlike `activity`,
-/// which also moves on metadata updates such as permission syncs.
+/// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer
+/// working. Activity is the session's last idle time, which only advances when an execution
+/// terminates, unlike `time.updated` which also moves on metadata updates such as permission syncs.
 pub fn replied_since(session: &NavSession, hidden_at: i64) -> bool {
     session.request_since.is_some_and(|t| t > hidden_at)
-        || (session.idle.is_some_and(|idle| idle > hidden_at) && session.status != Status::Working)
+        || (session.activity > hidden_at && session.status != Status::Working)
 }
 
 pub fn is_hidden_until_reply(session: &NavSession, hidden_at: Option<i64>) -> bool {

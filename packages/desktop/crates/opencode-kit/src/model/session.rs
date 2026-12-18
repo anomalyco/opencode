@@ -214,6 +214,12 @@ impl SessionInfo {
         }
     }
 
+    /// When the session last went idle, else when it was created if it never ran. Sidebar activity
+    /// and recency use this so metadata updates to `time.updated` do not reorder or age rows.
+    pub fn activity_ms(&self) -> i64 {
+        self.idle.get().unwrap_or(self.created)
+    }
+
     pub fn unread(&self) -> bool {
         self.idle.is_some_and(|i| self.viewed.is_none_or(|v| i > v))
     }
