@@ -12,10 +12,10 @@ use opencode_ui::virtual_key::format_u64;
 
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use crate::TimelineHost;
-use crate::detail::Category;
+use crate::detail::{Category, Detail};
 use crate::disclosure::{DIFF_GAP_PREFIX, Disclosure, Disclosures};
 use crate::palette::Pal;
-use crate::timeline::{RowContent, TurnRowKind};
+use crate::timeline::{Projection, RowContent, TurnRowKind};
 use crate::turns;
 
 /// Distance from the timeline's top edge (points) at which older history pages begin loading
@@ -214,11 +214,46 @@ fn tail_has_reasoning(t: &Transcript, anchor: u32) -> bool {
 /// disclosure (matching the exact rows that attach `.sticky_top(...)` in `turns::view`,
 /// `style::reasoning_at`, `timeline::tail`, `compaction`, and `tools::files`), including
 /// default-open Thinking/Edit disclosures and excluding unrelated sessions or non-sticky keys.
+#[inline]
 pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
     let detail = s.timeline_detail();
+    let expanded = s.expanded();
+    let Some((defaults, any_shutting)) = sticky_precheck(detail, expanded) else {
+        return false;
+    };
+    s.with_transcript(id, |t| {
+        let specs = super::rows(s, t);
+        scan_sticky_disclosure(StickyScan {
+            id,
+            t,
+            specs: &specs,
+            expanded,
+            defaults,
+            any_shutting,
+            transcript_version: &|| s.transcript_version(id),
+            source_id: &|| s.transcript_source_id(),
+            full_codemode: &|| s.full_codemode(&t.session),
+        })
+    })
+    .unwrap_or(false)
+}
+
+struct StickyScan<'a> {
+    id: &'a str,
+    t: &'a Transcript,
+    specs: &'a Projection,
+    expanded: &'a Disclosures,
+    defaults: u8,
+    any_shutting: bool,
+    transcript_version: &'a dyn Fn() -> Option<u64>,
+    source_id: &'a dyn Fn() -> u64,
+    full_codemode: &'a dyn Fn() -> bool,
+}
+
+#[inline(never)]
+fn sticky_precheck(detail: Detail, expanded: &Disclosures) -> Option<(u8, bool)> {
     let thinking_open = detail.expanded(Category::Thinking);
     let edit_open = detail.expanded(Category::Edit);
-    let expanded = s.expanded();
     let any_shutting = expanded.any_shutting_matching(|_| true);
     // Early exit without touching the transcript/projection: O(1) when `none_touched()`, and
     // bounded by touched disclosures (rather than all timeline rows) when all touched keys are shut.
@@ -226,117 +261,130 @@ pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
         && !edit_open
         && (expanded.none_touched() || (!any_shutting && expanded.iter().next().is_none()))
     {
-        return false;
+        return None;
     }
-    let defaults = u8::from(thinking_open) | (u8::from(edit_open) << 1);
-    s.with_transcript(id, |t| {
-        let specs = super::rows(s, t);
-        // Key by global `expanded.mutation_rev()` so first-ownership toggles of shared keys in a
-        // forked session invalidate cached results across all sibling forks, giving O(1) cache hits
-        // while bypassing caching during active `Shutting` springs and on unversioned hosts.
-        let cache_stamp = (!any_shutting)
-            .then(|| s.transcript_version(id))
-            .flatten()
-            .map(|transcript_ver| StickyStamp {
-                transcript_ver,
-                projection_gen: specs.generation,
-                expanded_rev: expanded.mutation_rev(),
-                defaults,
-            });
-        let source_id = s.transcript_source_id();
-        if let Some(stamp) = cache_stamp {
-            let lookup = (source_id, id);
-            if let Some((cached, result)) =
-                STICKY_CACHE.with_borrow_mut(|m| m.get_mut(&lookup as &dyn SessionKey).copied())
-                && cached == stamp
-            {
-                return result;
-            }
+    Some((u8::from(thinking_open) | (u8::from(edit_open) << 1), any_shutting))
+}
+
+#[inline(never)]
+fn scan_sticky_disclosure(scan: StickyScan<'_>) -> bool {
+    let StickyScan {
+        id,
+        t,
+        specs,
+        expanded,
+        defaults,
+        any_shutting,
+        transcript_version,
+        source_id: read_source_id,
+        full_codemode,
+    } = scan;
+    let thinking_open = (defaults & 1) != 0;
+    let edit_open = (defaults & 2) != 0;
+    // Key by global `expanded.mutation_rev()` so first-ownership toggles of shared keys in a
+    // forked session invalidate cached results across all sibling forks, giving O(1) cache hits
+    // while bypassing caching during active `Shutting` springs and on unversioned hosts.
+    let cache_stamp = (!any_shutting)
+        .then(transcript_version)
+        .flatten()
+        .map(|transcript_ver| StickyStamp {
+            transcript_ver,
+            projection_gen: specs.generation,
+            expanded_rev: expanded.mutation_rev(),
+            defaults,
+        });
+    let source_id = read_source_id();
+    if let Some(stamp) = cache_stamp {
+        let lookup = (source_id, id);
+        if let Some((cached, result)) =
+            STICKY_CACHE.with_borrow_mut(|m| m.get_mut(&lookup as &dyn SessionKey).copied())
+            && cached == stamp
+        {
+            return result;
         }
-        let has_any_file_subkey =
-            !expanded.none_touched() && expanded.iter().any(|k| is_open_file_key(k));
-        let script_diffs = has_any_file_subkey && s.full_codemode(&t.session);
-        let result = specs.iter().any(|r| match &r.content {
-            RowContent::Turn { start, detail: tr, .. } => match &tr.kind {
-                TurnRowKind::Group { fold, .. } => {
-                    let key = fold.as_deref().unwrap_or(&r.key);
-                    is_sticky_open_or_shutting(expanded, key, key.starts_with("r-") && thinking_open)
+    }
+    let has_any_file_subkey =
+        !expanded.none_touched() && expanded.iter().any(|k| is_open_file_key(k));
+    let script_diffs = has_any_file_subkey && full_codemode();
+    let result = specs.iter().any(|r| match &r.content {
+        RowContent::Turn { start, detail: tr, .. } => match &tr.kind {
+            TurnRowKind::Group { fold, .. } => {
+                let key = fold.as_deref().unwrap_or(&r.key);
+                is_sticky_open_or_shutting(expanded, key, key.starts_with("r-") && thinking_open)
+            }
+            TurnRowKind::Fallback { fold } => {
+                if let Some(key) = fold.as_deref() {
+                    is_sticky_open_or_shutting(
+                        expanded,
+                        key,
+                        key.starts_with("r-") && thinking_open,
+                    )
+                } else if let Some(rest) = r.key.strip_prefix("th-") {
+                    is_prefixed_sticky_open_or_shutting(expanded, "r-", rest, thinking_open)
+                } else {
+                    is_sticky_open_or_shutting(
+                        expanded,
+                        &r.key,
+                        r.key.starts_with("r-") && thinking_open,
+                    ) || (has_any_file_subkey
+                        && r.key
+                            .strip_prefix("p-")
+                            .is_some_and(|cid| has_open_tool_file(expanded, cid)))
                 }
-                TurnRowKind::Fallback { fold } => {
-                    if let Some(key) = fold.as_deref() {
-                        is_sticky_open_or_shutting(
+            }
+            // Standalone thought rows use `th-{msg}-{index}` row keys but `r-{msg}-{index}`
+            // disclosure keys (`timeline/wrap.rs:85`, `row_build/turn.rs:197`).
+            TurnRowKind::Thought { .. } => {
+                if let Some(rest) = r.key.strip_prefix("th-") {
+                    is_prefixed_sticky_open_or_shutting(expanded, "r-", rest, thinking_open)
+                } else {
+                    is_sticky_open_or_shutting(expanded, &r.key, thinking_open)
+                }
+            }
+            TurnRowKind::Calls { kind: turns::Calls::Files, group, .. } => {
+                edit_open
+                    || (has_any_file_subkey
+                        && has_open_files_row(
                             expanded,
-                            key,
-                            key.starts_with("r-") && thinking_open,
-                        )
-                    } else if let Some(rest) = r.key.strip_prefix("th-") {
-                        is_prefixed_sticky_open_or_shutting(expanded, "r-", rest, thinking_open)
-                    } else {
-                        is_sticky_open_or_shutting(
-                            expanded,
+                            t,
+                            *start,
+                            group,
                             &r.key,
-                            r.key.starts_with("r-") && thinking_open,
-                        ) || (has_any_file_subkey
-                            && r.key
-                                .strip_prefix("p-")
-                                .is_some_and(|cid| has_open_tool_file(expanded, cid)))
-                    }
-                }
-                // Standalone thought rows use `th-{msg}-{index}` row keys but `r-{msg}-{index}`
-                // disclosure keys (`timeline/wrap.rs:85`, `row_build/turn.rs:197`).
-                TurnRowKind::Thought { .. } => {
-                    if let Some(rest) = r.key.strip_prefix("th-") {
-                        is_prefixed_sticky_open_or_shutting(expanded, "r-", rest, thinking_open)
-                    } else {
-                        is_sticky_open_or_shutting(expanded, &r.key, thinking_open)
-                    }
-                }
-                TurnRowKind::Calls { kind: turns::Calls::Files, group, .. } => {
-                    edit_open
-                        || (has_any_file_subkey
-                            && has_open_files_row(
-                                expanded,
-                                t,
-                                *start,
-                                group,
-                                &r.key,
-                                script_diffs,
-                            ))
-                }
-                _ => false,
-            },
-            RowContent::TurnDiff { .. } => {
-                has_any_file_subkey
-                    && r.key
-                        .strip_prefix("td-")
-                        .is_some_and(|td_id| has_open_turn_diff_file(expanded, td_id))
-            }
-            RowContent::TurnTail { anchor, .. } => {
-                is_anchor_sticky_open_or_shutting(expanded, *anchor, thinking_open)
-                    && tail_has_reasoning(t, *anchor)
-            }
-            RowContent::Compaction { .. } => {
-                !expanded.none_touched()
-                    && (is_sticky_open_or_shutting(expanded, &r.key, false)
-                        || disclosure_open_or_shutting(
-                            expanded.get_prefixed(&r.key, "-quiet"),
-                            false,
+                            script_diffs,
                         ))
             }
             _ => false,
-        });
-        if let Some(stamp) = cache_stamp {
-            STICKY_CACHE.with_borrow_mut(|m| {
-                let lookup = (source_id, id);
-                if let Some(slot) = m.get_mut(&lookup as &dyn SessionKey) {
-                    *slot = (stamp, result);
-                } else {
-                    super::lru::ensure_rest_hook();
-                    m.insert_or_evict(OwnedSessionKey(source_id, id.to_owned()), (stamp, result));
-                }
-            });
+        },
+        RowContent::TurnDiff { .. } => {
+            has_any_file_subkey
+                && r.key
+                    .strip_prefix("td-")
+                    .is_some_and(|td_id| has_open_turn_diff_file(expanded, td_id))
         }
-        result
-    })
-    .unwrap_or(false)
+        RowContent::TurnTail { anchor, .. } => {
+            is_anchor_sticky_open_or_shutting(expanded, *anchor, thinking_open)
+                && tail_has_reasoning(t, *anchor)
+        }
+        RowContent::Compaction { .. } => {
+            !expanded.none_touched()
+                && (is_sticky_open_or_shutting(expanded, &r.key, false)
+                    || disclosure_open_or_shutting(
+                        expanded.get_prefixed(&r.key, "-quiet"),
+                        false,
+                    ))
+        }
+        _ => false,
+    });
+    if let Some(stamp) = cache_stamp {
+        STICKY_CACHE.with_borrow_mut(|m| {
+            let lookup = (source_id, id);
+            if let Some(slot) = m.get_mut(&lookup as &dyn SessionKey) {
+                *slot = (stamp, result);
+            } else {
+                super::lru::ensure_rest_hook();
+                m.insert_or_evict(OwnedSessionKey(source_id, id.to_owned()), (stamp, result));
+            }
+        });
+    }
+    result
 }
