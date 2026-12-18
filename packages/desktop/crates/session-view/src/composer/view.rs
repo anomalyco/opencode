@@ -14,6 +14,12 @@ use crate::user_parts::composer_pill_style;
 /// The room a scroll bar takes from layout where a scroll box reserves it (`scrollbar.css`).
 const SCROLLBAR: f32 = 8.0;
 
+/// Prompt field paddings (`ps-4 pt-4 pb-2`, and 12 less the gutter at the end); the line-number
+/// gutter's wrap width is the field's width less these.
+const PROMPT_PL: f32 = 16.0;
+const PROMPT_PT: f32 = 16.0;
+const PROMPT_PR: f32 = 12.0 - SCROLLBAR;
+
 /// Single-line prompt editor height (`16 pt` top + `8 pt` bottom padding around one line).
 fn editor_min_h(prompt_font: TextStyle) -> f32 {
     prompt_font.line_px() + 16.0 + 8.0
@@ -177,16 +183,22 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         // `ps-4 pt-4 pb-2`, and 12 less the gutter at the end
         // (`editor.tsx:314`, `editor.css:29-34`), on the editor itself,
         // so they follow its own direction and cover the full hit box.
-        .pl(16.0)
-        .pr(12.0 - SCROLLBAR)
-        .pt(16.0)
+        .pl(PROMPT_PL)
+        .pr(PROMPT_PR)
+        .pt(PROMPT_PT)
         .pb(8.0)
         .color(p.text)
         // Break inside overlong tokens (`overflow-wrap: anywhere`, matching `dock/question/shared.rs`)
         // so unbroken words don't clip past the vertical-only scroller and hide the caret.
         .wrap_anywhere()
-        .w_full()
+        // Grows beside the line-number gutter (`prompt_with_gutter`); 0 basis keeps the field
+        // inside the row instead of taking 100% of the width beside the gutter.
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .min_h(spec.min_editor_h)
+        // Cmd/Ctrl+click adds a caret (Alt+click on the `Alt` mode), as in the code editor.
+        .multi_caret_click(rune::MultiCaretClick::Primary)
         // Official Desktop snaps composer line-wrap height in
         // 0 ms (`packages/app/src/composer/editor/editor.tsx`);
         // prompt submit flights still animate via `tx.animated()`.
@@ -199,6 +211,41 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         } else {
             rune::EnterKeyHint::Send
         })
+}
+
+/// Puts the line-number gutter beside the prompt field, row-for-row aligned with its logical and
+/// soft-wrapped lines. The gutter's wrap width follows the field's laid-out width, so wrapped
+/// rows line up once the first layout lands.
+#[inline(never)]
+fn prompt_with_gutter(
+    p: &Pal,
+    edit: &TextEdit,
+    prompt_font: TextStyle,
+    min_editor_h: f32,
+    show_gutter: bool,
+    prompt: El,
+) -> El {
+    let row_el = row().key("prompt-row").w_full().items_start();
+    if !show_gutter {
+        return row_el.child(prompt);
+    }
+    let text_w = rune::memo::layout_with("prompt", |r| r[2])
+        .filter(|w| w.is_finite() && *w > 0.0)
+        .map(|w| (w - PROMPT_PL - PROMPT_PR).max(0.0));
+    let k = rune_kit::Kit::neutral(p.dark);
+    let gutter = rune_kit::LineNumberGutter::new(&edit.text)
+        .style(prompt_font)
+        .digits(2)
+        .wrap_width(text_w)
+        .wrap_anywhere(true)
+        .pad_y(PROMPT_PT)
+        .min_inner_height(prompt_font.line_px())
+        .build(&k)
+        // The gutter pads 16 above and below its numbers; the field pads 16 above and 8 below
+        // (`PROMPT_PT`, `pb(8.0)`), so trim the gutter's bottom to keep the row the field's height.
+        .min_h(min_editor_h)
+        .pb(8.0);
+    row_el.child(gutter).child(prompt)
 }
 
 #[inline(never)]
@@ -453,6 +500,7 @@ fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
             s.composer_send(tx);
         }
     });
+    let prompt = prompt_with_gutter(p, edit, prompt_font, min_editor_h, s.composer_line_numbers(), prompt);
     prompt_pad_frame(p, prompt, fade, ghost, empty)
 }
 

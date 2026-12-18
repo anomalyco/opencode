@@ -144,6 +144,8 @@ pub struct Settings {
     pub pinch_zoom: bool,
     /// Underline misspelt words while typing (Desktop's `spellcheck`); on by default.
     pub spellcheck: bool,
+    /// Show the line-number gutter beside the composer, as in a code editor; on by default.
+    pub composer_line_numbers: bool,
     /// Keep background service running after quit (`keep-running.ts`, opencode#66499); default true.
     pub keep_service_running: bool,
     /// On Windows, hide the last window in the system tray on close.
@@ -229,6 +231,7 @@ impl Default for Settings {
             follow_up: FollowUp::default(),
             pinch_zoom: false,
             spellcheck: true,
+        composer_line_numbers: true,
             keep_service_running: true,
             close_to_tray: false,
             background_notice_shown: false,
@@ -306,6 +309,7 @@ impl Settings {
         m.insert("pinchZoom".into(), json!(self.pinch_zoom));
         m.insert("spellcheck".into(), json!(self.spellcheck));
         m.insert("spellcheckLanguages".into(), json!(self.spellcheck_languages));
+        m.insert("composerLineNumbers".into(), json!(self.composer_line_numbers));
         m.insert("mobileDiffWrap".into(), json!(self.mobile_diff_wrap));
         m.insert("mobileTitlebarPosition".into(), json!(self.mobile_titlebar.name()));
         m.insert("chatgptPlanWelcomeSeen".into(), json!(self.chatgpt_welcome_seen));
@@ -390,6 +394,7 @@ impl Settings {
             follow_up: FollowUp::parse(v["followUpBehavior"].as_str()),
             pinch_zoom: v["pinchZoom"].as_bool().unwrap_or(d.pinch_zoom),
             spellcheck: v["spellcheck"].as_bool().unwrap_or(d.spellcheck),
+            composer_line_numbers: v["composerLineNumbers"].as_bool().unwrap_or(d.composer_line_numbers),
             close_to_tray: v["closeToTray"].as_bool().unwrap_or(d.close_to_tray),
             keep_service_running: v["keepServiceRunning"].as_bool().unwrap_or(d.keep_service_running),
             background_notice_shown: v["backgroundNoticeShown"].as_bool().unwrap_or(d.background_notice_shown),
