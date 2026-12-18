@@ -4,7 +4,6 @@
 pub const FLAGS: &[&str] = &[
     "todo",
     "media_blob",
-    "artifacts",
     "console_watches",
     "model_promotions",
     "model_speeds",

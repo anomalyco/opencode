@@ -8,7 +8,7 @@ An opt-in OpenCode plugin that publishes artifacts to Cloudflare Workers: static
 opencode plugin add 'git+https://github.com/anomalyco/opencode.git#path:packages/plugins/cloudflare-artifacts'
 ```
 
-Artifacts need `"experimental": { "artifacts": true }`. The provider registers only when it has an account ID and an API token, from `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` or from the plugin's `accountId` and `apiToken` options. It never reads Wrangler's login or a keychain.
+The provider registers only when it has an account ID and an API token, from `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` or from the plugin's `accountId` and `apiToken` options. It never reads Wrangler's login or a keychain.
 
 ```jsonc
 {

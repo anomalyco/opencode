@@ -25,11 +25,11 @@ it.live("manages local and plugin-backed artifacts through /api/experimental/art
     const global = path.join(dir, "global")
     const enabled = path.join(dir, "enabled")
     const enabledOther = path.join(dir, "enabled-other")
-    const disabled = path.join(dir, "disabled")
+    const unconfigured = path.join(dir, "unconfigured")
     const pluginDir = path.join(dir, "custom-artifact-plugin")
 
     yield* Effect.promise(async () => {
-      await Promise.all([global, enabled, enabledOther, disabled, pluginDir].map((item) => fs.mkdir(item, { recursive: true })))
+      await Promise.all([global, enabled, enabledOther, unconfigured, pluginDir].map((item) => fs.mkdir(item, { recursive: true })))
       await fs.writeFile(
         path.join(pluginDir, "package.json"),
         JSON.stringify({ name: "custom-artifact-plugin", type: "module", exports: "./index.js" }),
@@ -102,10 +102,8 @@ export default {
     yield* server.pluginsLoaded(enabled)
 
     const remoteID = yield* Effect.promise(async () => {
-      // Disabled location returns ForbiddenError
-      await expect(
-        api.experimental.artifacts.list({ location: { directory: disabled } }),
-      ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      // A location without experimental.artifacts has artifacts too
+      expect((await api.experimental.artifacts.list({ location: { directory: unconfigured } })).data).toEqual([])
 
       // Providers list includes built-in local (default) and plugin-registered s3
       const providers = await api.experimental.artifacts.providers({ location: { directory: enabled } })

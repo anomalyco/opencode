@@ -15,8 +15,7 @@ import {
 } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
-const EXPERIMENTAL =
-  "Experimental: needs experimental.artifacts in the Location's config and may change without notice."
+const EXPERIMENTAL = "Experimental: may change without notice."
 
 const params = { artifactID: Artifact.ID }
 

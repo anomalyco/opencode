@@ -26,7 +26,18 @@ const Published = Schema.Struct({
   originUrl: Schema.optionalKey(Schema.String),
   visibility: Schema.optionalKey(Artifact.Visibility),
 })
-const Receipt = Schema.Struct({ slug: Schema.String })
+/** `adopted` marks one opened by name or link, which this OpenCode didn't publish. */
+const Receipt = Schema.Struct({ slug: Schema.String, adopted: Schema.optionalKey(Schema.Literal(true)) })
+const adopted = (receipt: unknown) =>
+  Option.exists(Schema.decodeUnknownOption(Receipt)(receipt), (saved) => saved.adopted === true)
+const Resolved = Schema.Struct({
+  slug: Schema.String,
+  title: Schema.String,
+  url: Schema.String,
+  originUrl: Schema.optionalKey(Schema.String),
+  visibility: Artifact.Visibility,
+  manifest: Schema.optionalKey(Artifact.Manifest),
+})
 /** What `header` advertises as compact JSON. `1`, from a Console before artifact apps, is static private pages. */
 const Advertised = Schema.fromJsonString(
   Schema.Struct({
@@ -125,7 +136,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
           (published.visibility ?? input.visibility) === "public" || input.manifest.server !== undefined
             ? (published.originUrl ?? published.url)
             : published.url,
-        receipt: { slug, ...published },
+        receipt: { slug, ...published, ...(adopted(input.receipt) ? { adopted: true } : {}) },
       }
     }, Effect.scoped)
     const slugOf = (id: string, receipt: unknown) =>
@@ -189,10 +200,40 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       delete: (id, receipt) =>
         Effect.gen(function* () {
           const slug = yield* slugOf(id, receipt)
+          if (adopted(receipt))
+            return yield* Effect.fail(
+              new Error(
+                `${slug} was opened here by name or link, so delete it in OpenCode Console or with \`npx @opencode/console artifact delete ${slug}\``,
+              ),
+            )
           const send = yield* sender(ctx, http, connection, slug)
           yield* send("DELETE", `/api/artifacts/${slug}`)
           yield* ctx.storage.remove(slugKey(id))
         }).pipe(Effect.scoped),
+      // Console finds any of the workspace's artifacts by slug, share link, Console page or origin URL.
+      resolve: (reference) =>
+        Effect.gen(function* () {
+          const send = yield* sender(ctx, http, connection, reference)
+          const found = yield* send("GET", `/api/artifacts/resolve?ref=${encodeURIComponent(reference)}`).pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Resolved)),
+          )
+          return {
+            key: found.slug,
+            title: found.title,
+            url:
+              found.visibility === "public" || found.manifest?.server !== undefined
+                ? (found.originUrl ?? found.url)
+                : found.url,
+            visibility: found.visibility,
+            ...(found.manifest ? { manifest: found.manifest } : {}),
+            receipt: { slug: found.slug, adopted: true },
+          }
+        }).pipe(Effect.scoped),
+      key: (receipt) =>
+        Schema.decodeUnknownOption(Receipt)(receipt).pipe(
+          Option.map((saved) => saved.slug),
+          Option.getOrUndefined,
+        ),
     })
     editor.default.set(providerID)
   })

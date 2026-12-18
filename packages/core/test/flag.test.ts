@@ -137,7 +137,7 @@ describe("Flag.resolve", () => {
     const entries = [document({ full_codemode: true, machines: false })]
     const flags = Flag.resolve({ entries, channel: "dev", overrides: " media_blob , -full_codemode,unknown_flag" })
     expect(
-      [flags.full_codemode, flags.machines, flags.media_blob, flags.artifacts].map((flag) => [
+      [flags.full_codemode, flags.machines, flags.media_blob, flags.compaction_jobs].map((flag) => [
         flag.enabled,
         flag.source,
       ]),
@@ -173,10 +173,10 @@ describe("Flag.resolve", () => {
 
   test("experimental.all_flags turns every flag on below OPENCODE_FLAGS and below a per-flag setting", () => {
     const entries = [document({ all_flags: true, media_blob: false })]
-    expect(Flag.resolve({ entries, channel: "latest", overrides: "-artifacts" })).toEqual({
+    expect(Flag.resolve({ entries, channel: "latest", overrides: "-compaction_jobs" })).toEqual({
       ...every({ enabled: true, source: "config" }),
       media_blob: { enabled: false, source: "config" },
-      artifacts: { enabled: false, source: "env" },
+      compaction_jobs: { enabled: false, source: "env" },
     })
   })
 
@@ -200,7 +200,7 @@ describe("Flag.resolve", () => {
   })
 })
 
-const configLayer = Config.testLayer([document({ artifacts: true })])
+const configLayer = Config.testLayer([document({ compaction_jobs: true })])
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Flag.node, Bus.node]), [
     Config.node.replace(configLayer),
@@ -219,17 +219,17 @@ describe("Flag.enabled", () => {
         Stream.runForEach((keys) => Effect.sync(() => changes.push(keys))),
         Effect.forkScoped({ startImmediately: true }),
       )
-      expect(flags.current().artifacts.enabled).toBe(true)
-      yield* config.setEntries([document({ artifacts: true, full_codemode: false, subagent_depth: 2 })])
+      expect(flags.current().compaction_jobs.enabled).toBe(true)
+      yield* config.setEntries([document({ compaction_jobs: true, full_codemode: false, subagent_depth: 2 })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toEqual([])
       expect(flags.current().full_codemode).toEqual({ enabled: false, source: "config" })
 
-      yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
+      yield* config.setEntries([document({ compaction_jobs: false, full_codemode: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(changes).toEqual([new Set(["artifacts", "full_codemode"])])
+      expect(changes).toEqual([new Set(["compaction_jobs", "full_codemode"])])
       expect(flags.current().full_codemode.enabled).toBe(true)
       yield* bus.publish(Event.Updated, {})
       yield* drain
@@ -241,15 +241,15 @@ describe("Flag.enabled", () => {
     Effect.gen(function* () {
       const config = yield* Config.Test
       const bus = yield* Bus.Service
-      expect(yield* Flag.enabled("artifacts")).toBe(true)
+      expect(yield* Flag.enabled("compaction_jobs")).toBe(true)
       expect(yield* Flag.enabled("media_blob")).toBe(true)
       expect(yield* Flag.enabled("full_codemode")).toBe(false)
       expect((yield* Flag.all).media_blob).toEqual({ enabled: true, source: "env" })
 
-      yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
+      yield* config.setEntries([document({ compaction_jobs: false, full_codemode: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(yield* Flag.enabled("artifacts")).toBe(false)
+      expect(yield* Flag.enabled("compaction_jobs")).toBe(false)
       expect(yield* Flag.enabled("full_codemode")).toBe(true)
     }),
   )

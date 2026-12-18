@@ -132,25 +132,23 @@ const assetBytes = (input: { readonly assets: Readonly<Record<string, { readonly
   Object.fromEntries(Object.entries(input.assets).map(([filePath, file]) => [filePath, file.bytes]))
 
 describe("experimental.artifacts service and tools", () => {
-  it.live("stays disabled and hides artifact tools when experimental.artifacts is unset", () =>
+  it.live("offers the artifact tools without experimental.artifacts, publishing locally without Console", () =>
     Effect.gen(function* () {
-      const dir = (yield* tmpdirScoped("opencode-artifact-off-")).path
+      const dir = (yield* tmpdirScoped("opencode-artifact-default-")).path
       yield* Effect.gen(function* () {
         const artifacts = yield* Artifact.Service
         const registry = yield* Tool.Service
-        expect(yield* artifacts.enabled()).toBe(false)
-        expect(
-          yield* artifacts.create({ title: "Draft", files: { "index.html": "<h1>hi</h1>" } }).pipe(Effect.flip),
-        ).toBeInstanceOf(Artifact.DisabledError)
+        const created = yield* artifacts.create({ title: "Draft", files: { "index.html": "<h1>hi</h1>" } })
+        expect(created.provider).toBe(Artifact.LocalProviderID)
+        // Only a provider that finds artifacts by name or link opens one that way.
+        expect(yield* artifacts.get("draft").pipe(Effect.flip)).toBeInstanceOf(Artifact.InvalidError)
 
         yield* registerToolPlugin(ArtifactTools.Plugin, {
           event: { subscribe: () => Stream.never },
         })
         const snap = yield* registry.snapshot()
         const listed = snap.codeModeCatalog ? codeModeListings(snap.codeModeCatalog).map((item) => item.path) : []
-        for (const name of toolPaths) {
-          expect(listed).not.toContain(name)
-        }
+        expect(listed).toEqual(expect.arrayContaining(toolPaths))
       }).pipe(Effect.provide(buildLayer(false, dir)))
     }),
   )
@@ -255,7 +253,7 @@ describe("experimental.artifacts service and tools", () => {
         })
         expect(read.content?.[0]).toEqual({
           type: "text",
-          text: `Large (${large.id} · 1 files); omitted: data.json (66560 bytes)`,
+          text: `Large (${large.id} · 1 files); omitted: data.json (66560 bytes)\n\n<file path="index.html">\n<h1>hi</h1>\n</file>`,
         })
         expect(rawTools.find((item) => item.id === "opencode_artifact_update")?.description).toContain(
           "Files a read listed in omitted are kept unless you send that path",
