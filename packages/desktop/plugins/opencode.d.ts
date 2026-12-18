@@ -3443,6 +3443,11 @@ interface UiIconButtonProps {
     disabled?: boolean;
     /** A toggle button's pressed state. */
     pressed?: boolean;
+    /**
+     * A disclosure button's expanded state (`aria-expanded`), for triggers opening a non-menu popover.
+     * @since 1.22
+     */
+    expanded?: boolean;
     /** The icon's color, instead of the variant's. */
     color?: Color;
     /** A published command id whose shortcut its tooltip shows after the `help` text, as keycaps. */

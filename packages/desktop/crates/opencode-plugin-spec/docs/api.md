@@ -2690,6 +2690,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `size` | `ControlSize \| undefined` | The size. |
 | `disabled` | `boolean \| undefined` | Takes no presses. |
 | `pressed` | `boolean \| undefined` | A toggle button's pressed state. |
+| `expanded` | `boolean \| undefined` | A disclosure button's expanded state (`aria-expanded`), for triggers opening a non-menu popover. Since 1.22. |
 | `color` | `Color \| undefined` | The icon's color, instead of the variant's. |
 | `keybind` | `string \| undefined` | A published command id whose shortcut its tooltip shows after the `help` text, as keycaps. |
 | `onPress` | `UiHandler \| undefined` | Runs on a press. |
