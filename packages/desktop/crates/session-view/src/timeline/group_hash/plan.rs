@@ -8,12 +8,215 @@ use std::rc::Rc;
 
 use opencode_kit::model::{Message, Transcript};
 
-use super::{CACHE, SessionLru, extra_after_for, ids_disclosure_stamp, steps_from_locs, with_entry};
+use super::inner::{CacheKey, with_entry};
+use super::{CACHE, SessionLru, extra_after_for, ids_disclosure_stamp, steps_from_locs};
 use crate::TimelineHost;
 use crate::timeline::{GroupLocs, stamp_cache};
 use crate::turns::{Loc, Step, plan::GroupPlan};
 
 const MCP_THRESHOLD_CAP: usize = 16;
+
+mod host {
+    use std::collections::HashSet;
+    use std::rc::Rc;
+
+    use rune_knobs::Knobs;
+
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::disclosure::Disclosures;
+    use crate::images::MediaStore;
+    use crate::session_chips::SessionRef;
+    use crate::timeline::{GroupLocs, stamp_cache};
+    use crate::turns::{Step, plan::GroupPlan};
+
+    /// Object-safe host boundary for non-generic group-plan helpers in [`super`].
+    pub(super) trait PlanHost {
+        fn transcript_source_id(&self) -> u64;
+        fn transcript_version(&self, session: &str) -> Option<u64>;
+        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize>;
+        fn full_codemode(&self, session: &str) -> bool;
+        fn flatten_code_mode(&self) -> bool;
+        fn timeline_detail(&self) -> Detail;
+        fn transcript_media(&self) -> bool;
+        fn reply_index_non_empty(&self, session: &str) -> bool;
+        fn media_store(&self) -> &MediaStore;
+        fn knobs(&self) -> &Knobs;
+        fn reply_media_version(&self, session: &str) -> u64;
+        fn code_block_lang(&self, language: &str) -> bool;
+        fn width_for(&self, session: Option<&str>) -> f32;
+        fn block_width_for(&self, session: Option<&str>) -> f32;
+        fn diagram_width_for(&self, session: Option<&str>) -> f32;
+        fn copied_stamp(&self) -> u64;
+        fn copied_session_stamp(&self, session: &str) -> u64;
+        fn wrap_code_blocks(&self) -> bool;
+        fn timeline_frame(&self) -> Option<&'static str>;
+        fn session_ref(&self, id: &str) -> Option<SessionRef>;
+        fn now_minute_ms(&self) -> i64;
+        fn expanded(&self) -> &Disclosures;
+        fn script_file_version(&self, session: &str) -> u64;
+        fn mcp_exact_stamp(&self, session: &str, ts: &[f32]) -> u32;
+        fn column_min(&self, session: &str, cap: f32) -> f32;
+        fn shell_output_version(&self) -> u64;
+        fn shell_output(&self, shell: &str) -> Option<&str>;
+        fn action_stamp(&self, ids: &[Box<str>]) -> u64;
+        fn session_directory(&self, session: &str) -> Option<&str>;
+        fn code_links_version(&self, session: &str) -> u64;
+        fn diagram_open_id(&self) -> Option<u64>;
+        fn code_wrap_row_stamp(&self, key: &str) -> u64;
+        fn new_group_plan(
+            &self,
+            session: &str,
+            steps: &[Step<'_>],
+            at: Rc<GroupLocs>,
+            live: bool,
+            extra: &HashSet<&str>,
+            prefix: &[(usize, usize)],
+        ) -> GroupPlan;
+    }
+
+    impl<S: TimelineHost> PlanHost for S {
+        fn transcript_source_id(&self) -> u64 {
+            <S as TimelineHost>::transcript_source_id(self)
+        }
+        fn transcript_version(&self, session: &str) -> Option<u64> {
+            <S as TimelineHost>::transcript_version(self, session)
+        }
+        fn transcript_changed_from(&self, session: &str, since: u64) -> Option<usize> {
+            <S as TimelineHost>::transcript_changed_from(self, session, since)
+        }
+        fn full_codemode(&self, session: &str) -> bool {
+            <S as TimelineHost>::full_codemode(self, session)
+        }
+        fn flatten_code_mode(&self) -> bool {
+            <S as TimelineHost>::flatten_code_mode(self)
+        }
+        fn timeline_detail(&self) -> Detail {
+            <S as TimelineHost>::timeline_detail(self)
+        }
+        fn transcript_media(&self) -> bool {
+            <S as TimelineHost>::transcript_media(self)
+        }
+        fn reply_index_non_empty(&self, session: &str) -> bool {
+            <S as TimelineHost>::reply_index(self, session).is_some_and(|i| !i.is_empty())
+        }
+        fn media_store(&self) -> &MediaStore {
+            <S as TimelineHost>::media_store(self)
+        }
+        fn knobs(&self) -> &Knobs {
+            <S as TimelineHost>::knobs(self)
+        }
+        fn reply_media_version(&self, session: &str) -> u64 {
+            <S as TimelineHost>::reply_media_version(self, session)
+        }
+        fn code_block_lang(&self, language: &str) -> bool {
+            <S as TimelineHost>::code_block_lang(self, language)
+        }
+        fn width_for(&self, session: Option<&str>) -> f32 {
+            crate::genui::width_for(self, session)
+        }
+        fn block_width_for(&self, session: Option<&str>) -> f32 {
+            crate::genui::block_width_for(self, session)
+        }
+        fn diagram_width_for(&self, session: Option<&str>) -> f32 {
+            crate::genui::diagram_width_for(self, session)
+        }
+        fn copied_stamp(&self) -> u64 {
+            crate::copied::stamp(self)
+        }
+        fn copied_session_stamp(&self, session: &str) -> u64 {
+            <S as TimelineHost>::copied_state(self).session_stamp(session)
+        }
+        fn wrap_code_blocks(&self) -> bool {
+            <S as TimelineHost>::wrap_code_blocks(self)
+        }
+        fn timeline_frame(&self) -> Option<&'static str> {
+            <S as TimelineHost>::timeline_frame(self)
+        }
+        fn session_ref(&self, id: &str) -> Option<SessionRef> {
+            <S as TimelineHost>::session_ref(self, id)
+        }
+        fn now_minute_ms(&self) -> i64 {
+            <S as TimelineHost>::now_minute_ms(self)
+        }
+        fn expanded(&self) -> &Disclosures {
+            <S as TimelineHost>::expanded(self)
+        }
+        fn script_file_version(&self, session: &str) -> u64 {
+            <S as TimelineHost>::script_file_version(self, session)
+        }
+        fn mcp_exact_stamp(&self, session: &str, ts: &[f32]) -> u32 {
+            let (len, mut buf) = (ts.len(), [0.0f32; super::MCP_THRESHOLD_CAP]);
+            buf[..len].copy_from_slice(ts);
+            let count = move |w: f32| buf[..len].partition_point(|&t| t <= w) as u32;
+            let (max_w, hit) = crate::tools::column_layout(self, session, count);
+            hit.unwrap_or_else(|| count(max_w))
+        }
+        fn column_min(&self, session: &str, cap: f32) -> f32 {
+            crate::tools::column_min(self, session, cap)
+        }
+        fn shell_output_version(&self) -> u64 {
+            <S as TimelineHost>::shell_output_version(self)
+        }
+        fn shell_output(&self, shell: &str) -> Option<&str> {
+            <S as TimelineHost>::shell_output(self, shell)
+        }
+        fn action_stamp(&self, ids: &[Box<str>]) -> u64 {
+            stamp_cache::action_stamp(self, ids)
+        }
+        fn session_directory(&self, session: &str) -> Option<&str> {
+            <S as TimelineHost>::session_directory(self, session)
+        }
+        fn code_links_version(&self, session: &str) -> u64 {
+            <S as TimelineHost>::code_links_version(self, session)
+        }
+        fn diagram_open_id(&self) -> Option<u64> {
+            <S as TimelineHost>::diagrams(self).open_id()
+        }
+        fn code_wrap_row_stamp(&self, key: &str) -> u64 {
+            <S as TimelineHost>::code_wrap_row_info(self, key).0
+        }
+        fn new_group_plan(
+            &self,
+            session: &str,
+            steps: &[Step<'_>],
+            at: Rc<GroupLocs>,
+            live: bool,
+            extra: &HashSet<&str>,
+            prefix: &[(usize, usize)],
+        ) -> GroupPlan {
+            GroupPlan::new(self, session, steps, at, live, extra, prefix)
+        }
+    }
+}
+
+struct StackBuf {
+    buf: [u8; 96],
+    len: usize,
+}
+
+impl std::fmt::Write for StackBuf {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len.checked_add(s.len()).ok_or(std::fmt::Error)?;
+        let dst = self.buf.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        dst.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// Formats `args` into a 96-byte stack buffer before allocating an exact-sized `Box<str>`,
+/// falling back to `std::fmt::format` when the formatted key exceeds 96 bytes.
+fn stack_boxed_args(args: std::fmt::Arguments<'_>) -> Box<str> {
+    let mut out = StackBuf { buf: [0u8; 96], len: 0 };
+    if std::fmt::write(&mut out, args).is_ok()
+        && let Ok(s) = std::str::from_utf8(&out.buf[..out.len])
+    {
+        return Box::<str>::from(s);
+    }
+    std::fmt::format(args).into_boxed_str()
+}
 
 enum McpWidths {
     Exact(Box<[f32]>),
@@ -48,10 +251,16 @@ pub(crate) struct Dependencies {
 }
 
 impl Dependencies {
+    #[inline]
     pub(crate) fn new<S: TimelineHost>(s: &S, session: &str, steps: &[Step]) -> Self {
+        Self::new_in(crate::tools::script::has_open_fallback(s, session, steps), steps)
+    }
+
+    #[inline(never)]
+    fn new_in(fallback: bool, steps: &[Step<'_>]) -> Self {
         let mut deps = Self {
             ids: stamp_cache::collect_action_ids(steps),
-            fallback: crate::tools::script::has_open_fallback(s, session, steps),
+            fallback,
             ..Self::default()
         };
         let mut exact = Vec::new();
@@ -61,14 +270,14 @@ impl Dependencies {
         for st in steps {
             match st {
                 Step::Thought { msg, index, body, .. } => {
-                    exact.push(format!("r-{msg}-{index}").into_boxed_str());
+                    exact.push(stack_boxed_args(format_args!("r-{msg}-{index}")));
                     deps.math |= body.may_have_math();
                     if !deps.math && body.may_have_fence() {
                         deps.math = super::may_display_math(&body.as_cow(), true);
                     }
                     deps.diagram |= body.may_have_mermaid();
                 }
-                Step::Notice(n) => exact.push(format!("ev-{}", n.id).into_boxed_str()),
+                Step::Notice(n) => exact.push(stack_boxed_args(format_args!("ev-{}", n.id))),
                 Step::Text { body } => {
                     let math = body.may_have_math();
                     let fence = body.may_have_fence();
@@ -148,8 +357,14 @@ impl Dependencies {
         self.ui || !self.sessions.is_empty()
     }
 
+    #[inline]
     pub(crate) fn media_stamp<S: TimelineHost>(&self, s: &S, session: &str) -> Option<u64> {
-        let inline = s.transcript_media() && (self.links || (self.markdown && s.reply_index(session).is_some_and(|i| !i.is_empty())));
+        self.media_stamp_in(s, session)
+    }
+
+    #[inline(never)]
+    fn media_stamp_in(&self, s: &dyn host::PlanHost, session: &str) -> Option<u64> {
+        let inline = s.transcript_media() && (self.links || (self.markdown && s.reply_index_non_empty(session)));
         if !(self.images || self.markdown || self.videos || inline) {
             return None;
         }
@@ -171,7 +386,13 @@ impl Dependencies {
         Some(h.finish())
     }
 
+    #[inline]
     pub(crate) fn text_stamp<S: TimelineHost>(&self, s: &S, session: &str) -> Option<u64> {
+        self.text_stamp_in(s, session)
+    }
+
+    #[inline(never)]
+    fn text_stamp_in(&self, s: &dyn host::PlanHost, session: &str) -> Option<u64> {
         if !self.ui && self.sessions.is_empty() && !self.fence && !self.exact_width && !self.table_width {
             return None;
         }
@@ -179,15 +400,15 @@ impl Dependencies {
         let ui_on = self.ui && s.code_block_lang("ui");
         ui_on.hash(&mut h);
         if ui_on || self.exact_width {
-            crate::genui::width_for(s, Some(session)).to_bits().hash(&mut h);
+            s.width_for(Some(session)).to_bits().hash(&mut h);
         } else if self.table_width {
-            crate::genui::block_width_for(s, Some(session)).to_bits().hash(&mut h);
+            s.block_width_for(Some(session)).to_bits().hash(&mut h);
         }
         if ui_on {
             session.hash(&mut h);
         }
         if self.fence {
-            (crate::copied::stamp(s), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session)).hash(&mut h);
+            (s.copied_stamp(), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session)).hash(&mut h);
         }
         if !self.sessions.is_empty() {
             let mut any = false;
@@ -203,21 +424,16 @@ impl Dependencies {
         Some(h.finish())
     }
 
-    fn geometry<S: TimelineHost>(&self, s: &S, session: &str, key: &str) -> u64 {
+    #[inline(never)]
+    fn geometry_in(&self, s: &dyn host::PlanHost, session: &str, key: &str) -> u64 {
         let mut h = DefaultHasher::new();
         ids_disclosure_stamp(s.expanded(), session, Some(key), &self.ids, &self.exact).hash(&mut h);
         self.fallback.then(|| s.script_file_version(session)).hash(&mut h);
         let mcp_stamp = match &self.mcp_widths {
             McpWidths::Exact(ts) if ts.is_empty() => 0u32,
-            McpWidths::Exact(ts) => {
-                let (len, mut buf) = (ts.len(), [0.0f32; MCP_THRESHOLD_CAP]);
-                buf[..len].copy_from_slice(ts);
-                let count = move |w: f32| buf[..len].partition_point(|&t| t <= w) as u32;
-                let (max_w, hit) = crate::tools::column_layout(s, session, count);
-                hit.unwrap_or_else(|| count(max_w))
-            }
+            McpWidths::Exact(ts) => s.mcp_exact_stamp(session, ts),
             McpWidths::ExactClamped => {
-                crate::tools::column_min(s, session, crate::style::content_w()).to_bits()
+                s.column_min(session, crate::style::content_w()).to_bits()
             }
         };
         mcp_stamp.hash(&mut h);
@@ -230,16 +446,22 @@ impl Dependencies {
         h.finish()
     }
 
+    #[inline]
     pub(crate) fn stamp<S: TimelineHost>(&self, s: &S, session: &str, key: &str) -> u64 {
+        self.stamp_in(s, session, key)
+    }
+
+    #[inline(never)]
+    fn stamp_in(&self, s: &dyn host::PlanHost, session: &str, key: &str) -> u64 {
         let mut h = DefaultHasher::new();
-        (self.geometry(s, session, key), rune::text::font_epoch(), stamp_cache::action_stamp(s, &self.ids),
-            s.copied_state().session_stamp(session), s.session_directory(session),
+        (self.geometry_in(s, session, key), rune::text::font_epoch(), s.action_stamp(&self.ids),
+            s.copied_session_stamp(session), s.session_directory(session),
             self.links.then(|| s.code_links_version(session)),
             self.math.then(crate::timeline::math_version_tracked),
-            self.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width_for(s, Some(session)).to_bits())),
-            self.media_stamp(s, session),
-            self.text_stamp(s, session),
-            s.code_wrap_row_info(key).0,
+            self.diagram.then(|| (s.diagram_open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), s.diagram_width_for(Some(session)).to_bits())),
+            self.media_stamp_in(s, session),
+            self.text_stamp_in(s, session),
+            s.code_wrap_row_stamp(key),
         ).hash(&mut h);
         h.finish()
     }
@@ -297,10 +519,28 @@ pub(crate) struct Prepared<'a> {
     pub(crate) fresh: Option<Vec<Step<'a>>>,
 }
 
+struct ResolveReq<'a> {
+    key: &'a str,
+    start: usize,
+    group: &'a Rc<GroupLocs>,
+    live: bool,
+    after: bool,
+    build: bool,
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve<'a, S: TimelineHost>(
     s: &S, t: &'a Transcript, key: &str, start: usize, group: &Rc<GroupLocs>, live: bool, after: bool, build: bool,
 ) -> Option<Prepared<'a>> {
+    resolve_in(s, t, ResolveReq { key, start, group, live, after, build })
+}
+
+#[inline(never)]
+fn resolve_in<'a>(
+    s: &dyn host::PlanHost, t: &'a Transcript, req: ResolveReq<'_>,
+) -> Option<Prepared<'a>> {
+    let ResolveReq { key, start, group, live, after, build } = req;
     let session = &t.session;
     let end = start + group.last()?.entry as usize + 1;
     let scripts = s.full_codemode(session);
@@ -315,7 +555,8 @@ pub(crate) fn resolve<'a, S: TimelineHost>(
     let mut prefix = None;
     if let Some(version) = version {
         let cached = CACHE.with_borrow_mut(|cache| {
-            with_entry(cache, s, t, version, edits, scripts, flatten, |entry| {
+            let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
+            with_entry(cache, t, ck, &|since| s.transcript_changed_from(session, since), |entry| {
                 let e = entry.plans.0.get_mut(&id)?;
                 if end <= e.clean_end && (Rc::ptr_eq(group, &e.plan.at) || (group.digest == e.plan.at.digest && **group == *e.plan.at)) {
                     return Some((e.geometry, e.plan.clone()));
@@ -328,7 +569,7 @@ pub(crate) fn resolve<'a, S: TimelineHost>(
             })
         });
         if let Some((geometry, plan)) = cached {
-            if !build || geometry == plan.deps.geometry(s, session, key) {
+            if !build || geometry == plan.deps.geometry_in(s, session, key) {
                 return Some(Prepared { plan, fresh: None });
             }
             prefix = Some((plan.clone(), plan.runs.len()));
@@ -338,15 +579,16 @@ pub(crate) fn resolve<'a, S: TimelineHost>(
     let steps = steps_from_locs(group, t.messages.get(start..end)?, scripts)?;
     let extra = extra_after_for(&steps, after);
     let runs = prefix.as_ref().map_or(&[][..], |(plan, n)| &plan.runs[..*n]);
-    let plan = Rc::new(GroupPlan::new(s, session, &steps, group.clone(), live, &extra, runs));
+    let plan = Rc::new(s.new_group_plan(session, &steps, group.clone(), live, &extra, runs));
     let bytes = plan.bytes() + if live { group.len() * size_of::<NonZeroU64>() } else { 0 };
     if let Some(version) = version && bytes <= 128 * 1024 {
         let generations = if live { group.iter().map(|loc| generation(t, start, loc)).collect() } else { Box::default() };
-        let geometry = plan.deps.geometry(s, session, key);
+        let geometry = plan.deps.geometry_in(s, session, key);
         CACHE.with_borrow_mut(|cache| {
-            with_entry(cache, s, t, version, edits, scripts, flatten, |entry| {
+            let ck = CacheKey { source_id: s.transcript_source_id(), version, edits, script_diffs: scripts, flatten_cm: flatten };
+            with_entry(cache, t, ck, &|since| s.transcript_changed_from(session, since), |entry| {
                 entry.plans.0.insert_or_evict(id, Entry { clean_end: end, generations, bytes, geometry, plan: plan.clone() });
-            })
+            });
         });
     }
     Some(Prepared { plan, fresh: Some(steps) })
