@@ -28,8 +28,13 @@ module.exports = plugin.defineApp((ctx) => {
     let provided = null;
 
     function publish() {
+        const active = state.active;
+        const restarting = active != null && (active.step === "setting" || active.step === "starting");
         provided = Contracts.Provide("pairing", {
             screenActive: lock != null,
+            restarting,
+            enabling: restarting && active.request.enabled === true,
+            restartEpoch: state.restartEpoch ?? 0,
             results,
             request: (kind, payload) => request(kind, payload),
         });

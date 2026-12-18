@@ -109,6 +109,11 @@ function parseAddress(value) {
     return { address: `https://${host}${port}${cleanPath}` };
 }
 
+// Positive OS PID reported by `GET /api/info` (0 means a runtime with no process identity).
+function serverPid(info) {
+    return info && typeof info.pid === "number" && info.pid > 0 ? info.pid : null;
+}
+
 function countdown(seconds) {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
@@ -118,6 +123,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Dialog = ctx.GetService("Dialog");
     const Layout = ctx.GetService("Layout");
     const Server = ctx.GetService("Server");
+    const Servers = ctx.GetService("Servers");
     const System = ctx.GetService("System");
     const Store = ctx.GetService("Store");
     const Qr = ctx.GetService("Qr");
@@ -160,6 +166,11 @@ module.exports = plugin.defineWindow((ctx) => {
     let ticker = null;
     let tickerGen = 0;
     let main = "";
+    let syncedService = false;
+    let checkingServer = false;
+    let watching = false;
+    let lastLocalHealthy = null;
+    let lastLocalSig = null;
 
     function cancel(handle) {
         if (handle != null) {
@@ -187,6 +198,28 @@ module.exports = plugin.defineWindow((ctx) => {
         }
     }
 
+    // Mirrors the app half's remote-access restart state so every window drops stale codes
+    // immediately and waits until `service set remote` + `service start` finish.
+    function syncService() {
+        if (!state) {
+            return;
+        }
+        const a = api();
+        if (!a) {
+            syncedService = false;
+            return;
+        }
+        const initial = !syncedService;
+        syncedService = true;
+        const restarting = a.restarting === true;
+        const enabling = a.enabling === true;
+        const epoch = typeof a.restartEpoch === "number" ? a.restartEpoch : 0;
+        if (state.restarting === restarting && state.restartingEnabling === enabling && state.restartEpoch === epoch) {
+            return;
+        }
+        dispatch({ type: "service.changed", initial, restarting, enabling, epoch });
+    }
+
     // Asks the app half; `answer` turns its result into the machine's event. A missing app half
     // answers as a failure at once.
     function ask(attempt, kind, payload, answer) {
@@ -196,6 +229,7 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         calls[attempt] = { call: a.request(kind, payload), answer };
+        syncService();
         collect();
     }
 
@@ -211,16 +245,120 @@ module.exports = plugin.defineWindow((ctx) => {
     // dialog says so instead of polling for a tunnel.
     const NO_LOCAL_SERVER = "This app has no local server";
 
-    async function serverRequest(method, path) {
-        const answer = await Server.RequestAsync(method, path);
+    async function serverRequest(method, path, options) {
+        const answer = options
+            ? await Server.RequestAsync(method, path, null, options)
+            : await Server.RequestAsync(method, path);
         if (answer && !answer.ok && answer.error === NO_LOCAL_SERVER) {
-            return [null, true];
+            return [null, true, 0];
         }
+        const status = answer && typeof answer.status === "number" ? answer.status : 0;
         if (!answer || !answer.ok || !answer.json || typeof answer.json !== "object") {
-            return [null, false];
+            return [null, false, status];
         }
         const json = answer.json;
-        return [json.data && typeof json.data === "object" ? json.data : json, false];
+        return [json.data && typeof json.data === "object" ? json.data : json, false, status];
+    }
+
+    // Explicit timeout routes through `plugin_request` without 503 retry backoff so stopping or
+    // starting responses invalidate a stale QR code immediately instead of blocking.
+    function serverInfo(timeout) {
+        return serverRequest("GET", "local:/api/info", { timeout: Math.max(1, Math.min(timeout, 10)) });
+    }
+
+    function checkServer() {
+        if (checkingServer || !state) {
+            return;
+        }
+        const d = state.dialog;
+        if (d.status !== "ready" && d.status !== "code") {
+            return;
+        }
+        const code = d.status === "ready" ? d.code : null;
+        const attempt = d.status === "code" ? d.attempt : null;
+        const expectedPid = d.pid ?? null;
+        const expectedTunnel = state.address == null ? d.address : null;
+        checkingServer = true;
+        task.spawn(async () => {
+            try {
+                const [info, noServer] = await serverInfo(3);
+                if (!state) {
+                    return;
+                }
+                if (noServer) {
+                    dispatch({ type: "server.changed", available: false });
+                    return;
+                }
+                const cur = state.dialog;
+                if (
+                    code != null
+                        ? cur.status !== "ready" || cur.code !== code
+                        : cur.status !== "code" || cur.attempt !== attempt
+                ) {
+                    return;
+                }
+                if (!info) {
+                    dispatch({ type: "service.restarted", pid: null, delayed: true });
+                    return;
+                }
+                const pid = serverPid(info);
+                const tunnel = remoteAddress(info.urls);
+                if (
+                    (expectedPid != null && pid != null && pid !== expectedPid) ||
+                    (expectedTunnel != null && tunnel !== expectedTunnel)
+                ) {
+                    dispatch({ type: "service.restarted", pid, delayed: false });
+                }
+            } finally {
+                checkingServer = false;
+            }
+        });
+    }
+
+    function snapshotLocal() {
+        const health = Servers.Health("local");
+        const ep = Servers.Endpoint("local");
+        const healthy = health != null ? health.healthy === true : null;
+        const checking = health != null ? health.checking === true : false;
+        const url = ep && typeof ep.url === "string" ? ep.url : null;
+        return { healthy, checking, sig: `${healthy}|${checking}|${url}` };
+    }
+
+    function ensureWatch() {
+        if (watching) {
+            return;
+        }
+        watching = true;
+        const snap = snapshotLocal();
+        lastLocalHealthy = snap.healthy;
+        lastLocalSig = snap.sig;
+        Server.Connected.Connect((up) => {
+            if (!state || state.dialog.status === "closed" || Servers.Current() !== "local") {
+                return;
+            }
+            if (!up) {
+                dispatch({ type: "service.restarted", pid: null, delayed: true });
+            } else {
+                checkServer();
+            }
+        });
+        Servers.Changed.Connect(() => {
+            const next = snapshotLocal();
+            const prevHealthy = lastLocalHealthy;
+            const prevSig = lastLocalSig;
+            lastLocalHealthy = next.healthy;
+            lastLocalSig = next.sig;
+            if (next.sig === prevSig || !state || state.dialog.status === "closed") {
+                return;
+            }
+            if (prevHealthy === true && (next.healthy === false || next.checking)) {
+                dispatch({ type: "service.restarted", pid: null, delayed: true });
+                return;
+            }
+            if (state.dialog.status === "ready" || state.dialog.status === "code") {
+                checkServer();
+            }
+        });
     }
 
     function run(effect) {
@@ -272,22 +410,59 @@ module.exports = plugin.defineWindow((ctx) => {
         } else if (t === "poll-tunnel") {
             timer(attempt, effect.timeout, { type: "tunnel.missing", attempt });
             task.spawn(async () => {
-                const [info, noServer] = await serverRequest("GET", "local:/api/info");
+                const [info, noServer] = await serverInfo(effect.timeout);
+                syncService();
                 const tunnel = info ? remoteAddress(info.urls) : null;
                 if (timers[attempt] && noServer) {
                     dispatch({ type: "server.changed", available: false });
                 } else if (timers[attempt]) {
                     dispatch(
                         tunnel
-                            ? { type: "tunnel.found", attempt, tunnel }
+                            ? { type: "tunnel.found", attempt, tunnel, pid: serverPid(info) }
                             : { type: "tunnel.missing", attempt }
+                    );
+                }
+            });
+        } else if (t === "poll-server") {
+            timer(attempt, effect.timeout, { type: "server.missing", attempt });
+            task.spawn(async () => {
+                const [info, noServer] = await serverInfo(effect.timeout);
+                syncService();
+                if (timers[attempt] && noServer) {
+                    dispatch({ type: "server.changed", available: false });
+                } else if (timers[attempt]) {
+                    dispatch(
+                        info
+                            ? { type: "server.ready", attempt, pid: serverPid(info) }
+                            : { type: "server.missing", attempt }
                     );
                 }
             });
         } else if (t === "fetch-code") {
             timer(attempt, effect.timeout, { type: "code.failed", attempt });
+            const expectedPid = effect.pid ?? null;
+            const expectedTunnel = effect.tunnel ? effect.address : null;
+            const probeTimeout = Math.min(effect.timeout, 5);
             task.spawn(async () => {
-                const [pairing, noServer] = await serverRequest("POST", "local:/api/pair");
+                let pidBefore = expectedPid;
+                if (pidBefore == null) {
+                    const [infoBefore, noServerBefore] = await serverInfo(probeTimeout);
+                    syncService();
+                    if (!timers[attempt]) {
+                        return;
+                    }
+                    if (noServerBefore) {
+                        dispatch({ type: "server.changed", available: false });
+                        return;
+                    }
+                    if (!infoBefore) {
+                        dispatch({ type: "code.stale", attempt, pid: null });
+                        return;
+                    }
+                    pidBefore = serverPid(infoBefore);
+                }
+                const [pairing, noServer, status] = await serverRequest("POST", "local:/api/pair");
+                syncService();
                 if (!timers[attempt]) {
                     return;
                 }
@@ -295,17 +470,41 @@ module.exports = plugin.defineWindow((ctx) => {
                     dispatch({ type: "server.changed", available: false });
                     return;
                 }
-                if (pairing && typeof pairing.code === "string") {
-                    dispatch({
-                        type: "code.loaded",
-                        attempt,
-                        code: pairing.code,
-                        expiresIn: typeof pairing.expires_in === "number" ? pairing.expires_in : 300,
-                        now: System.Now(),
-                    });
-                } else {
-                    dispatch({ type: "code.failed", attempt });
+                if (!pairing || typeof pairing.code !== "string") {
+                    if (status === 503 || status === 0) {
+                        dispatch({ type: "code.stale", attempt, pid: null });
+                    } else {
+                        dispatch({ type: "code.failed", attempt });
+                    }
+                    return;
                 }
+                const [infoAfter, noServerAfter] = await serverInfo(probeTimeout);
+                syncService();
+                if (!timers[attempt]) {
+                    return;
+                }
+                if (noServerAfter) {
+                    dispatch({ type: "server.changed", available: false });
+                    return;
+                }
+                const pidAfter = serverPid(infoAfter);
+                const tunnelAfter = infoAfter ? remoteAddress(infoAfter.urls) : null;
+                if (
+                    !infoAfter ||
+                    (pidBefore != null && pidAfter != null && pidBefore !== pidAfter) ||
+                    (expectedTunnel != null && tunnelAfter !== expectedTunnel)
+                ) {
+                    dispatch({ type: "code.stale", attempt, pid: infoAfter ? pidAfter : null });
+                    return;
+                }
+                dispatch({
+                    type: "code.loaded",
+                    attempt,
+                    code: pairing.code,
+                    expiresIn: typeof pairing.expires_in === "number" ? pairing.expires_in : 300,
+                    now: System.Now(),
+                    pid: pidAfter ?? pidBefore,
+                });
             });
         }
     }
@@ -316,6 +515,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (ready && ticker == null) {
             tickerGen += 1;
             const gen = tickerGen;
+            let ticks = 0;
             ticker = task.spawn(async () => {
                 while (true) {
                     await task.wait(1);
@@ -323,6 +523,13 @@ module.exports = plugin.defineWindow((ctx) => {
                         return;
                     }
                     dispatch({ type: "tick", now: System.Now() });
+                    if (gen !== tickerGen) {
+                        return;
+                    }
+                    ticks += 1;
+                    if (ticks % machine.ALIVE_CHECK_INTERVAL === 0) {
+                        checkServer();
+                    }
                 }
             });
         } else if (!ready && ticker != null) {
@@ -344,6 +551,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (draining) {
             return;
         }
+        const wasReady = state.dialog.status === "ready";
         draining = true;
         try {
             while (queue.length > 0) {
@@ -353,6 +561,12 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         } finally {
             draining = false;
+        }
+        if (wasReady && state.dialog.status !== "ready" && copyState.status !== "idle") {
+            dispatchCopy({ type: "reset" });
+        }
+        if (state.dialog.status !== "closed") {
+            ensureWatch();
         }
         clock();
         rev.Fire();
@@ -401,6 +615,9 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         main = key;
+        if (status !== "active") {
+            syncedService = false;
+        }
         dispatch({ type: "main.changed", active: status === "active", pending: status === "pending" });
     }
 
@@ -410,11 +627,13 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         state = machine.create(true, savedAddress());
         follow();
+        syncService();
         rev.Fire();
     }
 
     live.Changed.Connect(() => {
         follow();
+        syncService();
         collect();
         rev.Fire();
     });
@@ -570,12 +789,9 @@ module.exports = plugin.defineWindow((ctx) => {
             return null;
         }
         const d = s.dialog;
-        const kind =
-            d.status === "code" || d.status === "turning-on" || d.status === "tunnel"
-                ? d.status === "code"
-                    ? "loading"
-                    : "setup"
-                : d.status;
+        const loading = d.status === "code" || d.status === "waiting" || d.status === "restarting";
+        const setup = d.status === "turning-on" || d.status === "tunnel";
+        const kind = loading ? "loading" : setup ? "setup" : d.status;
         // Another phase of the dialog, such as Try again setting up remote access, leaves the editor.
         if (kind !== lastKind) {
             lastKind = kind;
@@ -697,9 +913,9 @@ module.exports = plugin.defineWindow((ctx) => {
                     ])
                 );
             }
-        } else if (d.status === "code" || d.status === "turning-on" || d.status === "tunnel") {
+        } else if (loading || setup) {
             const inner = [ui.loader({ size: 20 })];
-            if (d.status !== "code") {
+            if (setup) {
                 inner.push(
                     ui.text(I18n.T("setup.title"), {
                         size: 13,
