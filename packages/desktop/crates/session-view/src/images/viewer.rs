@@ -1,11 +1,12 @@
 #[path = "viewer_inner.rs"]
 mod inner;
+mod ops;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{AnimExt, Cx, El, Image, Key, KeyEvent, Spring, SpringPair, Transition, Tx, el};
-use rune_kit::{ImageZoom, Preview};
+use rune::{Cx, El, Image, Spring, SpringPair, Transition, Tx, el};
+use rune_kit::Preview;
 
 use opencode_kit::model::Attachment;
 
@@ -240,25 +241,12 @@ pub const HELD: &str = "image-viewer-held";
 
 /// Critically damped 0.20 s spring (`bounce = 0.0`, the Timeline knob's default) for flying an
 /// image out of its thumbnail into the viewer and back.
-pub fn flight<S: TimelineHost>(s: &S) -> Spring {
-    Spring::new(s.knobs().get(&crate::knobs::IMAGE_FLIGHT), 0.0)
-}
+#[inline]
+pub fn flight<S: TimelineHost>(s: &S) -> Spring { ops::flight(s.knobs()) }
 
 /// Opens the viewer on `v`, fitted, with focus on its close button (`image-preview.tsx:710-714`).
-pub(crate) fn open<S: TimelineHost>(s: &mut S, v: Viewing, tx: &mut Tx) {
-    show(s, v);
-    if !s.reduced_motion() {
-        tx.animated();
-    }
-    tx.focus(rune_kit::image_zoom::CLOSE_KEY, false);
-}
-
-/// Shows `v` in the viewer, fitted.
-fn show<S: TimelineHost>(s: &mut S, v: Viewing) {
-    let store = s.media_store_mut();
-    store.zoom.reset();
-    store.viewing = Some(v);
-}
+#[inline]
+pub(crate) fn open<S: TimelineHost>(s: &mut S, v: Viewing, tx: &mut Tx) { ops::open(s, v, tx); }
 
 /// A thumbnail that opens the viewer; while the viewer shows it, an empty box of its size (keyed
 /// apart, so the thumbnail leaves the tree) holds its place, and the image flies out of it and
@@ -302,21 +290,9 @@ pub fn opens<S: TimelineHost>(
 
 /// Opens the viewer on the `index`th of `files`, the gallery keyed `key`, as pressing its
 /// thumbnail does (the storybook's images stories). False while its image isn't loaded.
-pub fn view_image<S: TimelineHost>(
-    s: &mut S,
-    key: &str,
-    files: &[Attachment],
-    index: usize,
-    tx: &mut Tx,
-) -> bool {
-    let strip = Strip::new(key, files.into(), index);
-    let id = strip.id();
-    let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
-    let Some(v) = viewing(s, gallery) else {
-        return false;
-    };
-    open(s, v, tx);
-    true
+#[inline]
+pub fn view_image<S: TimelineHost>(s: &mut S, key: &str, files: &[Attachment], index: usize, tx: &mut Tx) -> bool {
+    ops::view_image(s, key, files, index, tx)
 }
 
 /// Collects all previewable images (markdown images and tool-result galleries) in the agent reply
@@ -324,24 +300,9 @@ pub fn view_image<S: TimelineHost>(
 /// `packages/session-ui/src/components/image-preview.tsx`, `opencode#68452`).
 /// Returns `None` when `target_id` is not part of an assistant reply (such as a user prompt's
 /// attachments) or when the reply has fewer than 2 images.
+#[inline]
 pub(crate) fn reply_strip<S: TimelineHost>(s: &S, target_id: &str) -> Option<GalleryStrip> {
-    let session = s.active_session_id()?;
-    let ctx = inner::ReplyStripCtx {
-        index: s.reply_index(session),
-        directory: s.session_directory(session),
-        script_diffs: s.full_codemode(session),
-        transcript_media: s.transcript_media(),
-        knobs: s.knobs(),
-        detail: s.timeline_detail(),
-        line_hold: s.line_hold(),
-        md: &s.media_store().markdown,
-    };
-    let chips = |body: &str| crate::session_chips::chips(s, body);
-    s.with_transcript(session, |t| {
-        let proj = crate::timeline::rows(s, t);
-        inner::reply_strip_in(t, &proj, &ctx, target_id, &chips)
-    })
-    .flatten()
+    ops::reply_strip(s, target_id)
 }
 
 fn find_item_from(items: &[GalleryItem], from: usize, target_id: &str) -> Option<usize> {
@@ -465,32 +426,6 @@ fn markdown_images(scope: &str, directory: Option<&str>, body: &str, out: &mut V
     }
 }
 
-/// The viewer on the strip's open image, when it's loaded.
-fn viewing<S: TimelineHost>(s: &S, strip: GalleryStrip) -> Option<Viewing> {
-    inner::viewing_in(s.media_store(), strip)
-}
-
-/// ← and →: the reply's or gallery's previous or next picture, fitted, stopping at either end
-/// (`packages/ui/src/components/image-preview.tsx`, `opencode#68452`). Zoomed in, the arrows
-/// leave the current image alone. The viewer takes every bare arrow, so none moves the timeline's
-/// focus behind it.
-fn arrow<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let m = ev.mods;
-    if m.cmd || m.ctrl || m.alt || m.logo || m.shift || !matches!(ev.key, Key::Left | Key::Right) {
-        return false;
-    }
-    if s.media_store().zoom.owns_escape() {
-        return true;
-    }
-    if let Some(v) = inner::next_strip_viewing(s.media_store(), ev.key == Key::Left) {
-        // Swap in place as official Desktop does (`image-preview.tsx:59-60`) rather than
-        // cross-flying outgoing and incoming thumbnails across the screen.
-        tx.instant();
-        show(s, v);
-    }
-    true
-}
-
 /// Where the viewer shows an image of `size` pixels in a `w`×`h` window at fit: a pixel a point,
 /// shrunk to fit inside 56 points top and bottom and 3% of the width (20 to 48 points) at the
 /// sides, centred.
@@ -513,26 +448,8 @@ fn natural_of(v: &Viewing) -> Option<[u32; 2]> {
 }
 
 /// Rebuilds changed clip controls and steps the open image's zoom glide.
-pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    // Touch the tracked host store only when a clip changes, a full-res lightbox fetch/decode
-    // transitions state, or a zoom glide is running.
-    let active = s.active_session_id();
-    let animate_hide = s.smooth_timeline() && !s.reduced_motion();
-    let clips = s.media_store().videos.poll(active, animate_hide, tx)
-        | s.media_store().audio.poll(active, tx);
-    if clips {
-        let _ = s.media_store_mut();
-    }
-    let event = inner::poll_resolution_event(s.media_store());
-    let (promoted, size_changed) = match event {
-        Some((ev, nat)) => inner::apply_resolution_event(s.media_store_mut(), ev, nat),
-        None => (false, false),
-    };
-    if size_changed && !s.reduced_motion() {
-        tx.animated();
-    }
-    clips | promoted | (s.media_store().zoom.gliding() && s.media_store_mut().zoom.poll(now, tx))
-}
+#[inline]
+pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool { ops::poll(s, now, tx) }
 
 #[derive(Default)]
 pub(crate) enum HeaderFade {
@@ -561,48 +478,6 @@ enum Landing {
     HeaderFade,
 }
 
-/// Only a fully visible thumbnail can fly home above the header and composer.
-fn landing<S: TimelineHost>(s: &S, cx: &Cx<S>, v: &Viewing) -> Landing {
-    let home = cx.window_layout(HELD);
-    let port = if v.id.starts_with("composer:") {
-        cx.window_layout("attachments-scroll")
-    } else {
-        if let (Some([_, y, _, h]), Some([_, top, _, height])) =
-            (home, cx.window_layout("timeline-top-fade"))
-            && y < top + height && y + h > top
-        {
-            return Landing::HeaderFade;
-        }
-        s.active_session_id()
-            .and_then(|id| cx.window_layout(&format!("timeline-stage-{id}")))
-    };
-    if inner::rect_in_port(home, port) { Landing::Unclipped } else { Landing::Clipped }
-}
-
-fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx, landing: &Landing) {
-    s.media_store_mut().viewing = None;
-    if s.reduced_motion() {
-        return;
-    }
-    tx.animated();
-    match landing {
-        Landing::Unclipped => tx.unclipped_flights(),
-        Landing::Clipped => {}
-        Landing::HeaderFade => {
-            const IMAGE_LANDING: u64 = u64::from_be_bytes(*b"img-land");
-            s.media_store_mut().header_fade.step(FadeEvent::ReturnThroughHeader);
-            tx.motion_curve(flight(s).completion(IMAGE_LANDING));
-            tx.on_anim_complete(IMAGE_LANDING, |s: &mut S, _, _| {
-                s.media_store_mut().header_fade.step(FadeEvent::FlightEnded);
-            });
-        }
-    }
-}
-
-fn zoom<S: TimelineHost>(s: &mut S) -> &mut ImageZoom {
-    &mut s.media_store_mut().zoom
-}
-
 /// The open viewer, over the whole window: a scrim, and the preview.
 pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let Some(v) = &s.media_store().viewing else {
@@ -626,8 +501,8 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .label(v.name.clone())
         .transition(Transition::none())
         .child(picture);
-    let landing = landing(s, cx, v);
-    let preview = Preview::new(zoom::<S>, natural, image)
+    let landing = ops::landing(s, &v.id, &|key| cx.window_layout(key));
+    let preview = Preview::new(|s: &mut S| &mut s.media_store_mut().zoom, natural, image)
         .label(v.name.clone())
         .icons(
             &rune_theme_opencode::icons::MINUS,
@@ -645,9 +520,9 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         // (`packages/ui/src/components/image-preview.css:134,139`) are reset to the default
         // cursor (`packages/desktop/src/renderer/styles.css:7-8`). Dragging still pans.
         .pan_cursors(false)
-        .on_close(move |s: &mut S, tx: &mut Tx| close(s, tx, &landing))
+        .on_close(move |s: &mut S, tx: &mut Tx| ops::close(s, tx, &landing))
         // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
-        .on_key(arrow::<S>)
+        .on_key(|s: &mut S, ev, tx| ops::arrow(s, ev, tx))
         .build(
             &store.zoom,
             &crate::palette::kit(p),
@@ -657,6 +532,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     vec![scrim, preview]
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn open_markdown_image<S: TimelineHost>(
     s: &mut S,
@@ -668,16 +544,5 @@ pub fn open_markdown_image<S: TimelineHost>(
     fallback_nat: Option<[u32; 2]>,
     tx: &mut Tx,
 ) {
-    let strip = reply_strip(s, id);
-    let v = Viewing::for_markdown(
-        &s.media_store().markdown,
-        id.to_owned(),
-        name.to_owned(),
-        dir.map(str::to_owned),
-        src.to_owned(),
-        fallback,
-        fallback_nat,
-        strip,
-    );
-    open(s, v, tx);
+    ops::open_markdown_image(s, id, name, dir, src, fallback, fallback_nat, tx);
 }
