@@ -22,7 +22,6 @@ mod items;
 mod nesting;
 
 pub(super) use design::{Design, Shown};
-use design::{project_label, server_tag, time_label};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
@@ -252,7 +251,7 @@ fn render_session_row(
     let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
     let hover_none = session_view::style::hover_none();
     let age_label = design.shows_time().then(|| short_age(s.now_minute_ms(), info.activity));
-    let project_ref = (tile || design == Design::Project).then(|| session_project(s, sr)).flatten();
+    let project_ref = tile.then(|| session_project(s, sr)).flatten();
     let project_key = project_ref
         .as_deref()
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
@@ -309,13 +308,11 @@ fn render_session_row(
         let act_count = visible_action_count(sr, actions);
         // The actions take the status column's place, ending on it, and cover the time column
         // beside it; the title only gives way to whatever reaches past those.
-        let trail = 16.0
-            + if has_draft { 22.0 } else { 0.0 }
-            + if age_label.is_some() && design.time_column() { 32.0 } else { 0.0 };
+        let trail = 16.0 + if has_draft { 22.0 } else { 0.0 };
         let end_clear = (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0);
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
-        let inline = inline_actions(p, sr, actions, always_show_actions, design.lane_h());
+        let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
         let highlighted = sr.selected || multi_selected;
         // As side tabs: the text colour while current, faint otherwise; unread a step brighter.
         let unread = sr.status == Status::Unread;
@@ -328,26 +325,21 @@ fn render_session_row(
         let meta = if highlighted { p.muted } else { p.faint };
         let title_font = TITLE;
         let lane = |hovered: bool| {
-            // The server tag gives way to the actions on hover but keeps its room.
-            let tag = server_label.as_deref().filter(|_| design == Design::Server).map(|name| {
-                let tag = server_tag(p, name);
-                if hovered { tag.opacity(0.0) } else { tag }
-            });
             let label = text(title.clone()).font(title_font).color(title_color).grow(1.0).shrink().min_w(0.0).dir(rune::Direction::Auto);
             // Under the actions the title keeps its full-width layout and fades out at the lane's
             // end before them, as side tabs' rows do (`sections/row.rs`).
-            let title_el = if hovered && tag.is_none() {
+            let title_el = if hovered {
                 row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y()
                     .clip_fade_x_linear(0.0, FADE).child(label.truncate_fade_width(0.0).mr(-end_clear))
             } else {
                 fade(label, title_font)
             };
-            row().w_full().h(design.lane_h()).center_y().child(title_el).children(tag)
+            row().w_full().h(16.0).center_y().child(title_el)
         };
         // The title's lane: the actions overlay its end, so the title fades out left of them while
         // the time and status columns stay put. On hover `rest` fades out under a copy inset by
         // `end_clear`, a zero-rebuild swap that never shifts the row.
-        let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(design.lane_h());
+        let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(16.0);
         let space = if hover_actions && end_clear > 0.0 {
             space
                 .child(lane(false).key("rest").group_opacity(1.0, 0.0))
@@ -378,8 +370,6 @@ fn render_session_row(
                     .gap(6.0)
                     .center_y()
                     .children(has_draft.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
-                    .children(design.project_column().then(|| project_label(&info.project_name, meta)))
-                    .children(age_label.as_deref().filter(|_| design.time_column()).map(|age| time_label(age, meta)))
                     .child(el().key("nav-row-status").size(16.0, 16.0).center().children(mark));
                 match () {
                     _ if always_show_actions => trail.opacity(0.0),
@@ -388,7 +378,7 @@ fn render_session_row(
                 }
             })
             .children(inline);
-        let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), meta);
+        let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), age_label.as_deref(), meta);
         let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
         let stack = col().grow(1.0).shrink().min_w(0.0).gap(design.line_gap()).child(line1).children(line2).children(hidden);
         let leading = tile.then(|| {

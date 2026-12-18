@@ -3,8 +3,7 @@
 
 use opencode_feature_settings::new_navigation::NavigationSettings;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, TextStyle, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{Color, El, TextStyle, row, text};
 
 use super::items::SUB_META;
 use crate::view::sidebar::section_head::fade;
@@ -34,19 +33,19 @@ impl Shown {
 pub(crate) enum Design {
     /// Project tile, title, status.
     Plain,
-    /// Project tile, title, a time column, status.
+    /// Project tile, title, status; the age below.
     Time,
-    /// Title, the project's name in the end column, status.
+    /// Title, status; the project below.
     Project,
-    /// Title with a server tag, status.
+    /// Project tile, title, status; the server below.
     Server,
-    /// Title, a time column, status; the project's name below.
+    /// Title, status; the project below, the age at its end.
     TimeProject,
-    /// Project tile, title, a time column, status; the server below.
+    /// Project tile, title, status; the server below, the age at its end.
     TimeServer,
-    /// Title and status over "server / project".
+    /// Title, status; "server / project" below.
     ProjectServer,
-    /// Title, a time column, status over "server / project".
+    /// Title, status; "server / project" below, the age at its end.
     All,
 }
 
@@ -65,39 +64,30 @@ impl Design {
         }
     }
 
+    /// Whatever Show on row adds goes on a second line, so the title's line keeps only the status.
     pub(crate) fn two_line(self) -> bool {
-        !matches!(self, Self::Plain | Self::Time | Self::Project | Self::Server)
+        self != Self::Plain
     }
 
     pub(crate) fn height(self) -> f32 {
-        match self {
-            _ if self.two_line() => TWO_LINE_H,
-            Self::Server => 30.0,
-            _ => 28.0,
-        }
+        if self.two_line() { TWO_LINE_H } else { 28.0 }
     }
 
-    /// Whether the project's 16 pt tile leads the row.
+    /// Whether the project's 16 pt tile leads the row: whenever its name isn't shown.
     pub(super) fn tile(self) -> bool {
-        matches!(self, Self::Plain | Self::Time | Self::TimeServer)
+        !self.shows_project()
     }
 
     pub(super) fn shows_time(self) -> bool {
         matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
     }
 
+    pub(super) fn shows_project(self) -> bool {
+        matches!(self, Self::Project | Self::TimeProject | Self::ProjectServer | Self::All)
+    }
+
     pub(super) fn shows_server(self) -> bool {
         matches!(self, Self::Server | Self::TimeServer | Self::ProjectServer | Self::All)
-    }
-
-    /// The age sits in a column between the title and the status mark.
-    pub(super) fn time_column(self) -> bool {
-        matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
-    }
-
-    /// The project's name sits in a column between the title and the status mark, as the age does.
-    pub(super) fn project_column(self) -> bool {
-        self == Self::Project
     }
 
     pub(super) fn line_gap(self) -> f32 {
@@ -112,62 +102,34 @@ impl Design {
         8.0
     }
 
-    /// Height of the title's lane: the server tag is 18 pt.
-    pub(super) fn lane_h(self) -> f32 {
-        if self == Self::Server { 18.0 } else { 16.0 }
+    /// The row's second line, left-aligned: "server / project" (or whichever is shown), with the
+    /// age at the line's end beside them, or alone at its start.
+    pub(super) fn second_line(self, p: &Pal, project: &str, server: Option<&str>, age: Option<&str>, meta: Color) -> Option<El> {
+        if !self.two_line() {
+            return None;
+        }
+        let server = server.filter(|_| self.shows_server());
+        let project = self.shows_project().then_some(project);
+        let age = age.filter(|_| self.shows_time()).map(|a| text(a.to_owned()).key("time").font(TIME).color(meta));
+        let line = row().key("line2").w_full().h(16.0).gap(8.0).center_y();
+        if server.is_none() && project.is_none() {
+            return Some(line.children(age));
+        }
+        let place = row()
+            .key("where")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(5.0)
+            .center_y()
+            .children(server.map(|name| {
+                let name = meta_text(name, meta);
+                if project.is_some() { name.max_w(HOST_MAX) } else { name }
+            }))
+            .children((server.is_some() && project.is_some()).then(|| text("/").font(SUB_META).color(p.icon_faint)))
+            .children(project.map(|name| meta_text(name, meta)));
+        Some(line.child(place).children(age))
     }
-
-    /// The row's second line, under the title.
-    pub(super) fn second_line(self, p: &Pal, project: &str, server: Option<&str>, meta: Color) -> Option<El> {
-        let line = row().key("line2").w_full().h(16.0).center_y();
-        let server = server.unwrap_or_default();
-        Some(match self {
-            Self::TimeProject => line.gap(5.0).pr(22.0).child(meta_text(project, meta)),
-            Self::TimeServer => line.gap(5.0).pr(22.0).child(host(p, server, true, meta).shrink()),
-            Self::ProjectServer | Self::All => line
-                .gap(5.0)
-                .pr(22.0)
-                .child(host(p, server, false, meta).max_w(HOST_MAX))
-                .child(text("/").font(SUB_META).color(p.icon_faint))
-                .child(meta_text(project, meta)),
-            Self::Plain | Self::Time | Self::Project | Self::Server => return None,
-        })
-    }
-}
-
-/// The age, right-aligned in a 26 pt column so short ages line up; longer ones widen it.
-pub(super) fn time_label(age: &str, color: Color) -> El {
-    row().key("time").min_w(26.0).h(16.0).justify_end().center_y().child(text(age.to_owned()).font(TIME).color(color))
-}
-
-/// The project's name in the end column, where the age goes when Time is shown.
-pub(super) fn project_label(name: &str, color: Color) -> El {
-    row().key("project").max_w(HOST_MAX).shrink().min_w(0.0).h(16.0).justify_end().center_y().child(meta_text(name, color))
-}
-
-/// The server's name in a tag at the end of the title's lane.
-pub(super) fn server_tag(p: &Pal, name: &str) -> El {
-    row()
-        .key("server-tag")
-        .ml(6.0)
-        .max_w(84.0)
-        .h(18.0)
-        .px(5.0)
-        .gap(4.0)
-        .center_y()
-        .radius(4.0)
-        .fill(p.hover)
-        .child(icon(&ic::SERVER, 12.0).color(p.icon_muted))
-        .child(fade(text(name.to_owned()).font(SUB_META).color(p.muted).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto))
-}
-
-fn host(p: &Pal, name: &str, glyph: bool, color: Color) -> El {
-    row()
-        .gap(4.0)
-        .center_y()
-        .min_w(0.0)
-        .children(glyph.then(|| icon(&ic::SERVER, 12.0).color(p.icon_muted)))
-        .child(fade(text(name.to_owned()).font(SUB_META).color(color).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto))
 }
 
 fn meta_text(s: &str, color: Color) -> El {
