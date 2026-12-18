@@ -10,7 +10,7 @@ use opencode_ui::style::{UI_SMALL, activity_ring_sized, bubble_font};
 use rune::{Align, El, Icon, MotionIntent, Side, Spring, Transition, Tx, col, el, icon, row, text};
 
 use crate::machine::{Notice, Phase, Words};
-use crate::{DictationHost, apply_fix, resolve_backend, toggle};
+use crate::{DictationHost, apply_fix, dismiss_error, dismiss_notice, resolve_backend, toggle};
 
 pub(crate) use opencode_ui::style::DICTATION_HEARD as HEARD_KEY;
 
@@ -134,6 +134,13 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                     .role("dialog")
                     .label(problem.says.clone())
                     .on_press(|_: &mut H| {})
+                    // A press outside the card hides it without consuming the click; presses
+                    // inside reach the fix button normally.
+                    .on_any_press(|s: &mut H, _, ev, _| {
+                        if ev.x < 0.0 || ev.y < 0.0 || ev.x > ev.w || ev.y > ev.h {
+                            dismiss_notice(s);
+                        }
+                    })
                     .child(message)
                     .child(row().w(content_w).justify_center().center_y().child(fix_button));
                 vec![anchored_notice(card, anchor)]
@@ -143,6 +150,10 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                     .role("status")
                     .label(problem.says.clone())
                     .on_press(|_: &mut H| {})
+                    // Any press clears a transient no-fix tooltip without consuming the click.
+                    .on_any_press(|s: &mut H, _, _, _| {
+                        dismiss_error(s);
+                    })
                     .child(
                         text(problem.says.clone())
                             .key("dictation-error-text")
