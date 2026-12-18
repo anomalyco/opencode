@@ -11,7 +11,7 @@ use rune_knobs::Knobs;
 
 use super::Look;
 use super::motion::SLIDE;
-use crate::virtual_key::format_index_key;
+use crate::virtual_key::with_u64_key;
 
 thread_local! {
     /// Where the open list's highlight is: one list is open at a time.
@@ -46,14 +46,8 @@ pub fn highlight(k: &Knobs, fill: Color, look: Look, y: f32, query: &str) -> El 
         Spring::new(secs, 0.0)
     };
     AT.with(|at| {
-        let root = match usize::try_from(generation) {
-            Ok(n) => {
-                let mut key_buf = [0u8; 32];
-                el().key(format_index_key(b"lit-", n, &mut key_buf))
-            }
-            Err(_) => el().key(format!("lit-{generation}")),
-        };
-        root.absolute(0.0, 0.0)
+        with_u64_key("lit-", generation, |k| el().key(k))
+            .absolute(0.0, 0.0)
             .w_full()
             .h(look.row_h)
             .px(look.inset)

@@ -10,6 +10,7 @@
 
 use opencode_kit::model::ToolStatus;
 use opencode_ui::metrics_cache::StampCache;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
@@ -587,8 +588,7 @@ fn codemode_search_row_wrap(
     if let Some(b) = repeat {
         left = left.child(b);
     }
-    let mut r = row()
-        .key(format!("tool-{id}"))
+    let mut r = with_prefixed_key("tool-", id, |k| row().key(k))
         .w_full()
         .min_h(28.0)
         .gap(6.0)

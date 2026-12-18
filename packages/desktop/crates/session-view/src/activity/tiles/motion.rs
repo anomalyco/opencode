@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Beat, Color, Cycle, Direction, Easing, El, LoopSpec, Sequence, el, icon};
 
 use super::icons::{Cutout, DONE_CHECK, RUN_ARC, RUN_RING, UPDATE_RING};
@@ -277,8 +278,7 @@ pub(super) fn corner_ticks_layer(p: &Pal, opts: TileOpts) -> El {
         .inert()
         .a11y_hidden();
     for (k, (x, y, corners, sides)) in ticks.into_iter().enumerate() {
-        let tick = el()
-            .key(format!("ct{k}"))
+        let tick = with_u64_key("ct", k as u64, |key| el().key(key))
             .absolute(x, y)
             .unmirrored()
             .size(TICK, TICK)
