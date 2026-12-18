@@ -77,6 +77,10 @@ pub struct ReviewFileMeta {
 pub struct ReviewFetchSpec {
     pub session_id: String,
     pub directory: String,
+    /// In a multi-root review the root's folder name (`@<prefix>/` is applied to every path of
+    /// the parsed change list before the tree, list and full payloads are built, so tree paths,
+    /// docs, focus and narrow anchors all agree). `None` keeps the bare main-root paths.
+    pub prefix: Option<String>,
     pub mode: ChangeMode,
     pub revision: u64,
     pub diff_mode: DiffMode,
@@ -474,7 +478,24 @@ async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: Review
         }
     };
 
-    let changes = raw_diff.map(|parsed| {
+    let changes = raw_diff.map(|mut parsed| {
+        if let Some(prefix) = &spec.prefix {
+            let join = |path: &str| opencode_kit::references::format_reference_path(prefix, path);
+            for meta in &mut parsed.meta {
+                meta.path = join(&meta.path);
+            }
+            for file in &mut parsed.files {
+                if let Some(path) = &file.old_path {
+                    file.old_path = Some(join(path));
+                }
+                if let Some(path) = &file.new_path {
+                    file.new_path = Some(join(path));
+                }
+            }
+            for folder in &mut parsed.folders {
+                *folder = join(folder);
+            }
+        }
         let meta: Vec<Arc<ReviewFileMeta>> = parsed.meta.into_iter().map(Arc::new).collect();
         let mut by_server: Vec<_> = meta.iter().collect();
         by_server.sort_unstable_by_key(|m| m.listed);
