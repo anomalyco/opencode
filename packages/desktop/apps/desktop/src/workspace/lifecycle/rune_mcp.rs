@@ -139,12 +139,137 @@ fn apply_sync_defer(slot: &PollStamp, event: SyncDeferEvent, tx: &mut Tx) {
     }
 }
 
+
+const GRACE_SWEEP_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7275_6e65_6d63_7032);
+const GRACE_WAKE_EPS_SECS: f64 = 1e-3;
+
+/// Explicit state machine arming a keyed wake at the earliest `rune_mcp` leave-grace expiry so
+/// departed folder WebSockets are swept after 10 s even when no further tab switch occurs.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum GraceWake {
+    #[default]
+    Idle,
+    Armed {
+        due_clock: f64,
+    },
+}
+
+enum GraceWakeEvent {
+    Sync {
+        now: f64,
+        now_inst: rune::time::Instant,
+        next_due: Option<rune::time::Instant>,
+    },
+    Clear,
+}
+
+enum GraceWakeEffect {
+    None,
+    Arm(f64),
+    Cancel,
+}
+
+fn step_grace_wake(state: &mut GraceWake, event: GraceWakeEvent) -> GraceWakeEffect {
+    match (*state, event) {
+        (GraceWake::Idle, GraceWakeEvent::Clear | GraceWakeEvent::Sync { next_due: None, .. }) => {
+            GraceWakeEffect::None
+        }
+        (GraceWake::Armed { .. }, GraceWakeEvent::Clear | GraceWakeEvent::Sync { next_due: None, .. }) => {
+            *state = GraceWake::Idle;
+            GraceWakeEffect::Cancel
+        }
+        (GraceWake::Armed { due_clock: prev }, GraceWakeEvent::Sync { now, now_inst, next_due: Some(at) }) => {
+            let rem = at.saturating_duration_since(now_inst).as_secs_f64().max(GRACE_WAKE_EPS_SECS);
+            let due_clock = now + rem;
+            if prev > now + 1e-4 && (prev - due_clock).abs() <= GRACE_WAKE_EPS_SECS {
+                return GraceWakeEffect::None;
+            }
+            *state = GraceWake::Armed { due_clock };
+            GraceWakeEffect::Arm(due_clock)
+        }
+        (GraceWake::Idle, GraceWakeEvent::Sync { now, now_inst, next_due: Some(at) }) => {
+            let rem = at.saturating_duration_since(now_inst).as_secs_f64().max(GRACE_WAKE_EPS_SECS);
+            let due_clock = now + rem;
+            *state = GraceWake::Armed { due_clock };
+            GraceWakeEffect::Arm(due_clock)
+        }
+    }
+}
+
+fn apply_grace_wake(slot: &PollStamp, event: GraceWakeEvent, tx: &mut Tx) {
+    let mut state = slot.grace_wake.get();
+    let effect = step_grace_wake(&mut state, event);
+    slot.grace_wake.set(state);
+    match effect {
+        GraceWakeEffect::None => {}
+        GraceWakeEffect::Arm(due) => tx.wake_at_key(GRACE_SWEEP_WAKE_KEY, due),
+        GraceWakeEffect::Cancel => tx.cancel_wake(GRACE_SWEEP_WAKE_KEY),
+    }
+}
+
+fn sync_grace_wake(s: &App, now: f64, tx: &mut Tx) {
+    let has_grace = opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s);
+    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+        if has_grace {
+            let now_inst = rune::time::Instant::now();
+            if let Some(due) = opencode_feature_workspace_tools::rune_mcp::sweep_expired_grace(s, now_inst) {
+                let rem = due.saturating_duration_since(now_inst).as_secs_f64().max(GRACE_WAKE_EPS_SECS);
+                tx.wake_at_key(GRACE_SWEEP_WAKE_KEY, now + rem);
+            }
+        }
+        return;
+    };
+    if !has_grace && matches!(slot.grace_wake.get(), GraceWake::Idle) {
+        return;
+    }
+    let now_inst = rune::time::Instant::now();
+    let next_due = has_grace
+        .then(|| opencode_feature_workspace_tools::rune_mcp::sweep_expired_grace(s, now_inst))
+        .flatten();
+    apply_grace_wake(slot, GraceWakeEvent::Sync { now, now_inst, next_due }, tx);
+}
+
+/// Marks this window as resting, drops idle leave-grace `client-mcp` connections once all
+/// registered windows are resting, and cancels the armed grace-sweep wake if none remain.
+pub(crate) fn on_rest(s: &App, tx: &mut Tx) {
+    let (rested, still_has_grace) = if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+        let rested = opencode_feature_workspace_tools::rune_mcp::drop_idle_grace(s);
+        (rested, opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s))
+    } else {
+        (false, false)
+    };
+    if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
+        if rested {
+            slot.is_rested.set(true);
+        }
+        if !still_has_grace {
+            apply_grace_wake(slot, GraceWakeEvent::Clear, tx);
+        }
+    }
+}
+
+/// Clears this window's resting state on real resume/activity (single `Cell<bool>` check when
+/// already active; not called on pure timer wakes such as a 10 s `GraceWake` sweep).
+pub(crate) fn on_active(s: &App) {
+    let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) else {
+        return;
+    };
+    if !slot.is_rested.replace(false) {
+        return;
+    }
+    if s.kernel.slots.try_untracked(&RUNE_MCP).is_some() {
+        opencode_feature_workspace_tools::rune_mcp::mark_window_active(s);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PollStamp {
     sync: std::cell::Cell<Option<SyncInputs>>,
     held_call: std::cell::RefCell<Option<RoutedCall>>,
     mcp_wake: std::cell::Cell<McpWake>,
     sync_defer: std::cell::Cell<SyncDefer>,
+    grace_wake: std::cell::Cell<GraceWake>,
+    is_rested: std::cell::Cell<bool>,
 }
 
 pub(crate) static RUNE_MCP_STAMP: opencode_kernel::Slot<PollStamp> = opencode_kernel::Slot::new();
@@ -414,12 +539,22 @@ pub(crate) fn has_pending_mail(s: &App) -> bool {
             .is_some_and(|c| c.held_call.borrow().is_some())
 }
 
-/// Earliest armed `SyncDefer` deadline (`f64` window clock), if any.
+/// Earliest armed `SyncDefer` or `GraceWake` deadline (`f64` window clock), if any.
 #[inline]
 pub(crate) fn next_defer_due(s: &App) -> Option<f64> {
-    match s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)?.sync_defer.get() {
+    let slot = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP)?;
+    let defer = match slot.sync_defer.get() {
         SyncDefer::Idle => None,
         SyncDefer::Deferred { due } => Some(due),
+    };
+    let grace = match slot.grace_wake.get() {
+        GraceWake::Idle => None,
+        GraceWake::Armed { due_clock } => Some(due_clock),
+    };
+    match (defer, grace) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
     }
 }
 
@@ -435,6 +570,12 @@ pub(crate) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
     };
     if slot.held_call.borrow().is_some() {
         return false;
+    }
+    let has_grace = opencode_feature_workspace_tools::rune_mcp::has_idle_grace(s);
+    match slot.grace_wake.get() {
+        GraceWake::Idle if has_grace => return false,
+        GraceWake::Armed { due_clock } if !has_grace || now + 1e-4 >= due_clock => return false,
+        _ => {}
     }
     if rune::Tracked::untracked(&s.plugins).mcp_calls.borrow().is_empty() {
         if !matches!(slot.mcp_wake.get(), McpWake::Idle) {
@@ -486,6 +627,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         .try_untracked(&RUNE_MCP_STAMP)
         .and_then(|c| c.held_call.borrow_mut().take());
     let first = held.or_else(|| opencode_feature_workspace_tools::rune_mcp::try_recv_call(s));
+    if first.is_some() {
+        on_active(s);
+    }
     if !is_deferring_route_sync(s) || first.is_some() {
         let inputs = sync_inputs(s);
         let prev = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP).and_then(|c| c.sync.get());
@@ -517,6 +661,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     } else if let Some(slot) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
         apply_sync_defer(slot, SyncDeferEvent::Synced, tx);
     }
+    sync_grace_wake(s, now, tx);
     opencode_feature_workspace_tools::rune_mcp::finish_poll_calls(s, first, tx)
 }
 
@@ -527,6 +672,8 @@ impl App {
         if let Some(cell) = self.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
             cell.sync.set(None);
             cell.sync_defer.set(SyncDefer::Idle);
+            cell.grace_wake.set(GraceWake::Idle);
+            cell.is_rested.set(false);
         }
     }
 
@@ -536,6 +683,8 @@ impl App {
             cell.sync.set(None);
             cell.mcp_wake.set(McpWake::Idle);
             cell.sync_defer.set(SyncDefer::Idle);
+            cell.grace_wake.set(GraceWake::Idle);
+            cell.is_rested.set(false);
             drop(cell.held_call.borrow_mut().take());
         }
     }

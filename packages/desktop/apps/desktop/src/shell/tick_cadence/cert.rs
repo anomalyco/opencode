@@ -328,7 +328,8 @@ fn capture_cert_key(
         | (u32::from(crate::dictation::needs_poll(s)) << 14)
         | (u32::from(s.persists()) << 15)
         | (u32::from(s.narrow()) << 16)
-        | (u32::from(session_view::TimelineHost::software_decorative_reduced(s)) << 17);
+        | (u32::from(session_view::TimelineHost::software_decorative_reduced(s)) << 17)
+        | (u32::from(crate::rune_mcp::has_idle_grace(s)) << 18);
     CadenceCertKey {
         tracked_mutation_epoch: rune::tracked::current_mutation_epoch(),
         plugin_epoch: crate::plugin_host::epoch(),
