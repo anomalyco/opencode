@@ -223,6 +223,7 @@ fn share_snap_project(
         .state_untracked()
         .snaps
         .values()
+        .flat_map(|by_id| by_id.values())
         .filter_map(|sn| sn.project.as_ref())
         .find(|existing| same_project(existing, p))
         .cloned()
@@ -479,25 +480,57 @@ pub(crate) fn active_server_semantic_stamp(s: &App) -> u64 {
 }
 
 fn upsert_snap(s: &mut App, key: &ServerKey, id: String, next: Snap) -> bool {
-    let snap_key = (key.clone(), id);
-    let prev_hash = match s.checkout.state_untracked().snaps.get(&snap_key) {
+    let prev_hash = match s.checkout.state_untracked().snaps.get(key).and_then(|by_id| by_id.get(&id)) {
         Some(existing) if *existing == next => return false,
-        Some(existing) => hash_snap_entry(&snap_key.0, &snap_key.1, existing),
+        Some(existing) => hash_snap_entry(key, &id, existing),
         None => 0,
     };
-    let next_hash = hash_snap_entry(&snap_key.0, &snap_key.1, &next);
+    let next_hash = hash_snap_entry(key, &id, &next);
     let digest = &s.checkout.state_untracked().snap_stamps.snaps_digest;
     digest.set(digest.get() ^ prev_hash ^ next_hash);
-    s.checkout.state.snaps.insert(snap_key, next);
+    let snaps = &mut s.checkout.state.snaps;
+    if let Some(by_id) = snaps.get_mut(key) {
+        by_id.insert(id, next);
+    } else {
+        let mut by_id = FxHashMap::default();
+        by_id.insert(id, next);
+        snaps.insert(key.clone(), by_id);
+    }
     true
+}
+
+fn has_stale_snap(srv: &ServerKey, by_id: &FxHashMap<String, Snap>, tabs: &[crate::tabs::Tab]) -> bool {
+    by_id.keys().any(|id| !tabs.iter().any(|t| t.server == *srv && t.id == *id))
+}
+
+fn retain_open_snaps(srv: &ServerKey, by_id: &mut FxHashMap<String, Snap>, tabs: &[crate::tabs::Tab], digest: &Cell<u64>) {
+    by_id.retain(|id, old| {
+        let keep = tabs.iter().any(|t| t.server == *srv && t.id == *id);
+        if !keep {
+            digest.set(digest.get() ^ hash_snap_entry(srv, id, old));
+        }
+        keep
+    });
 }
 
 /// Evicts cached [`Snap`] entries for `key` that no longer have an open tab, XORing each removed
 /// entry out of `snaps_digest` and leaving `s.checkout.state` untouched when nothing is pruned.
 pub(super) fn prune_closed_for_server(s: &mut App, key: &ServerKey) -> bool {
-    prune_closed_where(s, |srv, id, tabs| {
-        srv == key && !tabs.iter().any(|t| t.server == *key && t.id == id)
-    })
+    let tabs = Tracked::untracked(&s.tabs);
+    let Some(by_id) = s.checkout.state_untracked().snaps.get(key) else {
+        return false;
+    };
+    if !has_stale_snap(key, by_id, tabs) {
+        return false;
+    }
+    let state = &mut *s.checkout.state;
+    if let Some(by_id) = state.snaps.get_mut(key) {
+        retain_open_snaps(key, by_id, tabs, &state.snap_stamps.snaps_digest);
+        if by_id.is_empty() {
+            state.snaps.remove(key);
+        }
+    }
+    true
 }
 
 /// Evicts every cached [`Snap`] whose `(server, id)` no longer has an open tab (active, parked,
@@ -508,34 +541,16 @@ pub(super) fn prune_closed_snaps(s: &mut App) -> bool {
     if s.checkout.state_untracked().snap_stamps.pruned_tabs.get() == Some(tabs_ver) {
         return false;
     }
-    let pruned = prune_closed_where(s, |srv, id, tabs| {
-        !tabs.iter().any(|t| t.server == *srv && t.id == id)
-    });
+    let tabs = Tracked::untracked(&s.tabs);
+    let pruned = s.checkout.state_untracked().snaps.iter().any(|(srv, by_id)| has_stale_snap(srv, by_id, tabs));
+    if pruned {
+        let state = &mut *s.checkout.state;
+        let digest = &state.snap_stamps.snaps_digest;
+        state.snaps.retain(|srv, by_id| {
+            retain_open_snaps(srv, by_id, tabs, digest);
+            !by_id.is_empty()
+        });
+    }
     s.checkout.state_untracked().snap_stamps.pruned_tabs.set(Some(tabs_ver));
     pruned
-}
-
-fn prune_closed_where(
-    s: &mut App,
-    mut drop_entry: impl FnMut(&ServerKey, &str, &[crate::tabs::Tab]) -> bool,
-) -> bool {
-    let to_remove: Vec<(ServerKey, String)> = {
-        let snaps = &s.checkout.state_untracked().snaps;
-        if snaps.is_empty() {
-            return false;
-        }
-        let tabs = Tracked::untracked(&s.tabs);
-        snaps.keys().filter(|(srv, id)| drop_entry(srv, id.as_str(), tabs.as_slice())).cloned().collect()
-    };
-    if to_remove.is_empty() {
-        return false;
-    }
-    let state = &mut *s.checkout.state;
-    for snap_key in to_remove {
-        if let Some(old) = state.snaps.remove(&snap_key) {
-            let digest = &state.snap_stamps.snaps_digest;
-            digest.set(digest.get() ^ hash_snap_entry(&snap_key.0, &snap_key.1, &old));
-        }
-    }
-    true
 }
