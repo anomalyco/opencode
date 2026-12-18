@@ -2781,7 +2781,12 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const mode = themes.mode
   const [hover, setHover] = createSignal(false)
   const color = createMemo(() =>
-    local.agent.color(ctx.messageAgent?.(props.message.id) ?? data.session.get(ctx.sessionID)?.agent ?? "build"),
+    local.agent.color(
+      stringValue(props.message.metadata?.agent) ??
+        ctx.messageAgent?.(props.message.id) ??
+        data.session.get(ctx.sessionID)?.agent ??
+        "build",
+    ),
   )
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
   const dialog = useDialog()
