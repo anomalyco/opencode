@@ -87,10 +87,12 @@ pub(crate) struct PrewarmedSavedList {
 static PREWARMED_LIST: Mutex<Option<PrewarmedSavedList>> = Mutex::new(None);
 
 /// Pure-`Send` decode of `rune.launch.list` ahead of `App::new_window` with zero global/shared
-/// side effects until [`restore`] confirms eligibility (including `boot::reached()`, which stays
-/// gated strictly on apply so off-thread decoding overlaps the initial sidecar probe).
+/// side effects until [`restore`] confirms eligibility.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn prewarm(server_base: &str) -> Option<PrewarmedSavedList> {
+    if !super::super::boot::reached() {
+        return None;
+    }
     let (projects, sessions) = decode_saved_list(server_base)?;
     Some(PrewarmedSavedList { server_base: server_base.to_owned(), projects, sessions })
 }
