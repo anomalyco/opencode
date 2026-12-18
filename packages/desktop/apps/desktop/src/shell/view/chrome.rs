@@ -137,15 +137,15 @@ pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: Ta
     let bottom = narrow && bottom && (WINDOWS || !caption_row);
     let chrome = WindowChrome { lights_end: insets.leading, row_h, row_pad, caption_w: insets.trailing, hairline, layout, narrow, bottom, caption_row, top_slot_h: 0.0 };
     CHROME.with(|c| c.set(chrome));
-    // Keep modal dialogs clear of visible custom-frame window controls (e.g. Windows `HTCLOSE`,
-    // which hit-tests ahead of raised client overlays) and revealed macOS full-screen bars.
-    let has_controls = chrome.lights_end > 0.0 || chrome.caption_w > 0.0;
-    let dialog_top = if has_controls {
-        chrome.row_h.max(insets.height)
-    } else {
-        0.0
-    }
-    .max(insets.top);
+    // Keep modal dialogs clear of Windows' visible custom-frame caption buttons (which hit-test
+    // `HTCLOSE` ahead of raised client overlays, including mirrored RTL caption buttons on the
+    // physical left edge); macOS, Linux, Web, mobile, and hidden-caption Windows fullscreen stay 0.
+    let dialog_top =
+        if cfg!(target_os = "windows") && (chrome.lights_end > 0.0 || chrome.caption_w > 0.0) {
+            chrome.row_h.max(insets.height)
+        } else {
+            0.0
+        };
     opencode_ui::style::set_dialog_top_inset(dialog_top);
 }
 
