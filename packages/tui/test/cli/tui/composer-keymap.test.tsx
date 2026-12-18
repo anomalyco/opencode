@@ -25,6 +25,7 @@ const sessions = {
   parent: session("parent", "Parent"),
   "child-a": {
     ...session("child-a", "First", "parent"),
+    model: { id: "deepseek-v4.1-flash", providerID: "opencode-go", variant: "max" },
     cost: 0.12,
     tokens: { input: 1000, output: 200, reasoning: 100, cache: { read: 200, write: 0 } },
   },
@@ -53,6 +54,13 @@ async function renderComposer(
   let dispatch!: ReturnType<typeof Keymap.use>["dispatch"]
   let route!: ReturnType<typeof useRoute>
   const calls = createFetch((url, request) => {
+    if (url.pathname === "/api/model")
+      return json({
+        location: { directory },
+        data: [{ id: "deepseek-v4.1-flash", providerID: "opencode-go", name: "DeepSeek V4.1 Flash", variants: [] }],
+      })
+    if (url.pathname === "/api/provider")
+      return json({ location: { directory }, data: [{ id: "opencode-go", name: "OpenCode Go" }] })
     if (url.pathname === "/api/session/active")
       return json({ data: { "child-a": { type: "running" }, "child-b": { type: "running" } } })
     const sessionID = url.pathname.match(/^\/api\/session\/([^/]+)$/)?.[1]
@@ -99,6 +107,8 @@ async function renderComposer(
         data.session.sync("child-b"),
         data.session.sync("child-c"),
         data.shell.sync(),
+        data.location.model.sync({ directory }),
+        data.location.provider.sync({ directory }),
       ])
         .then(() => wait(() => data.session.status("child-a") === "running"))
         .then(() => ready.resolve(), ready.reject)
@@ -245,7 +255,7 @@ test("a closed composer does not list subagents", async () => {
   }
 })
 
-test("subagent tokens update while running and stay visible in its composer", async () => {
+test("subagent model and tokens update while running and stay visible in its composer", async () => {
   const composer = await renderComposer("subagents", {})
   try {
     expect(composer.app.captureCharFrame()).toContain("1.5K tokens · $0.12 · Running")
@@ -270,7 +280,7 @@ test("subagent tokens update while running and stay visible in its composer", as
       .captureCharFrame()
       .split("\n")
       .find((line) => line.includes("Subagents"))
-    expect(header).toContain("2.5K tokens · $0.50")
+    expect(header).toContain("OpenCode Go/DeepSeek V4.1 Flash (max) · 2.5K tokens · $0.50")
   } finally {
     composer.app.renderer.destroy()
   }

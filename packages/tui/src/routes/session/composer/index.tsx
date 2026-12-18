@@ -36,7 +36,21 @@ export function Composer(props: ComposerProps) {
     const session = data.session.get(props.sessionID)
     if (!session?.parentID) return ""
     const tokens = TokenUsage.total(session.tokens)
+    const model = session.model
+    const provider = model
+      ? data.location.provider.list(session.location)?.find((item) => item.id === model.providerID)
+      : undefined
+    const info = model
+      ? data.location.model
+          .list(session.location)
+          ?.find((item) => item.providerID === model.providerID && item.id === model.id)
+      : undefined
     return [
+      ...(model
+        ? [
+            `${provider?.name ?? model.providerID}/${info?.name ?? model.id}${model.variant ? ` (${model.variant})` : ""}`,
+          ]
+        : []),
       ...(tokens > 0 ? [`${Locale.number(tokens)} tokens`] : []),
       ...(session.cost > 0 ? [usageMoney.format(session.cost)] : []),
     ].join(" · ")
