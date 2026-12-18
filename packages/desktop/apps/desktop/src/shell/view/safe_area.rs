@@ -36,7 +36,7 @@ const MIN_DESKTOP_KB_CONTENT_H: f32 = 240.0;
 
 /// Clamps a native desktop overlay `keyboard_inset` (in zoomed points) so `window-column` bottom
 /// clearance cannot crush `window-body` below `chrome_vertical + MIN_DESKTOP_KB_CONTENT_H`.
-pub(super) fn clamp_desktop_keyboard_inset(kb: f32, window_h: f32, chrome_vertical: f32) -> f32 {
+fn clamp_desktop_keyboard_inset(kb: f32, window_h: f32, chrome_vertical: f32) -> f32 {
     if !kb.is_finite() || kb <= 0.0 || !window_h.is_finite() || window_h <= 0.0 {
         return 0.0;
     }
@@ -46,6 +46,30 @@ pub(super) fn clamp_desktop_keyboard_inset(kb: f32, window_h: f32, chrome_vertic
         0.0
     };
     kb.min((window_h - (chrome_v + MIN_DESKTOP_KB_CONTENT_H)).max(0.0))
+}
+
+/// Returns `window-column` bottom clearance (`foot_clear`), clamping on native desktop only while
+/// `kb > 0.0` so steady-state frames keep zero height subscription and the global
+/// `opencode_ui::style::keyboard_inset()` stays exact for dialogs and popovers.
+pub(super) fn shell_foot_clear(
+    foot_clear: f32,
+    kb: f32,
+    chrome: WindowChrome,
+    cx: &rune::Cx<App>,
+) -> f32 {
+    if cfg!(target_arch = "wasm32")
+        || !kb.is_finite()
+        || kb <= 0.0
+        || !foot_clear.is_finite()
+        || foot_clear <= 0.0
+    {
+        return foot_clear;
+    }
+    let win_h = cx
+        .layout_with("zoom", |r| r[3])
+        .filter(|&h| h.is_finite() && h > 0.0)
+        .unwrap_or_else(|| cx.window_size().1);
+    clamp_desktop_keyboard_inset(foot_clear, win_h, chrome.top() + chrome.foot())
 }
 
 /// Safe-area and keyboard insets resolved before `composer::touch::bar` is built.

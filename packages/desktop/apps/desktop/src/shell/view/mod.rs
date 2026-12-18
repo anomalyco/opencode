@@ -181,7 +181,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         safe[2] = 0.0;
     }
     session_view::style::set_safe_area(safe);
-    let mut kb = cx.keyboard_inset() / zoom;
+    opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
     opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
     let reserve_row = crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
     set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
@@ -190,15 +190,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     {
         chrome::set_top_slot_h(h.round().max(0.0));
     }
-    if !cfg!(target_arch = "wasm32") && kb.is_finite() && kb > 0.0 {
-        let win_h = cx
-            .layout_with("zoom", |r| r[3])
-            .filter(|&h| h.is_finite() && h > 0.0)
-            .unwrap_or_else(|| cx.window_size().1);
-        let ch = chrome();
-        kb = safe_area::clamp_desktop_keyboard_inset(kb, win_h, ch.top() + ch.foot());
-    }
-    opencode_ui::style::set_keyboard_inset(kb);
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
     session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
@@ -662,7 +653,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    let foot_clear = sb.foot_clear;
+    let foot_clear = safe_area::shell_foot_clear(sb.foot_clear, kb, chrome(), cx);
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
