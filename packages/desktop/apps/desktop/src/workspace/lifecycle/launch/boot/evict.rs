@@ -96,10 +96,26 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     evict_consumed_launch_rows(s);
     // Small newest pages, on the speculative lane after foreground startup work is queued
     // (strictly for the window's foreground/desired server so parked servers do not prefetch).
-    if crate::servers::runtime::desired(s) == *active_srv {
-        let mut recent: Vec<_> = s.sessions.iter().filter(|s| s.parent.is_none()).collect();
-        recent.sort_by_key(|s| std::cmp::Reverse(s.updated));
-        for session in recent.into_iter().take(session_pages::WARM) { s.prefetch_page(&session.id); }
+    let warm = session_pages::WARM;
+    if warm > 0 && crate::servers::runtime::desired(s) == *active_srv {
+        let sessions = &*s.sessions;
+        let mut roots: Vec<usize> = sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, session)| session.parent.is_none().then_some(i))
+            .collect();
+        // Partition to the newest `warm` roots in O(n); the original index preserves `sort_by_key`'s tie order.
+        let cmp = |&a: &usize, &b: &usize| {
+            sessions[b].updated.cmp(&sessions[a].updated).then_with(|| a.cmp(&b))
+        };
+        if roots.len() > warm {
+            roots.select_nth_unstable_by(warm, cmp);
+            roots.truncate(warm);
+        }
+        roots.sort_by(cmp);
+        for idx in roots {
+            s.prefetch_page(&sessions[idx].id);
+        }
     }
     // Deterministic headless snapshots have no wall-clock event loop to await the worker, so
     // they read the open session inline. A `--realtime` probe stands in for a window and has
