@@ -7,7 +7,7 @@ use std::rc::Rc;
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
-use rune::{Anim, Color, Direction, El, Span, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Anim, Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
@@ -156,9 +156,10 @@ impl Section {
         // Keep one selectable text run, with numbers outside the copied text. Bound syntax
         // work on the UI thread; large scripts still have full selection and copy.
         if let Some(lang) = language && body.len() <= 65_536 {
-            let (spans, numbers) = cached_code_view(p, lang, &body, width);
+            let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
+            let spans = Highlighter::builtin().shared_spans(Some(lang), &body, &theme, 0);
             words = words.spans_shared(spans);
-            gutter = Some(text(numbers).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden());
+            gutter = Some(text(cached_line_numbers(&body, width)).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden());
         }
         let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
             .children(gutter)
@@ -191,44 +192,23 @@ impl Section {
     }
 }
 
-const CODE_CACHE_CAP: usize = 8;
-const CODE_CACHE_MAX_BYTES: usize = 512 << 10;
+const GUTTER_CACHE_CAP: usize = 8;
 
-struct CodeCacheEntry {
-    lang: &'static str,
-    theme_key: u64,
-    web_syntax_gen: u64,
+struct GutterCacheEntry {
+    width_bits: u32,
+    font_epoch: u64,
     hash_fx: u64,
     body: Rc<str>,
-    spans: Rc<[Span]>,
-    gutter: Option<(u32, u64, Rc<str>)>,
-}
-
-impl CodeCacheEntry {
-    fn retained_bytes(&self) -> usize {
-        self.body
-            .len()
-            .saturating_add(self.spans.len().saturating_mul(std::mem::size_of::<Span>()))
-            .saturating_add(self.gutter.as_ref().map_or(0, |(_, _, g)| g.len()))
-    }
+    numbers: Rc<str>,
 }
 
 thread_local! {
-    static CODE_CACHE: RefCell<Vec<CodeCacheEntry>> = const { RefCell::new(Vec::new()) };
-    static CODE_CACHE_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+    static GUTTER_CACHE: RefCell<Vec<GutterCacheEntry>> = const { RefCell::new(Vec::new()) };
+    static GUTTER_REST_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
-fn ensure_code_cache_rest_hook() {
-    CODE_CACHE_REST_HOOK.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(rest_trim_code_cache);
-        }
-    });
-}
-
-fn rest_trim_code_cache() {
-    CODE_CACHE
+fn rest_clear_gutter_cache() {
+    GUTTER_CACHE
         .try_with(|cell| {
             let Ok(mut cache) = cell.try_borrow_mut() else { return };
             cache.clear();
@@ -237,76 +217,42 @@ fn rest_trim_code_cache() {
         .ok();
 }
 
-fn evict_code_cache(cache: &mut Vec<CodeCacheEntry>) {
-    let mut total: usize = cache.iter().map(CodeCacheEntry::retained_bytes).sum();
-    while cache.len() > CODE_CACHE_CAP || (total > CODE_CACHE_MAX_BYTES && cache.len() > 1) {
-        let evicted = cache.remove(0);
-        total = total.saturating_sub(evicted.retained_bytes());
-    }
-}
-
-#[inline]
-fn hash_color(c: Color, h: &mut impl Hasher) {
-    c.r.to_bits().hash(h);
-    c.g.to_bits().hash(h);
-    c.b.to_bits().hash(h);
-    c.a.to_bits().hash(h);
-}
-
-fn syntax_theme_key(p: &Pal) -> u64 {
-    let mut h = rustc_hash::FxHasher::default();
-    (p.dark, p.theme, p.generation, p.readable, p.forced, rune::theme::blends_srgb()).hash(&mut h);
-    let s = &p.syntax;
-    for c in [
-        s.comment, s.string, s.keyword, s.primitive, s.property, s.ty, s.constant,
-        s.punctuation, s.variable, s.parameter, s.info, s.operator, s.regexp,
-        p.diff_add, p.diff_del, p.text, p.muted,
-    ] {
-        hash_color(c, &mut h);
-    }
-    h.finish()
-}
-
 fn hash_body(body: &str) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     body.hash(&mut h);
     h.finish()
 }
 
-fn find_code_entry(
-    cache: &[CodeCacheEntry],
-    lang: &'static str,
-    theme_key: u64,
-    web_syntax_gen: u64,
+fn find_gutter_entry(
+    cache: &[GutterCacheEntry],
     body: &Rc<str>,
     hash_slot: &mut Option<u64>,
 ) -> Option<usize> {
-    let same_meta = |e: &CodeCacheEntry| {
-        e.lang == lang && e.theme_key == theme_key && e.web_syntax_gen == web_syntax_gen
-    };
-    if let Some(idx) = cache.iter().position(|e| same_meta(e) && Rc::ptr_eq(&e.body, body)) {
+    if let Some(idx) = cache.iter().position(|e| Rc::ptr_eq(&e.body, body)) {
         return Some(idx);
     }
-    if !cache.iter().any(|e| same_meta(e) && e.body.len() == body.len()) {
+    if !cache.iter().any(|e| e.body.len() == body.len()) {
         return None;
     }
     let hash_fx = *hash_slot.get_or_insert_with(|| hash_body(body));
-    cache.iter().position(|e| {
-        same_meta(e) && e.body.len() == body.len() && e.hash_fx == hash_fx && e.body == *body
-    })
+    cache
+        .iter()
+        .position(|e| e.body.len() == body.len() && e.hash_fx == hash_fx && e.body == *body)
 }
 
-fn cached_code_view(p: &Pal, lang: &'static str, body: &Rc<str>, width: f32) -> (Rc<[Span]>, Rc<str>) {
-    ensure_code_cache_rest_hook();
-    let theme_key = syntax_theme_key(p);
-    let web_syntax_gen = rune_kit::syntax::web_ready_generation();
+fn cached_line_numbers(body: &Rc<str>, width: f32) -> Rc<str> {
+    GUTTER_REST_HOOK.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(rest_clear_gutter_cache);
+        }
+    });
     let width_bits = width.to_bits();
     let font_epoch = rune::text::font_epoch();
     let mut hash_slot = None;
-
-    let hit = CODE_CACHE.with(|cell| {
+    let hit = GUTTER_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return None };
-        let idx = find_code_entry(&cache, lang, theme_key, web_syntax_gen, body, &mut hash_slot)?;
+        let idx = find_gutter_entry(&cache, body, &mut hash_slot)?;
         let last = cache.len() - 1;
         if idx != last {
             let entry = cache.remove(idx);
@@ -316,45 +262,32 @@ fn cached_code_view(p: &Pal, lang: &'static str, body: &Rc<str>, width: f32) -> 
         if !Rc::ptr_eq(&entry.body, body) {
             entry.body = Rc::clone(body);
         }
-        let gutter = entry
-            .gutter
-            .as_ref()
-            .and_then(|(w, ep, g)| (*w == width_bits && *ep == font_epoch).then(|| Rc::clone(g)));
-        Some((Rc::clone(&entry.spans), gutter))
+        (entry.width_bits == width_bits && entry.font_epoch == font_epoch)
+            .then(|| Rc::clone(&entry.numbers))
     });
-
-    let spans = match hit {
-        Some((spans, Some(numbers))) => return (spans, numbers),
-        Some((spans, None)) => spans,
-        None => {
-            let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
-            Highlighter::builtin().shared_spans(Some(lang), body, &theme, 0)
-        }
-    };
-
+    if let Some(numbers) = hit {
+        return numbers;
+    }
     let numbers: Rc<str> = Rc::from(build_line_numbers(body, width));
     let hash_fx = hash_slot.unwrap_or_else(|| hash_body(body));
-    let entry = CodeCacheEntry {
-        lang,
-        theme_key,
-        web_syntax_gen,
-        hash_fx,
-        body: Rc::clone(body),
-        spans: Rc::clone(&spans),
-        gutter: Some((width_bits, font_epoch, Rc::clone(&numbers))),
-    };
-    if entry.retained_bytes() <= CODE_CACHE_MAX_BYTES {
-        CODE_CACHE.with(|cell| {
-            let Ok(mut cache) = cell.try_borrow_mut() else { return };
-            let mut lookup_hash = Some(hash_fx);
-            if let Some(idx) = find_code_entry(&cache, lang, theme_key, web_syntax_gen, body, &mut lookup_hash) {
-                cache.remove(idx);
-            }
-            cache.push(entry);
-            evict_code_cache(&mut cache);
+    GUTTER_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        let mut lookup_hash = Some(hash_fx);
+        if let Some(idx) = find_gutter_entry(&cache, body, &mut lookup_hash) {
+            cache.remove(idx);
+        }
+        if cache.len() >= GUTTER_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(GutterCacheEntry {
+            width_bits,
+            font_epoch,
+            hash_fx,
+            body: Rc::clone(body),
+            numbers: Rc::clone(&numbers),
         });
-    }
-    (spans, numbers)
+    });
+    numbers
 }
 
 fn build_line_numbers(body: &str, width: f32) -> String {
