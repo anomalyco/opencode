@@ -73,6 +73,36 @@ impl Projection {
         self.seams.binary_search_by_key(&i, |(at, _)| *at).ok().map(|k| &*self.seams[k].1).or_else(|| self.base(i))
     }
 
+    /// Last row whose key equals `key`, walking chunk slices and seam overrides directly in
+    /// reverse in `O(rows_visited)` without per-index binary searches.
+    pub(crate) fn rfind_key(&self, key: &str) -> Option<&RowSpec> {
+        let mut seam = self.seams.len();
+        for (chunk, &base) in self.spans.iter().zip(&self.starts).rev() {
+            let end = base + chunk.len();
+            while seam > 0 && self.seams[seam - 1].0 >= end {
+                seam -= 1;
+            }
+            if seam == 0 || self.seams[seam - 1].0 < base {
+                if let Some(row) = chunk.iter().rev().find(|r| r.key == key) {
+                    return Some(row);
+                }
+                continue;
+            }
+            for (off, row) in chunk.iter().enumerate().rev() {
+                let effective = if seam > 0 && self.seams[seam - 1].0 == base + off {
+                    seam -= 1;
+                    &*self.seams[seam].1
+                } else {
+                    row
+                };
+                if effective.key == key {
+                    return Some(effective);
+                }
+            }
+        }
+        None
+    }
+
     /// Current `(end, live)` for the turn starting at message `start`, falling back to
     /// `(default_end, default_live)` when absent.
     #[inline]
@@ -345,7 +375,7 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
 #[allow(clippy::too_many_arguments)]
 fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
     let messages = &t.messages[..inp.shown()];
-    let start = newest_start(messages, 0, inp.hint_footer);
+    let start = newest_start(t, inp.shown(), 0, inp.hint_footer);
     let newest = (start..inp.shown(), span::project(s, t, inp, start..inp.shown(), true));
     let mut spans = Vec::new();
     let mut top = start;
@@ -440,7 +470,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     if from > messages.len() || (from > 0 && !span::boundary(messages, from)) {
         return Err(k.global);
     }
-    let start = newest_start(messages, from, inp.hint_footer);
+    let start = newest_start(t, inp.shown(), from, inp.hint_footer);
     if from < start {
         let mut added = Vec::new();
         while from < start {
@@ -511,11 +541,30 @@ fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) ->
 fn next_heights_generation() -> u64 { let n = HEIGHTS_GENERATION.get().wrapping_add(1); HEIGHTS_GENERATION.set(n); n }
 
 /// Where the newest span starts: the last prompt after `from` a span can start at, else `from`.
-fn newest_start(messages: &[Message], from: usize, hint: Option<MsgIx>) -> usize {
+fn newest_start(t: &Transcript, shown: usize, from: usize, hint: Option<MsgIx>) -> usize {
     // Keep the temporary footer out of frozen history. At fade end the
     // next prompt can split the span normally, dropping the empty footer.
-    let end = hint.map_or(messages.len(), |i| i.get() + 1);
-    (from + 1..end).rev().find(|&c| span::boundary(messages, c)).unwrap_or(from)
+    let messages = &t.messages[..shown];
+    let mut cursor = hint.map_or(shown, |i| i.get().saturating_add(1)).min(shown);
+    let min = from.saturating_add(1);
+    while cursor > min {
+        let Some(c) = t.prev_user_at_or_before(cursor - 1).filter(|&c| c > from) else {
+            break;
+        };
+        // Only the first prompt of a consecutive run can satisfy `span::boundary`.
+        let mut first = c;
+        while first > from && matches!(messages[first - 1], Message::User { .. }) {
+            first -= 1;
+        }
+        if first == from {
+            break;
+        }
+        if span::boundary(messages, first) {
+            return first;
+        }
+        cursor = first;
+    }
+    from
 }
 
 /// The span just above message `top`: from the latest prompt a span can start at, at or above
