@@ -7,7 +7,8 @@
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
-use std::hash::Hash;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hash};
 use std::mem::size_of;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Condvar};
@@ -28,29 +29,40 @@ const SHRINK_MIN_CAP: usize = 16;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_WAIT: Duration = Duration::from_secs(300);
 
-type LocKey = (String, String);
+type AuthKey = Option<(u64, u64, usize)>;
+type LocKey = (String, AuthKey, String);
 type Entry = (Instant, u64);
+
+static AUTH_SEED: OnceLock<[RandomState; 2]> = OnceLock::new();
+
+fn auth_key(auth: Option<&str>) -> AuthKey {
+    let raw = auth?.as_bytes();
+    let [s0, s1] = AUTH_SEED.get_or_init(|| [RandomState::new(), RandomState::new()]);
+    Some((s0.hash_one(raw), s1.hash_one(raw), raw.len()))
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct PathKey {
     ep: String,
+    auth: AuthKey,
     dir: String,
     rel: String,
 }
 
 impl PathKey {
-    fn new(ep: &str, dir: &str, rel: &str) -> Self {
+    fn new(ep: &str, auth: Option<&str>, dir: &str, rel: &str) -> Self {
         let dir = norm_dir(dir);
         let rel = norm_rel(rel, is_win(&dir));
         Self {
             ep: ep.trim().trim_end_matches('/').to_owned(),
+            auth: auth_key(auth),
             dir,
             rel,
         }
     }
 
     fn loc(&self) -> LocKey {
-        (self.ep.clone(), self.dir.clone())
+        (self.ep.clone(), self.auth, self.dir.clone())
     }
 }
 
@@ -272,28 +284,48 @@ impl State {
         }
     }
 
-    fn clear_on_ok(&mut self, key: &PathKey) {
+    fn clear_on_ok(&mut self, key: &PathKey) -> bool {
+        let mut cleared = false;
         if !self.locs.is_empty() && self.locs.remove(&key.loc()).is_some() {
             shrink(&mut self.locs);
+            cleared = true;
         }
         if self.paths.is_empty() {
-            return;
+            return cleared;
         }
-        let (rel_abs, dotdot) = (is_abs(&key.rel), key.rel.split('/').any(|s| s == ".."));
+        let dotdot = key.rel.split('/').any(|s| s == "..");
+        let abs_path = (!dotdot).then(|| join_abs(&key.dir, &key.rel)).flatten();
+        let rel_in_d = if dotdot {
+            None
+        } else if is_abs(&key.rel) {
+            strip_prefix(&key.rel, &key.dir)
+        } else {
+            Some(key.rel.as_str())
+        };
+        let before = self.paths.len();
         self.paths.retain(|k, _| {
-            if k.ep != key.ep || k.dir != key.dir || (dotdot && k.rel != key.rel) {
+            if k.ep != key.ep || k.auth != key.auth || k.dir != key.dir {
                 return true;
             }
             if k.rel == key.rel {
                 return false;
             }
-            if rel_abs {
-                !(is_abs(&k.rel) && is_prefix(&k.rel, &key.rel))
+            if dotdot {
+                return true;
+            }
+            if is_abs(&k.rel) {
+                !abs_path
+                    .as_deref()
+                    .is_some_and(|ap| is_prefix(&k.rel, &fold_for(ap, &k.rel)))
             } else {
-                !(k.rel.is_empty() || (!is_abs(&k.rel) && is_prefix(&k.rel, &key.rel)))
+                !rel_in_d.is_some_and(|r| k.rel.is_empty() || is_prefix(&k.rel, r))
             }
         });
-        shrink(&mut self.paths);
+        if self.paths.len() != before {
+            shrink(&mut self.paths);
+            cleared = true;
+        }
+        cleared
     }
 
     fn prune(&mut self, keep_loc: impl Fn(&LocKey) -> bool, keep_path: impl Fn(&PathKey) -> bool) {
@@ -325,16 +357,18 @@ impl State {
 pub(super) struct Flight {
     key: PathKey,
     epoch: u64,
+    bypass: bool,
     #[cfg(not(target_arch = "wasm32"))]
     slot: Option<Arc<InFlight>>,
     done: bool,
 }
 
 impl Flight {
-    fn new(key: PathKey, epoch: u64) -> Self {
+    fn new(key: PathKey, epoch: u64, bypass: bool) -> Self {
         Self {
             key,
             epoch,
+            bypass,
             #[cfg(not(target_arch = "wasm32"))]
             slot: None,
             done: false,
@@ -347,7 +381,14 @@ impl Flight {
         let mut st = lock();
         let same = st.epoch == self.epoch;
         if ok {
-            st.clear_on_ok(&self.key);
+            let cleared = st.clear_on_ok(&self.key);
+            if self.bypass || cleared {
+                st.epoch = st.epoch.wrapping_add(1);
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.bypass && st.inflight.remove(&self.key).is_some() {
+                    shrink(&mut st.inflight);
+                }
+            }
         } else if same && let (Some(kind), Some(now)) = (miss, now) {
             st.insert_miss(&self.key, kind, now);
         }
@@ -438,18 +479,19 @@ fn wait_slot(slot: &Arc<InFlight>, timeout: Duration) -> Option<SharedOutcome> {
 
 pub(super) fn acquire(
     ep: &str,
+    auth: Option<&str>,
     dir: &str,
     rel: &str,
     bypass_cache: bool,
     timeout: Duration,
 ) -> Acquire {
-    let key = PathKey::new(ep, dir, rel);
+    let key = PathKey::new(ep, auth, dir, rel);
     #[cfg(not(target_arch = "wasm32"))]
     {
         let slot = {
             let mut st = lock();
             if bypass_cache {
-                return Acquire::Fetch(Flight::new(key, st.epoch));
+                return Acquire::Fetch(Flight::new(key, st.epoch, true));
             }
             if let Some(kind) = st.lookup(&key, Instant::now()) {
                 return Acquire::Miss(kind);
@@ -465,6 +507,7 @@ pub(super) fn acquire(
                 return Acquire::Fetch(Flight {
                     key,
                     epoch: st.epoch,
+                    bypass: false,
                     slot: Some(slot),
                     done: false,
                 });
@@ -476,7 +519,7 @@ pub(super) fn acquire(
                 other => Acquire::Shared(other),
             };
         }
-        Acquire::Fetch(Flight::new(key, lock().epoch))
+        Acquire::Fetch(Flight::new(key, lock().epoch, true))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -485,13 +528,13 @@ pub(super) fn acquire(
         if !bypass_cache && let Some(kind) = st.lookup(&key, Instant::now()) {
             return Acquire::Miss(kind);
         }
-        Acquire::Fetch(Flight::new(key, st.epoch))
+        Acquire::Fetch(Flight::new(key, st.epoch, bypass_cache))
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn standalone(ep: &str, dir: &str, rel: &str) -> Flight {
-    Flight::new(PathKey::new(ep, dir, rel), lock().epoch)
+pub(super) fn standalone(ep: &str, auth: Option<&str>, dir: &str, rel: &str) -> Flight {
+    Flight::new(PathKey::new(ep, auth, dir, rel), lock().epoch, false)
 }
 
 /// Drops all cached `/api/fs/list` misses for `endpoint`.
@@ -509,17 +552,28 @@ pub fn invalidate_dir(endpoint: &str, dir: &str, rel_dir: &str) {
     let ep = endpoint.trim().trim_end_matches('/');
     let d = norm_dir(dir);
     let r = norm_rel(rel_dir, is_win(&d));
+    let abs_dir = join_abs(&d, &r);
     cell.lock().unwrap_or_else(PoisonError::into_inner).prune(
-        |k| !(k.0 == ep && k.1 == d),
+        |k| !(k.0 == ep && k.2 == d),
         |k| {
             if k.ep != ep {
-                true
-            } else if k.dir == d {
-                !r.is_empty()
-                    && !(k.rel.is_empty() || is_prefix(&k.rel, &r) || is_prefix(&r, &k.rel))
-            } else {
-                !(r.is_empty() && is_abs(&d) && is_abs(&k.rel) && is_prefix(&d, &k.rel))
+                return true;
             }
+            if k.dir == d {
+                if r.is_empty() {
+                    return false;
+                }
+                if !is_abs(&k.rel)
+                    && (k.rel.is_empty() || is_prefix(&k.rel, &r) || is_prefix(&r, &k.rel))
+                {
+                    return false;
+                }
+            }
+            !(is_abs(&k.rel)
+                && abs_dir.as_deref().is_some_and(|ad| {
+                    let cmp = fold_for(ad, &k.rel);
+                    is_prefix(&k.rel, &cmp) || is_prefix(&cmp, &k.rel)
+                }))
         },
     );
 }
@@ -537,31 +591,39 @@ pub fn invalidate_file(endpoint: &str, dir: &str, rel_path: &str) {
     let sub_in_d = abs.then(|| strip_prefix(&raw, &d)).flatten();
     let in_d = !abs || sub_in_d.is_some();
     let rel_in_d = sub_in_d.unwrap_or(raw.as_str());
+    let abs_path = join_abs(&d, &raw);
     cell.lock().unwrap_or_else(PoisonError::into_inner).prune(
         |k| {
             k.0 != ep
-                || !((!d.is_empty() && k.1 == d && in_d)
-                    || (abs && !k.1.is_empty() && is_prefix(&k.1, &fold_for(&raw, &k.1))))
+                || !((!d.is_empty() && k.2 == d && in_d)
+                    || abs_path
+                        .as_deref()
+                        .is_some_and(|ap| !k.2.is_empty() && is_prefix(&k.2, &fold_for(ap, &k.2))))
         },
         |k| {
             if k.ep != ep {
                 return true;
             }
-            if !d.is_empty() && k.dir == d && in_d {
-                return !(k.rel.is_empty() || (!is_abs(&k.rel) && is_prefix(&k.rel, rel_in_d)));
-            }
-            if d.is_empty() && !abs {
-                return !(k.rel.is_empty() || (!is_abs(&k.rel) && is_prefix(&k.rel, &raw)));
-            }
-            if !abs {
-                return true;
-            }
             if is_abs(&k.rel) {
-                return !is_prefix(&k.rel, &fold_for(&raw, &k.rel));
+                return !abs_path
+                    .as_deref()
+                    .is_some_and(|ap| is_prefix(&k.rel, &fold_for(ap, &k.rel)));
             }
-            !(!k.dir.is_empty()
-                && strip_prefix(&fold_for(&raw, &k.dir), &k.dir)
-                    .is_some_and(|s| k.rel.is_empty() || is_prefix(&k.rel, s)))
+            if !d.is_empty()
+                && k.dir == d
+                && in_d
+                && (k.rel.is_empty() || is_prefix(&k.rel, rel_in_d))
+            {
+                return false;
+            }
+            if d.is_empty() && !abs && (k.rel.is_empty() || is_prefix(&k.rel, &raw)) {
+                return false;
+            }
+            !abs_path.as_deref().is_some_and(|ap| {
+                !k.dir.is_empty()
+                    && strip_prefix(&fold_for(ap, &k.dir), &k.dir)
+                        .is_some_and(|s| k.rel.is_empty() || is_prefix(&k.rel, s))
+            })
         },
     );
 }
@@ -595,7 +657,7 @@ pub fn estimated_bytes() -> usize {
     for k in st.paths.keys() {
         total = total.saturating_add(pk(k));
     }
-    for (ep, dir) in st.locs.keys() {
+    for (ep, _, dir) in st.locs.keys() {
         total = total
             .saturating_add(ep.capacity())
             .saturating_add(dir.capacity());
@@ -665,6 +727,23 @@ fn is_win(s: &str) -> bool {
 
 fn is_abs(s: &str) -> bool {
     s.starts_with('/') || has_drive_prefix(s.as_bytes())
+}
+
+fn join_abs<'a>(dir: &str, rel: &'a str) -> Option<Cow<'a, str>> {
+    if is_abs(rel) {
+        Some(Cow::Borrowed(rel))
+    } else if is_abs(dir) && !rel.split('/').any(|s| s == "..") {
+        let joined = if rel.is_empty() {
+            dir.to_owned()
+        } else if dir.ends_with('/') {
+            format!("{dir}{rel}")
+        } else {
+            format!("{dir}/{rel}")
+        };
+        Some(Cow::Owned(joined))
+    } else {
+        None
+    }
 }
 
 fn strip_prefix<'a>(target: &'a str, prefix: &str) -> Option<&'a str> {

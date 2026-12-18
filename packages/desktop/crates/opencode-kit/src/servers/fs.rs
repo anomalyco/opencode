@@ -107,12 +107,13 @@ async fn list_server_inner(
     let query = [location.map(|d| ("location%5Bdirectory%5D", d)), path.map(|p| ("path", p))];
     let url = with_query("/api/fs/list", &query);
     let (dir_key, rel_key) = (location.unwrap_or(""), path.unwrap_or(""));
-    let flight = match cache::acquire(&server.base, dir_key, rel_key, fresh, timeout) {
+    let auth = server.auth_header();
+    let flight = match cache::acquire(&server.base, auth, dir_key, rel_key, fresh, timeout) {
         cache::Acquire::Miss(kind) => return Err(RequestError::from(kind.into_wire_error(&url))),
         #[cfg(not(target_arch = "wasm32"))]
         cache::Acquire::Shared(cache::SharedOutcome::Listing(listing)) => return Ok(listing),
         #[cfg(not(target_arch = "wasm32"))]
-        cache::Acquire::Shared(_) => cache::standalone(&server.base, dir_key, rel_key),
+        cache::Acquire::Shared(_) => cache::standalone(&server.base, auth, dir_key, rel_key),
         cache::Acquire::Fetch(flight) => flight,
     };
     let raw = match server.get_json_within_with(&url, timeout, wire::parse_listing_bytes).await {
@@ -174,12 +175,13 @@ async fn list_entries_inner(
         url.push_str("&path=");
         url.push_str(&crate::client::encode_component(rel_dir));
     }
-    let flight = match cache::acquire(&server.base, directory, rel_dir, fresh, LIST_TIMEOUT) {
+    let auth = server.auth_header();
+    let flight = match cache::acquire(&server.base, auth, directory, rel_dir, fresh, LIST_TIMEOUT) {
         cache::Acquire::Miss(kind) => return Err(kind.into_wire_error(&url)),
         #[cfg(not(target_arch = "wasm32"))]
         cache::Acquire::Shared(cache::SharedOutcome::Entries(entries)) => return Ok(entries),
         #[cfg(not(target_arch = "wasm32"))]
-        cache::Acquire::Shared(_) => cache::standalone(&server.base, directory, rel_dir),
+        cache::Acquire::Shared(_) => cache::standalone(&server.base, auth, directory, rel_dir),
         cache::Acquire::Fetch(flight) => flight,
     };
     match server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_list_entries_bytes).await {
