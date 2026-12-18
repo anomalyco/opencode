@@ -19,7 +19,7 @@ use crate::prompt_history::PromptHistory;
 use machine::{Effect, Event, Pick, Popover, Saved};
 
 pub use history::{history_ids, history_rows};
-pub use popover::{PopoverRow, PopoverSpec, boundary, max_height, popup, suggest_search};
+pub use popover::{boundary, max_height, suggest_search};
 
 #[derive(Default)]
 pub struct Suggest {

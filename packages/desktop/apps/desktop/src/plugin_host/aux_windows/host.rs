@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 #[cfg(not(target_arch = "wasm32"))]
+use opencode_ui::virtual_key::with_prefixed_key;
+#[cfg(not(target_arch = "wasm32"))]
 use rune::{AppSpec, Cx, WindowHandle, WindowSpec, col, el};
 use rune::{AppHandle, El, Tx};
 use rustc_hash::FxHashMap;
@@ -308,19 +310,32 @@ pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mailbox_key = cfg.mailbox_key;
     let generation = cfg.generation;
     let transparent = cfg.transparent;
-    let parent_miss = cfg.parent_app.clone();
-    let plugin_miss = cfg.plugin_id.to_string();
-    let win_miss = cfg.window_id.clone();
-    let body = rune::memo::memo_with_hash(format!("plugin-aux-body-{mailbox_key}"), generation, || {
-        if let Some(tree) = take_mailbox(mailbox_key) {
-            tree
-        } else {
-            // Environment change (scale / color scheme) invalidated memo: ask parent to re-render.
-            parent_miss.update(move |parent_app: &mut App, tx: &mut Tx| {
-                super::force_rerender(parent_app, &plugin_miss, &win_miss, mailbox_key, tx);
-            });
-            el().w_full().h_full()
+    let mut key_buf = [0u8; 20];
+    let mut key_at = key_buf.len();
+    let mut n = mailbox_key;
+    loop {
+        key_at -= 1;
+        key_buf[key_at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
         }
+    }
+    let mailbox_digits = std::str::from_utf8(&key_buf[key_at..]).unwrap_or("0");
+    let body = with_prefixed_key("plugin-aux-body-", mailbox_digits, |k| {
+        rune::memo::memo_with_hash(k, generation, || {
+            if let Some(tree) = take_mailbox(mailbox_key) {
+                tree
+            } else {
+                // Environment change (scale / color scheme) invalidated memo: ask parent to re-render.
+                let plugin_miss = cfg.plugin_id.to_string();
+                let win_miss = cfg.window_id.clone();
+                cfg.parent_app.update(move |parent_app: &mut App, tx: &mut Tx| {
+                    super::force_rerender(parent_app, &plugin_miss, &win_miss, mailbox_key, tx);
+                });
+                el().w_full().h_full()
+            }
+        })
     });
     let parent_resize = cfg.parent_app.clone();
     let plugin_resize = cfg.plugin_id.to_string();

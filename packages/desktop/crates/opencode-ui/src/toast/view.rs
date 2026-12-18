@@ -7,7 +7,7 @@ use rune::{
     Anim, Color, Edge, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
     icon, row, spacer, text,
 };
-use rune_kit::{ToastEntry, ToastEvent};
+use rune_kit::ToastEvent;
 
 use super::state::{dismiss_id, stack_key, step};
 use super::{
@@ -56,10 +56,35 @@ fn stack_shell(w: f32) -> El {
         .tab_index(-1)
 }
 
+const STATUS_TOAST_PREFIX: &[u8] = b"status-toast-";
+const INLINE_TOAST_HEIGHTS: usize = 16;
+
+/// Formats `"status-toast-{id}"` or `"upload-toast"` into `buf` without heap allocation.
+/// `"status-toast-"` (13 bytes) plus at most 20 decimal digits for `u64` is 33 bytes (`<= 36`),
+/// preserving the full 64-bit id without narrowing to `usize` (32-bit on `wasm32`).
+fn format_toast_key(id: u64, is_status: bool, buf: &mut [u8; 36]) -> &str {
+    if !is_status {
+        return "upload-toast";
+    }
+    let mut n = id;
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let start = pos - STATUS_TOAST_PREFIX.len();
+    buf[start..pos].copy_from_slice(STATUS_TOAST_PREFIX);
+    std::str::from_utf8(&buf[start..]).unwrap_or("")
+}
+
 #[inline(never)]
 fn place_toast_card(
     card: El,
-    key: String,
+    key: &str,
     w: f32,
     order: i16,
     (lift, height, scale, visible, content): (f32, f32, f32, bool, bool),
@@ -117,16 +142,27 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
     if entries.is_empty() {
         return None;
     }
-    let key_of = |e: &ToastEntry<Shown<S::CustomAction>>| match e.options {
-        Shown::Status(_) => format!("status-toast-{}", e.id),
-        Shown::Uploads => "upload-toast".to_owned(),
+    let mut key_buf = [0u8; 36];
+    let mut inline_heights = [(0u64, 0.0f32); INLINE_TOAST_HEIGHTS];
+    let mut overflow_heights: Vec<(u64, f32)> = Vec::new();
+    let heights_mut: &mut [(u64, f32)] = if entries.len() <= INLINE_TOAST_HEIGHTS {
+        &mut inline_heights[..entries.len()]
+    } else {
+        overflow_heights.resize(entries.len(), (0, 0.0));
+        &mut overflow_heights
     };
+    for (slot, e) in heights_mut.iter_mut().zip(entries) {
+        let is_status = matches!(e.options, Shown::Status(_));
+        let h = rune::memo::layout_size(format_toast_key(e.id, is_status, &mut key_buf))
+            .map_or(0.0, |[_, h]| h);
+        *slot = (e.id, h);
+    }
+    let heights: &[(u64, f32)] = heights_mut;
     let height = |id: u64| {
-        entries
+        heights
             .iter()
-            .find(|e| e.id == id)
-            .and_then(|e| rune::memo::layout_size(&key_of(e)))
-            .map_or(0.0, |[_, h]| h)
+            .find_map(|&(entry_id, h)| (entry_id == id).then_some(h))
+            .unwrap_or(0.0)
     };
     let width = s.viewport_width();
     let narrow = width > 0.0 && width <= 600.0;
@@ -141,13 +177,13 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         let Some(at) = s.toast().stack.place(e.id, height) else {
             continue;
         };
-        let card = match &e.options {
-            Shown::Status(entry) => card(s, p, entry, at.content),
+        let (card, is_status) = match &e.options {
+            Shown::Status(entry) => (card(s, p, entry, at.content), true),
             Shown::Uploads => {
                 let Some(card) = s.uploads_card(p, at.content) else {
                     continue;
                 };
-                card
+                (card, false)
             }
         };
         if at.visible {
@@ -162,7 +198,7 @@ pub fn view<S: ToastHost>(s: &S, p: &Pal) -> Option<El> {
         }
         stack = stack.child(place_toast_card(
             card,
-            key_of(e),
+            format_toast_key(e.id, is_status, &mut key_buf),
             w,
             order as i16,
             (at.lift, at.height, at.scale, at.visible, at.content),

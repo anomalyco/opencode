@@ -8,6 +8,7 @@ pub(crate) use markdown::markdown_view_find_in;
 pub(super) use markdown::markdown_view_top;
 
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextHighlight, TextStyle, Tx, row, text};
 
 use crate::TimelineHost;
@@ -231,7 +232,7 @@ pub fn user_bubble<S: TimelineHost>(
         // `packages/session-ui/src/components/message-part.css:195-213`).
         let parts = crate::user_parts::bubble_badges(s, p, id, body, ink);
         let highlights = if !pending {
-            s.find_text_highlights(p, &format!("u-{id}"))
+            with_prefixed_key("u-", id, |key| s.find_text_highlights(p, key))
         } else {
             Vec::new()
         };

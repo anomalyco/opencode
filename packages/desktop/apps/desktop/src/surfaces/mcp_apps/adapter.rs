@@ -1,9 +1,11 @@
 //! Desktop host adapter implementing `McpAppsHost`, `McpAppsFeature`, panel provider bridges, and
-//! concrete `App` entry-point wrappers for `surfaces/mcp_apps/**` (native and `wasm32`).
+//! concrete `App` entry-point wrappers for `opencode-feature-mcp-apps` (native and `wasm32`).
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use browser_pane::{BrowserHost, EngineStatus, Fault};
+    use opencode_feature_mcp_apps::host::{EngineProgressKeys, McpAppsHost, QuietHostCells};
+    use opencode_feature_mcp_apps::{McpApps, panel, poll, state, view};
     use opencode_feature_panels::{
         CloseButtonMode, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx,
         SessionPane,
@@ -15,9 +17,6 @@ mod native {
     use rune::{El, TextStyle, Tracked, Tx};
     use rune_theme_opencode::icons as ic;
 
-    use super::super::McpApps;
-    use super::super::host::{EngineProgressKeys, McpAppsHost, QuietHostCells};
-    use super::super::{panel, poll, state, view};
     use crate::App;
 
     pub static MCP_APPS: Slot<McpApps> = Slot::new();
@@ -324,10 +323,9 @@ pub use native::{
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use opencode_feature_mcp_apps::{McpApps, web as stubs};
     use opencode_kernel::{Feature, KernelBuilder, Slot};
 
-    use super::super::McpApps;
-    use super::super::web as stubs;
     use crate::App;
 
     pub static MCP_APPS: Slot<McpApps> = Slot::new();

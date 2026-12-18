@@ -10,6 +10,7 @@
 //! timeline its toggle holds above the fade and any floating controls, on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashMap;
@@ -82,7 +83,7 @@ fn read_timeline_width<S: TimelineHost, T: PartialEq + 'static>(
 ) -> Option<T> {
     rune::memo::layout_with("timeline", f).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, f),
-        None => rune::memo::layout_with(&format!("scroll-{session}"), f),
+        None => with_prefixed_key("scroll-", session, |key| rune::memo::layout_with(key, f)),
     })
 }
 
