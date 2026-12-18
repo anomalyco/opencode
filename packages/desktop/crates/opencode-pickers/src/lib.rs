@@ -211,6 +211,8 @@ pub struct PickersState {
     /// Whether the pointer is currently over the composer box (used to reveal the default effort
     /// chip without lighting on prompt keyboard focus, `editor.css:87`).
     pub composer_hovered: bool,
+    /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
+    pub collapsed_providers: HashSet<String>,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
     pub(crate) items_cache: items_cache::ModelItemsCache,
 }
