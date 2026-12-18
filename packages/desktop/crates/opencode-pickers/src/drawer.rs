@@ -12,6 +12,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::style::INSTANT;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -149,8 +150,7 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
                 let pick = item.key.clone();
                 let starred = s.pickers().prefs.is_favorite(&item.key);
                 let corners = [if i == 0 { 8.0 } else { 0.0 }, if i == 0 { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }, if i + 1 == n { 8.0 } else { 0.0 }];
-                let mut opt = row()
-                    .key(format!("option-{}", item.key))
+                let mut opt = with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
                     .label(item.label.clone())
                     .w_full()
@@ -174,8 +174,7 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str, searc
             },
         )
     });
-    col()
-        .key(format!("provider-{}", first.group))
+    with_prefixed_key("provider-", first.group.as_str(), |k| col().key(k))
         .w_full()
         .gap(12.0)
         .pb(if open { 12.0 } else { 0.0 })
@@ -225,8 +224,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
             let pick = item.key.clone();
             let on = item.key == selected;
             card.child(
-                row()
-                    .key(format!("option-{}", item.key))
+                with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
                     .label(item.label.clone())
                     .w_full()
