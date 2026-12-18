@@ -11,6 +11,7 @@ use opencode_ui::dialog::{DialogSize, TITLE};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::UI_SMALL;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use opencode_ui::widgets::{BODY, DIALOG_CLOSE, Fit, button, dialog_window, sized_modal, status_dot};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
@@ -546,8 +547,7 @@ fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
 }
 
 fn metric_cell(p: &Pal, id: &str, label: &'static str, value: String, grow: f32) -> El {
-    col()
-        .key(format!("plugin-inspector-metric-{id}"))
+    with_prefixed_key("plugin-inspector-metric-", id, |k| col().key(k))
         .grow(grow).min_w(0.0).px(8.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.layer1)
         .box_shadow(Pal::ring_in(p.border_muted))
@@ -652,8 +652,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
         meta = meta.child(rune::el::text_fmt(format_args!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
     }
     let body_color = if is_prompt { p.interactive } else if line.level == LogLevel::Error { p.danger } else { p.text };
-    col()
-        .key(format!("plugin-inspector-log-{idx}"))
+    with_u64_key("plugin-inspector-log-", idx as u64, |k| col().key(k))
         .w_full().px(10.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.bg_base)
         .box_shadow(Pal::ring_in(border_color))
