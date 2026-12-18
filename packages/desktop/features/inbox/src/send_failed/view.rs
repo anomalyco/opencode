@@ -26,13 +26,15 @@ enum FooterActions {
 // The pending run and queue already name an ordinary wait. A restored
 // outbox row outside the inbox still needs its own caption.
 fn in_inbox(host: &dyn SendFailedHost, sent: &super::Sent) -> bool {
-    host.inboxes().get(&sent.session).is_some_and(|i| i.items.iter().any(|item| item.id == sent.id))
+    host.inboxes()
+        .get(&sent.session)
+        .is_some_and(|i| !i.items.is_empty() && i.item_revision(&sent.id).is_some())
 }
 
 fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
-    let unsent = host.unsent();
-    let state = unsent.state(id)?;
-    if let Some(sent) = unsent.durable(id) {
+    let sent = host.unsent().get(id)?;
+    let state = sent.state();
+    if sent.journaled && sent.phase != Phase::Accepted {
         let label = match &sent.phase {
             Phase::Sending { then: Some(AfterCheck::Edit), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Edit), .. } => opencode_i18n::t!("rune.sendFailed.checkingBeforeEdit").into(),
             Phase::Sending { then: Some(AfterCheck::Delete), .. } | Phase::Unconfirmed { then: Some(AfterCheck::Delete), .. } => opencode_i18n::t!("rune.sendFailed.checkingBeforeDelete").into(),
@@ -88,20 +90,44 @@ fn on_edit_failed_send(host: &mut dyn SendFailedHost, id: &str, tx: &mut Tx) {
 
 /// Fingerprint of [`footer`] for timeline row memoization (`TimelineHost::user_status_version`).
 pub fn footer_version(host: &dyn SendFailedHost, id: &str) -> u64 {
-    let unsent = host.unsent();
-    if let Some(s) = unsent.durable(id) {
+    let Some(s) = host.unsent().get(id) else {
+        return 0;
+    };
+    if s.journaled && s.phase != Phase::Accepted {
         let mut version = DefaultHasher::new();
         // Distinguish `Preparing` from `Waiting` (both map to `State::Waiting`), track
         // `creates()` (downgraded on `Found::Missing`), and only read `is_session_starting` for
         // creating empty-reason `Waiting` rows so other prompts do not subscribe to `Starts`.
         let preparing = matches!(s.phase, Phase::Preparing);
-        let starting_wait = s.creates() && matches!(&s.phase, Phase::Waiting { why } if why.is_empty()) && host.is_session_starting(&s.session);
-        (s.state(), preparing, s.then(), s.why(), unsent.slow(id), s.creates(), starting_wait, in_inbox(host, s)).hash(&mut version);
+        let empty_wait = matches!(&s.phase, Phase::Waiting { why } if why.is_empty());
+        let starting_wait = s.creates() && empty_wait && host.is_session_starting(&s.session);
+        let slow = matches!(
+            s.phase,
+            Phase::Sending {
+                slow: super::SlowSend::Slow,
+                ..
+            }
+        );
+        // Only read `inboxes` on the two `footer_spec` arms whose caption depends on `in_inbox`.
+        let needs_inbox =
+            (matches!(s.phase, Phase::Sending { then: None, .. }) && !slow && !s.creates())
+                || (empty_wait && !starting_wait);
+        (
+            s.state(),
+            preparing,
+            s.then(),
+            s.why(),
+            slow,
+            s.creates(),
+            starting_wait,
+            needs_inbox && in_inbox(host, s),
+        )
+            .hash(&mut version);
         return version.finish() | 8;
     }
-    match unsent.state(id) {
-        Some(State::Unconfirmed) => 1,
-        Some(State::Failed) => {
+    match s.state() {
+        State::Unconfirmed => 1,
+        State::Failed => {
             if host.composer().text.is_empty() && !host.composer_has_attachments() {
                 2
             } else {

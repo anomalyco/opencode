@@ -38,7 +38,6 @@ pub mod updater;
 pub mod diagnostics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod power;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod qr;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod askpass;
@@ -54,4 +53,5 @@ pub mod embeds;
 pub mod windows;
 pub mod timeline;
 pub mod comments;
+pub mod shaders;
 pub mod secrets;

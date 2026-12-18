@@ -385,6 +385,17 @@ impl Catalogs {
             }
         }
     }
+
+    /// Drops only the server-default (`""`) integrations and providers slots for `server`,
+    /// keeping explicit-directory entries intact.
+    pub(crate) fn invalidate_default(&mut self, server: &ServerKey) {
+        if let Some(s) = self.integrations.get_mut(server) {
+            s.entries.remove("");
+        }
+        if let Some(s) = self.providers.get_mut(server) {
+            s.entries.remove("");
+        }
+    }
 }
 
 /// What one catalog sync read from the server; a part the server didn't answer stays as it was.
@@ -533,12 +544,12 @@ pub(crate) fn sync_catalogs_with_on(host: &mut dyn ConnectHost, server: &ServerK
 
 /// Executes the off-thread streaming reads for one catalog sync against `server` without building
 /// raw `serde_json::Value` DOMs (`packages/client/src/solid/data.ts:1067`, `packages/protocol/src/groups/model.ts`).
-pub(crate) fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
+pub(crate) async fn fetch_read(server: &Server, dir: Option<&str>) -> CatalogRead {
     CatalogRead {
-        integrations: crate::picker_reads::fetch_integrations(server, dir),
-        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir),
-        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir),
-        agents: crate::picker_reads::fetch_staged(server, PickerList::Agents, dir),
+        integrations: crate::picker_reads::fetch_integrations(server, dir).await,
+        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir).await,
+        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir).await,
+        agents: crate::picker_reads::fetch_staged(server, PickerList::Agents, dir).await,
     }
 }
 
@@ -586,10 +597,10 @@ fn apply_list_part(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&st
 }
 
 /// Fetches `/api/provider` and `/api/model` off the UI thread for one location (`opencode#69823`).
-pub fn fetch_provider_models(server: &Server, dir: Option<&str>) -> ProviderModelsRead {
+pub async fn fetch_provider_models(server: &Server, dir: Option<&str>) -> ProviderModelsRead {
     ProviderModelsRead {
-        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir),
-        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir),
+        providers: crate::picker_reads::fetch_staged(server, PickerList::Providers, dir).await,
+        models: crate::picker_reads::fetch_staged(server, PickerList::Models, dir).await,
     }
 }
 

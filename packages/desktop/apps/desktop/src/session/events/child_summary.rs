@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::{Assistant, Message, Part, Transcript};
+use opencode_kit::model::{Assistant, Message, Part, ProseText, Transcript};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 
@@ -29,6 +29,12 @@ const MAX_CHILD_SUMMARY_BYTES: usize = 512 * 1024;
 /// streaming text part's first line is already terminated by `\n`, keeping giant single-line
 /// appends O(1).
 const FIRST_LINE_SCAN_LIMIT: usize = 512;
+/// Bounded prefix (in bytes) streamed from a compressed `ProseText` when probing its first
+/// non-blank line before falling back to full decompression.
+const FIRST_LINE_PREFIX_BYTES: usize = 1024;
+/// Minimum uncompressed size above which we stream `ProseText::prefix`: `ColdStr::prefix` allocates
+/// a fresh native decoder per call, while `with_str` reuses the TLS `ZSTD_DECOMPRESSOR`.
+const PREFIX_STREAM_MIN_BYTES: usize = 128 * 1024;
 /// Bounded tail window inspected by the O(1) pre-check before `Transcript::apply_from`.
 const TAIL_LOOKUP_LIMIT: usize = 8;
 
@@ -203,7 +209,7 @@ fn text_delta_detail(tail: Option<(usize, &Assistant)>, ordinal: Option<usize>) 
     let part_idx = text_slot(&a.parts, ordinal).or_else(|| text_slot(&a.parts, None));
     match part_idx.and_then(|k| a.parts.get(k)) {
         Some(Part::Text { text }) => {
-            let (was_nonempty, first_line_settled) = text.with_str(text_line_state_bounded);
+            let (was_nonempty, first_line_settled) = text_line_state(text);
             PreDetail::TextDelta {
                 msg_at,
                 parts_len: a.parts.len(),
@@ -266,11 +272,64 @@ fn text_line_state_bounded(text: &str) -> (bool, bool) {
     (true, probe.contains(&b'\n'))
 }
 
+/// Computes `text_line_state_bounded` without decompressing a compressed `ProseText` past a
+/// bounded prefix when the prefix already resolves the first non-whitespace byte and its
+/// `FIRST_LINE_SCAN_LIMIT` window (or a terminating `'\n'`).
+fn text_line_state(text: &ProseText) -> (bool, bool) {
+    if let Some(s) = text.as_live_str() {
+        return text_line_state_bounded(s);
+    }
+    if text.is_blank() {
+        return (false, false);
+    }
+    if text.len() <= PREFIX_STREAM_MIN_BYTES {
+        return text.with_str(text_line_state_bounded);
+    }
+    let head = text.prefix(FIRST_LINE_SCAN_LIMIT.saturating_add(FIRST_LINE_PREFIX_BYTES));
+    if head.len() == text.len() {
+        return text_line_state_bounded(&head);
+    }
+    if let Some((first_idx, _)) = head.char_indices().find(|&(_, c)| !c.is_whitespace()) {
+        let tail = &head.as_bytes()[first_idx..];
+        let probe = &tail[..tail.len().min(FIRST_LINE_SCAN_LIMIT)];
+        let has_newline = probe.contains(&b'\n');
+        if has_newline || tail.len() >= FIRST_LINE_SCAN_LIMIT {
+            return (true, has_newline);
+        }
+    }
+    text.with_str(text_line_state_bounded)
+}
+
 fn first_line_trimmed(text: &str) -> Option<&str> {
     text.lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| l.trim_start_matches(['#', '*', '-', ' ']))
+}
+
+/// Hashes `(1u8, Some(first_line_trimmed(text)))` without decompressing a compressed `ProseText`
+/// beyond `FIRST_LINE_PREFIX_BYTES` when the first non-blank line ends with `'\n'` before the
+/// truncation boundary, preserving the exact `u64` digest across `Live` and `Settled` storage.
+fn hash_first_line_trimmed(text: &ProseText, h: &mut DefaultHasher) {
+    if let Some(s) = text.as_live_str() {
+        (1u8, Some(first_line_trimmed(s))).hash(h);
+        return;
+    }
+    if text.len() <= PREFIX_STREAM_MIN_BYTES {
+        text.with_str(|s| (1u8, Some(first_line_trimmed(s))).hash(h));
+        return;
+    }
+    let head = text.prefix(FIRST_LINE_PREFIX_BYTES);
+    let complete = head.len() == text.len()
+        || head
+            .char_indices()
+            .find(|&(_, c)| !c.is_whitespace())
+            .is_some_and(|(first_idx, _)| head.as_bytes()[first_idx..].contains(&b'\n'));
+    if complete {
+        (1u8, Some(first_line_trimmed(&head))).hash(h);
+    } else {
+        text.with_str(|s| (1u8, Some(first_line_trimmed(s))).hash(h));
+    }
 }
 
 /// Semantic parent-card digest for one `Assistant` message.
@@ -300,7 +359,7 @@ fn hash_assistant_message(a: &Assistant, settle_text: bool) -> u64 {
             Part::Text { text } => {
                 if !text.is_blank() {
                     if settle_text {
-                        text.with_str(|s| (1u8, Some(first_line_trimmed(s))).hash(&mut h));
+                        hash_first_line_trimmed(text, &mut h);
                     } else {
                         (1u8, None::<Option<&str>>).hash(&mut h);
                     }

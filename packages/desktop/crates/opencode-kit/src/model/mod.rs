@@ -359,6 +359,13 @@ pub fn set_user_created(id: &str, at: i64) {
     user_created_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), at);
 }
 
+/// Seeds `id`'s send time (ms) from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_created(id: &str, at: i64) {
+    let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if store.contains_key(id) { return; }
+    store.insert(id.to_owned(), at);
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Message {

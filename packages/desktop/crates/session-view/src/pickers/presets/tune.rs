@@ -2,6 +2,7 @@
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
 use opencode_kit::model::effort_label;
+use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{
     Align, Color, El, Side, Spring, TextStyle, Transition, Tx, col, icon, row, spacer, text,
 };
@@ -10,13 +11,12 @@ use rune_theme_opencode::icons as ic;
 use super::actions::{flip_speed, open_speeds, set_effort, set_speed};
 use super::state::{Row, row_offer};
 use super::view::{
-    HEADING, ROW_TEXT, SMALL, SMALL_MED, alt_label, promo_pill, speed_icon,
+    HEADING, ROW_TEXT, SMALL, SMALL_MED, alt_label, offer_tag, speed_icon,
 };
 use super::{
     Speed, bolts_of, effort_scale, format_factor, ordered_speeds, short_effort_label,
     speed_description, speed_name,
 };
-use crate::palette::{Elevate as _, Pal};
 use crate::pickers::{PickerHost, Pickers};
 
 const SPEED_MENU_W: f32 = 320.0;
@@ -74,10 +74,7 @@ fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
         .shrink()
         .min_w(0.0)
         .gap(2.0)
-        .padding(2.0)
-        .radius(6.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(p.border_muted));
+        .padding(2.0);
     for btn in buttons {
         level_track = level_track.child(btn);
     }
@@ -194,7 +191,7 @@ pub(super) fn option_key(speed: Option<&str>) -> String {
 // Rune flips Right to Left and tracks the bottom edge as the picker moves.
 fn speed_placement(menu_w: f32, win_w: f32, preferred: f32) -> (&'static str, Side, f32) {
     if let Some([x, _, w, _]) = rune::memo::window_layout("picker-presets-dismiss") {
-        let [_, right, _, left] = crate::style::safe_area();
+        let [_, right, _, left] = opencode_ui::style::safe_area();
         // Match anchored_in: intersect the scrim with the safe viewport, then mirror
         // the preferred side just as Rune mirrors Side::Right in RTL.
         let min_x = x.max(left);
@@ -332,7 +329,7 @@ fn speed_option_face(
             offer
                 .as_ref()
                 .filter(|_| !layout.compact)
-                .map(|o| promo_pill(p, o)),
+                .map(|o| offer_tag(p, super::offer_label(o))),
         )
         .child(
             row()
@@ -403,7 +400,7 @@ fn finish_speed_submenu(
         );
     let viewport = col().w_full().min_h(0.0).shrink();
     surface
-        .child(crate::scroller::scroller("speed-options").hidden(viewport, list))
+        .child(opencode_ui::scroller::scroller("speed-options").hidden(viewport, list))
         .anchored_fit(layout.anchor, layout.side, Align::End, SPEED_GAP)
         .anchored_in("picker-presets-dismiss")
         .anchored_round()
@@ -461,5 +458,5 @@ pub(super) fn speed_submenu<S: PickerHost>(
 }
 
 pub(super) fn kbd_chip(p: &Pal, keys: &str) -> El {
-    crate::keycap::from_label(p, keys, crate::keycap::Size::Sm, crate::keycap::Tone::Row)
+    opencode_ui::keycap::from_label(p, keys, opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row)
 }

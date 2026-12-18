@@ -51,6 +51,8 @@ pub struct Item {
     pub(super) note: Option<String>,
     /// Medium-weight (530) label, as the session location card's project title uses.
     pub(super) medium: bool,
+    /// Picking it leaves the menu open, its rows built again ([`open_drawn_live`](super::open_drawn_live)).
+    pub(super) keep_open: bool,
 }
 
 /// A row's icon, the same when it's the same icon.
@@ -117,6 +119,7 @@ impl Item {
             hint: None,
             note: None,
             medium: false,
+            keep_open: false,
         }
     }
 
@@ -179,6 +182,13 @@ impl Item {
 
     pub fn checked(mut self, on: bool) -> Item {
         self.checked = on;
+        self
+    }
+
+    /// A toggle in a menu opened with [`open_drawn_live`](super::open_drawn_live): picking it
+    /// leaves the menu open, so several can be flipped in a row.
+    pub fn keep_open(mut self) -> Item {
+        self.keep_open = true;
         self
     }
 
@@ -358,6 +368,15 @@ pub struct Menu {
 impl Menu {
     /// `label` names the menu for assistive technology ("Session", "Theme").
     #[inline]
+    /// Whether item `id`, at any depth, leaves the menu open when picked.
+    pub(super) fn keeps_open(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| match e {
+            Entry::Item(i) => i.id == id && i.keep_open,
+            Entry::Sub(sub) => sub.menu.keeps_open(id),
+            Entry::Separator | Entry::Group(_) => false,
+        })
+    }
+
     pub fn new(label: impl Into<String>) -> Menu {
         Self::new_inner(label.into())
     }

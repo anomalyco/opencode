@@ -12679,6 +12679,7 @@ pub type ExperimentalJobListOutput = Vec<JobInfo>;
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalJobCancelInput {
     pub id: String,
+    pub quiet: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

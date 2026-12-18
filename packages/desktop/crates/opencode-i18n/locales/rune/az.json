@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "{{version}} yeniləməsini quraşdırmaq alınmadı ({{why}}).",
   "rune.updater.checkFailed": "Yeniləmələri yoxlamaq alınmadı. Daha sonra yenidən cəhd edin.",
   "rune.web.loading": "Yüklənir…",
-  "rune.web.needsJspi": "OpenCode istifadə etmək üçün brauzerinizi yeniləyin: Chrome və ya Edge 137, Firefox 153, Safari 27 və ya daha yenisi. iPhone və iPad cihazlarında hər brauzer üçün iOS 27 lazımdır.",
+  "rune.web.needsWasm": "OpenCode istifadə etmək üçün brauzerinizi yeniləyin: Chrome və ya Edge 114, Firefox 112, Safari 17.4 və ya daha yenisi. iPhone və iPad cihazlarında hər brauzer üçün iOS 17.4 lazımdır.",
   "rune.web.signOut": "Çıxış",
   "session.markRead": "Oxunmuş kimi işarələ",
   "session.markUnread": "Oxunmamış kimi işarələ",

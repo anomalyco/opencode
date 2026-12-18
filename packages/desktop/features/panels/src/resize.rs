@@ -375,6 +375,13 @@ pub(crate) fn step_resize_drag(
             let ev = if cancelled { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
             let effect = resize.step_inner(ev, &Resize::config(DragDirection::Forward)).effect;
             let pending = host.side().live_drag.take(axis);
+            // Only a released chat divider with a live value changes the window default.
+            // A click, cancelled drag or programmatic resize leaves it alone.
+            if matches!(axis, DragAxis::Chat) && !cancelled
+                && let Some((_, Some(width))) = &pending
+            {
+                host.side_mut().default_session_width = Some(*width);
+            }
             let commit = match effect {
                 Some(SplitDragEffect::Cancel { .. }) => (stored.map(f32::to_bits) != was.map(f32::to_bits))
                     .then(|| {

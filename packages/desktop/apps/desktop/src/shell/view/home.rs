@@ -17,6 +17,36 @@ pub(crate) use projects::home_projects_popover;
 // Home (`home/route.tsx`): projects (`home/projects/view.tsx`) beside recent sessions by day
 // (`home/sessions/view.tsx`), in a centred `max-w-[1056px]` grid that scrolls as one.
 
+fn handle_groups_key(s: &App, ev: &rune::KeyEvent, tx: &mut Tx, first: &str, last: &str) -> bool {
+    if ev.mods != rune::Mods::default()
+        || tx.key_modifier_state().hyper()
+        || tx.key_modifier_state().xkb_meta()
+        || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down)
+        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+    {
+        return false;
+    }
+    if let Some(focused) = tx.focused()
+        && tx.input_at_visual_edge(focused, true).is_some()
+    {
+        return false;
+    }
+    match ev.key {
+        Key::Home => {
+            tx.scroll_into_view_in("home", first);
+            tx.focus_in("groups", first, true);
+        }
+        Key::End => {
+            tx.scroll_into_view_in("home", last);
+            tx.focus_in("groups", last, true);
+        }
+        Key::Up => tx.focus_previous_in("groups", true),
+        Key::Down => tx.focus_next_in("groups", true),
+        _ => return false,
+    }
+    true
+}
+
 /// Tailwind's `lg` and `md` breakpoints, on the window's width as Desktop's media queries are.
 const LG: f32 = 1024.0;
 const MD: f32 = 768.0;
@@ -248,7 +278,8 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // The groups' `pt-1 md:pt-3 pb-16`; the empty state sits straight in the list.
     let count = groups.len();
     // While the pointer is on the list its order holds, so no row moves under it (`list.rs`).
-    // Every row is a Tab stop of its own, as Desktop's row buttons are; arrows don't move between them.
+    // Every row stays a Tab stop of its own (matching Desktop's row buttons), while unmodified
+    // `Up`/`Down`/`Home`/`End` also move scoped focus within `"groups"` after row prefetch runs.
     let mut list = col().key("groups").role("list").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
     if count > 0 { list = list.pt(tier.pick(4.0, 12.0)).pb(64.0); }
     // Headers and rows are siblings, as Desktop's are, so a stuck header stays until the next
@@ -259,6 +290,13 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         let index = row_idx;
         row_idx += 1;
         row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb)
+    };
+    let (mut first_stop, mut last_stop): (Option<String>, Option<String>) = (None, None);
+    let mut note_stop = |key: String| {
+        if first_stop.is_none() {
+            first_stop = Some(key.clone());
+        }
+        last_stop = Some(key);
     };
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
@@ -278,15 +316,30 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         // that changes day glides to its new group rather than leaving one and entering another.
         list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
+            note_stop(format!("r-{}", ses.id));
             list = list.child(row_of(ses, 1.0));
         }
         for f in &group.folds {
-            let folded = if open { f.sessions.iter().map(|ses| row_of(ses, 0.0)).collect() } else { vec![] };
+            note_stop(["fold-", title, "-", f.name].concat());
+            let folded = if open {
+                f.sessions
+                    .iter()
+                    .map(|ses| {
+                        note_stop(format!("r-{}", ses.id));
+                        row_of(ses, 0.0)
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
             list = list.child(fold::view(p, title, f, open, folded, tier).mb(1.0));
         }
         if n + 1 < count {
             list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
         }
+    }
+    if let (Some(first), Some(last)) = (first_stop, last_stop) {
+        list = list.on_key(move |s: &mut App, ev, tx: &mut Tx| handle_groups_key(s, ev, tx, &first, &last));
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
     let project_loading = selected.is_some() && {
@@ -437,7 +490,12 @@ pub(super) fn opens_in_background(tx: &Tx) -> bool {
         rune::PointerButton::Middle => true,
         rune::PointerButton::Primary => {
             let m = tx.mods();
-            !m.shift && !m.alt && m.cmd && if cfg!(target_os = "macos") { !m.ctrl } else { !m.logo }
+            let primary = if tx.key_platform() == rune::KeyPlatform::Mac {
+                (m.cmd || m.logo) && !m.ctrl
+            } else {
+                (m.ctrl || m.cmd) && !m.logo
+            };
+            !m.shift && !m.alt && primary
         }
         _ => false,
     }

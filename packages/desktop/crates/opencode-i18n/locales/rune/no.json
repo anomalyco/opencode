@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Kunne ikke installere oppdatering {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Kunne ikke se etter oppdateringer. Prøv igjen senere.",
   "rune.web.loading": "Laster…",
-  "rune.web.needsJspi": "Oppdater nettleseren din for å bruke OpenCode: Chrome eller Edge 137, Firefox 153, Safari 27 eller nyere. På iPhone og iPad krever alle nettlesere iOS 27.",
+  "rune.web.needsWasm": "Oppdater nettleseren din for å bruke OpenCode: Chrome eller Edge 114, Firefox 112, Safari 17.4 eller nyere. På iPhone og iPad krever alle nettlesere iOS 17.4.",
   "rune.web.signOut": "Logg av",
   "session.markRead": "Merk som lest",
   "session.markUnread": "Merk som ulest",

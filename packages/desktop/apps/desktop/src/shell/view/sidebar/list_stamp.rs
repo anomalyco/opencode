@@ -11,8 +11,9 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::Pending;
+use opencode_kit::model::{Pending, SessionInfo};
 use rune::Tracked;
+use rustc_hash::FxHashMap;
 
 use crate::App;
 
@@ -120,8 +121,24 @@ fn refresh_parked_nav_bounds(
                         }
                     }
                 }
+                if sessions.is_empty() {
+                    return;
+                }
+                let has_parked = !running.is_empty()
+                    || !requests.is_empty()
+                    || inboxes.values().any(|ib| !ib.items.is_empty() || ib.compaction.is_some())
+                    || pending.iter().any(|p| matches!(p, Pending::Permission { .. }))
+                    || s.working_jobs_on(key).next().is_some();
+                if !has_parked {
+                    return;
+                }
+                let mut by_id: FxHashMap<&str, &SessionInfo> =
+                    FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+                for i in sessions {
+                    by_id.entry(i.id.as_str()).or_insert(i);
+                }
                 let push_chain = |sid: &str, dest: &mut Vec<i64>| {
-                    let mut cur = sessions.iter().find(|i| i.id == sid);
+                    let mut cur = by_id.get(sid).copied();
                     for _ in 0..32 {
                         let Some(info) = cur else {
                             break;
@@ -133,7 +150,7 @@ fn refresh_parked_nav_bounds(
                         if parent == info.id.as_str() {
                             break;
                         }
-                        cur = sessions.iter().find(|i| i.id == parent);
+                        cur = by_id.get(parent).copied();
                     }
                 };
                 for job in s.working_jobs_on(key) {

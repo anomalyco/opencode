@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -78,6 +78,9 @@ type Channel = "local" | "dev" | "beta" | "prod";
 /** A light or dark color scheme. */
 type ColorScheme = "light" | "dark";
 
+/** User-selected appearance scheme preference. */
+type ThemeScheme = "light" | "dark" | "system";
+
 /** A status color for an icon or a pill. */
 type Tone = "success" | "warning" | "danger" | "accent";
 
@@ -91,13 +94,13 @@ type CommandSection = "general" | "session" | "navigation" | "model" | "terminal
 type PanelMobileKind = "tab" | "menu" | "drawer";
 
 /** A host menu a menu item joins. */
-type MenuName = "session.panel" | "server.add" | "server.row" | "session.message";
+type MenuName = "session.panel" | "server.add" | "server.row" | "session.message" | "session.row" | "composer.add";
 
 /** A submenu of the app menu bar. */
 type MenubarMenu = "app" | "file" | "edit" | "view" | "go" | "window" | "help";
 
 /** A fixed place in the app's shell that a slot fills. */
-type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay";
+type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay" | "window.top" | "composer.before" | "composer.toolbar" | "titlebar.end";
 
 /** A host settings page a settings page can add a section to. */
 type HostSettingsPage = "general" | "servers";
@@ -166,7 +169,7 @@ type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD";
 type ProcessStream = "stdout" | "stderr";
 
 /** How a process encodes its output. */
-type TextEncoding = "utf8" | "utf16le";
+type TextEncoding = "utf8" | "utf16le" | "bytes";
 
 /** How a diff lays out its changes. */
 type DiffMode = "split" | "unified";
@@ -313,7 +316,19 @@ type ResolvedPanelPane = "side" | "split" | "bottom";
 type PerfChartKind = "histogram" | "alloc" | "tapeH" | "tapeV" | "stageRing" | "memorySpark" | "memorySparkMini";
 
 /** A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use. */
-type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power";
+type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc" | "shaders";
+
+/** Shell region a plugin window shader or color filter attaches to. */
+type ShaderTarget = "window" | "content" | "sidebar" | "timeline";
+
+/** Asynchronous GPU compilation state of a custom WGSL shader. */
+type ShaderStatus = "pending" | "ready" | "failed" | "missing";
+
+/** Fallback presentation while a shader pipeline compiles asynchronously. */
+type ShaderPending = "unshaded" | "hidden";
+
+/** Placement mode for an auxiliary shader texture inside the element bounds. */
+type ShaderTextureFit = "fit" | "fill" | "stretch";
 
 // Opaque host types -------------------------------------------------------------------------------
 
@@ -345,8 +360,192 @@ type HexColor = `#${string}`;
 /** A semantic token, or a literal `#RRGGBB` / `#RRGGBBAA` hex color. */
 type Color = SemanticToken | HexColor;
 
+/** Built-in icon names shipped by the host theme and native plugin icons. */
+type BuiltinIconName =
+    | "align-right"
+    | "appearance"
+    | "archive"
+    | "arrow-down-to-line"
+    | "arrow-left"
+    | "arrow-right"
+    | "arrow-undo-down"
+    | "arrow-up"
+    | "arrow-up-right"
+    | "brain"
+    | "branch"
+    | "branch-out"
+    | "bubble-5"
+    | "bullet-list"
+    | "check"
+    | "check-small"
+    | "checklist"
+    | "chevron-double-right"
+    | "chevron-down"
+    | "chevron-grabber-vertical"
+    | "chevron-left"
+    | "chevron-right"
+    | "circle-ban-sign"
+    | "circle-ban-sign-bold"
+    | "circle-check"
+    | "circle-check-bold"
+    | "circle-exclamation"
+    | "circle-x"
+    | "circle-xmark"
+    | "clock"
+    | "close"
+    | "close-small"
+    | "cloud-upload"
+    | "code"
+    | "code-lines"
+    | "code-slash"
+    | "collapse"
+    | "comment"
+    | "console"
+    | "copy"
+    | "cube"
+    | "dash"
+    | "dash-bold"
+    | "discord"
+    | "dot-grid"
+    | "download"
+    | "edit"
+    | "edit-small-2"
+    | "enter"
+    | "expand"
+    | "extensions"
+    | "eye"
+    | "file-document"
+    | "file-tree"
+    | "file-tree-active"
+    | "filetree"
+    | "fill-triangle-down"
+    | "flask"
+    | "folder"
+    | "folder-add-left"
+    | "fork"
+    | "github"
+    | "glasses"
+    | "globe"
+    | "graduation-cap"
+    | "grid-plus"
+    | "help"
+    | "help-bold"
+    | "info"
+    | "keyboard"
+    | "layout-bottom"
+    | "layout-bottom-full"
+    | "layout-bottom-partial"
+    | "layout-left"
+    | "layout-left-full"
+    | "layout-left-partial"
+    | "layout-right"
+    | "layout-right-full"
+    | "layout-right-partial"
+    | "link"
+    | "lock"
+    | "magnifying-glass"
+    | "magnifying-glass-menu"
+    | "mcp"
+    | "menu"
+    | "minus"
+    | "models"
+    | "monitor"
+    | "new-session"
+    | "new-session-active"
+    | "notifications"
+    | "open-file"
+    | "outline-arrow-left"
+    | "outline-arrow-right"
+    | "outline-arrow-to-corner-top-right"
+    | "outline-arrow-up-right"
+    | "outline-audio"
+    | "outline-brain"
+    | "outline-browser-annotate"
+    | "outline-chevron-down"
+    | "outline-chevron-right"
+    | "outline-code-brackets"
+    | "outline-console"
+    | "outline-cookie"
+    | "outline-copy"
+    | "outline-dots"
+    | "outline-expand"
+    | "outline-eye"
+    | "outline-eye-slash"
+    | "outline-globe"
+    | "outline-globe-plus"
+    | "outline-hexagonal-warning"
+    | "outline-list-changelog"
+    | "outline-magnifier-minus"
+    | "outline-magnifier-plus"
+    | "outline-maximize"
+    | "outline-pair"
+    | "outline-photo"
+    | "outline-quote"
+    | "outline-reset"
+    | "outline-rotate-clockwise"
+    | "outline-share"
+    | "outline-sliders"
+    | "outline-square-arrow"
+    | "outline-steer"
+    | "outline-text"
+    | "outline-trash"
+    | "outline-undo"
+    | "outline-video"
+    | "outline-wave-audio"
+    | "outline-worktree"
+    | "outline-xmark"
+    | "pencil-line"
+    | "photo"
+    | "plus"
+    | "plus-small"
+    | "post-skill"
+    | "prompt"
+    | "providers"
+    | "refresh"
+    | "reset"
+    | "review"
+    | "review-active"
+    | "review-arrow-left"
+    | "review-arrow-right"
+    | "review-collapse-lines"
+    | "review-expand-lines"
+    | "review-split"
+    | "review-unified"
+    | "select-chevron"
+    | "select-element"
+    | "selector"
+    | "server"
+    | "settings-gear"
+    | "share"
+    | "shield"
+    | "sidebar"
+    | "sidebar-active"
+    | "sliders"
+    | "speech-bubble"
+    | "split"
+    | "square-arrow-top-right"
+    | "status"
+    | "status-active"
+    | "stop"
+    | "task"
+    | "terminal"
+    | "terminal-active"
+    | "text-wrap"
+    | "trash"
+    | "unified"
+    | "warning"
+    | "warning-bold"
+    | "waveform"
+    | "window-analytics"
+    | "window-cursor"
+    | "workspace"
+    | "workspace-isolated"
+    | "workspace-new"
+    | "xmark-small"
+;
+
 /** The name of one of the app's icons, such as `"circle-check"`, `file:<name>` for the type icon of a file so named, or `<plugin>:<name>` for an icon declared by another plugin. A plugin's own `icons/<name>.svg` files go by their file name and win over the app's wherever that plugin names an icon: its `ui.*` nodes and every icon field it hands the host (a settings page, composer pill, titlebar item, session panel tab, closed tab, launcher, mobile view, or code block action). Each is a sanitized SVG document whose `viewBox` (or `width` and `height`) frames safe vector geometry and optional SMIL animation elements (`animate`, `animateTransform`, `set`, held on frame 0 under reduced motion) drawn with `currentColor`. Malformed, oversized, or disallowed SVGs fall back to a default icon. */
-type IconName = string;
+type IconName = BuiltinIconName | `file:${string}` | `${string}:${string}` | (string & {});
 
 /** A memo's version. The host rebuilds the memo only when it changes. */
 type MemoVersion = string | number | boolean | null | undefined;
@@ -404,7 +603,7 @@ interface Contribution {
 }
 
 /** A contract another plugin provides, followed live. */
-interface Live<T> {
+interface Live<T = any> {
     /** The provider's state. */
     State(): LiveState;
     /** The provided value while the state is `active`. */
@@ -447,7 +646,7 @@ interface UiEvent {
     checked?: boolean;
     /** A `select` event: the picked path. */
     path?: string;
-    /** A `change` event of `ui.segmented`: the picked item's id. */
+    /** A `change` event of `ui.segmented`/`ui.tabs`/`ui.select`: the picked item's id. */
     value?: string;
     /** A `visible-rows` event: the first visible row (0-based). */
     first?: number;
@@ -589,6 +788,56 @@ interface UiEvent {
      * @since 1.15
      */
     fy?: number;
+    /**
+     * Node identifier for `ui.tree` `onSelect` and `onToggle`.
+     * @since 1.22
+     */
+    id?: string;
+    /**
+     * Next open state for `ui.collapsible` `onToggle`.
+     * @since 1.22
+     */
+    open?: boolean;
+    /**
+     * Next expanded state for `ui.tree` `onToggle`.
+     * @since 1.22
+     */
+    expanded?: boolean;
+    /**
+     * Numeric value emitted by `ui.slider` `onChange` (preserves `value?: string` for 1.21 compatibility).
+     * @since 1.22
+     */
+    numberValue?: number;
+    /**
+     * True when a `ui.slider` `onChange` finishes a drag or keyboard step.
+     * @since 1.22
+     */
+    committed?: boolean;
+    /**
+     * Next sort direction (`"asc"` or `"desc"`) for `ui.table` `onSort`.
+     * @since 1.22
+     */
+    dir?: string;
+    /**
+     * Zero-based row index (`ui.table` `onRowPress`) or hovered point index (`ui.chart` `onHover`).
+     * @since 1.22
+     */
+    index?: number;
+    /**
+     * Row record for `ui.table` `onRowPress`.
+     * @since 1.22
+     */
+    row?: Record<string, any>;
+    /**
+     * Dropped local filesystem paths for `ui.frame` `onFileDrop`.
+     * @since 1.22
+     */
+    paths?: string[];
+    /**
+     * True when the pasted clipboard payload includes an image (`ui.field` `onPaste`).
+     * @since 1.22
+     */
+    hasImage?: boolean;
 }
 
 /** A host-owned text field's content: typing, IME, selection and undo stay in the host and survive a hot reload. */
@@ -613,10 +862,20 @@ interface Editor {
      */
     Selection(): EditorSelection;
     /**
-     * Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets.
+     * Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Prefer `SetSelectionUtf16` for JavaScript `String` indices.
      * @since 1.14
      */
     SetSelection(start: number, stop: number): void;
+    /**
+     * The current selection range in 0-based UTF-16 code-unit offsets (matching JS `String.prototype.slice`).
+     * @since 1.22
+     */
+    SelectionUtf16(): EditorSelection;
+    /**
+     * Sets the selection range (or caret when anchor == focus) in 0-based UTF-16 code-unit offsets, clamped to UTF-8 character boundaries. Returns true when changed.
+     * @since 1.22
+     */
+    SetSelectionUtf16(anchor: number, focus: number): boolean;
     /**
      * Inserts text at the current caret or replaces the active selection, recording an undo step.
      * @since 1.14
@@ -1324,6 +1583,16 @@ interface UiFrameProps {
      * @since 1.15
      */
     onContextMenu?: UiHandler;
+    /**
+     * Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted.
+     * @since 1.22
+     */
+    stickyTop?: number;
+    /**
+     * Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`.
+     * @since 1.22
+     */
+    onFileDrop?: UiHandler;
 }
 
 /** Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`. */
@@ -1674,6 +1943,16 @@ interface UiIconProps {
     hoverGroupColor?: Color;
     /** Shows only while the nearest hover group is hovered. */
     revealOnHover?: boolean;
+    /**
+     * Continuously rotates the icon at 30 fps (`AnimRate::DEFAULT_ICON_FPS`), pausing under reduced motion unless `essential` is true.
+     * @since 1.22
+     */
+    spin?: boolean;
+    /**
+     * When true alongside `spin`, keeps spinning when reduced motion is enabled.
+     * @since 1.22
+     */
+    essential?: boolean;
 }
 
 /** `ui.image` props. Give it a size (`w`, `h`); without one it takes the image's own size in points once it has loaded. Inside a `view.Memo`, put `Images.State(image).status` in the memo's version, so the memo rebuilds as the image lands or fails. */
@@ -1969,6 +2248,786 @@ interface SurfaceKeyEvent {
     mod: boolean;
 }
 
+/** Stroke line cap style for `ui.canvas`. */
+type CanvasCap = "butt" | "round" | "square";
+
+/** Stroke line join style for `ui.canvas`. */
+type CanvasJoin = "miter" | "round" | "bevel";
+
+/** Path fill rule for `ui.canvas`. */
+type CanvasFillRule = "nonzero" | "evenodd";
+
+/** One color stop in a `CanvasGradient`. */
+interface CanvasGradientStop {
+    /** Normalized stop position in `0..=1`. */
+    offset: number;
+    /** Stop color token or hex. */
+    color: Color;
+}
+
+/** Linear or radial gradient fill for `ui.canvas` shapes. */
+interface CanvasGradient {
+    /** Gradient geometry. */
+    kind: "linear" | "radial";
+    /** Linear start `[x, y]`. */
+    from?: number[];
+    /** Linear end `[x, y]`. */
+    to?: number[];
+    /** CSS-angled linear gradient in radians (overrides `from`/`to`). */
+    angle?: number;
+    /** Radial center `[x, y]`. */
+    center?: number[];
+    /** Radial radius. */
+    radius?: number;
+    /** Ordered gradient stops (up to 32). */
+    stops: CanvasGradientStop[];
+}
+
+/** One declarative vector draw command in `UiCanvasProps.shapes`. */
+interface CanvasOp {
+    /** Primitive kind. */
+    kind: "line" | "polyline" | "polygon" | "rect" | "circle" | "arc" | "path";
+    /** `line`: start `[x, y]`. */
+    from?: number[];
+    /** `line`: end `[x, y]`. */
+    to?: number[];
+    /** `polyline`/`polygon`: `[x, y][]` vertices. */
+    points?: number[][];
+    /** `polyline`: close last vertex to first. */
+    closed?: boolean;
+    /** `rect`: `[x, y, width, height]`. */
+    rect?: number[];
+    /** `rect` corner radius (or 4-tuple) or `circle`/`arc` radius. */
+    radius?: number | number[];
+    /** `circle`/`arc`: center `[x, y]`. */
+    center?: number[];
+    /** `arc`: start angle in radians. */
+    startAngle?: number;
+    /** `arc`: end angle in radians. */
+    endAngle?: number;
+    /** `path`: SVG path data string (capped at 32 KiB). */
+    d?: string;
+    /** Fill color. */
+    fill?: Color;
+    /** `path` fill rule. */
+    fillRule?: CanvasFillRule;
+    /** Gradient fill (takes precedence over `fill`). */
+    gradient?: CanvasGradient;
+    /** `line`/`polyline` stroke color. */
+    color?: Color;
+    /** `line`/`polyline` stroke width. */
+    width?: number;
+    /** `polygon`/`rect`/`circle`/`arc`/`path` stroke color. */
+    stroke?: Color;
+    /** Stroke width for filled primitives. */
+    strokeWidth?: number;
+    /** Stroke line cap. */
+    cap?: CanvasCap;
+    /** Stroke line join. */
+    join?: CanvasJoin;
+    /** Miter limit for `miter` joins. */
+    miterLimit?: number;
+    /** Dash pattern array (up to 32 entries). */
+    dash?: number[];
+    /** Dash pattern phase offset. */
+    dashOffset?: number;
+}
+
+/** Auxiliary texture binding for `ui.shader` or `Shaders.SetWindowShader` (`t_tex0`..`t_tex3`). */
+interface ShaderTextureRef {
+    /** Image handle id owned by this plugin (from `Images`). */
+    image: ImageId | string;
+    /** How the texture is fitted into the element's rectangle. */
+    fit?: ShaderTextureFit;
+}
+
+/** Configuration passed to `Shaders.SetWindowShader`. */
+interface WindowShaderSpec {
+    /**
+     * Shader id returned by `Shaders.Create` or `Shaders.Load` (must belong to this plugin).
+     * @since 1.22
+     */
+    shader: string;
+    /**
+     * Up to 64 static float parameters packed into `u_rune.params` (`rune_param(k)`). Non-finite values become `0`.
+     * @since 1.22
+     */
+    uniforms?: number[];
+    /**
+     * Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms` for zero-rebuild GPU updates).
+     * @since 1.22
+     */
+    uniformId?: string;
+    /**
+     * Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`.
+     * @since 1.22
+     */
+    textures?: (ImageId | string | ShaderTextureRef)[];
+    /**
+     * Enable the runtime animation clock (`u_rune.time`). Defaults to `false` so static shaders let the window go idle.
+     * @since 1.22
+     */
+    clock?: boolean;
+    /**
+     * Display mode while compiling (`"unshaded"` default or `"hidden"`).
+     * @since 1.22
+     */
+    pending?: ShaderPending;
+    /**
+     * Priority when multiple plugins target the same region. Highest `order` wins.
+     * @since 1.22
+     */
+    order?: number;
+}
+
+/** Composable sRGB color-matrix filter (zero offscreen layer; works on desktop and `wasm32`). */
+interface ColorFilterSpec {
+    /**
+     * Grayscale amount in `0..=1`.
+     * @since 1.22
+     */
+    grayscale?: number;
+    /**
+     * Sepia amount in `0..=1`.
+     * @since 1.22
+     */
+    sepia?: number;
+    /**
+     * Saturation multiplier (`1` = unchanged, `>= 0`).
+     * @since 1.22
+     */
+    saturate?: number;
+    /**
+     * Contrast multiplier (`1` = unchanged, `>= 0`).
+     * @since 1.22
+     */
+    contrast?: number;
+    /**
+     * Brightness multiplier (`1` = unchanged, `>= 0`).
+     * @since 1.22
+     */
+    brightness?: number;
+    /**
+     * Inversion amount in `0..=1`.
+     * @since 1.22
+     */
+    invert?: number;
+    /**
+     * Hue rotation angle in degrees.
+     * @since 1.22
+     */
+    hueRotate?: number;
+    /**
+     * Opacity multiplier in `0..=1`.
+     * @since 1.22
+     */
+    opacity?: number;
+    /**
+     * Raw 20-element 4x5 row-major sRGB color matrix (must contain exactly 20 finite numbers; applied after named adjustments).
+     * @since 1.22
+     */
+    matrix?: number[];
+}
+
+/** `ui.shader` props: wraps children in a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`). */
+interface UiShaderProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /** Space between children. */
+    gap?: number;
+    /** How children sit across the axis. */
+    align?: UiAlign;
+    /** How children sit along the axis. */
+    justify?: UiJustify;
+    /** Centers children on both axes. */
+    center?: boolean;
+    /** Children wrap onto more lines. */
+    wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
+    /** Background. */
+    fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
+    /** Background under the pointer. */
+    hover?: Color;
+    /** Background while pressed. */
+    press?: Color;
+    /** Draws the `surface-selected` fill and reports the selected state to assistive technology. */
+    selected?: boolean;
+    /** Border color. */
+    border?: Color;
+    /** Border width. Defaults to 1 when `border` is set. */
+    borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
+    /** Corner radius. */
+    radius?: number;
+    /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
+    corners?: number[];
+    /** A shadow from the app's elevation scale. */
+    shadow?: Elevation;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
+    /** Scrolls vertical overflow. */
+    scrollY?: boolean;
+    /** Scrolls horizontal overflow. */
+    scrollX?: boolean;
+    /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
+    stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
+    /** Takes keyboard focus. */
+    focusable?: boolean;
+    /** Takes no presses. */
+    disabled?: boolean;
+    /** Runs on a press. */
+    onPress?: UiHandler;
+    /** Its `onPress` opens a menu, as Kobalte's `Menu.Trigger` does: a mouse runs it as the button goes down, and that press's release runs nothing. A key, a screen reader's Invoke or a tap run it on the click. Contract 1.1; a 1.0 host ignores it with one warning and opens on the click. */
+    menuTrigger?: boolean;
+    /** Runs on a middle click, as a browser's `auxclick`: a tab closes, a row opens in the background. A `middle-press` event, with the modifier keys. */
+    onMiddlePress?: UiHandler;
+    /** Runs as the pointer enters and leaves. */
+    onHover?: UiHandler;
+    /**
+     * Runs when a scrollable container (`scrollY` / `scrollX`) scrolls.
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
+    /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
+    hoverGroup?: boolean;
+    /** The text or icon color while the nearest hover group is hovered. */
+    hoverGroupColor?: Color;
+    /** Shows only while the nearest hover group is hovered or focused. */
+    revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
+    /** The default text and icon color for descendants. */
+    color?: Color;
+    /**
+     * Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Requires `shaders` capability; ignored on `wasm32`.
+     * @since 1.22
+     */
+    shader?: string;
+    /**
+     * Up to 64 static float parameters packed into `u_rune.params`.
+     * @since 1.22
+     */
+    uniforms?: number[];
+    /**
+     * Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms`).
+     * @since 1.22
+     */
+    uniformId?: string;
+    /**
+     * Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`.
+     * @since 1.22
+     */
+    textures?: (ImageId | string | ShaderTextureRef)[];
+    /**
+     * Enable `u_rune.time`. Defaults to `false`.
+     * @since 1.22
+     */
+    clock?: boolean;
+    /**
+     * Fallback while compiling (`"unshaded"` or `"hidden"`).
+     * @since 1.22
+     */
+    pending?: ShaderPending;
+    /**
+     * Optional `ColorMatrix` filter applied on both desktop and `wasm32` without requiring `shaders`.
+     * @since 1.22
+     */
+    filter?: ColorFilterSpec;
+}
+
+/** `ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`. */
+interface UiCanvasProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /** Space between children. */
+    gap?: number;
+    /** How children sit across the axis. */
+    align?: UiAlign;
+    /** How children sit along the axis. */
+    justify?: UiJustify;
+    /** Centers children on both axes. */
+    center?: boolean;
+    /** Children wrap onto more lines. */
+    wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
+    /** Background. */
+    fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
+    /** Background under the pointer. */
+    hover?: Color;
+    /** Background while pressed. */
+    press?: Color;
+    /** Draws the `surface-selected` fill and reports the selected state to assistive technology. */
+    selected?: boolean;
+    /** Border color. */
+    border?: Color;
+    /** Border width. Defaults to 1 when `border` is set. */
+    borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
+    /** Corner radius. */
+    radius?: number;
+    /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
+    corners?: number[];
+    /** A shadow from the app's elevation scale. */
+    shadow?: Elevation;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
+    /** Scrolls vertical overflow. */
+    scrollY?: boolean;
+    /** Scrolls horizontal overflow. */
+    scrollX?: boolean;
+    /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
+    stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
+    /** Takes keyboard focus. */
+    focusable?: boolean;
+    /** Takes no presses. */
+    disabled?: boolean;
+    /** Runs on a press. */
+    onPress?: UiHandler;
+    /** Its `onPress` opens a menu, as Kobalte's `Menu.Trigger` does: a mouse runs it as the button goes down, and that press's release runs nothing. A key, a screen reader's Invoke or a tap run it on the click. Contract 1.1; a 1.0 host ignores it with one warning and opens on the click. */
+    menuTrigger?: boolean;
+    /** Runs on a middle click, as a browser's `auxclick`: a tab closes, a row opens in the background. A `middle-press` event, with the modifier keys. */
+    onMiddlePress?: UiHandler;
+    /** Runs as the pointer enters and leaves. */
+    onHover?: UiHandler;
+    /**
+     * Fires on wheel scroll with `{ x, y, nx, ny, inside, dx, dy, precise, ... }`.
+     * @since 1.22
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
+    /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
+    hoverGroup?: boolean;
+    /** The text or icon color while the nearest hover group is hovered. */
+    hoverGroupColor?: Color;
+    /** Shows only while the nearest hover group is hovered or focused. */
+    revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
+    /** The default text and icon color for descendants. */
+    color?: Color;
+    /**
+     * Logical coordinate space `[width, height]` scaled to the element bounds.
+     * @since 1.22
+     */
+    viewBox?: number[];
+    /**
+     * Declarative vector draw commands (capped at 2,048 ops and a 16,384-unit estimated complexity budget; paths cost `max(8, d.len / 8)` and arcs cost 32 units).
+     * @since 1.22
+     */
+    shapes?: CanvasOp[];
+    /**
+     * Disable polygon/path edge antialiasing when true.
+     * @since 1.22
+     */
+    crisp?: boolean;
+    /**
+     * Fires on pointer press with normalized `{ x, y, nx, ny, inside, button, buttons, shift, ctrl, alt, meta, mod }`.
+     * @since 1.22
+     */
+    onPointerDown?: UiHandler;
+    /**
+     * Fires on pointer move with normalized coordinates.
+     * @since 1.22
+     */
+    onPointerMove?: UiHandler;
+    /**
+     * Fires on pointer release with normalized coordinates.
+     * @since 1.22
+     */
+    onPointerUp?: UiHandler;
+}
+
 /** `ui.surface` props: an interactive GPU media/framebuffer surface for live `Images.UpdateRgba` streams, simulators, VNC clients, and custom canvases. */
 interface UiSurfaceProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -2101,6 +3160,11 @@ interface UiSurfaceProps {
      * @since 1.14
      */
     onKeyUp?: UiHandler | ((event: SurfaceKeyEvent) => void);
+    /**
+     * When true and the surface holds focus, delivers `Tab`, `Escape`, and `Mod+<key>` (except OS quit shortcuts `Cmd/Ctrl+Q` and `Alt+F4`) to `onKeyDown`/`onKeyUp`.
+     * @since 1.22
+     */
+    captureKeys?: boolean;
 }
 
 /** `ui.metric` props: a number shown as text. */
@@ -2379,6 +3443,11 @@ interface UiIconButtonProps {
     disabled?: boolean;
     /** A toggle button's pressed state. */
     pressed?: boolean;
+    /**
+     * A disclosure button's expanded state (`aria-expanded`), for triggers opening a non-menu popover.
+     * @since 1.22
+     */
+    expanded?: boolean;
     /** The icon's color, instead of the variant's. */
     color?: Color;
     /** A published command id whose shortcut its tooltip shows after the `help` text, as keycaps. */
@@ -2778,19 +3847,24 @@ interface UiFieldProps {
      * @since 1.7
      */
     focusDown?: string;
-    /** Keys the field hands to its editor's `KeyPressed` instead of handling them: any of `ArrowUp`, `ArrowDown` and `Escape`. */
+    /** Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`). */
     keys?: string[];
     /** Runs on Enter with the text in `event.text`. */
     onSubmit?: UiHandler;
+    /**
+     * Runs when pasting into the focused field, delivering `{ hasImage, text? }` without blocking default text insertion. Not wired on the native-window `filter` variant.
+     * @since 1.22
+     */
+    onPaste?: UiHandler;
 }
 
 /** One item of `ui.segmented`. */
 interface UiSegmentedItem {
     /** What `onChange` receives. */
     id: string;
-    /** Its icon. */
-    icon: IconName;
-    /** Its accessible name and tooltip. */
+    /** Its optional icon. */
+    icon?: IconName;
+    /** Its label, accessible name, and tooltip. */
     label: string;
     /** Its element's key. Defaults to `id`. */
     key?: string;
@@ -3090,6 +4164,16 @@ interface UiListboxProps {
      * @since 1.15
      */
     onContextMenu?: UiHandler;
+    /**
+     * Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted.
+     * @since 1.22
+     */
+    stickyTop?: number;
+    /**
+     * Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`.
+     * @since 1.22
+     */
+    onFileDrop?: UiHandler;
 }
 
 /** `ui.option` props: one selectable option row (`role="option"`) inside a `ui.listbox`. */
@@ -3389,6 +4473,16 @@ interface UiOptionProps {
      * @since 1.15
      */
     onContextMenu?: UiHandler;
+    /**
+     * Pins this frame to the top of its scroll viewport at the given point inset. Applies an opaque `bg-base` fill when `bg` is omitted.
+     * @since 1.22
+     */
+    stickyTop?: number;
+    /**
+     * Native desktop only: runs when external files are dropped onto this frame, delivering `{ paths, x, y }`.
+     * @since 1.22
+     */
+    onFileDrop?: UiHandler;
 }
 
 /** One option of `ui.select`. */
@@ -3561,6 +4655,11 @@ interface UiSegmentedProps {
     value: string;
     /** Runs as the user picks another, with its id in `event.value`. */
     onChange?: UiHandler;
+    /**
+     * When true, displays each item's `label` beside its optional icon instead of icon-only buttons.
+     * @since 1.22
+     */
+    showLabels?: boolean;
 }
 
 /** `ui.loader` props: the app's spinner. */
@@ -4203,6 +5302,870 @@ interface UiBadgeProps {
     cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
     /** Its label, on one line; cut short where it has no room. */
     text: string;
+    /**
+     * Semantic visual tone.
+     * @since 1.22
+     */
+    variant?: "neutral" | "accent" | "subtle" | "warning" | "danger" | "success";
+    /**
+     * Optional leading icon.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Render label in the monospace font.
+     * @since 1.22
+     */
+    mono?: boolean;
+    /**
+     * Use standard (non-compact) badge sizing.
+     * @since 1.22
+     */
+    standard?: boolean;
+    /**
+     * Use high-contrast badge styling.
+     * @since 1.22
+     */
+    highContrast?: boolean;
+}
+
+/** `ui.progressBar` props: themed linear progress track. */
+interface UiProgressBarProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /**
+     * Accessible label for assistive technology.
+     * @since 1.22
+     */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Current progress value in `0..=max`. Omit with `indeterminate` for a sweeping indicator.
+     * @since 1.22
+     */
+    value?: number;
+    /**
+     * Maximum progress value. Defaults to 100.
+     * @since 1.22
+     */
+    max?: number;
+    /**
+     * Fill color tone. Defaults to `accent`.
+     * @since 1.22
+     */
+    tone?: "accent" | "success" | "warning" | "danger" | "neutral";
+    /**
+     * Track height in points (2..=32). Defaults to 6.
+     * @since 1.22
+     */
+    height?: number;
+    /**
+     * Continuous 30 fps sweep respecting reduced motion.
+     * @since 1.22
+     */
+    indeterminate?: boolean;
+}
+
+/** One tab inside `ui.tabs`. */
+interface UiTabItem {
+    /** Tab identifier passed to `onChange`. */
+    id: string;
+    /** Visible tab label. */
+    label: string;
+    /** Optional leading icon. */
+    icon?: IconName;
+    /** Optional trailing badge label. */
+    badge?: string;
+    /** Disable selection of this tab. */
+    disabled?: boolean;
+}
+
+/** `ui.tabs` props: horizontal tab bar supporting labels, icons, badges, and pill/underline styles. */
+interface UiTabsProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Tabs in display order (capped at 64).
+     * @since 1.22
+     */
+    items: UiTabItem[];
+    /**
+     * Active tab id.
+     * @since 1.22
+     */
+    value: string;
+    /**
+     * Visual style. Defaults to `pill`.
+     * @since 1.22
+     */
+    variant?: "pill" | "underline";
+    /**
+     * Tab height preset. Defaults to `normal`.
+     * @since 1.22
+     */
+    size?: "small" | "normal";
+    /**
+     * Runs when another tab is chosen, with `{ value }`.
+     * @since 1.22
+     */
+    onChange?: UiHandler;
+}
+
+/** `ui.collapsible` props: expandable disclosure section backed by `rune_kit::Collapsible`. */
+interface UiCollapsibleProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Header title text.
+     * @since 1.22
+     */
+    title: string;
+    /**
+     * Whether the body is expanded.
+     * @since 1.22
+     */
+    open: boolean;
+    /**
+     * Optional leading header icon.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Optional trailing inline badge.
+     * @since 1.22
+     */
+    badge?: string;
+    /**
+     * Disclosure chevron position.
+     * @since 1.22
+     */
+    arrow?: "start" | "after-title" | "end";
+    /**
+     * Borderless transparent header style.
+     * @since 1.22
+     */
+    ghost?: boolean;
+    /**
+     * Header control size.
+     * @since 1.22
+     */
+    size?: "small" | "normal";
+    /**
+     * Runs when toggled, with `{ open }`.
+     * @since 1.22
+     */
+    onToggle?: UiHandler;
+}
+
+/** `ui.slider` props: continuous or stepped range slider backed by `rune_kit::Slider`. */
+interface UiSliderProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /**
+     * Optional label shown with the slider.
+     * @since 1.22
+     */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Current numeric value.
+     * @since 1.22
+     */
+    value: number;
+    /**
+     * Minimum value. Defaults to 0.
+     * @since 1.22
+     */
+    min?: number;
+    /**
+     * Maximum value. Defaults to 100.
+     * @since 1.22
+     */
+    max?: number;
+    /**
+     * Optional step increment.
+     * @since 1.22
+     */
+    step?: number;
+    /**
+     * Show formatted tabular numeric readout beside the track.
+     * @since 1.22
+     */
+    showValue?: boolean;
+    /**
+     * Disable interaction.
+     * @since 1.22
+     */
+    disabled?: boolean;
+    /**
+     * Control size preset.
+     * @since 1.22
+     */
+    size?: "small" | "normal" | "large";
+    /**
+     * Runs on drag or commit, with `{ numberValue, committed }`.
+     * @since 1.22
+     */
+    onChange?: UiHandler;
+}
+
+/** Column definition for `ui.table`. */
+interface UiTableColumn {
+    /** Property key read from each row record. */
+    key: string;
+    /** Header column label. */
+    title: string;
+    /** Fixed points, percentage string, or `"full"`. */
+    width?: UiSize;
+    /** Minimum column width in points. */
+    minW?: number;
+    /** Horizontal text alignment. */
+    align?: "start" | "center" | "end";
+    /** Render cells in monospace font. */
+    mono?: boolean;
+    /** Allow clicking the header to fire `onSort`. */
+    sortable?: boolean;
+}
+
+/** `ui.table` props: controlled themed data table with optional sticky header and row selection. Sorting is caller-owned (`onSort` requests a change; rows render in the supplied order). */
+interface UiTableProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Columns in order (capped at 64).
+     * @since 1.22
+     */
+    columns: UiTableColumn[];
+    /**
+     * Row records (capped at 2,000).
+     * @since 1.22
+     */
+    rows: Record<string, any>[];
+    /**
+     * Field name used as each row's key. Defaults to `"id"`.
+     * @since 1.22
+     */
+    rowKey?: string;
+    /**
+     * Currently sorted column key.
+     * @since 1.22
+     */
+    sortKey?: string;
+    /**
+     * Current sort direction.
+     * @since 1.22
+     */
+    sortDir?: "asc" | "desc";
+    /**
+     * Key of the currently highlighted row.
+     * @since 1.22
+     */
+    selectedKey?: string;
+    /**
+     * Keep the header row pinned with an opaque background while scrolling.
+     * @since 1.22
+     */
+    stickyHeader?: boolean;
+    /**
+     * Alternate subtle row backgrounds.
+     * @since 1.22
+     */
+    striped?: boolean;
+    /**
+     * Use 26 pt compact rows instead of 32 pt.
+     * @since 1.22
+     */
+    compact?: boolean;
+    /**
+     * Runs on sortable header press with `{ key, dir }`.
+     * @since 1.22
+     */
+    onSort?: UiHandler;
+    /**
+     * Runs on row press with `{ key, row, index }`.
+     * @since 1.22
+     */
+    onRowPress?: UiHandler;
+}
+
+/** One node in a `ui.tree` hierarchy. */
+interface TreeNodeSpec {
+    /** Unique node identifier. */
+    id: string;
+    /** Primary display label. */
+    label: string;
+    /** Optional leading icon. */
+    icon?: IconName;
+    /** Optional muted inline detail. */
+    detail?: string;
+    /** Optional trailing badge. */
+    badge?: string;
+    /** Nested child nodes (up to depth 32). */
+    children?: TreeNodeSpec[];
+    /** Show a disclosure toggle even before children are loaded. */
+    expandable?: boolean;
+}
+
+/** `ui.tree` props: general-purpose controlled tree view (capped at 2,000 visible nodes). */
+interface UiTreeProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Root tree nodes.
+     * @since 1.22
+     */
+    items: TreeNodeSpec[];
+    /**
+     * Currently selected node id.
+     * @since 1.22
+     */
+    selectedId?: string;
+    /**
+     * Expanded node ids.
+     * @since 1.22
+     */
+    expandedIds?: string[];
+    /**
+     * Indentation per depth level in points. Defaults to 16.
+     * @since 1.22
+     */
+    indent?: number;
+    /**
+     * Runs when a node is clicked, with `{ id }`.
+     * @since 1.22
+     */
+    onSelect?: UiHandler;
+    /**
+     * Runs when a chevron is toggled, with `{ id, expanded }`.
+     * @since 1.22
+     */
+    onToggle?: UiHandler;
+}
+
+/** One numeric data series for `ui.chart`. */
+interface UiChartSeries {
+    /** Series label. */
+    name?: string;
+    /** Ordered numeric values (capped at 2,000). */
+    values: number[];
+    /** Optional series color token or hex. */
+    color?: Color;
+}
+
+/** `ui.chart` props: line, bar, or compact sparkline chart backed by `rune-kit`. */
+interface UiChartProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /**
+     * Chart type.
+     * @since 1.22
+     */
+    kind: "line" | "bar" | "sparkline";
+    /**
+     * Optional x-axis / bar labels.
+     * @since 1.22
+     */
+    labels?: string[];
+    /**
+     * Data series (up to 16; `bar` plots the first series).
+     * @since 1.22
+     */
+    series: UiChartSeries[];
+    /**
+     * Optional explicit `[min, max]` value axis range.
+     * @since 1.22
+     */
+    range?: number[];
+    /**
+     * Render `bar` charts horizontally.
+     * @since 1.22
+     */
+    horizontal?: boolean;
+    /**
+     * Controlled hovered data point index.
+     * @since 1.22
+     */
+    hoveredIndex?: number;
+    /**
+     * Chart height in points (defaults to 180, or 28 for sparkline).
+     * @since 1.22
+     */
+    height?: number;
+    /**
+     * Runs on hover change for `line` and `bar` charts with `{ index }` (`null` when cleared). Not emitted by `sparkline`.
+     * @since 1.22
+     */
+    onHover?: UiHandler;
 }
 
 /** `ui.dialogHeader` props: the app's dialog header (`DialogHeader` with a `DialogTitleGroup`), 16 in from the frame, with its close button. Desktop's plugin API calls it `DialogHeader`. */
@@ -4788,6 +6751,25 @@ interface UiCodeProps {
     maxLines?: number;
 }
 
+/** A highlighted source range in `ui.markdown`. */
+interface MarkdownHighlight {
+    /**
+     * 0-based inclusive UTF-8 byte start offset (clamped to character boundaries).
+     * @since 1.22
+     */
+    start: number;
+    /**
+     * 0-based exclusive UTF-8 byte end offset (clamped to character boundaries).
+     * @since 1.22
+     */
+    end: number;
+    /**
+     * Highlight style. Defaults to `"match"`.
+     * @since 1.22
+     */
+    kind?: "match" | "current";
+}
+
 /** `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host. */
 interface UiMarkdownProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -4862,16 +6844,21 @@ interface UiMarkdownProps {
     cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
     /** The Markdown. */
     source: string;
-    /** Body font size in points. Defaults to 14. */
-    size?: number;
+    /** Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. */
+    size?: number | ControlSize;
     /** Body line height in points. */
     lineHeight?: number;
-    /** Words to highlight, such as search matches. */
-    highlights?: string[];
+    /** Words or explicit `{ start, end, kind? }` ranges to highlight. */
+    highlights?: (string | MarkdownHighlight)[];
     /** The user can select and copy it. Defaults to true. */
     selectable?: boolean;
     /** The source is still growing: the host keeps the last block open. */
     streaming?: boolean;
+    /**
+     * Intercepts link clicks with `{ href }` before the host opens the link.
+     * @since 1.22
+     */
+    onLink?: UiHandler;
 }
 
 /** `ui.virtualList` props. Native: windowing, the height cache and scroll anchoring stay in the host; The plugin builds only the rows that come into view. */
@@ -6184,11 +8171,11 @@ interface ComposerModel {
 }
 
 /** A cached server read. */
-interface Resource {
+interface Resource<T = any> {
     /** Its state. */
     status: ResourceStatus;
     /** The answer as JSON, when it is JSON and the read didn't ask for `items`. */
-    json?: any;
+    json?: T;
     /** For a read that asked for them, the items its answer lists (`{ "data": [...] }` or `[...]`), split off the UI thread; `json` is the rest of the answer then. */
     items?: ResourceItem[];
     /** The answer as text. */
@@ -6212,13 +8199,13 @@ interface ResourceItem {
 }
 
 /** A server's answer. */
-interface ServerResponse {
+interface ServerResponse<T = any> {
     /** A 2xx status. */
     ok: boolean;
     /** The HTTP status. 0 when nothing answered. */
     status: number;
     /** The body as JSON, when it is JSON. */
-    json?: any;
+    json?: T;
     /** The body as text. */
     text: string;
     /** Why it failed. */
@@ -6226,15 +8213,202 @@ interface ServerResponse {
 }
 
 /** One event from the server's event stream. */
-interface ServerEvent {
+interface ServerEvent<T = any> {
     /** The event type, such as `"session.updated"`. */
     type: string;
     /** The event's payload. */
-    data: any;
+    data: T;
     /** The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server. */
     serverId: string;
+    /**
+     * Alias for `serverId`, populated on multi-server `Server.OnEvent` subscriptions.
+     * @since 1.22
+     */
+    server?: string;
     /** The workspace folder it concerns. */
     directory?: string;
+}
+
+/** Opaque, revocable per-consumer handle (`btab_<uuid>`) returned by `BrowserContract.experimental.open`. */
+type ExperimentalBrowserTab = string;
+
+/** Session reference accepted by `BrowserContract` methods (in addition to a bare session id or `<server>\n<id>` key string). */
+interface BrowserSessionRef {
+    /**
+     * Session id.
+     * @since 1.22
+     */
+    id?: string;
+    /**
+     * Alternate session id field.
+     * @since 1.22
+     */
+    sessionID?: string;
+    /**
+     * Composite `<server>\n<id>` session key.
+     * @since 1.22
+     */
+    key?: string;
+    /**
+     * Optional server key.
+     * @since 1.22
+     */
+    server?: string;
+}
+
+/** Per-consumer experimental browser tab lifecycle on `BrowserContract`. */
+interface BrowserContractExperimental {
+    /**
+     * Synchronously allocates a revocable consumer-owned handle and schedules opening `url` in the session's browser pane.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    open(session: string | BrowserSessionRef, url: string): ExperimentalBrowserTab;
+    /**
+     * Synchronously checks ownership and schedules closing a previously opened consumer-owned browser tab; returns `false` if released or taken over.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    close(tab: ExperimentalBrowserTab): boolean;
+}
+
+/** Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires capability `"embeds"` on desktop. */
+interface BrowserContract {
+    /**
+     * Whether `session` is currently the window's routed, browser-eligible session (does not guarantee an open tab exists).
+     * @platform desktop
+     * @since 1.22
+     */
+    attached(session: string | BrowserSessionRef): boolean;
+    /**
+     * Whether the caller may open a browser tab or preview for `session` (false when remote preview is disallowed or `embeds` is missing).
+     * @platform desktop
+     * @since 1.22
+     */
+    canOpen(session: string | BrowserSessionRef, path?: string): boolean;
+    /**
+     * Opens `url` in the session's browser pane.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    open(session: string | BrowserSessionRef, url: string): void;
+    /**
+     * Opens a workspace file in the session's browser pane.
+     * @capability embeds
+     * @platform desktop
+     * @since 1.22
+     */
+    openFile(session: string | BrowserSessionRef, path: string): void;
+    /**
+     * Experimental consumer-owned browser tab controls.
+     * @since 1.22
+     */
+    readonly experimental: BrowserContractExperimental;
+}
+
+/** Options for `App.*Data*Async` confined plugin storage calls. */
+interface DataFileOptions {
+    /**
+     * When true, scope to `App.TempDir()` instead of `App.PluginDataDir()`.
+     * @since 1.22
+     */
+    temp?: boolean;
+    /**
+     * When true (default for writes), create missing parent folders inside the plugin's directory.
+     * @since 1.22
+     */
+    createDirs?: boolean;
+}
+
+/** Geometry and scale of one connected OS display. */
+interface DisplayInfo {
+    /**
+     * Human-readable monitor name, when reported by the OS.
+     * @since 1.22
+     */
+    name?: string;
+    /**
+     * Display origin X coordinate.
+     * @since 1.22
+     */
+    x: number;
+    /**
+     * Display origin Y coordinate.
+     * @since 1.22
+     */
+    y: number;
+    /**
+     * Display width.
+     * @since 1.22
+     */
+    width: number;
+    /**
+     * Display height.
+     * @since 1.22
+     */
+    height: number;
+    /**
+     * Usable work-area origin X (excluding taskbar/dock/menu bar).
+     * @since 1.22
+     */
+    workX: number;
+    /**
+     * Usable work-area origin Y.
+     * @since 1.22
+     */
+    workY: number;
+    /**
+     * Usable work-area width.
+     * @since 1.22
+     */
+    workWidth: number;
+    /**
+     * Usable work-area height.
+     * @since 1.22
+     */
+    workHeight: number;
+    /**
+     * DPI scale factor (physical pixels per logical point).
+     * @since 1.22
+     */
+    scale: number;
+    /**
+     * True for the primary OS display.
+     * @since 1.22
+     */
+    primary: boolean;
+}
+
+/** Position and content size of the owning parent window. */
+interface WindowBounds {
+    /**
+     * Outer frame X coordinate.
+     * @since 1.22
+     */
+    x: number;
+    /**
+     * Outer frame Y coordinate.
+     * @since 1.22
+     */
+    y: number;
+    /**
+     * Content width.
+     * @since 1.22
+     */
+    width: number;
+    /**
+     * Content height.
+     * @since 1.22
+     */
+    height: number;
+    /**
+     * DPI scale factor.
+     * @since 1.22
+     */
+    scale: number;
 }
 
 /** A server the app lists. */
@@ -6330,7 +8504,7 @@ interface HttpRequest {
 }
 
 /** An HTTP answer. */
-interface HttpResponse {
+interface HttpResponse<T = any> {
     /** A 2xx status. */
     ok: boolean;
     /** The HTTP status. 0 when nothing answered. */
@@ -6340,7 +8514,7 @@ interface HttpResponse {
     /** The body as text. */
     text: string;
     /** The body as JSON, when it is JSON. */
-    json?: any;
+    json?: T;
     /** Why it failed. */
     error?: string;
     /**
@@ -6403,6 +8577,16 @@ interface ProcessOutput {
     error?: string;
     /** Its timeout killed it. */
     timedOut: boolean;
+    /**
+     * Raw stdout bytes when `encoding` is `"bytes"`.
+     * @since 1.22
+     */
+    stdoutBytes?: Uint8Array;
+    /**
+     * Raw stderr bytes when `encoding` is `"bytes"`.
+     * @since 1.22
+     */
+    stderrBytes?: Uint8Array;
 }
 
 /** A process the host supervises. The host kills it when the plugin half that started it goes away. */
@@ -6413,12 +8597,22 @@ interface ProcessHandle {
     Running(): boolean;
     /** Writes to its stdin, then closes stdin when `close` is true. False when stdin is closed. */
     Write(text: string, close?: boolean): boolean;
+    /**
+     * Writes raw bytes to its stdin, then closes stdin when `close` is true. False when stdin is closed.
+     * @since 1.22
+     */
+    WriteBytes(bytes: Uint8Array, close?: boolean): boolean;
     /** Kills it. `Exited` follows. */
     Kill(): void;
     /** Resolves when the process exits. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     WaitAsync(): Promise<ProcessExit>;
     /** Fires with each chunk of output, line-buffered. */
     readonly Output: Signal<[ProcessStream, string]>;
+    /**
+     * Fires with each raw output chunk when `encoding` is `"bytes"`.
+     * @since 1.22
+     */
+    readonly OutputBytes: Signal<[ProcessStream, Uint8Array]>;
     /** Fires once as it exits. */
     readonly Exited: Signal<[ProcessExit]>;
 }
@@ -6488,11 +8682,26 @@ interface ToastHandle {
 }
 
 /** Where to open one of this plugin's popovers. */
-interface PopoverOpenSpec {
+interface PopoverOpenSpec<TData = Record<string, any>> {
     /** The popover's id, from `ctx.AddPopover`. */
     id: string;
-    /** The `key` of the element it opens beside. */
-    anchorKey: string;
+    /** The `key` of the element it opens beside (optional when `x` and `y` are given). */
+    anchorKey?: string;
+    /**
+     * Viewport X coordinate in points when anchoring without `anchorKey`.
+     * @since 1.22
+     */
+    x?: number;
+    /**
+     * Viewport Y coordinate in points when anchoring without `anchorKey`.
+     * @since 1.22
+     */
+    y?: number;
+    /**
+     * Cross-axis shift in points along the anchor edge.
+     * @since 1.22
+     */
+    offset?: number;
     /** The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened. */
     triggerKey?: string;
     /** The anchor's side. Defaults to below. */
@@ -6502,7 +8711,7 @@ interface PopoverOpenSpec {
     /** Points between the anchor and the popover. */
     gap?: number;
     /** Passed to the popover's render as `props.data`. */
-    data?: Record<string, any>;
+    data?: TData;
     /** How it appears. */
     transition?: Transition;
 }
@@ -6523,6 +8732,11 @@ interface MenuEntry {
     keybind?: string;
     /** A literal shortcut the item shows, such as `"mod+plus"`, when no command has it. */
     keys?: string;
+    /**
+     * Shortcut label or chord displayed as keycap chips (takes precedence over `keys`).
+     * @since 1.22
+     */
+    shortcut?: string;
     /** False shows the item disabled. Defaults to true. */
     enabled?: boolean;
     /** A destructive item. */
@@ -6948,7 +9162,10 @@ interface BrowserTab {
     Inspect(enabled?: boolean): void;
     /** The fixed CSS viewport, or `null | undefined` when the page follows the pane. */
     Viewport(): BrowserViewport | null;
-    /** Apply a device viewport in a local or dev build, or `null | undefined` to restore the page. */
+    /**
+     * Apply a device viewport in a local or dev build, or `null | undefined` to restore the page.
+     * @channel local, dev
+     */
     SetViewport(viewport?: BrowserViewport): void;
     /** Outlines the DevTools backend node `nodeId` in the page, or clears the outline. */
     Highlight(nodeId?: number): void;
@@ -7623,37 +9840,67 @@ interface MessageMenuContext {
     text: string;
 }
 
-/** An item of a host menu. Desktop's plugin API calls it `MenuItem`. */
-interface MenuItemSpec {
-    /** The menu. */
-    menu: MenuName;
+interface MenuItemSpecBase {
     /** Its id within the plugin. */
     id: string;
     /** Its label. */
     title: string;
     /** Ascending order. */
     order?: number;
-    /** `session.panel`: its icon. */
+    /** Optional icon. */
     icon?: IconName;
-    /** `session.panel`: a published command id whose shortcut it shows. */
-    keybind?: string;
-    /** `session.panel`: muted detail in launcher lists. */
-    description?: string;
-    /** `session.panel`: + runs this item directly. */
-    primary?: boolean;
-    /** `server.row`: lists it only for rows where it returns true. `session.panel`: lists it only where it returns true for the session id. `session.message`: lists it only where it returns true for the message (receives `(messageId, context)`). */
-    when?: (target: string, context?: MessageMenuContext) => boolean;
-    /** `session.panel`: what it opens is already in the session's strip, so the New tab view leaves it out. */
-    opened?: (sessionId: string) => boolean;
-    /** `session.panel`: muted detail for the session, instead of `description`. */
-    detail?: (sessionId: string) => string | null | undefined;
-    /** `server.row` and `session.message`: shows it disabled while it returns false (`session.message` receives `(messageId, context)`). */
-    enabled?: (target: string, context?: MessageMenuContext) => boolean;
-    /** `session.panel`: runs once when the pointer comes onto its row in the + menu or the New tab view, before any press: the moment to get ready for it, such as `Browser.Prepare`. */
-    hover?: (sessionId: string) => void;
-    /** Runs it. `server.row` passes the row's server key; `session.message` passes `(messageId, context)`. */
-    run: (target?: string, context?: MessageMenuContext) => void;
 }
+
+interface SessionPanelMenuItemSpec extends MenuItemSpecBase {
+    menu: "session.panel";
+    keybind?: string;
+    description?: string;
+    primary?: boolean;
+    when?: (sessionId: string) => boolean | null | undefined;
+    opened?: (sessionId: string) => boolean | null | undefined;
+    detail?: (sessionId: string) => string | null | undefined;
+    enabled?: (sessionId: string) => boolean | null | undefined;
+    hover?: (sessionId: string) => void;
+    run: (sessionId?: string) => void;
+}
+
+interface ServerAddMenuItemSpec extends MenuItemSpecBase {
+    menu: "server.add";
+    when?: () => boolean | null | undefined;
+    enabled?: () => boolean | null | undefined;
+    run: () => void;
+}
+
+interface ServerRowMenuItemSpec extends MenuItemSpecBase {
+    menu: "server.row";
+    when?: (serverKey: string) => boolean | null | undefined;
+    enabled?: (serverKey: string) => boolean | null | undefined;
+    run: (serverKey: string) => void;
+}
+
+interface SessionMessageMenuItemSpec extends MenuItemSpecBase {
+    menu: "session.message";
+    when?: (messageId: string, context?: MessageMenuContext) => boolean | null | undefined;
+    enabled?: (messageId: string, context?: MessageMenuContext) => boolean | null | undefined;
+    run: (messageId: string, context?: MessageMenuContext) => void;
+}
+
+interface SessionRowMenuItemSpec extends MenuItemSpecBase {
+    menu: "session.row";
+    when?: (sessionId: string) => boolean | null | undefined;
+    enabled?: (sessionId: string) => boolean | null | undefined;
+    run: (sessionId: string) => void;
+}
+
+interface ComposerAddMenuItemSpec extends MenuItemSpecBase {
+    menu: "composer.add";
+    when?: () => boolean | null | undefined;
+    enabled?: () => boolean | null | undefined;
+    run: () => void;
+}
+
+/** An item of a host menu. Desktop's plugin API calls it `MenuItem`. */
+type MenuItemSpec = SessionPanelMenuItemSpec | ServerAddMenuItemSpec | ServerRowMenuItemSpec | SessionMessageMenuItemSpec | SessionRowMenuItemSpec | ComposerAddMenuItemSpec;
 
 /** An item of the app menu bar. Desktop's plugin API calls it `MenubarItem`. */
 interface MenubarItemSpec {
@@ -7706,6 +9953,145 @@ interface TitlebarItemView {
     pressed?: boolean;
 }
 
+/** Current window route reported by `App.Route()` and `App.RouteChanged`. */
+interface RouteInfo {
+    /**
+     * One of `"home"`, `"draft"`, `"session"`, `"automations"`, or `"settings"`.
+     * @since 1.22
+     */
+    kind: string;
+    /**
+     * Active server key, when applicable.
+     * @since 1.22
+     */
+    server?: string;
+    /**
+     * Active session id on `"session"` route.
+     * @since 1.22
+     */
+    sessionId?: string;
+    /**
+     * Workspace directory, when applicable.
+     * @since 1.22
+     */
+    directory?: string;
+    /**
+     * Active settings page id when `kind` is `"settings"`.
+     * @since 1.22
+     */
+    settingsPage?: string;
+}
+
+/** Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`. */
+interface SessionOwnerSpec {
+    /**
+     * Hide this session from the sidebar session/tab list while owned.
+     * @since 1.22
+     */
+    hideFromList?: boolean;
+    /**
+     * Optional custom icon name stored with ownership metadata for future sidebar icon rendering.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Optional short badge label for owned session rows.
+     * @since 1.22
+     */
+    badge?: string;
+}
+
+/** Payload fired by `Composer.Submitted` when a prompt is submitted. */
+interface ComposerSubmittedEvent {
+    /**
+     * Target session id, if submitting inside a session.
+     * @since 1.22
+     */
+    sessionId?: string;
+    /**
+     * Workspace directory of the composer.
+     * @since 1.22
+     */
+    directory?: string;
+    /**
+     * Submit mode (`"default"`, `"alternate"`, `"in-place"`, or `"queue-first"`).
+     * @since 1.22
+     */
+    mode: string;
+}
+
+/** Context passed to `MentionProviderSpec.query`. */
+interface MentionProviderContext {
+    /**
+     * Active session id, if any.
+     * @since 1.22
+     */
+    sessionId?: string;
+    /**
+     * Active composer workspace directory, if any.
+     * @since 1.22
+     */
+    directory?: string;
+}
+
+/** One suggestion returned by `MentionProviderSpec.query`. */
+interface MentionItem {
+    /**
+     * Stable id within the provider.
+     * @since 1.22
+     */
+    id: string;
+    /**
+     * Primary display label.
+     * @since 1.22
+     */
+    label: string;
+    /**
+     * Optional muted secondary detail.
+     * @since 1.22
+     */
+    description?: string;
+    /**
+     * Text inserted into the composer (defaults to `@<label>`).
+     * @since 1.22
+     */
+    text?: string;
+    /**
+     * Optional structured note automatically attached on selection.
+     * @since 1.22
+     */
+    note?: string;
+}
+
+/** Custom `@` mention provider registered with `ctx.AddMentionProvider`. */
+interface MentionProviderSpec {
+    /**
+     * Provider id within the plugin.
+     * @since 1.22
+     */
+    id: string;
+    /**
+     * Human-readable provider label.
+     * @since 1.22
+     */
+    label: string;
+    /**
+     * Optional icon name.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Optional trigger prefix (e.g. `"pr:"`).
+     * @since 1.22
+     */
+    prefix?: string;
+    /**
+     * Synchronous callback returning matching items. Combined output is capped at 32 items aggregate across all providers, with a 500 ms inter-callback time budget and a 500 ms context-keyed TTL cache.
+     * @since 1.22
+     */
+    query: (text: string, context: MentionProviderContext) => MentionItem[];
+}
+
 /** A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`. */
 interface TitlebarItemSpec {
     /** Its id within the plugin. */
@@ -7714,6 +10100,11 @@ interface TitlebarItemSpec {
     show: () => TitlebarItemView | null | undefined;
     /** Runs when the user clicks it. */
     run?: () => void;
+    /**
+     * When true, keep this item in the top titlebar even in Side-Tabs layout instead of moving it to the sidebar footer.
+     * @since 1.22
+     */
+    alwaysInTitlebar?: boolean;
 }
 
 /** What a composer pill receives. */
@@ -7899,18 +10290,60 @@ interface SlotProps {
      * @since 1.14
      */
     text?: string;
+    /**
+     * `composer.before`: true when rendered on the draft (new-session) route.
+     * @since 1.22
+     */
+    draft?: boolean;
+}
+
+interface WindowEdgeSlotProps { server?: string; directory?: string; sessionId?: string; width?: number; height?: number; }
+interface WindowOverlaySlotProps { server?: string; directory?: string; sessionId?: string; width?: number; height?: number; }
+interface SessionHeaderSlotProps { sessionId?: string; directory?: string; server?: string; active?: boolean; compact?: boolean; }
+interface SessionLocationMenuSlotProps { sessionId?: string; directory?: string; server?: string; shown?: boolean; }
+interface SessionPanelEndSlotProps { sessionId?: string; directory?: string; server?: string; pane?: string; }
+interface SessionPanelNewSlotProps { sessionId?: string; directory?: string; server?: string; pane?: string; width?: number; focusToken?: number; }
+interface HomeSlotProps { server?: string; directory?: string; }
+interface DraftSlotProps { server?: string; directory?: string; }
+interface MessageFooterSlotProps { sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean; }
+interface MessageMenuSlotProps { sessionId: string; messageId: string; role: string; text: string; }
+interface SidebarSlotProps { server?: string; directory?: string; }
+interface ComposerBeforeSlotProps { server?: string; directory?: string; sessionId?: string; draft: boolean; }
+interface ComposerToolbarSlotProps { server?: string; directory?: string; sessionId?: string; compact: boolean; }
+
+/** Maps each `SlotName` to the narrowed `props` shape passed to `SlotSpec.render`. */
+interface SlotPropsMap {
+    "window.bottom": WindowEdgeSlotProps;
+    "window.right": WindowEdgeSlotProps;
+    "session.header": SessionHeaderSlotProps;
+    "session.location.menu": SessionLocationMenuSlotProps;
+    "session.panel.end": SessionPanelEndSlotProps;
+    "session.panel.new": SessionPanelNewSlotProps;
+    "session.panel.new.list": SessionPanelNewSlotProps;
+    "home.main": HomeSlotProps;
+    "new-session.composer.after": DraftSlotProps;
+    "session.message.footer": MessageFooterSlotProps;
+    "session.message.menu": MessageMenuSlotProps;
+    "sidebar.section": SidebarSlotProps;
+    "sidebar.header": SidebarSlotProps;
+    "sidebar.footer": SidebarSlotProps;
+    "window.overlay": WindowOverlaySlotProps;
+    "window.top": WindowEdgeSlotProps;
+    "composer.before": ComposerBeforeSlotProps;
+    "composer.toolbar": ComposerToolbarSlotProps;
+    "titlebar.end": WindowEdgeSlotProps;
 }
 
 /** Content for one of the shell's slots. Desktop's plugin API calls it `Slot`. */
-interface SlotSpec {
+interface SlotSpec<K extends SlotName = SlotName> {
     /** Its id within the plugin. */
     id: string;
     /** The slot. */
-    at: SlotName;
+    at: K;
     /** Ascending order. */
     order?: number;
     /** Draws its content, or `null | undefined` for nothing. */
-    render: (view: View, props: SlotProps) => UiNode | null | undefined;
+    render: (view: View, props: SlotPropsMap[K]) => UiNode | null | undefined;
 }
 
 /** The seed colors a theme variant generates its scales from, as `#RRGGBB` strings. */
@@ -8099,13 +10532,13 @@ interface ServerSource {
 }
 
 /** What a dialog's render receives. */
-interface DialogProps {
+interface DialogProps<TData = Record<string, any>> {
     /** What `Dialog.Open` passed. */
-    data?: Record<string, any>;
+    data?: TData;
 }
 
 /** A modal dialog, opened with `Dialog.Open`. */
-interface DialogSpec {
+interface DialogSpec<TData = Record<string, any>> {
     /** Its id within the plugin. */
     id: string;
     /** Its heading and accessible name. */
@@ -8128,19 +10561,19 @@ interface DialogSpec {
      */
     hideScrollbar?: boolean;
     /** Draws its body inside the host's dialog frame: Desktop's dialog with the overlay elevation. A normal one is as tall as its content on layer-01 with 6-point corners; a tall one is as tall as its content up to its size's height on bg-base with 12-point corners, and what in it may shrink (`shrink: true`, `minH: 0`) gives way once it is that tall; a large or x-large one is its size's height on bg-base with 12-point corners, so its body can fill it (`h: "full"`). */
-    render: (view: View, props: DialogProps) => UiNode | null | undefined;
+    render: (view: View, props: DialogProps<TData>) => UiNode | null | undefined;
     /** Runs when Esc or a click outside closes it. */
     onDismiss?: () => void;
 }
 
 /** What a popover's render receives. */
-interface PopoverProps {
+interface PopoverProps<TData = Record<string, any>> {
     /** What `Popover.Open` or `ui.flyoutRow` passed. */
-    data?: Record<string, any>;
+    data?: TData;
 }
 
 /** Popover content, opened with `Popover.Open` or `ui.flyoutRow`. The host owns placement, focus and dismissal. */
-interface PopoverSpec {
+interface PopoverSpec<TData = Record<string, any>> {
     /** Its id within the plugin. */
     id: string;
     /** Its heading and accessible name. */
@@ -8148,11 +10581,11 @@ interface PopoverSpec {
     /** Its width in points. */
     width?: number;
     /** Draws its content. */
-    render: (view: View, props: PopoverProps) => UiNode | null | undefined;
+    render: (view: View, props: PopoverProps<TData>) => UiNode | null | undefined;
 }
 
 /** A tool on the app's client MCP server, named `<plugin>_<name>`. Desktop's plugin API calls it `McpTool`. */
-interface McpToolSpec {
+interface McpToolSpec<TArgs = Record<string, any>, TResult = any> {
     /** Its name within the plugin. */
     name: string;
     /** What it does, for the model. */
@@ -8160,7 +10593,7 @@ interface McpToolSpec {
     /** Its arguments' JSON Schema. */
     inputSchema: Record<string, any>;
     /** Runs it, as a task, and returns its result: a string, a plain object sent as JSON, or an `McpImage`. Throw an error to fail. It may be `async` (calling `...Async` methods with `await`): the call answers when it settles, or fails after 30 seconds. */
-    call: (args: Record<string, any>, context: McpCallContext) => any;
+    call: (args: TArgs, context: McpCallContext) => TResult;
 }
 
 /** An MCP tool result with an image: a text part and the image. */
@@ -8289,6 +10722,11 @@ interface ServerEventOptions {
      * @since 1.14
      */
     server?: string;
+    /**
+     * When true (and `server` is omitted), deliver events from all connected servers (`server: "*"`).
+     * @since 1.22
+     */
+    allServers?: boolean;
 }
 
 /** Options for `Sessions.List`. */
@@ -8513,7 +10951,7 @@ interface DiffSummary {
     dirty: boolean;
 }
 
-/** An editor's active selection range in 0-based UTF-8 byte offsets. */
+/** An active selection range: 0-based UTF-8 byte offsets for `Editor.Selection`/`SetSelection`, and 0-based UTF-16 code-unit offsets for `Editor.SelectionUtf16`/`SetSelectionUtf16` and `Composer.Selection`/`SetSelection`. */
 interface EditorSelection {
     /**
      * 0-based start UTF-8 byte offset (inclusive).
@@ -8674,7 +11112,7 @@ interface DirEntry {
     modified: number;
 }
 
-/** Metadata returned by `Workspace.StatAsync`. */
+/** Metadata returned by `Workspace.StatAsync`. On remote/`wasm32` `/api/fs/list` fallback, `size` and `modified` are unavailable and reported as `0`. */
 interface StatResult {
     /**
      * True when the path exists inside the active workspace.
@@ -9367,7 +11805,7 @@ type PerfAction = "capture" | "clear";
 type PerfCapture = "live" | "armed" | "frozen";
 
 /** Synchronous validation and queue admission. A no-op is still a valid command. */
-type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow";
+type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied";
 
 /** Half-open measured-work bin in milliseconds. No enclosing bin object means no samples. */
 interface PerfBin {
@@ -9823,6 +12261,11 @@ interface SessionsService {
     Routed(): Session | null;
     /** The sessions of open tabs. */
     Open(): Session[];
+    /**
+     * Marks a session as owned by this plugin. `hideFromList` hides the row from sidebar and tab lists, `badge` appends a label to the row title, and `icon` is stored for future sidebar icon support. Pass `null` to clear.
+     * @since 1.22
+     */
+    SetOwner(sessionId: string, spec?: SessionOwnerSpec): void;
     /** Fires with a session after it changes. */
     readonly Changed: Signal<[Session]>;
     /** Fires as this window routes another session, or none. */
@@ -9855,13 +12298,14 @@ interface ModelsService {
 /** The OpenCode server this window works with: the server of the session or draft it shows, so a panel in a tab from another server talks to that server. A path that starts with `local:` goes to the app's own server. In the app half, the app's own server. Both halves: `ctx.GetService("Server")`. */
 interface ServerService {
     /** Sends a request with a JSON body, off the UI thread. Pass `options.server` to target any connected server. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
-    RequestAsync(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse>;
+    RequestAsync<T = any>(method: HttpMethod, path: string, body?: any, options?: ServerRequestOptions): Promise<ServerResponse<T>>;
     /** A GET of `path`, cached until `version` changes. Safe in a render: it is synchronous, and the window redraws when the answer lands. With `items`, a list's answer comes split into `items` off the UI thread instead of decoded into `json`. Since 1.14, pass `options` (or an options object as the 3rd argument) with `server` to target any connected server. */
-    Resource(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource;
+    Resource<T = any>(path: string, version: MemoVersion, items?: boolean, options?: ServerResourceOptions): Resource<T>;
+    Resource<T = any>(path: string, version: MemoVersion, options?: ServerResourceOptions): Resource<T>;
     /** Drops this plugin's cached reads whose path starts with `prefix`. */
     Invalidate(prefix: string): void;
     /** A signal for server events whose type starts with `prefix`. Fires for the window's active server by default; since 1.14, pass `options.server` for a specific connected server or `*` for all connected servers. */
-    OnEvent(prefix: string, options?: ServerEventOptions): Signal<[ServerEvent]>;
+    OnEvent<T = any>(prefix: string, options?: ServerEventOptions): Signal<[ServerEvent<T>]>;
     /** Percent-encodes text for a path or query. */
     EncodeUri(text: string): string;
     /** The version it reported. */
@@ -9877,14 +12321,16 @@ interface ServerService {
     CanWrite(): boolean;
     /**
      * Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability server-write
      * @since 1.15
      */
     PairAsync(options?: ServerRequestOptions): Promise<PairingCode | null>;
     /**
-     * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability server-rpc
      * @since 1.15
      */
-    RpcAsync(rpcId: string, method: string, input?: any, options?: ServerRequestOptions): Promise<ServerResponse>;
+    RpcAsync<T = any, TInput = any>(rpcId: string, method: string, input?: TInput, options?: ServerRequestOptions): Promise<ServerResponse<T>>;
     /** Fires as its event connection goes up or down. */
     readonly Connected: Signal<[boolean]>;
 }
@@ -9897,7 +12343,10 @@ interface ServersService {
     Current(): string | null;
     /** A server's latest health check. */
     Health(key: string): ServerHealth | null;
-    /** Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. */
+    /**
+     * Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes.
+     * @capability servers
+     */
     Connect(key: string): void;
     /**
      * Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials.
@@ -9908,13 +12357,20 @@ interface ServersService {
     readonly Changed: Signal<[]>;
 }
 
-/** HTTP requests off the UI thread. Both halves: `ctx.GetService("Http")`. */
+/**
+ * HTTP requests off the UI thread. Both halves: `ctx.GetService("Http")`.
+ * @capability network
+ */
 interface HttpService {
     /** Sends a request. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
-    FetchAsync(request: HttpRequest): Promise<HttpResponse>;
+    FetchAsync<T = any>(request: HttpRequest): Promise<HttpResponse<T>>;
 }
 
-/** Child processes the host supervises. Both halves: `ctx.GetService("Process")`. */
+/**
+ * Child processes the host supervises. Both halves: `ctx.GetService("Process")`.
+ * @capability process
+ * @platform desktop
+ */
 interface ProcessService {
     /** Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error. */
     Spawn(spec: ProcessSpec): ProcessHandle;
@@ -9938,11 +12394,27 @@ interface StoreService {
 /** Typed values plugins share. A plugin may provide only ids under its own id. Both halves: `ctx.GetService("Contracts")`. */
 interface ContractsService {
     /** Provides `value` under `id` (`<plugin>` or `<plugin>.<name>`). From the app half, for the whole process; from a window half, for that window. */
-    Provide(id: string, value: any): Contribution;
+    Provide<T = any>(id: string, value: T): Contribution;
     /** Follows a contract another plugin provides. Keep working while it is not active. */
-    Use(id: string): Live<any>;
+    Use(id: "browser"): Live<BrowserContract>;
+    Use<T = any>(id: string): Live<T>;
     /** Every contract id this half sees, with its state. */
     Summary(): Record<string, LiveState>;
+    /**
+     * Appends a copy-isolated data snapshot into open N-to-1 registry `registryId` (callers receive fresh clones, not JS-frozen objects). Window-half entries are scoped to the calling window; app-half entries are visible to all windows. Capped at 256 active registries, 1,024 total entries, and 128 entries per plugin. Automatically withdrawn on `Withdraw()`, hot-reload, or VM reap.
+     * @since 1.22
+     */
+    Register<T = any>(registryId: string, item: T): Contribution;
+    /**
+     * Returns all active items in registry `registryId` in registration order, recording a reactive dependency during surface renders.
+     * @since 1.22
+     */
+    List<T = any>(registryId: string): T[];
+    /**
+     * Signal fired with `registryId` whenever an entry is added to or withdrawn from that registry.
+     * @since 1.22
+     */
+    RegistryChanged(registryId: string): Signal<[string]>;
 }
 
 /** The plugin console. `console.log`, `console.info`, `console.debug`, `console.warn`, and `console.error` write here too. Both halves: `ctx.GetService("Console")`. */
@@ -9957,7 +12429,10 @@ interface ConsoleService {
     Lines(): ConsoleLine[];
     /** Drops every line. */
     Clear(): void;
-    /** Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails. */
+    /**
+     * Runs JavaScript `source` in the window half of plugin `pluginId`, as the plugin console's command bar does: an expression's value, or a statement's completion value, as text. Local and beta builds only; elsewhere it fails.
+     * @channel local, beta
+     */
     Eval(pluginId: string, source: string): ConsoleEvalResult;
 }
 
@@ -9976,9 +12451,9 @@ interface ToastService {
 /** This plugin's popovers. The host places them, moves focus and closes them. The window half only: `ctx.GetService("Popover")`. */
 interface PopoverService {
     /** Opens a popover beside an element, closing any other of this plugin's. */
-    Open(spec: PopoverOpenSpec): void;
+    Open<TData = Record<string, any>>(spec: PopoverOpenSpec<TData>): void;
     /** Opens it, or closes it when it is open. */
-    Toggle(spec: PopoverOpenSpec): void;
+    Toggle<TData = Record<string, any>>(spec: PopoverOpenSpec<TData>): void;
     /** Closes this plugin's open popover. */
     Close(): void;
     /** Whether a popover is open. */
@@ -9988,7 +12463,7 @@ interface PopoverService {
 /** This plugin's modal dialogs and host prompt helpers. The window half only: `ctx.GetService("Dialog")`. */
 interface DialogService {
     /** Opens a dialog, closing any other of this plugin's. */
-    Open(id: string, data?: Record<string, any>): void;
+    Open<TData = Record<string, any>>(id: string, data?: TData): void;
     /** Closes this plugin's open dialog. */
     Close(): void;
     /** Whether a dialog is open. */
@@ -10147,7 +12622,7 @@ interface LinksService {
 
 /** Published commands, as the palette runs them. The window half only: `ctx.GetService("Commands")`. */
 interface CommandsService {
-    /** Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. */
+    /** Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. Unprivileged (`User`/`Package`) plugins may pass `input` only to their own commands; host calls disallow `input` and allow non-destructive UI/navigation commands without extra capabilities, while `session.undo`, `session.redo`, `session.compact`, and `prompt.stop` require `server-write`. */
     Run(commandId: string, input?: string): boolean;
     /** A command's effective keybind. */
     Keybind(commandId: string): string | null;
@@ -10163,6 +12638,16 @@ interface ThemeService {
     Resolve(color: Color): string;
     /** The user's font family name. */
     Font(family: FontFamily): string;
+    /**
+     * The configured color scheme preference (`"light"`, `"dark"`, or `"system"`).
+     * @since 1.22
+     */
+    Scheme(): ThemeScheme;
+    /**
+     * Updates and persists the app's color scheme preference across windows.
+     * @since 1.22
+     */
+    SetScheme(scheme: ThemeScheme): void;
     /** Fires when the theme or scheme changes. */
     readonly Changed: Signal<[ThemeInfo]>;
 }
@@ -10230,6 +12715,36 @@ interface AppService {
      */
     TempDir(): string;
     /**
+     * Reads a UTF-8 file confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    ReadDataFileAsync(relPath: string, options?: DataFileOptions): Promise<string | null>;
+    /**
+     * Reads raw bytes confined strictly inside this plugin's `PluginDataDir` (or `TempDir` when `options.temp` is true). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    ReadDataBytesAsync(relPath: string, options?: DataFileOptions): Promise<Uint8Array | null>;
+    /**
+     * Atomically writes text or bytes inside this plugin's `PluginDataDir` (or `TempDir`), serialized per plugin under a combined 64 MiB quota across both persistent and temporary roots. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    WriteDataFileAsync(relPath: string, content: string | Uint8Array, options?: DataFileOptions): Promise<WriteFileResult>;
+    /**
+     * Lists entries confined inside this plugin's `PluginDataDir` (or `TempDir`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    ListDataDirAsync(relPath?: string, options?: DataFileOptions): Promise<DirEntry[] | null>;
+    /**
+     * Deletes a file or empty directory confined inside this plugin's `PluginDataDir` (or `TempDir`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @platform desktop
+     * @since 1.22
+     */
+    DeleteDataFileAsync(relPath: string, options?: DataFileOptions): Promise<boolean>;
+    /**
      * Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null | undefined` or <= 0. Safe no-op on unsupported platforms.
      * @since 1.15
      */
@@ -10245,6 +12760,16 @@ interface AppService {
      */
     readonly HostWindowClosed: Signal<[number]>;
     /**
+     * Returns the window's current route, recording a reactive dependency during renders.
+     * @since 1.22
+     */
+    Route(): RouteInfo;
+    /**
+     * Fires whenever the window navigates to a different route or settings page.
+     * @since 1.22
+     */
+    readonly RouteChanged: Signal<[RouteInfo]>;
+    /**
      * Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true).
      * @since 1.15
      */
@@ -10257,9 +12782,16 @@ interface SystemService {
     CopyText(text: string): void;
     /**
      * Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null | undefined` when the clipboard has no image. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability clipboard-read
      * @since 1.14
      */
     ClipboardImageAsync(): Promise<ClipboardImageResult | null>;
+    /**
+     * Reads plain text from the system clipboard (capped at 4 MiB), or `null | undefined` when empty. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability clipboard-read
+     * @since 1.22
+     */
+    ClipboardTextAsync(): Promise<string | null>;
     /** Opens a URL in the system's browser. */
     OpenExternal(url: string): void;
     /** Shows a path in the system's file manager. */
@@ -10289,7 +12821,10 @@ interface NotificationsService {
 interface WorkspaceService {
     /** Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB). Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     ReadFileAsync(path: string): Promise<ReadResult>;
-    /** Saves content as a file in the downloads folder. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
+    /**
+     * Saves content as a file in the downloads folder. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
+     */
     SaveDownloadAsync(name: string, content: string): Promise<SaveResult>;
     /** Opens a file for `ui.codeView`. */
     OpenDocument(path: string): CodeDocument;
@@ -10297,7 +12832,10 @@ interface WorkspaceService {
     OpenTree(directory: string): FileTreeModel;
     /** The installed apps that can open a path. */
     OpenInApps(): OpenInApp[];
-    /** Opens a path in one of those apps. */
+    /**
+     * Opens a path in one of those apps.
+     * @capability workspace-write
+     */
     OpenIn(appId: string, path: string): void;
     /** A path inside a workspace folder, relative to it with `/` between parts; `null | undefined` for a path outside it. A relative path stays as it is. */
     Relative(path: string, directory: string): string | null;
@@ -10305,6 +12843,7 @@ interface WorkspaceService {
     OpenFile(sessionId: string, path: string, options?: OpenFileOptions): void;
     /**
      * Atomically writes text or binary content to a path confined within the active workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.14
      */
     WriteFileAsync(path: string, content: string | Uint8Array, opts?: WriteFileOptions): Promise<WriteFileResult>;
@@ -10340,16 +12879,19 @@ interface WorkspaceService {
     WatchPath(path: string): WatchHandle;
     /**
      * Creates a directory strictly confined within the active local workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     CreateDirAsync(path: string, opts?: CreateDirOptions): Promise<WriteFileResult>;
     /**
      * Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     DeleteFileAsync(path: string, opts?: DeleteFileOptions): Promise<WriteFileResult>;
     /**
      * Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     RenameFileAsync(from: string, to: string, opts?: RenameFileOptions): Promise<WriteFileResult>;
@@ -10360,6 +12902,7 @@ interface WorkspaceService {
     ReadBytesAsync(path: string): Promise<Uint8Array | null>;
     /**
      * Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability workspace-write
      * @since 1.15
      */
     SaveFileAsAsync(name: string, content: string | Uint8Array): Promise<boolean>;
@@ -10407,7 +12950,10 @@ interface DiffService {
     readonly Changed: Signal<[]>;
 }
 
-/** Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx.GetService("Terminal")`. */
+/**
+ * Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx.GetService("Terminal")`.
+ * @capability terminal
+ */
 interface TerminalService {
     /** Starts a terminal session. */
     Create(spec: TerminalSpec): PtySession;
@@ -10427,7 +12973,11 @@ interface TerminalService {
     OpenAsync(sessionId: string, newTerminal?: boolean): Promise<TerminalOpened>;
 }
 
-/** Pages in this window's embedded browser, each a tab of a session's side region. The window half only: `ctx.GetService("Browser")`. */
+/**
+ * Pages in this window's embedded browser, each a tab of a session's side region. The window half only: `ctx.GetService("Browser")`.
+ * @capability embeds
+ * @platform desktop
+ */
 interface BrowserService {
     /** Opens a page in a new tab of a session's side region, and returns it once its tab is there, or `null` when unavailable. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     OpenAsync(spec: BrowserOpenSpec): Promise<BrowserTab | null>;
@@ -10583,12 +13133,51 @@ interface ComposerService {
     DetachAttachment(id: string): boolean;
     /**
      * Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
+     * @capability server-write
      * @since 1.15
      */
     SendAttachment(id: string): boolean;
+    /**
+     * True when the composer has neither text nor any file/quote/note attachment.
+     * @since 1.22
+     */
+    IsEmpty(): boolean;
+    /**
+     * The currently selected composer agent name, if any.
+     * @since 1.22
+     */
+    Agent(): string | null;
+    /**
+     * Selects a composer agent by name. Returns true when the agent exists in the catalog.
+     * @since 1.22
+     */
+    SetAgent(agent: string): boolean;
+    /**
+     * The composer's active selection range in 0-based UTF-16 code-unit offsets.
+     * @since 1.22
+     */
+    Selection(): EditorSelection;
+    /**
+     * Sets the composer's selection range in 0-based UTF-16 code-unit offsets.
+     * @since 1.22
+     */
+    SetSelection(anchor: number, focus: number): boolean;
+    /**
+     * Scrolls the composer field so the caret is visible.
+     * @since 1.22
+     */
+    RevealCaret(): void;
+    /**
+     * Fires non-blockingly when a prompt is submitted from the composer.
+     * @since 1.22
+     */
+    readonly Submitted: Signal<[ComposerSubmittedEvent]>;
 }
 
-/** Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx.GetService("Office")`. */
+/**
+ * Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx.GetService("Office")`.
+ * @platform desktop
+ */
 interface OfficeService {
     /** Reads a file of the session's folder `directory` through the server and, when its bytes are a zip archive, opens and lays it out as `kind`. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     OpenAsync(path: string, directory: string, kind: OfficeKind): Promise<OfficeFile>;
@@ -10602,7 +13191,11 @@ interface OfficeService {
     Close(document: OfficeDocument): void;
 }
 
-/** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Both halves: `ctx.GetService("Updater")`. */
+/**
+ * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Both halves: `ctx.GetService("Updater")`.
+ * @tier bundled
+ * @platform desktop
+ */
 interface UpdaterService {
     /** Where it stands; `null | undefined` when no updater runs in this build. Read in a render, it redraws as it moves. */
     State(): UpdaterState | null;
@@ -10616,9 +13209,15 @@ interface UpdaterService {
 
 /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. Both halves: `ctx.GetService("Diagnostics")`. */
 interface DiagnosticsService {
-    /** The process's memory counters. */
+    /**
+     * The process's memory counters.
+     * @channel local, beta
+     */
     Memory(): Record<string, any> | null;
-    /** A plugin's live costs. Defaults to this plugin. */
+    /**
+     * A plugin's live costs. Defaults to this plugin.
+     * @channel local, beta
+     */
     Metrics(pluginId?: string): PluginMetrics | null;
     /** The ids of the plugins running in this window, for a console's target. */
     Plugins(): string[];
@@ -10635,6 +13234,7 @@ interface DiagnosticsService {
     Perf(): PerfSnapshot | null;
     /**
      * For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window.
+     * @tier privileged
      * @since 1.16
      */
     PerfControl(action: PerfAction, arg?: PerfCapture): PerfControlResult;
@@ -10645,12 +13245,17 @@ interface DiagnosticsService {
     PerfSummary(): PerfSummary | null;
     /**
      * Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @tier privileged
      * @since 1.18
      */
     PerfExportAsync(): Promise<SaveResult>;
 }
 
-/** Display sleep. Both halves: `ctx.GetService("Power")`. */
+/**
+ * Display sleep. Both halves: `ctx.GetService("Power")`.
+ * @capability power
+ * @platform desktop
+ */
 interface PowerService {
     /** Keeps the display awake until the lock is released or the plugin goes away. */
     KeepAwake(reason?: string): PowerLock;
@@ -10662,7 +13267,11 @@ interface QrService {
     Encode(text: string): QrCode;
 }
 
-/** Credential prompts from child processes such as `ssh`. The app half only: `ctx.GetService("Askpass")`. */
+/**
+ * Credential prompts from child processes such as `ssh`. The app half only: `ctx.GetService("Askpass")`.
+ * @capability process
+ * @platform desktop
+ */
 interface AskpassService {
     /** Starts a loopback prompt endpoint. */
     Listen(): AskpassListener;
@@ -10697,6 +13306,16 @@ interface ImagesService {
      * @since 1.14
      */
     UpdateRgba(image: ImageId, pixels: Uint8Array | string, width: number, height: number): boolean;
+    /**
+     * Patches a sub-rectangle `[x, y, width, height]` of RGBA8 bytes into an existing surface by copying and resubmitting the updated full frame (not a partial GPU upload). Returns `false` without mutating the surface when bounds overflow or existing pixel readback is unavailable.
+     * @since 1.22
+     */
+    UpdateRgbaRect(image: ImageId, x: number, y: number, width: number, height: number, bytes: Uint8Array | string): boolean;
+    /**
+     * Decodes encoded PNG/JPEG/WebP/GIF image bytes off the UI thread and uploads the RGBA8 frame into existing surface `image`. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @since 1.22
+     */
+    UpdateEncodedAsync(image: ImageId, bytes: Uint8Array | string): Promise<boolean>;
     /** Frees an image once nothing draws it. */
     Release(image: ImageId): void;
 }
@@ -10798,12 +13417,18 @@ interface AudioService {
      */
     Stop(): void;
     /**
+     * Sets playback gain (`0.0`..`1.0`, clamped) on the active audio clip owned by this plugin (no-op on platforms whose clip backend lacks live gain control).
+     * @since 1.22
+     */
+    SetVolume(volume: number): void;
+    /**
      * Lists available microphone input devices (empty on web builds). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15
      */
     ListInputDevicesAsync(): Promise<AudioInputDevice[]>;
     /**
      * Starts supervised microphone capture and returns a capture handle, or `null | undefined` when unavailable. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @capability microphone
      * @since 1.15
      */
     StartCaptureAsync(opts?: AudioCaptureOptions): Promise<AudioCaptureHandle | null>;
@@ -10835,7 +13460,10 @@ interface I18nService {
     readonly Changed: Signal<[LocaleInfo]>;
 }
 
-/** Client WebSocket connections off the UI thread. Both halves: `ctx.GetService("WebSocket")`. */
+/**
+ * Client WebSocket connections off the UI thread. Both halves: `ctx.GetService("WebSocket")`.
+ * @capability network
+ */
 interface WebSocketService {
     /**
      * Opens a WebSocket connection to a `ws://` or `wss://` URL.
@@ -10853,17 +13481,23 @@ interface PluginsService {
     ListAsync(dir?: string): Promise<ServerPluginInfo[]>;
     /**
      * Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @tier bundled
      * @since 1.14
      */
     CheckUpdatesAsync(target?: string): Promise<ServerPluginInfo[]>;
     /**
      * Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * @tier bundled
      * @since 1.14
      */
     UpdateAsync(targets: string[]): Promise<boolean>;
 }
 
-/** Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. The window half only: `ctx.GetService("Embeds")`. */
+/**
+ * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. The window half only: `ctx.GetService("Embeds")`.
+ * @capability embeds
+ * @platform desktop
+ */
 interface EmbedsService {
     /** Whether the host's web embed engine is available on this build and platform. */
     Available(): boolean;
@@ -10912,7 +13546,11 @@ interface EmbedsService {
     readonly Message: Signal<[string, any]>;
 }
 
-/** Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. The window half only: `ctx.GetService("Windows")`. */
+/**
+ * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. The window half only: `ctx.GetService("Windows")`.
+ * @capability windows
+ * @platform desktop
+ */
 interface WindowsService {
     /** Opens (or focuses and updates) this plugin's contributed window `id`. */
     Open(id: string, opts?: WindowOpenOptions): void;
@@ -10928,6 +13566,16 @@ interface WindowsService {
     Focus(id: string): void;
     /** Every window contributed by this plugin, with its current title, open state and focus state. */
     List(): WindowInfo[];
+    /**
+     * Returns geometry, work area, and scale factor for every connected OS display.
+     * @since 1.22
+     */
+    Displays(): DisplayInfo[];
+    /**
+     * Returns the owning parent window's current outer position and content size, or `null | undefined` when unavailable.
+     * @since 1.22
+     */
+    ParentBounds(): WindowBounds | null;
     /** Fires with a window's id when its open, title, always-on-top or focus state changes. */
     readonly Changed: Signal<[string]>;
 }
@@ -10964,7 +13612,72 @@ interface CommentsService {
     readonly Changed: Signal<[]>;
 }
 
-/** OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`. */
+/** Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close. The window half only: `ctx.GetService("Shaders")`. */
+interface ShadersService {
+    /**
+     * Registers a WGSL fragment shader (max 64 KiB; `entryPoint` ASCII identifier <= 128 chars, default `"fs_main"`; max 16 per plugin). Returns `null` if rejected or on `wasm32`.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Create(source: string, entryPoint?: string): string | null;
+    /**
+     * Loads a bundled `.wgsl` file from this plugin's own folder/archive and registers it with the same limits as `Create`.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Load(relPath: string, entryPoint?: string): string | null;
+    /**
+     * Releases a shader owned by this plugin and withdraws any active `SetWindowShader` referencing it.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Release(id: string): boolean;
+    /**
+     * Returns the shader's asynchronous GPU compilation status (`"pending"`, `"ready"`, `"failed"`, or `"missing"`), recording a reactive dependency during renders.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Status(id: string): ShaderStatus;
+    /**
+     * Allocates a live 64-float uniform block (16 `vec4<f32>` slots, max 64 blocks per plugin) for zero-rebuild GPU updates. Non-finite values become `0`.
+     * @platform desktop
+     * @since 1.22
+     */
+    Uniforms(values?: number[]): string | null;
+    /**
+     * Updates floats in a live uniform block starting at `offset` (default `0`, clamped to 64 floats) with zero view rebuilds.
+     * @platform desktop
+     * @since 1.22
+     */
+    SetUniforms(id: string, values: number[], offset?: number): boolean;
+    /**
+     * Releases a live uniform block owned by this plugin.
+     * @platform desktop
+     * @since 1.22
+     */
+    ReleaseUniforms(id: string): boolean;
+    /**
+     * Attaches a custom WGSL shader to a shell region (`window`, `content`, `sidebar`, or `timeline`). Highest `order` wins per target; no-op on `wasm32`.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    SetWindowShader(target: ShaderTarget, spec: WindowShaderSpec): Contribution;
+    /**
+     * Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Targeting `"content"`, `"sidebar"`, or `"timeline"` requires no capability; targeting `"window"` requires `shaders` so an untrusted plugin cannot obscure the full window and Settings chrome. Multiple filters compose in ascending `order`.
+     * @since 1.22
+     */
+    SetWindowFilter(target: ShaderTarget, filter: ColorFilterSpec, order?: number): Contribution;
+}
+
+/**
+ * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`.
+ * @capability secrets
+ */
 interface SecretsService {
     /**
      * True when an OS keyring backend is available on this platform.
@@ -11000,9 +13713,16 @@ interface WindowServices {
     readonly Server: ServerService;
     /** The servers the app lists. */
     readonly Servers: ServersService;
-    /** HTTP requests off the UI thread. */
+    /**
+     * HTTP requests off the UI thread.
+     * @capability network
+     */
     readonly Http: HttpService;
-    /** Child processes the host supervises. */
+    /**
+     * Child processes the host supervises.
+     * @capability process
+     * @platform desktop
+     */
     readonly Process: ProcessService;
     /** Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own. */
     readonly Store: StoreService;
@@ -11041,19 +13761,37 @@ interface WindowServices {
     readonly Workspace: WorkspaceService;
     /** Session changes for `ui.diffView` and read-only workspace change summaries. */
     readonly Diff: DiffService;
-    /** Terminal sessions on the server, for `ui.terminalSurface`. */
+    /**
+     * Terminal sessions on the server, for `ui.terminalSurface`.
+     * @capability terminal
+     */
     readonly Terminal: TerminalService;
-    /** Pages in this window's embedded browser, each a tab of a session's side region. */
+    /**
+     * Pages in this window's embedded browser, each a tab of a session's side region.
+     * @capability embeds
+     * @platform desktop
+     */
     readonly Browser: BrowserService;
     /** The active session's or draft's composer. */
     readonly Composer: ComposerService;
-    /** Office documents laid out and drawn by the host, each on a thread of its own. */
+    /**
+     * Office documents laid out and drawn by the host, each on a thread of its own.
+     * @platform desktop
+     */
     readonly Office: OfficeService;
-    /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
+    /**
+     * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
+     * @tier bundled
+     * @platform desktop
+     */
     readonly Updater: UpdaterService;
     /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. */
     readonly Diagnostics: DiagnosticsService;
-    /** Display sleep. */
+    /**
+     * Display sleep.
+     * @capability power
+     * @platform desktop
+     */
     readonly Power: PowerService;
     /** QR codes. */
     readonly Qr: QrService;
@@ -11073,6 +13811,7 @@ interface WindowServices {
     readonly I18n: I18nService;
     /**
      * Client WebSocket connections off the UI thread.
+     * @capability network
      * @since 1.14
      */
     readonly WebSocket: WebSocketService;
@@ -11083,11 +13822,15 @@ interface WindowServices {
     readonly Plugins: PluginsService;
     /**
      * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.
+     * @capability embeds
+     * @platform desktop
      * @since 1.14
      */
     readonly Embeds: EmbedsService;
     /**
      * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`.
+     * @capability windows
+     * @platform desktop
      * @since 1.14
      */
     readonly Windows: WindowsService;
@@ -11102,14 +13845,20 @@ interface WindowServices {
      */
     readonly Comments: CommentsService;
     /**
+     * Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close.
+     * @since 1.22
+     */
+    readonly Shaders: ShadersService;
+    /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
+     * @capability secrets
      * @since 1.15
      */
     readonly Secrets: SecretsService;
 }
 
 /** What a plugin half's setup function receives. The window half's: see `plugin.defineWindow`. */
-interface WindowContext {
+interface WindowContext<TOptions = Record<string, unknown>> {
     /** The plugin's id. */
     readonly id: string;
     /** Which half this is. */
@@ -11120,13 +13869,13 @@ interface WindowContext {
      * Read-only user-configured options for this plugin from `opencode.json` or package configuration.
      * @since 1.20
      */
-    readonly options: Readonly<Record<string, unknown>>;
+    readonly options: Readonly<TOptions>;
     /** A signal this plugin fires itself. */
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** A host-owned text field's content. The n-th editor a setup creates is the same field after a hot reload. */
     CreateEditor(initial?: string): Editor;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
-    BindHotState(save: () => any, load: (state: any) => void): void;
+    BindHotState<T = any>(save: () => T, load: (state: T) => void): void;
     /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The app half alone has: Askpass. */
     readonly services: WindowServices;
     /** Returns a host service by name; each overload narrows the type. The app half alone has: Askpass. */
@@ -11240,6 +13989,11 @@ interface WindowContext {
     GetService(name: "Comments"): CommentsService;
     /**
      * Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+     * @since 1.22
+     */
+    GetService(name: "Shaders"): ShadersService;
+    /**
+     * Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
      * @since 1.15
      */
     GetService(name: "Secrets"): SecretsService;
@@ -11264,31 +14018,40 @@ interface WindowContext {
     /** Adds a button beside code blocks' Copy button. */
     AddCodeBlockAction(spec: CodeBlockActionSpec): Contribution;
     /** Fills one of the shell's slots. */
-    AddSlot(spec: SlotSpec): Contribution;
+    AddSlot<K extends SlotName>(spec: SlotSpec<K>): Contribution;
     /** Adds a color theme. */
     AddTheme(spec: ThemeSpec): Contribution;
     /** Shows files with some extensions. */
     AddFileViewer(spec: FileViewerSpec): Contribution;
-    /** Adds a source of servers. Add it in the app half so every window shares one list. */
+    /**
+     * Adds a source of servers. Add it in the app half so every window shares one list.
+     * @capability servers
+     */
     AddServerSource(spec: ServerSourceSpec): ServerSource;
     /** Adds a modal dialog, opened with `Dialog.Open`. */
-    AddDialog(spec: DialogSpec): Contribution;
+    AddDialog<TData = Record<string, any>>(spec: DialogSpec<TData>): Contribution;
     /** Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`. */
-    AddPopover(spec: PopoverSpec): Contribution;
+    AddPopover<TData = Record<string, any>>(spec: PopoverSpec<TData>): Contribution;
     /** Adds a tool to the app's client MCP server. */
-    AddMcpTool(spec: McpToolSpec): Contribution;
+    AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;
     /**
      * Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
+     * @capability windows
      * @since 1.14
      */
     AddWindow(spec: WindowSpec): Contribution;
+    /**
+     * Adds a custom `@` mention provider to the composer.
+     * @since 1.22
+     */
+    AddMentionProvider(spec: MentionProviderSpec): Contribution;
     /** Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. */
     readonly Disposing: Signal<[DisposeReason]>;
     /** Fires as the window gains or loses focus. */
     readonly FocusChanged: Signal<[boolean]>;
 }
 
-/** Lazy host services available in the app half (`const { Server, I18n } = ctx.services`). The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+/** Lazy host services available in the app half (`const { Server, I18n } = ctx.services`). The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
 interface AppServices {
     /** The sessions the app holds. */
     readonly Sessions: SessionsService;
@@ -11298,9 +14061,16 @@ interface AppServices {
     readonly Server: ServerService;
     /** The servers the app lists. */
     readonly Servers: ServersService;
-    /** HTTP requests off the UI thread. */
+    /**
+     * HTTP requests off the UI thread.
+     * @capability network
+     */
     readonly Http: HttpService;
-    /** Child processes the host supervises. */
+    /**
+     * Child processes the host supervises.
+     * @capability process
+     * @platform desktop
+     */
     readonly Process: ProcessService;
     /** Values the host saves for this plugin in the app's database. Both halves and every window share one copy. Every value is in memory before the plugin's setup runs, so a read never waits and has the saved value. A `Set` changes the value at once; it reaches the disk within 250 ms, and always when a window hides or closes and when the app quits. Names starting `rune.` are the host's own. */
     readonly Store: StoreService;
@@ -11320,22 +14090,38 @@ interface AppServices {
     readonly Notifications: NotificationsService;
     /** Files in the workspace and the apps that open them. */
     readonly Workspace: WorkspaceService;
-    /** Terminal sessions on the server, for `ui.terminalSurface`. */
+    /**
+     * Terminal sessions on the server, for `ui.terminalSurface`.
+     * @capability terminal
+     */
     readonly Terminal: TerminalService;
-    /** The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. */
+    /**
+     * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
+     * @tier bundled
+     * @platform desktop
+     */
     readonly Updater: UpdaterService;
     /** Process and developer diagnostics. Perf and PerfControl are available on every build channel; they target a window half only. Memory and Metrics remain local/beta tools. Existing methods retain their individual availability. */
     readonly Diagnostics: DiagnosticsService;
-    /** Display sleep. */
+    /**
+     * Display sleep.
+     * @capability power
+     * @platform desktop
+     */
     readonly Power: PowerService;
     /** QR codes. */
     readonly Qr: QrService;
-    /** Credential prompts from child processes such as `ssh`. */
+    /**
+     * Credential prompts from child processes such as `ssh`.
+     * @capability process
+     * @platform desktop
+     */
     readonly Askpass: AskpassService;
     /** The plugin's own messages in the interface language, and numbers, dates and lists written the way the app writes them. A plugin's catalogs are `locales/<id>.json` in its folder: flat objects of message keys, the app's format. */
     readonly I18n: I18nService;
     /**
      * Client WebSocket connections off the UI thread.
+     * @capability network
      * @since 1.14
      */
     readonly WebSocket: WebSocketService;
@@ -11346,13 +14132,14 @@ interface AppServices {
     readonly Plugins: PluginsService;
     /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
+     * @capability secrets
      * @since 1.15
      */
     readonly Secrets: SecretsService;
 }
 
 /** What a plugin half's setup function receives. The app half's: see `plugin.defineApp`. */
-interface AppContext {
+interface AppContext<TOptions = Record<string, unknown>> {
     /** The plugin's id. */
     readonly id: string;
     /** Which half this is. */
@@ -11363,78 +14150,81 @@ interface AppContext {
      * Read-only user-configured options for this plugin from `opencode.json` or package configuration.
      * @since 1.20
      */
-    readonly options: Readonly<Record<string, unknown>>;
+    readonly options: Readonly<TOptions>;
     /** A signal this plugin fires itself. */
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
-    BindHotState(save: () => any, load: (state: any) => void): void;
-    /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    BindHotState<T = any>(save: () => T, load: (state: T) => void): void;
+    /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     readonly services: AppServices;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Sessions"): SessionsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Models"): ModelsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Server"): ServerService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Servers"): ServersService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Http"): HttpService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Process"): ProcessService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Store"): StoreService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Contracts"): ContractsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Console"): ConsoleService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Toast"): ToastService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Theme"): ThemeService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "App"): AppService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "System"): SystemService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Notifications"): NotificationsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Workspace"): WorkspaceService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Terminal"): TerminalService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Updater"): UpdaterService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Diagnostics"): DiagnosticsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Power"): PowerService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Qr"): QrService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Askpass"): AskpassService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "I18n"): I18nService;
     /**
-     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders.
      * @since 1.14
      */
     GetService(name: "WebSocket"): WebSocketService;
     /**
-     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders.
      * @since 1.14
      */
     GetService(name: "Plugins"): PluginsService;
     /**
-     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders.
      * @since 1.15
      */
     GetService(name: "Secrets"): SecretsService;
     /** Adds an item to the app menu bar. */
     AddMenubarItem(spec: MenubarItemSpec): Contribution;
-    /** Adds a source of servers. Add it in the app half so every window shares one list. */
+    /**
+     * Adds a source of servers. Add it in the app half so every window shares one list.
+     * @capability servers
+     */
     AddServerSource(spec: ServerSourceSpec): ServerSource;
     /** Adds a tool to the app's client MCP server. */
-    AddMcpTool(spec: McpToolSpec): Contribution;
+    AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;
     /** Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. */
     readonly Disposing: Signal<[DisposeReason]>;
 }
@@ -11476,6 +14266,16 @@ interface UiLibrary {
     image(style: UiImageProps, props: UiImageProps, fallback?: UiNode | (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. */
     video(props: UiVideoProps): UiNode;
+    /**
+     * Wraps children with a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).
+     * @since 1.22
+     */
+    shader(props: UiShaderProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    /**
+     * A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks.
+     * @since 1.22
+     */
+    canvas(props: UiCanvasProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks.
      * @since 1.14
@@ -11524,6 +14324,41 @@ interface UiLibrary {
     loader(props?: UiLoaderProps): UiNode;
     /** The app's progress ring: a track and an arc from twelve o'clock, clockwise. */
     progressCircle(props: UiProgressCircleProps): UiNode;
+    /**
+     * A themed linear progress track with optional 30 fps indeterminate sweep.
+     * @since 1.22
+     */
+    progressBar(props: UiProgressBarProps): UiNode;
+    /**
+     * A pill or underline tab bar with labels, optional icons, and badges.
+     * @since 1.22
+     */
+    tabs(props: UiTabsProps): UiNode;
+    /**
+     * An expandable disclosure section wrapping `rune_kit::Collapsible`.
+     * @since 1.22
+     */
+    collapsible(props: UiCollapsibleProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
+    /**
+     * A range slider wrapping `rune_kit::Slider` with optional numeric readout.
+     * @since 1.22
+     */
+    slider(props: UiSliderProps): UiNode;
+    /**
+     * A structured data table with optional sticky header, sorting, and row selection.
+     * @since 1.22
+     */
+    table(props: UiTableProps): UiNode;
+    /**
+     * A controlled hierarchical tree view for custom outlines and structured items.
+     * @since 1.22
+     */
+    tree(props: UiTreeProps): UiNode;
+    /**
+     * A line, bar, or compact sparkline chart backed by `rune-kit`.
+     * @since 1.22
+     */
+    chart(props: UiChartProps): UiNode;
     /** A server's health indicator, for a server source's row. */
     serverIndicator(props: UiServerIndicatorProps): UiNode;
     /** A status capsule. */
@@ -11617,9 +14452,9 @@ interface PluginLibrary {
     /** The contract version the host implements, such as `"1.0"`. */
     readonly contract: string;
     /** Defines the window half: `setup` runs once per window. Export the result from `init.js` (`module.exports = plugin.defineWindow(...)`). */
-    defineWindow(setup: (ctx: WindowContext) => void): PluginHalf;
+    defineWindow<TOptions = Record<string, unknown>>(setup: (ctx: WindowContext<TOptions>) => void): PluginHalf;
     /** Defines the app half: `setup` runs once per process, before any window half. Export the result from `app.js` (`module.exports = plugin.defineApp(...)`). */
-    defineApp(setup: (ctx: AppContext) => void): PluginHalf;
+    defineApp<TOptions = Record<string, unknown>>(setup: (ctx: AppContext<TOptions>) => void): PluginHalf;
 }
 
 /** `require("@rune/signal")`: creates plugin-owned script signals. */
@@ -11743,6 +14578,8 @@ declare namespace JSX {
         icon: UiIconProps & { children: IconName };
         image: UiImageProps & { children?: Child };
         video: UiVideoProps;
+        shader: UiShaderProps & { children?: Child };
+        canvas: UiCanvasProps & { children?: Child };
         surface: UiSurfaceProps & { children?: Child };
         metric: UiMetricProps;
         shimmer: UiTextProps & { children?: TextChild };
@@ -11759,6 +14596,13 @@ declare namespace JSX {
         segmented: UiSegmentedProps;
         loader: UiLoaderProps;
         progressCircle: UiProgressCircleProps;
+        progressBar: UiProgressBarProps;
+        tabs: UiTabsProps;
+        collapsible: UiCollapsibleProps & { children?: Child };
+        slider: UiSliderProps;
+        table: UiTableProps;
+        tree: UiTreeProps;
+        chart: UiChartProps;
         serverIndicator: UiServerIndicatorProps;
         pill: UiPillProps;
         badge: UiBadgeProps;
@@ -11826,6 +14670,8 @@ declare module "@opencode/ui" {
         type IconProps = UiIconProps;
         type ImageProps = UiImageProps;
         type VideoProps = UiVideoProps;
+        type ShaderProps = UiShaderProps;
+        type CanvasProps = UiCanvasProps;
         type SurfaceProps = UiSurfaceProps;
         type MetricProps = UiMetricProps;
         type ButtonProps = UiButtonProps;
@@ -11848,6 +14694,16 @@ declare module "@opencode/ui" {
         type SettingsListProps = UiSettingsListProps;
         type FlyoutRowProps = UiFlyoutRowProps;
         type BadgeProps = UiBadgeProps;
+        type ProgressBarProps = UiProgressBarProps;
+        type TabItem = UiTabItem;
+        type TabsProps = UiTabsProps;
+        type CollapsibleProps = UiCollapsibleProps;
+        type SliderProps = UiSliderProps;
+        type TableColumn = UiTableColumn;
+        type TableProps = UiTableProps;
+        type TreeProps = UiTreeProps;
+        type ChartSeries = UiChartSeries;
+        type ChartProps = UiChartProps;
         type DialogHeaderProps = UiDialogHeaderProps;
         type TooltipProps = UiTooltipProps;
         type DragItemProps = UiDragItemProps;
@@ -11900,6 +14756,8 @@ declare module "@rune/ui" {
         type IconProps = UiIconProps;
         type ImageProps = UiImageProps;
         type VideoProps = UiVideoProps;
+        type ShaderProps = UiShaderProps;
+        type CanvasProps = UiCanvasProps;
         type SurfaceProps = UiSurfaceProps;
         type MetricProps = UiMetricProps;
         type ButtonProps = UiButtonProps;
@@ -11922,6 +14780,16 @@ declare module "@rune/ui" {
         type SettingsListProps = UiSettingsListProps;
         type FlyoutRowProps = UiFlyoutRowProps;
         type BadgeProps = UiBadgeProps;
+        type ProgressBarProps = UiProgressBarProps;
+        type TabItem = UiTabItem;
+        type TabsProps = UiTabsProps;
+        type CollapsibleProps = UiCollapsibleProps;
+        type SliderProps = UiSliderProps;
+        type TableColumn = UiTableColumn;
+        type TableProps = UiTableProps;
+        type TreeProps = UiTreeProps;
+        type ChartSeries = UiChartSeries;
+        type ChartProps = UiChartProps;
         type DialogHeaderProps = UiDialogHeaderProps;
         type TooltipProps = UiTooltipProps;
         type DragItemProps = UiDragItemProps;

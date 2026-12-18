@@ -108,12 +108,6 @@ pub struct Settings {
     pub new_code_mode_timeline: Option<bool>,
     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     pub transcript_media: Option<bool>,
-    /// Experimental › Model favorites preset menu (`general.modelPresets`, `opencode#69456`).
-    pub model_presets: Option<bool>,
-    /// Experimental › Model favorites in one list (`modelPresetsList`, Rune's own, on by default
-    /// while it is tried): the preset menu lists favorites, recent models and every model in one
-    /// list, with no Favorites and All views (`session_view::pickers::presets::list`).
-    pub model_presets_list: Option<bool>,
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
     /// Roles page for assigning models to subagents and background tasks.
     pub model_roles: Option<bool>,
@@ -221,8 +215,6 @@ impl Default for Settings {
             snooze_tabs: None,
             new_code_mode_timeline: None,
             transcript_media: None,
-            model_presets: None,
-            model_presets_list: None,
             model_roles: None,
             timeline_tiles: None,
             sources: None,
@@ -275,8 +267,6 @@ impl Settings {
             if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
             if let Some(on) = self.transcript_media { m.insert("transcriptMedia".into(), json!(on)); }
-            if let Some(on) = self.model_presets { m.insert("modelPresets".into(), json!(if on { "group" } else { "off" })); }
-            if let Some(on) = self.model_presets_list { m.insert("modelPresetsList".into(), json!(on)); }
             if let Some(on) = self.model_roles { m.insert("modelRoles".into(), json!(on)); }
             if let Some(on) = self.timeline_tiles { m.insert("timelineTiles".into(), json!(on)); }
             if let Some(on) = self.sources { m.insert("sources".into(), json!(on)); }
@@ -371,8 +361,6 @@ impl Settings {
             snooze_tabs: v["snoozeTabs"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             transcript_media: v["transcriptMedia"].as_bool(),
-            model_presets: v["modelPresets"].as_str().map(|s| s != "off").or_else(|| v["modelPresets"].as_bool()),
-            model_presets_list: v["modelPresetsList"].as_bool(),
             model_roles: v["modelRoles"].as_bool(),
             timeline_tiles: v["timelineTiles"].as_bool(),
             sources: v["sources"].as_bool(),
@@ -427,14 +415,14 @@ impl Settings {
     /// Search lives on Home and the sidebar has no Search button: the Sidebar's list
     /// (`settings/model.tsx:659`, `opencode#67795`).
     pub fn home_search(&self) -> bool {
-        self.new_navigation.mode == crate::new_navigation::NavMode::Sessions
+        self.new_navigation.recent_list()
     }
 
-    /// The shell layout: top tabs only for Tabs at the top, else the side column.
+    /// The shell layout: top tabs for Tabs, the side column for the Sidebar.
     pub fn effective_tab_layout(&self) -> TabLayout {
-        match (self.new_navigation.mode, self.new_navigation.tab_position) {
-            (new_navigation::NavMode::Tabs, new_navigation::TabPosition::Top) => TabLayout::Horizontal,
-            _ => TabLayout::Vertical,
+        match self.new_navigation.mode {
+            new_navigation::NavMode::Tabs => TabLayout::Horizontal,
+            new_navigation::NavMode::Sessions => TabLayout::Vertical,
         }
     }
 
@@ -710,7 +698,7 @@ pub fn back_to_app(host: &mut dyn SettingsHost, tx: &mut Tx) {
 pub fn toggle_settings(host: &mut dyn SettingsHost, tx: &mut Tx) {
     tx.instant();
     if host.settings_open() {
-        close_settings(host);
+        back_to_app(host, tx);
     } else {
         open_settings_tx(host, pages::Page::General, tx);
         host.on_toggle_settings_opened(tx);

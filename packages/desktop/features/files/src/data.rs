@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_search::query::{encode_fs_path, percent_encode};
 use rune_kit::{FileNode, FileTree, TreeModel};
@@ -56,7 +57,7 @@ fn mark_clean_session_work(pane_key: &std::rc::Rc<std::cell::Cell<[f32; 2]>>, fi
 /// `fetch_live_find` if superseded or forgotten just after dequeuing.
 pub(crate) struct FindFetch {
     pub(crate) server_base: String,
-    pub(crate) fetch: rune::Latest<crate::FindBatch>,
+    pub(crate) fetch: AsyncLatest<crate::FindBatch>,
     pub(crate) active: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -69,7 +70,7 @@ impl FindFetch {
 
 /// Runs `fetch_live_find` under `catch_unwind` (skipping the request if cancelled) and returns an
 /// empty [`crate::FindBatch`] on unwind so `Latest` still settles and wakes `poll_files`.
-fn run_live_find(
+async fn run_live_find(
     srv: Server,
     directory: String,
     session_id: String,
@@ -78,14 +79,18 @@ fn run_live_find(
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> crate::FindBatch {
     let dir_key = crate::path_index::DirKey::live(&srv.base, &directory);
-    let q = query.as_str();
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        if !active.load(std::sync::atomic::Ordering::Acquire) {
-            return Vec::new();
-        }
-        fetch_live_find(&srv, &directory, q, 100)
-    }))
-    .unwrap_or_default();
+    let found = if active.load(std::sync::atomic::Ordering::Acquire) {
+        let mut fut = std::pin::pin!(fetch_live_find(&srv, &directory, &query, 100));
+        std::future::poll_fn(|cx| {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| std::future::Future::poll(fut.as_mut(), cx))) {
+                Ok(poll) => poll,
+                Err(_) => std::task::Poll::Ready(Vec::new()),
+            }
+        })
+        .await
+    } else {
+        Vec::new()
+    };
     crate::FindBatch { dir_key, session_id, seq, query, found }
 }
 
@@ -113,7 +118,7 @@ pub(crate) fn submit_file_search(
             server_base,
             fetch: waker
                 .cloned()
-                .map_or_else(rune::Latest::default, rune::Latest::new)
+                .map_or_else(AsyncLatest::default, AsyncLatest::new)
                 .debounce(std::time::Duration::from_millis(100)),
             active: std::sync::Arc::clone(&active),
         }),
@@ -428,17 +433,17 @@ pub fn read_directory(host: &dyn crate::FilesHost, sid: &str, path: &str) -> Opt
 /// (an MCP server's); a `/builtin/` path, and a `skill://` one on a server from before that
 /// endpoint (it answers 404), has its body inline in the skills list, where official read both
 /// until that change.
-fn fetch_skill_file(server: &Server, directory: &str, path: &str) -> FilePayload {
+async fn fetch_skill_file(server: &Server, directory: &str, path: &str) -> FilePayload {
     let location = location(directory);
     if let Some(rest) = skill_file(path) {
         let (id, file) = rest.split_once('/').unwrap_or((rest, ""));
-        match server.get_bytes(&format!("/api/experimental/skill/{}/file/{}?{location}", percent_encode(id), encode_fs_path(file))) {
+        match server.get_bytes(&format!("/api/experimental/skill/{}/file/{}?{location}", percent_encode(id), encode_fs_path(file))).await {
             Ok(bytes) => return payload(path, bytes),
             Err(e) if e.status() == Some(404) => {}
             Err(e) => return FilePayload::Failed(e),
         }
     }
-    let bytes = match server.get_bytes(&format!("/api/skill?{location}")) {
+    let bytes = match server.get_bytes(&format!("/api/skill?{location}")).await {
         Ok(bytes) => bytes,
         Err(e) if e.status() == Some(404) => return FilePayload::Missing,
         Err(e) => return FilePayload::Failed(e),
@@ -487,15 +492,15 @@ fn read_payload(path: &str, read: Result<Vec<u8>, opencode_kit::wire_error::Wire
     }
 }
 
-pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> FilePayload {
+pub async fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> FilePayload {
     if is_virtual_skill(path) {
-        return fetch_skill_file(server, directory, path);
+        return fetch_skill_file(server, directory, path).await;
     }
     let limit = file_read_limit(path);
     if is_machine_file(path) {
         let res = match limit {
-            Some(max) => server.machine_file_with_limit(path, max),
-            None => server.machine_file(path),
+            Some(max) => server.machine_file_with_limit(path, max).await,
+            None => server.machine_file(path).await,
         };
         return read_payload(path, res);
     }
@@ -509,19 +514,21 @@ pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> 
     };
     let url = format!("/api/fs/read/{}?{}", encode_fs_path(read_path), location(read_dir));
     let res = match limit {
-        Some(max) => server.get_bytes_with_limit(&url, max),
-        None => server.get_bytes(&url),
+        Some(max) => server.get_bytes_with_limit(&url, max).await,
+        None => server.get_bytes(&url).await,
     };
     match read_payload(read_path, res) {
-        FilePayload::Missing if is_live_directory(server, directory, path) => FilePayload::Directory,
+        FilePayload::Missing => {
+            if is_live_directory(server, directory, path).await { FilePayload::Directory } else { FilePayload::Missing }
+        }
         other => other,
     }
 }
 
 /// Reports whether `path` is a directory after `/api/fs/read/` returned 404.
-fn is_live_directory(server: &Server, directory: &str, path: &str) -> bool {
+async fn is_live_directory(server: &Server, directory: &str, path: &str) -> bool {
     if opencode_kit::path::is_absolute(path) {
-        return crate::code_paths::absolute_path_is_dir(server, directory, path);
+        return crate::code_paths::absolute_path_is_dir(server, directory, path).await;
     }
     let target = normalize_path(path);
     if target.is_empty() || directory.is_empty() {
@@ -529,7 +536,7 @@ fn is_live_directory(server: &Server, directory: &str, path: &str) -> bool {
     }
     let parent = opencode_kit::path::parent(&target);
     let fold = opencode_kit::path::windows(directory);
-    fetch_live_dir(server, directory, parent).is_some_and(|entries| {
+    fetch_live_dir(server, directory, parent).await.is_some_and(|entries| {
         entries.iter().any(|(p, is_dir)| *is_dir && (p == &target || (fold && p.eq_ignore_ascii_case(&target))))
     })
 }
@@ -562,32 +569,88 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
     }
 }
 
+/// Outcome of a live `/api/fs/list` or `/api/fs/find` call, distinguishing a missing workspace
+/// location (`404 LocationNotFoundError`) and a missing path (`404 FileNotFoundError`) from
+/// untagged `404`s and transient failures.
+pub(crate) enum FsFetch<T> {
+    Ok(T),
+    MissingLocation,
+    MissingPath,
+    Failed,
+}
+
+fn classify_fs_error<T>(err: opencode_kit::wire_error::WireError) -> FsFetch<T> {
+    match err.kind {
+        opencode_kit::wire_error::WireKind::Status { status: 404, ref tag, .. } => {
+            match tag.as_deref() {
+                Some("LocationNotFoundError") => FsFetch::MissingLocation,
+                Some("FileNotFoundError") => FsFetch::MissingPath,
+                _ => FsFetch::Failed,
+            }
+        }
+        _ => FsFetch::Failed,
+    }
+}
+
+/// Lists direct children of `rel_dir` (`""` for workspace root) via `/api/fs/list`, keeping
+/// `404 LocationNotFoundError` and `404 FileNotFoundError` distinct from transient errors.
+pub(crate) async fn fetch_live_dir_status(
+    server: &Server,
+    directory: &str,
+    rel_dir: &str,
+) -> FsFetch<Vec<(String, bool)>> {
+    match opencode_kit::servers::fs::list_entries(server, directory, rel_dir).await {
+        Ok(Some(entries)) => FsFetch::Ok(
+            entries
+                .into_iter()
+                .filter_map(|(raw, is_dir)| {
+                    let p = normalize_path(&raw);
+                    (!p.is_empty()).then_some((p, is_dir))
+                })
+                .collect(),
+        ),
+        Ok(None) => FsFetch::Failed,
+        Err(err) => classify_fs_error(err),
+    }
+}
+
 /// Lists direct children of `rel_dir` (`""` for workspace root) via `/api/fs/list`.
 /// Returns `None` when the server/network request fails or returns an invalid payload,
 /// distinguishing a failed ask from a legitimately empty directory (`Some(vec![])`).
-pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
-    let entries = opencode_kit::servers::fs::list_entries(server, directory, rel_dir).ok()??;
-    Some(
-        entries
-            .into_iter()
-            .filter_map(|(raw, is_dir)| {
-                let p = normalize_path(&raw);
-                (!p.is_empty()).then_some((p, is_dir))
-            })
+pub async fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
+    match fetch_live_dir_status(server, directory, rel_dir).await {
+        FsFetch::Ok(entries) => Some(entries),
+        FsFetch::MissingLocation | FsFetch::MissingPath | FsFetch::Failed => None,
+    }
+}
+
+/// Searches workspace files via `/api/fs/find`, keeping `404 LocationNotFoundError` distinct
+/// from transient failures so callers can avoid futile follow-up `/api/fs/list` probes.
+pub(crate) async fn fetch_live_find_status(
+    server: &Server,
+    directory: &str,
+    query: &str,
+    limit: usize,
+) -> FsFetch<Vec<String>> {
+    let raw = match opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)).await {
+        Ok(raw) => raw,
+        Err(err) => return classify_fs_error(err),
+    };
+    let mut seen = BTreeSet::new();
+    FsFetch::Ok(
+        raw.into_iter()
+            .map(|path| normalize_path(&path))
+            .filter(|norm| !norm.is_empty() && seen.insert(norm.clone()))
             .collect(),
     )
 }
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
-pub fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
-    let Ok(raw) = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    raw.into_iter()
-        .map(|path| normalize_path(&path))
-        .filter(|norm| !norm.is_empty() && seen.insert(norm.clone()))
-        .collect()
+pub async fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
+    match fetch_live_find_status(server, directory, query, limit).await {
+        FsFetch::Ok(paths) => paths,
+        FsFetch::MissingLocation | FsFetch::MissingPath | FsFetch::Failed => Vec::new(),
+    }
 }
 
 /// Builds a `TreeModel` over known files and directories; empty directories keep a placeholder

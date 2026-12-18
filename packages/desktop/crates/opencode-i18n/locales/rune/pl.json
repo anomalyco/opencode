@@ -260,7 +260,7 @@
   "rune.updater.applyFailed": "Nie udało się zainstalować aktualizacji {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Nie udało się sprawdzić dostępności aktualizacji. Spróbuj ponownie później.",
   "rune.web.loading": "Ładowanie…",
-  "rune.web.needsJspi": "Zaktualizuj przeglądarkę, aby korzystać z OpenCode: Chrome lub Edge 137, Firefox 153, Safari 27 lub nowsza. Na urządzeniach iPhone i iPad każda przeglądarka wymaga systemu iOS 27.",
+  "rune.web.needsWasm": "Zaktualizuj przeglądarkę, aby korzystać z OpenCode: Chrome lub Edge 114, Firefox 112, Safari 17.4 lub nowsza. Na urządzeniach iPhone i iPad każda przeglądarka wymaga systemu iOS 17.4.",
   "rune.web.signOut": "Wyloguj",
   "session.markRead": "Oznacz jako przeczytane",
   "session.markUnread": "Oznacz jako nieprzeczytane",

@@ -113,20 +113,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         (rune::Tracked::id(cat), rune::Tracked::version(cat))
     };
     let mention_found_stamp = if children_stamp.is_some_and(|(_, refs)| refs != 0) {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let _paused = rune::tracked::Paused::new();
-        let srv = crate::servers::runtime::active(s);
-        let found = s.kernel.slots.untracked(&crate::mentions::MENTIONS).found_sessions(srv);
-        if found.is_empty() {
-            0
-        } else {
-            let mut h = DefaultHasher::new();
-            found.len().hash(&mut h);
-            for info in found {
-                (info.id.as_str(), &*info.title).hash(&mut h);
-            }
-            h.finish()
-        }
+        cached_mention_found_stamp(s)
     } else {
         0
     };
@@ -335,7 +322,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .shrink()
         .min_h(0.0)
         .w_full()
-        .child(timeline);
+        .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Timeline, timeline));
     // Keep the header first in Tab order and above the independently cached timeline.
     let header_overlay = with_header.then(|| {
         let t = rune::Tracked::untracked(&s.transcripts).get(header_target).filter(|_| !loading);
@@ -428,6 +415,73 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     } else {
         page
     }
+}
+
+/// Bounded UI-thread cache for the untracked digest of `MENTIONS.found_sessions(srv)`, keyed by
+/// `(cell_id, version, srv)`.
+///
+/// `MENTIONS` uses `Slot::new()` (so every mutable borrow goes through `Tracked::deref_mut` and
+/// bumps its version), and `Mentions::by_server`, `ServerMentions::found`, and
+/// `SessionInfo::{id, title}` contain no interior mutability. Keeps the existing `Paused` and
+/// untracked reads (`cell_id`, `version`, and `untracked` record no `Tracked` subscriptions).
+fn cached_mention_found_stamp(s: &App) -> u64 {
+    use std::cell::RefCell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    struct Entry {
+        cell_id: u64,
+        ver: u64,
+        srv: opencode_kit::servers::ServerKey,
+        stamp: u64,
+    }
+
+    const CAP: usize = 4;
+    thread_local! {
+        static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+    }
+
+    let _paused = rune::tracked::Paused::new();
+    let srv = crate::servers::runtime::active(s);
+    let cell_id = s.kernel.slots.cell_id(&crate::mentions::MENTIONS);
+    let ver = s.kernel.slots.version(&crate::mentions::MENTIONS);
+    if let Some(stamp) = CACHE.with_borrow_mut(|entries| {
+        let pos = entries
+            .iter()
+            .rposition(|e| e.cell_id == cell_id && e.ver == ver && e.srv == *srv)?;
+        let stamp = entries[pos].stamp;
+        if pos + 1 < entries.len() {
+            entries[pos..].rotate_left(1);
+        }
+        Some(stamp)
+    }) {
+        return stamp;
+    }
+    let found = s.kernel.slots.untracked(&crate::mentions::MENTIONS).found_sessions(srv);
+    let stamp = if found.is_empty() {
+        0
+    } else {
+        let mut h = DefaultHasher::new();
+        found.len().hash(&mut h);
+        for info in found {
+            (info.id.as_str(), &*info.title).hash(&mut h);
+        }
+        h.finish()
+    };
+    CACHE.with_borrow_mut(|entries| {
+        if let Some(pos) = entries.iter().rposition(|e| e.cell_id == cell_id && e.srv == *srv) {
+            entries[pos].ver = ver;
+            entries[pos].stamp = stamp;
+            if pos + 1 < entries.len() {
+                entries[pos..].rotate_left(1);
+            }
+        } else {
+            if entries.len() >= CAP {
+                entries.remove(0);
+            }
+            entries.push(Entry { cell_id, ver, srv: srv.clone(), stamp });
+        }
+    });
+    stamp
 }
 
 /// Full-width inline Find bar row shown under `narrow-location` in narrow windows so Find works
@@ -571,7 +625,7 @@ const PILL_WAIT: f32 = 0.3;
 
 /// The storybook's stages (`stories.rs`): the open session's timeline and what sits under it,
 /// its header, and its composer with the subagent capsule over it.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn story_session(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     session_body(s, p, id, "session", false)
@@ -584,12 +638,14 @@ pub(crate) fn story_session_with_header(s: &App, p: &Pal) -> El {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "stories"), allow(dead_code))]
 pub(crate) fn story_header(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     header(s, p, s.session(id), s.transcripts.get(id), crate::panels::view::toggle_in_strip(s))
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+#[cfg_attr(all(not(target_arch = "wasm32"), not(feature = "stories")), allow(dead_code))]
 pub(crate) fn story_composer(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return composer_dock(s, p) };
     let pills = if s.session(id).is_some_and(|i| i.parent.is_some()) { Vec::new() } else { pills(s, p, id) };

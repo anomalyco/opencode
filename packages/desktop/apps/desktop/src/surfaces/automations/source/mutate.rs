@@ -78,22 +78,26 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
         results,
         has_results,
         (*s.waker).clone(),
-        move || {
+        Box::pin(async move {
             let res = match op {
                 Operation::Pause => server
                     .pause_automation(&id)
+                    .await
                     .map(|o| o.map(Box::new))
                     .map_err(|e| e.to_string()),
                 Operation::Resume => server
                     .resume_automation(&id)
+                    .await
                     .map(|o| o.map(Box::new))
                     .map_err(|e| e.to_string()),
                 Operation::Run => server
                     .run_automation(&id)
+                    .await
                     .map(|o| o.map(Box::new))
                     .map_err(|e| e.to_string()),
                 Operation::Delete => server
                     .delete_automation(&id)
+                    .await
                     .map(|()| None)
                     .map_err(|e| e.to_string()),
             };
@@ -104,7 +108,7 @@ pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
                 op,
                 res,
             }
-        },
+        }),
     ) {
         s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
     }
@@ -130,6 +134,7 @@ fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operati
         }
         r.time.updated = now_ms;
     }
+    st.note_rows_changed();
     st.delete_modal = DeleteModal::Closed;
 }
 
@@ -153,6 +158,8 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
     let st = s.kernel.slots.get_mut(&AUTOMATIONS);
     st.fixture_mode = true;
     st.servers = servers;
+    st.note_rows_changed();
+    st.clear_entries_cache();
     st.query = Default::default();
     st.selected = None;
     st.show_done = false;

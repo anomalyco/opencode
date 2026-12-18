@@ -49,6 +49,12 @@ pub fn setting(p: &Pal, key: &str, title: &str, description: &str, control: El) 
     setting_at(p, key, title, description, control, true)
 }
 
+/// Like [`setting`], enabling tabular numerals (`tnum`) on the description for live counters.
+pub fn setting_tabular(p: &Pal, key: &str, title: &str, description: &str, control: El) -> El {
+    let about = (!description.is_empty()).then(|| text(description.to_owned()).key(format!("setting-{key}-about")).font(BODY.features("\"tnum\"")).color(p.muted).wrap());
+    setting_row(p, key, title, about, control, true)
+}
+
 /// A row; its control centred on the text, or at its top (`SettingsRow align="start"`). A row
 /// settings search can reveal carries its `data-action` as `setting-<key>`.
 pub fn setting_at(p: &Pal, key: &str, title: &str, description: &str, control: El, centred: bool) -> El {

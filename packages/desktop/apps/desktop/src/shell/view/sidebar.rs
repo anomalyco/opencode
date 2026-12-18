@@ -14,6 +14,8 @@ mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
 pub(crate) mod rows;
+pub(crate) mod section_head;
+pub(crate) mod sections;
 pub(crate) mod selection;
 
 pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
@@ -31,8 +33,8 @@ pub const SIDEBAR_W: f32 = 240.0;
 pub const SIDEBAR_MIN: f32 = 136.0;
 pub const SIDEBAR_MAX: f32 = 640.0;
 /// The sidebar's start and end padding (`--sidebar-inset-start`, `--sidebar-inset-end`).
-pub(super) const INSET_START: f32 = 11.0;
-pub(super) const INSET_END: f32 = 3.0;
+pub(crate) const INSET_START: f32 = 11.0;
+pub(crate) const INSET_END: f32 = 3.0;
 /// The sidebars' shared spring, "smooth" (`panel-motion.ts`).
 pub(super) const SIDEBAR_SPRING: Spring = crate::panels::view::SIDE_SPRING;
 /// Under Reduce Motion a peek fades in place (`0.15s`).
@@ -45,8 +47,9 @@ pub(super) const FADE_FLOOR: f32 = 0.5;
 /// keyboard focus (`titlebar.tsx` SidebarAction, `recently-closed-tabs-menu.tsx`).
 pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, keys: Vec<String>, pressed: bool) -> El {
     let ink = if pressed { p.text } else { p.faint };
-    // `text-[13px] leading-[var(--line-height-compact)]` (no negative tracking), `min-w-0 truncate`.
-    let name = || text(label).font(TextStyle::new(13.0, 440.0).lh(16.0)).color(ink).group_color(p.text).truncate();
+    // `text-[13px] leading-[var(--line-height-compact)]` (no negative tracking), fading out where it doesn't fit.
+    let font = TextStyle::new(13.0, 440.0).lh(16.0);
+    let name = || section_head::fade(text(label).font(font).color(ink).group_color(p.text), font);
     let r = row()
         .key(key)
         .role("button")
@@ -101,19 +104,21 @@ pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, 
 /// from a peek only widens the aside under it.
 pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let switching = s.switching_layout();
+    let sw = opencode_ui::style::settled_software();
     // The aside reaches into the gap before the panel, taking it back with its end margin so the
     // panel keeps its place: scroll thumbs can run past the sidebar's end inside the aside's clip.
     // Snap springs and live resize to whole device pixels so docked tabs stay on `PaintKeep::shift`.
-    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(if switching { GLIDE } else { SIDEBAR_SPRING }).motion_snaps();
+    let aside_spring = if sw { Spring::NONE } else if switching { GLIDE } else { SIDEBAR_SPRING };
+    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(aside_spring).motion_snaps();
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
         lv.dock.cancel();
-        return aside.w(GAP_ROOM).clip_soft(0.0);
+        return aside.w(GAP_ROOM).clip_soft(0.0).a11y_hidden();
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
     let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
     let peek_shown = peek.shown();
-    let reduced = *s.appearance_state.reduced_motion;
+    let reduced = *s.appearance_state.reduced_motion || sw;
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
     // where it is instead.
     let away = !open && !peek.open();
@@ -122,10 +127,14 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Keep the dock's trailing edge on the split, including mid-reversal. A peek instead
     // pins to the window's start and stays there as the dock opens underneath it.
     let start = peek_shown.then_some(if away && !reduced { -surface } else { 0.0 });
-    let slide = match peek {
-        SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
-        _ if peek_shown => Spring::new(PEEK_IN, 0.0),
-        _ => SIDEBAR_SPRING,
+    let slide = if sw {
+        Spring::NONE
+    } else {
+        match peek {
+            SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
+            _ if peek_shown => Spring::new(PEEK_IN, 0.0),
+            _ => SIDEBAR_SPRING,
+        }
     };
     // Docked collapse/expand dims the sidebar into `p.bg_deep` with a leaf scrim instead of
     // animating `sidebar-inner`'s subtree opacity: fractional subtree opacity under `aside`'s
@@ -134,8 +143,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // `p.bg_deep`-backed surface produces the same pixels in the main pass with zero extra passes.
     // A peek is solid from its first frame (fading in place over the panel only under Reduce Motion).
     let (inner_opacity, inner_fade): (f32, rune::Anim) = match () {
-        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, PEEK_FADE.into()),
-        _ if !peek_shown && reduced && !open => (0.0, SIDEBAR_SPRING.into()),
+        _ if peek_shown && reduced => (if away { 0.0 } else { 1.0 }, if sw { INSTANT } else { PEEK_FADE.into() }),
+        _ if !peek_shown && reduced && !open => (0.0, if sw { INSTANT } else { SIDEBAR_SPRING.into() }),
         _ => (1.0, INSTANT),
     };
     let (dim_opacity, dim_fade): (f32, rune::Anim) = if peek_shown || reduced {
@@ -192,11 +201,16 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             inner.a11y_hidden()
         };
     }
-    let aside = dock::width(s, aside, w, open);
+    let mut aside = dock::width(s, aside, w, open);
+    // Wait for closing dock flights and leaving peeks to settle before hiding the landmark.
+    if away && !peek_shown && !docked_flight(s) {
+        aside = aside.a11y_hidden();
+    }
     if open && dragging {
         lv.inner_w.snap(surface);
         inner = inner.live_width(&lv.inner_w);
     }
+    let inner = crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Sidebar, inner);
     if peek_shown {
         // Over the panel, which comes after it; the aside's clip would hide it.
         aside.child(inner.raise())
@@ -206,7 +220,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
 }
 
 /// How far the aside reaches past the sidebar into the gap before the panel (`--shell-inline-inset`).
-const GAP_ROOM: f32 = 8.0;
+pub(crate) const GAP_ROOM: f32 = 8.0;
 
 /// Per-window layout bindings for the docked spring and 1:1 sidebar resize.
 pub(crate) struct SidebarLive {
@@ -309,7 +323,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         ),
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
-        [crate::shell::navigation::list::SCROLL_KEY, "plugin-sidebar-footer-scroll"]
+        [crate::shell::navigation::list::SCROLL_KEY, crate::tabs::sections::SCROLL_KEY, "plugin-sidebar-footer-scroll"]
             .map(|key| opencode_ui::scroller::gutter(key) > 0.0),
     )
 }

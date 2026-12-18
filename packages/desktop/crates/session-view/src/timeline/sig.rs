@@ -186,7 +186,7 @@ fn hash_notice_spec(
             )
                 .hash(h);
         }
-        NoticeKind::Idle
+        NoticeKind::Idle(_)
         | NoticeKind::Moved { .. }
         | NoticeKind::Instructions { .. }
         | NoticeKind::Restart

@@ -227,10 +227,10 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         let (mut bar_key_buf, mut bar_key_owned) = ([0u8; 160], String::new());
         let bar_key = stack_region_key(&mut bar_key_buf, &mut bar_key_owned, prefix, &reg.session_id);
         rune::memo(bar_key, bar_hash, || {
+            let new_id = shown_new.map(|n| n.id.as_str());
             let inner = if side_pane && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, active, focused)
+                super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
             } else {
-                let new_id = shown_new.map(|n| n.id.as_str());
                 let size = (reg.session_id.as_str(), bar_w);
                 tab_bar(
                     host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
@@ -310,6 +310,7 @@ fn compute_bar_hash(
             side.width_holds[pane as usize]
                 .active(session_id, pane_w, entries.len() + live_new.len())
                 .to_bits(),
+            host.panel_end_slots_version(),
         ),
     )
         .hash(&mut h);

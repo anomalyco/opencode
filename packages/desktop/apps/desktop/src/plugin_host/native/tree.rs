@@ -4,8 +4,12 @@
 //! (`FileTree.List`). Rows are 28 tall, a level 22 in; a file's row runs the plugin's `onSelect`,
 //! a folder's opens or shuts, and a secondary click offers the apps that open the path.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rustc_hash::FxHashMap;
 
 use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, method};
 use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
@@ -26,6 +30,44 @@ const ROW_H: f32 = chrome::ROW_H;
 const LIST_ROW_H: f32 = 28.0;
 const MONO_COUNT: rune::TextStyle = rune::TextStyle::new(11.0, 450.0).mono().lh(15.0).features("'tnum' 1");
 
+static NEXT_TREE_HANDLE: AtomicU64 = AtomicU64::new(1);
+
+/// Per-handle filter/closed state for `FileTreeModel.SetFilter` and `FileTreeModel.Close`.
+#[derive(Default)]
+pub struct TreeHandleState {
+    pub owner: String,
+    pub vm: Option<u64>,
+    pub filter: String,
+}
+
+const MAX_LIVE_TREE_HANDLES: usize = 256;
+
+pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
+    let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+    slot.handles
+        .get_mut()
+        .retain(|_, v| v.owner != plugin || (keep_vm.is_some() && v.vm == keep_vm));
+}
+
+pub fn estimated_bytes(app: &App) -> usize {
+    let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES) else { return 0 };
+    let map = slot.handles.borrow();
+    let mut total = map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<TreeHandleState>() + 1);
+    for st in map.values() {
+        total = total.saturating_add(st.owner.capacity()).saturating_add(st.filter.capacity());
+    }
+    total
+}
+
+/// Per-window slot holding `FileTreeModel` handle states (zero `struct App` fields).
+#[derive(Default)]
+pub struct PluginTreeHandles {
+    pub handles: RefCell<FxHashMap<u64, TreeHandleState>>,
+}
+
+/// Kernel slot storing per-handle `FileTreeModel` filter and closed state.
+pub static PLUGIN_TREE_HANDLES: opencode_kernel::Slot<PluginTreeHandles> = opencode_kernel::Slot::new();
+
 /// Backing target of a `FileTreeModel` handle.
 #[derive(Clone)]
 pub(super) enum TreeKind {
@@ -36,7 +78,20 @@ pub(super) enum TreeKind {
 
 /// Builds a `FileTreeModel` JS handle for `kind`.
 pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&str>) -> Val {
-    let obj = ctx.new_object(12);
+    let handle_id = NEXT_TREE_HANDLE.fetch_add(1, Ordering::Relaxed);
+    let (owner_id, vm_id) = vmx_of(ctx)
+        .map(|vmx| (vmx.half.id.to_string(), (vmx.vm.get() != 0).then(|| vmx.vm.get())))
+        .unwrap_or_default();
+    let _ok = with_app("FileTreeModel.new", |app| {
+        let mut map = app.kernel.slots.untracked(&PLUGIN_TREE_HANDLES).handles.borrow_mut();
+        if map.len() < MAX_LIVE_TREE_HANDLES {
+            map.insert(handle_id, TreeHandleState { owner: owner_id, vm: vm_id, filter: String::new() });
+        }
+        Ok(())
+    });
+    let obj = ctx.new_object(14);
+    let hk = ctx.key("handleId");
+    ctx.obj_set(obj, hk, Val::from(handle_id as i64));
     match &kind {
         TreeKind::Workspace { sid } => {
             set_str_field(ctx, obj, "kind", "workspace");
@@ -162,9 +217,35 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         Ok(Val::UNDEFINED)
     });
 
-    for name in ["SetFilter", "Close"] {
-        method(ctx, obj, name, |_, _| Ok(Val::UNDEFINED));
-    }
+    method(ctx, obj, "SetFilter", move |ctx, args| {
+        let query = arg_str(ctx, args, 0).unwrap_or_default();
+        let _ok = with_app("FileTreeModel.SetFilter", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                let slot = s.kernel.slots.get_mut(&PLUGIN_TREE_HANDLES);
+                if let Some(entry) = slot.handles.get_mut().get_mut(&handle_id)
+                    && entry.filter != query
+                {
+                    entry.filter = query;
+                    tx.instant();
+                    crate::plugin_host::bump();
+                }
+            }));
+            Ok(())
+        });
+        Ok(Val::UNDEFINED)
+    });
+    method(ctx, obj, "Close", move |_, _| {
+        let _ok = with_app("FileTreeModel.Close", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                let slot = s.kernel.slots.get_mut(&PLUGIN_TREE_HANDLES);
+                slot.handles.get_mut().remove(&handle_id);
+                tx.instant();
+                crate::plugin_host::bump();
+            }));
+            Ok(())
+        });
+        Ok(Val::UNDEFINED)
+    });
     obj
 }
 
@@ -182,7 +263,20 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let kinds = Rc::new(string_map(a.data("kinds")));
         let selected = a.string("selectedPath").map(str::to_owned);
         let highlighted = a.string("highlightedPath").map(str::to_owned);
-        let filter = a.string("filter").unwrap_or_default().trim().to_owned();
+        let handle_id = a
+            .data("tree")
+            .and_then(|d| d.get("handleId").as_i64())
+            .and_then(|n| u64::try_from(n).ok());
+        let handle_state = handle_id.and_then(|id| {
+            app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES).and_then(|s| s.handles.borrow().get(&id).map(|st| st.filter.clone()))
+        });
+        if handle_id.is_some() && handle_state.is_none() {
+            return Ok(el());
+        }
+        let filter = match a.string("filter") {
+            Some(f) => f.trim().to_owned(),
+            None => handle_state.map_or_else(String::new, |f| f.trim().to_owned()),
+        };
         if handle_field(a, "tree", "kind").as_deref() == Some("custom-diff") {
             let owner = cx::rendering().unwrap_or_default();
             let cid = a
@@ -274,7 +368,7 @@ pub(crate) fn reveal_impl(s: &mut App, sid: &str, path: &str, workspace: bool, t
 
 pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeArgs) -> El {
     if args.workspace {
-        return workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter);
+        return workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter, args.pick);
     }
     if args.filter.is_empty() {
         change_tree(app, p, &args.sid, args.kinds, args.selected, args.pick)
@@ -283,7 +377,8 @@ pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeA
     }
 }
 
-fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str) -> El {
+#[allow(clippy::too_many_arguments)]
+fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<HashMap<String, String>>, selected: Option<String>, filter: &str, pick: Option<crate::files::split::TreePickAttach>) -> El {
     if narrow {
         let project = app.session(sid).map(|s| s.project.clone()).unwrap_or_default();
         let server = app.comment_server_for_session(sid);
@@ -335,15 +430,15 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
         let width_bits = crate::files::view::tree_width_bits("files-tree", sid);
         return rune::memo(
             "files-workspace-tree",
-            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits),
-            || crate::files::view::workspace_tree_view::<App>(p, sid, ws, selected.as_deref(), Some(kinds)),
+            (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), session_view::scroller::device_scale().to_bits(), sid, selected.as_deref(), tree_hash, width_bits, pick.is_some()),
+            || crate::files::view::workspace_tree_view_with_pick::<App>(p, sid, ws, selected.as_deref(), Some(kinds), pick),
         );
     }
     if ws.search.asked() != Some(filter) {
         let (id, q) = (sid.to_owned(), filter.to_owned());
         app.later(Box::new(move |s: &mut App, _: &mut Tx| s.request_file_search(&id, &q)));
     }
-    crate::files::view::filtered_files_view(app, p, sid, selected.as_deref(), filter, Some(kinds))
+    crate::files::view::filtered_files_view_with_pick(app, p, sid, selected.as_deref(), filter, Some(kinds), pick)
 }
 
 /// The change letter of `kind` (`add`, `del`, `mix`) at a row's end.

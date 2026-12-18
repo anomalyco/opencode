@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import {
   buildRetentionQueries,
@@ -270,7 +271,7 @@ describe("inference stat normalization", () => {
   })
 
   test("uses catalog labs in SQL and retains them in aggregate conversion", () => {
-    const catalog = catalogIdentity({
+    const labs = catalogIdentity({
       models: { "meituan/longcat-2.5-preview": {}, "cohere/north-mini-code": {}, "zhipuai/glm-5.3": {} },
       providers: {
         opencode: {
@@ -282,6 +283,7 @@ describe("inference stat normalization", () => {
         },
       },
     })
+    const catalog = { ...labs, zen: ["north-mini-code"] }
     const [query] = buildStatsQueries(
       new Date("2026-09-27"),
       new Date("2026-09-28"),
@@ -449,13 +451,56 @@ describe("inference stat normalization", () => {
     ).toContain("product IN ('go', 'go-plus', 'go-teams')")
   })
 
+  test("applies the public Zen listing before model aliases and Free naming rules", () => {
+    const source = { namespace: "inference", table: "generation", dataset: "zen" }
+    const catalog = { offerings: new Map(), models: new Map(), zen: ["model-a", "model's-id"] }
+    const start = new Date("2026-12-07")
+    const end = new Date("2026-12-21")
+    using db = new Database(":memory:")
+    db.run(`CREATE TABLE requests (product TEXT, payment_source TEXT, model_requested TEXT, model_tier TEXT);
+      INSERT INTO requests VALUES
+        ('standard', 'balance', 'model-a', 'zen'),
+        ('standard', 'balance', 'model''s-id', 'zen'),
+        ('standard', 'balance', 'model-b', 'zen'),
+        ('standard', 'balance', 'model-a-free', 'zen'),
+        ('standard', 'free', 'model-c-free', 'free'),
+        ('go', 'balance', 'model-d', 'go'),
+        ('custom', 'byok', 'model-a', 'free');`)
+
+    // Run the generated source filters without the R2-specific aggregate functions.
+    const admitted = (query: string) => {
+      const filter = query.slice(query.indexOf("WHERE event_type"), query.indexOf("AND __ingest_ts"))
+      return db
+        .query(
+          `SELECT model_requested FROM (
+        SELECT rowid AS position, *, 'generation.completed' AS event_type, 'inference' AS source,
+          '2026-12-07' AS started_at, 1 AS attempts FROM requests
+      ) ${filter} ORDER BY position`,
+        )
+        .values()
+        .flat()
+    }
+    const usage = buildStatsQueries(start, new Date("2026-12-08"), source, catalog)
+    expect(usage).toHaveLength(4)
+    for (const query of usage) expect(admitted(query)).toEqual(["model-a", "model's-id", "model-c-free", "model-d"])
+    const [retention] = buildRetentionQueries(start, end, source, catalog)
+    expect(admitted(retention.query)).toEqual(["model-a", "model's-id", "model-d"])
+    const [missing] = buildRetentionQueries(start, end, source)
+    expect(admitted(missing.query)).toEqual(["model-d"])
+  })
+
   test("admits paid Zen to daily and weekly usage and geography while excluding custom and BYOK", () => {
-    const queries = buildStatsQueries(new Date("2026-12-15T00:00Z"), new Date("2026-12-16T00:00Z"), {
-      namespace: "inference",
-      table: "generation",
-      dataset: "zen",
-      hiddenModels: ["hidden"],
-    })
+    const queries = buildStatsQueries(
+      new Date("2026-12-15T00:00Z"),
+      new Date("2026-12-16T00:00Z"),
+      {
+        namespace: "inference",
+        table: "generation",
+        dataset: "zen",
+        hiddenModels: ["hidden"],
+      },
+      { offerings: new Map(), models: new Map(), zen: ["model-a"] },
+    )
     expect(queries).toHaveLength(4)
     for (const query of queries) {
       expect(query).toContain("OR (product = 'standard' AND payment_source = 'balance')")

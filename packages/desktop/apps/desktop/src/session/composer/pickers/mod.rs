@@ -104,13 +104,10 @@ impl PickerHost for App {
             && (session_view::style::narrow() || (kind == Kind::Agent && self.web_touch_composer()))
     }
     fn picker_model_presets(&self) -> bool {
-        self.settings.model_presets()
-            && !self.narrow()
+        // Narrow windows use the drawer. Empty and free-only catalogs keep the connection flow.
+        !self.narrow()
             && !self.composer_ext.pickers.catalog.models.is_empty()
             && self.composer_ext.pickers.has_paid_provider()
-    }
-    fn picker_presets_single_list(&self) -> bool {
-        self.settings.model_presets_list()
     }
     fn picker_number_hints(&self) -> bool {
         crate::tab_hints::picker_numbers(self)

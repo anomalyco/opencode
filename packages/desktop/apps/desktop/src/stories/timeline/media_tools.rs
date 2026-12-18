@@ -40,13 +40,14 @@ fn picture() -> &'static [u8] {
 fn serve_media(s: &mut App) {
     s.composer_ext.attach.store.markdown.set_fetch(
         Arc::new(|_: &str, path: &str| {
-            if path.ends_with("sunburst.png") {
+            let res = if path.ends_with("sunburst.png") {
                 Ok(picture().to_vec())
             } else {
                 Err("not in the storybook".into())
-            }
+            };
+            Box::pin(async move { res })
         }),
-        Arc::new(|_: &str| Err("offline".into())),
+        Arc::new(|_: &str| Box::pin(async { Err("offline".into()) })),
     );
 }
 

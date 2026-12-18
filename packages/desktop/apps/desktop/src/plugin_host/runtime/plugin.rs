@@ -301,6 +301,15 @@ impl Half {
         self.tier == crate::plugin_host::Tier::Bundled && &*self.id == id
     }
 
+    /// Whether this half is either the bundled built-in plugin `id` or an explicit user-trusted
+    /// `plugins-override/<id>` replacement.
+    pub fn is_builtin_or_override(&self, id: &str) -> bool {
+        matches!(
+            self.tier,
+            crate::plugin_host::Tier::Bundled | crate::plugin_host::Tier::Override
+        ) && &*self.id == id
+    }
+
     /// Whether this half is permitted to use `cap` (fail-closed default-deny on `User`/`Package`).
     #[inline]
     pub fn allows(&self, cap: Capability) -> bool {

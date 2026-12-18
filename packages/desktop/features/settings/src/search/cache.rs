@@ -13,7 +13,6 @@ use opencode_ui::keymap::overrides;
 
 use super::{Entry, SHOWN, build_index, category, fuzzy, normalize, normalize_into};
 use crate::host::{PluginPageMeta, PluginSearchItem, SettingsHost};
-use crate::new_navigation::NavMode;
 use crate::pages::servers::inventory::{self, Server};
 
 /// One [`Entry`] paired with its pre-normalized search strings so ranking never re-normalizes
@@ -99,7 +98,6 @@ fn compute_stamp(s: &dyn SettingsHost) -> (IndexStamp, IndexInputs) {
     let overrides_ver = overrides::version();
     let cfg = s.settings();
     let settings_bits = u8::from(cfg.model_roles())
-        | (u8::from(cfg.new_navigation.mode != NavMode::Tabs) << 3)
         | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4);
 
     let mut vh = DefaultHasher::new();

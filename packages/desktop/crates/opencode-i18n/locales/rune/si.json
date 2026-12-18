@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "{{version}} යාවත්කාලීනය ස්ථාපනය කිරීමට නොහැකි විය ({{why}}).",
   "rune.updater.checkFailed": "යාවත්කාලීන පරීක්ෂා කිරීමට නොහැකි විය. පසුව නැවත උත්සාහ කරන්න.",
   "rune.web.loading": "පූරණය වෙමින්…",
-  "rune.web.needsJspi": "OpenCode භාවිතා කිරීමට ඔබගේ බ්‍රවුසරය යාවත්කාලීන කරන්න: Chrome හෝ Edge 137, Firefox 153, Safari 27 හෝ නවතම. iPhone සහ iPad මත සෑම බ්‍රවුසරයකටම iOS 27 අවශ්‍ය වේ.",
+  "rune.web.needsWasm": "OpenCode භාවිතා කිරීමට ඔබගේ බ්‍රවුසරය යාවත්කාලීන කරන්න: Chrome හෝ Edge 114, Firefox 112, Safari 17.4 හෝ නවතම. iPhone සහ iPad මත සෑම බ්‍රවුසරයකටම iOS 17.4 අවශ්‍ය වේ.",
   "rune.web.signOut": "වරන්න",
   "session.markRead": "කියවූ ලෙස සලකුණු කරන්න",
   "session.markUnread": "නොකියවූ ලෙස සලකුණු කරන්න",

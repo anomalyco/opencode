@@ -121,7 +121,7 @@ enum Flow {
     /// Sleep up to this duration for socket, command, or deadline wake.
     Wait(Option<std::time::Duration>),
     /// The worker ends with this status (`None`: a shutdown, nothing to say).
-    End(Option<SessionStatus>),
+    End(Option<(SessionStatus, bool)>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,7 +137,7 @@ pub(crate) fn run_persistent_worker(
     waker: Waker,
 ) {
     let id = attachment_id();
-    let (snapshot, url) = match fetch(&server, &pty_id, &id, observer) {
+    let (snapshot, url) = match opencode_kit::async_task::block_on_fast(fetch(&server, &pty_id, &id, observer)) {
         Ok(start) => start,
         Err(status) => return finish(&shared, &waker, status),
     };
@@ -152,7 +152,7 @@ pub(crate) fn run_persistent_worker(
     let Ok(mut ws) = wait.watch(ws) else {
         return finish(&shared, &waker, failed(Failure::Failed));
     };
-    finish(&shared, &waker, SessionStatus::Connected);
+    finish(&shared, &waker, (SessionStatus::Connected, false));
     let end = loop {
         // Asleep in the kernel until the socket has data (or room, while a frame waits to go
         // out), a command or a read of the snapshot wakes it, or a deadline passes.
@@ -273,10 +273,10 @@ fn connect(url: &str) -> tungstenite::Result<Socket> {
 
 /// The server's snapshot of the terminal and the address to attach at (a one-use ticket in it),
 /// or how the attachment ends before it starts.
-fn fetch(server: &Server, pty_id: &str, id: &str, observer: bool) -> Result<(PersistentPtySnapshot, String), SessionStatus> {
-    let snapshot = server.terminal_snapshot(pty_id).map_err(|e| gone(&e))?;
+async fn fetch(server: &Server, pty_id: &str, id: &str, observer: bool) -> Result<(PersistentPtySnapshot, String), (SessionStatus, bool)> {
+    let snapshot = server.terminal_snapshot(pty_id).await.map_err(|e| gone(&e))?;
     let from = if replays_all(&snapshot) { 0 } else { snapshot.info.tail };
-    let url = server.terminal_connect_url(pty_id, from, id, observer).map_err(|e| gone(&e))?;
+    let url = server.terminal_connect_url(pty_id, from, id, observer).await.map_err(|e| gone(&e))?;
     Ok((snapshot, url))
 }
 
@@ -641,8 +641,8 @@ impl<'a> Worker<'a> {
                 let code = *code;
                 self.screen.last(self.shared, self.waker);
                 #[cfg(target_arch = "wasm32")]
-                if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
-                return Flow::End(Some(SessionStatus::Exited { code }));
+                if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some((SessionStatus::Failed(err.into()), false))); }
+                return Flow::End(Some((SessionStatus::Exited { code }, false)));
             }
         }
 
@@ -680,7 +680,7 @@ impl<'a> Worker<'a> {
             .map(|at| at.saturating_duration_since(Instant::now()))
         };
         #[cfg(target_arch = "wasm32")]
-        if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
+        if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some((SessionStatus::Failed(err.into()), false))); }
         Flow::Wait(timeout)
     }
 
@@ -750,15 +750,13 @@ fn message(msg: &Value, id: &str) -> Option<Event> {
     })
 }
 
-fn failed(failure: Failure) -> SessionStatus {
-    SessionStatus::Failed(
-        match failure {
-            Failure::Disconnected => DISCONNECTED,
-            Failure::Failed => CONNECTION_FAILED,
-            Failure::Outdated => OUTDATED,
-        }
-        .into(),
-    )
+fn failed(failure: Failure) -> (SessionStatus, bool) {
+    let msg = match failure {
+        Failure::Disconnected => DISCONNECTED,
+        Failure::Failed => CONNECTION_FAILED,
+        Failure::Outdated => OUTDATED,
+    };
+    (SessionStatus::Failed(msg.into()), failure.is_retryable())
 }
 
 /// A frame for the server: the pane's size alone takes control; with `data`, it types.
@@ -778,15 +776,15 @@ fn size_of(v: &Value) -> Option<Size> {
     Some((dim("cols")?, dim("rows")?))
 }
 
-fn gone(err: &opencode_kit::wire_error::WireError) -> SessionStatus {
+fn gone(err: &opencode_kit::wire_error::WireError) -> (SessionStatus, bool) {
     if err.status() == Some(404) {
-        SessionStatus::Exited { code: None }
+        (SessionStatus::Exited { code: None }, false)
     } else {
         failed(Failure::Failed)
     }
 }
 
-fn finish(shared: &SharedState, waker: &Waker, status: SessionStatus) {
-    shared.set_status(status);
+fn finish(shared: &SharedState, waker: &Waker, (status, retryable): (SessionStatus, bool)) {
+    shared.set_status_with_retryable(status, retryable);
     waker();
 }

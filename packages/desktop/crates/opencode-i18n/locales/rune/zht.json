@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "無法安裝更新 {{version}}（{{why}}）。",
   "rune.updater.checkFailed": "無法檢查更新。請稍後再試。",
   "rune.web.loading": "載入中…",
-  "rune.web.needsJspi": "請更新瀏覽器以使用 OpenCode：Chrome 或 Edge 137、Firefox 153、Safari 27 或更新版本。在 iPhone 和 iPad 上，所有瀏覽器皆須 iOS 27。",
+  "rune.web.needsWasm": "請更新瀏覽器以使用 OpenCode：Chrome 或 Edge 114、Firefox 112、Safari 17.4 或更新版本。在 iPhone 和 iPad 上，所有瀏覽器皆須 iOS 17.4。",
   "rune.web.signOut": "登出",
   "session.markRead": "標示為已讀",
   "session.markUnread": "標示為未讀",

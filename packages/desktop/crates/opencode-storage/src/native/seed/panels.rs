@@ -11,8 +11,9 @@ use std::collections::{HashMap, HashSet};
 
 use opencode_kit::servers::{Route, TabKey};
 use opencode_servers::tabs::Tab;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use super::json;
 use super::server::{
     VALID_GROUP_COLORS, arr_slice, clean_bool_map, clean_group_list, clean_nonempty_str_array,
     copy_enum_str, nonempty_str, obj_entries, scrub_server_key,
@@ -44,7 +45,7 @@ pub(super) fn slim_layout(raw_layout: Option<&Value>, sidebar_open: Option<bool>
         .filter(|n| n.is_finite() && *n > 0.0)
     {
         // Preserved untouched per `features/restore/src/persist.rs:252` (vertical strip uses `tabsSidebarWidth`).
-        sidebar.insert("width".into(), json!(w));
+        sidebar.insert("width".into(), Value::from(w));
     }
     out.insert("sidebar".into(), Value::Object(sidebar));
 
@@ -52,14 +53,17 @@ pub(super) fn slim_layout(raw_layout: Option<&Value>, sidebar_open: Option<bool>
         .and_then(|l| l.get("tabsSidebarWidth")?.as_f64())
         .filter(|n| n.is_finite() && *n > 0.0)
     {
-        out.insert("tabsSidebarWidth".into(), json!(w.clamp(136.0, 640.0)));
+        out.insert("tabsSidebarWidth".into(), Value::from(w.clamp(136.0, 640.0)));
     }
 
     if let Some(sel) = raw_layout.and_then(|l| l.get("home")?.get("selection")?.as_object()) {
         let srv = sel.get("server").and_then(Value::as_str).and_then(scrub_server_key);
         let dir = sel.get("directory").and_then(nonempty_str);
         if srv.is_some() || dir.is_some() {
-            out.insert("home".into(), json!({ "selection": { "server": srv, "directory": dir } }));
+            out.insert(
+                "home".into(),
+                json::pair("selection", json::obj(&mut [("server", Value::from(srv)), ("directory", Value::from(dir))])),
+            );
         }
     }
 
@@ -179,13 +183,13 @@ pub(super) fn build_window_side_json(
             .filter_map(|(raw_k, pval)| {
                 let conv = key_map.get(raw_k)?;
                 let p = pval.as_str().filter(|p| matches!(*p, "side" | "split" | "bottom"))?;
-                Some((conv.clone(), json!(p)))
+                Some((conv.clone(), Value::from(p)))
             })
             .collect();
 
         let selected_out: Map<String, Value> = obj_entries(st_obj.and_then(|o| o.get("selected")))
             .filter(|(pane_name, _)| matches!(pane_name.as_str(), "side" | "split" | "bottom"))
-            .filter_map(|(pane_name, raw_k)| Some((pane_name.clone(), json!(key_map.get(raw_k.as_str()?)?))))
+            .filter_map(|(pane_name, raw_k)| Some((pane_name.clone(), Value::from(key_map.get(raw_k.as_str()?)?.as_str()))))
             .collect();
 
         let active = st_obj
@@ -204,15 +208,15 @@ pub(super) fn build_window_side_json(
                     .and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)))
                     .unwrap_or(0);
                 // Omit opaque plugin `data` to avoid injecting incompatible payloads.
-                Some(json!({
-                    "key": conv_k,
-                    "title": title,
-                    "iconName": cm.get("icon").and_then(Value::as_str),
-                    "file": cm.get("file").and_then(Value::as_str),
-                    "detail": cm.get("detail").and_then(Value::as_str),
-                    "data": Value::Null,
-                    "closedMs": closed_ms,
-                }))
+                Some(json::obj(&mut [
+                    ("key", Value::String(conv_k)),
+                    ("title", Value::from(title)),
+                    ("iconName", Value::from(cm.get("icon").and_then(Value::as_str))),
+                    ("file", Value::from(cm.get("file").and_then(Value::as_str))),
+                    ("detail", Value::from(cm.get("detail").and_then(Value::as_str))),
+                    ("data", Value::Null),
+                    ("closedMs", Value::from(closed_ms)),
+                ]))
             })
             .collect();
 
@@ -238,23 +242,29 @@ pub(super) fn build_window_side_json(
         }
         sessions.insert(
             sess.session_id.clone(),
-            json!({
-                "open": open,
-                "bottomOpen": bottom_open,
-                "tabState": {
-                    "tabs": {
-                        "active": active,
-                        "all": all,
-                        "panes": panes_out,
-                        "selected": selected_out,
-                    },
-                    "preview": Value::Null,
-                },
-                "closed": closed_out,
-                "sessionWidth": session_width,
-                "splitRatio": split_ratio,
-                "bottomHeight": bottom_height,
-            }),
+            json::obj(&mut [
+                ("open", Value::Bool(open)),
+                ("bottomOpen", Value::Bool(bottom_open)),
+                (
+                    "tabState",
+                    json::obj(&mut [
+                        (
+                            "tabs",
+                            json::obj(&mut [
+                                ("active", Value::from(active)),
+                                ("all", json::str_array(&all)),
+                                ("panes", Value::Object(panes_out)),
+                                ("selected", Value::Object(selected_out)),
+                            ]),
+                        ),
+                        ("preview", Value::Null),
+                    ]),
+                ),
+                ("closed", Value::Array(closed_out)),
+                ("sessionWidth", Value::from(session_width)),
+                ("splitRatio", Value::from(split_ratio)),
+                ("bottomHeight", Value::from(bottom_height)),
+            ]),
         );
     }
 
@@ -290,7 +300,7 @@ pub(super) fn sanitize_tabs_groups(raw: &str, dropped_tab_keys: &HashSet<String>
             let om = ov.as_object()?;
             let mut clean = Map::new();
             if let Some(name) = om.get("name").and_then(Value::as_str) {
-                clean.insert("name".into(), json!(name));
+                clean.insert("name".into(), Value::from(name));
             }
             copy_enum_str(om, &mut clean, "color", VALID_GROUP_COLORS);
             (!clean.is_empty()).then(|| (k.clone(), Value::Object(clean)))
@@ -300,22 +310,22 @@ pub(super) fn sanitize_tabs_groups(raw: &str, dropped_tab_keys: &HashSet<String>
     let manual_assignments: Map<String, Value> = obj_entries(obj.get("manualAssignments"))
         .take(2000)
         .filter(|(tk, _)| !dropped_tab_keys.contains(tk.as_str()))
-        .filter_map(|(tk, gid)| Some((tk.clone(), json!(nonempty_str(gid)?))))
+        .filter_map(|(tk, gid)| Some((tk.clone(), Value::from(nonempty_str(gid)?))))
         .collect();
     let colors: Map<String, Value> = obj_entries(obj.get("colors"))
         .take(256)
-        .filter_map(|(k, c)| Some((k.clone(), json!(c.as_str().filter(|x| VALID_GROUP_COLORS.contains(x))?))))
+        .filter_map(|(k, c)| Some((k.clone(), Value::from(c.as_str().filter(|x| VALID_GROUP_COLORS.contains(x))?))))
         .collect();
     Some(
-        json!({
-            "mode": mode,
-            "groupOrder": group_order,
-            "collapsed": collapsed,
-            "overrides": overrides,
-            "manualGroups": manual_groups,
-            "manualAssignments": manual_assignments,
-            "colors": colors,
-        })
+        json::obj(&mut [
+            ("mode", Value::from(mode)),
+            ("groupOrder", Value::Array(group_order)),
+            ("collapsed", Value::Object(collapsed)),
+            ("overrides", Value::Object(overrides)),
+            ("manualGroups", Value::Array(manual_groups)),
+            ("manualAssignments", Value::Object(manual_assignments)),
+            ("colors", Value::Object(colors)),
+        ])
         .to_string(),
     )
 }
@@ -331,7 +341,7 @@ pub(super) fn canonicalize_tab_server(raw_tab: &mut Value) -> Option<(String, St
         return None;
     }
     let old_tk = Tab::from_json(&Value::Object(obj.clone())).map(|t| t.key().encode());
-    obj.insert("server".into(), json!(new_srv));
+    obj.insert("server".into(), Value::String(new_srv));
     let new_tk = Tab::from_json(&Value::Object(obj.clone())).map(|t| t.key().encode());
     old_tk.zip(new_tk).filter(|(a, b)| a != b)
 }
@@ -349,7 +359,7 @@ pub(super) fn normalize_draft_tab_id(raw_tab: &mut Value) -> Option<(String, Str
         return None;
     }
     let new_id = format!("draft_{old_id}");
-    obj.insert("draftID".into(), json!(new_id));
+    obj.insert("draftID".into(), Value::from(new_id.as_str()));
     Some((format!("draft:{old_id}"), format!("draft:{new_id}")))
 }
 
@@ -377,7 +387,7 @@ pub(super) fn remap_tabs_recent(raw: &str, renames: &HashMap<String, String>) ->
     };
     let mut changed = false;
     if let Some(k) = map.get("key").and_then(Value::as_str).and_then(|k| renames.get(k)).cloned() {
-        map.insert("key".into(), json!(k));
+        map.insert("key".into(), Value::String(k));
         changed = true;
     }
     if let Some(target) = map.get_mut("target").and_then(Value::as_object_mut)
@@ -385,7 +395,7 @@ pub(super) fn remap_tabs_recent(raw: &str, renames: &HashMap<String, String>) ->
         && let Some(clean) = scrub_server_key(srv)
         && clean != srv
     {
-        target.insert("server".into(), json!(clean));
+        target.insert("server".into(), Value::String(clean));
         changed = true;
     }
     if changed { Value::Object(map).to_string() } else { raw.to_owned() }
@@ -395,7 +405,7 @@ pub(super) fn remap_tabs_recent(raw: &str, renames: &HashMap<String, String>) ->
 pub(super) fn sanitize_tabs_auto_groups(raw: &str) -> Option<String> {
     let v = serde_json::from_str::<Value>(raw).ok()?;
     let clean = clean_bool_map(v.get("collapsed")?.as_object()?, 512);
-    (!clean.is_empty()).then(|| json!({ "collapsed": clean }).to_string())
+    (!clean.is_empty()).then(|| json::pair("collapsed", Value::Object(clean)).to_string())
 }
 
 /// Resolves a window's normalized `lastActiveUrl` JSON string:
@@ -412,13 +422,13 @@ pub(super) fn resolve_last_active_url(
     key_renames: &HashMap<String, String>,
 ) -> Option<String> {
     if let Some(href) = leveldb_route.and_then(|raw| normalize_route(raw, surviving_tabs, key_renames)) {
-        return Some(json!(href).to_string());
+        return Some(Value::String(href).to_string());
     }
     if let Some(raw_json) = stored_url_json
         && let Ok(Value::String(raw)) = serde_json::from_str::<Value>(raw_json)
         && let Some(href) = normalize_route(&raw, surviving_tabs, key_renames)
     {
-        return Some(json!(href).to_string());
+        return Some(Value::String(href).to_string());
     }
     let recent_key = serde_json::from_str::<Value>(tabs_recent_json?)
         .ok()?
@@ -432,7 +442,7 @@ pub(super) fn resolve_last_active_url(
         TabKey::Session { server, session_id } => Route::Session { server, session_id }.href(),
         TabKey::Draft(id) => Route::Draft(id).href(),
     };
-    Some(json!(href).to_string())
+    Some(Value::String(href).to_string())
 }
 
 /// Parses and validates an Electron route string, stripping any `#fragment` and verifying that

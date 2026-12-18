@@ -470,14 +470,14 @@ fn markdown_view_inner<S: TimelineHost>(
                         .then(|| crate::genui::column_frame_key_for(s, Some(session)))
                         .flatten(),
                 );
-                crate::style::markdown_styled_wrap_scanned::<S, _>(
+                crate::style::markdown_styled_wrap_scanned::<S>(
                     p,
                     body,
                     eff_fade,
                     streaming,
                     animate,
                     style,
-                    highlights,
+                    &highlights,
                     crate::copied::shared(s),
                     &get_msg_rc,
                     || {

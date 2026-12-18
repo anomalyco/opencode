@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Nu s-a putut instala actualizarea {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Nu s-au putut verifica actualizările. Încearcă din nou mai târziu.",
   "rune.web.loading": "Se încarcă…",
-  "rune.web.needsJspi": "Actualizează browserul pentru a folosi OpenCode: Chrome sau Edge 137, Firefox 153, Safari 27 sau mai nou. Pe iPhone și iPad, fiecare browser necesită iOS 27.",
+  "rune.web.needsWasm": "Actualizează browserul pentru a folosi OpenCode: Chrome sau Edge 114, Firefox 112, Safari 17.4 sau mai nou. Pe iPhone și iPad, fiecare browser necesită iOS 17.4.",
   "rune.web.signOut": "Deconectează-te",
   "session.markRead": "Marchează ca citit",
   "session.markUnread": "Marchează ca necitit",

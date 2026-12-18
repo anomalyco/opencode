@@ -15886,6 +15886,20 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "name": "quiet",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "When true, cancel without queuing a cancellation notice because the caller reports it itself."
           }
         ],
         "security": [],
@@ -15914,7 +15928,7 @@
             }
           }
         },
-        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. Experimental: may change without compatibility guarantees.",
+        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. With quiet=true, no cancellation notice is queued because the caller reports it itself. Experimental: may change without compatibility guarantees.",
         "summary": "Cancel background job"
       }
     },

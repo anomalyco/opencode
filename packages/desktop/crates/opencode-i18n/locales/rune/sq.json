@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Nuk mund të instalohej përditësimi {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Nuk mund të kontrollohej për përditësime. Provo përsëri më vonë.",
   "rune.web.loading": "Po ngarkohet…",
-  "rune.web.needsJspi": "Përditësoni shfletuesin për të përdorur OpenCode: Chrome ose Edge 137, Firefox 153, Safari 27 ose më i ri. Në iPhone dhe iPad çdo shfletues kërkon iOS 27.",
+  "rune.web.needsWasm": "Përditësoni shfletuesin për të përdorur OpenCode: Chrome ose Edge 114, Firefox 112, Safari 17.4 ose më i ri. Në iPhone dhe iPad çdo shfletues kërkon iOS 17.4.",
   "rune.web.signOut": "Dil",
   "session.markRead": "Shëno si të lexuar",
   "session.markUnread": "Shëno si të palexuar",

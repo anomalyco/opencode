@@ -188,7 +188,7 @@ pub(crate) fn entries_in<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if user_shells.echoes(n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -208,7 +208,7 @@ pub(crate) fn entries_for<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -333,12 +333,14 @@ fn timeline_inner<S: TimelineHost>(
     marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
+    let sticky_fade = top > 0.0 && header.is_none() && pose::has_sticky_disclosure(s, id);
     chrome::record_scroll_facts(
         &marks,
         chrome::ScrollFactsInput {
             sticky,
             top,
             has_inline_header: header.is_some(),
+            sticky_fade,
             t_eager: t.map(|_| eager),
             nested,
             more_above,
@@ -354,7 +356,7 @@ fn timeline_inner<S: TimelineHost>(
     // gated to native builds to avoid drawing a click caret on Web for pointer users.
     let native_assistive = s.assistive() && cfg!(not(target_arch = "wasm32"));
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(fade_floor, native_assistive)
+        chrome::timeline_stack_base(p, fade_floor, native_assistive)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)
@@ -597,7 +599,7 @@ fn timeline_inner<S: TimelineHost>(
         }
     }
     let near_id = session_id;
-    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
+    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, sticky_fade, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {
             s.on_timeline_near_top(&near_id, near)

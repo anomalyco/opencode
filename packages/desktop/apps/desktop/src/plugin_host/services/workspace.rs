@@ -1,6 +1,8 @@
 //! Desktop `Workspace` service parity (`1.14`): workspace-confined atomic writes, directory
 //! listing, stat, file search, native file/folder pickers, and workspace-confined file watching.
 
+pub(super) mod remote_fs;
+
 use std::path::Path;
 use std::rc::Rc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -378,7 +380,7 @@ fn resolve_write_target(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool) -> Result<(), String> {
+pub(super) fn write_confined_atomic(root: &str, path: &str, bytes: &[u8], create_dirs: bool) -> Result<(), String> {
     use std::io::Write as _;
     opencode_plugin_runtime::watcher::validate_raw_path(path.trim(), true)?;
     let (canon_root, initial_target) = opencode_plugin_runtime::watcher::confine_parent(root, path, true)
@@ -493,18 +495,18 @@ fn cmp_ascii_icase(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn list_dir(rel: String, done: TypedCompleter<Vec<spec::DirEntry>>) {
+    let done = if resolve_local_workspace_root().is_err() {
+        match remote_fs::try_list_dir(&rel, done) { Ok(()) => return, Err(d) => d }
+    } else { done };
     #[cfg(not(target_arch = "wasm32"))]
     let work = move |root: String| list_dir_confined(&root, &rel);
     #[cfg(target_arch = "wasm32")]
-    let work = move |_: String| {
-        let _ = rel;
-        Vec::new()
-    };
+    let work = move |_: String| { let _ = rel; Vec::new() };
     run_confined(done, Vec::new, work);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
+pub(super) fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
     let Ok((canon_root, target)) = opencode_plugin_runtime::watcher::confine_path(root, rel, false)
     else {
         return Vec::new();
@@ -546,6 +548,9 @@ fn list_dir_confined(root: &str, rel: &str) -> Vec<spec::DirEntry> {
 }
 
 fn stat_path(path: String, done: TypedCompleter<spec::StatResult>) {
+    let done = if resolve_local_workspace_root().is_err() {
+        match remote_fs::try_stat(&path, done) { Ok(()) => return, Err(d) => d }
+    } else { done };
     #[cfg(not(target_arch = "wasm32"))]
     let work = move |root: String| stat_confined(&root, &path);
     #[cfg(target_arch = "wasm32")]
@@ -587,7 +592,7 @@ fn mtime_ms(meta: &std::fs::Metadata) -> f64 {
 }
 
 /// Server file search distinguishing HTTP failure (`None`) from legitimate 0 matches (`Some([])`).
-fn try_live_find(
+async fn try_live_find(
     server: &opencode_kit::client::Server,
     directory: &str,
     query: &str,
@@ -598,7 +603,7 @@ fn try_live_find(
         opencode_search::query::percent_encode(directory),
         opencode_search::query::percent_encode(query)
     );
-    let v = server.get(&url).ok()?;
+    let v = server.get(&url).await.ok()?;
     let arr = v["data"].as_array().or_else(|| v.as_array())?;
     let mut seen = std::collections::HashSet::with_capacity(arr.len());
     let mut out = Vec::with_capacity(arr.len());
@@ -645,8 +650,9 @@ fn search_files(query: String, opts: spec::SearchFilesOptions, done: TypedComple
         let Some(done) = done.take() else { return };
         let fallback_root = local_root.clone();
         let query_live = query.clone();
-        app.job(move |srv| {
-            let found = try_live_find(srv, &server_dir, &query_live, limit)
+        app.job_async(move |srv| async move {
+            let found = try_live_find(&srv, &server_dir, &query_live, limit)
+                .await
                 .unwrap_or_else(|| search_local_or_empty(fallback_root.as_deref(), &query_live, limit));
             done.resolve(found);
             Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply

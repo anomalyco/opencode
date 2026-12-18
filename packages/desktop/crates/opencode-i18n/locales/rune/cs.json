@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Aktualizaci {{version}} se nepodařilo nainstalovat ({{why}}).",
   "rune.updater.checkFailed": "Nepodařilo se zkontrolovat aktualizace. Zkuste to znovu později.",
   "rune.web.loading": "Načítání…",
-  "rune.web.needsJspi": "Pro použití OpenCode aktualizujte prohlížeč: Chrome nebo Edge 137, Firefox 153, Safari 27 nebo novější. Na zařízeních iPhone a iPad vyžaduje každý prohlížeč iOS 27.",
+  "rune.web.needsWasm": "Pro použití OpenCode aktualizujte prohlížeč: Chrome nebo Edge 114, Firefox 112, Safari 17.4 nebo novější. Na zařízeních iPhone a iPad vyžaduje každý prohlížeč iOS 17.4.",
   "rune.web.signOut": "Odhlásit",
   "session.markRead": "Označit jako přečtené",
   "session.markUnread": "Označit jako nepřečtené",

@@ -298,6 +298,8 @@ pub struct SideState {
     pub(crate) bottom_drag_h: Cell<Option<f32>>,
     /// One side panel open state shared across sessions while `sharedSidePanel` is on (#64950).
     pub shared_open: Option<bool>,
+    /// Last completed chat divider drag in this window, used until a session has its own size.
+    pub(crate) default_session_width: Option<f32>,
     /// Sessions that mounted the side region while `shared_open` was true (transient, for smooth close).
     pub shared_mounted: HashSet<String>,
     pub sessions: HashMap<String, SessionSideState>,
@@ -461,6 +463,7 @@ impl Default for SideState {
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),
             shared_open: None,
+            default_session_width: None,
             shared_mounted: HashSet::new(),
             sessions: HashMap::new(),
             closed_order: Vec::new(),

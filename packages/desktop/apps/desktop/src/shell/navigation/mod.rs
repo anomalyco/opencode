@@ -1,19 +1,17 @@
-//! Navigation runtime, manual groups, migration, Row layout editor, Sessions
+//! Navigation runtime, migration, Row layout editor, Sessions
 //! list, Customize menu, and Tabs integration (`packages/app/src/shell/navigation/*`,
 //! `opencode#67793`, `opencode#67795`).
 
 pub mod archive;
 pub mod customize;
 pub mod drafts;
-pub mod groups;
 pub mod hide;
 pub mod layout_editor;
 pub mod list;
 pub mod model;
-mod rename;
 pub(crate) mod pin_drag;
-mod row;
-mod row_actions;
+pub(crate) mod row;
+pub(crate) mod row_actions;
 pub mod source;
 pub(crate) mod subagents;
 pub mod tabs;
@@ -23,11 +21,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use opencode_feature_settings::row_layout::RowLayout;
-use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::SharedStr;
 use opencode_kit::servers::ServerKey;
 
 use crate::App;
+pub(crate) use row_actions::{EYE_OFF, apply_hide, hide_menu};
 
 pub(crate) static NEW_NAV: Slot<NavState> = Slot::new();
 
@@ -52,6 +51,7 @@ struct NavInputStamp {
     project_closed: CellVer,
     new_nav: CellVer,
     pins: CellVer,
+    sections: CellVer,
     restore: CellVer,
     permission_sent: CellVer,
     menus: CellVer,
@@ -68,12 +68,13 @@ struct NavInputStamp {
     prefs_gen: u64,
     heard: u64,
     unread_gen: u64,
+    owners_ver: u64,
     now_min: i64,
     locale: &'static str,
 }
 
 #[derive(PartialEq, Eq)]
-struct NavCacheStamp {
+pub(crate) struct NavCacheStamp {
     rest: NavInputStamp,
     route: CellVer,
     settings_open: bool,
@@ -116,6 +117,7 @@ pub(crate) struct ReplyPruneStamp {
     project_sandboxes_ver: u64,
     prefs_gen: u64,
     unread_gen: u64,
+    owners_ver: u64,
     menus_unread_gen: u64,
 }
 
@@ -138,16 +140,31 @@ pub(crate) enum DeferredFocus {
 
 #[derive(Default)]
 pub struct NavState {
-    pub groups: groups::Store,
     pub collapsed: model::Shared<HashSet<String>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
-    pub(crate) last_auto_archive: std::cell::Cell<Option<f64>>,
     pub(crate) reply_prune_stamp: std::cell::Cell<Option<ReplyPruneStamp>>,
-    pub(crate) rename_arm_deadline: std::cell::Cell<Option<rune::time::Instant>>,
     pub(crate) session_cache: std::cell::RefCell<source::SessionCache>,
     pub(crate) deferred_focus: std::cell::RefCell<DeferredFocus>,
     view_cache: std::cell::RefCell<Option<NavCached>>,
+}
+
+/// Canonical session key used across navigation: `"<server>\0<session_id>"`.
+pub fn nav_key(server: &ServerKey, session_id: &str) -> String {
+    let mut key = String::with_capacity(server.as_str().len() + 1 + session_id.len());
+    nav_key_in(&mut key, server, session_id);
+    key
+}
+
+/// Writes [`nav_key`] into `buf` (reusing its capacity) and borrows it, so hot lookups that
+/// only read the key allocate once per pass instead of once per probe.
+#[inline]
+pub fn nav_key_in<'a>(buf: &'a mut String, server: &ServerKey, session_id: &str) -> &'a str {
+    buf.clear();
+    buf.push_str(server.as_str());
+    buf.push('\0');
+    buf.push_str(session_id);
+    buf
 }
 
 pub(crate) fn state(s: &App) -> &NavState {
@@ -156,38 +173,6 @@ pub(crate) fn state(s: &App) -> &NavState {
 
 pub(crate) fn state_mut(s: &mut App) -> &mut NavState {
     s.kernel.slots.get_mut(&NEW_NAV)
-}
-
-#[cfg(feature = "perf-monitor")]
-fn groups_doc_bytes(doc: &groups::GroupsDoc) -> usize {
-    let mut total = doc
-        .groups
-        .capacity()
-        .saturating_mul(size_of::<groups::NavGroup>())
-        .saturating_add(
-            doc.membership
-                .capacity()
-                .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
-        )
-        .saturating_add(doc.order.capacity().saturating_mul(size_of::<String>()));
-    for g in &doc.groups {
-        total = total.saturating_add(g.id.capacity()).saturating_add(g.name.capacity());
-    }
-    for (k, v) in &doc.membership {
-        total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
-    }
-    for id in &doc.order {
-        total = total.saturating_add(id.capacity());
-    }
-    total
-}
-
-#[cfg(feature = "perf-monitor")]
-pub(super) fn groups_doc_rc_bytes(doc: &Rc<groups::GroupsDoc>, seen_bytes: &mut HashSet<usize>) -> usize {
-    if !seen_bytes.insert(Rc::as_ptr(doc).addr()) {
-        return 0;
-    }
-    size_of::<groups::GroupsDoc>().saturating_add(groups_doc_bytes(doc))
 }
 
 #[cfg(feature = "perf-monitor")]
@@ -257,7 +242,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
                 .saturating_add(name.capacity())
                 .saturating_add(shelf.as_ref().map_or(0, |l| source::rc_str_bytes(&l.first_uid, seen_bytes))),
             model::SectionHeading::Server { name } => name.capacity(),
-            model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
+            model::SectionHeading::User { id, name } => id.capacity().saturating_add(name.capacity()),
             model::SectionHeading::Status(_)
             | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
@@ -286,7 +271,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
 }
 
 impl NavState {
-    /// Approximate heap bytes owned by `NavState` (`session_cache`, `view_cache`, `groups`,
+    /// Approximate heap bytes owned by `NavState` (`session_cache`, `view_cache`,
     /// `collapsed`, `subagents`, and `deferred_focus`), deduplicating shared
     /// `Rc` handles against `seen_bytes`.
     #[cfg(feature = "perf-monitor")]
@@ -295,7 +280,6 @@ impl NavState {
             .session_cache
             .try_borrow()
             .map_or(0, |cache| cache.estimated_bytes(seen_bytes))
-            .saturating_add(groups_doc_bytes(&self.groups.doc))
             .saturating_add(collapsed_rc_bytes(self.collapsed.as_rc(), seen_bytes))
             .saturating_add(self.subagents.capacity().saturating_mul(size_of::<(String, model::SubagentView)>()));
         for (k, _) in &self.subagents {
@@ -313,7 +297,6 @@ impl NavState {
             if seen_bytes.insert(Rc::as_ptr(input).addr()) {
                 total = total
                     .saturating_add(size_of::<model::ViewInput>())
-                    .saturating_add(groups_doc_rc_bytes(&input.groups, seen_bytes))
                     .saturating_add(input.selected.as_ref().map_or(0, String::capacity))
                     .saturating_add(source::nav_projects_rc_bytes(Some(&input.projects), seen_bytes))
                     .saturating_add(collapsed_rc_bytes(&input.collapsed, seen_bytes))
@@ -408,23 +391,12 @@ impl Feature<App> for NewNavigationFeature {
                 })
                 .with_dismiss(layout_editor::close),
         );
-        builder.register_escape_layer(EscapeLayer::<App>::new(
-            "escape.new_nav_group_rename",
-            crate::overlays::escape_band::CHROME,
-            groups::is_renaming,
-            |s, _, tx| {
-                groups::cancel_rename(s);
-                tx.instant();
-                tx.blur();
-            },
-        ));
         builder.schedule(crate::tick::stage::REACT_SHELL, "new_navigation.poll", |s, now, tx| {
             let mut changed = false;
             if !tx.input_waiting()
                 && let DeferredFocus::Row(key) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut())
             {
                 if focus_in_panes(tx)
-                    && !groups::is_renaming(s)
                     && !s.composer.focused
                     && !s.settings_open()
                     && !s.popup.is_open()
@@ -433,7 +405,6 @@ impl Feature<App> for NewNavigationFeature {
                     changed = true;
                 }
             }
-            changed |= groups::poll_rename(s, tx);
             changed |= pin_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
@@ -488,6 +459,7 @@ pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
         project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         prefs_gen: crate::session_menu::preferences::current_generation(),
         unread_gen: crate::session_menu::unread::current_generation(),
+        owners_ver: crate::plugin_host::services::session::owners::version(s),
         menus_unread_gen: s
             .kernel
             .slots
@@ -530,7 +502,7 @@ fn can_fast_path_selection(
     let is_closed = |pid: &str| !pid.is_empty() && closed.iter().any(|c| c == pid);
     let mut key_buf = String::new();
     let find_session = |sid: &str, buf: &mut String| {
-        let k = groups::nav_key_in(buf, here, sid);
+        let k = nav_key_in(buf, here, sid);
         prev_input.sessions.iter().find(|n| &*n.key == k)
     };
     if let CachedRoute::Session(srv, old_id) = prev_route {
@@ -591,7 +563,7 @@ fn can_fast_path_selection(
     true
 }
 
-fn read_cache_stamp(s: &App) -> NavCacheStamp {
+pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
     NavCacheStamp {
@@ -613,6 +585,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
             project_closed: tracked(&s.project_state.closed),
             new_nav: slot(s, &NEW_NAV),
             pins: slot(s, &crate::tabs::pins::PINS),
+            sections: slot(s, &crate::tabs::sections::SECTIONS),
             restore: slot_ver(s, &crate::restore::RESTORE),
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
@@ -629,6 +602,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
             prefs_gen: crate::session_menu::preferences::current_generation(),
             heard: s.browser_heard_stamp(),
             unread_gen: crate::session_menu::unread::current_generation(),
+            owners_ver: crate::plugin_host::services::session::owners::version(s),
             now_min,
             locale: opencode_i18n::locale().id(),
         },
@@ -702,8 +676,11 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             next_input.selected = next_selected;
             let next_input = Rc::new(next_input);
             let next_list = Rc::new(
-                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
-                    .unwrap_or_else(|| view_model::project(&next_input, nav_settings)),
+                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref()).unwrap_or_else(|| {
+                    let mut list = view_model::project(&next_input, nav_settings);
+                    list.relocated = view_model::relocated(&prev.list, &list);
+                    list
+                }),
             );
             prev.stamp = stamp;
             prev.route = next_route;
@@ -731,7 +708,11 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             return (Rc::clone(&prev.input), Rc::clone(&prev.list));
         }
     }
-    let list = Rc::new(view_model::project(&input, nav_settings));
+    let mut list = view_model::project(&input, nav_settings);
+    if let Some(prev) = nav_state.view_cache.borrow().as_ref() {
+        list.relocated = view_model::relocated(&prev.list, &list);
+    }
+    let list = Rc::new(list);
     *nav_state.view_cache.borrow_mut() = Some(NavCached {
         stamp,
         sessions_structural,

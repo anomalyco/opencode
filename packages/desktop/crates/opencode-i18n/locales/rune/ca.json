@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "No s'ha pogut instal·lar l'actualització {{version}} ({{why}}).",
   "rune.updater.checkFailed": "No s'han pogut comprovar les actualitzacions. Torneu-ho a provar més tard.",
   "rune.web.loading": "Carregant…",
-  "rune.web.needsJspi": "Actualitzeu el navegador per utilitzar OpenCode: Chrome o Edge 137, Firefox 153, Safari 27 o posterior. A l'iPhone i l'iPad, tots els navegadors necessiten iOS 27.",
+  "rune.web.needsWasm": "Actualitzeu el navegador per utilitzar OpenCode: Chrome o Edge 114, Firefox 112, Safari 17.4 o posterior. A l'iPhone i l'iPad, tots els navegadors necessiten iOS 17.4.",
   "rune.web.signOut": "Tanca la sessió",
   "session.markRead": "Marca com a llegit",
   "session.markUnread": "Marca com a no llegit",

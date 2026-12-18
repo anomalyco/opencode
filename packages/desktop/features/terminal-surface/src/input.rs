@@ -1,7 +1,7 @@
 //! Keyboard and IME translation from Rune events into `terminal::KeyInput`, copy/paste, and scroll.
 
-use opencode_ui::keymap::{Bind, logo_held, takes_from_pane};
-use rune::{Ime, Key, KeyEvent, Mods, Tx};
+use opencode_ui::keymap::{Bind, takes_from_pane};
+use rune::{Ime, Key, KeyEvent, KeyPlatform, Mods, Tx};
 use terminal::{GhosttyKey, GhosttyKey as G, KeyAction, KeyInput, ScrollOp, SelectionOp, StreamHandle};
 
 use crate::{TabSession, TerminalSurfaceHost, TerminalTab, dir_name};
@@ -52,6 +52,18 @@ pub struct DispatchCtx {
     pub ctrl_latched: bool,
 }
 
+/// Whether `mods` holds the primary shortcut modifier for `platform`: `⌘` on macOS
+/// (excluding `Ctrl`, since `Mods::cmd` is `logo || ctrl` on `wasm32`), else `Ctrl`.
+pub(crate) fn primary_mod(mods: Mods, platform: KeyPlatform) -> bool {
+    if platform == KeyPlatform::Mac { mods.cmd && !mods.ctrl } else { mods.ctrl }
+}
+
+/// Whether `mods` holds the logo key on `platform` (`⌘` on macOS, `Win`/`Super` elsewhere),
+/// excluding `Ctrl`-only events on `wasm32` where `Mods::cmd` is `logo || ctrl`.
+pub(crate) fn logo_held_on(mods: Mods, platform: KeyPlatform) -> bool {
+    mods.logo || (platform == KeyPlatform::Mac && mods.cmd && !mods.ctrl)
+}
+
 pub fn dispatch_key(
     session: &TabSession,
     fixture: Option<(&StreamHandle, &str)>,
@@ -60,6 +72,8 @@ pub fn dispatch_key(
     tx: &mut Tx,
 ) -> KeyOutcome {
     let DispatchCtx { viewport_rows, option_meta, plugin_takes_chord, mode, ctrl_latched } = ctx;
+    let platform = tx.key_platform();
+    let mac = platform == KeyPlatform::Mac;
     // macOS Option as Meta (a setting): the chord is the key it's on, unmodified, with Alt, which
     // the key encoder sends as Esc and the key. A key that types no single character keeps Option.
     let meta = meta_key(ev, option_meta, tx);
@@ -70,8 +84,8 @@ pub fn dispatch_key(
     // while non-control text passes through unmodified and still consumes `OneShot`.
     if ctrl_latched && let Some(action) = classify_ctrl_latch(ev) {
         let out = match action {
-            CtrlLatchKey::Send(latched) => send_to_terminal(session, fixture, &latched),
-            CtrlLatchKey::PassThroughConsume => send_to_terminal(session, fixture, ev),
+            CtrlLatchKey::Send(latched) => send_to_terminal(session, fixture, &latched, platform),
+            CtrlLatchKey::PassThroughConsume => send_to_terminal(session, fixture, ev, platform),
         };
         if out == KeyOutcome::ConsumedResetBlink {
             return KeyOutcome::ConsumedCtrlLatch;
@@ -79,7 +93,7 @@ pub fn dispatch_key(
     }
 
     if mode == DispatchMode::ForceTerminal {
-        return send_to_terminal(session, fixture, ev);
+        return send_to_terminal(session, fixture, ev, platform);
     }
 
     let m = ev.mods;
@@ -103,7 +117,7 @@ pub fn dispatch_key(
             copy_selection(session, tx);
             return KeyOutcome::Consumed;
         }
-        if logo_held(m) {
+        if logo_held_on(m, platform) {
             return KeyOutcome::Ignored;
         }
         return KeyOutcome::Consumed;
@@ -120,7 +134,7 @@ pub fn dispatch_key(
 
     // A character the layout made with AltGr or Option is text, even where its chord is also an
     // app command's (Ctrl+Alt+[ is MessagePrev, and AltGr+8 types "[" on a German layout).
-    if meta.is_none() && let Some(text) = layout_text(ev) {
+    if meta.is_none() && let Some(text) = layout_text(ev, platform) {
         reset_view(session);
         let (key, base) = char_to_ghostty_key(text.chars().next().unwrap_or(' '));
         session.send_key(KeyInput { text: Some(text.to_owned()), unshifted_codepoint: Some(base), ..KeyInput::press(key) });
@@ -141,10 +155,10 @@ pub fn dispatch_key(
     // and Ctrl+Shift+F opens it there. When a terminal leader key is active, unshifted Ctrl+F goes
     // straight to the shell off macOS (and on macOS under Kitty keyboard protocol); Ctrl+Shift+F
     // and `<leader> f` still open Find.
-    let primary = if cfg!(target_os = "macos") { m.cmd } else { m.ctrl };
+    let primary = primary_mod(m, platform);
     let find_unshifted_allowed = match mode {
         DispatchMode::Standard => !session.snapshot().alt_screen,
-        DispatchMode::LeaderActive => cfg!(target_os = "macos") && session.snapshot().kitty_keyboard_flags == 0 && !session.snapshot().alt_screen,
+        DispatchMode::LeaderActive => mac && session.snapshot().kitty_keyboard_flags == 0 && !session.snapshot().alt_screen,
         DispatchMode::ForceTerminal => false,
     };
     if primary && !m.alt && ev.is_command('f') && (m.shift || find_unshifted_allowed) {
@@ -156,7 +170,7 @@ pub fn dispatch_key(
     // With a terminal leader key active, let Ctrl+Up/Down (and Kitty ⌘+Up/Down) reach the PTY.
     let prompt_jump_allowed = match mode {
         DispatchMode::Standard => true,
-        DispatchMode::LeaderActive => cfg!(target_os = "macos") && session.snapshot().kitty_keyboard_flags == 0,
+        DispatchMode::LeaderActive => mac && session.snapshot().kitty_keyboard_flags == 0,
         DispatchMode::ForceTerminal => false,
     };
     if prompt_jump_allowed && primary && !m.alt && !m.shift && matches!(ev.key, Key::Up | Key::Down) && !session.snapshot().alt_screen {
@@ -189,8 +203,8 @@ pub fn dispatch_key(
     // When a terminal leader key is active, let Ctrl/Alt (and Kitty-protocol ⌘) reach the PTY;
     // keep legacy macOS ⌘ bubbling when Kitty keyboard protocol is off.
     let bubble_to_app = match mode {
-        DispatchMode::Standard => logo_held(m) || ((m.cmd || m.alt) && takes_from_pane(ev, tx)) || plugin_takes_chord,
-        DispatchMode::LeaderActive => cfg!(target_os = "macos") && logo_held(m) && session.snapshot().kitty_keyboard_flags == 0,
+        DispatchMode::Standard => logo_held_on(m, platform) || ((m.cmd || m.alt) && takes_from_pane(ev, tx)) || plugin_takes_chord,
+        DispatchMode::LeaderActive => mac && logo_held_on(m, platform) && session.snapshot().kitty_keyboard_flags == 0,
         DispatchMode::ForceTerminal => false,
     };
     if bubble_to_app {
@@ -232,11 +246,11 @@ pub fn dispatch_key(
         return KeyOutcome::ConsumedResetBlink;
     }
 
-    send_to_terminal(session, fixture, ev)
+    send_to_terminal(session, fixture, ev, platform)
 }
 
-fn send_to_terminal(session: &TabSession, fixture: Option<(&StreamHandle, &str)>, ev: &KeyEvent) -> KeyOutcome {
-    let Some(ki) = map_key_event(ev) else { return KeyOutcome::Ignored };
+fn send_to_terminal(session: &TabSession, fixture: Option<(&StreamHandle, &str)>, ev: &KeyEvent, platform: KeyPlatform) -> KeyOutcome {
+    let Some(ki) = map_key_event(ev, platform) else { return KeyOutcome::Ignored };
     reset_view(session);
     session.send_key(ki);
     if let Some((st, dir)) = fixture {
@@ -366,7 +380,7 @@ pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> Ime
                 if let Some(ch) = chars.next()
                     && chars.next().is_none()
                     && let Some(mods) = ctrl_latched_char_mods(ch, Mods::NONE)
-                    && let Some(ki) = map_key_event(&KeyEvent { key: Key::Text(text.clone()), mods })
+                    && let Some(ki) = map_key_event(&KeyEvent { key: Key::Text(text.clone()), mods }, KeyPlatform::current())
                 {
                     session.send_key(ki);
                     return ImeOutcome::ConsumedCtrlLatch;
@@ -395,7 +409,7 @@ pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> Ime
 /// `ev` as Meta and the key Option is on, when `on` and `ev` is an Option chord on macOS.
 fn meta_key(ev: &KeyEvent, on: bool, tx: &Tx) -> Option<KeyEvent> {
     let m = ev.mods;
-    if !(on && cfg!(target_os = "macos") && m.alt && !m.ctrl && !m.cmd && matches!(ev.key, Key::Text(_))) {
+    if !(on && tx.key_platform() == KeyPlatform::Mac && m.alt && !m.ctrl && !m.cmd && matches!(ev.key, Key::Text(_))) {
         return None;
     }
     let base = tx.key_base().filter(|c| !c.is_control())?;
@@ -407,10 +421,10 @@ fn meta_key(ev: &KeyEvent, on: bool, tx: &Tx) -> Option<KeyEvent> {
 /// Ctrl chord over as text only when the layout made a character with it) or with macOS's
 /// Option: text, the modifiers spent on it. Alt alone elsewhere stays Meta, as in every
 /// terminal; Linux's AltGr arrives with no Alt at all.
-fn layout_text(ev: &KeyEvent) -> Option<&str> {
+fn layout_text(ev: &KeyEvent, platform: KeyPlatform) -> Option<&str> {
     let Key::Text(s) = &ev.key else { return None };
     let m = ev.mods;
-    let spent = if cfg!(target_os = "macos") { m.alt && !m.ctrl && !m.cmd } else { m.ctrl && m.alt };
+    let spent = if platform == KeyPlatform::Mac { m.alt && !m.ctrl && !m.cmd } else { m.ctrl && m.alt };
     (spent && !s.is_empty() && !s.chars().any(char::is_control)).then_some(s.as_str())
 }
 
@@ -431,9 +445,10 @@ fn echo_fixture_key(st: &StreamHandle, ev: &KeyEvent, short_dir: &str) {
     }
 }
 
-fn map_key_event(ev: &KeyEvent) -> Option<KeyInput> {
+fn map_key_event(ev: &KeyEvent, platform: KeyPlatform) -> Option<KeyInput> {
     let m = ev.mods;
-    let ctrl = m.ctrl || (!cfg!(target_os = "macos") && m.cmd);
+    let ctrl = m.ctrl || (platform != KeyPlatform::Mac && m.cmd && !m.logo);
+    let logo = logo_held_on(m, platform);
     let (key, text, unshifted) = match &ev.key {
         Key::Enter => (GhosttyKey::Enter, None, Some('\r' as u32)),
         Key::Backspace => (GhosttyKey::Backspace, None, Some(0x7f)),
@@ -469,7 +484,7 @@ fn map_key_event(ev: &KeyEvent) -> Option<KeyInput> {
                     first
                 };
                 let (gk, base_cp) = char_to_ghostty_key(folded);
-                let txt = (!ctrl && !m.alt && !logo_held(m)).then(|| s.clone());
+                let txt = (!ctrl && !m.alt && !logo).then(|| s.clone());
                 (gk, txt, Some(base_cp))
             } else {
                 (GhosttyKey::Unidentified, Some(s.clone()), Some(first as u32))
@@ -484,7 +499,7 @@ fn map_key_event(ev: &KeyEvent) -> Option<KeyInput> {
         shift: m.shift,
         ctrl,
         alt: m.alt,
-        cmd: logo_held(m),
+        cmd: logo,
         text,
         unshifted_codepoint: unshifted,
     })

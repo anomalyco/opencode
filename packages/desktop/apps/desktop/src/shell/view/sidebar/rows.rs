@@ -1,14 +1,6 @@
-//! Shared sidebar row pieces: a section's title and the scroll top anchor.
+//! Shared sidebar row pieces: the scroll top anchor.
 
 use super::*;
-
-/// A section's title (`text-[13px] font-medium`).
-const HEADER: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
-
-/// A section's title (`SectionHeader`, `recent-sessions.tsx:651-660`): 24 tall, `px-2`.
-pub(crate) fn section_title(p: &Pal, key: &str, label: &str) -> El {
-    row().key(key.to_owned()).role("heading").label(label.to_owned()).w_full().h(24.0).px(8.0).center_y().child(text(label.to_owned()).font(HEADER).color(p.muted).shrink().truncate())
-}
 
 /// Explicit top-proximity state for a virtualized sidebar scroll viewport.
 ///

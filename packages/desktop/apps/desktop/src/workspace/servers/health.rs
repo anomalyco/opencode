@@ -550,12 +550,12 @@ const HEALTH_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
         return (
-            opencode_kit::servers::probe::probe_with(
+            opencode_kit::async_task::block_on_fast(opencode_kit::servers::probe::probe_with(
                 http,
                 HEALTH_PROBE_TIMEOUT,
                 opencode_kit::servers::probe::PROBE_RETRIES,
                 opencode_kit::servers::probe::PROBE_RETRY_DELAY,
-            ),
+            )),
             None,
         );
     }
@@ -568,7 +568,7 @@ fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (Prob
         if remaining.is_zero() {
             return (ProbeResult::Unreachable, None);
         }
-        match server.get_within("/api/info", remaining) {
+        match opencode_kit::async_task::block_on_fast(server.get_within("/api/info", remaining)) {
             Ok(v) => match opencode_kit::servers::probe::ServerInfo::from_json(&v) {
                 Some(info) => {
                     let pid = info.pid.and_then(|p| u32::try_from(p).ok());
@@ -638,21 +638,23 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         if let Some(w) = &wake {
             w();
         }
-        if ask_home && healthy {
-            crate::plugin_host::tasks::run_health(move || {
-                let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes) else { return };
-                let home = dir
-                    .as_deref()
-                    .map(opencode_kit::path::infer_home)
-                    .filter(|h| !h.is_empty())
-                    .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.as_deref().unwrap_or_default()));
-                if send.send(Answer::Home { key, home }).is_ok() {
-                    has_answers.store(true, Ordering::Release);
-                }
-                if let Some(w) = &wake {
-                    w();
-                }
-            });
+        if ask_home
+            && healthy
+            && let Ok((dir, project_dir)) = server
+                .get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)
+                .await
+        {
+            let home = dir
+                .as_deref()
+                .map(opencode_kit::path::infer_home)
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.as_deref().unwrap_or_default()));
+            if send.send(Answer::Home { key, home }).is_ok() {
+                has_answers.store(true, Ordering::Release);
+            }
+            if let Some(w) = &wake {
+                w();
+            }
         }
     });
     None
@@ -770,7 +772,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
             w();
         }
         let Some((dir, project_dir)) = (ask_home && healthy)
-            .then(|| server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).ok())
+            .then(|| opencode_kit::async_task::block_on_fast(server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)).ok())
             .flatten()
         else { return };
         let home = dir

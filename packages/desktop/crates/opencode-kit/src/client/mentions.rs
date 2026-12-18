@@ -20,15 +20,18 @@ impl Server {
     /// `prompt` with the files its comments mention that exist, as `file://` references
     /// under the session's folder: `directory`, else the one `session` is in. Each goes once,
     /// and not when the prompt already attaches it.
-    pub(crate) fn with_mentions<'a>(&self, directory: Option<&str>, session: &str, prompt: &'a Prompt) -> Cow<'a, Prompt> {
+    pub(crate) async fn with_mentions<'a>(&self, directory: Option<&str>, session: &str, prompt: &'a Prompt) -> Cow<'a, Prompt> {
         let mentions = crate::quote::mentions(&prompt.comments);
         if mentions.is_empty() || prompt.command.is_some() {
             return Cow::Borrowed(prompt);
         }
-        let Some(directory) = directory.map(str::to_owned).or_else(|| self.session_directory(session)) else {
+        let Some(directory) = (match directory {
+            Some(d) => Some(d.to_owned()),
+            None => self.session_directory(session).await,
+        }) else {
             return Cow::Borrowed(prompt);
         };
-        let existing = self.existing(&directory, &mentions);
+        let existing = self.existing(&directory, &mentions).await;
         let mut used: HashSet<String> = prompt.files.iter().map(|f| f.uri.clone()).collect();
         let found: Vec<FileInput> = mentions
             .iter()
@@ -51,21 +54,32 @@ impl Server {
 
     /// The mentions found in their folder's listing, each folder listed at once as Desktop's
     /// `Promise.all` does.
-    fn existing(&self, directory: &str, mentions: &[String]) -> HashSet<String> {
+    async fn existing(&self, directory: &str, mentions: &[String]) -> HashSet<String> {
         let unique: HashSet<&String> = mentions.iter().collect();
         // A page has no threads: one listing after another.
         #[cfg(target_arch = "wasm32")]
-        return unique.into_iter().filter(|m| self.mention_exists(directory, m)).cloned().collect();
+        {
+            let mut found = HashSet::new();
+            for m in unique {
+                if self.mention_exists(directory, m).await {
+                    found.insert(m.clone());
+                }
+            }
+            found
+        }
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::scope(|scope| {
-            let checks: Vec<_> = unique.into_iter().map(|m| (m, scope.spawn(move || self.mention_exists(directory, m)))).collect();
+            let checks: Vec<_> = unique
+                .into_iter()
+                .map(|m| (m, scope.spawn(move || crate::async_task::block_on_fast(self.mention_exists(directory, m)))))
+                .collect();
             checks.into_iter().filter_map(|(m, check)| check.join().unwrap_or(false).then(|| m.clone())).collect()
         })
     }
 
     /// Whether `mention`'s folder (the session's for a bare name) lists an entry of its name; a
     /// failed listing is a no.
-    fn mention_exists(&self, directory: &str, mention: &str) -> bool {
+    async fn mention_exists(&self, directory: &str, mention: &str) -> bool {
         let target = mention.trim_end_matches(SEPARATORS);
         // `getDirectory`: the segments before the last, joined by `/`, with a trailing `/`.
         let rel_dir = target.rsplit_once(SEPARATORS).map(|(parent, _)| {
@@ -75,14 +89,16 @@ impl Server {
         });
         let name = filename(target);
         crate::servers::fs::list_entries(self, directory, rel_dir.as_deref().unwrap_or(""))
+            .await
             .ok()
             .flatten()
             .is_some_and(|entries| entries.iter().any(|(p, _)| filename(p) == name))
     }
 
     /// The folder `session` runs in (`GET /api/session/:id`).
-    fn session_directory(&self, session: &str) -> Option<String> {
+    async fn session_directory(&self, session: &str) -> Option<String> {
         self.get_json_with(&format!("/api/session/{session}"), parse_session_directory_bytes)
+            .await
             .ok()
             .flatten()
     }
@@ -90,8 +106,8 @@ impl Server {
     /// `GET /api/fs/list` (`client.file.list`): `path`'s entries under `location`, each with
     /// its name, kind, and absolute path (`listPickerDirectory`,
     /// `workspaces/selection/domain.ts:422-437`).
-    pub fn list_directory(&self, location: &str, path: &str) -> Option<crate::servers::fs::Listing> {
-        crate::servers::fs::list_from_server(self, location, path).ok()
+    pub async fn list_directory(&self, location: &str, path: &str) -> Option<crate::servers::fs::Listing> {
+        crate::servers::fs::list_from_server(self, location, path).await.ok()
     }
 }
 

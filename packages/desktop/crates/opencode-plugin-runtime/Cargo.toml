@@ -27,14 +27,13 @@ rune-psychoscript = { workspace = true, default-features = false, features = ["r
 rune-theme-opencode.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+qrcode = { version = "0.14", default-features = false }
 sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.4"
 net-trust = { path = "../net-trust" }
 notify = "8"
-# The pairing QR code's encoder (Qr service), without its image or SVG renderers.
-qrcode = { version = "0.14", default-features = false }
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }

@@ -12,7 +12,7 @@ use super::drive;
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::{Life, LifeEvent, Tier};
-use crate::plugin_host::{bump, cx, services};
+use crate::plugin_host::{Overlay, bump, cx, services};
 
 pub(super) fn reap_plugin_surfaces(
     app: &mut App,
@@ -27,6 +27,12 @@ pub(super) fn reap_plugin_surfaces(
     crate::plugin_host::aux_windows::reap_plugin(app, id, keep_vm);
     crate::plugin_host::services::composer_state::reap_plugin(app, id, keep_vm);
     crate::plugin_host::native::custom_diff::reap_plugin(app, id, keep_vm);
+    services::session::owners::reap_plugin(app, id, keep_vm);
+    services::mentions::clear_plugin(app, id);
+    crate::plugin_host::native::tree::reap_plugin(app, id, keep_vm);
+    if keep_vm.is_none() {
+        crate::plugin_host::native::sidebar::reap_plugin(app, id);
+    }
 }
 
 pub(super) fn clear_transient_ui(
@@ -59,7 +65,9 @@ pub(super) fn reap_vm_resources(
     app.plugins.shared.images.borrow_mut().reap_vm(id, vm);
     app.plugins.shared.videos.borrow_mut().reap_vm(id, vm);
     app.plugins.shared.audio.borrow_mut().reap_vm(id, vm);
-    services::store::withdraw_owner(id, plugin::Kind::Window, vm);
+    services::shaders::reap_plugin(app, id, vm);
+    let scope = services::store::window_scope(app);
+    services::store::withdraw_owner(id, plugin::Kind::Window, scope, vm);
 }
 
 /// Completes host-side cleanup after `half.adopt(vm)` installed a new VM's contributions.
@@ -72,6 +80,15 @@ pub(super) fn finish_adopted(app: &mut App, i: usize, vm: Option<u64>, tx: Optio
     close_plugin_dialog_if(app, |plugin, dialog_id| {
         plugin == id && !half.contribs.borrow().dialogs.iter().any(|c| c.spec.id == dialog_id)
     });
+    let drop_pill_menu = match &rune::Tracked::untracked(&app.plugins).overlay {
+        Overlay::PillMenu { plugin, id: pill_id, .. } => {
+            &**plugin == id && !half.contribs.borrow().composer_pills.iter().any(|c| c.spec.id == *pill_id)
+        }
+        _ => false,
+    };
+    if drop_pill_menu {
+        app.plugins.overlay = Overlay::Closed;
+    }
 }
 
 /// Adopts a VM swapped in by `rune-psychoscript`'s error-card Reload button (`reload_from_card`),

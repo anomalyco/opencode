@@ -428,9 +428,23 @@ pub fn contract_generation(id: &str) -> u64 {
     opencode_plugin_runtime::contracts::generation(id)
 }
 
+pub fn registry_generation(id: &str) -> u64 {
+    opencode_plugin_runtime::contracts::registry_generation(id)
+}
+
 /// Forgets what plugin `owner`'s `kind` half provided from any VM but `keep`.
-pub fn withdraw_owner(owner: &str, kind: Kind, keep: Option<u64>) {
-    if opencode_plugin_runtime::contracts::withdraw_owner(owner, kind, keep) {
+pub(crate) fn window_scope(app: &crate::App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    app.window.id.hash(&mut h);
+    if app.window.id.is_empty() {
+        std::ptr::from_ref(&app.plugins.shared.images).addr().hash(&mut h);
+    }
+    h.finish().max(1)
+}
+
+pub fn withdraw_owner(owner: &str, kind: Kind, scope: u64, keep: Option<u64>) {
+    if opencode_plugin_runtime::contracts::withdraw_owner(owner, kind, scope, keep) {
         crate::plugin_host::bump();
     }
 }
@@ -474,15 +488,21 @@ fn pin_base(ctx: &mut HostCtx<'_>, obj: Val, key: Key, missing: &'static str) ->
 fn contracts(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let v_vm = vmx.clone();
     let v_sig = vmx.clone();
+    let scope = match vmx.half.kind {
+        Kind::App => 0,
+        Kind::Window => cx::with_app(window_scope).unwrap_or_else(|| std::rc::Rc::as_ptr(&vmx.half.token).addr() as u64 | 1),
+    };
     opencode_plugin_runtime::contracts::build(
         ctx,
         obj,
         vmx.half.id.clone(),
         vmx.half.kind,
+        scope,
         move || v_vm.vm.get(),
         move |ctx, name| make_signal(ctx, &v_sig, name),
         opencode_plugin_runtime::contracts::Hooks {
             on_read: |id| cx::read(Dep::Contract(id.to_owned())),
+            on_registry_read: |id| cx::read(Dep::Registry(id.to_owned())),
             on_change: crate::plugin_host::bump,
             trace_on: crate::files::trace::on,
             trace_call: |plugin, name, args, us| {

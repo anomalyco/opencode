@@ -9,7 +9,7 @@ publish = false
 [features]
 default = []
 diff = ["rune-update/diff"]
-cli = ["diff"]
+cli = ["diff", "rune-update/fast-diff"]
 
 [[bin]]
 name = "update-delta"

@@ -87,7 +87,7 @@ impl session_view::TimelineHost for App {
             && !*self.appearance_state.reduced_motion
     }
     fn smooth_scroll(&self) -> bool {
-        self.settings.smooth_timeline() && !*self.appearance_state.reduced_motion
+        session_view::TimelineHost::smooth_timeline(self)
     }
     fn timeline_tiles(&self) -> bool {
         self.settings.timeline_tiles()

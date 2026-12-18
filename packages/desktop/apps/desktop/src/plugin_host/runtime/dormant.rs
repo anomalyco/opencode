@@ -338,6 +338,9 @@ pub fn forget(app: &mut App, id: &str) {
     app.plugins.dormant.catch_up.remove(id);
     app.plugins.dormant.active.forget(id);
     app.plugins.clear_model_badges(id, None);
+    crate::plugin_host::services::shaders::reap_plugin(app, id, None);
+    crate::plugin_host::services::session::owners::reap_plugin(app, id, None);
+    crate::plugin_host::services::mentions::clear_plugin(app, id);
     if app.plugins.dormant.asleep.remove(id).is_some() {
         if let Some(half) = app.plugins.half(id) {
             *half.contribs.borrow_mut() = Contribs::default();

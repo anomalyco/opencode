@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "اپ ڈیٹ ⁨{{version}}⁩ انسٹال نہیں ہو سکی (⁨{{why}}⁩)۔",
   "rune.updater.checkFailed": "اپ ڈیٹس کی جانچ نہیں ہو سکی۔ بعد میں دوبارہ کوشش کریں۔",
   "rune.web.loading": "لوڈ ہو رہا ہے…",
-  "rune.web.needsJspi": "⁦OpenCode⁩ استعمال کرنے کے لیے اپنا براؤزر اپ ڈیٹ کریں: ⁦Chrome⁩ یا ⁦Edge 137⁩، ‏⁦Firefox 153⁩، ‏⁦Safari 27⁩ یا نیا۔ ⁦iPhone⁩ اور ⁦iPad⁩ پر ہر براؤزر کو ⁦iOS 27⁩ درکار ہے۔",
+  "rune.web.needsWasm": "⁦OpenCode⁩ استعمال کرنے کے لیے اپنا براؤزر اپ ڈیٹ کریں: ⁦Chrome⁩ یا ⁦Edge 114⁩، ‏⁦Firefox 112⁩، ‏⁦Safari 17.4⁩ یا نیا۔ ⁦iPhone⁩ اور ⁦iPad⁩ پر ہر براؤزر کو ⁦iOS 17.4⁩ درکار ہے۔",
   "rune.web.signOut": "سائن آؤٹ",
   "session.markRead": "پڑھا ہوا نشان زد کریں",
   "session.markUnread": "بغیر پڑھا نشان زد کریں",

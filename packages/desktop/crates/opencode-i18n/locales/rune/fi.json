@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Päivitystä {{version}} ei voitu asentaa ({{why}}).",
   "rune.updater.checkFailed": "Päivitysten tarkistaminen epäonnistui. Yritä myöhemmin uudelleen.",
   "rune.web.loading": "Ladataan…",
-  "rune.web.needsJspi": "Päivitä selaimesi käyttääksesi OpenCode-sovellusta: Chrome tai Edge 137, Firefox 153, Safari 27 tai uudempi. iPhone- ja iPad-laitteissa jokainen selain vaatii iOS 27 -version.",
+  "rune.web.needsWasm": "Päivitä selaimesi käyttääksesi OpenCode-sovellusta: Chrome tai Edge 114, Firefox 112, Safari 17.4 tai uudempi. iPhone- ja iPad-laitteissa jokainen selain vaatii iOS 17.4 -version.",
   "rune.web.signOut": "Kirjaudu ulos",
   "session.markRead": "Merkitse luetuksi",
   "session.markUnread": "Merkitse lukemattomaksi",

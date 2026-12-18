@@ -15,13 +15,20 @@ const { CatalogUnavailableError, deterministicFailureAsResult, planDataSync, syn
   await import("./stat-sync")
 const { DatabaseError } = await import("./database")
 
-const catalog: CatalogSnapshot = { offerings: [["opencode/model-a", "lab"]], models: [["model-a", "lab"]] }
+const catalog: CatalogSnapshot = {
+  offerings: [["opencode/model-a", "lab"]],
+  models: [["model-a", "lab"]],
+  zen: ["model-b"],
+}
 const loadCatalog = () =>
   Promise.resolve({
-    catalog: catalogIdentity({
-      models: { "lab/model-a": {} },
-      providers: { opencode: { models: { "model-a": { canonical_model_id: "lab/model-a" } } } },
-    }),
+    catalog: {
+      ...catalogIdentity({
+        models: { "lab/model-a": {} },
+        providers: { opencode: { models: { "model-a": { canonical_model_id: "lab/model-a" } } } },
+      }),
+      zen: ["model-b"],
+    },
     stale: false,
   })
 
@@ -57,7 +64,7 @@ describe("data sync plan", () => {
       )
 
     const hourly = await plan(false)
-    expect(hourly.catalog).toEqual({ offerings: [["opencode/model-a", "lab"]], models: [["model-a", "lab"]] })
+    expect(hourly.catalog).toEqual(catalog)
     expect(hourly.periods.map((period) => `${period.grain} ${period.key}`)).toEqual([
       "week 2026-W43",
       "day 2026-10-19",
@@ -72,14 +79,7 @@ describe("data sync plan", () => {
       start: "2026-10-23T00:00:00.000Z",
       end: "2026-10-23T19:00:00.000Z",
     })
-    expect(hourly.retentionPeriods).toEqual([
-      {
-        start: "2026-10-05T00:00:00.000Z",
-        end: "2026-10-12T00:00:00.000Z",
-        returnStart: "2026-10-12T00:00:00.000Z",
-        returnEnd: "2026-10-19T00:00:00.000Z",
-      },
-    ])
+    expect(hourly.retentionPeriods).toEqual([])
 
     const history = await plan(true)
     expect(history.periods.filter((period) => period.grain === "week").map((period) => period.key)).toEqual([
@@ -101,6 +101,7 @@ describe("data sync plan", () => {
       "2026-09-14",
       "2026-09-21",
       "2026-09-28",
+      "2026-10-05",
     ])
   })
 })

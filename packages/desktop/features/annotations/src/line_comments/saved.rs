@@ -287,7 +287,7 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                 let bucket = resolve_bucket(host, &server);
                 let lc = host.line_comments_mut();
                 let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
-                merge_loaded(&mut session.list, list);
+                session.mutate_list(|target| merge_loaded(target, list));
                 if bucket != server {
                     lc.saved.touch(&bucket, &sid);
                     delete_keys.push(key(&server, &sid));
@@ -305,12 +305,14 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
                     let lc = host.line_comments_mut();
                     if !list.is_empty() {
                         let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
-                        for c in list {
-                            if !session.list.iter().any(|x| x.id == c.id) {
-                                session.list.push(c);
+                        session.mutate_list(|target| {
+                            for c in list {
+                                if !target.iter().any(|x| x.id == c.id) {
+                                    target.push(c);
+                                }
                             }
-                        }
-                        session.list.sort_by_key(|c| c.time);
+                            target.sort_by_key(|c| c.time);
+                        });
                     }
                     lc.saved.legacy_on_disk.insert(sid.clone(), bucket.clone());
                     lc.saved.touch(&bucket, &sid);

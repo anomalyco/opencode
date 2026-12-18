@@ -80,16 +80,21 @@ impl ArrivalGuard {
 
 /// The question's face, composer-integrated (`opencode#66825`).
 pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>> {
-    match asking(s) {
-        Some(f) => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Shown { form: &f.id, now: s.clock() });
-        }
-        None => {
-            s.dock().arrival_guard.borrow_mut().step(ArrivalEvent::Hidden);
-            return None;
-        }
-    }
-    composer::face(s, p)
+    let Some(f) = asking(s) else {
+        s.dock()
+            .arrival_guard
+            .borrow_mut()
+            .step(ArrivalEvent::Hidden);
+        return None;
+    };
+    s.dock()
+        .arrival_guard
+        .borrow_mut()
+        .step(ArrivalEvent::Shown {
+            form: &f.id,
+            now: s.clock(),
+        });
+    Some(composer::face(s, p, &f))
 }
 
 /// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, permission queue, and secret drafts.
@@ -196,7 +201,7 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
 #[inline(never)]
 fn initial_focus_in(d: &Dock, f: &Form) -> String {
     let (tab, _) = place_in(d, f);
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if n == 0 || (d.custom_on(&f.key(tab)) && has_typed_text_in(d, f, tab, false)) {
         "q-input".to_owned()
     } else {
@@ -245,6 +250,14 @@ pub fn rows(f: &Field) -> Vec<(String, String, String)> {
         ];
     }
     f.options.iter().map(|o| (o.value.clone(), if o.label.is_empty() { o.value.clone() } else { o.label.clone() }, o.description.clone())).collect()
+}
+
+pub(super) fn row_count(f: &Field) -> usize {
+    if f.kind == FieldKind::Boolean {
+        2
+    } else {
+        f.options.len()
+    }
 }
 
 pub fn has_custom(f: &Field) -> bool {
@@ -348,7 +361,11 @@ pub(super) fn resting_option<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize 
 
 #[inline(never)]
 fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
-    if d.custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) { rows(&f.fields[tab]).len() } else { resting_option_in(d, f, tab) }
+    if d.custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) {
+        row_count(&f.fields[tab])
+    } else {
+        resting_option_in(d, f, tab)
+    }
 }
 
 pub(super) fn pick_focus<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize { pick_focus_in(s.dock(), f, tab) }
@@ -533,7 +550,7 @@ pub(super) fn focus_on_morph<S: DockHost>(s: &mut S, from_composer: bool, tx: &m
     if !busy(s, &f) && (from_composer || focus_in_dock(tx.focused()) || tx.focus_within("composer")) {
         let target = initial_focus(s);
         let (tab, _) = place(s, &f);
-        let (n, minimized) = (rows(&f.fields[tab]).len(), dock(s, &f).is_minimized(&f.id));
+        let (n, minimized) = (row_count(&f.fields[tab]), dock(s, &f).is_minimized(&f.id));
         if target == "q-input" {
             step(&mut dock(s, &f).state, Event::ActiveOption(None));
             enter_field(s, &f, tab);
@@ -556,7 +573,7 @@ pub fn leave_field<S: DockHost>(s: &mut S) {
     let Some(f) = asking(s) else { return };
     let (tab, _) = place(s, &f);
     blur_typing(s, &f, tab);
-    let n = rows(&f.fields[tab]).len();
+    let n = row_count(&f.fields[tab]);
     if n > 0 {
         land_composer_resting(s, &f, tab, n);
     } else {
@@ -632,7 +649,7 @@ pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
     if !busy(s, f) {
         let k = f.key(tab);
         let d = dock(s, f);
-        d.focus = rows(&f.fields[tab]).len();
+        d.focus = row_count(&f.fields[tab]);
         mark_custom_active(d, &k, f.multi(tab));
         enter_field(s, f, tab);
     }

@@ -193,13 +193,15 @@ if (-not $NoBuild) {
   if ($Playground) { $cargoArgs += @('--features', 'playground') }
   if (-not $Dev) {
     # Smallest Wasm bundle: opt-level = "z" + fat LTO + single codegen unit, while keeping hot
-    # CPU-first Frame-0 rasterization crates (`zeno`, `rune-paint`) at opt-level = 3 via Cargo
-    # `--config` (leaving root Cargo.toml untouched for native desktop). Callers may still set
-    # CARGO_PROFILE_RELEASE_* env vars to override defaults for faster local iteration.
+    # CPU-first Frame-0 rasterization crates (`zeno`, `rune-paint`, `rune-cpu-boot`) at
+    # opt-level = 3 via Cargo `--config` (leaving root Cargo.toml untouched for native desktop).
+    # Callers may still set CARGO_PROFILE_RELEASE_* env vars to override defaults for faster local
+    # iteration.
     $cargoArgs += @(
       '--release',
       '--config', 'profile.release.package.zeno.opt-level=3',
-      '--config', 'profile.release.package.rune-paint.opt-level=3'
+      '--config', 'profile.release.package.rune-paint.opt-level=3',
+      '--config', 'profile.release.package.rune-cpu-boot.opt-level=3'
     )
     if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cargoArgs += @('--config', 'profile.release.opt-level="z"') }
     if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cargoArgs += @('--config', $(if ($fastRelease) { 'profile.release.lto="thin"' } else { 'profile.release.lto="fat"' })) }
@@ -239,13 +241,12 @@ if (-not $NoBuild) {
     '--enable-mutable-globals',
     '--enable-reference-types',
     '--enable-multivalue',
-    '--enable-extended-const',
-    '--enable-tail-call',
-    '--enable-exception-handling'
+    '--enable-extended-const'
   )
   if (-not $Dev -and -not $fastRelease) {
-    # JSPI-safe Binaryen -Oz pass, keeping the `name` section (-g) so `web-warm.mjs` can resolve
-    # warming function names and `__stack_pointer` before stripping `name`.
+    # Binaryen -Oz pass scoped to baseline Wasm features (no tail-call or exception-handling so
+    # output runs on Chrome/Edge 114+, Firefox 112+, Safari/iOS 17.4+), keeping the `name` section
+    # (-g) so `web-warm.mjs` can resolve warming function names and `__stack_pointer` before stripping.
     $wasmOpt = if (-not [string]::IsNullOrWhiteSpace($env:WASM_OPT)) {
       $cmd = Get-Command $env:WASM_OPT -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
       if (-not $cmd) { throw "WASM_OPT '$env:WASM_OPT' not found." }

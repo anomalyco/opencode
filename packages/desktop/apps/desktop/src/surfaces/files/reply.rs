@@ -459,11 +459,11 @@ fn spawn_auth_media_load(
     fallback_err: Option<String>,
 ) {
     let not_found = t!("rune.files.link.notFound").to_owned();
-    app.job(move |srv| {
+    app.job_async(move |srv| async move {
         let mut outcome: Option<DownloadedReplyMedia> = None;
         for cand in candidates {
             if cand.is_machine
-                && let Ok(ticket) = srv.machine_file_ticket(&cand.machine_path)
+                && let Ok(ticket) = srv.machine_file_ticket(&cand.machine_path).await
                 && srv.head_ticket(&ticket.url).is_some()
             {
                 outcome = Some(DownloadedReplyMedia::Stream(ticket.url));

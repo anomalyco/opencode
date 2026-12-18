@@ -8,8 +8,6 @@ use std::rc::Rc;
 use opencode_kit::model::{InternedDir, OptParentId, SharedStr};
 use opencode_kit::servers::ServerKey;
 
-use super::groups::{GroupsDoc, NavGroup};
-
 /// Copy-on-write `Rc`-backed container for `NavState` tables shared with [`ViewInput`].
 ///
 /// Reads deref directly; mutations copy-on-write via [`Rc::make_mut`] only when a cached
@@ -204,18 +202,26 @@ pub struct NavProject {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<NavProject>() <= 48);
 
+/// A person's own section (`tabs::sections`): its sessions by uid (`NavSession::uid`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserSection {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct ViewInput {
     pub sessions: SharedSlice<Rc<NavSession>>,
     pub drafts: SharedSlice<NavDraft>,
     pub pins: SharedSlice<String>,
-    pub groups: Rc<GroupsDoc>,
     pub selected: Option<String>,
     pub now: i64,
     pub servers: SharedSlice<NavServer>,
     pub projects: Rc<[NavProject]>,
     pub collapsed: Rc<HashSet<String>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
+    pub user_sections: Rc<[UserSection]>,
 }
 
 #[inline]
@@ -236,7 +242,7 @@ impl ViewInput {
             && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
             && rc_eq(&self.collapsed, &other.collapsed)
             && rc_eq(&self.subagents, &other.subagents)
-            && rc_eq(&self.groups, &other.groups)
+            && (Rc::ptr_eq(&self.user_sections, &other.user_sections) || self.user_sections == other.user_sections)
             && (self.sessions.ptr_eq(&other.sessions)
                 || self.sessions.iter().zip(other.sessions.iter()).all(|(a, b)| Rc::ptr_eq(a, b)))
     }
@@ -246,6 +252,8 @@ impl ViewInput {
 pub enum SectionKind {
     Drafts,
     Pinned,
+    /// A person's own section, right under the pins.
+    User,
     Group,
     Main,
     Working,
@@ -292,7 +300,8 @@ pub enum SectionHeading {
     Date(DateSection),
     Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
     Server { name: String },
-    Group(NavGroup),
+    /// A person's own section (`tabs::sections`), drawn with side tabs' header.
+    User { id: String, name: String },
     Running,
     Archived,
 }
@@ -374,7 +383,6 @@ pub struct SessionRow {
     pub depth: usize,
     pub subagents: Option<SubagentView>,
     pub pinned: bool,
-    pub selected: bool,
     pub archived: bool,
     pub hidden_until_reply: bool,
     pub more: Vec<SubagentMore>,
@@ -408,7 +416,6 @@ pub struct DraftRow {
     pub uid: String,
     pub vkey: String,
     pub draft: NavDraft,
-    pub selected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -420,6 +427,15 @@ pub enum Row {
 impl Row {
     pub fn uid(&self) -> &str {
         match self { Self::Draft(d) => &d.uid, Self::Session(s) => s.uid() }
+    }
+
+    /// Key matched against `ViewInput::selected` at render time so selection switches reuse
+    /// cached `Section` row vectors without cloning them via `Rc::make_mut`.
+    pub fn selection_key(&self) -> &str {
+        match self {
+            Self::Draft(d) => d.draft.key.as_ref(),
+            Self::Session(s) => s.session.key.as_ref(),
+        }
     }
 
     pub fn vkey(&self, sec_id: &str) -> String {
@@ -502,9 +518,8 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
-    /// Index of the `SectionKind::Pinned` section, rendered above the Sessions bar instead of
-    /// in the virtualized lines.
-    pub pinned_idx: Option<usize>,
+    /// Rows that changed list section since the previous view (`view_model::relocated`).
+    pub relocated: HashSet<String>,
 }
 
 impl ListView {

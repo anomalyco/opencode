@@ -145,7 +145,7 @@ fn fetch_session_info(server: &Server, id: &str, timeout: Duration) -> Option<Se
     if timeout.is_zero() {
         return None;
     }
-    let v = server.get_timeout(&format!("/api/session/{id}"), timeout).ok()?;
+    let v = opencode_kit::async_task::block_on_fast(server.get_timeout(&format!("/api/session/{id}"), timeout)).ok()?;
     let info = parse_session(v.get("data").unwrap_or(&v));
     (!info.id.is_empty()).then_some(info)
 }

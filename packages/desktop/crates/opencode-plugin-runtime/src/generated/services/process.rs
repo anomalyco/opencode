@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -34,7 +34,7 @@ pub trait Service: 'static {
     /// Starts a process. A program that cannot start still returns a handle, whose `Exited` fires with the error.
     fn spawn(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec) -> JsResult<HostHandle<spec::ProcessHandle>>;
     /// Starts a process and resolves when it exits, with all its output.
-    fn run_async(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec, done: TypedCompleter<spec::ProcessOutput>) -> JsResult<()>;
+    fn run_async(&self, ctx: &mut HostCtx<'_>, spec: spec::ProcessSpec, done: TypedCompleter<Data>) -> JsResult<()>;
 }
 
 /// Registers all `Process` methods on `obj` using static keys after checking `half`.
