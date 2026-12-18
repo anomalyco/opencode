@@ -702,10 +702,7 @@ pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
         return false;
     }
     let Some(sid) = host.panel_session_id() else { return false };
-    let side = host.side();
-    let Some(st) = side.sessions.get(sid) else {
-        return false;
-    };
+    let Some(st) = host.side().sessions.get(sid) else { return false };
     let tabs = &st.tab_state.tabs;
     let pane = session_tab_pane(tabs, key);
     let open = if pane == SessionPane::Bottom {
@@ -716,28 +713,12 @@ pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
     if !open {
         return false;
     }
-    if !tabs.all.iter().any(|k| k == key) {
-        // `resolve_side_region_for` only inserts tabs absent from `tabs.all` when `tab.pinned`,
-        // and pinned tabs always live in `SessionPane::Side`. Desktop's providers only emit
-        // instance tabs present in `open_ids` (from `tabs.all`), so non-`Side` panes exit at once
-        // and `Side` skips `resolve_side_region` (and its `plugin_surfaces_version()` walk) when
-        // the cached region for this session has no matching pinned tab and unchanged tracked
-        // reads (preserving unstored pinned tabs for any custom `PanelsHost`).
-        if pane != SessionPane::Side {
-            return false;
-        }
-        let Some(view_sid) = host.active_session_id() else {
-            return false;
-        };
-        if let Ok(cache) = side.resolved.try_borrow()
-            && let Some((_, read, Some(reg))) = &*cache
-            && reg.session_id == sid
-            && reg.view_session == view_sid
-            && !read.changed()
-            && !reg.strip.iter().any(|e| e.tab.pinned && e.key == key)
-        {
-            return false;
-        }
+    // `resolve_side_region_for` only inserts tabs absent from `tabs.all` when `tab.pinned`, and
+    // pinned tabs always live in `SessionPane::Side`. Keep `Side` going through `pane_shown_tab`
+    // so `plugin_surfaces_version()` and `read.read()` tracked subscriptions remain intact for
+    // every `PanelsHost`.
+    if pane != SessionPane::Side && !tabs.all.iter().any(|k| k == key) {
+        return false;
     }
     pane_shown_tab(host, pane).as_deref() == Some(key)
 }
