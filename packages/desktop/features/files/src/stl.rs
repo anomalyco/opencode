@@ -39,9 +39,10 @@ pub struct Pose {
 }
 
 impl Pose {
-    /// The opening view: a three-quarter turn showing two faces, tilted to show the top, fitted
-    /// and centred.
-    pub const OPENING: Pose = Pose { yaw: 0.62, pitch: 0.38, zoom: 1.0, pan: [0.0, 0.0] };
+    /// The opening view: the model's front in an isometric three-quarter turn, tilted to show
+    /// the top, fitted and centred.
+    pub const OPENING: Pose =
+        Pose { yaw: std::f32::consts::PI - 0.62, pitch: -0.38, zoom: 1.0, pan: [0.0, 0.0] };
 }
 
 /// How far the wheel or a pinch may zoom out from, and in over, the fitted size.
@@ -74,7 +75,8 @@ struct Tri {
     n: [f32; 3],
 }
 
-/// A parsed mesh, centered and sized for the camera, with its winding fixed so faces point out.
+/// A parsed mesh, turned upright (print Z-up becomes the view's `+y`), centered and sized for the
+/// camera, with its winding fixed so faces point out.
 pub struct Mesh {
     tris: Vec<Tri>,
     radius: f32,
@@ -186,9 +188,20 @@ fn parse_ascii(bytes: &[u8]) -> Result<Mesh, ParseError> {
     Ok(finish(tris))
 }
 
-/// Computes each triangle's outward face normal, fixes an inverted winding by the signed volume,
-/// and centers the mesh on its bounding-box center at its bounding radius.
+/// Turns the mesh upright (STL files are Z-up, the view is Y-up), computes each triangle's
+/// outward face normal, fixes an inverted winding by the signed volume, and centers the mesh on
+/// its bounding-box center at its bounding radius.
 fn finish(mut tris: Vec<Tri>) -> Mesh {
+    // Print STLs stand on Z while the view's camera treats +y as up, so rotate every corner
+    // (x, y, z) -> (x, z, -y) before anything measures the mesh. It is a proper rotation
+    // (determinant 1), so the winding and the signed-volume fix below stay valid.
+    for t in &mut tris {
+        for c in &mut t.v {
+            let (y, z) = (c[1], c[2]);
+            c[1] = z;
+            c[2] = -y;
+        }
+    }
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
     let mut volume = 0.0f64;
