@@ -45,9 +45,9 @@ it.live("rejects a session location that cannot be stored as an absolute path", 
         ),
       )
 
-    // A relative, home-relative or empty directory used to die while writing the session row, which reached the
-    // client as an empty 500 instead of a request error it can explain.
-    for (const directory of ["", "relative/path", "~/code"]) {
+    // A relative, home-relative or empty directory used to die while writing the session row, and a NUL byte while
+    // resolving the project, which reached the client as a 500 instead of a request error it can explain.
+    for (const directory of ["", "relative/path", "~/code", `${dir.path}\u0000`]) {
       const response = yield* create(directory)
       expect(response.status).toBe(400)
       expect(yield* Effect.promise(() => response.json())).toMatchObject({

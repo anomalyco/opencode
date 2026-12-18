@@ -50,11 +50,16 @@ function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
 }
 
-// Session and project rows only store absolute directories, so anything else would die at insert as an empty 500.
+// Session and project rows only store absolute directories, and the filesystem throws on a NUL byte, so either
+// would otherwise reach the client as a 500.
 function requireStorableLocation(location: { readonly directory: string } | undefined) {
-  if (location === undefined || storedAbsolutePath(location.directory) !== undefined) return Effect.void
+  if (location === undefined) return Effect.void
+  if (storedAbsolutePath(location.directory) !== undefined && !location.directory.includes("\u0000")) return Effect.void
   return Effect.fail(
-    new InvalidRequestError({ message: "location.directory must be an absolute path", field: "location" }),
+    new InvalidRequestError({
+      message: "location.directory must be an absolute path without NUL bytes",
+      field: "location",
+    }),
   )
 }
 
