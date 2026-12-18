@@ -225,23 +225,77 @@ fn take_session(source_id: u64, session: &str) -> Option<Session> {
     })
 }
 
-/// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
-pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
+mod ops {
+    use opencode_kit::model::{Inbox, Transcript};
+
+    use super::{Inputs, TimelineHost};
+
+    pub(super) trait ProjectionOps: 'static {
+        fn active_session_id(&self) -> Option<&str>;
+        fn transcript_source_id(&self) -> u64;
+        fn transcript_version(&self, sid: &str) -> Option<u64>;
+        fn transcript_changed_from(&self, sid: &str, since: u64) -> Option<usize>;
+        fn fold_user_messages(&self) -> bool;
+        fn sources_enabled(&self) -> bool;
+        fn has_working_label(&self, sid: &str) -> bool;
+        fn has_session_waiting(&self, sid: &str) -> bool;
+        fn inbox_for(&self, sid: &str) -> Option<&Inbox>;
+        fn at_end(&self, sid: &str) -> bool;
+        fn record_cache_lookup(&self, hit: bool);
+        fn is_session_stopped(&self, sid: &str) -> bool;
+        fn read_inputs(&self, t: &Transcript) -> Inputs<'_>;
+        fn visit_transcript(&self, sid: &str, f: &mut dyn FnMut(&Transcript));
+    }
+
+    const _: Option<&dyn ProjectionOps> = None;
+
+    impl<S: TimelineHost> ProjectionOps for S {
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
+        fn transcript_version(&self, sid: &str) -> Option<u64> { <S as TimelineHost>::transcript_version(self, sid) }
+        fn transcript_changed_from(&self, sid: &str, since: u64) -> Option<usize> { <S as TimelineHost>::transcript_changed_from(self, sid, since) }
+        fn fold_user_messages(&self) -> bool { <S as TimelineHost>::fold_user_messages(self) }
+        fn sources_enabled(&self) -> bool { <S as TimelineHost>::sources_enabled(self) }
+        fn has_working_label(&self, sid: &str) -> bool { <S as TimelineHost>::working_label_for(self, sid).is_some() }
+        fn has_session_waiting(&self, sid: &str) -> bool { <S as TimelineHost>::session_waiting(self, sid).is_some() }
+        fn inbox_for(&self, sid: &str) -> Option<&Inbox> { <S as TimelineHost>::inbox_for(self, sid) }
+        fn at_end(&self, sid: &str) -> bool { <S as TimelineHost>::ends(self).at_end(sid) }
+        fn record_cache_lookup(&self, hit: bool) { <S as TimelineHost>::record_cache_lookup(self, hit) }
+        fn is_session_stopped(&self, sid: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, sid) }
+        fn read_inputs(&self, t: &Transcript) -> Inputs<'_> { Inputs::read(self, t) }
+        fn visit_transcript(&self, sid: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, sid, f); }
+    }
+}
+
+fn project_host_for_span<'a>(
+    s: &'a dyn ops::ProjectionOps, t: &Transcript, inp: &Inputs<'_>, last: bool, changed_from: &'a dyn Fn(u64) -> Option<usize>,
+) -> ProjectHost<'a> {
+    let sid = &t.session;
+    let has_host_waiting = last && needs_host_waiting(inp) && (s.has_session_waiting(sid) || s.has_working_label(sid));
+    let inbox = (last && inp.revert.is_none()).then(|| s.inbox_for(sid)).flatten();
+    ProjectHost {
+        source_id: s.transcript_source_id(), version: s.transcript_version(sid), stopped: s.is_session_stopped(sid),
+        sources_enabled: s.sources_enabled(), has_host_waiting, inbox, changed_from,
+    }
+}
+
+#[inline(never)]
+fn rows_ops(s: &dyn ops::ProjectionOps, t: &Transcript) -> Rc<Projection> {
     let sid = t.session.as_str();
     let Some(version) = s.transcript_version(sid) else {
-        let inp = Inputs::read(s, t);
+        let inp = s.read_inputs(t);
         let changed_from = |since: u64| s.transcript_changed_from(sid, since);
-        return project_unversioned_cold(&ProjectHost::for_span(s, t, &inp, true, &changed_from), t, &inp);
+        return project_unversioned_cold(&project_host_for_span(s, t, &inp, true, &changed_from), t, &inp);
     };
     let fold_user = s.fold_user_messages();
-    let inp = Inputs::read(s, t);
+    let inp = s.read_inputs(t);
     let sources = s.sources_enabled();
     let global = global_of(&inp, fold_user, sources);
-    let (has_label, has_waiting, inbox) = (s.working_label_for(sid).is_some(), s.session_waiting(sid).is_some(), s.inbox_for(sid));
+    let (has_label, has_waiting, inbox) = (s.has_working_label(sid), s.has_session_waiting(sid), s.inbox_for(sid));
     let tail = tail_of(t, &inp, has_label, has_waiting, inbox);
     // Only a reader at the end can start with the newest rows: one scrolled up needs the row it
     // stands on.
-    let partial = s.ends().at_end(sid);
+    let partial = s.at_end(sid);
     let source_id = s.transcript_source_id();
     if let Some(rows) = lookup_cached(source_id, sid, &global, version, &tail, inp.fork_at()) {
         s.record_cache_lookup(true);
@@ -260,6 +314,10 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     };
     rebuild_projection_miss_cold(&host, t, &inp, global, version, tail, partial)
 }
+
+/// Transcript `t`'s rows: kept while what they read holds, projected only where it doesn't.
+#[inline]
+pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> { rows_ops(s, t) }
 
 #[cold]
 #[inline(never)]
@@ -662,12 +720,8 @@ fn finish_poll(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, k: Sess
     landed
 }
 
-/// Has the open session's partial projection project the rest, and asks for the next frame,
-/// whose build of the timeline shows it ([`wanted`]).
-pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
-    if CLIMBING_COUNT.get() == 0 {
-        return false;
-    }
+#[inline(never)]
+fn poll_ops(s: &dyn ops::ProjectionOps, tx: &mut rune::Tx) -> bool {
     let Some(id) = s.active_session_id() else { return false };
     let source_id = s.transcript_source_id();
     let version = s.transcript_version(id);
@@ -675,17 +729,21 @@ pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     if !is_climbing_at(source_id, id, version) {
         return false;
     }
-    let filled = s.with_transcript(id, |t| {
-        let Some(k) = take_session(source_id, id) else {
-            return false;
-        };
-        let inp = Inputs::read(s, t);
+    let mut filled = false;
+    s.visit_transcript(id, &mut |t| {
+        let Some(k) = take_session(source_id, id) else { return };
+        let inp = s.read_inputs(t);
         let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
-        finish_poll(&ProjectHost::for_span(s, t, &inp, false, &changed_from), t, &inp, k, id)
+        filled = finish_poll(&project_host_for_span(s, t, &inp, false, &changed_from), t, &inp, k, id);
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.
     tx.wake_after(std::time::Duration::ZERO);
-    if filled != Some(true) { return false; }
+    if !filled { return false; }
     WANTED.set(WANTED.get() + 1);
     true
 }
+
+/// Has the open session's partial projection project the rest, and asks for the next frame,
+/// whose build of the timeline shows it ([`wanted`]).
+#[inline]
+pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool { CLIMBING_COUNT.get() != 0 && poll_ops(s, tx) }
