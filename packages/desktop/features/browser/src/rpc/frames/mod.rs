@@ -3,7 +3,7 @@
 
 mod ingest;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use browser_pane::policy::{extension_origin, extension_page_refusal};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -53,7 +53,7 @@ pub(super) struct TabFrameState {
     pub frame_parents: FxHashMap<String, String>,
     pub frame_names: FxHashMap<String, String>,
     /// Flattened CDP `sessionId` for each out-of-process iframe (`frame_id -> session_id`).
-    pub frame_sessions: FxHashMap<String, String>,
+    pub frame_sessions: HashMap<String, String>,
     /// Extension iframe targets (`session_id -> frame_id`), excluded from agent access.
     pub extension_sessions: FxHashMap<String, String>,
     /// Frame IDs showing extension documents (or descending from an extension frame).
