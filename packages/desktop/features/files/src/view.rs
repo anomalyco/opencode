@@ -277,8 +277,19 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
                 let id_click = Rc::clone(&id);
                 let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
                 let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
-                let mut r = chrome::tree_row_in(&pal, &node.name, tr.depth, expanded, glyph, active, chrome::PIERRE)
-                    .position_in_set(i + 1, count);
+                let (pos, size) = sibling_position(&visible_indices, i, tr.depth, |idx| {
+                    w.tree.row(idx).map(|(_, row)| row.depth)
+                });
+                let mut r = chrome::tree_row_in(
+                    &pal,
+                    &node.name,
+                    tr.depth,
+                    expanded,
+                    glyph,
+                    active,
+                    chrome::PIERRE,
+                )
+                .position_in_set(pos, size);
                 if !is_dir && let Some(attach) = &pick {
                     r = attach(r, id_click.to_string());
                 } else {
@@ -299,6 +310,36 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
     // Desktop's Pierre tree scrolls itself on both axes, with its own bar (`--trees-fg` muted
     // on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-50`).
     tree_scroll::<H>(p, "files-tree", session_id, list)
+}
+
+/// Computes 1-based `(position, size)` for row `index` among visible siblings sharing its parent.
+fn sibling_position<D: Copy + Ord>(
+    visible: &[usize],
+    index: usize,
+    depth: D,
+    mut depth_at: impl FnMut(usize) -> Option<D>,
+) -> (usize, usize) {
+    let mut before = 0usize;
+    for &raw in visible[..index].iter().rev() {
+        let Some(d) = depth_at(raw) else { continue };
+        if d < depth {
+            break;
+        }
+        if d == depth {
+            before += 1;
+        }
+    }
+    let mut after = 0usize;
+    for &raw in &visible[index + 1..] {
+        let Some(d) = depth_at(raw) else { continue };
+        if d < depth {
+            break;
+        }
+        if d == depth {
+            after += 1;
+        }
+    }
+    (before + 1, before + 1 + after)
 }
 
 enum TreeAction {
