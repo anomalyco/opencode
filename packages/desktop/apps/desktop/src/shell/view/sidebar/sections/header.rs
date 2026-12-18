@@ -88,7 +88,7 @@ fn collapsed_tail(
 }
 
 /// The slot at a header's end, on the rows' status column: `status` while folded.
-fn end_slot(p: &Pal, status: Option<TabItemStatus>, hover_hide: bool) -> El {
+pub(crate) fn end_slot(p: &Pal, status: Option<TabItemStatus>, hover_hide: bool) -> El {
     let slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
     match status.map(|m| super::row::in_slot(super::row::status_mark(p, m))) {
         Some(m) if hover_hide => slot.child(m.group_opacity(1.0, 0.0)),
@@ -153,12 +153,10 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let focus_head = format!("head:{}", section.id);
     let head_anchor = format!("sec-head-{}", section.id);
     let head = track_header_layout(
-        row().key(head_anchor.clone()).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
+        section_head::motion(row().key(head_anchor.clone()).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p)
-            .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
-            .hover_group_focus().hover_motion(INSTANT, INSTANT)
-            .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
-            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0))))
+            .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover }))
+            .offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
             .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
                 sec::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
             }),
@@ -172,24 +170,21 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let marked = status.is_some();
     let (draft_el, slot, hidden_draft) = collapsed_tail(s, p, tabs, collapsed, status, !group);
     let slot = if group { slot } else { slot.child(remove_button(p, &section.id)) };
-    let end = row().key("tail").gap(3.0).center_y().children(draft_el).child(slot);
+    let end = section_head::tail(draft_el, slot);
     let avatar = group.then(|| group_avatar(s, p, section, tabs));
-    // As on Recent's headers, List options go before a mark so it stays on the rows' status
-    // column; with none, the button takes that column (2 pt from the end) and the end slot,
-    // empty at rest, goes before it.
-    let (lead_end, options, trail_end, pad_end) = match options.then(|| crate::shell::navigation::customize::button(s, p)) {
-        Some(btn) if marked => (None, Some(btn), Some(end), 4.0),
-        Some(btn) => (Some(end), Some(btn), None, 2.0),
-        None => (None, None, Some(end), 4.0),
-    };
     let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
     let head = if hidden_draft { head.description_static(t!("rune.sidebar.unsentDraft")) } else { head };
-    wire_header_actions(
-        head.pl(section_head::PAD_START).pr(pad_end).gap(section_head::GAP)
-            .children(avatar).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
-            .children(lead_end).children(options).children(trail_end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))),
-        &section.id,
-    )
+    let (head, pad_end) = section_head::end(
+        s,
+        p,
+        head.pl(section_head::PAD_START).gap(section_head::GAP)
+            .children(avatar).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0)),
+        end,
+        marked,
+        options,
+        collapsed,
+    );
+    wire_header_actions(head.pr(pad_end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
 }
 
 /// Section `id`'s header in the Recent sidebar (`key`): the same header over its sessions, folded
@@ -198,18 +193,26 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
 /// removes it (its sessions go back to the list) and a right-click opens its menu.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recent(s: &App, p: &Pal, key: String, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
-    let head = row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
-        .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p).hover_group_focus().hover_motion(INSTANT, INSTANT);
+    let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
+        .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
     if let Some((_, field)) = sec::state(s).naming.editing().filter(|(editing, _)| *editing == id) {
         return head.child(name_field(p, field, section_head::PAD_START, section_head::RADIUS));
     }
     let slot = end_slot(p, status.filter(|_| collapsed), true).child(remove_button(p, id));
     let (toggle_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned());
-    head.hover(p.hover).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP)
-        .child(section_head::label(name.to_owned(), p.muted, false))
-        .children(collapsed.then(|| section_head::count_badge(p, count)))
-        .child(el().grow(1.0))
-        .child(row().key("tail").center_y().child(slot))
+    let (head, pad_end) = section_head::end(
+        s,
+        p,
+        head.hover(p.hover).pl(section_head::PAD_START).gap(section_head::GAP)
+            .child(section_head::label(name.to_owned(), p.muted, false))
+            .children(collapsed.then(|| section_head::count_badge(p, count)))
+            .child(el().grow(1.0)),
+        section_head::tail(None, slot),
+        status.is_some() && collapsed,
+        false,
+        collapsed,
+    );
+    head.pr(pad_end)
         .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
         .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))

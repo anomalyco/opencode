@@ -521,8 +521,14 @@ fn build_tab_row(
         .h(row_h + super::REACH * 2.0)
         .py(super::REACH)
         .motion(super::GLIDE)
-        .transition(super::tab_transition(ctx.reduced_motion))
-        .matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid))
+        .transition(super::tab_transition(ctx.reduced_motion));
+    // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
+    // moved within the list (into or out of a section) has no partner to fly from: it fades out
+    // where it was and in where it lands (`row_motion`).
+    if !place.moved {
+        slot = slot.matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid));
+    }
+    slot = slot
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
         })
@@ -567,7 +573,7 @@ pub(super) fn tab_row(
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
-        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare),
+        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
     )

@@ -21,12 +21,14 @@ pub(super) fn shown(s: &App) -> Shown {
 
 /// Where a row stands in the list: `over` flies above the others (its section was just made);
 /// `hidden` hides the in-list slot while the `SURFACE_POPOVER` drag/settle overlay draws it;
-/// `bare` drops the project avatar under a project group's header, which already names it.
+/// `bare` drops the project avatar under a project group's header, which already names it;
+/// `moved`: it was in another section (or out of one) when the list last drew, outside a drag.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Place {
     pub over: bool,
     pub hidden: bool,
     pub bare: bool,
+    pub moved: bool,
 }
 
 /// A picked tab's neutral wash colour.

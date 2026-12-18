@@ -1,19 +1,18 @@
 //! Session and draft row views, inline row actions, and session context menu for New navigation
 //! (`packages/app/src/shell/navigation/{row,row-actions}.tsx`, `opencode#67793`).
 
-use std::collections::HashSet;
-
 use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, GrowthSpec, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, STATUS_OVERHANG, actions_clear, inline_actions, open_session_menu, visible_action_count};
 use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
+use crate::view::sidebar::row_motion::{self, GLIDE};
 use crate::view::sidebar::section_head::{FADE, fade};
 use crate::view::{INSTANT, UI_MED};
 
@@ -45,7 +44,6 @@ pub(super) fn render_row(
     under_project: bool,
     under_server: bool,
     actions: &[RowAction],
-    fly: bool,
 ) -> El {
     let el = match r {
         Row::Draft(d) => render_draft_row(s, p, d, selected, pos, size),
@@ -65,17 +63,10 @@ pub(super) fn render_row(
             }
         }
     };
-    // A row that crosses between the pinned block and the list mounts under a new key: it flies
-    // from where it was drawn on the list's growth spring rather than fading out and in. A row
-    // that only changes section within the list (`!fly`) fades out in place and slides into its
-    // new slot as a new row does: flying, it drew at full height over the rows below while its
-    // new slot grew open and its old one held, so two rows sat on top of each other. Reduce
-    // Motion turns every move into Rune's short fade in place.
-    let el = el.transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()));
-    if !fly {
-        return el;
-    }
-    el.matched(["nav-fly-", r.uid()].concat()).matched_crop().matched_motion(GrowthSpec::default().spring)
+    // Every move, between sections, to or from the pins, or a jump within a section, mounts the
+    // row under a new key: it fades out where it was and in where it lands, as Manual's rows do
+    // (`row_motion`), while its slots fold.
+    el.transition(row_motion::fade(*s.appearance_state.reduced_motion))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -87,30 +78,29 @@ pub(super) fn render_section_rows(
     shown: Shown,
     servers: &[NavServer],
     actions: &[RowAction],
-    relocated: &HashSet<String>,
 ) -> El {
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
-    let mut list = col().w_full().gap(ROW_GAP).growth(GrowthSpec::default());
+    let mut list = col().w_full().gap(ROW_GAP).growth(GrowthSpec { spring: GLIDE, ..GrowthSpec::default() });
     for (idx, r) in sec.rows.iter().enumerate() {
         let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
             Row::Session(sr) => Some(sr.depth),
             Row::Draft(_) => None,
         });
-        let row_selected = selected == Some(r.selection_key());
-        let row_el = render_row(s, p, r, row_selected, next_depth, idx + 1, size, shown, servers, under_project, under_server, actions, !relocated.contains(r.uid()));
-        list = list.child(slot(el().key(["nav-slot-", r.uid()].concat()).w_full().child(row_el)));
+        let row_el = render_row(s, p, r, selected == Some(r.selection_key()), next_depth, idx + 1, size, shown, servers, under_project, under_server, actions);
+        list = list.child(slot(s, el().key(r.vkey(&sec.id)).w_full().child(row_el)));
     }
     list
 }
 
 /// A row's place in a growth stack (the list's virtual rows, the Running shelf). The row inside
-/// keeps its full height, so a row flying in arrives whole rather than cropped to a place that is
-/// still opening. The place folds open and shut on the flight's spring with no hold, so the place
-/// a flying row leaves closes as the one it heads for opens, and rows below stay still.
-pub(super) fn slot(wrap: El) -> El {
-    wrap.fold_glide(GrowthSpec::default().spring)
+/// keeps its full height, so a row fading in arrives whole rather than cropped to a place that is
+/// still opening. The place folds open and shut on `GLIDE` with no hold, so the place a row
+/// leaves closes as the one it lands in opens, and the rows between glide. A folding section's
+/// rows wipe shut or open as Manual's do (`row_motion::fold`).
+pub(super) fn slot(s: &App, wrap: El) -> El {
+    wrap.fold_glide(GLIDE).transition(row_motion::fold(*s.appearance_state.reduced_motion))
 }
 
 fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, size: usize) -> El {
@@ -322,7 +312,13 @@ fn render_session_row(
         let act_count = visible_action_count(&super::row_actions::ActionRow::of(sr), actions);
         // The actions take the status column's place, ending on it, and cover the time column
         // beside it; the title only gives way to whatever reaches past those.
-        let trail = 16.0 + if has_draft { 22.0 } else { 0.0 };
+        let mark = match sr.status {
+            Status::Idle if muted => Some(crate::view::sidebar::pins::muted_mark(p)),
+            st => status_mark(p, st),
+        };
+        // A draft takes the status column when there's no mark, as side tabs' rows do.
+        let draft_beside = has_draft && mark.is_some();
+        let trail = 16.0 + if draft_beside { 22.0 } else { 0.0 };
         let end_clear = (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0);
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
@@ -366,10 +362,6 @@ fn render_session_row(
         // Status sits in one column at the row's end, on the first line: the activity ring while
         // working, a dot when unread (blue), waiting on you (yellow) or failed (red), or the muted
         // bell. Every row reserves it; on hover the actions replace it and the time beside it.
-        let mark = match sr.status {
-            Status::Idle if muted => Some(crate::view::sidebar::pins::muted_mark(p)),
-            st => status_mark(p, st),
-        };
         let line1 = row()
             .key("line1")
             .w_full()
@@ -377,14 +369,17 @@ fn render_session_row(
             .center_y()
             .child(space)
             .child({
+                // Never shrinks: a long title squeezing it moved the title's end under the actions.
                 let trail = row()
                     .key("trail")
-                    .shrink()
-                    .min_w(0.0)
                     .gap(6.0)
                     .center_y()
-                    .children(has_draft.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
-                    .child(el().key("nav-row-status").size(16.0, 16.0).center().children(mark));
+                    .children(draft_beside.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
+                    .child(el().key("nav-row-status").size(16.0, 16.0).center().children(match mark {
+                        Some(mark) => Some(mark),
+                        None if has_draft => Some(crate::view::sidebar::pins::draft_mark(p)),
+                        None => None,
+                    }));
                 match () {
                     _ if always_show_actions => trail.opacity(0.0),
                     _ if hover_actions => trail.group_opacity(1.0, 0.0),
@@ -423,6 +418,7 @@ fn render_session_row(
             .hover_motion(INSTANT, INSTANT)
             .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
             .hover(if highlighted { p.pressed } else { p.hover })
+            .press(p.pressed)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 if draggable && super::pin_drag::take_press(s, &uid_press) {
                     return;
@@ -500,12 +496,9 @@ fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
     if lifted {
         row_el.raise().offset_motion(rune::Anim::INSTANT)
     } else {
-        row_el.offset_motion(PIN_GLIDE)
+        row_el.offset_motion(GLIDE)
     }
 }
-
-/// The spring rows step aside on (`view/sidebar/sections` `GLIDE`).
-const PIN_GLIDE: rune::Spring = rune::Spring::new(0.26, 0.0);
 
 /// A row's age with no "ago": "now", then "5m", "2h", "3d", "2w", "4mo", "1y".
 pub(crate) fn short_age(now: i64, then: i64) -> String {

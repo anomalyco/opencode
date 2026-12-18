@@ -236,9 +236,9 @@ fn collect_server<'a>(
     }
     let sc_projects = sc.projects.clone();
 
-    let open_on_server = match rune::Tracked::untracked(&s.route) {
-        Route::Session { server, id } if server == snap.server => Some(id.as_str()),
-        _ => None,
+    let open_on_server = match &s.kernel.slots.untracked(&super::NEW_NAV).placed {
+        super::Placed::Session { server, id } if server == snap.server => Some(id.as_str()),
+        super::Placed::Session { .. } | super::Placed::Nothing => None,
     };
     let mut working_jobs = s.working_jobs_on(snap.server).peekable();
     let need_index = working_jobs.peek().is_some()
@@ -355,8 +355,11 @@ fn collect_server<'a>(
             Status::Question
         } else if let Some(&tab) = tabs_by_id.get(info.id.as_str()) {
             let muted = crate::session_menu::preferences::muted(snap.server, &info.id);
+            // The open session counts as read only once it's marked read (`session_viewed::poll`, a
+            // frame after the click): treating it as read on open moved its row out of Unread
+            // inside the page switch, which lands at once.
             if snap.is_active {
-                match s.tab_status_of(tab) {
+                match s.status_from_marks_as(&tab.id, s.marks(&tab.id), false) {
                     Some(TabStatus::Attention) => Status::Approval,
                     Some(TabStatus::Busy) => Status::Working,
                     Some(TabStatus::Failed) if !muted => Status::Failed,
@@ -369,8 +372,6 @@ fn collect_server<'a>(
                 let manual_unread = crate::session_menu::unread::manual(s, snap.server, &info.id);
                 if busy {
                     Status::Working
-                } else if open_on_server == Some(info.id.as_str()) && !manual_unread {
-                    Status::Idle
                 } else if attention {
                     Status::Approval
                 } else if in_sessions && !muted && (info.unread() || manual_unread) {
@@ -381,8 +382,6 @@ fn collect_server<'a>(
             }
         } else if busy_ids.contains(info.id.as_str()) {
             Status::Working
-        } else if open_on_server == Some(info.id.as_str()) && !crate::session_menu::unread::manual(s, snap.server, &info.id) {
-            Status::Idle
         } else if in_sessions
             && !info.is_archived()
             && info.parent.is_none()
@@ -410,8 +409,10 @@ fn collect_server<'a>(
         });
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
+        // A timed hide holds until `hide::show_expired` clears it, so the row comes back on the
+        // list's springs rather than the moment the minute turns.
         let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id)
-            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some_and(|until| until > s.now_minute_ms());
+            || crate::session_menu::preferences::hidden_until(snap.server, &info.id).is_some();
         let hidden_at = crate::session_menu::preferences::hidden_at(snap.server, &info.id);
         let running_children = running_by_parent.get(info.id.as_str()).copied().unwrap_or(0);
         let branch_str = snap.branches.get(snap.server, &info.directory);

@@ -13,7 +13,7 @@ use rune_theme_opencode::icons as ic;
 
 use crate::App;
 
-pub(super) const ANCHOR: &str = "navigation-view";
+pub(crate) const ANCHOR: &str = "navigation-view";
 
 // Close in packages/app/src/shell/navigation/sidebar.tsx hides the project until it's used
 // again. Offer the reverse here too: otherwise even the last project can disappear with no

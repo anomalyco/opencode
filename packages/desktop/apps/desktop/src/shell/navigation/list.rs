@@ -11,10 +11,10 @@ use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
+use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::row::{Design, ROW_GAP, Shown, render_row, render_section_rows};
+use super::row::{ROW_GAP, Shown, render_row, render_section_rows};
 use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -28,18 +28,6 @@ const GUTTER_KEY: &str = "nav-sessions-gutter";
 
 /// How far the list's clip reaches into the sidebar's start padding (side tabs' sections reach as far).
 const GUTTER: f32 = 8.0;
-/// A 28 pt row (or a heading) and the gap above it; taller row designs give their own estimate.
-const COMPACT_EST: f32 = 28.0 + ROW_GAP;
-
-fn space_above(lines: &[NavLine], i: usize) -> f32 {
-    let Some(prev) = i.checked_sub(1).map(|j| lines[j]) else { return 0.0 };
-    if prev.sec() == lines[i].sec() {
-        return ROW_GAP;
-    }
-    // Sections sit 12 pt apart, folded or not, as side tabs' do (`SECTION_GAP`).
-    12.0
-}
-
 /// Calls `tx.animated()` when `ingest` (server news, fixture playback) moved the list's rows:
 /// a session arriving, leaving, changing status section, or a section appearing or emptying.
 /// Rune lands what no input caused at once; this lets those moves ride the list's growth
@@ -60,14 +48,50 @@ pub fn animate_moves(s: &mut App, tx: &mut Tx, ingest: impl FnOnce(&mut App, &mu
     changed
 }
 
-/// After a pin or unpin, keeps the list's content where it shows, so the list grows the row's new
-/// place open on its spring as the old one shuts. A virtual list read away from its end lands a
-/// new row at its full height, pushing every row under it down in one frame, unless a kept element
-/// drives its viewport; holding the content's top holds the scroll where it is.
-pub fn hold_scroll(s: &App, tx: &mut Tx) {
-    if s.nav_surface() == crate::tabs::actions::NavSurface::Sessions {
-        tx.keep_on_screen(GUTTER_KEY);
+
+/// Opening a session that isn't loaded reads it here, which can move its row (out of Unread):
+/// the move rides the list's springs as a click's would.
+pub fn poll_pages(s: &mut App, tx: &mut Tx) -> bool {
+    animate_moves(s, tx, |s, tx| s.poll_pages(tx))
+}
+
+pub fn poll_jobs(s: &mut App, tx: &mut Tx) -> bool {
+    animate_moves(s, tx, |s, tx| s.poll_jobs(tx))
+}
+
+pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
+    animate_moves(s, tx, crate::servers::runtime::poll_background)
+}
+
+/// Opening an unread session reads it here, a frame after the click: its row leaves Unread on
+/// the list's springs, except while a held key steps through the list (`OpenMode::RapidRepeat`),
+/// where rows fading out from under each step would only lag the keyboard.
+pub fn poll_viewed(s: &mut App, tx: &mut Tx) -> bool {
+    if crate::session::meta::open::repeating(s) {
+        return crate::session_viewed::poll(s, tx);
     }
+    animate_moves(s, tx, crate::session_viewed::poll)
+}
+
+/// Last of the shell's reactions, once a frame, after every update: when the list's rows moved since the last frame and the page
+/// didn't switch, the move rides the list's springs, whatever moved them (a manual unread mark
+/// cleared on open, a session loading). A page switch lands at once, its moves with it.
+pub fn settle_moves(s: &mut App, tx: &mut Tx) -> bool {
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
+        super::state(s).settled.replace(None);
+        return false;
+    }
+    let (_, now) = super::cached_view(s);
+    let route = (*s.route).clone();
+    let before = super::state(s).settled.replace(Some((Rc::clone(&now), route.clone())));
+    if let Some((before, was)) = before
+        && was == route
+        && !Rc::ptr_eq(&before, &now)
+        && moved(&before, &now)
+    {
+        tx.animated();
+    }
+    false
 }
 
 fn moved(a: &ListView, b: &ListView) -> bool {
@@ -117,7 +141,7 @@ struct FocusStop {
 
 fn focus_stops(view: &ListView, running_at_bottom: bool) -> Vec<FocusStop> {
     let mut out = Vec::with_capacity(view.order.len() + view.sections.len() * 2);
-    for sec in view.sections.iter().filter(|sec| !(running_at_bottom && sec.kind == SectionKind::Working)) {
+    for sec in view.sections.iter().filter(|sec| sec.kind != SectionKind::Pinned && !(running_at_bottom && sec.kind == SectionKind::Working)) {
         push_section_stops(&mut out, sec, false);
     }
     if running_at_bottom
@@ -246,11 +270,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     });
 
     let shelf_idx = settings.running_tray().then_some(list_view.shelf_idx).flatten();
-    let (lines, version) = if settings.running_tray() {
-        (&list_view.lines_shelf.0, list_view.lines_shelf.1)
-    } else {
-        (&list_view.lines_inline.0, list_view.lines_inline.1)
-    };
+    let lines = if settings.running_tray() { &list_view.lines_shelf.0 } else { &list_view.lines_inline.0 };
 
     let body = if list_view.empty && s.live() && crate::launch::waiting(s) {
         let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p)));
@@ -264,79 +284,97 @@ pub fn view(s: &App, p: &Pal) -> El {
     } else if lines.is_empty() {
         col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
-        let n = lines.len();
-        let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(lines));
-        let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), Rc::clone(lines));
+        // Drawn as side tabs' sections are: each section one block, its header over its rows'
+        // group, so a fold wipes the group shut as one and the blocks below glide up.
         // List options sit on the list's first automatic heading; pinned sessions and a person's
         // own sections above it have none.
         let options_hdr =
             lines.iter().position(|l| matches!(l, NavLine::Header { sec } if list_view.sections[*sec as usize].kind != SectionKind::User));
-        let built_actions: Rc<[RowAction]> = settings.row_actions.as_slice().into();
-        let pal = *p;
-        let mut list = col()
-            .key("nav-sessions-body")
-            .w_full()
-            .pb(8.0)
-            .growth(GrowthSpec::default())
-            .virtual_rows_key_with(
-                n,
-                COMPACT_EST,
-                move |_: &App, i, emit| keys_view.emit_line_vkey(keys_lines[i], emit),
-                move |s: &App, i| {
-                    let line = built_lines[i];
-                    let above = space_above(&built_lines, i);
-                    let child = match line {
-                        NavLine::Header { sec } => {
-                            let section = &built_view.sections[sec as usize];
-                            match &section.heading {
-                                Some(SectionHeading::User { id, name }) => user_header(s, &pal, section, id, name),
-                                _ => render_section_header(s, &pal, section, options_hdr == Some(i)),
-                            }
-                            .transition(rune::Transition::opacity())
+        let actions: &[RowAction] = settings.row_actions.as_slice();
+        // Past side tabs' threshold, only rows near the viewport are built; the rest are spacers
+        // of their estimated height. The selected row always is, so focus and reveal find it.
+        let row_count = lines.iter().filter(|l| matches!(l, NavLine::Row { .. })).count();
+        let band = (row_count > rune_kit::shell::BAND_PAST)
+            .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
+        // Pins are side tabs' pinned area, the same in both sorts.
+        let pinned = crate::view::sidebar::pinned_area::vertical(s, p, false);
+        let mut y = 0.0_f32;
+        let mut first_block = pinned.is_none();
+        let mut blocks = col().key("nav-sessions-body").w_full().pb(8.0).motion(crate::view::sidebar::row_motion::GLIDE).children(pinned);
+        let mut i = 0;
+        while i < lines.len() {
+            let sec_idx = lines[i].sec();
+            let section = &list_view.sections[sec_idx as usize];
+            if section.kind == SectionKind::Pinned {
+                while i < lines.len() && lines[i].sec() == sec_idx {
+                    i += 1;
+                }
+                continue;
+            }
+            let above = if first_block { 0.0 } else { 12.0 };
+            first_block = false;
+            y += above;
+            let mut header = None;
+            let mut rows = Vec::new();
+            let mut gap_run: Option<(usize, f32)> = None;
+            let mut first_row = true;
+            while i < lines.len() && lines[i].sec() == sec_idx {
+                match lines[i] {
+                    NavLine::Header { .. } => {
+                        let el = match &section.heading {
+                            Some(SectionHeading::User { id, name }) => user_header(s, p, section, id, name),
+                            _ => render_section_header(s, p, section, options_hdr == Some(i)),
+                        };
+                        header = Some(el.focus_return("nav-sessions-panes"));
+                        y += crate::view::sidebar::section_head::H;
+                    }
+                    NavLine::Row { row, pos, size, .. } => {
+                        let row_idx = row as usize;
+                        let next_depth = section.rows.get(row_idx + 1).and_then(|r| match r {
+                            super::view_model::Row::Session(sr) => Some(sr.depth),
+                            super::view_model::Row::Draft(_) => None,
+                        });
+                        let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+                        let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+                        let r = &section.rows[row_idx];
+                        let gap = if first_row && header.is_none() { 0.0 } else { ROW_GAP };
+                        first_row = false;
+                        let h = match r {
+                            super::view_model::Row::Session(_) => super::row::Design::of(shown, under_project, under_server).height(),
+                            super::view_model::Row::Draft(_) => 28.0,
+                        };
+                        let selected = input.selected.as_deref() == Some(r.selection_key());
+                        let row_y = y;
+                        y += gap + h;
+                        if !selected && band.is_some_and(|(lo, hi)| row_y + gap + h <= lo || row_y >= hi) {
+                            let (from, run) = gap_run.unwrap_or((row_idx, 0.0));
+                            gap_run = Some((from, run + gap + h));
+                            i += 1;
+                            continue;
                         }
-                        NavLine::Row { sec, row, pos, size } => {
-                            let section = &built_view.sections[sec as usize];
-                            let row_idx = row as usize;
-                            let next_depth = section.rows.get(row_idx + 1).and_then(|r| match r {
-                                super::view_model::Row::Session(sr) => Some(sr.depth),
-                                super::view_model::Row::Draft(_) => None,
-                            });
-                            let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-                            let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
-                            let (row, pos, size) = (&section.rows[row_idx], pos as usize, size as usize);
-                            let selected = built_input.selected.as_deref() == Some(row.selection_key());
-                            render_row(s, &pal, row, selected, next_depth, pos, size, shown, &built_input.servers, under_project, under_server, &built_actions, !built_view.relocated.contains(row.uid()))
+                        if let Some((from, run)) = gap_run.take() {
+                            rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
                         }
-                    };
-                    let wrap = el().w_full().pt(above).child(child).focus_return("nav-sessions-panes");
-                    if matches!(line, NavLine::Row { .. }) { super::row::slot(wrap) } else { wrap }
-                },
-            )
-            .virtual_rows_version(version)
-            .virtual_overscan(0.5, 0.25);
-        if shown != Shown::default() {
-            let (est_view, est_lines) = (Rc::clone(&list_view), Rc::clone(lines));
-            list = list
-                .virtual_row_estimates(move |_: &App, i| -> Option<f32> {
-                    let NavLine::Row { sec, row, .. } = est_lines[i] else { return None };
-                    let section = &est_view.sections[sec as usize];
-                    let Row::Session(_) = section.rows[row as usize] else { return None };
-                    let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-                    let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
-                    Some(Design::of(shown, under_project, under_server).height() + ROW_GAP)
-                })
-                .virtual_row_estimates_version((version, shown));
+                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions);
+                        let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
+                        rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
+                    }
+                }
+                i += 1;
+            }
+            if let Some((from, run)) = gap_run.take() {
+                rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
+            }
+            let rows = (!rows.is_empty()).then_some(rows);
+            blocks = blocks.child(crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0));
         }
-        list
+        blocks
     };
 
-    // The clip reaches into the sidebar's start padding, as side tabs' sections' does.
-    let viewport = crate::view::sidebar::rows::bind_top_anchor(
-        s,
-        col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER),
-        |a| a.nav_sessions,
-        |a| &mut a.nav_sessions,
-    );
+    // The clip reaches into the sidebar's start padding, as side tabs' sections' does. No scroll
+    // anchoring, as side tabs have none: holding the top row in place scrolled at once under a
+    // row leaving above it, cancelling its glide.
+    let viewport = col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER);
     let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, col().key(GUTTER_KEY).w_full().pl(GUTTER).child(body));
 
     let shelf = shelf_idx.map(|idx| {
@@ -355,7 +393,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .pb(10.0)
             .child(render_section_header(s, p, sec, false));
         if !sec.rows.is_empty() {
-            let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions, &list_view.relocated);
+            let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions);
             tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
                 col().w_full().shrink().min_h(0.0).pl(INSET_START).pr(INSET_END + GAP_ROOM),
                 rows,

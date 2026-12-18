@@ -466,6 +466,11 @@ pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     });
 }
 
+thread_local! {
+    /// The session just opened, read on the frame after its page switch.
+    static OPENED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Each frame in the window: marks the routed session viewed while the window is focused, and
 /// clears its manual unread mark once it's first seen (`MarkSessionViewed`).
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -487,7 +492,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         };
         (session.is_some(), needs_step, unread)
     };
-    if !needs_step && !unread {
+    let pending = OPENED.with_borrow(Option::is_some);
+    if !needs_step && !unread && !pending {
         return false;
     }
     if !has_session {
@@ -502,15 +508,33 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return opened;
     }
     if opened {
-        let root = s.root_of(&id).to_owned();
+        // Opening switched the page this frame, and a page switch lands at once: read it next
+        // frame, so its row leaves Unread on the list's springs as Mark read's does.
+        OPENED.with_borrow_mut(|c| *c = Some(s.root_of(&id).to_owned()));
+        tx.wake_after(Duration::ZERO);
+        return true;
+    }
+    let root = s.root_of(&id).to_owned();
+    // Its page landing settles the window, which would land the row's exit from Unread too:
+    // wait while it opens (its landing wakes this poll), and for a frame that doesn't settle.
+    if OPENED.with_borrow(|c| c.as_deref() == Some(root.as_str())) {
+        if s.opening.as_ref().is_some_and(|o| o.id == id && o.error().is_none()) {
+            return false;
+        }
+        if tx.commit.lands() {
+            tx.wake_after(Duration::ZERO);
+            return false;
+        }
+    }
+    let pending = OPENED.with_borrow_mut(Option::take).filter(|r| *r == root);
+    if pending.is_some() {
         crate::session_menu::unread::set(s, &current, &root, false);
     }
-    let unread = if opened { s.session(s.root_of(&id)).is_some_and(SessionInfo::unread) } else { unread };
+    let unread = if pending.is_some() { s.session(&root).is_some_and(SessionInfo::unread) } else { unread };
     if unread {
         mark(s, &id);
-    } else if opened {
-        let root = s.root_of(&id).to_owned();
+    } else if pending.is_some() {
         crate::notifications::seen(s, &root);
     }
-    opened || unread
+    pending.is_some() || unread
 }
