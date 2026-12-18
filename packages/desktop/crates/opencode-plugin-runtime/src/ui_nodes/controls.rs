@@ -49,6 +49,7 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
             .fill(if on { pal.bg_base } else { Color::TRANSPARENT })
             .box_shadow(Pal::ring_out(if on { pal.q.border_strong } else { Color::TRANSPARENT }))
             .role("button")
+            .checked(on)
             .label(help.clone())
             .help(help.clone())
             .hover_group();

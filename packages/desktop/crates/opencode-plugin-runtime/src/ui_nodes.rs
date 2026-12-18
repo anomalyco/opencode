@@ -441,6 +441,9 @@ fn icon_button(a: &mut NodeArgs, command_chord: fn(&str) -> Option<Chord>) -> Re
     let side = if small { 24.0 } else { 28.0 };
     let pressed = a.flag("pressed");
     let mut b = row().role("button").size(side, side).center().radius(6.0).hover(pal.hover).press(pal.pressed).hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT);
+    if a.get("pressed").is_some() {
+        b = if a.flag("menuTrigger") { b.expanded(pressed) } else { b.checked(pressed) };
+    }
     if pressed {
         b = b.fill(pal.pressed);
     }
