@@ -79,6 +79,8 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = RefCell::default();
     /// The server the running turn is checked out on (`Route::here`, `Tab::session`).
     static CURRENT: RefCell<ServerKey> = RefCell::new(ServerKey::sidecar());
+    /// Monotonic count of checkout swaps (including temporary `with_server` checkouts).
+    static SWAP_GEN: Cell<u64> = const { Cell::new(0) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -148,9 +150,7 @@ pub fn set_sidecar(server: &Server) {
 pub fn bind_remote_only() {
     RUNTIME.with_borrow_mut(|r| {
         r.live = true;
-        if r.sidecar.take().is_some() {
-            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
-        }
+        if r.sidecar.take().is_some() { r.sidecar_gen = r.sidecar_gen.wrapping_add(1); }
         r.registry_stamp = None;
     });
 }
@@ -158,9 +158,7 @@ pub fn bind_remote_only() {
 /// Clears the app's own local sidecar server when local server is disabled at runtime.
 pub fn clear_sidecar() {
     RUNTIME.with_borrow_mut(|r| {
-        if r.sidecar.take().is_some() {
-            r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
-        }
+        if r.sidecar.take().is_some() { r.sidecar_gen = r.sidecar_gen.wrapping_add(1); }
         r.registry_stamp = None;
     });
 }
@@ -182,19 +180,15 @@ pub fn version() -> u64 { RUNTIME.with_borrow(|r| r.version) }
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
 pub(crate) fn with_runtime_listed<R>(f: impl FnOnce(&[Listed], Option<&Server>) -> R) -> R { RUNTIME.with_borrow(|r| f(&r.listed, r.sidecar.as_ref())) }
+pub(crate) fn swap_gen() -> u64 { SWAP_GEN.with(Cell::get) }
 
 /// True when a managed local sidecar published a newer endpoint version that
 /// `servers::runtime::poll` has not yet consumed (lock-free atomic + TLS read).
 pub(crate) fn has_unconsumed_sidecar_publication() -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        super::sidecar::managed()
-            && super::sidecar::published_version() != RUNTIME.with_borrow(|r| r.sidecar_published)
-    }
+    { super::sidecar::managed() && super::sidecar::published_version() != RUNTIME.with_borrow(|r| r.sidecar_published) }
     #[cfg(target_arch = "wasm32")]
-    {
-        false
-    }
+    { false }
 }
 impl Runtime {
     fn peer_ref(&self, key: &ServerKey) -> Option<&Rc<ServerPeer>> {
@@ -448,15 +442,10 @@ pub(crate) fn unique_session_server_key(s: &App, sid: &str) -> Option<ServerKey>
 /// Returns the live [`Server`] handle for `key` if checked out or parked and not signed out.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<Server> {
-    if signed_out(key) {
-        return None;
-    }
+    if signed_out(key) { return None; }
     let _ = &*s.checkout.state;
     let source = if *key == s.checkout.slot.active { &*s.source } else { &*parked_half(s, key)?.source };
-    match source {
-        Source::Live { server, .. } => Some(server.clone()),
-        _ => None,
-    }
+    match source { Source::Live { server, .. } => Some(server.clone()), _ => None }
 }
 
 /// Reads a parked server's `sessions` and `running` without swapping checkouts or subscribing.
@@ -501,13 +490,35 @@ impl App {
     }
 }
 
+/// Exact copyable stamp of every input read by [`desired`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DesiredStamp { pub(crate) route: (u64, u64), pub(crate) draft_tabs: (u64, u64), pub(crate) home: (u64, u64), pub(crate) settings_open: bool, pub(crate) settings_pages: (u64, u64), pub(crate) runtime_ver: u64 }
+/// Exact copyable stamp of every input read by `windows::sync_shown`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) focus_gen: u64 }
+/// Per-window steady-turn stamps stored in `StateSlots` (adds zero fields to `App`).
+#[derive(Default)]
+pub(crate) struct TurnStamp { enter: Cell<Option<(DesiredStamp, u64, u64, u64)>>, #[cfg(not(target_arch = "wasm32"))] pub(crate) shown: Cell<Option<ShownStamp>> }
+pub(crate) static TURN_STAMP: opencode_kernel::Slot<TurnStamp> = opencode_kernel::Slot::new();
+
+pub(crate) fn desired_stamp(s: &App) -> DesiredStamp {
+    let slots = &s.kernel.slots;
+    let settings_open = slots.untracked(&crate::settings::SETTINGS_SCREEN).is_open();
+    let (settings_pages, runtime_ver) = if settings_open { ((slots.cell_id(&crate::settings::SETTINGS_PAGES), slots.version(&crate::settings::SETTINGS_PAGES)), version()) } else { ((0, 0), 0) };
+    let rv = Tracked::untracked(&s.route);
+    let draft_tabs = if matches!(rv, Route::Draft(_)) { (Tracked::id(&s.tabs), Tracked::version(&s.tabs)) } else { (0, 0) };
+    let home = if matches!(rv, Route::Session { .. }) { (0, 0) } else { (slots.cell_id(&crate::projects::HOME_STATE), slots.version(&crate::projects::HOME_STATE)) };
+    DesiredStamp { route: (Tracked::id(&s.route), Tracked::version(&s.route)), draft_tabs, home, settings_open, settings_pages, runtime_ver }
+}
+
 /// The server the window's page is on: Settings' own on its per-server pages, else a session's,
 /// a draft tab's, else Home's.
 pub fn desired(s: &App) -> ServerKey {
     // Settings' per-server pages work with Settings' own server while it's listed.
-    let sp = s.kernel.slots.get(&crate::settings::SETTINGS_PAGES);
-    if s.settings_open() && sp.page.per_server() && listed().iter().any(|l| l.key == sp.server.key) {
-        return sp.server.key.clone();
+    if s.settings_open() {
+        let sp = s.kernel.slots.get(&crate::settings::SETTINGS_PAGES);
+        if sp.page.per_server() && with_runtime_listed(|l, _| l.iter().any(|e| e.key == sp.server.key)) { return sp.server.key.clone(); }
     }
     match &*s.route {
         Route::Session { server, .. } => server.clone(),
@@ -518,20 +529,31 @@ pub fn desired(s: &App) -> ServerKey {
 
 /// `App::turn_scope`: the turn starts checked out on the page's server.
 pub fn enter(s: &mut App) {
-    let want = desired(s);
-    let switched = want != s.checkout.slot.active && s.live();
-    if switched {
-        peer::enter(s); snap::snap(s); peer::leave(s);
-        swap_to(s, &want, true);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut switched = None;
+    if matches!(Tracked::untracked(&s.source), Source::Live { .. }) {
+        let stamp = (desired_stamp(s), Tracked::id(s.checkout.tracked()), s.checkout.version(), swap_gen());
+        if s.kernel.slots.get_or_default_untracked(&TURN_STAMP).enter.get() != Some(stamp) {
+            let want = desired(s);
+            if want != s.checkout.slot.active {
+                peer::enter(s); snap::snap(s); peer::leave(s);
+                swap_to(s, &want, true);
+                s.kernel.slots.untracked(&TURN_STAMP).enter.set(None);
+                #[cfg(not(target_arch = "wasm32"))]
+                { switched = Some(want); }
+            } else { s.kernel.slots.untracked(&TURN_STAMP).enter.set(Some(stamp)); }
+        }
     }
     set_current(&s.checkout.slot.active);
     peer::enter(s);
     #[cfg(not(target_arch = "wasm32"))]
-    if switched && is_local_sidecar(&want) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, &want); }
+    if let Some(want) = switched && is_local_sidecar(&want) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, &want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
 pub fn leave(s: &mut App) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !Tracked::untracked(&s.window).id.is_empty() { let _ = s.kernel.slots.get_or_default_untracked(&TURN_STAMP); }
     crate::windows::sync_shown(s);
     peer::leave(s);
 }
@@ -543,28 +565,18 @@ pub fn switch(s: &mut App, key: &ServerKey) {
     crate::plugin_host::dormant::bump_goal_epoch(s);
     s.pages.set_active(None); snap::snap(s); peer::leave(s);
     swap_to(s, key, true); set_current(key); peer::enter(s); crate::surfaces::split::on_server_switch(s);
-    if matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
-        crate::subagents::jobs::list_all(s);
-    }
+    if matches!(&*s.source, Source::Live { requests: Some(_), .. }) { crate::subagents::jobs::list_all(s); }
     #[cfg(not(target_arch = "wasm32"))]
     if is_local_sidecar(key) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, key); }
 }
 
 /// Restores the window's prior server checkout when `with_server_inner` exits or unwinds.
-struct RestoreCheckout<'a> {
-    s: &'a mut App,
-    back: ServerKey,
-    run_snap: bool,
-}
+struct RestoreCheckout<'a> { s: &'a mut App, back: ServerKey, run_snap: bool }
 
 impl Drop for RestoreCheckout<'_> {
     fn drop(&mut self) {
-        if self.s.checkout.slot.active == self.back {
-            return;
-        }
-        if self.run_snap && !std::thread::panicking() {
-            snap::snap(self.s);
-        }
+        if self.s.checkout.slot.active == self.back { return; }
+        if self.run_snap && !std::thread::panicking() { snap::snap(self.s); }
         peer::leave(self.s);
         swap_to(self.s, &self.back, false);
         set_current(&self.back);
@@ -614,10 +626,7 @@ fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
     let pos = s.checkout.slot.parked.iter().position(|(k, ..)| k == key);
     let created = pos.is_none();
     let (meta, mut half) = match pos {
-        Some(at) => {
-            let (_, meta, half) = s.checkout.slot.parked.remove(at);
-            (meta, half)
-        }
+        Some(at) => { let (_, meta, half) = s.checkout.slot.parked.remove(at); (meta, half) }
         None => new_half(s, key, true),
     };
     peer::stash(s);
@@ -631,6 +640,7 @@ fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
         Some(at) if at <= slot.parked.len() => slot.parked.insert(at, (old, old_meta, half)),
         _ => slot.parked.push((old, old_meta, half)),
     }
+    SWAP_GEN.with(|g| g.set(g.get().wrapping_add(1)));
     if touch_old || created { s.checkout.touch(); }
 }
 
@@ -639,16 +649,15 @@ fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
 /// starts in the server's live copy, if there is one.
 fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     // A restored page's server may be listed before the window's first poll lists it.
-    if !listed().iter().any(|l| l.key == *key) { sync(s); }
-    // A server that refused our credentials gets no connection until it takes them again.
-    let listed = listed().into_iter().find(|l| l.key == *key && !l.signed_out);
+    if !with_runtime_listed(|l, _| l.iter().any(|e| e.key == *key)) { sync(s); }
     let allow_send = matches!(*Tracked::untracked(&s.source), Source::Live { allow_send: true, .. });
-    let (meta, server) = match &listed {
-        Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone().with_scope(key.as_str())),
-        None if key.is_sidecar() => (Meta::default(), own_server().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str())),
-        None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files().with_scope(key.as_str())),
-    };
-    let phase = if listed.is_some() { crate::launch::Phase::Waiting { beta_tabs: false, fallback_fixture: false } } else { crate::launch::Phase::Unlisted };
+    // A server that refused our credentials gets no connection until it takes them again.
+    let (meta, server, is_listed) = with_runtime_listed(|l, own| match l.iter().find(|e| e.key == *key && !e.signed_out) {
+        Some(l) => (Meta { listing: Listing::Listed(l.attempt), base: l.server.base.clone(), auth: l.server.auth_header().map(str::to_owned) }, l.server.clone().with_scope(key.as_str()), true),
+        None if key.is_sidecar() => (Meta::default(), own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str()), false),
+        None => (Meta::default(), Server::new(&format!("http://{}.invalid", key.as_str().replace([':', '/'], "-"))).with_remote_files().with_scope(key.as_str()), false),
+    });
+    let phase = if is_listed { crate::launch::Phase::Waiting { beta_tabs: false, fallback_fixture: false } } else { crate::launch::Phase::Unlisted };
     s.launch.set_phase(key.as_str(), phase);
     crate::tick::ensure_wrapped_inbox_wake(s);
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
@@ -684,9 +693,7 @@ static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::S
 /// `poll`: the listing's changes reach the window's halves and a waiting active server starts.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let _ = snap::prune_closed_snaps(s);
-    if !s.live() {
-        return false;
-    }
+    if !s.live() { return false; }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if super::sidecar::managed() {
@@ -699,21 +706,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         super::sidecar::poll_notice(s, tx);
     }
     sync(s);
-    if s.checkout.state_untracked().synced != version() && refit::refit(s) {
-        s.checkout.state.synced = version();
-    }
-    if is_server_waiting(s, &s.checkout.slot.active) {
-        start_waiting(s, tx);
-    }
+    if s.checkout.state_untracked().synced != version() && refit::refit(s) { s.checkout.state.synced = version(); }
+    if is_server_waiting(s, &s.checkout.slot.active) { start_waiting(s, tx); }
     false
 }
 
 /// `poll_background`: runs after `tick.stream` (so the active server drains first) and polls
 /// parked servers in persistent round-robin order within the shared frame stream-slice budget.
 pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
-    if !s.live() {
-        return false;
-    }
+    if !s.live() { return false; }
     let mut changed = false;
     let parked_len = s.checkout.slot.parked.len();
     if parked_len == 0 {

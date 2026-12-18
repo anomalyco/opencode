@@ -3,8 +3,16 @@
 //! (including Home, Draft tabs, Settings per-server pages, and open session tabs).
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::{OPEN, life};
+use std::cell::Cell;
+
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Tracked;
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::{FOCUSES, OPEN, life};
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::servers::runtime::{self, ShownStamp};
 
 /// Records the `(server, session_id)` entries and active servers this window holds in its open
 /// tabs (including drafts), active route, and foreground Home/Settings server (plus its `Pages`
@@ -14,64 +22,107 @@ use crate::App;
 #[inline]
 pub fn sync_shown(_s: &App) {}
 
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Nonzero revision assigned to `Open::shown_stamp` whenever a window's shown set is written
+    /// (`0` stays reserved for freshly registered `Open` entries so re-registration always syncs).
+    static NEXT_SHOWN_REV: Cell<u64> = const { Cell::new(1) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn next_shown_rev() -> u64 {
+    NEXT_SHOWN_REV.with(|n| {
+        let rev = n.get();
+        n.set(rev.wrapping_add(1).max(1));
+        rev
+    })
+}
+
 /// Records the `(server, session_id)` entries and active servers this window holds in its open
 /// tabs (including drafts), active route, and foreground Home/Settings server (plus its `Pages`
 /// prefetch cache handle), so another window's `App::rest` or background list trim never evicts
 /// sessions or truncates servers live here.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sync_shown(s: &App) {
-    if s.window.id.is_empty() {
+    let win = Tracked::untracked(&s.window);
+    if win.id.is_empty() {
         return;
     }
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let desired = crate::servers::runtime::desired(s);
-    let checked_out = s.checkout.active_untracked();
-    let mut h = DefaultHasher::new();
-    rune::Tracked::version(&s.tabs).hash(&mut h);
-    rune::Tracked::version(&s.route).hash(&mut h);
-    desired.as_str().hash(&mut h);
-    checked_out.as_str().hash(&mut h);
-    let stamp = h.finish().max(1);
-    OPEN.with(|o| {
-        let mut o = o.borrow_mut();
-        let Some(w) = o.iter_mut().find(|w| w.id == s.window.id) else {
-            return;
-        };
-        w.reported = true;
-        w.settings_open = s.settings_open() || s.window.is_settings();
-        if !crate::servers::runtime::same_cache_refs(s, &w.pages) {
-            w.pages = crate::servers::runtime::all_cache_refs(s);
-        }
-        if w.shown_stamp == stamp {
-            return;
-        }
-        w.shown_stamp = stamp;
-        w.shown.clear();
-        w.servers.clear();
-        let push_server = |servers: &mut Vec<opencode_kit::servers::ServerKey>,
-                           srv: &opencode_kit::servers::ServerKey| {
-            if !servers
-                .iter()
-                .any(|k| crate::servers::runtime::same_peer_key(k, srv))
-            {
-                servers.push(srv.clone());
-            }
-        };
-        push_server(&mut w.servers, &desired);
-        push_server(&mut w.servers, checked_out);
-        for t in s.tabs.iter() {
-            push_server(&mut w.servers, &t.server);
-            if !t.is_draft() {
-                w.shown.push((t.server.clone(), t.id.clone()));
-            }
-        }
-        if let crate::Route::Session { server, id } = &*s.route {
-            push_server(&mut w.servers, server);
-            if !w.shown.iter().any(|(srv, sid)| srv == server && sid == id) {
-                w.shown.push((server.clone(), id.clone()));
-            }
-        }
+    let stamp = ShownStamp {
+        window: (Tracked::id(&s.window), Tracked::version(&s.window)),
+        tabs: (Tracked::id(&s.tabs), Tracked::version(&s.tabs)),
+        desired: runtime::desired_stamp(s),
+        checkout: (Tracked::id(s.checkout.tracked()), s.checkout.version()),
+        swap_gen: runtime::swap_gen(),
+        pages: (Tracked::id(&s.pages), Tracked::version(&s.pages)),
+        // `windows::register` unconditionally calls `focused(id)`, bumping `FOCUSES` whenever an
+        // `Open` entry is replaced with a fresh `reported: false, shown_stamp: 0` record.
+        focus_gen: FOCUSES.with(Cell::get),
+    };
+    let slot = s.kernel.slots.try_untracked(&runtime::TURN_STAMP);
+    let prev = slot.and_then(|c| c.shown.get());
+    if prev == Some(stamp) {
+        return;
+    }
+    let pages_changed = prev.is_none_or(|p| {
+        p.window != stamp.window
+            || p.pages != stamp.pages
+            || p.checkout != stamp.checkout
+            || p.swap_gen != stamp.swap_gen
     });
+    let content_changed = prev.is_none_or(|p| {
+        p.window != stamp.window
+            || p.tabs != stamp.tabs
+            || p.desired != stamp.desired
+            || p.checkout != stamp.checkout
+            || p.swap_gen != stamp.swap_gen
+    });
+    let focus_changed = prev.is_some_and(|p| p.focus_gen != stamp.focus_gen);
+    // Compute `desired` outside the `OPEN` borrow so `OPEN` is never held across server-runtime reads.
+    let desired = (content_changed || focus_changed).then(|| runtime::desired(s));
+    let checked_out = s.checkout.active_untracked();
+    let updated = OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        let Some(w) = o.iter_mut().find(|w| w.id == win.id) else {
+            return false;
+        };
+        let fresh = w.shown_stamp == 0;
+        w.reported = true;
+        w.settings_open = stamp.desired.settings_open || win.is_settings();
+        if (fresh || pages_changed) && !runtime::same_cache_refs(s, &w.pages) {
+            w.pages = runtime::all_cache_refs(s);
+        }
+        if fresh || content_changed {
+            let desired = desired.unwrap_or_else(|| runtime::desired(s));
+            w.shown_stamp = next_shown_rev();
+            w.shown.clear();
+            w.servers.clear();
+            let push_server = |servers: &mut Vec<opencode_kit::servers::ServerKey>,
+                               srv: &opencode_kit::servers::ServerKey| {
+                if !servers.iter().any(|k| runtime::same_peer_key(k, srv)) {
+                    servers.push(srv.clone());
+                }
+            };
+            push_server(&mut w.servers, &desired);
+            push_server(&mut w.servers, checked_out);
+            for t in Tracked::untracked(&s.tabs) {
+                push_server(&mut w.servers, &t.server);
+                if !t.is_draft() {
+                    w.shown.push((t.server.clone(), t.id.clone()));
+                }
+            }
+            if let crate::Route::Session { server, id } = Tracked::untracked(&s.route) {
+                push_server(&mut w.servers, server);
+                if !w.shown.iter().any(|(srv, sid)| srv == server && sid == id) {
+                    w.shown.push((server.clone(), id.clone()));
+                }
+            }
+        }
+        true
+    });
+    if updated && let Some(c) = slot {
+        c.shown.set(Some(stamp));
+    }
 }
 
 /// True when Settings (either inline or the dedicated popped-out Settings window) is currently
