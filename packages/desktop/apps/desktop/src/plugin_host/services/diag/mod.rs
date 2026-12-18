@@ -170,6 +170,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             Ok(crate::shell::perf::snapshot::to_summary_js_val(ctx, &snap))
         })
     });
+    #[cfg(feature = "perf-monitor")]
     let perf_plugin = vmx.half.id.clone();
     let perf_privileged = opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     method(ctx, obj, binding::KEY_PERF_CONTROL.as_str(), move |ctx, args| {

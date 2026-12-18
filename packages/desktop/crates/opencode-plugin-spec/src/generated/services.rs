@@ -723,6 +723,25 @@ pub static COMMENTS_SERVICE: ServiceSpec = ServiceSpec {
     signals: &[SignalSpec { name: "Changed", halves: &[] }],
 };
 
+/// Static contract descriptor for the `Shaders` service.
+pub static SHADERS_SERVICE: ServiceSpec = ServiceSpec {
+    name: "Shaders",
+    halves: &[Half::Window],
+    fields: &[],
+    methods: &[
+        MethodSpec { name: "Create", yields: false, halves: &[], params: &[ParamSpec { name: "source", ty: "string", optional: false }, ParamSpec { name: "entryPoint", ty: "string", optional: true }], ret: "string?" },
+        MethodSpec { name: "Load", yields: false, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "entryPoint", ty: "string", optional: true }], ret: "string?" },
+        MethodSpec { name: "Release", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "Status", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "ShaderStatus" },
+        MethodSpec { name: "Uniforms", yields: false, halves: &[], params: &[ParamSpec { name: "values", ty: "{ number }", optional: true }], ret: "string?" },
+        MethodSpec { name: "SetUniforms", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "values", ty: "{ number }", optional: false }, ParamSpec { name: "offset", ty: "integer", optional: true }], ret: "boolean" },
+        MethodSpec { name: "ReleaseUniforms", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "SetWindowShader", yields: false, halves: &[], params: &[ParamSpec { name: "target", ty: "ShaderTarget", optional: false }, ParamSpec { name: "spec", ty: "WindowShaderSpec", optional: false }], ret: "Contribution" },
+        MethodSpec { name: "SetWindowFilter", yields: false, halves: &[], params: &[ParamSpec { name: "target", ty: "ShaderTarget", optional: false }, ParamSpec { name: "filter", ty: "ColorFilterSpec", optional: false }, ParamSpec { name: "order", ty: "number", optional: true }], ret: "Contribution" },
+    ],
+    signals: &[],
+};
+
 /// Static contract descriptor for the `Secrets` service.
 pub static SECRETS_SERVICE: ServiceSpec = ServiceSpec {
     name: "Secrets",
@@ -783,6 +802,7 @@ impl ServiceName {
             Self::Windows => &WINDOWS_SERVICE,
             Self::Timeline => &TIMELINE_SERVICE,
             Self::Comments => &COMMENTS_SERVICE,
+            Self::Shaders => &SHADERS_SERVICE,
             Self::Secrets => &SECRETS_SERVICE,
         }
     }
@@ -872,6 +892,7 @@ impl ServiceName {
                 Half::Window => &["Changed"],
                 Half::App => &[],
             },
+            Self::Shaders => &[],
             Self::Secrets => &[],
         }
     }
@@ -943,6 +964,7 @@ impl ServiceName {
             Self::Windows => &[],
             Self::Timeline => &[],
             Self::Comments => &[],
+            Self::Shaders => &[],
             Self::Secrets => &[],
         }
     }

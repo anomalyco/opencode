@@ -595,7 +595,29 @@
       { "value": "microphone", "since": "1.20", "doc": "Capture audio from the system microphone (`Audio.StartCaptureAsync`)." },
       { "value": "clipboard-read", "since": "1.20", "doc": "Read content from the system clipboard (`System.ClipboardImageAsync`)." },
       { "value": "power", "since": "1.20", "doc": "Prevent the display or system from sleeping (`Power`)." },
-      { "value": "server-rpc", "since": "1.22", "doc": "Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility." }
+      { "value": "server-rpc", "since": "1.22", "doc": "Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility." },
+      { "value": "shaders", "since": "1.22", "doc": "Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`). High-impact: an adversarial infinite loop can stall or reset the GPU driver." }
+    ] },
+    { "name": "ShaderTarget", "rust": true, "doc": "Shell region a plugin window shader or color filter attaches to.", "values": [
+      { "value": "window", "since": "1.22", "doc": "The entire window root." },
+      { "value": "content", "since": "1.22", "doc": "The main content column (excluding `window.top`/`bottom`/`right` slots)." },
+      { "value": "sidebar", "since": "1.22", "doc": "The navigation sidebar surface when mounted." },
+      { "value": "timeline", "since": "1.22", "doc": "The active session's timeline container." }
+    ] },
+    { "name": "ShaderStatus", "rust": true, "doc": "Asynchronous GPU compilation state of a custom WGSL shader.", "values": [
+      { "value": "pending", "since": "1.22", "doc": "Not yet compiled or currently compiling on a background worker." },
+      { "value": "ready", "since": "1.22", "doc": "Compiled and ready to draw." },
+      { "value": "failed", "since": "1.22", "doc": "WGSL validation or pipeline creation failed; affected elements render unshaded." },
+      { "value": "missing", "since": "1.22", "doc": "Unknown shader id, released, or owned by another plugin." }
+    ] },
+    { "name": "ShaderPending", "rust": true, "doc": "Fallback presentation while a shader pipeline compiles asynchronously.", "values": [
+      { "value": "unshaded", "since": "1.22", "doc": "Draw the element unshaded until compilation finishes (default)." },
+      { "value": "hidden", "since": "1.22", "doc": "Hide the element while compiling so reveal masks never flash unmasked." }
+    ] },
+    { "name": "ShaderTextureFit", "rust": true, "doc": "Placement mode for an auxiliary shader texture inside the element bounds.", "values": [
+      { "value": "fit", "since": "1.22", "doc": "Scale uniformly to fit inside bounds (letterboxed transparent outside)." },
+      { "value": "fill", "since": "1.22", "doc": "Scale uniformly to cover bounds, cropping overflow." },
+      { "value": "stretch", "since": "1.22", "doc": "Stretch to fill `0..1` UV space." }
     ] }
   ],
   "types": [
@@ -972,6 +994,39 @@
       { "name": "miterLimit", "type": "number?", "doc": "Miter limit for `miter` joins." },
       { "name": "dash", "type": "{ number }?", "doc": "Dash pattern array (up to 32 entries)." },
       { "name": "dashOffset", "type": "number?", "doc": "Dash pattern phase offset." }
+    ] },
+    { "name": "ShaderTextureRef", "kind": "record", "doc": "Auxiliary texture binding for `ui.shader` or `Shaders.SetWindowShader` (`t_tex0`..`t_tex3`).", "fields": [
+      { "name": "image", "type": "ImageId | string", "doc": "Image handle id owned by this plugin (from `Images`)." },
+      { "name": "fit", "type": "ShaderTextureFit?", "doc": "How the texture is fitted into the element's rectangle." }
+    ] },
+    { "name": "WindowShaderSpec", "kind": "record", "doc": "Configuration passed to `Shaders.SetWindowShader`.", "fields": [
+      { "name": "shader", "type": "string", "since": "1.22", "doc": "Shader id returned by `Shaders.Create` or `Shaders.Load` (must belong to this plugin)." },
+      { "name": "uniforms", "type": "{ number }?", "since": "1.22", "doc": "Up to 64 static float parameters packed into `u_rune.params` (`rune_param(k)`). Non-finite values become `0`." },
+      { "name": "uniformId", "type": "string?", "since": "1.22", "doc": "Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms` for zero-rebuild GPU updates)." },
+      { "name": "textures", "type": "{ (ImageId | string | ShaderTextureRef) }?", "since": "1.22", "doc": "Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`." },
+      { "name": "clock", "type": "boolean?", "since": "1.22", "doc": "Enable the runtime animation clock (`u_rune.time`). Defaults to `false` so static shaders let the window go idle." },
+      { "name": "pending", "type": "ShaderPending?", "since": "1.22", "doc": "Display mode while compiling (`\"unshaded\"` default or `\"hidden\"`)." },
+      { "name": "order", "type": "number?", "since": "1.22", "doc": "Priority when multiple plugins target the same region. Highest `order` wins." }
+    ] },
+    { "name": "ColorFilterSpec", "kind": "record", "doc": "Composable sRGB color-matrix filter (zero offscreen layer; works on desktop and `wasm32`).", "fields": [
+      { "name": "grayscale", "type": "number?", "since": "1.22", "doc": "Grayscale amount in `0..=1`." },
+      { "name": "sepia", "type": "number?", "since": "1.22", "doc": "Sepia amount in `0..=1`." },
+      { "name": "saturate", "type": "number?", "since": "1.22", "doc": "Saturation multiplier (`1` = unchanged, `>= 0`)." },
+      { "name": "contrast", "type": "number?", "since": "1.22", "doc": "Contrast multiplier (`1` = unchanged, `>= 0`)." },
+      { "name": "brightness", "type": "number?", "since": "1.22", "doc": "Brightness multiplier (`1` = unchanged, `>= 0`)." },
+      { "name": "invert", "type": "number?", "since": "1.22", "doc": "Inversion amount in `0..=1`." },
+      { "name": "hueRotate", "type": "number?", "since": "1.22", "doc": "Hue rotation angle in degrees." },
+      { "name": "opacity", "type": "number?", "since": "1.22", "doc": "Opacity multiplier in `0..=1`." },
+      { "name": "matrix", "type": "{ number }?", "since": "1.22", "doc": "Raw 20-element 4x5 row-major sRGB color matrix (applied after named adjustments)." }
+    ] },
+    { "name": "UiShaderProps", "kind": "record", "extends": ["UiBoxProps"], "doc": "`ui.shader` props: wraps children in a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).", "fields": [
+      { "name": "shader", "type": "string?", "since": "1.22", "doc": "Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Requires `shaders` capability; ignored on `wasm32`." },
+      { "name": "uniforms", "type": "{ number }?", "since": "1.22", "doc": "Up to 64 static float parameters packed into `u_rune.params`." },
+      { "name": "uniformId", "type": "string?", "since": "1.22", "doc": "Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms`)." },
+      { "name": "textures", "type": "{ (ImageId | string | ShaderTextureRef) }?", "since": "1.22", "doc": "Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`." },
+      { "name": "clock", "type": "boolean?", "since": "1.22", "doc": "Enable `u_rune.time`. Defaults to `false`." },
+      { "name": "pending", "type": "ShaderPending?", "since": "1.22", "doc": "Fallback while compiling (`\"unshaded\"` or `\"hidden\"`)." },
+      { "name": "filter", "type": "ColorFilterSpec?", "since": "1.22", "doc": "Optional `ColorMatrix` filter applied on both desktop and `wasm32` without requiring `shaders`." }
     ] },
     { "name": "UiCanvasProps", "kind": "record", "extends": ["UiBoxProps"], "doc": "`ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`.", "fields": [
       { "name": "viewBox", "type": "{ number }?", "since": "1.22", "doc": "Logical coordinate space `[width, height]` scaled to the element bounds." },
@@ -2237,7 +2292,7 @@
     ] },
     { "name": "SessionOwnerSpec", "kind": "record", "rust": true, "doc": "Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`.", "fields": [
       { "name": "hideFromList", "type": "boolean?", "since": "1.22", "doc": "Hide this session from the sidebar session/tab list while owned." },
-      { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional custom icon name for owned session rows." },
+      { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional custom icon name stored with ownership metadata for future sidebar icon rendering." },
       { "name": "badge", "type": "string?", "since": "1.22", "doc": "Optional short badge label for owned session rows." }
     ] },
     { "name": "ComposerSubmittedEvent", "kind": "record", "rust": true, "doc": "Payload fired by `Composer.Submitted` when a prompt is submitted.", "fields": [
@@ -2261,7 +2316,7 @@
       { "name": "label", "type": "string", "since": "1.22", "doc": "Human-readable provider label." },
       { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional icon name." },
       { "name": "prefix", "type": "string?", "since": "1.22", "doc": "Optional trigger prefix (e.g. `\"pr:\"`)." },
-      { "name": "query", "type": "(text: string, context: MentionProviderContext) -> { MentionItem } | Promise<{ MentionItem }>", "since": "1.22", "doc": "Returns up to 32 matching items (500 ms budget)." }
+      { "name": "query", "type": "(text: string, context: MentionProviderContext) -> { MentionItem }", "since": "1.22", "doc": "Synchronous callback returning up to 32 matching items; results are cached for 500 ms per query." }
     ] },
     { "name": "TitlebarItemSpec", "kind": "record", "rust": true, "official": "TitlebarItem", "doc": "A pill at the titlebar's end.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
@@ -2942,7 +2997,7 @@
       { "name": "List", "kind": "method", "sig": "(options: SessionListOptions?) -> { Session }", "since": "1.14", "doc": "Known sessions, optionally filtered by server (`*` for all connected servers) and directory." },
       { "name": "Routed", "kind": "method", "sig": "() -> Session?", "doc": "The session this window shows. Always `null | undefined` in the app half." },
       { "name": "Open", "kind": "method", "sig": "() -> { Session }", "doc": "The sessions of open tabs." },
-      { "name": "SetOwner", "kind": "method", "since": "1.22", "halves": ["window"], "sig": "(sessionId: string, spec: SessionOwnerSpec?) -> ()", "doc": "Marks a session as owned by this plugin (optionally hiding it from the sidebar list or annotating its icon/badge). Pass `null` to clear." },
+      { "name": "SetOwner", "kind": "method", "since": "1.22", "halves": ["window"], "sig": "(sessionId: string, spec: SessionOwnerSpec?) -> ()", "doc": "Marks a session as owned by this plugin. `hideFromList` hides the row from sidebar and tab lists, `badge` appends a label to the row title, and `icon` is stored for future sidebar icon support. Pass `null` to clear." },
       { "name": "Changed", "kind": "signal", "payload": "Session", "doc": "Fires with a session after it changes." },
       { "name": "RoutedChanged", "kind": "signal", "payload": "Session?", "doc": "Fires as this window routes another session, or none." }
     ] },
@@ -3357,6 +3412,17 @@
       { "name": "SetFocused", "kind": "method", "sig": "(id: string?) -> ()", "doc": "Focuses and reveals draft comment `id` (or clears focus when `null | undefined`)." },
       { "name": "Changed", "kind": "signal", "payload": "()", "doc": "Fires when the active session's draft comments or focused comment changes." }
     ] },
+    { "name": "Shaders", "halves": ["window"], "rust": true, "since": "1.22", "doc": "Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close.", "members": [
+      { "name": "Create", "kind": "method", "capability": "shaders", "platforms": ["desktop"], "since": "1.22", "sig": "(source: string, entryPoint: string?) -> string?", "doc": "Registers a WGSL fragment shader (max 64 KiB; `entryPoint` ASCII identifier <= 128 chars, default `\"fs_main\"`; max 16 per plugin). Returns `null` if rejected or on `wasm32`." },
+      { "name": "Load", "kind": "method", "capability": "shaders", "platforms": ["desktop"], "since": "1.22", "sig": "(relPath: string, entryPoint: string?) -> string?", "doc": "Loads a bundled `.wgsl` file from this plugin's own folder/archive and registers it with the same limits as `Create`." },
+      { "name": "Release", "kind": "method", "capability": "shaders", "platforms": ["desktop"], "since": "1.22", "sig": "(id: string) -> boolean", "doc": "Releases a shader owned by this plugin and withdraws any active `SetWindowShader` referencing it." },
+      { "name": "Status", "kind": "method", "capability": "shaders", "platforms": ["desktop"], "since": "1.22", "sig": "(id: string) -> ShaderStatus", "doc": "Returns the shader's asynchronous GPU compilation status (`\"pending\"`, `\"ready\"`, `\"failed\"`, or `\"missing\"`), recording a reactive dependency during renders." },
+      { "name": "Uniforms", "kind": "method", "rust": false, "platforms": ["desktop"], "since": "1.22", "sig": "(values: { number }?) -> string?", "doc": "Allocates a live 64-float uniform block (16 `vec4<f32>` slots, max 64 blocks per plugin) for zero-rebuild GPU updates. Non-finite values become `0`." },
+      { "name": "SetUniforms", "kind": "method", "rust": false, "platforms": ["desktop"], "since": "1.22", "sig": "(id: string, values: { number }, offset: integer?) -> boolean", "doc": "Updates floats in a live uniform block starting at `offset` (default `0`, clamped to 64 floats) with zero view rebuilds." },
+      { "name": "ReleaseUniforms", "kind": "method", "platforms": ["desktop"], "since": "1.22", "sig": "(id: string) -> boolean", "doc": "Releases a live uniform block owned by this plugin." },
+      { "name": "SetWindowShader", "kind": "method", "rust": false, "capability": "shaders", "platforms": ["desktop"], "since": "1.22", "sig": "(target: ShaderTarget, spec: WindowShaderSpec) -> Contribution", "doc": "Attaches a custom WGSL shader to a shell region (`window`, `content`, `sidebar`, or `timeline`). Highest `order` wins per target; no-op on `wasm32`." },
+      { "name": "SetWindowFilter", "kind": "method", "rust": false, "since": "1.22", "sig": "(target: ShaderTarget, filter: ColorFilterSpec, order: number?) -> Contribution", "doc": "Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Multiple filters compose in ascending `order`." }
+    ] },
     { "name": "Secrets", "halves": ["window", "app"], "rust": true, "capability": "secrets", "since": "1.15", "doc": "OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.", "members": [
       { "name": "Available", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "True when an OS keyring backend is available on this platform." },
       { "name": "GetAsync", "kind": "method", "sig": "(key: string) -> string?", "yields": true, "since": "1.15", "doc": "Reads a secret stored under `key` (`[A-Za-z0-9._-]`, 1..128 bytes) in this plugin's namespace (`opencode.plugin.<id>`), or `null | undefined` when absent or unavailable." },
@@ -3380,6 +3446,7 @@
     { "name": "icon", "category": "content", "sig": "((name: IconName, props: UiIconProps?) -> UiNode) & ((name: IconName, style: UiIconProps, props: UiIconProps) -> UiNode)", "props": "UiIconProps", "doc": "One of the app's icons." },
     { "name": "image", "category": "content", "sig": "((props: UiImageProps, fallback: (UiNode | { UiNode })?) -> UiNode) & ((style: UiImageProps, props: UiImageProps, fallback: (UiNode | { UiNode })?) -> UiNode)", "props": "UiImageProps", "doc": "An image the host holds, or loads from `src`. While it loads its box shows the `placeholder`; `fallback` takes its place when it fails (a site's letter in place of its icon)." },
     { "name": "video", "category": "content", "sig": "(props: UiVideoProps) -> UiNode", "props": "UiVideoProps", "doc": "A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls." },
+    { "name": "shader", "category": "content", "since": "1.22", "sig": "(props: UiShaderProps, children: { UiNode }?) -> UiNode", "props": "UiShaderProps", "doc": "Wraps children with a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`)." },
     { "name": "canvas", "category": "content", "since": "1.22", "sig": "((props: UiCanvasProps, children: { UiNode }?) -> UiNode)", "props": "UiCanvasProps", "doc": "A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks." },
     { "name": "surface", "category": "content", "since": "1.14", "sig": "((props: UiSurfaceProps, fallback: UiNode?) -> UiNode) & ((style: UiSurfaceProps, props: UiSurfaceProps, fallback: UiNode?) -> UiNode)", "props": "UiSurfaceProps", "doc": "An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks." },
     { "name": "metric", "category": "content", "sig": "(props: UiMetricProps) -> UiNode", "props": "UiMetricProps", "doc": "A number shown as text. Hosts that can animate changed digits do." },

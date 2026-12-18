@@ -604,6 +604,7 @@ pub fn kept(rel: &str) -> bool {
         || name.ends_with(".json")
         || name.ends_with(".html")
         || name.ends_with(".css")
+        || name.ends_with(".wgsl")
         || is_icon
 }
 

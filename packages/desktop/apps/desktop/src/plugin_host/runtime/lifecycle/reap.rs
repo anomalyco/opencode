@@ -60,6 +60,7 @@ pub(super) fn reap_vm_resources(
     app.plugins.shared.images.borrow_mut().reap_vm(id, vm);
     app.plugins.shared.videos.borrow_mut().reap_vm(id, vm);
     app.plugins.shared.audio.borrow_mut().reap_vm(id, vm);
+    services::shaders::reap_plugin(app, id, vm);
     services::store::withdraw_owner(id, plugin::Kind::Window, vm);
 }
 

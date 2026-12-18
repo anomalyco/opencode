@@ -203,6 +203,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&super::native::tree::PLUGIN_TREE_HANDLES);
         builder.register_slot(&services::session::owners::SESSION_OWNERS);
         builder.register_slot(&services::mentions::PLUGIN_MENTIONS);
+        builder.register_slot(&services::shaders::PLUGIN_SHADERS);
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&super::native::custom_diff::CUSTOM_DIFFS);
         builder.add_visibility("plugin_host.visibility", |s, shown, _tx| {

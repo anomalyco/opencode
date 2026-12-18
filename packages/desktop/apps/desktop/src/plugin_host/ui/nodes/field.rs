@@ -129,15 +129,27 @@ pub(in crate::plugin_host::ui) fn handed_keys(a: &NodeArgs) -> Vec<HandedKey> {
 /// Snapshot of a parent editor used to seed an auxiliary window's shadow `TextEdit` on first edit.
 #[derive(Clone)]
 pub(in crate::plugin_host::ui) struct AuxSeed {
+    #[cfg(not(target_arch = "wasm32"))]
     pub text: String,
+    #[cfg(not(target_arch = "wasm32"))]
     pub anchor: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     pub focus: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     pub ver: u64,
 }
 
 impl AuxSeed {
     fn of(edit: &TextEdit, ver: u64) -> Self {
-        Self { text: edit.text.clone(), anchor: edit.anchor, focus: edit.focus, ver }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self { text: edit.text.clone(), anchor: edit.anchor, focus: edit.focus, ver }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (edit, ver);
+            Self {}
+        }
     }
 }
 

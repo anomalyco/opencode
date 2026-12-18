@@ -266,12 +266,8 @@ pub fn builtin_by_id(id: &str) -> Option<Found> {
 /// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
 /// off the app's thread.
 /// Ordered plugin scan roots from highest priority to lowest (deduplicated by canonical path).
-pub fn scan_roots() -> Vec<(Tier, std::path::PathBuf)> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        Vec::new()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
     {
         let mut tiers = Vec::new();
         let mut seen = std::collections::BTreeSet::new();

@@ -316,7 +316,19 @@ type ResolvedPanelPane = "side" | "split" | "bottom";
 type PerfChartKind = "histogram" | "alloc" | "tapeH" | "tapeV" | "stageRing" | "memorySpark" | "memorySparkMini";
 
 /** A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use. */
-type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc";
+type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc" | "shaders";
+
+/** Shell region a plugin window shader or color filter attaches to. */
+type ShaderTarget = "window" | "content" | "sidebar" | "timeline";
+
+/** Asynchronous GPU compilation state of a custom WGSL shader. */
+type ShaderStatus = "pending" | "ready" | "failed" | "missing";
+
+/** Fallback presentation while a shader pipeline compiles asynchronously. */
+type ShaderPending = "unshaded" | "hidden";
+
+/** Placement mode for an auxiliary shader texture inside the element bounds. */
+type ShaderTextureFit = "fit" | "fill" | "stretch";
 
 // Opaque host types -------------------------------------------------------------------------------
 
@@ -2269,6 +2281,404 @@ interface CanvasOp {
     dash?: number[];
     /** Dash pattern phase offset. */
     dashOffset?: number;
+}
+
+/** Auxiliary texture binding for `ui.shader` or `Shaders.SetWindowShader` (`t_tex0`..`t_tex3`). */
+interface ShaderTextureRef {
+    /** Image handle id owned by this plugin (from `Images`). */
+    image: ImageId | string;
+    /** How the texture is fitted into the element's rectangle. */
+    fit?: ShaderTextureFit;
+}
+
+/** Configuration passed to `Shaders.SetWindowShader`. */
+interface WindowShaderSpec {
+    /**
+     * Shader id returned by `Shaders.Create` or `Shaders.Load` (must belong to this plugin).
+     * @since 1.22
+     */
+    shader: string;
+    /**
+     * Up to 64 static float parameters packed into `u_rune.params` (`rune_param(k)`). Non-finite values become `0`.
+     * @since 1.22
+     */
+    uniforms?: number[];
+    /**
+     * Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms` for zero-rebuild GPU updates).
+     * @since 1.22
+     */
+    uniformId?: string;
+    /**
+     * Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`.
+     * @since 1.22
+     */
+    textures?: (ImageId | string | ShaderTextureRef)[];
+    /**
+     * Enable the runtime animation clock (`u_rune.time`). Defaults to `false` so static shaders let the window go idle.
+     * @since 1.22
+     */
+    clock?: boolean;
+    /**
+     * Display mode while compiling (`"unshaded"` default or `"hidden"`).
+     * @since 1.22
+     */
+    pending?: ShaderPending;
+    /**
+     * Priority when multiple plugins target the same region. Highest `order` wins.
+     * @since 1.22
+     */
+    order?: number;
+}
+
+/** Composable sRGB color-matrix filter (zero offscreen layer; works on desktop and `wasm32`). */
+interface ColorFilterSpec {
+    /**
+     * Grayscale amount in `0..=1`.
+     * @since 1.22
+     */
+    grayscale?: number;
+    /**
+     * Sepia amount in `0..=1`.
+     * @since 1.22
+     */
+    sepia?: number;
+    /**
+     * Saturation multiplier (`1` = unchanged, `>= 0`).
+     * @since 1.22
+     */
+    saturate?: number;
+    /**
+     * Contrast multiplier (`1` = unchanged, `>= 0`).
+     * @since 1.22
+     */
+    contrast?: number;
+    /**
+     * Brightness multiplier (`1` = unchanged, `>= 0`).
+     * @since 1.22
+     */
+    brightness?: number;
+    /**
+     * Inversion amount in `0..=1`.
+     * @since 1.22
+     */
+    invert?: number;
+    /**
+     * Hue rotation angle in degrees.
+     * @since 1.22
+     */
+    hueRotate?: number;
+    /**
+     * Opacity multiplier in `0..=1`.
+     * @since 1.22
+     */
+    opacity?: number;
+    /**
+     * Raw 20-element 4x5 row-major sRGB color matrix (applied after named adjustments).
+     * @since 1.22
+     */
+    matrix?: number[];
+}
+
+/** `ui.shader` props: wraps children in a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`). */
+interface UiShaderProps {
+    /** Identity among siblings across renders, and the anchor key for popovers and menus. */
+    key?: string;
+    /** Width. */
+    w?: UiSize;
+    /** Height. */
+    h?: UiSize;
+    /** Minimum width. */
+    minW?: number;
+    /** Minimum height. */
+    minH?: number;
+    /** Maximum width. */
+    maxW?: number;
+    /** Maximum height. */
+    maxH?: number;
+    /** Share of a stack's free space. */
+    grow?: number;
+    /** May shrink below its content size. */
+    shrink?: boolean;
+    /** Padding on every side. */
+    pad?: number;
+    /** Left and right padding. */
+    px?: number;
+    /** Top and bottom padding. */
+    py?: number;
+    /** Top padding. */
+    pt?: number;
+    /** Right padding. */
+    pr?: number;
+    /** Bottom padding. */
+    pb?: number;
+    /** Left padding. */
+    pl?: number;
+    /** Margin on every side. */
+    m?: number;
+    /** Left and right margin. */
+    mx?: number;
+    /** Top and bottom margin. */
+    my?: number;
+    /** Top margin. */
+    mt?: number;
+    /** Right margin. */
+    mr?: number;
+    /** Bottom margin. */
+    mb?: number;
+    /** Left margin. */
+    ml?: number;
+    /** Takes the node out of flow, at these offsets from its parent's edges. */
+    pin?: UiPin;
+    /** 0 to 1. */
+    opacity?: number;
+    /** The accessibility role. */
+    role?: Role;
+    /** The accessible name. */
+    label?: string;
+    /** A tooltip. */
+    help?: string;
+    /** Where the tooltip shows. Defaults to below. */
+    helpSide?: Side;
+    /**
+     * Keeps the tooltip showing while true, whatever the pointer does, as Desktop's `Tooltip forceOpen`: a Copy button's "Copied" for a moment after the press.
+     * @since 1.7
+     */
+    helpOpen?: boolean;
+    /** Which way the subtree reads, as HTML's `dir` does: `ltr` or `rtl` keeps a figure or a path in that order inside a window running the other way, `auto` takes a text's first strong direction (a name). On `ui.field` it is the value's direction, as on an `input`: `auto` starts an Arabic name at the right, `ltr` keeps an address or a host left to right. Defaults to the window's. */
+    dir?: "ltr" | "rtl" | "auto";
+    /**
+     * The pointer's shape over the node and over what is inside it that sets none, by its CSS `cursor` name. Desktop shows the arrow on controls; set this only where its style sheet names another cursor, as the browser's address field does (`text`).
+     * @since 1.10
+     */
+    cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
+    /** Space between children. */
+    gap?: number;
+    /** How children sit across the axis. */
+    align?: UiAlign;
+    /** How children sit along the axis. */
+    justify?: UiJustify;
+    /** Centers children on both axes. */
+    center?: boolean;
+    /** Children wrap onto more lines. */
+    wrap?: boolean;
+    /**
+     * Divides children into `cols` equal-width columns.
+     * @since 1.15
+     */
+    cols?: number;
+    /**
+     * Positive width-to-height aspect ratio.
+     * @since 1.15
+     */
+    aspect?: number;
+    /** Background. */
+    fill?: Color;
+    /**
+     * Gradient color stops (2 to 16 colors, spread evenly).
+     * @since 1.15
+     */
+    gradient?: Color[];
+    /**
+     * Linear gradient angle in CSS degrees (`0` bottom-to-top, `90` left-to-right, `180` top-to-bottom).
+     * @since 1.15
+     */
+    angle?: number;
+    /**
+     * Radial gradient radius in logical points (switches `gradient` from linear to radial).
+     * @since 1.15
+     */
+    radial?: number;
+    /**
+     * Radial gradient center x in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cx?: number;
+    /**
+     * Radial gradient center y in normalized coordinates (`0` to `1`, defaults to `0.5`).
+     * @since 1.15
+     */
+    cy?: number;
+    /** Background under the pointer. */
+    hover?: Color;
+    /** Background while pressed. */
+    press?: Color;
+    /** Draws the `surface-selected` fill and reports the selected state to assistive technology. */
+    selected?: boolean;
+    /** Border color. */
+    border?: Color;
+    /** Border width. Defaults to 1 when `border` is set. */
+    borderWidth?: number;
+    /**
+     * Outline color drawn outside the border without taking layout space.
+     * @since 1.15
+     */
+    outline?: Color;
+    /**
+     * Outline width in logical points. Defaults to 1 when `outline` is set.
+     * @since 1.15
+     */
+    outlineWidth?: number;
+    /** Corner radius. */
+    radius?: number;
+    /** Per-corner radii: top-left, top-right, bottom-right, bottom-left. */
+    corners?: number[];
+    /** A shadow from the app's elevation scale. */
+    shadow?: Elevation;
+    /**
+     * Raises the element above siblings during paint.
+     * @since 1.15
+     */
+    raise?: boolean;
+    /** Clips children to the box (`true` for soft clip, or a non-negative corner radius in logical points). */
+    clip?: boolean | number;
+    /** Scrolls vertical overflow. */
+    scrollY?: boolean;
+    /** Scrolls horizontal overflow. */
+    scrollX?: boolean;
+    /** With `scrollY`: stays scrolled to the bottom as content grows, as a log or a chat does, until the reader scrolls up. */
+    stickBottom?: boolean;
+    /**
+     * Locks touch drag scrolling to `"x"` or `"y"`.
+     * @since 1.15
+     */
+    dragAxis?: "x" | "y";
+    /** Takes keyboard focus. */
+    focusable?: boolean;
+    /** Takes no presses. */
+    disabled?: boolean;
+    /** Runs on a press. */
+    onPress?: UiHandler;
+    /** Its `onPress` opens a menu, as Kobalte's `Menu.Trigger` does: a mouse runs it as the button goes down, and that press's release runs nothing. A key, a screen reader's Invoke or a tap run it on the click. Contract 1.1; a 1.0 host ignores it with one warning and opens on the click. */
+    menuTrigger?: boolean;
+    /** Runs on a middle click, as a browser's `auxclick`: a tab closes, a row opens in the background. A `middle-press` event, with the modifier keys. */
+    onMiddlePress?: UiHandler;
+    /** Runs as the pointer enters and leaves. */
+    onHover?: UiHandler;
+    /**
+     * Runs when a scrollable container (`scrollY` / `scrollX`) scrolls.
+     * @since 1.15
+     */
+    onScroll?: UiHandler;
+    /**
+     * Runs during pointer drag gestures (`phase`, `dx`, `dy`).
+     * @since 1.15
+     */
+    onDrag?: UiHandler;
+    /**
+     * Runs when an inline link inside `ui.rich` is activated (`event.href`).
+     * @since 1.15
+     */
+    onLink?: UiHandler;
+    /** How hover and press fills change: `"default"`, `"instant"`, or a duration in seconds (`0` to `60`). */
+    hoverTransition?: HoverTransition | number;
+    /** Starts a hover group: descendants with `hoverGroupColor` or `revealOnHover` react while this box is hovered. */
+    hoverGroup?: boolean;
+    /** The text or icon color while the nearest hover group is hovered. */
+    hoverGroupColor?: Color;
+    /** Shows only while the nearest hover group is hovered or focused. */
+    revealOnHover?: boolean;
+    /**
+     * Uniform non-negative visual scale factor.
+     * @since 1.15
+     */
+    scale?: number;
+    /**
+     * Visual rotation in degrees.
+     * @since 1.15
+     */
+    rotate?: number;
+    /**
+     * Transform origin in normalized coordinates (defaults to `{ x: 0.5, y: 0.5 }`).
+     * @since 1.15
+     */
+    origin?: UiPoint;
+    /**
+     * Visual translation offset in logical points (`{ x, y }`).
+     * @since 1.15
+     */
+    offset?: UiPoint;
+    /**
+     * Positive uniform scale factor while pressed.
+     * @since 1.15
+     */
+    pressScale?: number;
+    /**
+     * Visual translation offset in logical points while pressed (`{ x, y }`).
+     * @since 1.15
+     */
+    pressOffset?: UiPoint;
+    /**
+     * Spring bounce for `scale` changes: `true` for the default bouncy spring, or a number in `[0, 1)`.
+     * @since 1.15
+     */
+    bounce?: boolean | number;
+    /**
+     * Continuous animation loop: `"spin:<s>"`, `"slide:<s>:<dx>:<dy>"`, or `"blink:<s>:<low>"`.
+     * @since 1.15
+     */
+    loop?: string;
+    /**
+     * Presence enter transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    enter?: string;
+    /**
+     * Presence exit transition parts separated by spaces (`fade`, `scale`, `blur`, `slide-up`, `slide-down`, `slide-left`, `slide-right`, `spring:<secs>[:<bounce>]`, or `none`).
+     * @since 1.15
+     */
+    exit?: string;
+    /**
+     * Animates layout bounds changes (suppressed under reduced motion).
+     * @since 1.15
+     */
+    layout?: boolean;
+    /**
+     * Matched-geometry transition identifier shared across states.
+     * @since 1.15
+     */
+    matched?: string;
+    /**
+     * Crops the element during a matched-geometry transition.
+     * @since 1.15
+     */
+    matchedCrop?: boolean;
+    /** The default text and icon color for descendants. */
+    color?: Color;
+    /**
+     * Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Requires `shaders` capability; ignored on `wasm32`.
+     * @since 1.22
+     */
+    shader?: string;
+    /**
+     * Up to 64 static float parameters packed into `u_rune.params`.
+     * @since 1.22
+     */
+    uniforms?: number[];
+    /**
+     * Live uniform block id from `Shaders.Uniforms` (takes precedence over `uniforms`).
+     * @since 1.22
+     */
+    uniformId?: string;
+    /**
+     * Up to 4 auxiliary `Images` handles bound to `t_tex0`..`t_tex3`.
+     * @since 1.22
+     */
+    textures?: (ImageId | string | ShaderTextureRef)[];
+    /**
+     * Enable `u_rune.time`. Defaults to `false`.
+     * @since 1.22
+     */
+    clock?: boolean;
+    /**
+     * Fallback while compiling (`"unshaded"` or `"hidden"`).
+     * @since 1.22
+     */
+    pending?: ShaderPending;
+    /**
+     * Optional `ColorMatrix` filter applied on both desktop and `wasm32` without requiring `shaders`.
+     * @since 1.22
+     */
+    filter?: ColorFilterSpec;
 }
 
 /** `ui.canvas` props: GPU 2D vector canvas backed by `rune::shape::Shape`. */
@@ -9496,7 +9906,7 @@ interface SessionOwnerSpec {
      */
     hideFromList?: boolean;
     /**
-     * Optional custom icon name for owned session rows.
+     * Optional custom icon name stored with ownership metadata for future sidebar icon rendering.
      * @since 1.22
      */
     icon?: IconName;
@@ -9592,10 +10002,10 @@ interface MentionProviderSpec {
      */
     prefix?: string;
     /**
-     * Returns up to 32 matching items (500 ms budget).
+     * Synchronous callback returning up to 32 matching items; results are cached for 500 ms per query.
      * @since 1.22
      */
-    query: (text: string, context: MentionProviderContext) => MentionItem[] | Promise<MentionItem[]>;
+    query: (text: string, context: MentionProviderContext) => MentionItem[];
 }
 
 /** A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`. */
@@ -11768,7 +12178,7 @@ interface SessionsService {
     /** The sessions of open tabs. */
     Open(): Session[];
     /**
-     * Marks a session as owned by this plugin (optionally hiding it from the sidebar list or annotating its icon/badge). Pass `null` to clear.
+     * Marks a session as owned by this plugin. `hideFromList` hides the row from sidebar and tab lists, `badge` appends a label to the row title, and `icon` is stored for future sidebar icon support. Pass `null` to clear.
      * @since 1.22
      */
     SetOwner(sessionId: string, spec?: SessionOwnerSpec): void;
@@ -13117,6 +13527,68 @@ interface CommentsService {
     readonly Changed: Signal<[]>;
 }
 
+/** Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close. The window half only: `ctx.GetService("Shaders")`. */
+interface ShadersService {
+    /**
+     * Registers a WGSL fragment shader (max 64 KiB; `entryPoint` ASCII identifier <= 128 chars, default `"fs_main"`; max 16 per plugin). Returns `null` if rejected or on `wasm32`.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Create(source: string, entryPoint?: string): string | null;
+    /**
+     * Loads a bundled `.wgsl` file from this plugin's own folder/archive and registers it with the same limits as `Create`.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Load(relPath: string, entryPoint?: string): string | null;
+    /**
+     * Releases a shader owned by this plugin and withdraws any active `SetWindowShader` referencing it.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Release(id: string): boolean;
+    /**
+     * Returns the shader's asynchronous GPU compilation status (`"pending"`, `"ready"`, `"failed"`, or `"missing"`), recording a reactive dependency during renders.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    Status(id: string): ShaderStatus;
+    /**
+     * Allocates a live 64-float uniform block (16 `vec4<f32>` slots, max 64 blocks per plugin) for zero-rebuild GPU updates. Non-finite values become `0`.
+     * @platform desktop
+     * @since 1.22
+     */
+    Uniforms(values?: number[]): string | null;
+    /**
+     * Updates floats in a live uniform block starting at `offset` (default `0`, clamped to 64 floats) with zero view rebuilds.
+     * @platform desktop
+     * @since 1.22
+     */
+    SetUniforms(id: string, values: number[], offset?: number): boolean;
+    /**
+     * Releases a live uniform block owned by this plugin.
+     * @platform desktop
+     * @since 1.22
+     */
+    ReleaseUniforms(id: string): boolean;
+    /**
+     * Attaches a custom WGSL shader to a shell region (`window`, `content`, `sidebar`, or `timeline`). Highest `order` wins per target; no-op on `wasm32`.
+     * @capability shaders
+     * @platform desktop
+     * @since 1.22
+     */
+    SetWindowShader(target: ShaderTarget, spec: WindowShaderSpec): Contribution;
+    /**
+     * Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Multiple filters compose in ascending `order`.
+     * @since 1.22
+     */
+    SetWindowFilter(target: ShaderTarget, filter: ColorFilterSpec, order?: number): Contribution;
+}
+
 /**
  * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`.
  * @capability secrets
@@ -13288,6 +13760,11 @@ interface WindowServices {
      */
     readonly Comments: CommentsService;
     /**
+     * Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close.
+     * @since 1.22
+     */
+    readonly Shaders: ShadersService;
+    /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
      * @capability secrets
      * @since 1.15
@@ -13427,6 +13904,11 @@ interface WindowContext<TOptions = Record<string, unknown>> {
     GetService(name: "Comments"): CommentsService;
     /**
      * Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
+     * @since 1.22
+     */
+    GetService(name: "Shaders"): ShadersService;
+    /**
+     * Returns a host service by name; each overload narrows the type. The app half alone has: Askpass.
      * @since 1.15
      */
     GetService(name: "Secrets"): SecretsService;
@@ -13484,7 +13966,7 @@ interface WindowContext<TOptions = Record<string, unknown>> {
     readonly FocusChanged: Signal<[boolean]>;
 }
 
-/** Lazy host services available in the app half (`const { Server, I18n } = ctx.services`). The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+/** Lazy host services available in the app half (`const { Server, I18n } = ctx.services`). The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
 interface AppServices {
     /** The sessions the app holds. */
     readonly Sessions: SessionsService;
@@ -13588,64 +14070,64 @@ interface AppContext<TOptions = Record<string, unknown>> {
     CreateSignal<T extends unknown[] = any[]>(): ScriptSignal<T>;
     /** Carries plain data across a hot reload: the host calls `save` on the old code and `load` on the new. */
     BindHotState<T = any>(save: () => T, load: (state: T) => void): void;
-    /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Lazy host services map: destructure services (`const { Server, I18n } = ctx.services`) without eagerly initializing unused ones. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     readonly services: AppServices;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Sessions"): SessionsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Models"): ModelsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Server"): ServerService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Servers"): ServersService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Http"): HttpService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Process"): ProcessService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Store"): StoreService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Contracts"): ContractsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Console"): ConsoleService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Toast"): ToastService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Theme"): ThemeService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "App"): AppService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "System"): SystemService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Notifications"): NotificationsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Workspace"): WorkspaceService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Terminal"): TerminalService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Updater"): UpdaterService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Diagnostics"): DiagnosticsService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Power"): PowerService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Qr"): QrService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "Askpass"): AskpassService;
-    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments. */
+    /** Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders. */
     GetService(name: "I18n"): I18nService;
     /**
-     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders.
      * @since 1.14
      */
     GetService(name: "WebSocket"): WebSocketService;
     /**
-     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders.
      * @since 1.14
      */
     GetService(name: "Plugins"): PluginsService;
     /**
-     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments.
+     * Returns a host service by name; each overload narrows the type. The window half alone has: Popover, Dialog, Tabs, Menu, Layout, Links, Commands, Diff, Browser, Composer, Office, Images, Video, Audio, Embeds, Windows, Timeline, Comments, Shaders.
      * @since 1.15
      */
     GetService(name: "Secrets"): SecretsService;
@@ -13699,6 +14181,11 @@ interface UiLibrary {
     image(style: UiImageProps, props: UiImageProps, fallback?: UiNode | (UiNode | string | number | null | undefined | false)[]): UiNode;
     /** A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls. */
     video(props: UiVideoProps): UiNode;
+    /**
+     * Wraps children with a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).
+     * @since 1.22
+     */
+    shader(props: UiShaderProps, children?: (UiNode | string | number | null | undefined | false)[]): UiNode;
     /**
      * A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks.
      * @since 1.22
@@ -14006,6 +14493,7 @@ declare namespace JSX {
         icon: UiIconProps & { children: IconName };
         image: UiImageProps & { children?: Child };
         video: UiVideoProps;
+        shader: UiShaderProps & { children?: Child };
         canvas: UiCanvasProps & { children?: Child };
         surface: UiSurfaceProps & { children?: Child };
         metric: UiMetricProps;
@@ -14097,6 +14585,7 @@ declare module "@opencode/ui" {
         type IconProps = UiIconProps;
         type ImageProps = UiImageProps;
         type VideoProps = UiVideoProps;
+        type ShaderProps = UiShaderProps;
         type CanvasProps = UiCanvasProps;
         type SurfaceProps = UiSurfaceProps;
         type MetricProps = UiMetricProps;
@@ -14182,6 +14671,7 @@ declare module "@rune/ui" {
         type IconProps = UiIconProps;
         type ImageProps = UiImageProps;
         type VideoProps = UiVideoProps;
+        type ShaderProps = UiShaderProps;
         type CanvasProps = UiCanvasProps;
         type SurfaceProps = UiSurfaceProps;
         type MetricProps = UiMetricProps;

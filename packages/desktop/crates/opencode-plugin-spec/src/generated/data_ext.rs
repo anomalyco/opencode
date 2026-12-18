@@ -188,7 +188,7 @@ impl_record!(RouteInfo, ["kind", "server", "sessionId", "directory", "settingsPa
 pub struct SessionOwnerSpec {
     /// Hide this session from the sidebar session/tab list while owned.
     pub hide_from_list: Option<bool>,
-    /// Optional custom icon name for owned session rows.
+    /// Optional custom icon name stored with ownership metadata for future sidebar icon rendering.
     pub icon: Option<String>,
     /// Optional short badge label for owned session rows.
     pub badge: Option<String>,

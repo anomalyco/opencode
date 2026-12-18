@@ -43,7 +43,7 @@ pub trait Service: 'static {
     fn routed(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::Session>>>;
     /// The sessions of open tabs.
     fn open(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::Session>>>;
-    /// Marks a session as owned by this plugin (optionally hiding it from the sidebar list or annotating its icon/badge). Pass `null` to clear.
+    /// Marks a session as owned by this plugin. `hideFromList` hides the row from sidebar and tab lists, `badge` appends a label to the row title, and `icon` is stored for future sidebar icon support. Pass `null` to clear.
     fn set_owner(&self, ctx: &mut HostCtx<'_>, session_id: String, spec: Option<spec::SessionOwnerSpec>) -> JsResult<()>;
 }
 

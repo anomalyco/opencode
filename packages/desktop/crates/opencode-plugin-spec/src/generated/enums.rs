@@ -1220,5 +1220,57 @@ string_enum! {
         Power = "power",
         /// Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility.
         ServerRpc = "server-rpc",
+        /// Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`). High-impact: an adversarial infinite loop can stall or reset the GPU driver.
+        Shaders = "shaders",
+    }
+}
+
+string_enum! {
+    /// Shell region a plugin window shader or color filter attaches to.
+    pub enum ShaderTarget {
+        /// The entire window root.
+        Window = "window",
+        /// The main content column (excluding `window.top`/`bottom`/`right` slots).
+        Content = "content",
+        /// The navigation sidebar surface when mounted.
+        Sidebar = "sidebar",
+        /// The active session's timeline container.
+        Timeline = "timeline",
+    }
+}
+
+string_enum! {
+    /// Asynchronous GPU compilation state of a custom WGSL shader.
+    pub enum ShaderStatus {
+        /// Not yet compiled or currently compiling on a background worker.
+        Pending = "pending",
+        /// Compiled and ready to draw.
+        Ready = "ready",
+        /// WGSL validation or pipeline creation failed; affected elements render unshaded.
+        Failed = "failed",
+        /// Unknown shader id, released, or owned by another plugin.
+        Missing = "missing",
+    }
+}
+
+string_enum! {
+    /// Fallback presentation while a shader pipeline compiles asynchronously.
+    pub enum ShaderPending {
+        /// Draw the element unshaded until compilation finishes (default).
+        Unshaded = "unshaded",
+        /// Hide the element while compiling so reveal masks never flash unmasked.
+        Hidden = "hidden",
+    }
+}
+
+string_enum! {
+    /// Placement mode for an auxiliary shader texture inside the element bounds.
+    pub enum ShaderTextureFit {
+        /// Scale uniformly to fit inside bounds (letterboxed transparent outside).
+        Fit = "fit",
+        /// Scale uniformly to cover bounds, cropping overflow.
+        Fill = "fill",
+        /// Stretch to fill `0..1` UV space.
+        Stretch = "stretch",
     }
 }

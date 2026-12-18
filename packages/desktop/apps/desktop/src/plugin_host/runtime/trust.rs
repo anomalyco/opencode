@@ -51,6 +51,7 @@ fn capability_label(cap: Capability) -> &'static str {
         }
         Capability::Power => opencode_i18n::t!("rune.plugins.trust.capabilities.power"),
         Capability::ServerRpc => opencode_i18n::t!("rune.plugins.trust.capabilities.serverRpc"),
+        Capability::Shaders => opencode_i18n::t!("rune.plugins.trust.capabilities.shaders"),
     }
 }
 

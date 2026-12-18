@@ -159,6 +159,7 @@ pub(super) fn dispose_window_vm_impl(app: &mut App, i: usize, reason: opencode_p
     services::reap(&half, None);
     if let Some(vm) = vm { services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm); }
     services::browser_contract::revoke_half(&half.token, None);
+    services::shaders::reap_plugin(app, &half.id, None);
     half.clear_stopped_vm();
 }
 
@@ -183,6 +184,7 @@ pub(super) fn stop_impl(app: &mut App, i: usize, script: Box<dyn LiveVm>, sleepi
     }
     if !sleeping {
         app.plugins.clear_model_badges(&half.id, None);
+        services::shaders::reap_plugin(app, &half.id, None);
     }
     app.plugins.shared.images.borrow_mut().forget(&half.id);
     app.plugins.shared.videos.borrow_mut().forget(&half.id);

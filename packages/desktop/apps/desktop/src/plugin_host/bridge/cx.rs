@@ -232,6 +232,8 @@ pub enum Dep {
     Routed,
     /// The full current window route (`App.Route`).
     Route,
+    /// Plugin shader registry or compilation status (`Shaders.Status`).
+    Shaders,
     Sessions,
     Model(String, String),
     /// The full model and provider catalog (`Models:List`).

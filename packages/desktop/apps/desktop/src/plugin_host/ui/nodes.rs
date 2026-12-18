@@ -26,6 +26,7 @@ pub fn all() -> Vec<HostNode> {
         ui_nodes::node("video", services::video::video_node),
         ui_nodes::node("surface", super::surface::node),
         ui_nodes::node("canvas", super::canvas::node),
+        ui_nodes::node("shader", super::shader::node),
         ui_nodes::node("chart", super::widgets::chart),
         ui_nodes::node("shimmer", shimmer),
         ui_nodes::node("switch", switch),

@@ -28,6 +28,8 @@ string_enum! {
         Image = "image",
         /// A native video player bound to a `Video` handle or `src` (HTTP/HTTPS URL, server path, plugin file, or workspace file), with optional playback props, poster image, and native controls.
         Video = "video",
+        /// Wraps children with a custom WGSL fragment shader (desktop, requires `shaders`) and/or a `ColorMatrix` filter (desktop and `wasm32`).
+        Shader = "shader",
         /// A native GPU 2D vector canvas rendering declarative shapes (lines, polylines, polygons, rounded rects, circles/arcs, and SVG paths) with optional child overlay nodes and pointer/scroll callbacks.
         Canvas = "canvas",
         /// An interactive GPU framebuffer/media surface rendering an `Images` handle (including live `Images.UpdateRgba` streams) with normalized pointer, scroll, and keyboard input callbacks.
@@ -151,7 +153,7 @@ impl NodeKind {
     pub fn category(self) -> NodeCategory {
         match self {
             Self::Box | Self::Row | Self::Col | Self::Frame | Self::Spacer | Self::Divider | Self::Listbox | Self::Option | Self::SplitPane => NodeCategory::Layout,
-            Self::Text | Self::Rich | Self::Icon | Self::Image | Self::Video | Self::Canvas | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle | Self::ProgressBar | Self::Table | Self::Tree | Self::Chart => NodeCategory::Content,
+            Self::Text | Self::Rich | Self::Icon | Self::Image | Self::Video | Self::Shader | Self::Canvas | Self::Surface | Self::Metric | Self::Shimmer | Self::Keybind | Self::ProgressCircle | Self::ProgressBar | Self::Table | Self::Tree | Self::Chart => NodeCategory::Content,
             Self::Button | Self::IconButton | Self::Switch | Self::Checkbox | Self::Radio | Self::Field | Self::Select | Self::Segmented | Self::Loader | Self::Tabs | Self::Collapsible | Self::Slider | Self::ServerIndicator | Self::Pill | Self::Badge | Self::SettingsRow | Self::SettingsList | Self::FlyoutRow | Self::DialogHeader | Self::Tooltip | Self::DragItem | Self::DropZone => NodeCategory::Control,
             Self::Code | Self::Markdown | Self::VirtualList | Self::TerminalSurface | Self::TerminalTabLabel | Self::BrowserSurface | Self::CodeView | Self::DiffView | Self::FileTree | Self::PanelSidebar | Self::OpenInButton | Self::OfficePages | Self::OfficeSheet | Self::GenUi | Self::Embed | Self::PerfChart => NodeCategory::Native,
         }
@@ -173,6 +175,7 @@ impl NodeKind {
             Self::Icon => &UI_ICON_PROPS,
             Self::Image => &UI_IMAGE_PROPS,
             Self::Video => &UI_VIDEO_PROPS,
+            Self::Shader => &UI_SHADER_PROPS,
             Self::Canvas => &UI_CANVAS_PROPS,
             Self::Surface => &UI_SURFACE_PROPS,
             Self::Metric => &UI_METRIC_PROPS,
@@ -729,6 +732,17 @@ pub static UI_SETTINGS_ROW_PROPS: PropsSpec = PropsSpec::new("UiSettingsRowProps
     PropSpec::new("id", PropType::String, true),
     PropSpec::new("title", PropType::String, true),
     PropSpec::new("description", PropType::String, false),
+]);
+
+/// `UiShaderProps`.
+pub static UI_SHADER_PROPS: PropsSpec = PropsSpec::new("UiShaderProps", Some(&UI_BOX_PROPS), &[
+    PropSpec::new("shader", PropType::String, false),
+    PropSpec::new("uniforms", PropType::List("number"), false),
+    PropSpec::new("uniformId", PropType::String, false),
+    PropSpec::new("textures", PropType::List("(ImageId | string | ShaderTextureRef)"), false),
+    PropSpec::new("clock", PropType::Bool, false),
+    PropSpec::new("pending", PropType::Enum("ShaderPending"), false),
+    PropSpec::new("filter", PropType::Record("ColorFilterSpec"), false),
 ]);
 
 /// `UiSliderProps`.

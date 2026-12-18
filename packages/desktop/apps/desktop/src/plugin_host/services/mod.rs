@@ -27,6 +27,7 @@ pub mod power;
 pub mod process;
 mod qr;
 mod secrets;
+pub(crate) mod shaders;
 pub(crate) mod session;
 pub(crate) mod session_peer;
 pub mod store;
@@ -180,6 +181,7 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Windows" => super::aux_windows::build(ctx, vmx, obj)?,
         "Timeline" => timeline::build(ctx, vmx, obj)?,
         "Comments" => comments::build(ctx, vmx, obj)?,
+        "Shaders" => shaders::build(ctx, vmx, obj)?,
         _ => return Err(JsError::runtime(format!("there is no service {name:?}"))),
     }
     if let Some(pin) = JsObj::pin(ctx, obj) {
@@ -493,6 +495,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::Session(id) => session_version(app, id).hash(&mut h),
         Dep::Routed => app.active_session_id().hash(&mut h),
         Dep::Route => app::route_hash(app).hash(&mut h),
+        Dep::Shaders => shaders::version(app).hash(&mut h),
         Dep::Sessions => return watch::sessions_dep_hash(app),
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),

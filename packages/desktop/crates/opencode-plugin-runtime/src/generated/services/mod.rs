@@ -53,4 +53,5 @@ pub mod embeds;
 pub mod windows;
 pub mod timeline;
 pub mod comments;
+pub mod shaders;
 pub mod secrets;

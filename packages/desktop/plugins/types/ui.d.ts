@@ -22,6 +22,7 @@ declare namespace ui {
     type IconProps = UiIconProps;
     type ImageProps = UiImageProps;
     type VideoProps = UiVideoProps;
+    type ShaderProps = UiShaderProps;
     type CanvasProps = UiCanvasProps;
     type SurfaceProps = UiSurfaceProps;
     type MetricProps = UiMetricProps;
