@@ -78,6 +78,13 @@ describe("SubagentCompletion", () => {
       expect(SubagentCompletion.texts([assistant("msg_1", "First"), assistant("msg_2", "Second")])).toBe(
         "First\n\nSecond",
       )
+      expect(SubagentCompletion.answers([])).toBe(SubagentCompletion.NO_TEXT)
+      expect(
+        SubagentCompletion.answers([
+          [assistant("msg_1", "First half "), assistant("msg_2", "second half")],
+          [assistant("msg_3", "Next turn")],
+        ]),
+      ).toBe("First half second half\n\nNext turn")
     }),
   )
 

@@ -1,6 +1,6 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
@@ -12,6 +12,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
+import { SessionOutputLimit } from "./output-limit.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionInbox } from "./inbox.js"
@@ -73,15 +74,14 @@ export interface Interface {
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
   /**
-   * The final completed, error-free assistant message of each turn (idle-delimited)
-   * above the sequence bound, oldest first. Intermediate tool-calling narration in a
-   * turn is skipped. Switching to every assistant message is a one-line change in the
-   * reducer below.
+   * The completed, error-free assistant segments of each turn's final answer (idle-delimited)
+   * above the sequence bound, oldest first. Each turn is an array whose output-limit continuation
+   * segments join directly; intermediate tool-calling narration in a turn is skipped.
    */
   readonly turnFinalAssistantsAfter: (input: {
     readonly sessionID: Session.ID
     readonly afterSeq?: number
-  }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
+  }) => Effect.Effect<ReadonlyArray<ReadonlyArray<SessionMessage.Assistant>>, MessageDecodeError>
   readonly message: (
     messageID: SessionMessage.ID,
   ) => Effect.Effect<{ readonly sessionID: Session.ID; readonly message: SessionMessage.Info } | undefined>
@@ -277,27 +277,13 @@ const layer = Layer.effect(
           .where(
             and(
               eq(SessionMessageTable.session_id, input.sessionID),
-              inArray(SessionMessageTable.type, ["assistant", "idle"]),
               input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
             ),
           )
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
-        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
-        const finals: SessionMessage.Assistant[] = []
-        let last: SessionMessage.Assistant | undefined
-        for (const message of messages) {
-          if (message.type === "assistant") {
-            last = message
-            continue
-          }
-          if (message.type !== "idle") continue
-          if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-          last = undefined
-        }
-        if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-        return finals
+        return SessionOutputLimit.turnAnswers(yield* SessionHistory.decodeMessageRows(db, rows))
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)

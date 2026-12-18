@@ -23,6 +23,7 @@ import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionBackground } from "../../session/background.js"
 import type { SessionMessage } from "../../session/message.js"
+import { SessionOutputLimit } from "../../session/output-limit.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SessionMessageTable } from "../../session/sql.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
@@ -155,27 +156,13 @@ export const Plugin = {
               sessionID,
               ...(cursor?.afterSeq === undefined ? {} : { afterSeq: cursor.afterSeq }),
             })
-            .pipe(Effect.map((messages) => SubagentCompletion.texts(messages)))
+            .pipe(Effect.map((turns) => SubagentCompletion.answers(turns)))
         : sessions.messages({ sessionID, order: "asc" }).pipe(
             Effect.map((messages) => {
               const index =
                 cursor?.afterID === undefined ? -1 : messages.findIndex((message) => message.id === cursor.afterID)
               if (cursor?.afterID !== undefined && index === -1) return SubagentCompletion.NO_TEXT
-              const finals: SessionMessage.Info[] = []
-              let last: SessionMessage.Info | undefined
-              for (const message of messages.slice(index + 1)) {
-                if (message.type === "assistant") {
-                  last = message
-                  continue
-                }
-                if (message.type !== "idle") continue
-                if (last?.type === "assistant" && last.time.completed !== undefined && last.error === undefined)
-                  finals.push(last)
-                last = undefined
-              }
-              if (last?.type === "assistant" && last.time.completed !== undefined && last.error === undefined)
-                finals.push(last)
-              return SubagentCompletion.texts(finals)
+              return SubagentCompletion.answers(SessionOutputLimit.turnAnswers(messages.slice(index + 1)))
             }),
           )
 
@@ -201,6 +188,27 @@ export const Plugin = {
         .pipe(Effect.orDie)
       return row?.seq
     })
+
+    // Latest logical answer's assistant segments after the cursor, sharing the continuation reducer with joined turns.
+    const answerSegments = (
+      sessionID: SessionSchema.ID,
+      cursor?: { readonly afterSeq?: number; readonly afterID?: SessionMessage.ID },
+    ) =>
+      store && (cursor?.afterSeq !== undefined || cursor?.afterID === undefined)
+        ? store
+            .turnFinalAssistantsAfter({
+              sessionID,
+              ...(cursor?.afterSeq === undefined ? {} : { afterSeq: cursor.afterSeq }),
+            })
+            .pipe(Effect.map((turns) => turns.at(-1) ?? []))
+        : sessions.messages({ sessionID, order: "asc" }).pipe(
+            Effect.map((messages) => {
+              const index =
+                cursor?.afterID === undefined ? -1 : messages.findIndex((message) => message.id === cursor.afterID)
+              if (cursor?.afterID !== undefined && index === -1) return []
+              return SessionOutputLimit.turnAnswers(messages.slice(index + 1)).at(-1) ?? []
+            }),
+          )
 
     // Joining a child run re-raises an external interrupt as this call's failure, never as interruption of the
     // parent fiber (which would skip closeAgent and take down every sibling agent() in the script).
@@ -546,7 +554,11 @@ export const Plugin = {
             if (last?.error !== undefined) return yield* failedTurn(last.error)
             if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
             if (background !== undefined) return yield* Effect.fail(background)
-            if (output === undefined) return SubagentCompletion.text(last)
+            if (output === undefined) {
+              if (last === undefined) return SubagentCompletion.NO_TEXT
+              const cursor = yield* attemptCursor()
+              return SubagentCompletion.answers([yield* answerSegments(childID, cursor)])
+            }
             const recorded = yield* recordedOutput(childID, output)
             if (recorded !== undefined) return recorded.value
             // One reminder per attempt: a model that answered in text usually calls the tool when told. A resumed wait
@@ -722,7 +734,14 @@ export const Plugin = {
                       afterID: askAfterID,
                     })
                   }
-                  return last === undefined || last.id === askAfterID ? "" : SubagentCompletion.text(last)
+                  if (last === undefined || last.id === askAfterID) return ""
+                  const afterSeq =
+                    askAfterID !== undefined && database ? yield* messageSeq(child.id, askAfterID) : undefined
+                  const cursor = {
+                    ...(afterSeq === undefined ? {} : { afterSeq }),
+                    ...(askAfterID === undefined ? {} : { afterID: askAfterID }),
+                  }
+                  return SubagentCompletion.answers([yield* answerSegments(child.id, cursor)])
                 }
                 if (isClosing()) return yield* fail(`Worker ${child.id} is closed.`)
                 yield* setMarker(output)

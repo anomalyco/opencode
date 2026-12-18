@@ -9,6 +9,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionHistory } from "@opencode/core/session/history"
 import { SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionOutputLimit } from "@opencode/core/session/output-limit"
 import { SessionStore } from "@opencode/core/session/store"
 import { Agent } from "@opencode/schema/agent"
 import { Document, Info } from "@opencode/schema/config"
@@ -80,6 +81,7 @@ const insertAssistant = (input: {
   error?: boolean
   inline?: boolean
   tool?: boolean
+  finish?: string
 }) =>
   Effect.gen(function* () {
     const database = yield* Database.Service
@@ -109,6 +111,7 @@ const insertAssistant = (input: {
           model,
           content: input.inline ? [{ type: "text", text: input.text }] : [],
           time: { created: input.seq, ...(input.completed ? { completed: input.seq + 1 } : {}) },
+          ...(input.finish === undefined ? {} : { finish: input.finish }),
           ...(input.error ? { error: { type: "test", message: "boom" } } : {}),
         },
       })
@@ -140,6 +143,23 @@ const insertAssistant = (input: {
             ]
           : []),
       ])
+      .run()
+  })
+
+const insertSynthetic = (sessionID: Session.ID, id: string, seq: number, text: string) =>
+  Effect.gen(function* () {
+    const database = yield* Database.Service
+    yield* database.db
+      .insert(SessionMessageTable)
+      .values({
+        id: SessionMessage.ID.make(id),
+        session_id: sessionID,
+        seq,
+        type: "synthetic",
+        time_created: seq,
+        time_updated: seq,
+        data: { text, time: { created: seq } },
+      })
       .run()
   })
 
@@ -639,27 +659,68 @@ describe("SessionStore", () => {
         yield* insertIdle(sessionID, 7)
 
         const turns = yield* store.turnFinalAssistantsAfter({ sessionID })
-        expect(turns.map((message) => message.id)).toEqual([
-          SessionMessage.ID.make("msg_t1_final"),
-          SessionMessage.ID.make("msg_t2_final"),
+        expect(turns.map((turn) => turn.map((message) => message.id))).toEqual([
+          [SessionMessage.ID.make("msg_t1_final")],
+          [SessionMessage.ID.make("msg_t2_final")],
         ])
-        expect(turns.map((message) => message.content)).toEqual([
-          [{ type: "text", text: "Turn one complete" }],
-          [{ type: "text", text: "Turn two complete" }],
+        expect(turns.map((turn) => turn.map((message) => message.content))).toEqual([
+          [[{ type: "text", text: "Turn one complete" }]],
+          [[{ type: "text", text: "Turn two complete" }]],
         ])
 
         // Advancing the cursor past turn 1 does not repeat it.
         expect(
-          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 4 })).map((message) => message.id),
-        ).toEqual([SessionMessage.ID.make("msg_t2_final")])
+          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 4 })).map((turn) =>
+            turn.map((message) => message.id),
+          ),
+        ).toEqual([[SessionMessage.ID.make("msg_t2_final")]])
 
         // A turn whose final row is incomplete or errored contributes nothing, even after a completed narration step.
         yield* insertAssistant({ sessionID, id: "msg_t3_narration", seq: 8, text: "More work", completed: true, tool: true })
         yield* insertAssistant({ sessionID, id: "msg_t3_error", seq: 9, text: "Failed", completed: true, error: true })
         yield* insertIdle(sessionID, 10)
         expect(
-          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 7 })).map((message) => message.id),
+          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 7 })).map((turn) =>
+            turn.map((message) => message.id),
+          ),
         ).toEqual([])
+      }),
+  )
+
+  it.effect(
+    "turnFinalAssistantsAfter joins output-limit continuation segments and still skips earlier narration",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_turn_continuations")
+        yield* seedSessions([{ id: sessionID, updated: 0 }])
+        const store = yield* SessionStore.Service
+        yield* insertAssistant({
+          sessionID,
+          id: "msg_narration",
+          seq: 2,
+          text: "Checking the tests",
+          completed: true,
+          tool: true,
+        })
+        yield* insertAssistant({
+          sessionID,
+          id: "msg_partial",
+          seq: 3,
+          text: "Section 1",
+          completed: true,
+          finish: "length",
+        })
+        yield* insertSynthetic(sessionID, "msg_continue", 4, SessionOutputLimit.CONTINUE_AFTER_OUTPUT_LIMIT)
+        yield* insertAssistant({ sessionID, id: "msg_final", seq: 5, text: "Section 2", completed: true, finish: "stop" })
+        yield* insertIdle(sessionID, 6)
+
+        const finals = yield* store.turnFinalAssistantsAfter({ sessionID })
+        expect(finals.map((turn) => turn.map((message) => message.id))).toEqual([
+          [SessionMessage.ID.make("msg_partial"), SessionMessage.ID.make("msg_final")],
+        ])
+        expect(finals.map((turn) => turn.map((message) => message.content))).toEqual([
+          [[{ type: "text", text: "Section 1" }], [{ type: "text", text: "Section 2" }]],
+        ])
       }),
   )
 })

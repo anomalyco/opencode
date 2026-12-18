@@ -25,10 +25,7 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<
-    SessionStore.Interface,
-    "get" | "lastAssistantAfter" | "turnFinalAssistantsAfter" | "release"
-  >
+  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter" | "release">
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   readonly wake: (sessionID: SessionSchema.ID) => Effect.Effect<void>
@@ -143,21 +140,12 @@ export const make = (deps: Deps) => {
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
     if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
     if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
-    if (join) {
-      // A corrupt message row must not abort the release or skip the outbox row.
-      const assistants = yield* deps.store.turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
-      if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
-      if (assistants.success.length > 0) {
-        return { status: "completed", body: SubagentCompletion.texts(assistants.success) }
-      }
-      if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
-      return undefined
-    }
     // A corrupt message row must not abort the release or skip the outbox row.
-    const assistant = yield* deps.store.lastAssistantAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
-    if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
-    if (assistant.success !== undefined) {
-      return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+    const turns = yield* deps.store.turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
+    if (Result.isFailure(turns)) return { status: "error", body: turns.failure.message }
+    const answers = join ? turns.success : turns.success.slice(-1)
+    if (answers.length > 0) {
+      return { status: "completed", body: SubagentCompletion.answers(answers) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
     if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
