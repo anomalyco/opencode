@@ -1073,4 +1073,36 @@ describe("loggedFetch", () => {
     await expect(pending).rejects.toBe(failure)
     expect(warnings.some((message) => Array.isArray(message) && message.includes("mcp http request failed"))).toBe(true)
   })
+
+  test("sends the server's configured headers only to its own origin", async () => {
+    const sent: { url: string; headers: Headers }[] = []
+    const recordingFetch: typeof fetch = Object.assign(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        sent.push({ url: String(url), headers: new Headers(init?.headers) })
+        return new Response("{}")
+      },
+      { preconnect: () => {} },
+    )
+    const request = await Effect.runPromise(
+      McpOAuth.loggedFetch({
+        server: "demo",
+        target: target(
+          new ConfigMCP.Remote({
+            type: "remote",
+            url: "https://mcp.example.com/mcp",
+            headers: { "CF-Access-Client-Id": "id" },
+          }),
+        ),
+      }).pipe(Effect.provide(Layer.succeed(FetchHttpClient.Fetch, recordingFetch))),
+    )
+
+    await request("https://mcp.example.com/.well-known/oauth-protected-resource/mcp", {
+      headers: { accept: "application/json" },
+    })
+    await request(new URL("https://auth.example.com/.well-known/oauth-authorization-server"))
+
+    expect(sent[0]?.headers.get("cf-access-client-id")).toBe("id")
+    expect(sent[0]?.headers.get("accept")).toBe("application/json")
+    expect(sent[1]?.headers.get("cf-access-client-id")).toBeNull()
+  })
 })
