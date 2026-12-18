@@ -55,6 +55,7 @@ import { SessionEvent } from "./session/event.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
 import { State } from "./state.js"
+import { ToolOutput } from "./tool-output.js"
 import {
   decode,
   defaultCodeMode,
@@ -200,6 +201,7 @@ const layer = Layer.effect(
     const snapshots = yield* CodeModeSnapshots.Service
     const handoff = yield* ServerHandoff.Service
     const repl = yield* CodeModeRepl.Service
+    const toolOutput = yield* ToolOutput.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
 
     type NormalizedItem = Tool.Content | "decode" | "size"
@@ -675,6 +677,7 @@ const layer = Layer.effect(
                   handoff,
                   db: database?.db,
                   repl,
+                  toolOutput,
                   offers: (id) => direct.has(id),
                 })
                 const entry = cached ?? {
@@ -1007,5 +1010,6 @@ export const node = makeLocationNode({
     CodeModeSnapshotFile.node,
     ServerHandoff.node,
     CodeModeRepl.node,
+    ToolOutput.node,
   ],
 })
