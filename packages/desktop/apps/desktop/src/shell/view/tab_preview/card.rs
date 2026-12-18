@@ -91,7 +91,6 @@ pub(super) fn card_body(content: &CardContent, p: &Pal) -> El {
             row().key("row").w_full().max_w(INNER_W).min_w(0.0).child(
                 text(content.detail.clone())
                     .key("detail")
-                    .label(content.detail.replace('\u{200B}', ""))
                     .font(PROJECT)
                     .color(p.muted)
                     .wrap_anywhere()

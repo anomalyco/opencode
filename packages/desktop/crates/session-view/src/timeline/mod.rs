@@ -251,9 +251,8 @@ const TAIL: f32 = 92.0;
 /// Paired with a `0.25` vp refill edge, `0.75` vp per side doubles uninterrupted `PoseOnly`
 /// scroll travel (`0.25` -> `0.50` vp) while keeping per-refill Markdown shaping tightly bounded.
 pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
-/// Row-count ceiling for mounting all timeline rows eagerly for native assistive clients.
-const NATIVE_AT_EAGER_LIMIT: usize = 200;
-/// Overscan multiplier (matches Rune's `MAX_OVERSCAN`) for larger native assistive timelines.
+/// Overscan multiplier (matches Rune's `MAX_OVERSCAN`) for native assistive timelines so a wide
+/// window of rows stays mounted in UIA while keeping virtualization and viewport-only visibility.
 const NATIVE_AT_OVERSCAN: f32 = 8.0;
 
 /// Shared environment captured once behind `Rc` by `timeline()`'s virtual-list closures
@@ -372,9 +371,8 @@ fn timeline_inner<S: TimelineHost>(
     }
     let eager = EAGER_ROWS.get();
     let assistive = s.assistive();
-    // Keep virtualization enabled on `wasm32`, where `assistive_technology()` is always true.
+    // Keep `NATIVE_AT_OVERSCAN` gated off `wasm32`, where `assistive_technology()` is always true.
     let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
-    let eager_at = native_assistive && !eager && specs.len() <= NATIVE_AT_EAGER_LIMIT;
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
     marks.refresh_projection(&specs);
@@ -388,7 +386,7 @@ fn timeline_inner<S: TimelineHost>(
             top,
             has_inline_header: header.is_some(),
             sticky_fade,
-            t_eager: t.map(|_| eager || eager_at),
+            t_eager: t.map(|_| eager),
             nested,
             more_above,
             lane,
@@ -432,26 +430,6 @@ fn timeline_inner<S: TimelineHost>(
                     marks.row(&r.key, el)
                 }
             }));
-    } else if eager_at && let Some(t) = t {
-        // For native AT within `NATIVE_AT_EAGER_LIMIT`, omit `.virtualize` so every row stays
-        // mounted in UIA `Document`, reusing `build_virtual_row_in_transcript` to preserve row
-        // highlighting and `.focus_return(scroll_key)`.
-        let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
-        let _viewable_pass = crate::tools::enter_viewable_pass();
-        let layout_info = row_height::layout(s, p, &scroll_key);
-        let row_ctx = stamp_cache::TimelineRowCtx::new(
-            s, p, id, Some(t), sticky, layout_info.hash, word_fade, latest_copy,
-        );
-        let _render_tier = row_ctx.table_knobs.apply();
-        chrome::update_visible_rows(&marks, &specs, 0..specs.len());
-        stack = stack.children((0..specs.len()).filter_map(|i| {
-            let r = specs.get(i)?;
-            Some(if matches!(r.content, RowContent::Gap { .. }) {
-                r.build_with(s, p, t, &specs, &row_ctx, None, None)
-            } else {
-                build_transcript_row(s, t, i, r, &specs, &marks, p, &scroll_key, layout_info, &row_ctx)
-            })
-        }));
     } else if t.is_some() {
         let layout_info = row_height::layout(s, p, &scroll_key);
         let layout = layout_info.hash;
