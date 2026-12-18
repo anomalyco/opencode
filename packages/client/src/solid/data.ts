@@ -1086,6 +1086,9 @@ export function createData(config: CreateDataInput) {
         return
       case "session.inbox.delivered": {
         const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
+        const pending = store.session.pending[event.data.sessionID]?.find(
+          (item) => item.id === event.data.inboxID,
+        )
         removePending(event.data.sessionID, event.data.inboxID)
         message.update(event.data.sessionID, (draft, index) => {
           const position = index.get(event.data.inboxID)
@@ -1093,6 +1096,13 @@ export function createData(config: CreateDataInput) {
           const existing = draft[position]
           if (!existing || !admitted) return
           existing.time.created = event.created
+          if (
+            existing.type === "user" &&
+            pending?.type === "user" &&
+            pending.quickReply?.status === "answered" &&
+            pending.quickReply.text
+          )
+            existing.metadata = { ...existing.metadata, $opencodeQuickReply: pending.quickReply.text }
           draft.splice(position, 1)
           draft.push(existing)
           message.reindex(draft, index, position)

@@ -263,6 +263,7 @@ test("clears a quick reply when its message is delivered", () => {
     expect(setup.data.session.pending.list(sessionID)).toEqual([])
     const message = setup.data.session.message.get(sessionID, "msg_quick")
     expect(message?.type === "user" ? message.text : undefined).toBe("msg_quick")
+    expect(message?.metadata?.$opencodeQuickReply).toBe("Short answer")
   } finally {
     setup.dispose()
   }
