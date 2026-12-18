@@ -434,7 +434,7 @@ impl Pages {
     }
 
     /// In-process delivery for deterministic stories/tests; no server or worker is started.
-    #[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
+    #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), feature = "frame-profile"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
         let (_unused, results) = channel();
         let (send, fixture_results) = channel();
         let mut q = Queue::default();
