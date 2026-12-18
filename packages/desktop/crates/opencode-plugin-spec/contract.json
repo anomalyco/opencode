@@ -1092,6 +1092,7 @@
       { "name": "size", "type": "ControlSize?", "doc": "The size." },
       { "name": "disabled", "type": "boolean?", "doc": "Takes no presses." },
       { "name": "pressed", "type": "boolean?", "doc": "A toggle button's pressed state." },
+      { "name": "expanded", "type": "boolean?", "since": "1.22", "doc": "A disclosure button's expanded state (`aria-expanded`), for triggers opening a non-menu popover." },
       { "name": "color", "type": "Color?", "doc": "The icon's color, instead of the variant's." },
       { "name": "keybind", "type": "string?", "doc": "A published command id whose shortcut its tooltip shows after the `help` text, as keycaps." },
       { "name": "onPress", "type": "UiHandler?", "doc": "Runs on a press." },
