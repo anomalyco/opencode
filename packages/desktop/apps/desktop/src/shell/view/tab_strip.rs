@@ -660,6 +660,14 @@ pub(super) struct TabFace<'a> {
     pub project: Option<&'a model::Project>,
 }
 
+fn active_project<'a>(
+    s: &'a App,
+    info: Option<&model::SessionInfo>,
+    dir: &str,
+) -> Option<&'a model::Project> {
+    info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir))
+}
+
 fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
         return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: None };
@@ -675,13 +683,27 @@ fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     }
     let info = s.session_untracked(&t.id);
     let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
-    let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir));
+    let project = active_project(s, info, dir);
     TabFace {
         title: tab_title_cow(info.map_or(t.title.as_str(), |i| &*i.title)),
         session_title: info.map(|i| &*i.title),
         dir,
         project,
     }
+}
+
+/// Borrowed project of `t`, matching [`face`]'s `.project` and tracked reads without formatting or
+/// allocating its title (or calling `checkout.known` on parked servers).
+pub(crate) fn project_of<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+    if t.is_draft() {
+        return None;
+    }
+    if t.server != *s.checkout.active_untracked() {
+        return s.checkout.project(&t.server, &t.id);
+    }
+    let info = s.session_untracked(&t.id);
+    let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
+    active_project(s, info, dir)
 }
 
 /// What a tab shows of its session, read on the tab's own server: live on the server the window
