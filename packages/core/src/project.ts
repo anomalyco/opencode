@@ -278,8 +278,12 @@ const layer = Layer.effect(
 
     const list = Effect.fn("Project.list")(function* (input?: ListInput) {
       const rows = yield* db
-        // Read the stored path before the column decoder can reject the whole query.
-        .select({ ...getTableColumns(ProjectTable), worktree: sql<string>`${ProjectTable.worktree}` })
+        // Read paths as stored so an invalid worktree can be skipped before decoding its sandboxes.
+        .select({
+          ...getTableColumns(ProjectTable),
+          worktree: sql<string>`${ProjectTable.worktree}`,
+          sandboxes: sql<string>`${ProjectTable.sandboxes}`,
+        })
         .from(ProjectTable)
         .where(and(visibleProject, input?.archived ? undefined : isNull(ProjectTable.time_archived)))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
@@ -295,7 +299,13 @@ const layer = Layer.effect(
             Effect.as([]),
           )
         }
-        return Effect.succeed([fromRow({ ...row, worktree: ProjectTable.worktree.mapFromDriverValue(worktree) })])
+        return Effect.succeed([
+          fromRow({
+            ...row,
+            worktree: ProjectTable.worktree.mapFromDriverValue(worktree),
+            sandboxes: ProjectTable.sandboxes.mapFromDriverValue(row.sandboxes),
+          }),
+        ])
       }).pipe(Effect.map((projects) => projects.flat()))
     })
 

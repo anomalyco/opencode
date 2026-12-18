@@ -45,6 +45,7 @@ describe("Project.list", () => {
       for (const row of malformed) {
         yield* db.run(sql`UPDATE project SET worktree = ${row.worktree} WHERE id = ${row.id}`)
       }
+      yield* db.run(sql`UPDATE project SET sandboxes = ${JSON.stringify(["relative/path"])} WHERE id = 'relative'`)
 
       expect((yield* project.list()).map((item) => [item.id, item.canonical])).toEqual([
         [Project.ID.make("recovered"), abs("/recovered")],
@@ -53,6 +54,9 @@ describe("Project.list", () => {
       expect(yield* db.all(sql`SELECT id, worktree FROM project WHERE id != 'valid' ORDER BY id`)).toEqual(
         malformed.sort((a, b) => a.id.localeCompare(b.id)),
       )
+      expect(yield* db.get(sql`SELECT sandboxes FROM project WHERE id = 'relative'`)).toEqual({
+        sandboxes: JSON.stringify(["relative/path"]),
+      })
     }),
   )
 
