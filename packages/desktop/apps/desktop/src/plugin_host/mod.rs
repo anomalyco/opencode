@@ -82,7 +82,7 @@ pub use surfaces::{
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
 pub use trust::dialog as trust_dialog;
-pub use ui::slots::{draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
+pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
 pub use ui::view::settings_section;
 
 use crate::App;
@@ -586,6 +586,26 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
     if wanted {
         plugins.events.borrow_mut().push((srv, ty.to_owned(), std::sync::Arc::clone(data)));
         runtime::poll_state::mark_dirty(app);
+    }
+}
+
+/// Fires `Composer.Submitted` non-blockingly on every running plugin listening to it.
+pub fn composer_submitted(app: &mut App, session_id: Option<&str>, directory: &str, mode: &str, tx: &mut Tx) {
+    let payload = services::map([
+        ("sessionId", session_id.map_or(Data::Nil, |s| Data::String(s.to_owned()))),
+        ("directory", if directory.is_empty() { Data::Nil } else { Data::String(directory.to_owned()) }),
+        ("mode", Data::String(mode.to_owned())),
+    ]);
+    let count = app.plugins.list.len();
+    let mut fired = false;
+    for i in 0..count {
+        let listens = app.plugins.list[i].running() && app.plugins.list[i].half.adopted_vm.get().is_some_and(|vm| app.plugins.list[i].half.has_signal(vm, "Composer.Submitted"));
+        if listens {
+            fired |= runtime::lifecycle::fire_named(app, i, "Composer.Submitted", payload.clone());
+        }
+    }
+    if fired {
+        requests::carry_out(app, tx);
     }
 }
 

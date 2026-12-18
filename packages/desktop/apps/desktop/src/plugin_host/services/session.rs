@@ -1,6 +1,8 @@
 //! Sessions, Models, Server (its cached reads and events; requests are in `net`), Servers and
 //! Theme: what a render reads of the app's data.
 
+pub mod owners;
+
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -41,6 +43,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
 
 struct SessionsHost {
     window: bool,
+    vmx: Rc<Vmx>,
 }
 
 impl sessions_binding::Service for SessionsHost {
@@ -126,11 +129,20 @@ impl sessions_binding::Service for SessionsHost {
             Ok(Encoded::Ready(items.finish(ctx)))
         })
     }
+
+    fn set_owner(&self, _ctx: &mut HostCtx<'_>, session_id: String, spec: Option<spec::SessionOwnerSpec>) -> JsResult<()> {
+        let plugin = self.vmx.half.id.to_string();
+        let vm = (self.vmx.vm.get() != 0).then(|| self.vmx.vm.get());
+        with_app("Sessions.SetOwner", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| { tx.instant(); owners::set_owner(s, &plugin, vm, session_id, spec); }));
+            Ok(())
+        })
+    }
 }
 
 fn sessions(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let window = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    sessions_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(SessionsHost { window }))?;
+    sessions_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(SessionsHost { window, vmx: vmx.clone() }))?;
     lazy_signals(ctx, vmx, obj, sessions_binding::SERVICE, sessions_binding::SIGNALS)
 }
 

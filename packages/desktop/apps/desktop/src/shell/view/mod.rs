@@ -652,7 +652,8 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         .children(right.elements);
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
-    let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
+    let top_slot = window_slots::resolve_window_top(s, p, cx, true);
+    let window = col().key("window-column").w_full().h_full().children(top_slot.elements).child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
     // The subagent activity list and its full-window dismiss layer mount on this column,
     // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
     let window = crate::dropzone::screen(window, covered);

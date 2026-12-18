@@ -729,6 +729,36 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
                 }),
         );
     }
+    let plugin_add = crate::plugin_host::commands::menu_items(s, "composer.add");
+    if !plugin_add.is_empty() {
+        menu = menu.child(rune::hairline(p.border_muted).key("add-plugin-sep").my(4.0).mx(-2.0));
+        for (pkey, title, _desc, icon_name, _) in plugin_add {
+            let plugin_id = pkey.split_once('.').map_or("", |(p, _)| p);
+            let mut r = row()
+                .key(format!("add-plugin-{pkey}"))
+                .role("menuitem")
+                .label(title.clone())
+                .h(28.0)
+                .w_full()
+                .pl(12.0)
+                .pr(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(4.0)
+                .hover(p.hover)
+                .press(p.pressed)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    s.close_add_menu(Close::Picked, tx);
+                    crate::plugin_host::run_menu_item(s, pkey, "", tx);
+                });
+            if let Some(name) = icon_name {
+                r = r.child(icon(crate::plugin_host::icons::resolve(plugin_id, &name), 16.0).color(p.icon_muted));
+            }
+            r = r.child(text(title).font(UI).color(p.text).truncate().grow(1.0).shrink().min_w(0.0));
+            menu = menu.child(r);
+        }
+    }
     let scrim = el().key("add-dismiss")
         .transition(rune::Transition::none())
         .absolute(0.0, 0.0)

@@ -130,7 +130,15 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         } else {
             toggle_button(s, p, false, false)
         };
-        return Some(bar.leading(toggle).build(&crate::palette::kit(p)));
+        let mut built = bar.leading(toggle);
+        if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
+            let items = match ui_direction() {
+                rune::Direction::Rtl => items.ml(12.0),
+                _ => items.mr(12.0),
+            };
+            built = built.trailing(items);
+        }
+        return Some(built.build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()

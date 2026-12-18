@@ -563,6 +563,10 @@ pub(in crate::shell::view) fn composer_dock_with(
                 .children(queue)
                 .children(go_tray)
                 .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
+                .children((!missing).then(|| {
+                    let before = crate::plugin_host::composer_before_slots(s, p, false);
+                    (!before.is_empty()).then(|| col().key("plugin-composer-before").w_full().max_w(session_view::style::dock_w()).mb(8.0).gap(6.0).children(before))
+                }).flatten())
                 .child(body)
         };
         col().transition(Transition::none()).w_full().child(inner)

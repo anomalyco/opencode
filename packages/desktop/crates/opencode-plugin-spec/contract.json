@@ -91,6 +91,11 @@
       { "value": "light", "doc": "Light." },
       { "value": "dark", "doc": "Dark." }
     ] },
+    { "name": "ThemeScheme", "rust": true, "doc": "User-selected appearance scheme preference.", "values": [
+      { "value": "light", "since": "1.22", "doc": "Always light." },
+      { "value": "dark", "since": "1.22", "doc": "Always dark." },
+      { "value": "system", "since": "1.22", "doc": "Follow the OS color scheme." }
+    ] },
     { "name": "Tone", "rust": true, "doc": "A status color for an icon or a pill.", "values": [
       { "value": "success", "doc": "Done or passing." },
       { "value": "warning", "doc": "Needs attention." },
@@ -120,7 +125,9 @@
       { "value": "session.panel", "doc": "The + menu before the side panel's tabs, and the New tab view." },
       { "value": "server.add", "doc": "The Add server menu in Settings › Servers." },
       { "value": "server.row", "doc": "The menu of each server row in Settings › Servers. `run` receives the row's server key." },
-      { "value": "session.message", "since": "1.14", "doc": "A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`)." }
+      { "value": "session.message", "since": "1.14", "doc": "A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`)." },
+      { "value": "session.row", "since": "1.22", "doc": "Session right-click context menu (sidebar, horizontal tab strip, Home, and header). `when`, `enabled`, and `run` receive the session id." },
+      { "value": "composer.add", "since": "1.22", "doc": "The composer `+` add menu. Appended below the built-in items." }
     ] },
     { "name": "MenubarMenu", "rust": true, "doc": "A submenu of the app menu bar.", "values": [
       { "value": "app", "doc": "The app menu." },
@@ -146,7 +153,11 @@
       { "value": "sidebar.section", "since": "1.14", "doc": "Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`." },
       { "value": "sidebar.header", "since": "1.15", "doc": "Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`." },
       { "value": "sidebar.footer", "since": "1.21", "doc": "Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`." },
-      { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`." }
+      { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`." },
+      { "value": "window.top", "since": "1.22", "doc": "A full-width strip above the window body. Receives `{ server?, directory?, sessionId?, width?, height? }`." },
+      { "value": "composer.before", "since": "1.22", "doc": "Rendered directly above the composer on session and draft routes. Receives `{ server?, directory?, sessionId?, draft }`." },
+      { "value": "composer.toolbar", "since": "1.22", "doc": "Rendered inside the composer toolbar before its spacer. Receives `{ server?, directory?, sessionId?, compact }`." },
+      { "value": "titlebar.end", "since": "1.22", "doc": "Rendered in the titlebar trailing cluster across both Top-Tabs and Side-Tabs layouts. Receives `{ server?, directory?, sessionId? }`." }
     ] },
     { "name": "HostSettingsPage", "rust": true, "doc": "A host settings page a settings page can add a section to.", "values": [
       { "value": "general", "doc": "Settings › General." },
@@ -2054,10 +2065,46 @@
       { "name": "busy", "type": "boolean?", "doc": "Shows a spinner and disables it." },
       { "name": "pressed", "type": "boolean?", "doc": "Shows it pressed." }
     ] },
+    { "name": "RouteInfo", "kind": "record", "rust": true, "doc": "Current window route reported by `App.Route()` and `App.RouteChanged`.", "fields": [
+      { "name": "kind", "type": "string", "since": "1.22", "doc": "One of `\"home\"`, `\"draft\"`, `\"session\"`, `\"automations\"`, or `\"settings\"`." },
+      { "name": "server", "type": "string?", "since": "1.22", "doc": "Active server key, when applicable." },
+      { "name": "sessionId", "type": "string?", "since": "1.22", "doc": "Active session id on `\"session\"` route." },
+      { "name": "directory", "type": "string?", "since": "1.22", "doc": "Workspace directory, when applicable." },
+      { "name": "settingsPage", "type": "string?", "since": "1.22", "doc": "Active settings page id when `kind` is `\"settings\"`." }
+    ] },
+    { "name": "SessionOwnerSpec", "kind": "record", "rust": true, "doc": "Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`.", "fields": [
+      { "name": "hideFromList", "type": "boolean?", "since": "1.22", "doc": "Hide this session from the sidebar session/tab list while owned." },
+      { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional custom icon name for owned session rows." },
+      { "name": "badge", "type": "string?", "since": "1.22", "doc": "Optional short badge label for owned session rows." }
+    ] },
+    { "name": "ComposerSubmittedEvent", "kind": "record", "rust": true, "doc": "Payload fired by `Composer.Submitted` when a prompt is submitted.", "fields": [
+      { "name": "sessionId", "type": "string?", "since": "1.22", "doc": "Target session id, if submitting inside a session." },
+      { "name": "directory", "type": "string?", "since": "1.22", "doc": "Workspace directory of the composer." },
+      { "name": "mode", "type": "string", "since": "1.22", "doc": "Submit mode (`\"default\"`, `\"alternate\"`, or `\"in-place\"`)." }
+    ] },
+    { "name": "MentionProviderContext", "kind": "record", "rust": true, "doc": "Context passed to `MentionProviderSpec.query`.", "fields": [
+      { "name": "sessionId", "type": "string?", "since": "1.22", "doc": "Active session id, if any." },
+      { "name": "directory", "type": "string?", "since": "1.22", "doc": "Active composer workspace directory, if any." }
+    ] },
+    { "name": "MentionItem", "kind": "record", "rust": true, "doc": "One suggestion returned by `MentionProviderSpec.query`.", "fields": [
+      { "name": "id", "type": "string", "since": "1.22", "doc": "Stable id within the provider." },
+      { "name": "label", "type": "string", "since": "1.22", "doc": "Primary display label." },
+      { "name": "description", "type": "string?", "since": "1.22", "doc": "Optional muted secondary detail." },
+      { "name": "text", "type": "string?", "since": "1.22", "doc": "Text inserted into the composer (defaults to `@<label>`)." },
+      { "name": "note", "type": "string?", "since": "1.22", "doc": "Optional structured note automatically attached on selection." }
+    ] },
+    { "name": "MentionProviderSpec", "kind": "record", "rust": true, "doc": "Custom `@` mention provider registered with `ctx.AddMentionProvider`.", "fields": [
+      { "name": "id", "type": "string", "since": "1.22", "doc": "Provider id within the plugin." },
+      { "name": "label", "type": "string", "since": "1.22", "doc": "Human-readable provider label." },
+      { "name": "icon", "type": "IconName?", "since": "1.22", "doc": "Optional icon name." },
+      { "name": "prefix", "type": "string?", "since": "1.22", "doc": "Optional trigger prefix (e.g. `\"pr:\"`)." },
+      { "name": "query", "type": "(text: string, context: MentionProviderContext) -> { MentionItem } | Promise<{ MentionItem }>", "since": "1.22", "doc": "Returns up to 32 matching items (500 ms budget)." }
+    ] },
     { "name": "TitlebarItemSpec", "kind": "record", "rust": true, "official": "TitlebarItem", "doc": "A pill at the titlebar's end.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
       { "name": "show", "type": "() -> TitlebarItemView?", "doc": "What it shows, or `null | undefined` to hide it. Called again after `Contribution.Refresh` and after any signal the plugin fires." },
-      { "name": "run", "type": "(() -> ())?", "doc": "Runs when the user clicks it." }
+      { "name": "run", "type": "(() -> ())?", "doc": "Runs when the user clicks it." },
+      { "name": "alwaysInTitlebar", "type": "boolean?", "since": "1.22", "doc": "When true, keep this item in the top titlebar even in Side-Tabs layout instead of moving it to the sidebar footer." }
     ] },
     { "name": "ComposerPillProps", "kind": "record", "doc": "What a composer pill receives.", "fields": [
       { "name": "sessionId", "type": "string", "doc": "The session whose composer it sits above." },
@@ -2127,7 +2174,8 @@
       { "name": "steps", "type": "integer?", "since": "1.14", "doc": "`session.message.footer`: number of assistant steps in the turn." },
       { "name": "completed", "type": "boolean?", "since": "1.14", "doc": "`session.message.footer`: true when the turn has finished." },
       { "name": "role", "type": "string?", "since": "1.14", "doc": "`session.message.menu`: the message role (`\"user\"` or `\"assistant\"`)." },
-      { "name": "text", "type": "string?", "since": "1.14", "doc": "`session.message.menu`: the message's plain text body." }
+      { "name": "text", "type": "string?", "since": "1.14", "doc": "`session.message.menu`: the message's plain text body." },
+      { "name": "draft", "type": "boolean?", "since": "1.22", "doc": "`composer.before`: true when rendered on the draft (new-session) route." }
     ] },
     { "name": "SlotSpec", "kind": "record", "rust": true, "official": "Slot", "doc": "Content for one of the shell's slots.", "fields": [
       { "name": "id", "type": "string", "doc": "Its id within the plugin." },
@@ -2328,7 +2376,7 @@
       { "name": "removed", "type": "integer", "since": "1.14", "doc": "Total removed lines." },
       { "name": "dirty", "type": "boolean", "since": "1.14", "doc": "Whether any changed files exist." }
     ] },
-    { "name": "EditorSelection", "kind": "record", "doc": "An editor's active selection range in 0-based UTF-8 byte offsets.", "fields": [
+    { "name": "EditorSelection", "kind": "record", "rust": true, "doc": "An editor's active selection range in 0-based UTF-8 byte offsets.", "fields": [
       { "name": "start", "type": "integer", "since": "1.14", "doc": "0-based start UTF-8 byte offset (inclusive)." },
       { "name": "stop", "type": "integer", "since": "1.14", "doc": "0-based end UTF-8 byte offset (exclusive)." }
     ] },
@@ -2722,7 +2770,8 @@
     { "kind": "dialog", "method": "AddDialog", "spec": "DialogSpec", "halves": ["window"], "doc": "Adds a modal dialog, opened with `Dialog.Open`." },
     { "kind": "popover", "method": "AddPopover", "spec": "PopoverSpec", "halves": ["window"], "doc": "Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`." },
     { "kind": "mcpTool", "method": "AddMcpTool", "spec": "McpToolSpec", "halves": ["window", "app"], "doc": "Adds a tool to the app's client MCP server." },
-    { "kind": "window", "method": "AddWindow", "spec": "WindowSpec", "halves": ["window"], "capability": "windows", "since": "1.14", "doc": "Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service." }
+    { "kind": "window", "method": "AddWindow", "spec": "WindowSpec", "halves": ["window"], "capability": "windows", "since": "1.14", "doc": "Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service." },
+    { "kind": "mentionProvider", "method": "AddMentionProvider", "spec": "MentionProviderSpec", "halves": ["window"], "since": "1.22", "doc": "Adds a custom `@` mention provider to the composer." }
   ],
   "services": [
     { "name": "Sessions", "halves": ["window", "app"], "rust": true, "doc": "The sessions the app holds.", "members": [
@@ -2730,6 +2779,7 @@
       { "name": "List", "kind": "method", "sig": "(options: SessionListOptions?) -> { Session }", "since": "1.14", "doc": "Known sessions, optionally filtered by server (`*` for all connected servers) and directory." },
       { "name": "Routed", "kind": "method", "sig": "() -> Session?", "doc": "The session this window shows. Always `null | undefined` in the app half." },
       { "name": "Open", "kind": "method", "sig": "() -> { Session }", "doc": "The sessions of open tabs." },
+      { "name": "SetOwner", "kind": "method", "since": "1.22", "halves": ["window"], "sig": "(sessionId: string, spec: SessionOwnerSpec?) -> ()", "doc": "Marks a session as owned by this plugin (optionally hiding it from the sidebar list or annotating its icon/badge). Pass `null` to clear." },
       { "name": "Changed", "kind": "signal", "payload": "Session", "doc": "Fires with a session after it changes." },
       { "name": "RoutedChanged", "kind": "signal", "payload": "Session?", "doc": "Fires as this window routes another session, or none." }
     ] },
@@ -2861,6 +2911,8 @@
       { "name": "IsDark", "kind": "method", "sig": "() -> boolean", "doc": "The dark scheme is in use." },
       { "name": "Resolve", "kind": "method", "sig": "(color: Color) -> string", "doc": "A color as `#RRGGBBAA` for the current theme." },
       { "name": "Font", "kind": "method", "rust": false, "rustReason": "leniently falls back to 'Inter' for any non-'mono' string instead of rejecting unknown FontFamily", "sig": "(family: FontFamily) -> string", "doc": "The user's font family name." },
+      { "name": "Scheme", "kind": "method", "since": "1.22", "sig": "() -> ThemeScheme", "doc": "The configured color scheme preference (`\"light\"`, `\"dark\"`, or `\"system\"`)." },
+      { "name": "SetScheme", "kind": "method", "since": "1.22", "halves": ["window"], "sig": "(scheme: ThemeScheme) -> ()", "doc": "Updates and persists the app's color scheme preference across windows." },
       { "name": "Changed", "kind": "signal", "payload": "ThemeInfo", "doc": "Fires when the theme or scheme changes." }
     ] },
     { "name": "App", "halves": ["window", "app"], "rust": true, "doc": "The running app.", "members": [
@@ -2890,6 +2942,8 @@
       { "name": "SetBadge", "kind": "method", "sig": "(count: integer?) -> ()", "since": "1.15", "doc": "Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null | undefined` or <= 0. Safe no-op on unsupported platforms." },
       { "name": "BeforeQuit", "kind": "signal", "halves": ["app"], "payload": "()", "since": "1.15", "doc": "Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process.Spawn({ detached: true })` launches (long async work may not complete before exit)." },
       { "name": "HostWindowClosed", "kind": "signal", "payload": "integer", "since": "1.15", "doc": "Fires with the remaining open host window count when a main host window closes." },
+      { "name": "Route", "kind": "method", "since": "1.22", "halves": ["window"], "sig": "() -> RouteInfo", "doc": "Returns the window's current route, recording a reactive dependency during renders." },
+      { "name": "RouteChanged", "kind": "signal", "since": "1.22", "halves": ["window"], "payload": "RouteInfo", "doc": "Fires whenever the window navigates to a different route or settings page." },
       { "name": "VisibilityChanged", "kind": "signal", "halves": ["window"], "payload": "boolean", "since": "1.15", "doc": "Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true)." }
     ] },
     { "name": "System", "halves": ["window", "app"], "rust": true, "doc": "The clipboard, the system browser and file manager, and the clock.", "members": [
@@ -2992,7 +3046,14 @@
       { "name": "AttachNote", "kind": "method", "sig": "(spec: ComposerNoteAttachmentSpec) -> string?", "since": "1.15", "doc": "Attaches a structured note card to the active composer, returning its attachment id or `null | undefined`." },
       { "name": "UpdateAttachment", "kind": "method", "sig": "(id: string, patch: ComposerAttachmentPatch) -> boolean", "since": "1.15", "doc": "Updates an existing composer attachment's comment or preview by id." },
       { "name": "DetachAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Removes a composer attachment by id." },
-      { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "capability": "server-write", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." }
+      { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "capability": "server-write", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." },
+      { "name": "IsEmpty", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "True when the composer has neither text nor any file/quote/note attachment." },
+      { "name": "Agent", "kind": "method", "since": "1.22", "sig": "() -> string?", "doc": "The currently selected composer agent name, if any." },
+      { "name": "SetAgent", "kind": "method", "since": "1.22", "sig": "(agent: string) -> boolean", "doc": "Selects a composer agent by name. Returns true when the agent exists in the catalog." },
+      { "name": "Selection", "kind": "method", "since": "1.22", "sig": "() -> EditorSelection", "doc": "The composer's active selection range in 0-based UTF-16 code-unit offsets." },
+      { "name": "SetSelection", "kind": "method", "since": "1.22", "sig": "(anchor: integer, focus: integer) -> boolean", "doc": "Sets the composer's selection range in 0-based UTF-16 code-unit offsets." },
+      { "name": "RevealCaret", "kind": "method", "since": "1.22", "sig": "() -> ()", "doc": "Scrolls the composer field so the caret is visible." },
+      { "name": "Submitted", "kind": "signal", "since": "1.22", "payload": "ComposerSubmittedEvent", "doc": "Fires non-blockingly when a prompt is submitted from the composer." }
     ] },
     { "name": "Office", "halves": ["window"], "rust": true, "platforms": ["desktop"], "doc": "Office documents laid out and drawn by the host, each on a thread of its own.", "members": [
       { "name": "OpenAsync", "kind": "method", "sig": "(path: string, directory: string, kind: OfficeKind) -> OfficeFile", "yields": true, "doc": "Reads a file of the session's folder `directory` through the server and, when its bytes are a zip archive, opens and lays it out as `kind`." },

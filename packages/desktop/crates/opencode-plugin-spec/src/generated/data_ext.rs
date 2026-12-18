@@ -11,63 +11,6 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
-/// Where an image stands, from `Images.State`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageState {
-    /// Loading, loaded or failed.
-    pub status: ImageStatus,
-    /// Its width in pixels, once loaded.
-    pub width: Option<f64>,
-    /// Its height in pixels, once loaded.
-    pub height: Option<f64>,
-    /// Why it failed.
-    pub error: Option<String>,
-}
-impl_record!(ImageState, ["status", "width", "height", "error"], [], []);
-
-/// Initial playback options for `Video.Open`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VideoOpenOptions {
-    /// Start playing immediately. Defaults to false.
-    pub playing: Option<bool>,
-    /// Start muted. Defaults to false.
-    pub muted: Option<bool>,
-    /// Loop playback at end-of-stream. Defaults to false.
-    pub r#loop: Option<bool>,
-    /// Initial audio gain in `[0, 1]`. Defaults to 1.
-    pub volume: Option<f64>,
-}
-impl_record!(VideoOpenOptions, ["playing", "muted", "loop", "volume"], [], []);
-
-/// Playback state and metadata of a video handle, from `Video.State`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VideoState {
-    /// Explicit playback lifecycle state.
-    pub status: VideoStatus,
-    /// Whether the player is currently playing.
-    pub playing: bool,
-    /// Whether audio is muted.
-    pub muted: bool,
-    /// Whether playback loops.
-    pub r#loop: bool,
-    /// Current audio gain in `[0, 1]`.
-    pub volume: f64,
-    /// Current playback position in seconds.
-    pub time: f64,
-    /// Total duration in seconds, or 0 until known.
-    pub duration: f64,
-    /// Natural video width in pixels, or 0 until known.
-    pub width: i64,
-    /// Natural video height in pixels, or 0 until known.
-    pub height: i64,
-    /// Failure message when `status` is `failed`.
-    pub error: Option<String>,
-}
-impl_record!(VideoState, ["status", "playing", "muted", "loop", "volume", "time", "duration", "width", "height", "error"], [], []);
-
 /// Options for `Audio.SpeakAsync`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,6 +164,77 @@ pub struct TitlebarItemView {
     pub pressed: Option<bool>,
 }
 impl_record!(TitlebarItemView, ["label", "title", "icon", "busy", "pressed"], [], []);
+
+/// Current window route reported by `App.Route()` and `App.RouteChanged`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteInfo {
+    /// One of `"home"`, `"draft"`, `"session"`, `"automations"`, or `"settings"`.
+    pub kind: String,
+    /// Active server key, when applicable.
+    pub server: Option<String>,
+    /// Active session id on `"session"` route.
+    pub session_id: Option<String>,
+    /// Workspace directory, when applicable.
+    pub directory: Option<String>,
+    /// Active settings page id when `kind` is `"settings"`.
+    pub settings_page: Option<String>,
+}
+impl_record!(RouteInfo, ["kind", "server", "sessionId", "directory", "settingsPage"], [], []);
+
+/// Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOwnerSpec {
+    /// Hide this session from the sidebar session/tab list while owned.
+    pub hide_from_list: Option<bool>,
+    /// Optional custom icon name for owned session rows.
+    pub icon: Option<String>,
+    /// Optional short badge label for owned session rows.
+    pub badge: Option<String>,
+}
+impl_record!(SessionOwnerSpec, ["hideFromList", "icon", "badge"], [], []);
+
+/// Payload fired by `Composer.Submitted` when a prompt is submitted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerSubmittedEvent {
+    /// Target session id, if submitting inside a session.
+    pub session_id: Option<String>,
+    /// Workspace directory of the composer.
+    pub directory: Option<String>,
+    /// Submit mode (`"default"`, `"alternate"`, or `"in-place"`).
+    pub mode: String,
+}
+impl_record!(ComposerSubmittedEvent, ["sessionId", "directory", "mode"], [], []);
+
+/// Context passed to `MentionProviderSpec.query`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionProviderContext {
+    /// Active session id, if any.
+    pub session_id: Option<String>,
+    /// Active composer workspace directory, if any.
+    pub directory: Option<String>,
+}
+impl_record!(MentionProviderContext, ["sessionId", "directory"], [], []);
+
+/// One suggestion returned by `MentionProviderSpec.query`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionItem {
+    /// Stable id within the provider.
+    pub id: String,
+    /// Primary display label.
+    pub label: String,
+    /// Optional muted secondary detail.
+    pub description: Option<String>,
+    /// Text inserted into the composer (defaults to `@<label>`).
+    pub text: Option<String>,
+    /// Optional structured note automatically attached on selection.
+    pub note: Option<String>,
+}
+impl_record!(MentionItem, ["id", "label", "description", "text", "note"], [], []);
 
 /// One row of the menu a composer pill opens.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -486,6 +500,17 @@ pub struct DiffSummary {
     pub dirty: bool,
 }
 impl_record!(DiffSummary, ["sessionId", "status", "source", "files", "added", "removed", "dirty"], [], []);
+
+/// An editor's active selection range in 0-based UTF-8 byte offsets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorSelection {
+    /// 0-based start UTF-8 byte offset (inclusive).
+    pub start: i64,
+    /// 0-based end UTF-8 byte offset (exclusive).
+    pub stop: i64,
+}
+impl_record!(EditorSelection, ["start", "stop"], [], []);
 
 /// Options for `WebSocket.Connect`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

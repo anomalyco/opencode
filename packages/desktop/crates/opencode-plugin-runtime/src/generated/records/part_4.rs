@@ -13,6 +13,49 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `ThemeInfo` (zero dynamic key interning).
+pub mod theme_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_ID: Key = Key::new("id");
+    pub const KEY_NAME: Key = Key::new("name");
+    pub const KEY_SCHEME: Key = Key::new("scheme");
+}
+
+impl EncodeVal for spec::ThemeInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_id = self.id.encode_val(ctx);
+        let v_name = self.name.encode_val(ctx);
+        let v_scheme = self.scheme.encode_val(ctx);
+        record(ctx, 3, |out| {
+            out.key_val(theme_info::KEY_ID, v_id);
+            out.key_val(theme_info::KEY_NAME, v_name);
+            out.key_val(theme_info::KEY_SCHEME, v_scheme);
+        })
+    }
+}
+
+/// Static property keys for `ToastAction` (zero dynamic key interning).
+pub mod toast_action {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_LABEL: Key = Key::new("label");
+    pub const KEY_REVEAL_PATH: Key = Key::new("revealPath");
+    pub const KEY_OPEN_URL: Key = Key::new("openUrl");
+    pub const KEY_RUN: Key = Key::new("run");
+    pub const KEY_VARIANT: Key = Key::new("variant");
+}
+
+/// Static property keys for `ToastSpec` (zero dynamic key interning).
+pub mod toast_spec {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_TITLE: Key = Key::new("title");
+    pub const KEY_DESCRIPTION: Key = Key::new("description");
+    pub const KEY_VARIANT: Key = Key::new("variant");
+    pub const KEY_ICON: Key = Key::new("icon");
+    pub const KEY_DURATION: Key = Key::new("duration");
+    pub const KEY_PERSISTENT: Key = Key::new("persistent");
+    pub const KEY_ACTIONS: Key = Key::new("actions");
+}
+
 /// Static property keys for `TurnSummary` (zero dynamic key interning).
 pub mod turn_summary {
     use rune_psychoscript::bridge::Key;

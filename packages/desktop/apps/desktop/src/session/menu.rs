@@ -175,6 +175,15 @@ impl SessionMenuHost for App {
         self.fetch_info(id);
     }
 
+    fn session_row_menu_items(&self, session_id: &str) -> Vec<(String, String, bool, Option<rune::IconSource>)> {
+        crate::plugin_host::commands::session_row_menu_items(self, session_id)
+    }
+
+    fn run_session_row_menu_item(&mut self, item_key: &str, session_id: &str, tx: &mut Tx) -> bool {
+        crate::plugin_host::run_menu_item(self, item_key, session_id, tx);
+        true
+    }
+
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         crate::servers::runtime::with_server(self, server, |s| {
             s.clear_home_search(false, tx);

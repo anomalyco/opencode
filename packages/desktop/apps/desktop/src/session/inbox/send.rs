@@ -291,6 +291,10 @@ impl App {
             }
             return;
         }
+        let mode_str = match mode { SubmitMode::Default => "default", SubmitMode::Alternate => "alternate", SubmitMode::InPlace => "in-place", SubmitMode::QueueFirst => "queue-first" };
+        let sub_sid = self.active_session_id().map(str::to_owned);
+        let sub_dir = self.composer_directory();
+        crate::plugin_host::composer_submitted(self, sub_sid.as_deref(), &sub_dir, mode_str, tx);
         let command = self.slash_command(&wire.text);
         // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
         // prompts when no available model is selected so the composer stays intact and no empty

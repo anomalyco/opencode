@@ -13,6 +13,7 @@ pub static SESSIONS_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "List", yields: false, halves: &[], params: &[ParamSpec { name: "options", ty: "SessionListOptions", optional: true }], ret: "{ Session }" },
         MethodSpec { name: "Routed", yields: false, halves: &[], params: &[], ret: "Session?" },
         MethodSpec { name: "Open", yields: false, halves: &[], params: &[], ret: "{ Session }" },
+        MethodSpec { name: "SetOwner", yields: false, halves: &[Half::Window], params: &[ParamSpec { name: "sessionId", ty: "string", optional: false }, ParamSpec { name: "spec", ty: "SessionOwnerSpec", optional: true }], ret: "()" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }, SignalSpec { name: "RoutedChanged", halves: &[] }],
 };
@@ -274,6 +275,8 @@ pub static THEME_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "IsDark", yields: false, halves: &[], params: &[], ret: "boolean" },
         MethodSpec { name: "Resolve", yields: false, halves: &[], params: &[ParamSpec { name: "color", ty: "Color", optional: false }], ret: "string" },
         MethodSpec { name: "Font", yields: false, halves: &[], params: &[ParamSpec { name: "family", ty: "FontFamily", optional: false }], ret: "string" },
+        MethodSpec { name: "Scheme", yields: false, halves: &[], params: &[], ret: "ThemeScheme" },
+        MethodSpec { name: "SetScheme", yields: false, halves: &[Half::Window], params: &[ParamSpec { name: "scheme", ty: "ThemeScheme", optional: false }], ret: "()" },
     ],
     signals: &[SignalSpec { name: "Changed", halves: &[] }],
 };
@@ -301,8 +304,9 @@ pub static APP_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "ListDataDirAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: true }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "{ DirEntry }?" },
         MethodSpec { name: "DeleteDataFileAsync", yields: true, halves: &[], params: &[ParamSpec { name: "relPath", ty: "string", optional: false }, ParamSpec { name: "options", ty: "DataFileOptions", optional: true }], ret: "boolean" },
         MethodSpec { name: "SetBadge", yields: false, halves: &[], params: &[ParamSpec { name: "count", ty: "integer", optional: true }], ret: "()" },
+        MethodSpec { name: "Route", yields: false, halves: &[Half::Window], params: &[], ret: "RouteInfo" },
     ],
-    signals: &[SignalSpec { name: "LocaleChanged", halves: &[] }, SignalSpec { name: "ReducedMotionChanged", halves: &[] }, SignalSpec { name: "BeforeQuit", halves: &[Half::App] }, SignalSpec { name: "HostWindowClosed", halves: &[] }, SignalSpec { name: "VisibilityChanged", halves: &[Half::Window] }],
+    signals: &[SignalSpec { name: "LocaleChanged", halves: &[] }, SignalSpec { name: "ReducedMotionChanged", halves: &[] }, SignalSpec { name: "BeforeQuit", halves: &[Half::App] }, SignalSpec { name: "HostWindowClosed", halves: &[] }, SignalSpec { name: "RouteChanged", halves: &[Half::Window] }, SignalSpec { name: "VisibilityChanged", halves: &[Half::Window] }],
 };
 
 /// Static contract descriptor for the `System` service.
@@ -451,8 +455,14 @@ pub static COMPOSER_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "UpdateAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "patch", ty: "ComposerAttachmentPatch", optional: false }], ret: "boolean" },
         MethodSpec { name: "DetachAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
         MethodSpec { name: "SendAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "IsEmpty", yields: false, halves: &[], params: &[], ret: "boolean" },
+        MethodSpec { name: "Agent", yields: false, halves: &[], params: &[], ret: "string?" },
+        MethodSpec { name: "SetAgent", yields: false, halves: &[], params: &[ParamSpec { name: "agent", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "Selection", yields: false, halves: &[], params: &[], ret: "EditorSelection" },
+        MethodSpec { name: "SetSelection", yields: false, halves: &[], params: &[ParamSpec { name: "anchor", ty: "integer", optional: false }, ParamSpec { name: "focus", ty: "integer", optional: false }], ret: "boolean" },
+        MethodSpec { name: "RevealCaret", yields: false, halves: &[], params: &[], ret: "()" },
     ],
-    signals: &[SignalSpec { name: "PickerChanged", halves: &[] }, SignalSpec { name: "TextChanged", halves: &[] }, SignalSpec { name: "FocusChanged", halves: &[] }],
+    signals: &[SignalSpec { name: "PickerChanged", halves: &[] }, SignalSpec { name: "TextChanged", halves: &[] }, SignalSpec { name: "FocusChanged", halves: &[] }, SignalSpec { name: "Submitted", halves: &[] }],
 };
 
 /// Static contract descriptor for the `Office` service.
@@ -812,7 +822,7 @@ impl ServiceName {
             Self::Commands => &[],
             Self::Theme => &["Changed"],
             Self::App => match half {
-                Half::Window => &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "VisibilityChanged"],
+                Half::Window => &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "RouteChanged", "VisibilityChanged"],
                 Half::App => &["LocaleChanged", "ReducedMotionChanged", "BeforeQuit", "HostWindowClosed"],
             },
             Self::System => &[],
@@ -828,7 +838,7 @@ impl ServiceName {
                 Half::App => &[],
             },
             Self::Composer => match half {
-                Half::Window => &["PickerChanged", "TextChanged", "FocusChanged"],
+                Half::Window => &["PickerChanged", "TextChanged", "FocusChanged", "Submitted"],
                 Half::App => &[],
             },
             Self::Office => &[],

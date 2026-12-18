@@ -145,6 +145,13 @@ impl EncodeVal for spec::TextDirection {
     }
 }
 
+impl EncodeVal for spec::ThemeScheme {
+    #[inline]
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        ctx.new_str(self.as_str())
+    }
+}
+
 impl EncodeVal for spec::TurnRole {
     #[inline]
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {

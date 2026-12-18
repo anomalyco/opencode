@@ -298,12 +298,12 @@ pub fn set_selection(plugin: &str, index: usize, anchor: usize, focus: usize) ->
     changed
 }
 
-fn utf8_to_utf16(text: &str, byte_idx: usize) -> usize {
+pub(crate) fn utf8_to_utf16(text: &str, byte_idx: usize) -> usize {
     let clamped = text.floor_char_boundary(byte_idx.min(text.len()));
     text[..clamped].encode_utf16().count()
 }
 
-fn utf16_to_utf8(text: &str, u16_idx: usize) -> usize {
+pub(crate) fn utf16_to_utf8(text: &str, u16_idx: usize) -> usize {
     let mut seen = 0usize;
     for (byte_idx, ch) in text.char_indices() {
         let next = seen + ch.len_utf16();

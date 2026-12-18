@@ -27,6 +27,7 @@ pub(super) fn reap_plugin_surfaces(
     crate::plugin_host::aux_windows::reap_plugin(app, id, keep_vm);
     crate::plugin_host::services::composer_state::reap_plugin(app, id, keep_vm);
     crate::plugin_host::native::custom_diff::reap_plugin(app, id, keep_vm);
+    services::session::owners::reap_plugin(app, id, keep_vm);
 }
 
 pub(super) fn clear_transient_ui(

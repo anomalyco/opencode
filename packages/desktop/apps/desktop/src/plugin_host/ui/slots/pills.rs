@@ -77,10 +77,10 @@ pub(crate) fn composer_pill_fresh(
 
 /// Titlebar items: each plugin's dependency-memoized `show()` answer as a
 /// [`titlebar_pill`](titlebar_pill), in the titlebar or, `vertical`, the sidebar's footer.
-fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
+fn titlebar_pills(app: &App, p: &Pal, vertical: bool, always_only: bool) -> Vec<El> {
     // A check for updates someone asked for and closed the toast of runs on behind a pill drawn
     // here, natively, so the `updater` plugin's VM sleeps through it; a press opens the toast.
-    let mut out: Vec<El> = crate::updater::progress_pill(app)
+    let mut out: Vec<El> = (!always_only).then(|| crate::updater::progress_pill(app)).flatten()
         .map(|label| {
             let title = crate::updater::msg("pill.title", "Show update progress");
             let icon = (&titlebar_pill::DOWNLOAD).into();
@@ -89,7 +89,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         })
         .into_iter()
         .collect();
-    if let Some(web) = crate::updater::web_update_pill(app) {
+    if !always_only && let Some(web) = crate::updater::web_update_pill(app) {
         let icon = (&titlebar_pill::DOWNLOAD).into();
         let pill = titlebar_pill::Pill {
             key: "updater.web",
@@ -126,7 +126,9 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         let vm = script.vm_id();
         drop(c);
         for idx in 0..count {
-            let Some(key) = pl.half.contribs.borrow().titlebar_items.get(idx).map(|t| t.key) else { continue };
+            let Some((key, always)) = pl.half.contribs.borrow().titlebar_items.get(idx).map(|t| (t.key, t.spec.always_in_titlebar == Some(true))) else { continue };
+            if always_only && !always { continue; }
+            if vertical && always { continue; }
             // One updater pill at a time: the progress pill stands in for Update while a ready
             // update's refresh stages a newer one.
             if key == "updater.update" && !out.is_empty() && crate::updater::progress_pill(app).is_some() {
@@ -182,10 +184,12 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
 /// In wide side tabs and the inbox, they belong in the sidebar's footer ([`sidebar_items`]).
 pub fn titlebar_items(app: &App, p: &Pal) -> Option<El> {
     let chrome = crate::view::chrome();
-    if chrome.row_h <= 0.0 || chrome.layout != crate::layout_state::TabLayout::Horizontal {
+    if chrome.row_h <= 0.0 {
         return None;
     }
-    let items = titlebar_pills(app, p, false);
+    let horizontal = chrome.layout == crate::layout_state::TabLayout::Horizontal || chrome.narrow;
+    let mut items = titlebar_pills(app, p, false, !horizontal);
+    items.extend(super::titlebar_end_slots(app, p));
     if items.is_empty() {
         return None;
     }
@@ -195,7 +199,7 @@ pub fn titlebar_items(app: &App, p: &Pal) -> Option<El> {
 /// The sidebar's footer of titlebar items, in side tabs and the inbox (`vertical-tabs-footer`):
 /// 8 under the list, a column of pills.
 pub fn sidebar_items(app: &App, p: &Pal) -> Option<El> {
-    let items = titlebar_pills(app, p, true);
+    let items = titlebar_pills(app, p, true, false);
     (!items.is_empty()).then(|| col().key("vertical-tabs-footer").mt(8.0).w_full().items_start().children(items))
 }
 

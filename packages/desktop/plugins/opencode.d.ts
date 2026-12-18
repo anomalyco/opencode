@@ -78,6 +78,9 @@ type Channel = "local" | "dev" | "beta" | "prod";
 /** A light or dark color scheme. */
 type ColorScheme = "light" | "dark";
 
+/** User-selected appearance scheme preference. */
+type ThemeScheme = "light" | "dark" | "system";
+
 /** A status color for an icon or a pill. */
 type Tone = "success" | "warning" | "danger" | "accent";
 
@@ -91,13 +94,13 @@ type CommandSection = "general" | "session" | "navigation" | "model" | "terminal
 type PanelMobileKind = "tab" | "menu" | "drawer";
 
 /** A host menu a menu item joins. */
-type MenuName = "session.panel" | "server.add" | "server.row" | "session.message";
+type MenuName = "session.panel" | "server.add" | "server.row" | "session.message" | "session.row" | "composer.add";
 
 /** A submenu of the app menu bar. */
 type MenubarMenu = "app" | "file" | "edit" | "view" | "go" | "window" | "help";
 
 /** A fixed place in the app's shell that a slot fills. */
-type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay";
+type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay" | "window.top" | "composer.before" | "composer.toolbar" | "titlebar.end";
 
 /** A host settings page a settings page can add a section to. */
 type HostSettingsPage = "general" | "servers";
@@ -8072,8 +8075,17 @@ interface SessionMessageMenuItemSpec extends MenuItemSpecBase {
     run: (messageId: string, context?: MessageMenuContext) => void;
 }
 
+interface GenericMenuItemSpec extends MenuItemSpecBase {
+    menu: Exclude<MenuName, "session.panel" | "server.add" | "server.row" | "session.message">;
+    description?: string;
+    detail?: string | ((target: string) => string | null | undefined);
+    when?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;
+    enabled?: (target: string, context?: MessageMenuContext) => boolean | null | undefined;
+    run: (target?: string, context?: MessageMenuContext) => void;
+}
+
 /** An item of a host menu. Desktop's plugin API calls it `MenuItem`. */
-type MenuItemSpec = SessionPanelMenuItemSpec | ServerAddMenuItemSpec | ServerRowMenuItemSpec | SessionMessageMenuItemSpec;
+type MenuItemSpec = SessionPanelMenuItemSpec | ServerAddMenuItemSpec | ServerRowMenuItemSpec | SessionMessageMenuItemSpec | GenericMenuItemSpec;
 
 /** An item of the app menu bar. Desktop's plugin API calls it `MenubarItem`. */
 interface MenubarItemSpec {
@@ -8126,6 +8138,145 @@ interface TitlebarItemView {
     pressed?: boolean;
 }
 
+/** Current window route reported by `App.Route()` and `App.RouteChanged`. */
+interface RouteInfo {
+    /**
+     * One of `"home"`, `"draft"`, `"session"`, `"automations"`, or `"settings"`.
+     * @since 1.22
+     */
+    kind: string;
+    /**
+     * Active server key, when applicable.
+     * @since 1.22
+     */
+    server?: string;
+    /**
+     * Active session id on `"session"` route.
+     * @since 1.22
+     */
+    sessionId?: string;
+    /**
+     * Workspace directory, when applicable.
+     * @since 1.22
+     */
+    directory?: string;
+    /**
+     * Active settings page id when `kind` is `"settings"`.
+     * @since 1.22
+     */
+    settingsPage?: string;
+}
+
+/** Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`. */
+interface SessionOwnerSpec {
+    /**
+     * Hide this session from the sidebar session/tab list while owned.
+     * @since 1.22
+     */
+    hideFromList?: boolean;
+    /**
+     * Optional custom icon name for owned session rows.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Optional short badge label for owned session rows.
+     * @since 1.22
+     */
+    badge?: string;
+}
+
+/** Payload fired by `Composer.Submitted` when a prompt is submitted. */
+interface ComposerSubmittedEvent {
+    /**
+     * Target session id, if submitting inside a session.
+     * @since 1.22
+     */
+    sessionId?: string;
+    /**
+     * Workspace directory of the composer.
+     * @since 1.22
+     */
+    directory?: string;
+    /**
+     * Submit mode (`"default"`, `"alternate"`, or `"in-place"`).
+     * @since 1.22
+     */
+    mode: string;
+}
+
+/** Context passed to `MentionProviderSpec.query`. */
+interface MentionProviderContext {
+    /**
+     * Active session id, if any.
+     * @since 1.22
+     */
+    sessionId?: string;
+    /**
+     * Active composer workspace directory, if any.
+     * @since 1.22
+     */
+    directory?: string;
+}
+
+/** One suggestion returned by `MentionProviderSpec.query`. */
+interface MentionItem {
+    /**
+     * Stable id within the provider.
+     * @since 1.22
+     */
+    id: string;
+    /**
+     * Primary display label.
+     * @since 1.22
+     */
+    label: string;
+    /**
+     * Optional muted secondary detail.
+     * @since 1.22
+     */
+    description?: string;
+    /**
+     * Text inserted into the composer (defaults to `@<label>`).
+     * @since 1.22
+     */
+    text?: string;
+    /**
+     * Optional structured note automatically attached on selection.
+     * @since 1.22
+     */
+    note?: string;
+}
+
+/** Custom `@` mention provider registered with `ctx.AddMentionProvider`. */
+interface MentionProviderSpec {
+    /**
+     * Provider id within the plugin.
+     * @since 1.22
+     */
+    id: string;
+    /**
+     * Human-readable provider label.
+     * @since 1.22
+     */
+    label: string;
+    /**
+     * Optional icon name.
+     * @since 1.22
+     */
+    icon?: IconName;
+    /**
+     * Optional trigger prefix (e.g. `"pr:"`).
+     * @since 1.22
+     */
+    prefix?: string;
+    /**
+     * Returns up to 32 matching items (500 ms budget).
+     * @since 1.22
+     */
+    query: (text: string, context: MentionProviderContext) => MentionItem[] | Promise<MentionItem[]>;
+}
+
 /** A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`. */
 interface TitlebarItemSpec {
     /** Its id within the plugin. */
@@ -8134,6 +8285,11 @@ interface TitlebarItemSpec {
     show: () => TitlebarItemView | null | undefined;
     /** Runs when the user clicks it. */
     run?: () => void;
+    /**
+     * When true, keep this item in the top titlebar even in Side-Tabs layout instead of moving it to the sidebar footer.
+     * @since 1.22
+     */
+    alwaysInTitlebar?: boolean;
 }
 
 /** What a composer pill receives. */
@@ -8319,6 +8475,11 @@ interface SlotProps {
      * @since 1.14
      */
     text?: string;
+    /**
+     * `composer.before`: true when rendered on the draft (new-session) route.
+     * @since 1.22
+     */
+    draft?: boolean;
 }
 
 interface WindowEdgeSlotProps { server?: string; directory?: string; sessionId?: string; width?: number; height?: number; }
@@ -8332,6 +8493,8 @@ interface DraftSlotProps { server?: string; directory?: string; }
 interface MessageFooterSlotProps { sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean; }
 interface MessageMenuSlotProps { sessionId: string; messageId: string; role: string; text: string; }
 interface SidebarSlotProps { server?: string; directory?: string; }
+interface ComposerBeforeSlotProps { server?: string; directory?: string; sessionId?: string; draft: boolean; }
+interface ComposerToolbarSlotProps { server?: string; directory?: string; sessionId?: string; compact: boolean; }
 
 /** Maps each `SlotName` to the narrowed `props` shape passed to `SlotSpec.render`. */
 interface SlotPropsMap {
@@ -8350,6 +8513,10 @@ interface SlotPropsMap {
     "sidebar.header": SidebarSlotProps;
     "sidebar.footer": SidebarSlotProps;
     "window.overlay": WindowOverlaySlotProps;
+    "window.top": WindowEdgeSlotProps;
+    "composer.before": ComposerBeforeSlotProps;
+    "composer.toolbar": ComposerToolbarSlotProps;
+    "titlebar.end": WindowEdgeSlotProps;
 }
 
 /** Content for one of the shell's slots. Desktop's plugin API calls it `Slot`. */
@@ -10279,6 +10446,11 @@ interface SessionsService {
     Routed(): Session | null;
     /** The sessions of open tabs. */
     Open(): Session[];
+    /**
+     * Marks a session as owned by this plugin (optionally hiding it from the sidebar list or annotating its icon/badge). Pass `null` to clear.
+     * @since 1.22
+     */
+    SetOwner(sessionId: string, spec?: SessionOwnerSpec): void;
     /** Fires with a session after it changes. */
     readonly Changed: Signal<[Session]>;
     /** Fires as this window routes another session, or none. */
@@ -10650,6 +10822,16 @@ interface ThemeService {
     Resolve(color: Color): string;
     /** The user's font family name. */
     Font(family: FontFamily): string;
+    /**
+     * The configured color scheme preference (`"light"`, `"dark"`, or `"system"`).
+     * @since 1.22
+     */
+    Scheme(): ThemeScheme;
+    /**
+     * Updates and persists the app's color scheme preference across windows.
+     * @since 1.22
+     */
+    SetScheme(scheme: ThemeScheme): void;
     /** Fires when the theme or scheme changes. */
     readonly Changed: Signal<[ThemeInfo]>;
 }
@@ -10761,6 +10943,16 @@ interface AppService {
      * @since 1.15
      */
     readonly HostWindowClosed: Signal<[number]>;
+    /**
+     * Returns the window's current route, recording a reactive dependency during renders.
+     * @since 1.22
+     */
+    Route(): RouteInfo;
+    /**
+     * Fires whenever the window navigates to a different route or settings page.
+     * @since 1.22
+     */
+    readonly RouteChanged: Signal<[RouteInfo]>;
     /**
      * Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true).
      * @since 1.15
@@ -11129,6 +11321,41 @@ interface ComposerService {
      * @since 1.15
      */
     SendAttachment(id: string): boolean;
+    /**
+     * True when the composer has neither text nor any file/quote/note attachment.
+     * @since 1.22
+     */
+    IsEmpty(): boolean;
+    /**
+     * The currently selected composer agent name, if any.
+     * @since 1.22
+     */
+    Agent(): string | null;
+    /**
+     * Selects a composer agent by name. Returns true when the agent exists in the catalog.
+     * @since 1.22
+     */
+    SetAgent(agent: string): boolean;
+    /**
+     * The composer's active selection range in 0-based UTF-16 code-unit offsets.
+     * @since 1.22
+     */
+    Selection(): EditorSelection;
+    /**
+     * Sets the composer's selection range in 0-based UTF-16 code-unit offsets.
+     * @since 1.22
+     */
+    SetSelection(anchor: number, focus: number): boolean;
+    /**
+     * Scrolls the composer field so the caret is visible.
+     * @since 1.22
+     */
+    RevealCaret(): void;
+    /**
+     * Fires non-blockingly when a prompt is submitted from the composer.
+     * @since 1.22
+     */
+    readonly Submitted: Signal<[ComposerSubmittedEvent]>;
 }
 
 /**
@@ -11925,6 +12152,11 @@ interface WindowContext<TOptions = Record<string, unknown>> {
      * @since 1.14
      */
     AddWindow(spec: WindowSpec): Contribution;
+    /**
+     * Adds a custom `@` mention provider to the composer.
+     * @since 1.22
+     */
+    AddMentionProvider(spec: MentionProviderSpec): Contribution;
     /** Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. */
     readonly Disposing: Signal<[DisposeReason]>;
     /** Fires as the window gains or loses focus. */

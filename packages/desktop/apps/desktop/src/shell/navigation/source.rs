@@ -744,6 +744,15 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     let selected = resolve_selected_with(s, &here, show_subagents, &server_included);
 
+    sessions.retain(|row| !crate::plugin_host::services::session::owners::is_hidden(s, &row.id));
+    for row in &mut sessions {
+        if let Some((_, owner)) = crate::plugin_host::services::session::owners::owner_of(s, &row.id)
+            && let Some(badge) = owner.badge.as_deref()
+        {
+            let next = format!("{} [{badge}]", row.title);
+            Rc::make_mut(row).title = next.into_boxed_str();
+        }
+    }
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),

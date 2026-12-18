@@ -23,8 +23,8 @@ mod panel_slots;
 mod pills;
 
 pub use self::panel_slots::{
-    location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots,
-    panel_new_slots,
+    composer_before_slots, composer_toolbar_slots, location_menu_slots, panel_end_slots,
+    panel_end_slots_version, panel_new_list_slots, panel_new_slots, titlebar_end_slots,
 };
 
 pub use self::pills::{draft_pill_views, pill_views, sidebar_items, titlebar_items};

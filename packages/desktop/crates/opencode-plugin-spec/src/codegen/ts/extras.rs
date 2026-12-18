@@ -101,6 +101,8 @@ pub(super) fn emit_slot_props_map(o: &mut Out, c: &Contract) {
         ("MessageFooterSlotProps", "sessionId: string; messageId: string; model?: string; provider?: string; inputTokens: number; outputTokens: number; reasoningTokens: number; cacheReadTokens: number; cacheWriteTokens: number; cost: number; steps: number; completed: boolean;"),
         ("MessageMenuSlotProps", "sessionId: string; messageId: string; role: string; text: string;"),
         ("SidebarSlotProps", "server?: string; directory?: string;"),
+        ("ComposerBeforeSlotProps", "server?: string; directory?: string; sessionId?: string; draft: boolean;"),
+        ("ComposerToolbarSlotProps", "server?: string; directory?: string; sessionId?: string; compact: boolean;"),
     ];
     for (name, body) in DEFS {
         o.line(&format!("interface {name} {{ {body} }}"));
@@ -122,6 +124,9 @@ pub(super) fn emit_slot_props_map(o: &mut Out, c: &Contract) {
                 "session.message.footer" => "MessageFooterSlotProps",
                 "session.message.menu" => "MessageMenuSlotProps",
                 "sidebar.section" | "sidebar.header" | "sidebar.footer" => "SidebarSlotProps",
+                "composer.before" => "ComposerBeforeSlotProps",
+                "composer.toolbar" => "ComposerToolbarSlotProps",
+                "titlebar.end" => "WindowEdgeSlotProps",
                 _ => "SlotProps",
             };
             o.line(&format!("    \"{}\": {mapped};", v.value));

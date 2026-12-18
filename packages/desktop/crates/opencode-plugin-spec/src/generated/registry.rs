@@ -49,6 +49,8 @@ string_enum! {
         McpTool = "mcpTool",
         /// Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
         Window = "window",
+        /// Adds a custom `@` mention provider to the composer.
+        MentionProvider = "mentionProvider",
     }
 }
 
@@ -75,6 +77,7 @@ impl ContributionKind {
             Self::Popover => "AddPopover",
             Self::McpTool => "AddMcpTool",
             Self::Window => "AddWindow",
+            Self::MentionProvider => "AddMentionProvider",
         }
     }
 
@@ -100,6 +103,7 @@ impl ContributionKind {
             Self::Popover => "PopoverSpec",
             Self::McpTool => "McpToolSpec",
             Self::Window => "WindowSpec",
+            Self::MentionProvider => "MentionProviderSpec",
         }
     }
 
@@ -125,6 +129,7 @@ impl ContributionKind {
             Self::Popover => &[Half::Window],
             Self::McpTool => &[Half::Window, Half::App],
             Self::Window => &[Half::Window],
+            Self::MentionProvider => &[Half::Window],
         }
     }
 }
@@ -274,7 +279,7 @@ impl ServiceName {
     /// Its methods, signals and fields, by name.
     pub fn members(self) -> &'static [&'static str] {
         match self {
-            Self::Sessions => &["Get", "List", "Routed", "Open", "Changed", "RoutedChanged"],
+            Self::Sessions => &["Get", "List", "Routed", "Open", "SetOwner", "Changed", "RoutedChanged"],
             Self::Models => &["Get", "List", "SetBadges", "SetGoUsage", "Changed"],
             Self::Server => &["RequestAsync", "Resource", "Invalidate", "OnEvent", "EncodeUri", "Version", "IsLocal", "IsLive", "CanWrite", "PairAsync", "RpcAsync", "Connected"],
             Self::Servers => &["List", "Current", "Health", "Connect", "Endpoint", "Changed"],
@@ -291,15 +296,15 @@ impl ServiceName {
             Self::Layout => &["OpenPanel", "TogglePanel", "ClosePanel", "HidePanel", "PanelState", "SideWidth", "ResizeSide", "SetPanelCompact", "StoredPanels", "ScrollGet", "ScrollSet", "OpenSettings", "NewDraft", "OpenDraft", "OpenProject", "Narrow", "PanelSidebar", "TogglePanelSidebar", "MovePanelSidebar", "OpenDrawerView", "RegionOpen", "RegionFocused", "Focus"],
             Self::Links => &["Open", "Exists"],
             Self::Commands => &["Run", "Keybind"],
-            Self::Theme => &["Current", "IsDark", "Resolve", "Font", "Changed"],
-            Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "Announce", "LocaleChanged", "ReducedMotionChanged", "CliCommand", "HostWindowCount", "PluginOptions", "PluginDataDir", "TempDir", "ReadDataFileAsync", "ReadDataBytesAsync", "WriteDataFileAsync", "ListDataDirAsync", "DeleteDataFileAsync", "SetBadge", "BeforeQuit", "HostWindowClosed", "VisibilityChanged"],
+            Self::Theme => &["Current", "IsDark", "Resolve", "Font", "Scheme", "SetScheme", "Changed"],
+            Self::App => &["Version", "Channel", "Platform", "Commit", "BetaNotes", "Locale", "Arg", "LogsDir", "DownloadsDir", "ReducedMotion", "Announce", "LocaleChanged", "ReducedMotionChanged", "CliCommand", "HostWindowCount", "PluginOptions", "PluginDataDir", "TempDir", "ReadDataFileAsync", "ReadDataBytesAsync", "WriteDataFileAsync", "ListDataDirAsync", "DeleteDataFileAsync", "SetBadge", "BeforeQuit", "HostWindowClosed", "Route", "RouteChanged", "VisibilityChanged"],
             Self::System => &["CopyText", "ClipboardImageAsync", "ClipboardTextAsync", "OpenExternal", "Reveal", "Now", "UtcOffset", "FreePort", "RandomId", "OpenPath"],
             Self::Notifications => &["Notify"],
             Self::Workspace => &["ReadFileAsync", "SaveDownloadAsync", "OpenDocument", "OpenTree", "OpenInApps", "OpenIn", "Relative", "OpenFile", "WriteFileAsync", "ListDirAsync", "StatAsync", "SearchFilesAsync", "PickFileAsync", "PickDirectoryAsync", "WatchPath", "CreateDirAsync", "DeleteFileAsync", "RenameFileAsync", "ReadBytesAsync", "SaveFileAsAsync", "FileChanged", "Removed"],
             Self::Diff => &["Open", "Mode", "SetMode", "Summary", "Files", "FromFiles", "FromPatch", "Changed"],
             Self::Terminal => &["Create", "Attach", "List", "Available", "New", "Toggle", "Select", "OpenAsync"],
             Self::Browser => &["OpenAsync", "Tabs", "Get", "List", "Active", "Selected", "Focused", "Available", "Engine", "NormalizeUrl", "Prepare", "Changed", "Picked"],
-            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged", "SetGhostText", "ClearGhostText", "Focused", "Composing", "FocusChanged", "SetVariant", "Delivery", "AttachFile", "AttachNote", "UpdateAttachment", "DetachAttachment", "SendAttachment"],
+            Self::Composer => &["InsertPill", "Active", "Directory", "Model", "Picker", "PickerChanged", "Text", "SetText", "InsertText", "Focus", "SetModel", "Quotable", "AttachQuote", "TextChanged", "SetGhostText", "ClearGhostText", "Focused", "Composing", "FocusChanged", "SetVariant", "Delivery", "AttachFile", "AttachNote", "UpdateAttachment", "DetachAttachment", "SendAttachment", "IsEmpty", "Agent", "SetAgent", "Selection", "SetSelection", "RevealCaret", "Submitted"],
             Self::Office => &["OpenAsync", "Version", "SetSheet", "Sheet", "Close"],
             Self::Updater => &["State", "CheckAsync", "InstallAsync", "StateChanged"],
             Self::Diagnostics => &["Memory", "Metrics", "Plugins", "Get", "Set", "HeapSnapshotAsync", "Perf", "PerfControl", "PerfSummary", "PerfExportAsync"],

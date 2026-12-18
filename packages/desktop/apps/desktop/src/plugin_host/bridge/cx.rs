@@ -230,6 +230,8 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
 pub enum Dep {
     Session(String),
     Routed,
+    /// The full current window route (`App.Route`).
+    Route,
     Sessions,
     Model(String, String),
     /// The full model and provider catalog (`Models:List`).

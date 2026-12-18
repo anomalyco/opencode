@@ -6,6 +6,7 @@
 
 pub(super) mod app;
 mod app_data_fs;
+pub mod mentions;
 pub mod app_meta;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod askpass;
@@ -492,6 +493,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
     match dep {
         Dep::Session(id) => session_version(app, id).hash(&mut h),
         Dep::Routed => app.active_session_id().hash(&mut h),
+        Dep::Route => app::route_hash(app).hash(&mut h),
         Dep::Sessions => return watch::sessions_dep_hash(app),
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),

@@ -429,6 +429,8 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     } else {
         context_items(host, &key, sessions)
     };
+    let mut items = items;
+    items.extend(host.plugin_mention_items(&key.query));
     let shared: Rc<[Item]> = Rc::from(items);
     cache.items = Some((key, Rc::clone(&shared)));
     shared

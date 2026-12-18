@@ -19,6 +19,67 @@ use super::{
 use crate::plugin_host::cx::{self, Request};
 use crate::plugin_host::vm::Vmx;
 
+pub(crate) fn current_route_info(app: &crate::App) -> spec::RouteInfo {
+    if app.settings_open() {
+        let page = app
+            .kernel
+            .slots
+            .try_untracked(&crate::settings::SETTINGS_PAGES)
+            .map(|st| st.page.id().to_owned());
+        return spec::RouteInfo {
+            kind: "settings".to_owned(),
+            server: Some(crate::servers::runtime::active(app).as_str().to_owned()),
+            session_id: None,
+            directory: None,
+            settings_page: page,
+        };
+    }
+    match &*app.route {
+        crate::Route::Home => spec::RouteInfo {
+            kind: "home".to_owned(),
+            server: Some(crate::servers::runtime::active(app).as_str().to_owned()),
+            session_id: None,
+            directory: app.home_selected().map(|p| p.directory.clone()),
+            settings_page: None,
+        },
+        crate::Route::Automations => spec::RouteInfo {
+            kind: "automations".to_owned(),
+            server: Some(crate::servers::runtime::active(app).as_str().to_owned()),
+            session_id: None,
+            directory: None,
+            settings_page: None,
+        },
+        crate::Route::Draft(id) => {
+            let (server, dir) = app.tabs.iter().find(|t| t.is_draft() && t.id == *id).map_or_else(
+                || (crate::servers::runtime::active(app).as_str().to_owned(), app.composer_directory()),
+                |t| (t.server.as_str().to_owned(), t.directory.clone()),
+            );
+            spec::RouteInfo {
+                kind: "draft".to_owned(),
+                server: Some(server),
+                session_id: None,
+                directory: (!dir.is_empty()).then_some(dir),
+                settings_page: None,
+            }
+        }
+        crate::Route::Session { server, id } => spec::RouteInfo {
+            kind: "session".to_owned(),
+            server: Some(server.as_str().to_owned()),
+            session_id: Some(id.clone()),
+            directory: app.route_session_dir(server, id).map(str::to_owned),
+            settings_page: None,
+        },
+    }
+}
+
+pub(crate) fn route_hash(app: &crate::App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let r = current_route_info(app);
+    let mut h = std::hash::DefaultHasher::new();
+    (r.kind, r.server, r.session_id, r.directory, r.settings_page).hash(&mut h);
+    h.finish()
+}
+
 pub(crate) fn channel() -> opencode_plugin_spec::Channel {
     use opencode_plugin_spec::Channel;
     match crate::updater::build_channel() {
@@ -196,6 +257,11 @@ impl app_binding::Service for AppHost {
     fn delete_data_file_async(&self, _ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<bool>) -> JsResult<()> {
         super::app_data_fs::delete_file(&self.vmx.half.id, rel_path, options, done);
         Ok(())
+    }
+
+    fn route(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::RouteInfo>> {
+        cx::read(cx::Dep::Route);
+        super::with_app("App.Route", |app| Ok(current_route_info(app).into()))
     }
 
     fn set_badge(&self, _ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()> {

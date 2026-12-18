@@ -95,3 +95,36 @@ pub fn panel_new_slots(app: &App, p: &Pal, session: &str, pane: SessionPane, wid
 pub fn panel_new_list_slots(app: &App, p: &Pal, session: &str, pane: SessionPane, width: f32) -> Vec<El> {
     render_panel_new(app, p, SlotName::SessionPanelNewList, session, pane, width)
 }
+
+/// Plugins' `composer.before` slot content above the composer on session and draft routes.
+pub fn composer_before_slots(app: &App, p: &Pal, draft: bool) -> Vec<El> {
+    let Some(found) = some_slots(app, SlotName::ComposerBefore.as_str()) else { return Vec::new() };
+    let (server, dir) = super::active_context(app);
+    let (srv, dir_ref, sid) = (norm_opt_str(Some(server)), norm_opt_str(dir.as_deref()), norm_opt_str(app.active_session_id()));
+    let ph = hash_of(&(srv, dir_ref, sid, draft));
+    render_ordered(app, p, found, |id| format!("slot:composer.before:{id}"), ph, || {
+        map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid)), ("draft", Data::Bool(draft))])
+    })
+}
+
+/// Plugins' `composer.toolbar` slot content inside the composer toolbar before its spacer.
+pub fn composer_toolbar_slots(app: &App, p: &Pal, compact: bool) -> Vec<El> {
+    let Some(found) = some_slots(app, SlotName::ComposerToolbar.as_str()) else { return Vec::new() };
+    let (server, dir) = super::active_context(app);
+    let (srv, dir_ref, sid) = (norm_opt_str(Some(server)), norm_opt_str(dir.as_deref()), norm_opt_str(app.active_session_id()));
+    let ph = hash_of(&(srv, dir_ref, sid, compact));
+    render_ordered(app, p, found, |id| format!("slot:composer.toolbar:{id}"), ph, || {
+        map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid)), ("compact", Data::Bool(compact))])
+    })
+}
+
+/// Plugins' `titlebar.end` slot content in the titlebar trailing cluster across both tab layouts.
+pub fn titlebar_end_slots(app: &App, p: &Pal) -> Vec<El> {
+    let Some(found) = some_slots(app, SlotName::TitlebarEnd.as_str()) else { return Vec::new() };
+    let (server, dir) = super::active_context(app);
+    let (srv, dir_ref, sid) = (norm_opt_str(Some(server)), norm_opt_str(dir.as_deref()), norm_opt_str(app.active_session_id()));
+    let ph = hash_of(&(srv, dir_ref, sid));
+    render_ordered(app, p, found, |id| format!("slot:titlebar.end:{id}"), ph, || {
+        map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))])
+    })
+}

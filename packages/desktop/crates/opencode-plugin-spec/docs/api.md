@@ -89,6 +89,7 @@ What a plugin half's setup function receives.
 | `AddPopover` | `(spec: PopoverSpec) => Contribution` | Adds popover content, opened with `Popover.Open` or `ui.flyoutRow`. |
 | `AddMcpTool` | `(spec: McpToolSpec) => Contribution` | Adds a tool to the app's client MCP server. |
 | `AddWindow` | `(spec: WindowSpec) => Contribution` | Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service. Requires capability: `"windows"`. |
+| `AddMentionProvider` | `(spec: MentionProviderSpec) => Contribution` | Adds a custom `@` mention provider to the composer. |
 | `Disposing` | `Signal<[DisposeReason]>` | Fires as the half goes away with the reason (`"quit"`, `"reload"`, `"disable"`, or `"window-close"`). Existing 0-argument listeners ignore the argument. The host disconnects every connection afterwards. |
 | `FocusChanged` | `Signal<[boolean]>` | Fires as the window gains or loses focus. |
 
@@ -134,6 +135,7 @@ Every `Add*` method returns a handle the host withdraws with the plugin half. Ca
 | `popover` | `AddPopover` | window | [`PopoverSpec`](#popoverspec) | — |
 | `mcpTool` | `AddMcpTool` | window, app | [`McpToolSpec`](#mcptoolspec) | McpTool |
 | `window` | `AddWindow` | window | [`WindowSpec`](#windowspec) | — Since 1.14. Requires capability: `"windows"`. |
+| `mentionProvider` | `AddMentionProvider` | window | [`MentionProviderSpec`](#mentionproviderspec) | — Since 1.22. |
 
 ## Services
 
@@ -149,6 +151,7 @@ The sessions the app holds. Halves: window, app.
 | `.List` | `(options?: SessionListOptions) => Session[]` | Known sessions, optionally filtered by server (`*` for all connected servers) and directory. Since 1.14. |
 | `.Routed` | `() => Session \| null` | The session this window shows. Always `null \| undefined` in the app half. |
 | `.Open` | `() => Session[]` | The sessions of open tabs. |
+| `.SetOwner` | `(sessionId: string, spec?: SessionOwnerSpec) => void` | Marks a session as owned by this plugin (optionally hiding it from the sidebar list or annotating its icon/badge). Pass `null` to clear. Since 1.22. |
 | `.Changed` | `Signal<[Session]>` | Fires with a session after it changes. |
 | `.RoutedChanged` | `Signal<[Session \| undefined]>` | Fires as this window routes another session, or none. |
 
@@ -365,6 +368,8 @@ The theme and the user's appearance settings. Halves: window, app.
 | `.IsDark` | `() => boolean` | The dark scheme is in use. |
 | `.Resolve` | `(color: Color) => string` | A color as `#RRGGBBAA` for the current theme. |
 | `.Font` | `(family: FontFamily) => string` | The user's font family name. |
+| `.Scheme` | `() => ThemeScheme` | The configured color scheme preference (`"light"`, `"dark"`, or `"system"`). Since 1.22. |
+| `.SetScheme` | `(scheme: ThemeScheme) => void` | Updates and persists the app's color scheme preference across windows. Since 1.22. |
 | `.Changed` | `Signal<[ThemeInfo]>` | Fires when the theme or scheme changes. |
 
 ### App
@@ -399,6 +404,8 @@ The running app. Halves: window, app.
 | `.SetBadge` | `(count?: number) => void` | Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null \| undefined` or <= 0. Safe no-op on unsupported platforms. Since 1.15. |
 | `.BeforeQuit` | `Signal<[]>` | Fires in the app half during application shutdown before exit for synchronous cleanup and detached `Process.Spawn({ detached: true })` launches (long async work may not complete before exit). Since 1.15. |
 | `.HostWindowClosed` | `Signal<[number]>` | Fires with the remaining open host window count when a main host window closes. Since 1.15. |
+| `.Route` | `() => RouteInfo` | Returns the window's current route, recording a reactive dependency during renders. Since 1.22. |
+| `.RouteChanged` | `Signal<[RouteInfo]>` | Fires whenever the window navigates to a different route or settings page. Since 1.22. |
 | `.VisibilityChanged` | `Signal<[boolean]>` | Fires in the window half when the host window hides/minimizes (false) or becomes visible again (true). Since 1.15. |
 
 ### System
@@ -537,6 +544,13 @@ The active session's or draft's composer. Halves: window.
 | `.UpdateAttachment` | `(id: string, patch: ComposerAttachmentPatch) => boolean` | Updates an existing composer attachment's comment or preview by id. Since 1.15. |
 | `.DetachAttachment` | `(id: string) => boolean` | Removes a composer attachment by id. Since 1.15. |
 | `.SendAttachment` | `(id: string) => boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. Requires capability: `"server-write"`. |
+| `.IsEmpty` | `() => boolean` | True when the composer has neither text nor any file/quote/note attachment. Since 1.22. |
+| `.Agent` | `() => string \| null` | The currently selected composer agent name, if any. Since 1.22. |
+| `.SetAgent` | `(agent: string) => boolean` | Selects a composer agent by name. Returns true when the agent exists in the catalog. Since 1.22. |
+| `.Selection` | `() => EditorSelection` | The composer's active selection range in 0-based UTF-16 code-unit offsets. Since 1.22. |
+| `.SetSelection` | `(anchor: number, focus: number) => boolean` | Sets the composer's selection range in 0-based UTF-16 code-unit offsets. Since 1.22. |
+| `.RevealCaret` | `() => void` | Scrolls the composer field so the caret is visible. Since 1.22. |
+| `.Submitted` | `Signal<[ComposerSubmittedEvent]>` | Fires non-blockingly when a prompt is submitted from the composer. Since 1.22. |
 
 ### Office
 
@@ -957,6 +971,16 @@ A light or dark color scheme.
 | `"light"` | Light. |
 | `"dark"` | Dark. |
 
+### ThemeScheme
+
+User-selected appearance scheme preference.
+
+| Value | Meaning |
+|---|---|
+| `"light"` | Always light. Since 1.22. |
+| `"dark"` | Always dark. Since 1.22. |
+| `"system"` | Follow the OS color scheme. Since 1.22. |
+
 ### Tone
 
 A status color for an icon or a pill.
@@ -1012,6 +1036,8 @@ A host menu a menu item joins.
 | `"server.add"` | The Add server menu in Settings › Servers. |
 | `"server.row"` | The menu of each server row in Settings › Servers. `run` receives the row's server key. |
 | `"session.message"` | A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`). Since 1.14. |
+| `"session.row"` | Session right-click context menu (sidebar, horizontal tab strip, Home, and header). `when`, `enabled`, and `run` receive the session id. Since 1.22. |
+| `"composer.add"` | The composer `+` add menu. Appended below the built-in items. Since 1.22. |
 
 ### MenubarMenu
 
@@ -1048,6 +1074,10 @@ A fixed place in the app's shell that a slot fills.
 | `"sidebar.header"` | Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`. Since 1.15. |
 | `"sidebar.footer"` | Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`. Since 1.21. |
 | `"window.overlay"` | A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`. Since 1.14. |
+| `"window.top"` | A full-width strip above the window body. Receives `{ server?, directory?, sessionId?, width?, height? }`. Since 1.22. |
+| `"composer.before"` | Rendered directly above the composer on session and draft routes. Receives `{ server?, directory?, sessionId?, draft }`. Since 1.22. |
+| `"composer.toolbar"` | Rendered inside the composer toolbar before its spacer. Receives `{ server?, directory?, sessionId?, compact }`. Since 1.22. |
+| `"titlebar.end"` | Rendered in the titlebar trailing cluster across both Top-Tabs and Side-Tabs layouts. Receives `{ server?, directory?, sessionId? }`. Since 1.22. |
 
 ### HostSettingsPage
 
@@ -4327,6 +4357,71 @@ What a titlebar item shows.
 | `busy` | `boolean \| undefined` | Shows a spinner and disables it. |
 | `pressed` | `boolean \| undefined` | Shows it pressed. |
 
+### RouteInfo
+
+Current window route reported by `App.Route()` and `App.RouteChanged`.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `string` | One of `"home"`, `"draft"`, `"session"`, `"automations"`, or `"settings"`. Since 1.22. |
+| `server` | `string \| undefined` | Active server key, when applicable. Since 1.22. |
+| `sessionId` | `string \| undefined` | Active session id on `"session"` route. Since 1.22. |
+| `directory` | `string \| undefined` | Workspace directory, when applicable. Since 1.22. |
+| `settingsPage` | `string \| undefined` | Active settings page id when `kind` is `"settings"`. Since 1.22. |
+
+### SessionOwnerSpec
+
+Ownership annotation set via `Sessions.SetOwner(sessionId, spec)`.
+
+| Field | Type | Description |
+|---|---|---|
+| `hideFromList` | `boolean \| undefined` | Hide this session from the sidebar session/tab list while owned. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional custom icon name for owned session rows. Since 1.22. |
+| `badge` | `string \| undefined` | Optional short badge label for owned session rows. Since 1.22. |
+
+### ComposerSubmittedEvent
+
+Payload fired by `Composer.Submitted` when a prompt is submitted.
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionId` | `string \| undefined` | Target session id, if submitting inside a session. Since 1.22. |
+| `directory` | `string \| undefined` | Workspace directory of the composer. Since 1.22. |
+| `mode` | `string` | Submit mode (`"default"`, `"alternate"`, or `"in-place"`). Since 1.22. |
+
+### MentionProviderContext
+
+Context passed to `MentionProviderSpec.query`.
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionId` | `string \| undefined` | Active session id, if any. Since 1.22. |
+| `directory` | `string \| undefined` | Active composer workspace directory, if any. Since 1.22. |
+
+### MentionItem
+
+One suggestion returned by `MentionProviderSpec.query`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Stable id within the provider. Since 1.22. |
+| `label` | `string` | Primary display label. Since 1.22. |
+| `description` | `string \| undefined` | Optional muted secondary detail. Since 1.22. |
+| `text` | `string \| undefined` | Text inserted into the composer (defaults to `@<label>`). Since 1.22. |
+| `note` | `string \| undefined` | Optional structured note automatically attached on selection. Since 1.22. |
+
+### MentionProviderSpec
+
+Custom `@` mention provider registered with `ctx.AddMentionProvider`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | Provider id within the plugin. Since 1.22. |
+| `label` | `string` | Human-readable provider label. Since 1.22. |
+| `icon` | `IconName \| undefined` | Optional icon name. Since 1.22. |
+| `prefix` | `string \| undefined` | Optional trigger prefix (e.g. `"pr:"`). Since 1.22. |
+| `query` | `(text: string, context: MentionProviderContext) => MentionItem[] \| Promise<MentionItem[]>` | Returns up to 32 matching items (500 ms budget). Since 1.22. |
+
 ### TitlebarItemSpec
 
 A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`.
@@ -4336,6 +4431,7 @@ A pill at the titlebar's end. Desktop's plugin API calls it `TitlebarItem`.
 | `id` | `string` | Its id within the plugin. |
 | `show` | `() => TitlebarItemView \| null \| undefined` | What it shows, or `null \| undefined` to hide it. Called again after `Contribution.Refresh` and after any signal the plugin fires. |
 | `run` | `(() => void) \| undefined` | Runs when the user clicks it. |
+| `alwaysInTitlebar` | `boolean \| undefined` | When true, keep this item in the top titlebar even in Side-Tabs layout instead of moving it to the sidebar footer. Since 1.22. |
 
 ### ComposerPillProps
 
@@ -4446,6 +4542,7 @@ What a slot's render receives.
 | `completed` | `boolean \| undefined` | `session.message.footer`: true when the turn has finished. Since 1.14. |
 | `role` | `string \| undefined` | `session.message.menu`: the message role (`"user"` or `"assistant"`). Since 1.14. |
 | `text` | `string \| undefined` | `session.message.menu`: the message's plain text body. Since 1.14. |
+| `draft` | `boolean \| undefined` | `composer.before`: true when rendered on the draft (new-session) route. Since 1.22. |
 
 ### SlotSpec
 

@@ -750,7 +750,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::AllSessions
             | Dep::TimelineActive
             | Dep::ComposerFocus
-            | Dep::CustomDiff(_) => 0,
+            | Dep::CustomDiff(_) | Dep::Route => 0,
         };
         acc.saturating_add(extra)
     })

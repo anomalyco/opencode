@@ -27,7 +27,7 @@ pub const SERVICE: &str = "App";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window, spec::Half::App];
 pub const fn signals(half: spec::Half) -> &'static [&'static str] {
     match half {
-        spec::Half::Window => &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "VisibilityChanged"],
+        spec::Half::Window => &["LocaleChanged", "ReducedMotionChanged", "HostWindowClosed", "RouteChanged", "VisibilityChanged"],
         spec::Half::App => &["LocaleChanged", "ReducedMotionChanged", "BeforeQuit", "HostWindowClosed"],
     }
 }
@@ -55,6 +55,8 @@ pub const KEY_WRITE_DATA_FILE_ASYNC: Key = Key::new("WriteDataFileAsync");
 pub const KEY_LIST_DATA_DIR_ASYNC: Key = Key::new("ListDataDirAsync");
 pub const KEY_DELETE_DATA_FILE_ASYNC: Key = Key::new("DeleteDataFileAsync");
 pub const KEY_SET_BADGE: Key = Key::new("SetBadge");
+pub const KEY_ROUTE: Key = Key::new("Route");
+pub const HALVES_ROUTE: &[spec::Half] = &[spec::Half::Window];
 
 /// Typed host implementation trait for `App`.
 pub trait Service: 'static {
@@ -90,6 +92,8 @@ pub trait Service: 'static {
     fn delete_data_file_async(&self, ctx: &mut HostCtx<'_>, rel_path: String, options: Option<spec::DataFileOptions>, done: TypedCompleter<bool>) -> JsResult<()>;
     /// Sets the app's dock/taskbar badge count, or clears this plugin's badge when `null | undefined` or <= 0. Safe no-op on unsupported platforms.
     fn set_badge(&self, ctx: &mut HostCtx<'_>, count: Option<i64>) -> JsResult<()>;
+    /// Returns the window's current route, recording a reactive dependency during renders.
+    fn route(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::RouteInfo>>;
 }
 
 /// Registers the contract-bound `App` methods on `obj` using static keys after checking `half`.
@@ -168,9 +172,14 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         let p1 = arg_opt_record::<spec::DataFileOptions>(ctx, args, 1, "DataFileOptions")?;
         svc_14.delete_data_file_async(ctx, p0, p1, TypedCompleter::new(done))
     })?;
+    let svc_15 = Rc::clone(&svc);
     method(ctx, obj, KEY_SET_BADGE.as_str(), move |ctx, args| {
         let p0 = arg_opt_i64(args, 0)?;
-        Ok(svc.set_badge(ctx, p0)?.encode_val(ctx))
+        Ok(svc_15.set_badge(ctx, p0)?.encode_val(ctx))
+    });
+    method(ctx, obj, KEY_ROUTE.as_str(), move |ctx, _args| {
+        check_method_half(SERVICE, KEY_ROUTE.as_str(), HALVES, HALVES_ROUTE, half)?;
+        Ok(svc.route(ctx)?.into_val(ctx))
     });
     Ok(())
 }

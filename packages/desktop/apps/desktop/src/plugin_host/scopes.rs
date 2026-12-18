@@ -172,6 +172,7 @@ pub(crate) fn bump_contribution(kind: ContributionKind, slot: Option<SlotName>) 
         | ContributionKind::Popover
         | ContributionKind::McpTool
         | ContributionKind::Window => 0,
+        ContributionKind::MentionProvider => MASK_COMPOSER,
     };
     bump_mask(mask);
 }
@@ -183,7 +184,9 @@ fn slot_mask(at: SlotName) -> u8 {
         SlotName::SessionMessageFooter => MASK_SESSION,
         SlotName::SessionHeader => MASK_HEADER,
         SlotName::HomeMain | SlotName::NewSessionComposerAfter => MASK_PAGE_SLOTS,
-        SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => MASK_WINDOW_SLOTS,
+        SlotName::WindowTop | SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => MASK_WINDOW_SLOTS,
+        SlotName::ComposerBefore | SlotName::ComposerToolbar => MASK_COMPOSER,
+        SlotName::TitlebarEnd => MASK_TITLEBAR,
         SlotName::SessionLocationMenu | SlotName::SessionMessageMenu => 0,
     }
 }
@@ -239,7 +242,9 @@ pub(crate) fn slot_scope_epoch(at: SlotName) -> u64 {
         SlotName::SessionMessageFooter => scope_epoch(SurfaceScope::Session),
         SlotName::SessionHeader => scope_epoch(SurfaceScope::Header),
         SlotName::HomeMain | SlotName::NewSessionComposerAfter => page_slots_epoch(),
-        SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => window_slots_epoch(),
+        SlotName::WindowTop | SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => window_slots_epoch(),
+        SlotName::ComposerBefore | SlotName::ComposerToolbar => scope_epoch(SurfaceScope::Composer),
+        SlotName::TitlebarEnd => scope_epoch(SurfaceScope::Titlebar),
         SlotName::SessionLocationMenu | SlotName::SessionMessageMenu => super::epoch(),
     }
 }
@@ -258,8 +263,10 @@ pub(crate) fn surface_epoch_for_key(surface: &str) -> u64 {
         scope_epoch(SurfaceScope::Session)
     } else if surface.starts_with("slot:session.header:") {
         scope_epoch(SurfaceScope::Header)
-    } else if surface.starts_with("pill:") {
+    } else if surface.starts_with("pill:") || surface.starts_with("slot:composer.") {
         scope_epoch(SurfaceScope::Composer)
+    } else if surface.starts_with("slot:titlebar.") {
+        scope_epoch(SurfaceScope::Titlebar)
     } else if surface.starts_with("slot:home.main:") || surface.starts_with("slot:new-session.composer.after:") {
         page_slots_epoch()
     } else if surface.starts_with("slot:window.") {
@@ -279,7 +286,7 @@ fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
                     matches!(s.spec.at, SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList)
                 })
         }
-        SurfaceScope::Titlebar => !c.titlebar_items.is_empty(),
+        SurfaceScope::Titlebar => !c.titlebar_items.is_empty() || c.slots.iter().any(|s| s.spec.at == SlotName::TitlebarEnd),
         SurfaceScope::Sidebar => {
             !c.titlebar_items.is_empty()
                 || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection))
@@ -292,7 +299,7 @@ fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
                 || c.slots.iter().any(|s| s.spec.at == SlotName::SessionMessageFooter)
         }
         SurfaceScope::Header => c.slots.iter().any(|s| s.spec.at == SlotName::SessionHeader),
-        SurfaceScope::Composer => !c.composer_pills.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()),
+        SurfaceScope::Composer => !c.composer_pills.is_empty() || !c.mention_providers.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()) || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::ComposerBefore | SlotName::ComposerToolbar)),
     }
 }
 
@@ -301,13 +308,13 @@ fn surface_key_in_scope(key: &str, scope: SurfaceScope) -> bool {
         SurfaceScope::Panels => {
             key.starts_with("panel:") || key.starts_with("label:") || key.starts_with("file:") || key.starts_with("slot:session.panel.")
         }
-        SurfaceScope::Titlebar => false,
+        SurfaceScope::Titlebar => key.starts_with("slot:titlebar."),
         SurfaceScope::Sidebar => key.starts_with("slot:sidebar."),
         SurfaceScope::Session => {
             key.starts_with("slot:session.message.footer:") || key.starts_with("code:")
         }
         SurfaceScope::Header => key.starts_with("slot:session.header:"),
-        SurfaceScope::Composer => key.starts_with("pill:"),
+        SurfaceScope::Composer => key.starts_with("pill:") || key.starts_with("slot:composer."),
     }
 }
 

@@ -52,6 +52,18 @@ string_enum! {
 }
 
 string_enum! {
+    /// User-selected appearance scheme preference.
+    pub enum ThemeScheme {
+        /// Always light.
+        Light = "light",
+        /// Always dark.
+        Dark = "dark",
+        /// Follow the OS color scheme.
+        System = "system",
+    }
+}
+
+string_enum! {
     /// A status color for an icon or a pill.
     pub enum Tone {
         /// Done or passing.
@@ -120,6 +132,10 @@ string_enum! {
         ServerRow = "server.row",
         /// A timeline message's action and context menu. `when`, `enabled`, and `run` receive the message id (and optional context object `{ sessionId, messageId, role, text }`).
         SessionMessage = "session.message",
+        /// Session right-click context menu (sidebar, horizontal tab strip, Home, and header). `when`, `enabled`, and `run` receive the session id.
+        SessionRow = "session.row",
+        /// The composer `+` add menu. Appended below the built-in items.
+        ComposerAdd = "composer.add",
     }
 }
 
@@ -176,6 +192,14 @@ string_enum! {
         SidebarFooter = "sidebar.footer",
         /// A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`.
         WindowOverlay = "window.overlay",
+        /// A full-width strip above the window body. Receives `{ server?, directory?, sessionId?, width?, height? }`.
+        WindowTop = "window.top",
+        /// Rendered directly above the composer on session and draft routes. Receives `{ server?, directory?, sessionId?, draft }`.
+        ComposerBefore = "composer.before",
+        /// Rendered inside the composer toolbar before its spacer. Receives `{ server?, directory?, sessionId?, compact }`.
+        ComposerToolbar = "composer.toolbar",
+        /// Rendered in the titlebar trailing cluster across both Top-Tabs and Side-Tabs layouts. Receives `{ server?, directory?, sessionId? }`.
+        TitlebarEnd = "titlebar.end",
     }
 }
 

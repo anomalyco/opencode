@@ -412,37 +412,20 @@ impl EncodeVal for spec::DraftComment {
     }
 }
 
-/// Static property keys for `EmbedState` (zero dynamic key interning).
-#[cfg(not(target_arch = "wasm32"))]
-pub mod embed_state {
+/// Static property keys for `EditorSelection` (zero dynamic key interning).
+pub mod editor_selection {
     use rune_psychoscript::bridge::Key;
-    pub const KEY_STATUS: Key = Key::new("status");
-    pub const KEY_URL: Key = Key::new("url");
-    pub const KEY_TITLE: Key = Key::new("title");
-    pub const KEY_LOADING: Key = Key::new("loading");
-    pub const KEY_CAN_GO_BACK: Key = Key::new("canGoBack");
-    pub const KEY_CAN_GO_FORWARD: Key = Key::new("canGoForward");
-    pub const KEY_ERROR: Key = Key::new("error");
+    pub const KEY_START: Key = Key::new("start");
+    pub const KEY_STOP: Key = Key::new("stop");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-impl EncodeVal for spec::EmbedState {
+impl EncodeVal for spec::EditorSelection {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_status = self.status.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_title = self.title.encode_val(ctx);
-        let v_loading = self.loading.encode_val(ctx);
-        let v_can_go_back = self.can_go_back.encode_val(ctx);
-        let v_can_go_forward = self.can_go_forward.encode_val(ctx);
-        let v_error = self.error.map(|v| v.encode_val(ctx));
-        record(ctx, 7, |out| {
-            out.key_val(embed_state::KEY_STATUS, v_status);
-            out.key_val(embed_state::KEY_URL, v_url);
-            out.key_val(embed_state::KEY_TITLE, v_title);
-            out.key_val(embed_state::KEY_LOADING, v_loading);
-            out.key_val(embed_state::KEY_CAN_GO_BACK, v_can_go_back);
-            out.key_val(embed_state::KEY_CAN_GO_FORWARD, v_can_go_forward);
-            if let Some(v) = v_error { out.key_val(embed_state::KEY_ERROR, v); }
+        let v_start = self.start.encode_val(ctx);
+        let v_stop = self.stop.encode_val(ctx);
+        record(ctx, 2, |out| {
+            out.key_val(editor_selection::KEY_START, v_start);
+            out.key_val(editor_selection::KEY_STOP, v_stop);
         })
     }
 }

@@ -95,7 +95,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
+        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t) && (t.is_draft() || !crate::plugin_host::services::session::owners::is_hidden(s, &t.id)))
         .collect();
     let gids = member_gids(doc, unpinned.iter().map(|&(_, t)| t));
 
@@ -306,7 +306,7 @@ pub fn horizontal_strip_indices(s: &App, p: &Pal) -> (Vec<usize>, tab_strip::Sec
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
+        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t) && (t.is_draft() || !crate::plugin_host::services::session::owners::is_hidden(s, &t.id)))
         .collect();
     let gids = member_gids(doc, unpinned.iter().map(|&(_, t)| t));
     let mut shown = Vec::new();
