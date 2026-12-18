@@ -44,44 +44,6 @@ fn theme_matches_query(query: &str, id: &str) -> bool {
         .any(|t| t.id == id && theme_matches(t, &trimmed))
 }
 
-/// Resolves the next active theme id for keyboard navigation (`machine::resolve_nav`) in a single
-/// pass without cloning every matching theme id into a temporary `Vec<String>`.
-fn next_nav_theme_id(direction: NavDir, active_id: &str, query: &str) -> Option<String> {
-    let trimmed = lower_query(query);
-    let list = themes::all();
-    let mut matches = list
-        .iter()
-        .filter(|t| theme_matches(t, &trimmed))
-        .map(|t| t.id.as_str());
-    let picked = match direction {
-        NavDir::First => matches.next(),
-        NavDir::Last => matches.next_back(),
-        NavDir::Next => {
-            let first = matches.next()?;
-            if first == active_id || matches.any(|id| id == active_id) {
-                Some(matches.next().unwrap_or(first))
-            } else {
-                Some(first)
-            }
-        }
-        NavDir::Prev => {
-            let mut prev = matches.next()?;
-            if prev == active_id {
-                Some(matches.next_back().unwrap_or(prev))
-            } else {
-                for id in matches {
-                    if id == active_id {
-                        break;
-                    }
-                    prev = id;
-                }
-                Some(prev)
-            }
-        }
-    };
-    picked.map(str::to_owned)
-}
-
 /// Theme ids filtered by case-insensitive substring match on name or id.
 fn filtered_theme_ids(query: &str) -> Vec<String> {
     let trimmed = lower_query(query);
@@ -175,11 +137,7 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => None,
     };
     if let Some(direction) = nav {
-        // `machine::step` only passes `filtered_ids` to `resolve_nav`, so a single resolved id
-        // preserves exact wrapping and fallback without cloning every matching theme id.
-        let filtered_ids: Vec<String> = next_nav_theme_id(direction, active_id, &query.text)
-            .into_iter()
-            .collect();
+        let filtered_ids = filtered_theme_ids(&query.text);
         tx.instant();
         dispatch(
             host,

@@ -118,20 +118,6 @@ fn contains_fold(hay: &str, lower_needle: &str) -> bool {
     false
 }
 
-/// Borrowed counterpart to [`tab_title`], returning `Cow::Borrowed` unless embedded non-space
-/// whitespace must be collapsed.
-fn tab_title_cow<'a>(title: &'a str, fallback_title: &'a str) -> Cow<'a, str> {
-    let trimmed = title.trim();
-    let fallback = ["New session - ", "Child session - "]
-        .iter()
-        .any(|p| trimmed.strip_prefix(p).is_some_and(super::is_iso_stamp));
-    if trimmed.is_empty() || fallback {
-        Cow::Borrowed(fallback_title)
-    } else {
-        opencode_ui::style::single_line_title(trimmed, fallback_title)
-    }
-}
-
 /// The rows whose titles hold `query`, ignoring case.
 fn menu(s: &App, query: &str) -> Menu {
     let trimmed = query.trim();
@@ -144,8 +130,7 @@ fn menu(s: &App, query: &str) -> Menu {
     } else {
         Cow::Owned(trimmed.to_lowercase())
     };
-    let fallback_title = opencode_i18n::t!("session.tab.session");
-    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title_cow(title, fallback_title), &query);
+    let matches = |title: &str| query.is_empty() || contains_fold(&super::tab_title_cow(title), &query);
     let active = crate::servers::runtime::active(s);
     let sidecar_off = crate::servers::local_server_disabled();
     let server_hidden = |key: &opencode_kit::servers::ServerKey| {
