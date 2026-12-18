@@ -140,7 +140,33 @@ impl Server {
         }
         if matches!(status, 401 | 403) {
             #[cfg(target_arch = "wasm32")]
-            super::web::handle_auth_status(self, status, false);
+            {
+                let ct = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let www_authenticate = resp
+                    .headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let (bytes, _) = resp.into_body().into_parts();
+                if super::web::handle_auth_response(
+                    self,
+                    super::web::AuthResponse {
+                        status,
+                        from_info: false,
+                        redirected: false,
+                        content_type: &ct,
+                        www_authenticate: www_authenticate.as_deref(),
+                        body: super::web::AuthBody::Bytes(&bytes),
+                    },
+                ) {
+                    return Err(UploadError::Redirected(status));
+                }
+            }
             return Err(UploadError::Unauthorized(status));
         }
         if !(200..300).contains(&status) {

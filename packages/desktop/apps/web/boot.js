@@ -137,6 +137,8 @@ const SESSION_TOKEN_KEY = 'opencode-rune.session-token';
 const WASM_MISMATCH_KEY = 'opencode-rune.wasm-mismatch-reload';
 const PROXY_REAUTH_KEY = 'opencode-rune.proxy-reauth-at';
 const PROXY_REAUTH_COOLDOWN_MS = 15000;
+const PROXY_REAUTH_WINDOW_MS = 60000;
+const PROXY_REAUTH_MAX_ATTEMPTS = 2;
 const PROXY_REAUTH_SW_ACK_MS = 100;
 const WARM_CRASH_KEY = 'opencode-rune.warm-pending';
 const LEGACY_SW_CACHE_RE = /^rune-v2-[0-9a-f]{12}$/;
@@ -599,18 +601,81 @@ async function redeemPairingCode(base, code) {
   }
 }
 
-// ── Same-origin reverse-proxy re-auth reload (bounded cooldown against redirect loops) ───────
+// ── Same-origin reverse-proxy re-auth reload (bounded time-only cooldown + sliding window) ───
 let reauthTriggered = false;
 let pageServerKey = '';
+const OPENCODE_WWW_AUTHENTICATE = 'basic realm="secure area"';
+const MAX_AUTH_BODY_BYTES = 16384;
 function isSameOriginPageServer(base) {
   const key = serverKey(base);
   if (!key || !pageServerKey || key !== pageServerKey) return false;
   const parsed = parseUrl(key);
   return !!parsed && parsed.origin === location.origin;
 }
-function clearProxyReauthGuard(base) {
-  if (base !== undefined && !isSameOriginPageServer(base)) return;
-  safeRemoveItem('sessionStorage', PROXY_REAUTH_KEY);
+function isJsonContentType(ct) {
+  const media = ct.split(';')[0].trim();
+  return media === 'application/json' || media.endsWith('+json');
+}
+async function readSmallAuthText(r) {
+  const cl = Number(r.headers.get('content-length'));
+  if (Number.isFinite(cl) && cl > MAX_AUTH_BODY_BYTES) {
+    r.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!r.body || typeof r.body.getReader !== 'function') {
+    try {
+      const text = await r.text();
+      return text.length <= MAX_AUTH_BODY_BYTES ? text : null;
+    } catch {
+      return null;
+    }
+  }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const len = value ? value.byteLength : 0;
+      if (total + len > MAX_AUTH_BODY_BYTES) {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      if (len > 0) {
+        chunks.push(value);
+        total += len;
+      }
+    }
+  } catch {
+    reader.cancel().catch(() => {});
+    return null;
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(out);
+}
+async function isProxyAuthChallenge(r, isJson) {
+  const wwwAuth = (r.headers.get('www-authenticate') ?? '').trim().toLowerCase();
+  if (!isJson || (wwwAuth && wwwAuth !== OPENCODE_WWW_AUTHENTICATE)) {
+    r.body?.cancel?.().catch(() => {});
+    return true;
+  }
+  const text = await readSmallAuthText(r);
+  if (text === null) return true;
+  try {
+    const parsed = JSON.parse(text);
+    const expected = r.status === 401 ? 'UnauthorizedError' : 'ForbiddenError';
+    return parsed?._tag !== expected;
+  } catch {
+    return true;
+  }
 }
 function reloadBypassingSwNav() {
   const controller = navigator.serviceWorker?.controller;
@@ -637,10 +702,19 @@ function reloadBypassingSwNav() {
 function triggerSameOriginReauth(base) {
   if (isPlayground || reauthTriggered || !navigator.onLine || !isSameOriginPageServer(base)) return false;
   const now = Date.now();
-  const prev = Number(safeGetItem('sessionStorage', PROXY_REAUTH_KEY));
-  if (Number.isFinite(prev) && prev > 0 && now - prev < PROXY_REAUTH_COOLDOWN_MS) return false;
-  // Fail closed when sessionStorage cannot persist the cooldown timestamp so we never reload-loop.
-  if (!safeSetItem('sessionStorage', PROXY_REAUTH_KEY, String(now))) return false;
+  const raw = readJson('sessionStorage', PROXY_REAUTH_KEY, null);
+  const stored = Array.isArray(raw) ? raw : (typeof raw === 'number' ? [raw] : []);
+  // Pure wall-clock expiration (never cleared by partial-route 200 OK or auth confirmation):
+  // retain timestamps within the sliding window (and briefly keep small backward clock jumps).
+  const recent = stored.filter(
+    t => typeof t === 'number' && Number.isFinite(t) && t > 0 && now - t < PROXY_REAUTH_WINDOW_MS && t - now <= PROXY_REAUTH_WINDOW_MS,
+  );
+  const last = recent.length > 0 ? Math.max(...recent) : 0;
+  if (last > 0 && now - last < PROXY_REAUTH_COOLDOWN_MS) return false;
+  if (recent.length >= PROXY_REAUTH_MAX_ATTEMPTS) return false;
+  recent.push(now);
+  // Fail closed when sessionStorage cannot persist the cooldown window so we never reload-loop.
+  if (!safeSetItem('sessionStorage', PROXY_REAUTH_KEY, JSON.stringify(recent))) return false;
   reauthTriggered = true;
   clearFirstReads();
   stopWarming();
@@ -676,16 +750,20 @@ function startFirstReads(base, token) {
       const isRedirect = r.type === 'opaqueredirect' || r.redirected || (r.status >= 300 && r.status < 400);
       const ct = (r.headers.get('content-type') ?? '').toLowerCase();
       const isHtmlWall = ct.includes('text/html');
-      const isJson = /\bjson\b/.test(ct);
+      const isJson = isJsonContentType(ct);
       if ((isRedirect || isHtmlWall || r.status === 401 || r.status === 403) && window.opencodeStarted === map) {
         map.delete(url);
-        r.body?.cancel?.().catch(() => {});
-        if (isRedirect || isHtmlWall || (r.status === 401 && (!isJson || r.headers.has('www-authenticate')))) {
+        let shouldReauth = isRedirect || isHtmlWall;
+        if (shouldReauth) {
+          r.body?.cancel?.().catch(() => {});
+        } else {
+          shouldReauth = await isProxyAuthChallenge(r, isJson);
+        }
+        if (shouldReauth) {
           triggerSameOriginReauth(key);
         }
         throw new Error(isRedirect ? `redirected: ${r.status || 302}` : isHtmlWall ? `html login wall: ${r.status}` : `http status: ${r.status}`);
       }
-      if (r.ok && isJson) clearProxyReauthGuard(key);
       entry.done = await readBoundedBody(r, url);
       return entry.done;
     });
@@ -1415,14 +1493,11 @@ if (!needsSlash) {
 
   if (!isPlayground && target.kind === 'ok') {
     window.opencodeSetPageToken = (base, token) => dispatchAuth({ type: 'setVerified', server: base, token });
-    window.opencodeAuthConfirmed = (base, confirmedAuth) => {
-      clearProxyReauthGuard(base);
-      dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
-    };
+    window.opencodeAuthConfirmed = (base, confirmedAuth) => dispatchAuth({ type: 'confirmed', server: base, authHeader: confirmedAuth });
     window.opencodeAuthRejected = (rejectedBase, rejectedAuth) => dispatchAuth({ type: 'rejected', server: rejectedBase, authHeader: rejectedAuth });
     window.opencodeAuthIntercepted = interceptedBase => triggerSameOriginReauth(interceptedBase);
     window.opencodeReauthPage = () => {
-      clearProxyReauthGuard();
+      safeRemoveItem('sessionStorage', PROXY_REAUTH_KEY);
       reauthTriggered = true;
       clearFirstReads();
       stopWarming();
