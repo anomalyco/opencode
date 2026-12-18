@@ -6,7 +6,7 @@ use opencode_kit::{async_task::spawn_async, client::Server, servers::fs};
 use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{fetch_live_dir_with, file_tab_key, load_fixture_workspace};
+use crate::data::{fetch_live_dir, file_tab_key, load_fixture_workspace};
 use crate::{
     DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect,
     TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
@@ -80,7 +80,7 @@ pub(crate) fn spawn_dir_batch(
     drop(spawn_async("file-dir-list", async move {
         let mut results = Vec::with_capacity(dirs.len());
         for rel in dirs {
-            let entries = fetch_live_dir_with(&server, &directory, &rel, is_refresh).await;
+            let entries = fetch_live_dir(&server, &directory, &rel).await;
             results.push((rel, entries));
         }
         if let Some(batch) = guard.pending.as_mut() {
@@ -271,13 +271,13 @@ pub fn retry_workspace_files(host: &mut dyn FilesHost, session_id: &str) {
 /// unless `force` is true), preserving expanded folders and tree selection.
 pub fn refresh_workspace_tree(host: &mut dyn FilesHost, session_id: &str, force: bool) {
     let Some((srv, directory)) = live_server_and_dir(host, session_id) else { return };
-    if force { fs::invalidate_dir(&srv.base, &directory, ""); }
     let ready = host.files().sessions.get(session_id)
         .is_some_and(|w| w.tree_load.is_ready() && w.matches_live_dir(&srv.base, &directory));
     if !ready {
         if force { retry_workspace_files(host, session_id); } else { ensure_workspace_files(host, session_id); }
         return;
     }
+    if force { fs::invalidate_dir(&srv.base, &directory, ""); }
     let now = Instant::now();
     let event = if force { TreeRefreshEvent::Force(now) } else { TreeRefreshEvent::Request(now) };
     step_and_spawn_refresh(host, srv, session_id, directory, event);
