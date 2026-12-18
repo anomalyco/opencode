@@ -102,10 +102,50 @@ fn with_script_call<R>(
         .map(|(id, status, payload)| f(id, status, payload))
 }
 
+mod ops {
+    use opencode_kit::model::{Inbox, Transcript};
+
+    use crate::TimelineHost;
+
+    pub(super) trait ScriptNoticeOps: 'static {
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn inbox_for(&self, session: &str) -> Option<&Inbox>;
+    }
+
+    const _: Option<&dyn ScriptNoticeOps> = None;
+
+    impl<S: TimelineHost> ScriptNoticeOps for S {
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) {
+            let _ = <S as TimelineHost>::with_transcript(self, session, f);
+        }
+
+        fn inbox_for(&self, session: &str) -> Option<&Inbox> {
+            <S as TimelineHost>::inbox_for(self, session)
+        }
+    }
+}
+
+#[inline]
+fn with_transcript<R>(
+    s: &dyn ops::ScriptNoticeOps,
+    session: &str,
+    f: impl FnOnce(&Transcript) -> R,
+) -> Option<R> {
+    let mut out = None;
+    let mut f = Some(f);
+    s.visit_transcript(session, &mut |t| {
+        if let Some(f) = f.take() {
+            out = Some(f(t));
+        }
+    });
+    out
+}
+
 /// First non-blank line and availability flags for the `execute` call that started script job
 /// `id`, without parsing `input` JSON while the notice stays collapsed.
-fn script_summary<S: TimelineHost>(s: &S, session: &str, id: &str) -> ScriptSummary {
-    s.with_transcript(session, |t| {
+#[inline(never)]
+fn script_summary(s: &dyn ops::ScriptNoticeOps, session: &str, id: &str) -> ScriptSummary {
+    with_transcript(s, session, |t| {
         with_script_call(t, id, |cid, status, payload| {
             let sum = payload.summary();
             let first_line = sum.input.code_first_line().map(crate::tools::plain::one_line);
@@ -170,13 +210,15 @@ fn extract_call_result(
     Some((text, is_err))
 }
 
-fn script_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> Option<String> {
-    s.with_transcript(session, |t| with_script_call(t, id, |_, _, payload| extract_code(payload)).flatten())
+#[inline(never)]
+fn script_code(s: &dyn ops::ScriptNoticeOps, session: &str, id: &str) -> Option<String> {
+    with_transcript(s, session, |t| with_script_call(t, id, |_, _, payload| extract_code(payload)).flatten())
         .flatten()
 }
 
-fn script_result<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn script_result(
+    s: &dyn ops::ScriptNoticeOps,
     session: &str,
     job_id: &str,
     outcome: Outcome,
@@ -186,7 +228,7 @@ fn script_result<S: TimelineHost>(
     if let Some(body) = notice_body.and_then(|b| clean_text(b, job_id)) {
         return Some((body.into_owned(), is_err));
     }
-    s.with_transcript(session, |t| {
+    with_transcript(s, session, |t| {
         with_script_call(t, job_id, |cid, status, payload| {
             extract_call_result(cid, status, payload, job_id, is_err)
         })
@@ -195,19 +237,23 @@ fn script_result<S: TimelineHost>(
     .flatten()
 }
 
-fn notice_body_lookup<S: TimelineHost>(s: &S, session: &str, notice_id: &str) -> Option<String> {
-    let from_msg = s
-        .with_transcript(session, |t| {
-            t.messages.iter().rev().find_map(|m| match m {
-                Message::Notice(Notice { id, kind: NoticeKind::Job { body: Some(b), .. } })
-                    if id == notice_id =>
-                {
-                    Some(b.to_string())
-                }
-                _ => None,
-            })
+#[inline(never)]
+fn notice_body_lookup(
+    s: &dyn ops::ScriptNoticeOps,
+    session: &str,
+    notice_id: &str,
+) -> Option<String> {
+    let from_msg = with_transcript(s, session, |t| {
+        t.messages.iter().rev().find_map(|m| match m {
+            Message::Notice(Notice { id, kind: NoticeKind::Job { body: Some(b), .. } })
+                if id == notice_id =>
+            {
+                Some(b.to_string())
+            }
+            _ => None,
         })
-        .flatten();
+    })
+    .flatten();
     if from_msg.is_some() {
         return from_msg;
     }

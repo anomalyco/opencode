@@ -151,12 +151,55 @@ fn scan_body_triggers(body: &str) -> (bool, bool, bool) {
     (has_at, has_ses, has_url)
 }
 
+mod ops {
+    use crate::TimelineHost;
+    use crate::session_chips::SessionRef;
+
+    pub(super) trait BubbleBadgeOps: 'static {
+        fn session_ref(&self, id: &str) -> Option<SessionRef>;
+        fn session_title(&self, id: &str) -> Option<String>;
+        fn can_open_session(&self) -> bool;
+        fn has_chip_preview(&self) -> bool;
+        fn reply_link_help(&self, url: &str) -> Option<String>;
+    }
+
+    const _: Option<&dyn BubbleBadgeOps> = None;
+
+    impl<S: TimelineHost> BubbleBadgeOps for S {
+        fn session_ref(&self, id: &str) -> Option<SessionRef> {
+            <S as TimelineHost>::session_ref(self, id)
+        }
+
+        fn session_title(&self, id: &str) -> Option<String> {
+            <S as TimelineHost>::session_title(self, id)
+        }
+
+        fn can_open_session(&self) -> bool {
+            <S as TimelineHost>::can_open_session(self)
+        }
+
+        fn has_chip_preview(&self) -> bool {
+            <S as TimelineHost>::HAS_CHIP_PREVIEW
+        }
+
+        fn reply_link_help(&self, url: &str) -> Option<String> {
+            <S as TimelineHost>::reply_link_help(url)
+        }
+    }
+}
+
 /// Message `id`'s bubble text, mention badges, and linkified plain URLs: pills styled by kind (a
 /// session's with its icon), 40%-opacity underline spans for plain http(s) URLs outside mention
 /// badges, pressable links in text order (session badges when the host can open them, plus plain
 /// URLs matching `packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`
 /// and `packages/session-ui/src/components/message-part.css:195-213`), and LTR path ranges.
+#[inline]
 pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges {
+    bubble_badges_inner(s, p, id, body, ink)
+}
+
+#[inline(never)]
+fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges {
     let (has_at, has_ses, has_url) = scan_body_triggers(body);
     if !has_at && !has_ses && !has_url {
         return (body.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -178,7 +221,7 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
         .filter_map(|m| {
             let sid = m.session.as_deref()?;
             let mut link = rune::Link::new(m.range.clone(), session_link(sid)).role("button");
-            if !S::HAS_CHIP_PREVIEW {
+            if !s.has_chip_preview() {
                 link = link.help(session_tip(sid, m.title.as_deref()));
             }
             Some((m.range.start, link))
@@ -191,7 +234,7 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
                 continue;
             }
             let url = &text[r.clone()];
-            let tip = S::reply_link_help(url).unwrap_or_else(|| url.to_owned());
+            let tip = s.reply_link_help(url).unwrap_or_else(|| url.to_owned());
             spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
             links.push((
                 r.start,
