@@ -707,15 +707,22 @@ fn no_servers_connected_home(p: &Pal) -> El {
     session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+// Keep `no-server` / `no-server-remote` registered without `stories` so `smoke-app.sh`
+// (`--scene no-server`) runs against shipped release builds.
+#[cfg(not(target_arch = "wasm32"))]
 mod no_server_story {
+    #[cfg(feature = "stories")]
     use rune::{El, Play, col};
 
     use crate::App;
+    #[cfg(feature = "stories")]
     use crate::palette::Pal;
+    #[cfg(feature = "stories")]
     use crate::stories::{Story, Trigger, replay, stage};
 
+    #[cfg(feature = "stories")]
     const VARIANTS: &[(&str, usize)] = &[("Disconnected", 0), ("Checking", 1), ("Other address", 2)];
+    #[cfg(feature = "stories")]
     const KEYS: &[Trigger] = &[
         replay(open),
         Trigger {
@@ -738,11 +745,13 @@ mod no_server_story {
         s.launch.story_addr = (s.fixture_run.variant == 2).then(|| "http://127.0.0.1:14096".to_owned());
     }
 
+    #[cfg(feature = "stories")]
     fn open(s: &mut App, tx: &mut Play<App>) {
         setup(s);
         tx.instant();
     }
 
+    #[cfg(feature = "stories")]
     fn view(s: &App, p: &Pal) -> El {
         col()
             .key("story-no-server")
@@ -755,6 +764,7 @@ mod no_server_story {
             .child(super::home(s, p, [760.0, 440.0], [0.0, 0.0]))
     }
 
+    #[cfg(feature = "stories")]
     rune_register::register!(crate::stories::STORY_LIST: Story = [
         Story { path: "Home/No server", scene: |s| { setup(s); stage(s, view); }, knobs: &[], keys: KEYS, variants: VARIANTS },
     ]);

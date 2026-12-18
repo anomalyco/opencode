@@ -338,7 +338,20 @@ try {
     if ($flags) { [Environment]::SetEnvironmentVariable($name, (@($before) + $flags | Where-Object { $_ }) -join ' ') }
     $parts = $Cargo -split ' '
     $targetArgs = @('--target', $triple)
-    $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
+    if ($Package -eq 'opencode-desktop') {
+        # Omit the default `stories` feature (storybook UI) from shipped release builds while
+        # keeping every other default feature and any caller-supplied `-Features` (for example
+        # `alloc-sites`, `frame-profile`, or opting back into `stories`).
+        $merged = [System.Collections.Generic.List[string]]::new()
+        foreach ($feat in @('embed-plugins', 'knobs', 'office', 'perf-monitor') + @($Features -split '[,\s]+' | Where-Object { $_ })) {
+            if (-not $merged.Contains($feat)) { $merged.Add($feat) }
+        }
+        $featureArgs = @('--no-default-features', '--features', ($merged -join ','))
+    } else {
+        # `opencode-desktop-library` declares no `[features]` of its own; its `Cargo.toml`
+        # already selects `opencode-desktop` without `stories`.
+        $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
+    }
     [string[]]$profileArgs = @(if ($Profile -eq 'release') { '--release' } else { '--profile', $Profile })
     & $parts[0] @($parts | Select-Object -Skip 1) build @profileArgs -p $Package @targetArgs @featureArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build $($profileArgs -join ' ') failed" }

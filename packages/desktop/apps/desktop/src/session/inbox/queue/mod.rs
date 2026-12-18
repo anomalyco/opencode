@@ -3,6 +3,9 @@
 pub use opencode_feature_inbox::queue::*;
 
 mod drafts;
+// Keep `queue*` scenes registered without `stories` for `pgo-train-macos.sh` (`--scene queue`).
+#[cfg(not(target_arch = "wasm32"))]
+mod scenes;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 

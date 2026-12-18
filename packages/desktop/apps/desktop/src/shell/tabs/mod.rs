@@ -8,7 +8,8 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+// Keep `tab-badges` registered without `stories` for `pgo-train-macos.sh` (`--scene tab-badges`).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod badges;
 pub mod hints;
 pub(crate) mod navigation;
