@@ -4,7 +4,7 @@
 pub use opencode_kit::model::MessageStub as Stub;
 use opencode_kit::servers::ServerKey;
 pub(crate) use opencode_runtime::machines::context_window::oldest_position;
-pub use opencode_runtime::machines::context_window::{Held, Start, Window};
+pub use opencode_runtime::machines::context_window::Held;
 use opencode_runtime::machines::context_window as machine;
 use rune::time::Instant;
 
