@@ -699,12 +699,15 @@ describe("ConfigSkillPlugin.Plugin", () => {
             expect(subscribes).toEqual(initialSubscribes)
             expect(unsubscribes).toEqual([secondKey])
 
-            // Deleting and recreating `first` replaces the stale watch so subsequent skill `three` is reported.
+            // Replacing `first` (renamed aside across mkdir so the inode cannot be reused) replaces the
+            // stale watch so subsequent skill `three` is reported.
             const oldGen = latestGen.get(firstKey)!
+            const gone = `${first}.gone`
             yield* Effect.promise(async () => {
-              await fs.rm(first, { recursive: true, force: true })
+              await fs.rename(first, gone)
               await fs.mkdir(path.join(first, "two"), { recursive: true })
               await write(first, "two", "v1")
+              await fs.rm(gone, { recursive: true, force: true })
             })
             yield* emit(firstKey, { type: "create", path: path.join(first, "two", "SKILL.md") }, oldGen)
             yield* advance(() => reloads === 4)

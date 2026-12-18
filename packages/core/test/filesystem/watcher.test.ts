@@ -253,23 +253,153 @@ describe("Watcher lifecycle", () => {
               yield* Effect.yieldNow
               expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
 
-              // Replace the directory while the first consumer still holds the stale entry.
+              // Rename the old directory aside until after creating the replacement so its inode
+              // cannot be reused on any filesystem.
+              const gone = `${root}.gone`
               yield* Effect.promise(async () => {
-                await fs.rm(root, { recursive: true, force: true })
+                await fs.rename(root, gone)
                 await fs.mkdir(root, { recursive: true })
               })
-              const second = yield* consume()
-              yield* Effect.yieldNow
-              expect(counts).toEqual({ subscribes: 2, unsubscribes: 0 })
+              try {
+                const second = yield* consume()
+                yield* Effect.yieldNow
+                expect(counts).toEqual({ subscribes: 2, unsubscribes: 0 })
 
-              // Dropping the first consumer unsubscribes only the detached stale handle.
-              yield* Fiber.interrupt(first)
-              expect(counts).toEqual({ subscribes: 2, unsubscribes: 1 })
+                // Dropping the first consumer unsubscribes only the detached stale handle.
+                yield* Fiber.interrupt(first)
+                expect(counts).toEqual({ subscribes: 2, unsubscribes: 1 })
 
-              // Dropping the replacement consumer unsubscribes the fresh handle.
-              yield* Fiber.interrupt(second)
-              expect(counts).toEqual({ subscribes: 2, unsubscribes: 2 })
+                // Dropping the replacement consumer unsubscribes the fresh handle.
+                yield* Fiber.interrupt(second)
+                expect(counts).toEqual({ subscribes: 2, unsubscribes: 2 })
+              } finally {
+                yield* Effect.promise(() => fs.rm(gone, { recursive: true, force: true }))
+              }
             }).pipe(withNative(native)),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.live("closes and re-acquires once when the root directory is replaced while subscribe is pending", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const root = path.join(tmp.path, "skills")
+        const gone = `${root}.gone`
+        const counts = { subscribes: 0, unsubscribes: 0 }
+        return Effect.promise(() => fs.mkdir(root, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const started = yield* Deferred.make<void>()
+              const release = yield* Deferred.make<void>()
+              const ready = yield* Deferred.make<void>()
+              const native: Watcher.NativeInterface = {
+                subscribe: () =>
+                  Effect.gen(function* () {
+                    const call = ++counts.subscribes
+                    if (call === 1) {
+                      yield* Deferred.succeed(started, undefined)
+                      yield* Deferred.await(release)
+                    }
+                    return {
+                      unsubscribe: async () => {
+                        counts.unsubscribes++
+                      },
+                    }
+                  }),
+              }
+              yield* Effect.gen(function* () {
+                const watcher = yield* Watcher.Service
+                const consumer = yield* watcher
+                  .subscribe({ path: root, type: "directory" }, Deferred.succeed(ready, undefined))
+                  .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+                yield* Deferred.await(started)
+                expect(counts).toEqual({ subscribes: 1, unsubscribes: 0 })
+
+                // Replace the root while native.subscribe #1 is still pending (keep `gone` alive across mkdir).
+                yield* Effect.promise(async () => {
+                  await fs.rename(root, gone)
+                  await fs.mkdir(root, { recursive: true })
+                })
+                try {
+                  yield* Deferred.succeed(release, undefined)
+                  yield* Deferred.await(ready)
+                  expect(counts).toEqual({ subscribes: 2, unsubscribes: 1 })
+
+                  yield* Fiber.interrupt(consumer)
+                  expect(counts).toEqual({ subscribes: 2, unsubscribes: 2 })
+                } finally {
+                  yield* Effect.promise(() => fs.rm(gone, { recursive: true, force: true }))
+                }
+              }).pipe(withNative(native))
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.live("invalidates a pending acquisition for a concurrent caller when the root changes", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const root = path.join(tmp.path, "skills")
+        const gone = `${root}.gone`
+        const counts = { subscribes: 0, unsubscribes: 0 }
+        return Effect.promise(() => fs.mkdir(root, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const started = yield* Deferred.make<void>()
+              const release = yield* Deferred.make<void>()
+              const readyFirst = yield* Deferred.make<void>()
+              const readySecond = yield* Deferred.make<void>()
+              const native: Watcher.NativeInterface = {
+                subscribe: () =>
+                  Effect.gen(function* () {
+                    const call = ++counts.subscribes
+                    if (call === 1) {
+                      yield* Deferred.succeed(started, undefined)
+                      yield* Deferred.await(release)
+                    }
+                    return {
+                      unsubscribe: async () => {
+                        counts.unsubscribes++
+                      },
+                    }
+                  }),
+              }
+              yield* Effect.gen(function* () {
+                const watcher = yield* Watcher.Service
+                const first = yield* watcher
+                  .subscribe({ path: root, type: "directory" }, Deferred.succeed(readyFirst, undefined))
+                  .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+                yield* Deferred.await(started)
+
+                yield* Effect.promise(async () => {
+                  await fs.rename(root, gone)
+                  await fs.mkdir(root, { recursive: true })
+                })
+                try {
+                  // Second caller sees the pending entry's stale identity, invalidates it, and acquires #2.
+                  const second = yield* watcher
+                    .subscribe({ path: root, type: "directory" }, Deferred.succeed(readySecond, undefined))
+                    .pipe(Effect.flatMap(Stream.runDrain), Effect.forkScoped({ startImmediately: true }))
+                  yield* Deferred.await(readySecond)
+                  expect(counts).toEqual({ subscribes: 2, unsubscribes: 0 })
+
+                  // Resolving #1 closes only #1 and lets the first caller share #2 without a third subscribe.
+                  yield* Deferred.succeed(release, undefined)
+                  yield* Deferred.await(readyFirst)
+                  expect(counts).toEqual({ subscribes: 2, unsubscribes: 1 })
+
+                  yield* Fiber.interrupt(first)
+                  yield* Fiber.interrupt(second)
+                  expect(counts).toEqual({ subscribes: 2, unsubscribes: 2 })
+                } finally {
+                  yield* Effect.promise(() => fs.rm(gone, { recursive: true, force: true }))
+                }
+              }).pipe(withNative(native))
+            }),
           ),
         )
       }),
