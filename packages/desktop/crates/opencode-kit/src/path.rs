@@ -270,13 +270,19 @@ pub fn encode_path(path: &str) -> String {
         if i > 0 {
             out.push('/');
         }
-        if !is_unc && i == drive_idx && is_drive(seg) {
+        if (!is_unc && i == drive_idx && is_drive(seg)) || (is_unc && i == 0 && is_ipv6_host(seg)) {
             out.push_str(seg);
         } else {
             out.push_str(&crate::client::encode_component(seg));
         }
     }
     out
+}
+
+fn is_ipv6_host(host: &str) -> bool {
+    host.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
 /// A Windows path: a drive (`C:`) or a UNC share (`\\server`).
