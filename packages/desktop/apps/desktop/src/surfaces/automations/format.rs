@@ -576,6 +576,17 @@ fn system_matches_fixed_offset(offset: i32, ref_ms: i64) -> bool {
     rune::LocalTime::at(jan_ms).offset == offset && rune::LocalTime::at(jul_ms).offset == offset
 }
 
+/// Snapshot of the OS time zone's UTC offsets (seconds east of UTC) at `now_ms`, Jan 1, and
+/// Jul 1 of that year so cached schedule labels and search text invalidate when the time zone
+/// changes (including zones sharing the current offset, matching [`system_matches_fixed_offset`]).
+pub(super) fn local_tz_offsets(now_ms: i64) -> (i32, i32, i32) {
+    let local = rune::LocalTime::at(now_ms);
+    let year = if (1970..=2100).contains(&local.year) { local.year } else { 2026 };
+    let jan_ms = date::days_from_civil(year, 1, 1) * 86_400_000;
+    let jul_ms = date::days_from_civil(year, 7, 1) * 86_400_000;
+    (local.offset, rune::LocalTime::at(jan_ms).offset, rune::LocalTime::at(jul_ms).offset)
+}
+
 fn local_tz_name() -> Option<&'static str> {
     static LOCAL_TZ: OnceLock<Option<String>> = OnceLock::new();
     LOCAL_TZ.get_or_init(detect_local_tz_name).as_deref()

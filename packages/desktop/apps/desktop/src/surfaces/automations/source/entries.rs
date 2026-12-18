@@ -7,9 +7,9 @@ use std::rc::Rc;
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationTarget, AutomationTrigger};
 use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::super::format::{compare_automations, trigger_label};
+use super::super::format::{compare_automations, local_tz_offsets, trigger_label};
 use super::{AUTOMATIONS, CmdOffer, ServerState};
 use crate::App;
 
@@ -141,6 +141,7 @@ struct EntriesStamp {
     sessions: (u64, u64),
     tabs: (u64, u64),
     locale: usize,
+    tz_offsets: (i32, i32, i32),
 }
 
 pub struct EntriesCache {
@@ -161,6 +162,51 @@ fn code_args(action: &AutomationAction) -> Option<&Value> {
     match action {
         AutomationAction::Code { args, .. } => args.as_ref(),
         AutomationAction::Prompt { .. } | AutomationAction::Shell { .. } => None,
+    }
+}
+
+fn event_args(trigger: &AutomationTrigger) -> Option<&Map<String, Value>> {
+    match trigger {
+        AutomationTrigger::Event { args, .. } => args.as_ref(),
+        AutomationTrigger::At { .. }
+        | AutomationTrigger::Every { .. }
+        | AutomationTrigger::Cron { .. } => None,
+    }
+}
+
+/// Key-order-sensitive equality for `serde_json::Map` under `preserve_order`.
+fn json_map_eq_ordered(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|((ka, va), (kb, vb))| ka == kb && json_eq_ordered(va, vb))
+}
+
+/// Key-order-sensitive equality for `serde_json::Value` under `preserve_order`
+/// (`Value::eq` ignores object key order, which would retain stale pretty-printed JSON).
+fn json_eq_ordered(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => json_map_eq_ordered(a, b),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(va, vb)| json_eq_ordered(va, vb))
+        }
+        _ => a == b,
+    }
+}
+
+fn json_opt_eq_ordered(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => json_eq_ordered(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn json_map_opt_eq_ordered(a: Option<&Map<String, Value>>, b: Option<&Map<String, Value>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => json_map_eq_ordered(a, b),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -233,7 +279,9 @@ fn build_entry(
         prev.map(|old| &old.action_body),
     );
     let pretty_args = reuse_cell(
-        prev.is_some_and(|old| code_args(&old.row.action) == code_args(&row.action)),
+        prev.is_some_and(|old| {
+            json_opt_eq_ordered(code_args(&old.row.action), code_args(&row.action))
+        }),
         prev.map(|old| &old.pretty_args),
     );
     let last_output_body = reuse_cell(
@@ -294,6 +342,7 @@ pub fn projection(s: &App) -> Projection {
         sessions: crate::session_cost::sessions_structural_version(s),
         tabs: (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
         locale: opencode_i18n::I18N.locale(),
+        tz_offsets: local_tz_offsets(*s.now_ms),
     };
     if let Ok(cache) = st.entries_cache.try_borrow()
         && let Some(hit) = cache.as_ref()
@@ -308,9 +357,9 @@ pub fn projection(s: &App) -> Projection {
         .try_borrow_mut()
         .ok()
         .and_then(|mut c| c.take());
-    let prev_same_locale = prev
+    let prev_same_format = prev
         .as_ref()
-        .is_some_and(|p| p.stamp.locale == stamp.locale);
+        .is_some_and(|p| p.stamp.locale == stamp.locale && p.stamp.tz_offsets == stamp.tz_offsets);
     let mut prev_by_key: FxHashMap<(&str, &str), &Rc<Entry>> = FxHashMap::default();
     if let Some(p) = &prev
         && !p.projection.entries.is_empty()
@@ -405,9 +454,11 @@ pub fn projection(s: &App) -> Projection {
             let prev_entry = prev_by_key
                 .get(&(srv_key.as_str(), row.id.as_str()))
                 .copied();
-            if prev_same_locale
+            if prev_same_format
                 && let Some(old) = prev_entry
                 && old.row == *row
+                && json_opt_eq_ordered(code_args(&old.row.action), code_args(&row.action))
+                && json_map_opt_eq_ordered(event_args(&old.row.trigger), event_args(&row.trigger))
                 && &*old.project_name == project_str
                 && old.creator.as_deref() == creator_str
                 && old.recipient.as_deref() == recipient_str

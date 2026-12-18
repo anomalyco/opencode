@@ -201,7 +201,7 @@ struct CodeCacheEntry {
     hash_fx: u64,
     body: Rc<str>,
     spans: Rc<[Span]>,
-    gutter: Option<(u32, Rc<str>)>,
+    gutter: Option<(u32, u64, Rc<str>)>,
 }
 
 impl CodeCacheEntry {
@@ -209,7 +209,7 @@ impl CodeCacheEntry {
         self.body
             .len()
             .saturating_add(self.spans.len().saturating_mul(std::mem::size_of::<Span>()))
-            .saturating_add(self.gutter.as_ref().map_or(0, |(_, g)| g.len()))
+            .saturating_add(self.gutter.as_ref().map_or(0, |(_, _, g)| g.len()))
     }
 }
 
@@ -301,6 +301,7 @@ fn cached_code_view(p: &Pal, lang: &'static str, body: &Rc<str>, width: f32) -> 
     let theme_key = syntax_theme_key(p);
     let web_syntax_gen = rune_kit::syntax::web_ready_generation();
     let width_bits = width.to_bits();
+    let font_epoch = rune::text::font_epoch();
     let mut hash_slot = None;
 
     let hit = CODE_CACHE.with(|cell| {
@@ -315,7 +316,10 @@ fn cached_code_view(p: &Pal, lang: &'static str, body: &Rc<str>, width: f32) -> 
         if !Rc::ptr_eq(&entry.body, body) {
             entry.body = Rc::clone(body);
         }
-        let gutter = entry.gutter.as_ref().and_then(|(w, g)| (*w == width_bits).then(|| Rc::clone(g)));
+        let gutter = entry
+            .gutter
+            .as_ref()
+            .and_then(|(w, ep, g)| (*w == width_bits && *ep == font_epoch).then(|| Rc::clone(g)));
         Some((Rc::clone(&entry.spans), gutter))
     });
 
@@ -337,7 +341,7 @@ fn cached_code_view(p: &Pal, lang: &'static str, body: &Rc<str>, width: f32) -> 
         hash_fx,
         body: Rc::clone(body),
         spans: Rc::clone(&spans),
-        gutter: Some((width_bits, Rc::clone(&numbers))),
+        gutter: Some((width_bits, font_epoch, Rc::clone(&numbers))),
     };
     if entry.retained_bytes() <= CODE_CACHE_MAX_BYTES {
         CODE_CACHE.with(|cell| {
