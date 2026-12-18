@@ -719,11 +719,19 @@ fn keys(ev: &KeyEvent, tx: &Tx) -> machine::Key {
     if ev.key != Key::Escape && opencode_ui::keymap::Bind::Stop.matches_tx(ev, tx) {
         return K::Cancel;
     }
+    let bare_enter = ev.key == Key::Enter
+        && ev.mods == rune::Mods::default()
+        && !tx.key_modifier_state().hyper()
+        && !tx.key_modifier_state().xkb_meta();
+    let accepts = bare_enter
+        || opencode_ui::keymap::Bind::PROMPT
+            .into_iter()
+            .any(|b| b != opencode_ui::keymap::Bind::Newline && b.matches_tx(ev, tx));
     match &ev.key {
         Key::Escape => K::Escape,
         Key::Backspace => K::Backspace,
         Key::Tab => K::Tab,
-        Key::Enter if !ev.mods.cmd && !ev.mods.ctrl => K::Enter,
+        _ if accepts => K::Enter,
         _ => K::Other,
     }
 }

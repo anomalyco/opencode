@@ -573,10 +573,10 @@ impl App {
     /// (between `key_band::MID` and `knobs::key`) and calls [`Self::shortcut_without_dictation`] so
     /// one key press never evaluates `dictation::key` twice.
     pub fn shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        shortcuts::dispatch_shortcut(self, ev, tx, true)
+        shortcuts::dispatch_shortcut(self, ev, tx, true, true)
     }
     pub(crate) fn shortcut_without_dictation(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        shortcuts::dispatch_shortcut(self, ev, tx, false)
+        shortcuts::dispatch_shortcut(self, ev, tx, false, false)
     }
 
     pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }
