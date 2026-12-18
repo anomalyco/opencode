@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use opencode_kit::model::SessionInfo;
 use opencode_search::SearchArena;
 
@@ -40,7 +42,6 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let limit = if q.trim().is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
     let sw = host.switcher();
     let fulltext = crate::fulltext_rows_cached(host, q);
-    let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::new();
     let titles = sw.mode == SwitcherMode::All;
     let scope = match listed {
         _ if titles => Scope::CommandTitles,
@@ -48,14 +49,25 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         Listed::Archived => Scope::Palette { archived: true },
         Listed::Both => Scope::Sessions,
     };
-    for (score, updated, id) in search_index::find_sessions(host, scope, q, limit) {
-        let Some(s) = search_index::search_session(host, &id) else { continue };
-        let s = sw.loaded.iter().find(|x| x.id == s.id && x.updated >= s.updated).unwrap_or(s);
+    let cached_hits = search_index::find_sessions_cached(host, scope, q, limit);
+    let mut loaded_by_id: HashMap<&str, &SessionInfo> = HashMap::new();
+    if !cached_hits.is_empty() && !sw.loaded.is_empty() {
+        loaded_by_id.reserve(sw.loaded.len());
+        for s in &sw.loaded {
+            loaded_by_id.entry(s.id.as_str()).or_insert(s);
+        }
+    }
+    let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::with_capacity(cached_hits.len());
+    let mut hit_ids: HashSet<&str> = HashSet::with_capacity(cached_hits.len());
+    for (score, updated, id) in cached_hits.iter() {
+        let Some(s) = search_index::search_session(host, id) else { continue };
+        let s = loaded_by_id.get(s.id.as_str()).copied().filter(|x| x.updated >= s.updated).unwrap_or(s);
         // The newer copy may be listed otherwise now (unarchived from its row, or archived).
         if !titles && !listed.has(s.is_archived()) {
             continue;
         }
-        hits.push((score, updated, s));
+        hit_ids.insert(s.id.as_str());
+        hits.push((*score, *updated, s));
     }
     let needle = q.trim().to_lowercase();
     let exact_id = crate::parse_session_id(q);
@@ -67,7 +79,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
             if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && contains_fold(&s.id, &needle))) {
                 continue;
             }
-            if !hits.iter().any(|(_, _, h)| h.id == s.id) {
+            if hit_ids.insert(s.id.as_str()) {
                 let score = if exact { i32::MAX } else { 0 };
                 hits.push((score, host.session_active_ms(s), s));
             }
@@ -77,7 +89,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let found: Vec<&SessionInfo> = sw
         .loaded
         .iter()
-        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hits.iter().any(|(_, _, h)| h.id == s.id))
+        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hit_ids.contains(s.id.as_str()))
         .collect();
     if !found.is_empty() {
         if needle.is_empty() {
@@ -100,13 +112,19 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         }
         hits.truncate(limit);
         hits.sort_unstable_by(cmp);
+        // Refresh `hit_ids` to include appended `found` rows and exclude any dropped by `truncate`.
+        if !fulltext.is_empty() {
+            hit_ids.clear();
+            hit_ids.extend(hits.iter().map(|(_, _, s)| s.id.as_str()));
+        }
     }
     // Then the sessions only their messages match (full text), in its order; each row shows
     // its line of context.
     for r in fulltext.iter() {
-        if !hits.iter().any(|(_, _, s)| s.id == r.session)
+        if !hit_ids.contains(r.session.as_str())
             && let Some(s) = search_index::search_session(host, &r.session).or(r.fallback.as_ref())
         {
+            hit_ids.insert(s.id.as_str());
             hits.push((0, host.session_active_ms(s), s));
         }
     }

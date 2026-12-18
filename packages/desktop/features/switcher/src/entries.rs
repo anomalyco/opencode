@@ -11,7 +11,7 @@ use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
 use rune::{Chord, Key, KeyEvent, Tx};
 
-use crate::{PaletteCommand, SwitcherHost, SwitcherMode, project_or_dir, quick_open, search_index, servers, session_index, shown};
+use crate::{PaletteCommand, Switcher, SwitcherHost, SwitcherMode, project_or_dir, quick_open, search_index, servers, session_index, shown};
 
 /// `ENTRY_LIMIT`: the empty query's commands, files and recent sessions; `DialogSessionSearch`'s
 /// recent sessions (`RECENT_LIMIT`); and a query's local session matches (`ENTRY_LIMIT * 10`).
@@ -86,11 +86,23 @@ struct MatchesStamp {
     loaded_hash: u64,
 }
 
+/// Cached structural hash of [`Switcher::loaded`], keyed on `(loaded_rev, len, ptr_addr)` so
+/// repeated `matches_stamp` calls skip re-hashing every loaded session while still invalidating on
+/// any in-crate revision bump or external `pub loaded` resize/reallocation.
+#[derive(Clone, Copy)]
+struct LoadedHash {
+    rev: u64,
+    len: usize,
+    ptr: usize,
+    hash: u64,
+}
+
 /// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
 /// eliminating duplicate ranking passes between `poll` and `view::dialog` on the same frame.
 #[derive(Default)]
 pub(crate) struct MatchesCache {
     stamp: Option<MatchesStamp>,
+    loaded_hash: Option<LoadedHash>,
     /// Up to 2 cached `(query, ranked_entries)` slots: active query plus any held `shown.held(q)`.
     matches: Vec<(String, Arc<[Entry]>)>,
     /// Last presented `(query, selection_anchor, entries)` after `Order::present`.
@@ -100,6 +112,7 @@ pub(crate) struct MatchesCache {
 impl MatchesCache {
     pub(crate) fn clear(&mut self) {
         self.stamp = None;
+        self.loaded_hash = None;
         self.matches.clear();
         self.matches.shrink_to_fit();
         self.presented = None;
@@ -114,6 +127,28 @@ impl MatchesCache {
     }
 }
 
+fn loaded_sessions_hash(sw: &Switcher) -> u64 {
+    let rev = sw.loaded_rev;
+    let len = sw.loaded.len();
+    let ptr = sw.loaded.as_ptr().addr();
+    let cached = sw.matches_cache.borrow().loaded_hash;
+    if let Some(entry) = cached
+        && entry.rev == rev
+        && entry.len == len
+        && entry.ptr == ptr
+    {
+        return entry.hash;
+    }
+    let mut lh = DefaultHasher::new();
+    len.hash(&mut lh);
+    for s in &sw.loaded {
+        (s.id.as_str(), s.updated, s.is_archived(), &*s.title, s.project.as_str(), &*s.directory).hash(&mut lh);
+    }
+    let hash = lh.finish();
+    sw.matches_cache.borrow_mut().loaded_hash = Some(LoadedHash { rev, len, ptr, hash });
+    hash
+}
+
 fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
     let host_rev = host.palette_data_rev()?;
     let sw = host.switcher();
@@ -121,11 +156,6 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
     sw.remotes.len().hash(&mut rh);
     for r in &sw.remotes {
         r.rev.hash(&mut rh);
-    }
-    let mut lh = DefaultHasher::new();
-    sw.loaded.len().hash(&mut lh);
-    for s in &sw.loaded {
-        (s.id.as_str(), s.updated, s.is_archived(), &*s.title, s.project.as_str(), &*s.directory).hash(&mut lh);
     }
     Some(MatchesStamp {
         mode: sw.mode,
@@ -138,7 +168,7 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
         loaded_rev: sw.loaded_rev,
         files_settled_rev: sw.files_settled_rev,
         remotes_hash: rh.finish(),
-        loaded_hash: lh.finish(),
+        loaded_hash: loaded_sessions_hash(sw),
     })
 }
 
