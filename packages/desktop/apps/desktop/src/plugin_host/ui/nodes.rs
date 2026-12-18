@@ -52,7 +52,9 @@ pub fn all() -> Vec<HostNode> {
 }
 
 /// Resolves the default non-keymap chord of the first entry with id `command` in `App::catalog()`
-/// without building, sorting, or evaluating flags for every command.
+/// without building, interning, sorting, or evaluating flags for the full catalog; only the
+/// matched keybind string (or a lower-`order` override of the same id) is parsed, which allocates
+/// a short chord `Vec` inside Rune.
 fn catalog_command_chord(app: &App, command: &str) -> Option<rune::Chord> {
     let mut best = app.kernel.commands.get(command).map(|entry| {
         let chord = if entry.bind_id.and_then(crate::keymap::Bind::by_id).is_some() {

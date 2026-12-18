@@ -238,6 +238,8 @@ impl DerefMut for Pickers {
     }
 }
 
+/// Formats `"{provider}:{id}"` on the stack without allocating when `<= 128` bytes; falls back
+/// to a heap `String` for keys exceeding 128 bytes.
 #[inline]
 fn with_model_key<R>(provider: &str, id: &str, f: impl FnOnce(&str) -> R) -> R {
     let len = provider.len() + 1 + id.len();
@@ -292,7 +294,9 @@ impl Pickers {
         }
     }
 
-    /// Resolves the effective effort variant matching [`PickerHost::with_inherited`] without cloning.
+    /// Resolves the effective effort variant matching [`PickerHost::with_inherited`] as a borrowed
+    /// slice (zero-allocation when `"{provider}:{id}"` is `<= 128` bytes; falls back to a heap
+    /// `String` via `with_model_key` for longer keys).
     pub fn resolve_variant_ref<'a>(
         &'a self,
         agent: &str,
@@ -467,7 +471,9 @@ impl Pickers {
         })
     }
 
-    /// Borrowed `(provider, id, variant)` form of [`Self::fallback_model`] with zero heap allocations.
+    /// Borrowed `(provider, id, variant)` form of [`Self::fallback_model`] (zero-allocation when
+    /// `"{provider}:{id}"` is `<= 128` bytes; falls back to a heap `String` via `with_model_key`
+    /// for longer keys).
     pub fn fallback_model_ref(&self) -> Option<(&str, &str, &str)> {
         fn pick(m: &Model) -> (&str, &str, &str) {
             (m.provider(), m.id(), "")
@@ -617,7 +623,9 @@ impl Pickers {
         self.prefs.speed(key).and_then(|sp| self.speed_model_key(key, Some(sp))).unwrap_or_else(|| key.to_owned())
     }
 
-    /// Borrowed `(provider, id)` form of [`Self::with_remembered_speed`] with zero heap allocations.
+    /// Borrowed `(provider, id)` form of [`Self::with_remembered_speed`] (zero-allocation when
+    /// `"{provider}:{id}"` is `<= 128` bytes; falls back to a heap `String` via `with_model_key`
+    /// for longer keys).
     pub fn remembered_speed_parts<'a>(&'a self, provider: &'a str, id: &'a str) -> (&'a str, &'a str) {
         let model = with_model_key(provider, id, |key| {
             if self.speed_of(key).is_some() {

@@ -314,7 +314,9 @@ pub(super) fn loading_commands_from_record(entries: &[Entry]) -> Vec<LoadingComm
 }
 
 /// Returns `(order, default_first_chord)` for the first recorded command matching `id` across
-/// currently `Life::Loading` plugins, matching [`extend_loading_commands`] without allocating.
+/// currently `Life::Loading` plugins, matching [`extend_loading_commands`] without building `Cmd`
+/// entries or interning strings; parsing the single matched keybind string still allocates a short
+/// chord `Vec` inside Rune.
 pub(crate) fn loading_command_chord(app: &App, id: &str) -> Option<(i64, Option<rune::Chord>)> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     for (plugin_id, queue) in &plugins.pending_wakes.queues {

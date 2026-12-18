@@ -275,7 +275,9 @@ impl PickerHost for App {
 
 impl App {
     /// Resolves the active composer selection `(agent, provider, id, variant)` matching
-    /// [`PickerHost::selection`] and its `Tracked` reads without allocating `String`s.
+    /// [`PickerHost::selection`] and its `Tracked` reads without cloning owned selection `String`s
+    /// (zero-allocation for `"{provider}:{id}"` keys `<= 128` bytes; longer keys fall back to a
+    /// heap `String` inside `opencode_pickers`).
     pub(crate) fn with_selection<R>(&self, f: impl FnOnce(&str, &str, &str, &str) -> R) -> R {
         let pk = self.pickers();
         let scope = match rune::Tracked::untracked(&self.route) {

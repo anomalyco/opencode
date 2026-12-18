@@ -17,7 +17,10 @@ use crate::plugin_host::{Half, LiveVm, Overlay, Plugin, SurfaceScope, commands, 
 /// Hashes every listed plugin's adopted VM and `$items` keys into `plugins.$vms`; when that moves,
 /// drops `$answers` entries whose VM or key went away. Evaluates to whether any plugin has `$items`.
 /// Skips scanning while both `contrib::epoch()` and `Tracked::version(&app.plugins)` are unchanged
-/// (`CONTRIB_EPOCH` starts at 1, so the default `(0, 0, 0)` always runs an initial scan).
+/// (`CONTRIB_EPOCH` starts at 1, so the default `(0, 0, 0)` always runs an initial scan). All live
+/// mutations to `plugins.list`, `life`, `adopted_vm`, or `contribs` advance at least one gate;
+/// `dispose_window_vm_impl` -> `Half::clear_stopped_vm` clears `adopted_vm`/`contribs` without
+/// bumping either gate and is teardown-only (window disposal).
 macro_rules! sync_answer_vms {
     ($app:expr, $plugins:expr, $items:ident, $vms:ident, $answers:ident, $key:pat, $k:ident) => {{
         let app = $app;
@@ -419,6 +422,8 @@ impl App {
     }
 }
 
+/// Formats `"plugin-pill-{session}-{key}"` on the stack without allocating when `<= 128` bytes,
+/// falling back to a single heap `String` for longer anchors.
 #[inline]
 fn with_pill_anchor<R>(session: &str, key: &str, f: impl FnOnce(&str) -> R) -> R {
     const HEAD: &str = "plugin-pill-";
