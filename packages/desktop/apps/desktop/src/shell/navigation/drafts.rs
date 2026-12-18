@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::NavigationSettings;
 use opencode_kit::servers::ServerKey;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::model::{ListView, NavDraft, SharedSlice, ViewInput};
 use crate::{App, Route};
@@ -273,20 +273,18 @@ pub(crate) fn draft_ids(s: &App) -> Vec<String> {
         .collect()
 }
 
-/// Collects only `ViewInput.drafts` (matching `source::collect_input`) without scanning sessions or
-/// parked server checkouts. Callers inside a tracked region must wrap this in `Paused::new()`.
-fn collect_drafts(s: &App, now: i64) -> Vec<NavDraft> {
+/// Collects `ViewInput.drafts` using `server_included` to filter draft tabs by server, preserving
+/// `Tracked` reads inside [`draft_ids`]. Callers inside a tracked region that do not want those
+/// subscriptions must wrap the call in `Paused::new()`.
+pub(super) fn collect_drafts_with(
+    s: &App,
+    now: i64,
+    mut server_included: impl FnMut(&ServerKey) -> bool,
+) -> Vec<NavDraft> {
     let ids = draft_ids(s);
     if ids.is_empty() {
         return Vec::new();
     }
-    let local_disabled = crate::servers::local_server_disabled();
-    let hidden_servers = crate::projects::home::hidden();
-    let visible_keys: FxHashSet<ServerKey> = if hidden_servers.is_empty() {
-        FxHashSet::default()
-    } else {
-        crate::servers::registry::visible(s).into_iter().map(|e| e.key()).collect()
-    };
     let mut draft_tabs: FxHashMap<&str, &crate::tabs::Tab> =
         FxHashMap::with_capacity_and_hasher(ids.len(), Default::default());
     for tab in rune::Tracked::untracked(&s.tabs).iter() {
@@ -299,10 +297,7 @@ fn collect_drafts(s: &App, now: i64) -> Vec<NavDraft> {
         let Some(&t) = draft_tabs.get(id.as_str()) else {
             continue;
         };
-        if (t.server.is_sidecar() && local_disabled)
-            || (hidden_servers.contains(&t.server) && !visible_keys.contains(&t.server))
-            || crate::servers::runtime::signed_out(&t.server)
-        {
+        if !server_included(&t.server) {
             continue;
         }
         // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
@@ -321,6 +316,15 @@ fn collect_drafts(s: &App, now: i64) -> Vec<NavDraft> {
         });
     }
     drafts
+}
+
+/// Collects only `ViewInput.drafts` (matching `source::collect_input`) without scanning sessions or
+/// parked server checkouts. Callers inside a tracked region must wrap this in `Paused::new()`.
+fn collect_drafts(s: &App, now: i64) -> Vec<NavDraft> {
+    let mut filter = None;
+    collect_drafts_with(s, now, |key| {
+        filter.get_or_insert_with(|| super::source::ServerFilter::new(s)).includes(key)
+    })
 }
 
 /// Refreshes only `ViewInput.drafts` and patches `ListView`'s `Drafts` section when only
