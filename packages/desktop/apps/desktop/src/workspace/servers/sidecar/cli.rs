@@ -45,6 +45,9 @@ pub(super) struct ResolvedCli {
     pub(super) staged_binary: Option<PathBuf>,
     /// True when resolved from a bundled binary or OPENCODE_DESKTOP_CLI_DEV.
     pub(super) bundled: bool,
+    /// The executable shipped with the app, set only when `command` runs a staged copy of it.
+    /// It starts the service when the staged copy cannot be spawned.
+    pub(super) bundled_binary: Option<PathBuf>,
 }
 
 /// Explicit state machine mirroring packages/desktop/src/main/service/desktop-cli-state.ts:
@@ -349,6 +352,7 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
             ],
             staged_binary: None,
             bundled: true,
+            bundled_binary: None,
         });
     }
 
@@ -364,16 +368,17 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
                         "opencode-rune: failed to stage bundled CLI ({err}); falling back to {}",
                         bundled.display()
                     );
-                    (bundled, None)
+                    (bundled.clone(), None)
                 }
                 Err(err) => return Err(err),
             }
         } else {
-            (bundled, None)
+            (bundled.clone(), None)
         };
         return Ok(ResolvedCli {
             version: Some(version),
             command: vec![binary.to_string_lossy().into_owned()],
+            bundled_binary: staged.is_some().then_some(bundled),
             staged_binary: staged,
             bundled: true,
         });
@@ -381,7 +386,7 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
 
     // 3. System-installed opencode CLI or official OpenCode Desktop's CLI.
     if let Some(command) = find_system_or_official_cli(env) {
-        return Ok(ResolvedCli { version: None, command, staged_binary: None, bundled: false });
+        return Ok(ResolvedCli { version: None, command, staged_binary: None, bundled: false, bundled_binary: None });
     }
 
     Err(ERR_CLI_NOT_FOUND.into())
