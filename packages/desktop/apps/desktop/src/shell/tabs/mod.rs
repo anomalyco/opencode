@@ -8,7 +8,7 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub mod badges;
 pub mod hints;
 pub(crate) mod navigation;
