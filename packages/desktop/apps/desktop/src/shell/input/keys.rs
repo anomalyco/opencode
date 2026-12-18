@@ -22,7 +22,9 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     crate::tab_hints::key_down(s, ev, tx);
     // A key before the after-frame turn still finds the dormant built-ins' shortcuts.
     crate::plugin_host::doze_owed(s);
-    crate::status_toast::hotkey(s, ev, tx);
+    if !yields_to_layout_text(ev, tx) {
+        crate::status_toast::hotkey(s, ev, tx);
+    }
     // A key from inside the side region (something there has the keyboard) wakes its tab's label.
     if s.kernel.slots.get(&crate::panels::SIDE).focus.is_quiet() && tx.focused().is_some() && !s.composer.focused {
         s.kernel.slots.get_mut(&crate::panels::SIDE).focus.wake_on_key();
@@ -155,7 +157,11 @@ fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panel
         || s.draft_location_key(ev, tx)
         || crate::shortcuts::run_window_accelerators(s, ev, tx)
         || s.shortcut_without_dictation(ev, tx)
-        || (s.pickers().open().is_none() && !s.settings_open() && s.has_composer() && s.picker_key(ev, tx))
+        || (!yields_to_layout_text(ev, tx)
+            && s.pickers().open().is_none()
+            && !s.settings_open()
+            && s.has_composer()
+            && s.picker_key(ev, tx))
 }
 
 /// Dispatches a shortcut invoked after the terminal leader key: overlays, panel/window shortcuts,
@@ -169,8 +175,40 @@ pub(crate) fn on_key_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> boo
 /// The window's commands that a focused field doesn't keep for itself, as Desktop matches its
 /// command keybinds on the document before the field (`command.tsx` `handleKeyDown`, capture):
 /// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
+/// Whether `ev` is an `Option` (macOS) or `AltGr` (non-macOS) chord producing a printable ASCII
+/// layout character inside a focused text field (for example `Option+2` -> `@` on Spanish macOS,
+/// `Option+5..9` -> `[`/`]`/`|`/`{`/`}` on German macOS, or `AltGr+2` -> `@` / `AltGr+8` -> `[` on
+/// Windows), distinct from the key's unmodified base character.
+///
+/// Mirrors `features/terminal-surface/src/input.rs`'s `layout_text` modifier rules while
+/// restricting to printable ASCII so US macOS `Option+1..9` (`¡™£¢∞§¶•ª`) and `Option+<letter>`
+/// shortcuts remain usable while typing.
+pub(crate) fn yields_to_layout_text(ev: &KeyEvent, tx: &Tx) -> bool {
+    if !tx.text_focused() {
+        return false;
+    }
+    let Key::Text(s) = &ev.key else { return false };
+    let m = ev.mods;
+    let ext = tx.key_modifier_state();
+    if m.logo || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    let layout_mod = if tx.key_platform() == rune::KeyPlatform::Mac {
+        m.alt && !m.ctrl && !m.cmd
+    } else {
+        ext.alt_graph() || (m.ctrl && m.alt)
+    };
+    if !layout_mod || s.is_empty() || !s.chars().all(|c| c.is_ascii_graphic()) {
+        return false;
+    }
+    !tx.key_base().is_some_and(|b| {
+        let mut chars = s.chars();
+        chars.next().is_some_and(|c| c.eq_ignore_ascii_case(&b)) && chars.next().is_none()
+    })
+}
+
 pub(crate) fn global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::shortcuts::run_global(s, ev, tx)
+    !yields_to_layout_text(ev, tx) && crate::shortcuts::run_global(s, ev, tx)
 }
 
 #[cfg(target_arch = "wasm32")]

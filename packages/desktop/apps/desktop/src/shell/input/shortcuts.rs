@@ -219,6 +219,42 @@ pub(crate) fn validate(commands: &opencode_kernel::CommandRegistry<App>) {
     }
 }
 
+/// Dispatches window, command, and plugin shortcuts from a focused input
+/// (`with_field_sequence = true`) or the window fallback (`false`). Yields to the focused text
+/// field when `ev` is an `Option` (macOS) or `AltGr` (non-macOS) chord producing a printable
+/// ASCII layout character, after giving any pending multi-stroke chord a chance to resolve.
+pub(crate) fn dispatch_shortcut(
+    s: &mut App,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    with_field_sequence: bool,
+) -> bool {
+    if with_field_sequence && crate::key_sequence::field_key(s, ev, tx) {
+        return true;
+    }
+    if crate::keys::yields_to_layout_text(ev, tx) {
+        return false;
+    }
+    if crate::settings::pages::shortcuts::run_bound(s, ev, tx)
+        || (with_field_sequence && crate::dictation::key(s, ev, tx))
+        || crate::background::key(s, ev, tx)
+        || crate::find::shortcut(s, ev, tx)
+        || crate::commands::key(s, ev, tx)
+        || crate::plugin_host::key(s, ev, tx)
+    {
+        return true;
+    }
+    if tx.focused().is_some() && Bind::PastePlain.matches_tx(ev, tx) {
+        tx.request_paste();
+        return true;
+    }
+    if let Some(forward) = crate::history::bracket(ev, tx) {
+        s.navigate(forward, tx);
+        return true;
+    }
+    run(s, ev, tx)
+}
+
 /// Dispatches non-macOS window menu accelerators (`Phase::WindowAccelerator`).
 pub(crate) fn run_window_accelerators(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(&entry) = TABLE.iter().find(|e| e.phase == Phase::WindowAccelerator && e.bind.matches_tx(ev, tx)) else {
