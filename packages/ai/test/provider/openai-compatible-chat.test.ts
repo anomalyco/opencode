@@ -306,11 +306,11 @@ describe("OpenAI-compatible Chat route", () => {
     Effect.gen(function* () {
       const longID = `call_${"a".repeat(48)}`
       const cases = [
-        { provider: "custom", model: "mistral-small", id: "toolu_01CBhTTz95qkd9LJMdC9sf8t", expected: "toolu01CB" },
-        { provider: "custom", model: "devstral-small", id: "abc", expected: "abc000000" },
-        { provider: "custom", model: "codestral-latest", id: "toolu_01CBhTTz95", expected: "toolu01CB" },
-        { provider: "custom", model: "pixtral-large", id: "toolu_01CBhTTz95", expected: "toolu01CB" },
-        { provider: "custom", model: "open-mixtral-8x22b", id: "toolu_01CBhTTz95", expected: "toolu01CB" },
+        { provider: "custom", model: "mistral-small", id: "toolu_01CBhTTz95qkd9LJMdC9sf8t", expected: "pk012tq32" },
+        { provider: "custom", model: "devstral-small", id: "abc", expected: "az0npegpl" },
+        { provider: "custom", model: "codestral-latest", id: "toolu_01CBhTTz95", expected: "gh1fz0tdn" },
+        { provider: "custom", model: "pixtral-large", id: "toolu_01CBhTTz95", expected: "gh1fz0tdn" },
+        { provider: "custom", model: "open-mixtral-8x22b", id: "toolu_01CBhTTz95", expected: "gh1fz0tdn" },
         { provider: "gateway", model: "anthropic/claude-sonnet-4", id: "call|item/+", expected: "call_item__" },
         { provider: "gateway", model: "openai/gpt-4o", id: longID, expected: longID.slice(0, 40) },
         { provider: "custom", model: "ordinary-model", id: "call|item/+", expected: "call|item/+" },
