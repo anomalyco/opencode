@@ -167,7 +167,10 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* execution.poke(sessionID)
   }, Effect.uninterruptible)
   const queueInbox = Effect.fn("Session.queueInbox")(
-    (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) => mutatePending(sessionID, inboxID, admission.queue),
+    (sessionID: SessionSchema.ID, inboxID: SessionMessage.ID) =>
+      mutatePending(sessionID, inboxID, admission.queue).pipe(
+        Effect.andThen(execution.queued?.(sessionID) ?? Effect.void),
+      ),
     Effect.uninterruptible,
   )
   const prompt = Effect.fn("Session.prompt")(

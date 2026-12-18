@@ -58,8 +58,12 @@ export interface Interface {
   /** Rechecks a held subagent report after blocking work settles or is cancelled. */
   readonly recheckSubagent?: (
     sessionID: SessionSchema.ID,
-    options?: { readonly poke?: boolean },
+    options?: { readonly restart?: boolean; readonly poke?: () => boolean },
   ) => Effect.Effect<void>
+  /** Clears a ringing doorbell when its scope has nothing drainable left. */
+  readonly silenceIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+  /** Widens an active steer-scoped execution after one of its items is demoted to queue. */
+  readonly queued?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
   /** Rechecks every held subagent report after blocking inbox work is cancelled. */
   readonly recheckSubagentReports?: () => Effect.Effect<void>
   /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
@@ -124,10 +128,11 @@ export const layer = Layer.effect(
       sessionID: SessionSchema.ID,
       force: boolean,
       live: () => boolean,
-      box: { scope: SessionInbox.Promotable },
+      box: { scope: SessionInbox.Promotable; taken: SessionInbox.Promotable | undefined },
     ) => ({
       commit: () =>
         Effect.gen(function* () {
+          box.taken = undefined
           if (!live()) {
             if (!force) return yield* Effect.fail(new Silenced())
             yield* store.claim(sessionID)
@@ -137,6 +142,7 @@ export const layer = Layer.effect(
           const taken = yield* SessionDoorbell.claimAndTake(db, sessionID, force)
           if (!force && taken === undefined) return yield* Effect.fail(new Silenced())
           box.scope = force || taken === undefined ? "input" : taken
+          box.taken = taken
         }),
     })
     // Clears a ringing doorbell when the inbox has nothing for it to drain, in one transaction so an
@@ -259,7 +265,10 @@ export const layer = Layer.effect(
           // Bind before the started publication yields to SQLite so a cancel arriving during
           // that window still matches this generation.
           const before = yield* jobs.currentGeneration(sessionID)
-          const box: { scope: SessionInbox.Promotable } = { scope: "input" }
+          const box: { scope: SessionInbox.Promotable; taken: SessionInbox.Promotable | undefined } = {
+            scope: "input",
+            taken: undefined,
+          }
           const event = yield* bus
             .publish(SessionEvent.Execution.Started, { sessionID }, claimOnCommit(sessionID, force, live, box))
             .pipe(Effect.catchTag("Silenced", () => Effect.succeed(undefined)))
@@ -269,9 +278,9 @@ export const layer = Layer.effect(
             startedSeq: event.durable.seq,
             boundGeneration: bound?.running ? bound.generation : undefined,
           })
-          return box.scope
+          return box.taken === undefined ? { scope: box.scope } : { scope: box.scope, taken: box.taken }
         }).pipe((effect) => logLifecycle(sessionID, effect)),
-      drain: (sessionID, force, promotable, continued) =>
+      drain: (sessionID, force, promotable, continued, taken) =>
         Effect.gen(function* () {
           const at: SessionRunner.Position = continued
             ? { _tag: "Continue", step: 1 }
@@ -288,7 +297,8 @@ export const layer = Layer.effect(
               .transaction(() =>
                 Effect.gen(function* () {
                   if (interruption(sessionID) !== undefined) return
-                  const after = yield* SessionInbox.boundary(db, sessionID, reach)
+                  const afterReach = continued && taken !== "input" ? ("control" as const) : reach
+                  const after = yield* SessionInbox.boundary(db, sessionID, afterReach)
                   if (SessionInbox.head(before)?.id !== SessionInbox.head(after)?.id && SessionInbox.drainable(after))
                     yield* SessionDoorbell.ring(db, sessionID, promotable)
                 }),
@@ -381,24 +391,38 @@ export const layer = Layer.effect(
       wake: coordinator.wake,
       poke: coordinator.poke,
       awaitIdle: coordinator.awaitIdle,
-      recheckSubagent: (sessionID, options) =>
-        subagentReport.recheck(sessionID, options).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.logWarning("Failed to recheck held subagent", { sessionID, cause }).pipe(Effect.asVoid),
-          ),
+      silenceIdle,
+      queued: (sessionID) =>
+        coordinator.scope(sessionID).pipe(
+          Effect.flatMap((scope) => {
+            if (scope !== "steer") return Effect.void
+            return db
+              .transaction(() => SessionDoorbell.ring(db, sessionID, "input"))
+              .pipe(Effect.orDie, Effect.andThen(coordinator.poke(sessionID)))
+          }),
         ),
+      recheckSubagent: (sessionID, options) =>
+        subagentReport
+          .recheck(sessionID, options)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logWarning("Failed to recheck held subagent", { sessionID, cause }).pipe(Effect.asVoid),
+            ),
+          ),
       recheckSubagentReports: () => subagentReport.recheckAll(),
       restoreHeldSubagent: (sessionID, afterSeq) => subagentReport.restoreHeld(sessionID, afterSeq),
       cancelIdleSubagent: (sessionID, stop, options) =>
-        subagentReport.cancelIdle(sessionID, stop, options.report).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.logWarning("Failed to cancel held subagent", { sessionID, cause }).pipe(Effect.asVoid),
+        subagentReport
+          .cancelIdle(sessionID, stop, options.report)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logWarning("Failed to cancel held subagent", { sessionID, cause }).pipe(Effect.asVoid),
+            ),
           ),
-        ),
     })
   }),
 )
@@ -434,5 +458,7 @@ export const noopLayer = Layer.succeed(
     poke: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     awaitIdle: () => Effect.void,
+    silenceIdle: () => Effect.succeed(false),
+    queued: () => Effect.void,
   }),
 )

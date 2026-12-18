@@ -14,6 +14,8 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly activeNonStopping: Effect.Effect<ReadonlySet<Key>>
   /** Checks ownership for one key, including cleanup and terminal settlement. */
   readonly isActive: (key: Key) => Effect.Effect<boolean>
+  /** The scope of an active non-stopping execution for the key, if any. */
+  readonly scope: (key: Key) => Effect.Effect<Promotable | undefined>
   /**
    * Starts an execution while idle, or joins the active execution and returns its exit.
    * `continued` starts it inside an interrupted turn instead of at fresh work.
@@ -57,7 +59,7 @@ export interface Doorbell<Key> {
  * quiet before the execution could take it (the busy period ends without draining or settling),
  * or nothing to let the coordinator take the doorbell itself.
  */
-export type Started = Promotable | "silenced" | void
+export type Started = Promotable | "silenced" | { readonly scope: Promotable; readonly taken?: Promotable } | void
 
 /**
  * One execution is a busy period for one key: one fiber that drains from the first wake until
@@ -73,6 +75,7 @@ type Execution<E, Reason> = {
   readonly claimed: Deferred.Deferred<boolean>
   owner?: Fiber.Fiber<void>
   scope: Promotable
+  taken: Promotable | undefined
   stopping: boolean
   interruptionReason?: Reason
   recheck: boolean
@@ -91,7 +94,13 @@ type Execution<E, Reason> = {
  * ```
  */
 export const make = <Key, E, Reason = never>(options: {
-  readonly drain: (key: Key, force: boolean, scope: Promotable, continued: boolean) => Effect.Effect<void, E>
+  readonly drain: (
+    key: Key,
+    force: boolean,
+    scope: Promotable,
+    continued: boolean,
+    taken: Promotable | undefined,
+  ) => Effect.Effect<void, E>
   /**
    * Runs once when a process-local busy period begins, before its first drain. An unforced start
    * must take the doorbell: return its scope, or `"silenced"` when it no longer rings. Once `live`
@@ -114,7 +123,11 @@ export const make = <Key, E, Reason = never>(options: {
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
+    let closed = false
     const fork = yield* FiberSet.makeRuntime<never, void, never>().pipe(withoutParentSpan)
+    // Registered after the fiber set so scope close flips this first (finalizers run LIFO), preventing a
+    // settling execution from starting a successor on a closing runtime.
+    yield* Effect.addFinalizer(() => Effect.sync(() => void (closed = true)))
     const memory = new Map<Key, Promotable>()
     const doorbell: Doorbell<Key> = options.doorbell ?? {
       // "input" subsumes "steer".
@@ -135,7 +148,7 @@ export const make = <Key, E, Reason = never>(options: {
       force: boolean,
       continued: boolean,
     ): Effect.Effect<void, E> =>
-      Effect.suspend(() => options.drain(key, force, execution.scope, continued)).pipe(
+      Effect.suspend(() => options.drain(key, force, execution.scope, continued, execution.taken)).pipe(
         Effect.andThen(
           Effect.suspend(() => {
             if (execution.stopping) return Effect.void
@@ -146,6 +159,7 @@ export const make = <Key, E, Reason = never>(options: {
                   // A doorbell taken just before a stop belongs to the stopped intent.
                   if (execution.stopping || next === undefined) return Effect.void
                   execution.scope = next
+                  execution.taken = next
                   // Trampoline so drains that complete synchronously cannot grow the stack.
                   return Effect.yieldNow.pipe(Effect.andThen(loop(key, execution, false, false)))
                 }),
@@ -156,12 +170,16 @@ export const make = <Key, E, Reason = never>(options: {
 
     const begin = (key: Key, execution: Execution<E, Reason>, force: boolean) =>
       (options.started?.(key, force, () => !execution.stopping) ?? Effect.succeed<Started>(undefined)).pipe(
-        Effect.flatMap((started): Effect.Effect<Promotable | undefined> => {
-          if (started === "silenced") return Effect.succeed(undefined)
-          if (started !== undefined) return Effect.succeed(started)
-          if (force) return Effect.succeed("input")
-          return doorbell.take(key, () => !execution.stopping)
-        }),
+        Effect.flatMap(
+          (started): Effect.Effect<{ readonly scope: Promotable; readonly taken?: Promotable } | undefined> => {
+            if (started === "silenced") return Effect.succeed(undefined)
+            if (started !== undefined) return Effect.succeed(typeof started === "string" ? { scope: started } : started)
+            if (force) return Effect.succeed({ scope: "input" as const })
+            return doorbell
+              .take(key, () => !execution.stopping)
+              .pipe(Effect.map((scope) => (scope === undefined ? undefined : { scope })))
+          },
+        ),
       )
 
     const start = (key: Key, force: boolean, continued = false) => {
@@ -169,9 +187,15 @@ export const make = <Key, E, Reason = never>(options: {
         done: Deferred.makeUnsafe<void, E>(),
         claimed: Deferred.makeUnsafe<boolean>(),
         scope: "input",
+        taken: undefined,
         stopping: false,
         recheck: false,
         interruptEpoch: 0,
+      }
+      if (closed) {
+        Deferred.doneUnsafe(execution.claimed, Exit.succeed(false))
+        Deferred.doneUnsafe(execution.done, Exit.void)
+        return execution
       }
       executions.set(key, execution)
       // The leading yield lets `owner` be assigned before the drain can settle, and keeps
@@ -184,11 +208,12 @@ export const make = <Key, E, Reason = never>(options: {
           Effect.yieldNow.pipe(
             Effect.andThen(
               begin(key, execution, force).pipe(
-                Effect.flatMap((scope) => {
-                  Deferred.doneUnsafe(execution.claimed, Exit.succeed(scope !== undefined))
+                Effect.flatMap((started) => {
+                  if (started !== undefined) execution.scope = started.scope
+                  Deferred.doneUnsafe(execution.claimed, Exit.succeed(started !== undefined))
                   // Silenced by an interrupt: let it land so waiters see the interrupt exit.
-                  if (scope === undefined) return execution.stopping ? restore(Effect.void) : Effect.void
-                  execution.scope = scope
+                  if (started === undefined) return execution.stopping ? restore(Effect.void) : Effect.void
+                  execution.taken = started.taken
                   return restore(loop(key, execution, force, continued)).pipe(
                     Effect.onExit((exit) =>
                       Effect.sync(() => {
@@ -211,22 +236,6 @@ export const make = <Key, E, Reason = never>(options: {
       return execution
     }
 
-    // Reads the doorbell until it is stable: a poke or interrupt that landed during the read
-    // may have changed what it holds.
-    const successor = (key: Key, execution: Execution<E, Reason>): Effect.Effect<Promotable | undefined> =>
-      Effect.suspend(() => {
-        const epoch = execution.interruptEpoch
-        execution.recheck = false
-        return doorbell.peek(key).pipe(
-          Effect.flatMap((next) => {
-            if (execution.interruptEpoch !== epoch) return successor(key, execution)
-            if (next !== undefined) return Effect.succeed(next)
-            if (execution.recheck) return successor(key, execution)
-            return Effect.succeed(undefined)
-          }),
-        )
-      })
-
     // A doorbell that survives the execution loop (rung after the loop decided to end, or
     // during failure or interruption cleanup) starts a fresh execution for the remaining work.
     // Teardown leaves the doorbell to the next process.
@@ -234,31 +243,62 @@ export const make = <Key, E, Reason = never>(options: {
       execution.owner = undefined
       Deferred.doneUnsafe(execution.claimed, Exit.succeed(true))
       const teardown = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) && !execution.stopping
-      // A failed drain may already have taken the work its doorbell rang for: with nothing left to
+      // A failed or defective drain may already have taken the work its doorbell rang for: with nothing left to
       // drain, a successor would only publish an empty turn over the failure.
-      const failed = Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)
-      const next = successor(key, execution).pipe(
-        Effect.flatMap((next) =>
-          next === undefined || !failed || options.silenceIdle === undefined
-            ? Effect.succeed(next)
-            : options
+      const failed = Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)
+      const check = (): Effect.Effect<Promotable | undefined> =>
+        Effect.suspend(() => {
+          const epoch = execution.interruptEpoch
+          execution.recheck = false
+          return doorbell.peek(key).pipe(
+            Effect.flatMap((next) => {
+              if (execution.interruptEpoch !== epoch) return check()
+              if (next === undefined && execution.recheck) return check()
+              if (next === undefined || !failed || options.silenceIdle === undefined) return Effect.succeed(next)
+              return options
                 .silenceIdle(key)
-                .pipe(Effect.flatMap((silenced) => (silenced ? successor(key, execution) : Effect.succeed(next)))),
-        ),
-      )
-      return (teardown ? Effect.succeed(undefined) : next).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError("Failed to check the doorbell after an execution", cause).pipe(Effect.as(undefined)),
-        ),
-        Effect.map((next) => {
-          if (next !== undefined) start(key, false)
-          else executions.delete(key)
-          Deferred.doneUnsafe(execution.done, exit)
-        }),
-      )
+                .pipe(Effect.flatMap((silenced) => (silenced ? check() : Effect.succeed(next))))
+            }),
+          )
+        })
+      const finish = (): Effect.Effect<void> =>
+        (teardown ? Effect.succeed(undefined as Promotable | undefined) : check()).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Failed to check the doorbell after an execution", cause).pipe(Effect.as(undefined)),
+          ),
+          Effect.flatMap((next) =>
+            Effect.flatMap(
+              Effect.sync(() => {
+                if (closed) return "closed" as const
+                // Fold the final recheck and map mutation into this synchronous callback so a poke
+                // cannot slip between deciding there is no successor and deleting the execution.
+                if (!teardown && execution.recheck) return "retry" as const
+                if (next !== undefined) start(key, false)
+                else executions.delete(key)
+                Deferred.doneUnsafe(execution.done, exit)
+                return "done" as const
+              }),
+              (result) =>
+                result === "retry"
+                  ? finish()
+                  : result === "closed"
+                    ? Effect.sync(() => {
+                        executions.delete(key)
+                        Deferred.doneUnsafe(execution.done, exit)
+                      })
+                    : Effect.void,
+            ),
+          ),
+        )
+      return finish()
     }
 
     const isActive = (key: Key) => Effect.sync(() => executions.has(key))
+    const scope = (key: Key) =>
+      Effect.sync(() => {
+        const execution = executions.get(key)
+        return execution && !execution.stopping ? execution.scope : undefined
+      })
 
     const run = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<void, E> =>
       Effect.suspend(() => {
@@ -272,11 +312,22 @@ export const make = <Key, E, Reason = never>(options: {
           // An execution that found its doorbell silenced never drains: run after it, unless an
           // interrupt silenced it, which stopped this joiner's run too.
           return Deferred.await(execution.claimed).pipe(
-            Effect.flatMap((claimed) =>
-              claimed || execution.stopping
-                ? Deferred.await(execution.done)
-                : Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions))),
-            ),
+            Effect.flatMap((claimed) => {
+              if (!claimed || execution.stopping) return Deferred.await(execution.done)
+              // A forced resume joining an active unforced steer execution widens the busy period
+              // so queued prompts are not left behind.
+              if (!runOptions?.continued && execution.owner !== undefined && execution.scope === "steer") {
+                return doorbell.ring(key, "input").pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      execution.recheck = true
+                    }),
+                  ),
+                  Effect.andThen(Deferred.await(execution.done)),
+                )
+              }
+              return Deferred.await(execution.done)
+            }),
           )
         }
         return Deferred.await(start(key, true, runOptions?.continued).done)
@@ -341,10 +392,7 @@ export const make = <Key, E, Reason = never>(options: {
     )
 
     const activeNonStopping = Effect.sync(
-      () =>
-        new Set(
-          [...executions.entries()].flatMap(([key, execution]) => (execution.stopping ? [] : [key])),
-        ),
+      () => new Set([...executions.entries()].flatMap(([key, execution]) => (execution.stopping ? [] : [key]))),
     )
 
     return {
@@ -352,6 +400,7 @@ export const make = <Key, E, Reason = never>(options: {
       draining,
       activeNonStopping,
       isActive,
+      scope,
       run,
       wake,
       poke,

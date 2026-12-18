@@ -118,7 +118,7 @@ export interface Interface {
    * own Job rows.
    */
   readonly abandonSubtrees: (input: {
-    readonly agentMarker: string
+    readonly marker?: string
     readonly keep?: ReadonlySet<Session.ID>
   }) => Effect.Effect<ReadonlyArray<Session.ID>>
   /**
@@ -359,7 +359,16 @@ const layer = Layer.effect(
         db
           .transaction(() =>
             Effect.gen(function* () {
-              const marker = `$.${input.agentMarker}.childID`
+              const markerPath = input.marker === undefined ? undefined : `$.${input.marker}.childID`
+              const structuredPath = input.marker === undefined ? undefined : `$.${input.marker}.structured`
+              const markerRoot =
+                markerPath === undefined || structuredPath === undefined
+                  ? sql``
+                  : sql`
+                      OR (
+                        (CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, ${markerPath}) END) = s.id
+                        AND (CASE WHEN json_valid(s.metadata) THEN json_type(s.metadata, ${structuredPath}) END) IN ('true', 'false')
+                      )`
               // One JSON parameter, so a large `keep` never meets SQLite's bind-variable limit.
               const keep = JSON.stringify([...(input.keep ?? [])])
               // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
@@ -368,12 +377,12 @@ const layer = Layer.effect(
               const tree = sql`
                 WITH RECURSIVE dead_tree(id) AS (
                   SELECT s.id FROM ${SessionTable} AS s
-                  WHERE s.id NOT IN (SELECT value FROM json_each(${keep}))
-                    AND ((s.parent_id IS NOT NULL AND s.parent_id NOT IN (SELECT id FROM ${SessionTable}))
-                      OR json_extract(s.metadata, ${marker}) = s.id)
+                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = s.id)
+                    AND ((s.parent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${SessionTable} AS p WHERE p.id = s.parent_id))
+                      ${markerRoot})
                   UNION
                   SELECT child.id FROM ${SessionTable} AS child JOIN dead_tree ON child.parent_id = dead_tree.id
-                  WHERE child.id NOT IN (SELECT value FROM json_each(${keep}))
+                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = child.id)
                 )
               `
               // Only Sessions with state to clear or reports owed to them count as abandoned: a
@@ -383,7 +392,8 @@ const layer = Layer.effect(
                 SELECT s.id FROM ${SessionTable} AS s
                 WHERE s.id IN (SELECT id FROM dead_tree)
                   AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell IS NOT NULL
-                    OR s.id IN (SELECT session_id FROM ${JobTable}))
+                    OR s.id IN (SELECT session_id FROM ${JobTable})
+                    OR s.id IN (SELECT child_session_id FROM ${JobTable}))
               `)
               yield* db.run(sql`
                 ${tree}

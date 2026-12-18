@@ -533,14 +533,11 @@ const layer = Layer.effect(
 
     const pending = (id: SessionMessage.ID) =>
       db
-        .select({ id: SessionInboxTable.id })
+        .select({ delivery: SessionInboxTable.delivery })
         .from(SessionInboxTable)
         .where(eq(SessionInboxTable.id, id))
         .get()
-        .pipe(
-          Effect.orDie,
-          Effect.map((row) => row !== undefined),
-        )
+        .pipe(Effect.orDie)
 
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
@@ -760,14 +757,23 @@ const layer = Layer.effect(
             const target = yield* promptTarget(record, run, action.to)
             // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
             const last = record.history.lastMessageID
-            if (!event && action.to.session && last && (yield* pending(last))) {
-              yield* SessionDoorbell.ring(db, target.id, "steer")
-              if (!target.revert) yield* execution.poke(target.id)
-              return yield* settle(record, run, {
-                ended: yield* Clock.currentTimeMillis,
-                updated: now,
-                note: { lastOutcome: "skipped" },
-              })
+            if (!event && action.to.session && last) {
+              const coalesced = yield* db.transaction(() =>
+                Effect.gen(function* () {
+                  const row = yield* pending(last)
+                  if (!row) return false
+                  yield* SessionDoorbell.ring(db, target.id, row.delivery === "queue" ? "input" : "steer")
+                  return true
+                }),
+              )
+              if (coalesced) {
+                if (!target.revert) yield* execution.poke(target.id)
+                return yield* settle(record, run, {
+                  ended: yield* Clock.currentTimeMillis,
+                  updated: now,
+                  note: { lastOutcome: "skipped" },
+                })
+              }
             }
             return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
           }

@@ -870,9 +870,9 @@ describe("SubagentReport under subagent_join", () => {
             readonly sessionID: SessionID
             readonly inboxID: SessionMessage.ID
           }) =>
-            inbox.cancel({ id: inboxID, sessionID }).pipe(
-              Effect.tap(() => execution.recheckSubagentReports?.() ?? Effect.void),
-            ),
+            inbox
+              .cancel({ id: inboxID, sessionID })
+              .pipe(Effect.tap(() => execution.recheckSubagentReports?.() ?? Effect.void)),
           interrupt: (id: SessionID) => execution.interrupt(id),
           wait: (id: SessionID) => execution.awaitIdle(id),
           active: execution.active,
@@ -905,45 +905,47 @@ describe("SubagentReport under subagent_join", () => {
     }),
   )
 
-  it.effect("a reused subagent's later report starts after the previous report's cursor and NO_TEXT is used when empty", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const jobs = yield* Job.Service
-      const parent = sessionID("ses_join_reuse_parent")
-      const child = sessionID("ses_join_reuse_child")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reused" })
+  it.effect(
+    "a reused subagent's later report starts after the previous report's cursor and NO_TEXT is used when empty",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const jobs = yield* Job.Service
+        const parent = sessionID("ses_join_reuse_parent")
+        const child = sessionID("ses_join_reuse_child")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reused" })
 
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, replies(database, child, "First answer", "Second answer"), {
-        join: true,
-      })
-      const execution = Context.get(context, SessionExecution.Service)
-      const stopTree = stopTreeFor(jobs, execution)
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const context = yield* buildExecution(scope, replies(database, child, "First answer", "Second answer"), {
+          join: true,
+        })
+        const execution = Context.get(context, SessionExecution.Service)
+        const stopTree = stopTreeFor(jobs, execution)
 
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
-      yield* execution.awaitIdle(child)
-      let reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(1)
-      expect(text(reports[0])).toContain("First answer")
+        yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
+        yield* execution.awaitIdle(child)
+        let reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(1)
+        expect(text(reports[0])).toContain("First answer")
 
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
-      yield* execution.awaitIdle(child)
-      reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(2)
-      expect(text(reports[1])).toContain("Second answer")
-      expect(text(reports[1])).not.toContain("First answer")
+        yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Reused"), { stopTree })
+        yield* execution.awaitIdle(child)
+        reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(2)
+        expect(text(reports[1])).toContain("Second answer")
+        expect(text(reports[1])).not.toContain("First answer")
 
-      // An empty run with a report marker still produces NO_TEXT.
-      const emptyChild = sessionID("ses_join_empty_child")
-      yield* seedSessions(database, [emptyChild], { parent_id: parent, agent: "explore", title: "Empty" })
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, emptyChild, "Empty"), { stopTree })
-      yield* execution.awaitIdle(emptyChild)
-      reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(3)
-      expect(text(reports[2])).toContain(SubagentCompletion.NO_TEXT)
-    }),
+        // An empty run with a report marker still produces NO_TEXT.
+        const emptyChild = sessionID("ses_join_empty_child")
+        yield* seedSessions(database, [emptyChild], { parent_id: parent, agent: "explore", title: "Empty" })
+        yield* SubagentJob.start(jobs, execution, recoveryFor(parent, emptyChild, "Empty"), { stopTree })
+        yield* execution.awaitIdle(emptyChild)
+        reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toHaveLength(3)
+        expect(text(reports[2])).toContain(SubagentCompletion.NO_TEXT)
+      }),
   )
 
   it.effect("unholds through prepare when a held subagent wakes after owned work completes", () =>
@@ -1265,7 +1267,12 @@ describe("SubagentReport under subagent_join", () => {
 
       // Shutdown clear drops in-memory held/period state; the persisted cursor stays on the job row.
       report.clear(child)
-      const afterClear = yield* database.db.select().from(JobTable).where(eq(JobTable.id, child)).all().pipe(Effect.orDie)
+      const afterClear = yield* database.db
+        .select()
+        .from(JobTable)
+        .where(eq(JobTable.id, child))
+        .all()
+        .pipe(Effect.orDie)
       expect((afterClear[0]?.recovery as { afterSeq?: number } | undefined)?.afterSeq).toBe(42)
       yield* jobs.cancel(shell.id, { quiet: true })
       yield* jobs.cancel(child, { quiet: true })
@@ -1372,7 +1379,10 @@ describe("SubagentReport under subagent_join", () => {
         pending: (id) => SessionBackground.pendingInbox(database.db, store, id),
       })
       yield* report.restoreHeld(child)
-      yield* report.recheck(child)
+      yield* report.recheckAll()
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBeUndefined()
+      expect(pokes).toEqual([])
+      yield* report.recheck(child, { restart: true })
       expect(yield* SessionDoorbell.peek(database.db, child)).toBe("input")
       expect(pokes).toEqual([child])
     }),
