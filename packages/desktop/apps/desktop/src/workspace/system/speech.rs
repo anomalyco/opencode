@@ -749,8 +749,10 @@ fn pending_reply(app: &mut App, tx: &mut Tx) {
             let done = opencode_i18n::t!("rune.a11y.done");
             l.queued.retain(|s| s.words != done);
             l.queued.push(Say { words: opencode_i18n::t!("rune.a11y.replied", reply = reply), how: LiveRegion::Polite });
+            l.awaiting_reply = None;
+        } else if let Some(p) = &mut l.awaiting_reply && p.session == session {
+            p.saw_delta_at = None;
         }
-        l.awaiting_reply = None;
     }
 }
 
