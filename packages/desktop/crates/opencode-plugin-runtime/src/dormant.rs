@@ -48,7 +48,7 @@ struct FileRef<'a> {
     plugins: &'a BTreeMap<String, Record>,
 }
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 4;
 
 /// Why a dormant plugin starts: its first use, the next turn after it was asked for, or idle time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +331,8 @@ macro_rules! kinds {
             dialogs: DialogSpec,
             popovers: PopoverSpec,
             mcp_tools: McpToolSpec,
+            windows: WindowSpec,
+            mention_providers: MentionProviderSpec,
         }
     };
 }

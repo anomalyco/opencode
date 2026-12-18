@@ -348,11 +348,21 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
-            .chain([
-                item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
-                Line::Sep,
-                item("delete", asks(opencode_i18n::t!("common.delete")), true),
-            ])
+            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
+            .chain({
+                let extras = (!t.id.is_empty()).then(|| host.session_row_menu_items(&t.id)).unwrap_or_default();
+                let mut rows = Vec::new();
+                if !extras.is_empty() {
+                    rows.push(Line::Sep);
+                    for (k, title, enabled, glyph) in extras {
+                        let mut it = popup::Item::new(format!("plugin:{k}"), title).enabled(enabled);
+                        if let Some(g) = glyph { it = it.icon(g); }
+                        rows.push(Line::Extra(it));
+                    }
+                }
+                rows
+            })
+            .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect()
         }
     }
@@ -461,6 +471,9 @@ pub fn on_dialog<H: SessionMenuHost + 'static>(e: El, t: Target) -> El {
 
 /// Runs the menu item `id` on `t`.
 pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
+    if let Some(item_key) = id.strip_prefix("plugin:") && host.run_session_row_menu_item(item_key, &t.id, tx) {
+        return;
+    }
     if copy::run(host, &t.server, &t.id, id, tx) {
         return;
     }

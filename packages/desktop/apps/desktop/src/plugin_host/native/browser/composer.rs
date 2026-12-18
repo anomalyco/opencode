@@ -399,6 +399,76 @@ impl binding::Service for ComposerServiceHost {
         self.vmx.half.require(spec::Capability::ServerWrite, "Composer.SendAttachment")?;
         self.mutate_attachment("Composer.SendAttachment", id, true, crate::quote::QuoteHost::can_send_comment, |id| Request::ComposerSendAttachment { id })
     }
+
+    fn is_empty(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(Dep::ComposerEmpty);
+        with_app("Composer.IsEmpty", |app| {
+            let empty_text = app.mention_wire().text.is_empty();
+            let no_attach = !app.composer_ext.attach.any();
+            let no_quote = !app.kernel.slots.get(&crate::quote::QUOTE).any();
+            Ok(empty_text && no_attach && no_quote)
+        })
+    }
+
+    fn agent(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        cx::read(Dep::ComposerAgent);
+        with_app("Composer.Agent", |app| {
+            use crate::pickers::PickerHost as _;
+            let a = app.selection().agent;
+            Ok((!a.is_empty()).then_some(a))
+        })
+    }
+
+    fn set_agent(&self, _ctx: &mut HostCtx<'_>, agent: String) -> JsResult<bool> {
+        let exists = with_app("Composer.SetAgent", |app| {
+            Ok(app.composer_ext.pickers.catalog.agents.iter().any(|a| a == &agent))
+        })?;
+        if !exists {
+            return Ok(false);
+        }
+        composer_later("Composer.SetAgent", move |s, tx| {
+            use crate::pickers::PickerHost as _;
+            tx.instant();
+            let scope = s.picker_scope();
+            let mut selection = s.selection();
+            selection.agent = agent;
+            commit_picker(s, scope, selection);
+        })?;
+        Ok(true)
+    }
+
+    fn selection(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>> {
+        cx::read(Dep::ComposerSelection);
+        with_app("Composer.Selection", |app| {
+            let (s, e) = app.composer.range();
+            let start = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, s) as i64;
+            let stop = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, e) as i64;
+            Ok(spec::EditorSelection { start, stop }.into())
+        })
+    }
+
+    fn set_selection(&self, _ctx: &mut HostCtx<'_>, anchor: i64, focus: i64) -> JsResult<bool> {
+        let a = usize::try_from(anchor.max(0)).unwrap_or(usize::MAX);
+        let b = usize::try_from(focus.max(0)).unwrap_or(usize::MAX);
+        composer_later("Composer.SetSelection", move |s, tx| {
+            let ba = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, a);
+            let bb = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, b);
+            if s.composer.anchor != ba || s.composer.focus != bb {
+                s.composer.set_selection(ba, bb);
+                tx.instant();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
+            }
+        })?;
+        Ok(true)
+    }
+
+    fn reveal_caret(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+        composer_later("Composer.RevealCaret", |s, tx| {
+            focus_composer(s, tx);
+            tx.focus("prompt", false);
+            tx.scroll_into_view("prompt");
+        })
+    }
 }
 
 /// The `Composer` service.

@@ -16,6 +16,7 @@ use rune_psychoscript::LogLevel;
 use super::super::sources;
 use crate::plugin_host::{Origin, Tier, console, tasks};
 
+#[derive(Clone)]
 pub(super) struct FetchedPackage {
     pub(super) entry: SidecarGuiEntry,
     pub(super) found: sources::Found,
@@ -26,6 +27,7 @@ pub(super) enum FetchOutcome {
         attempt: u64,
         sidecar_gen: u64,
         packages: Vec<FetchedPackage>,
+        incomplete: bool,
     },
     Unsupported {
         attempt: u64,
@@ -142,12 +144,13 @@ pub(super) fn require_home_dir() -> Option<String> {
 pub(super) fn spawn_fetch(
     server: opencode_kit::client::Server,
     home_dir: String,
+    project_dirs: Vec<String>,
     attempt: u64,
     sidecar_gen: u64,
     waker: Option<rune::Waker>,
 ) {
     tasks::run_async(async move {
-        let outcome = fetch_on_worker(&server, &home_dir, attempt, sidecar_gen).await;
+        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, attempt, sidecar_gen).await;
         push_outcome(outcome, waker.as_ref());
     });
 }
@@ -155,6 +158,7 @@ pub(super) fn spawn_fetch(
 async fn fetch_on_worker(
     server: &opencode_kit::client::Server,
     home_dir: &str,
+    project_dirs: &[String],
     attempt: u64,
     sidecar_gen: u64,
 ) -> FetchOutcome {
@@ -174,31 +178,66 @@ async fn fetch_on_worker(
             };
         }
     };
-    let mut candidates: Vec<(String, String)> = plugins
+    // Collect active GUI plugin candidates starting with `home_dir`, then explicit open local
+    // project roots (always scoped to an absolute directory, never `None`). Deduplicate by
+    // `server_id` first (home wins over duplicate) and by canonical `desc.directory` once fetched.
+    let mut candidates: Vec<(String, String, String)> = plugins
         .iter()
         .filter(|p| p.features.gui && matches!(p.state, PluginState::Active))
         .filter_map(|p| {
             let id = p.id.as_deref().filter(|s| !s.is_empty())?;
-            Some((id.to_owned(), format_provenance(p, id)))
+            Some((id.to_owned(), home_dir.to_owned(), format_provenance(p, id)))
         })
         .collect();
+    let mut incomplete = false;
+    for dir in project_dirs.into_iter().take(64) {
+        let list = match server.list_plugins(Some(dir.as_str())).await {
+            Ok(PluginEndpoint::Supported(list)) => list,
+            Ok(PluginEndpoint::Unsupported) => continue,
+            Err(_) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        for p in list.iter().filter(|p| p.features.gui && matches!(p.state, PluginState::Active)) {
+            let Some(id) = p.id.as_deref().filter(|s| !s.is_empty()) else { continue };
+            if candidates.iter().any(|(seen, _, _)| seen == id) {
+                continue;
+            }
+            candidates.push((
+                id.to_owned(),
+                dir.clone(),
+                format!("{} · project ({dir})", format_provenance(p, id)),
+            ));
+        }
+    }
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
     candidates.dedup_by(|a, b| a.0 == b.0);
 
+    let mut seen_dirs: BTreeSet<std::path::PathBuf> = BTreeSet::new();
     let mut packages = Vec::with_capacity(candidates.len());
-    for (server_id, provenance) in candidates {
-        match server.plugin_gui(Some(home_dir), &server_id).await {
+    for (server_id, scope_dir, provenance) in candidates {
+        let is_home = scope_dir == home_dir;
+        match server.plugin_gui(Some(scope_dir.as_str()), &server_id).await {
             Ok(PluginEndpoint::Unsupported) => {
-                return FetchOutcome::Unsupported {
-                    attempt,
-                    sidecar_gen,
-                };
+                if is_home {
+                    return FetchOutcome::Unsupported {
+                        attempt,
+                        sidecar_gen,
+                    };
+                }
+                continue;
             }
             Ok(PluginEndpoint::Supported(None)) => {
                 // 404 PluginNotFoundError: removed mid-flight or unsupported (e.g. legacy .cjs).
                 continue;
             }
             Ok(PluginEndpoint::Supported(Some(desc))) => {
+                let canon = std::fs::canonicalize(&desc.directory)
+                    .unwrap_or_else(|_| std::path::PathBuf::from(&desc.directory));
+                if !seen_dirs.insert(canon) {
+                    continue;
+                }
                 let found = read_package_folder(
                     &server_id,
                     &provenance,
@@ -229,6 +268,10 @@ async fn fetch_on_worker(
                 });
             }
             Err(err) => {
+                if !is_home {
+                    incomplete = true;
+                    continue;
+                }
                 return FetchOutcome::Failed {
                     attempt,
                     sidecar_gen,
@@ -241,6 +284,7 @@ async fn fetch_on_worker(
         attempt,
         sidecar_gen,
         packages,
+        incomplete,
     }
 }
 

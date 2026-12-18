@@ -291,6 +291,9 @@ impl App {
             }
             return;
         }
+        let sub_mode = match mode { SubmitMode::Default => "default", SubmitMode::Alternate => "alternate", SubmitMode::InPlace => "in-place", SubmitMode::QueueFirst => "queue-first" };
+        let sub_sid = self.active_session_id().map(str::to_owned);
+        let sub_dir = self.composer_directory();
         let command = self.slash_command(&wire.text);
         // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
         // prompts when no available model is selected so the composer stays intact and no empty
@@ -447,6 +450,7 @@ impl App {
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
+                crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -569,6 +573,7 @@ impl App {
                 sent
             }
         };
+        crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
         // A prompt sent while a stop settles runs next, so its Working shows.
         self.stops.forget(&id);
         crate::rewind::take_back::forget(self, &id);

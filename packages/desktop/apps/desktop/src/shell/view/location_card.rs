@@ -518,6 +518,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
             .separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
     }
 
+    menu = menu.tag(format!("session.location\0{sid}\0{dir}"));
     let project_id = project.as_ref().map(|p| p.id.clone());
     let root = project.as_ref().map(|p| p.directory.clone());
     popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| match picked {

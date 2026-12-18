@@ -343,6 +343,9 @@ fn items_inner(
                 .flatten()
         })
         .flatten();
+    if !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+        out.extend(crate::plugin_host::composer_toolbar_slots(s, p, s.layout.narrow.sm()));
+    }
     out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
     out
 }

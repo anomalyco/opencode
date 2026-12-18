@@ -2,7 +2,7 @@
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
 #![forbid(unsafe_code)]
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, clippy::too_many_arguments)]
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -29,6 +29,8 @@ pub const SIGNALS: &[&str] = &[];
 pub const KEY_COPY_TEXT: Key = Key::new("CopyText");
 pub const KEY_CLIPBOARD_IMAGE_ASYNC: Key = Key::new("ClipboardImageAsync");
 pub const HALVES_CLIPBOARD_IMAGE_ASYNC: &[spec::Half] = &[spec::Half::Window];
+pub const KEY_CLIPBOARD_TEXT_ASYNC: Key = Key::new("ClipboardTextAsync");
+pub const HALVES_CLIPBOARD_TEXT_ASYNC: &[spec::Half] = &[spec::Half::Window];
 pub const KEY_OPEN_EXTERNAL: Key = Key::new("OpenExternal");
 pub const KEY_REVEAL: Key = Key::new("Reveal");
 pub const KEY_NOW: Key = Key::new("Now");
@@ -43,6 +45,8 @@ pub trait Service: 'static {
     fn copy_text(&self, ctx: &mut HostCtx<'_>, text: String) -> JsResult<()>;
     /// Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null | undefined` when the clipboard has no image. Window half only.
     fn clipboard_image_async(&self, ctx: &mut HostCtx<'_>, done: TypedCompleter<Data>) -> JsResult<()>;
+    /// Reads plain text from the system clipboard (capped at 4 MiB), or `null | undefined` when empty. Window half only.
+    fn clipboard_text_async(&self, ctx: &mut HostCtx<'_>, done: TypedCompleter<Option<String>>) -> JsResult<()>;
     /// Opens a URL in the system's browser.
     fn open_external(&self, ctx: &mut HostCtx<'_>, url: String) -> JsResult<()>;
     /// Shows a path in the system's file manager.
@@ -73,31 +77,36 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         svc_1.clipboard_image_async(ctx, TypedCompleter::new(done))
     })?;
     let svc_2 = Rc::clone(&svc);
+    async_method(ctx, obj, KEY_CLIPBOARD_TEXT_ASYNC.as_str(), move |ctx, _args, done| {
+        check_method_half(SERVICE, KEY_CLIPBOARD_TEXT_ASYNC.as_str(), HALVES, HALVES_CLIPBOARD_TEXT_ASYNC, half)?;
+        svc_2.clipboard_text_async(ctx, TypedCompleter::new(done))
+    })?;
+    let svc_3 = Rc::clone(&svc);
     method(ctx, obj, KEY_OPEN_EXTERNAL.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc_2.open_external(ctx, p0)?.encode_val(ctx))
-    });
-    let svc_3 = Rc::clone(&svc);
-    method(ctx, obj, KEY_REVEAL.as_str(), move |ctx, args| {
-        let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc_3.reveal(ctx, p0)?.encode_val(ctx))
+        Ok(svc_3.open_external(ctx, p0)?.encode_val(ctx))
     });
     let svc_4 = Rc::clone(&svc);
-    method(ctx, obj, KEY_NOW.as_str(), move |ctx, _args| {
-        Ok(svc_4.now(ctx)?.encode_val(ctx))
+    method(ctx, obj, KEY_REVEAL.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_4.reveal(ctx, p0)?.encode_val(ctx))
     });
     let svc_5 = Rc::clone(&svc);
-    method(ctx, obj, KEY_UTC_OFFSET.as_str(), move |ctx, args| {
-        let p0 = arg_f64(args, 0)?;
-        Ok(svc_5.utc_offset(ctx, p0)?.encode_val(ctx))
+    method(ctx, obj, KEY_NOW.as_str(), move |ctx, _args| {
+        Ok(svc_5.now(ctx)?.encode_val(ctx))
     });
     let svc_6 = Rc::clone(&svc);
-    method(ctx, obj, KEY_FREE_PORT.as_str(), move |ctx, _args| {
-        Ok(svc_6.free_port(ctx)?.encode_val(ctx))
+    method(ctx, obj, KEY_UTC_OFFSET.as_str(), move |ctx, args| {
+        let p0 = arg_f64(args, 0)?;
+        Ok(svc_6.utc_offset(ctx, p0)?.encode_val(ctx))
     });
     let svc_7 = Rc::clone(&svc);
+    method(ctx, obj, KEY_FREE_PORT.as_str(), move |ctx, _args| {
+        Ok(svc_7.free_port(ctx)?.encode_val(ctx))
+    });
+    let svc_8 = Rc::clone(&svc);
     method(ctx, obj, KEY_RANDOM_ID.as_str(), move |ctx, _args| {
-        Ok(svc_7.random_id(ctx)?.into_val(ctx))
+        Ok(svc_8.random_id(ctx)?.into_val(ctx))
     });
     method(ctx, obj, KEY_OPEN_PATH.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;

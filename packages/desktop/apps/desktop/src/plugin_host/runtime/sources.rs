@@ -265,6 +265,42 @@ pub fn builtin_by_id(id: &str) -> Option<Found> {
 /// The plugins in folders, highest tier first: `--plugin-dir`, then the overrides, then the
 /// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
 /// off the app's thread.
+/// Ordered plugin scan roots from highest priority to lowest (deduplicated by canonical path).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
+    {
+        let mut tiers = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut push = |tier: Tier, dir: PathBuf| {
+            let key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            if seen.insert((tier, key)) {
+                tiers.push((tier, dir));
+            }
+        };
+        if let Some(dir) = crate::arg("--plugin-dir") {
+            push(Tier::Dev, PathBuf::from(dir));
+        }
+        if let Some(config) = crate::dirs::config() {
+            push(Tier::Override, config.join("plugins-override"));
+        }
+        if let Some(data) = crate::dirs::data() {
+            push(Tier::User, data.join("plugins"));
+            if let Some(parent) = data.parent() {
+                push(Tier::User, parent.join("rune-opencode").join("plugins"));
+            }
+        }
+        if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            push(Tier::User, PathBuf::from(cfg_dir).join("plugins"));
+        } else {
+            let home = crate::dirs::home();
+            if !home.is_empty() {
+                push(Tier::User, PathBuf::from(home).join(".config").join("opencode").join("plugins"));
+            }
+        }
+        tiers
+    }
+}
+
 pub fn folders() -> Vec<Found> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -272,19 +308,26 @@ pub fn folders() -> Vec<Found> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut tiers = Vec::new();
-        if let Some(dir) = crate::arg("--plugin-dir") {
-            tiers.push((Tier::Dev, PathBuf::from(dir)));
-        }
-        if let Some(config) = crate::dirs::config() {
-            tiers.push((Tier::Override, config.join("plugins-override")));
-        }
-        if let Some(data) = crate::dirs::data() {
-            tiers.push((Tier::User, data.join("plugins")));
-        }
-        let mut found: Vec<Found> = tiers.iter().flat_map(|(tier, dir)| opencode_plugin_runtime::sources::scan(*tier, dir)).collect();
-        for f in found.iter_mut().filter(|f| f.tier.needs_trust()) {
-            f.hash = Some(f.origin.content_hash());
+        let tiers = scan_roots();
+        let mut seen_dirs = std::collections::BTreeSet::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for (tier, root) in tiers {
+            for mut item in opencode_plugin_runtime::sources::scan(tier, &root) {
+                if let Some(dir) = item.origin.dir() {
+                    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                    if !seen_dirs.insert((tier, canon)) {
+                        continue;
+                    }
+                }
+                if !seen_ids.insert(item.manifest.id.clone()) {
+                    continue;
+                }
+                if item.tier.needs_trust() {
+                    item.hash = Some(item.origin.content_hash());
+                }
+                found.push(item);
+            }
         }
         found
     }
@@ -334,14 +377,40 @@ pub fn signals(id: &str) -> &'static [&'static str] {
 /// What a built-in's record (`dormant`) is keyed by: the hash of the files this build carries for
 /// it, or (a debug build, which runs them from the repository) of the files as read. None for a
 /// plugin that isn't built in: those start as they always have.
+/// Whether `tier` participates in cached zero-wake `DormantStore` snapshots (`Tier::Dev` stays live).
+#[inline]
+pub fn supports_dormancy(tier: Tier) -> bool {
+    tier == Tier::Bundled
+}
+
+fn cached_dir_hash(files: &std::sync::Arc<[(String, String)]>) -> String {
+    use std::cell::RefCell;
+    use std::sync::Weak;
+    thread_local! {
+        static CACHE: RefCell<Vec<(Weak<[(String, String)]>, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    let needle = std::sync::Arc::as_ptr(files);
+    CACHE.with_borrow_mut(|entries| {
+        if let Some((_, digest)) = entries.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), needle) && w.strong_count() > 0) {
+            return digest.clone();
+        }
+        entries.retain(|(w, _)| w.strong_count() > 0);
+        let digest = content_hash(files);
+        entries.push((std::sync::Arc::downgrade(files), digest.clone()));
+        digest
+    })
+}
+
 pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
+    if !supports_dormancy(tier) {
+        return None;
+    }
     let base = match origin {
         #[cfg(not(disk_builtins))]
         Origin::Embedded { .. } => embedded::HASHES.iter().find(|(p, _)| *p == id).map(|(_, h)| (*h).to_owned()),
         #[cfg(disk_builtins)]
         Origin::Embedded { .. } => None,
-        Origin::Dir { files, .. } if tier == Tier::Bundled => Some(content_hash(files)),
-        Origin::Dir { .. } => None,
+        Origin::Dir { files, .. } => Some(cached_dir_hash(files)),
     }?;
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that
     // adds or removes the engine source invalidates its dormant contribution record.

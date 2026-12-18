@@ -13,6 +13,89 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `RenameFileOptions` (zero dynamic key interning).
+pub mod rename_file_options {
+    use opencode_plugin_spec as spec;
+    use rune_psychoscript::bridge::{HostCtx, Key, Val};
+    use rune_psychoscript::{JsError, JsResult};
+    pub const KEY_OVERWRITE: Key = Key::new("overwrite");
+
+    /// Reads `RenameFileOptions` directly from a JS object using static keys.
+    #[allow(clippy::field_reassign_with_default)]
+    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::RenameFileOptions> {
+        if !ctx.is_object(obj) {
+            return Err(JsError::runtime("RenameFileOptions: expected object"));
+        }
+        let mut out = spec::RenameFileOptions::default();
+        out.overwrite = ctx.obj_get(obj, KEY_OVERWRITE).and_then(Val::as_bool);
+        Ok(out)
+    }
+}
+
+/// Static property keys for `RouteInfo` (zero dynamic key interning).
+pub mod route_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_KIND: Key = Key::new("kind");
+    pub const KEY_SERVER: Key = Key::new("server");
+    pub const KEY_SESSION_ID: Key = Key::new("sessionId");
+    pub const KEY_DIRECTORY: Key = Key::new("directory");
+    pub const KEY_SETTINGS_PAGE: Key = Key::new("settingsPage");
+}
+
+impl EncodeVal for spec::RouteInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_kind = self.kind.encode_val(ctx);
+        let v_server = self.server.map(|v| v.encode_val(ctx));
+        let v_session_id = self.session_id.map(|v| v.encode_val(ctx));
+        let v_directory = self.directory.map(|v| v.encode_val(ctx));
+        let v_settings_page = self.settings_page.map(|v| v.encode_val(ctx));
+        record(ctx, 5, |out| {
+            out.key_val(route_info::KEY_KIND, v_kind);
+            if let Some(v) = v_server { out.key_val(route_info::KEY_SERVER, v); }
+            if let Some(v) = v_session_id { out.key_val(route_info::KEY_SESSION_ID, v); }
+            if let Some(v) = v_directory { out.key_val(route_info::KEY_DIRECTORY, v); }
+            if let Some(v) = v_settings_page { out.key_val(route_info::KEY_SETTINGS_PAGE, v); }
+        })
+    }
+}
+
+/// Static property keys for `SaveResult` (zero dynamic key interning).
+pub mod save_result {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_PATH: Key = Key::new("path");
+    pub const KEY_ERROR: Key = Key::new("error");
+}
+
+impl EncodeData for spec::SaveResult {
+    fn encode_data(self) -> Data {
+        let mut out = BTreeMap::new();
+        if let Some(v) = self.path { out.insert(save_result::KEY_PATH.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.error { out.insert(save_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
+        Data::Map(out)
+    }
+}
+
+/// Static property keys for `ServerEndpointInfo` (zero dynamic key interning).
+pub mod server_endpoint_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_KEY: Key = Key::new("key");
+    pub const KEY_URL: Key = Key::new("url");
+    pub const KEY_SAME_MACHINE: Key = Key::new("sameMachine");
+}
+
+impl EncodeVal for spec::ServerEndpointInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_key = self.key.encode_val(ctx);
+        let v_url = self.url.encode_val(ctx);
+        let v_same_machine = self.same_machine.encode_val(ctx);
+        record(ctx, 3, |out| {
+            out.key_val(server_endpoint_info::KEY_KEY, v_key);
+            out.key_val(server_endpoint_info::KEY_URL, v_url);
+            out.key_val(server_endpoint_info::KEY_SAME_MACHINE, v_same_machine);
+        })
+    }
+}
+
 /// Static property keys for `ServerHealth` (zero dynamic key interning).
 pub mod server_health {
     use rune_psychoscript::bridge::Key;
@@ -348,81 +431,5 @@ impl EncodeData for spec::TerminalOpened {
         if let Some(v) = self.id { out.insert(terminal_opened::KEY_ID.as_str().to_owned(), v.encode_data()); }
         out.insert(terminal_opened::KEY_PLACEMENT.as_str().to_owned(), self.placement.encode_data());
         Data::Map(out)
-    }
-}
-
-/// Static property keys for `ThemeInfo` (zero dynamic key interning).
-pub mod theme_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_ID: Key = Key::new("id");
-    pub const KEY_NAME: Key = Key::new("name");
-    pub const KEY_SCHEME: Key = Key::new("scheme");
-}
-
-impl EncodeVal for spec::ThemeInfo {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_name = self.name.encode_val(ctx);
-        let v_scheme = self.scheme.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(theme_info::KEY_ID, v_id);
-            out.key_val(theme_info::KEY_NAME, v_name);
-            out.key_val(theme_info::KEY_SCHEME, v_scheme);
-        })
-    }
-}
-
-/// Static property keys for `ToastAction` (zero dynamic key interning).
-pub mod toast_action {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_LABEL: Key = Key::new("label");
-    pub const KEY_REVEAL_PATH: Key = Key::new("revealPath");
-    pub const KEY_OPEN_URL: Key = Key::new("openUrl");
-    pub const KEY_RUN: Key = Key::new("run");
-    pub const KEY_VARIANT: Key = Key::new("variant");
-}
-
-/// Static property keys for `ToastSpec` (zero dynamic key interning).
-pub mod toast_spec {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_TITLE: Key = Key::new("title");
-    pub const KEY_DESCRIPTION: Key = Key::new("description");
-    pub const KEY_VARIANT: Key = Key::new("variant");
-    pub const KEY_ICON: Key = Key::new("icon");
-    pub const KEY_DURATION: Key = Key::new("duration");
-    pub const KEY_PERSISTENT: Key = Key::new("persistent");
-    pub const KEY_ACTIONS: Key = Key::new("actions");
-}
-
-/// Static property keys for `TurnSummary` (zero dynamic key interning).
-pub mod turn_summary {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_ID: Key = Key::new("id");
-    pub const KEY_MESSAGE_ID: Key = Key::new("messageId");
-    pub const KEY_ROLE: Key = Key::new("role");
-    pub const KEY_TEXT: Key = Key::new("text");
-    pub const KEY_TIMESTAMP: Key = Key::new("timestamp");
-    pub const KEY_STEPS: Key = Key::new("steps");
-    pub const KEY_COMPLETED: Key = Key::new("completed");
-}
-
-impl EncodeVal for spec::TurnSummary {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_id = self.id.encode_val(ctx);
-        let v_message_id = self.message_id.encode_val(ctx);
-        let v_role = self.role.encode_val(ctx);
-        let v_text = self.text.encode_val(ctx);
-        let v_timestamp = self.timestamp.encode_val(ctx);
-        let v_steps = self.steps.encode_val(ctx);
-        let v_completed = self.completed.encode_val(ctx);
-        record(ctx, 7, |out| {
-            out.key_val(turn_summary::KEY_ID, v_id);
-            out.key_val(turn_summary::KEY_MESSAGE_ID, v_message_id);
-            out.key_val(turn_summary::KEY_ROLE, v_role);
-            out.key_val(turn_summary::KEY_TEXT, v_text);
-            out.key_val(turn_summary::KEY_TIMESTAMP, v_timestamp);
-            out.key_val(turn_summary::KEY_STEPS, v_steps);
-            out.key_val(turn_summary::KEY_COMPLETED, v_completed);
-        })
     }
 }

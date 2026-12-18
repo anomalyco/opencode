@@ -182,7 +182,13 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     session_view::style::set_safe_area(safe);
     opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
     opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
-    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
+    let reserve_row = crate::plugin_host::ui::slots::pills::has_persistent_titlebar_items(s);
+    set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0, reserve_row);
+    if crate::plugin_host::has_running_slot(s, opencode_plugin_spec::SlotName::WindowTop)
+        && let Some([_, h]) = cx.layout_size("plugin-window-top")
+    {
+        chrome::set_top_slot_h(h.round().max(0.0));
+    }
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
     session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
@@ -465,7 +471,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let mac_rtl_lights =
         cfg!(target_os = "macos") && rtl && chrome().sidebar_header() && chrome().lights_end > 0.0;
     let win_bottom_caption = chrome().bottom && chrome().caption_w > 0.0 && !rtl;
-    let right_top = if mac_rtl_lights { TITLEBAR_H } else if win_bottom_caption { chrome().row_h + 1.0 } else { chrome().top() };
+    let right_top = if mac_rtl_lights { TITLEBAR_H + chrome().top_slot_h } else if win_bottom_caption { chrome().row_h + 1.0 + chrome().top_slot_h } else { chrome().top() };
     let (bottom, right) = resolve_window_slots(s, p, cx, true, right_top, chrome().foot(), 0.0);
     // On a phone the shell's surfaces run under the side and bottom insets to the screen's edge
     // and keep their content clear of them, as the window's colour does under the status bar.
@@ -645,12 +651,35 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         // edges so LTR right-edge and RTL mirrored left-edge controls are never overlapped.
         .child({
             let (left, right) = chrome().physical_chrome_insets();
-            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().top()).window_drag().unmirrored()
+            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().chrome_top()).window_drag().unmirrored()
         })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)
-        .child(el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root))
+        .child(crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Content, el().key("window-main").grow(1.0).shrink().min_w(0.0).h_full().child(root)))
         .children(right.elements);
+    let top_slot = window_slots::resolve_window_top(s, p, cx, true);
+    if !top_slot.elements.is_empty() {
+        let ch = chrome();
+        let at_window_top = ch.bottom || ch.row_h <= 0.0;
+        let top_y = if at_window_top { 0.0 } else { ch.row_h };
+        let (mut left_excl, mut right_excl) = if at_window_top { ch.physical_chrome_insets() } else { (0.0, 0.0) };
+        if at_window_top && ch.sidebar_header() && !ch.bottom {
+            let toggle_w = 36.0;
+            if ui_direction() == rune::Direction::Rtl {
+                right_excl += toggle_w;
+            } else {
+                left_excl += toggle_w;
+            }
+        }
+        body = body.child(
+            col()
+                .key("plugin-window-top-pin")
+                .pin(Some(left_excl), Some(top_y), Some(right_excl), None)
+                .unmirrored()
+                .no_window_drag()
+                .children(top_slot.elements),
+        );
+    }
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
@@ -658,6 +687,8 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
     let window = crate::dropzone::screen(window, covered);
     let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
+    crate::plugin_host::services::shaders::sync_statuses(s, cx);
+    let window = crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Window, window);
     // The web app's `#root` is `p-px` (`packages/app/index.html`; Desktop's renderer isn't): the
     // whole shell sits 1 pt in from the page's edges, and the panels' shadows end there, as `<main>`'s
     // overflow clips them. Sheets and menus, fixed to the page, don't.

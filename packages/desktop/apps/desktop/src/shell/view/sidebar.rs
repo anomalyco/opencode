@@ -200,6 +200,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         lv.inner_w.snap(surface);
         inner = inner.live_width(&lv.inner_w);
     }
+    let inner = crate::plugin_host::services::shaders::apply(s, opencode_plugin_spec::ShaderTarget::Sidebar, inner);
     if peek_shown {
         // Over the panel, which comes after it; the aside's clip would hide it.
         aside.child(inner.raise())

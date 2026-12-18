@@ -201,7 +201,15 @@ impl opencode_ui::popup::PopupHost for App {
     }
 
     fn menu_footer(&self, p: &Pal, menu: &Menu) -> Vec<El> {
-        let Some(rest) = menu.tag_str().and_then(|t| t.strip_prefix("session.message\0")) else {
+        let Some(tag) = menu.tag_str() else {
+            return Vec::new();
+        };
+        if let Some(rest) = tag.strip_prefix("session.location\0")
+            && let Some((session, dir)) = rest.split_once('\0')
+        {
+            return crate::plugin_host::location_menu_slots(self, p, session, dir);
+        }
+        let Some(rest) = tag.strip_prefix("session.message\0") else {
             return Vec::new();
         };
         let Some((session, message)) = rest.split_once('\0') else {

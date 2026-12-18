@@ -61,7 +61,7 @@ pub(super) fn attach_server_asyncs(
 ) -> JsResult<()> {
     let half = vmx.half.clone();
     let app_half = half.kind == Kind::App;
-    let is_builtin_goal = !app_half && half.is_builtin("goal");
+    let is_builtin_goal = !app_half && half.is_builtin_or_override("goal");
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
         request(ctx, args, done, &half, app_half, is_builtin_goal)
     })
@@ -260,7 +260,9 @@ pub(super) fn rpc_spec(
     done: TypedCompleter<spec::ServerResponse>,
     app_half: bool,
 ) -> JsResult<()> {
-    half.require(spec::Capability::ServerWrite, "Server.RpcAsync")?;
+    if !half.allows(spec::Capability::ServerRpc) && !half.allows(spec::Capability::ServerWrite) {
+        half.require(spec::Capability::ServerRpc, "Server.RpcAsync")?;
+    }
     let (rpc_id, method) = (rpc_id.trim(), method.trim());
     if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
         done.resolve(spec::ServerResponse {

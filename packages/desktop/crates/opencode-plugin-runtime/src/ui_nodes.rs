@@ -9,10 +9,14 @@ use std::rc::Rc;
 use opencode_plugin_spec::NodeKind;
 use opencode_ui::palette::{Pal, kit, pal, token};
 use opencode_ui::{keymap, odometer, widgets};
-use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, Spring, TextStyle, col, el, icon as rune_icon, row, text};
+use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, TextStyle, col, el, icon as rune_icon, row, text};
 use rune_kit::{ButtonSkin, ButtonVariant, Loader};
 use rune_psychoscript::{Data, HostNode, NodeArgs};
 
+mod controls;
+mod data_display;
+
+use self::data_display::badge_widget;
 use crate::icons;
 
 struct RenderCtx {
@@ -109,11 +113,17 @@ pub fn base_nodes<S: 'static>(
         node("iconButton", move |a| icon_button(a, command_chord)),
         node("radio", radio),
         node("checkbox", checkbox),
-        node("badge", |a| Ok(badge_widget(&kit(&p(a)), a.string("text").unwrap_or_default()))),
+        node("badge", data_display::badge),
         node("loader", |a| Ok(Loader::new().size(a.number("size").unwrap_or(16.0) as f32).build(&kit(&p(a))))),
         node("serverIndicator", server_indicator),
         node("progressCircle", progress_circle),
-        node("segmented", segmented),
+        node("progressBar", data_display::progress_bar),
+        node("segmented", controls::segmented),
+        node("tabs", controls::tabs),
+        node("collapsible", controls::collapsible::<S>),
+        node("slider", controls::slider::<S>),
+        node("table", data_display::table),
+        node("tree", data_display::tree),
     ]
 }
 
@@ -220,6 +230,27 @@ fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
     if a.flag("focusGroup") {
         out = out.focus_group();
     }
+    if let Some(top) = a.number("stickyTop").filter(|n| n.is_finite()) {
+        if a.get("bg").is_none() {
+            out = out.fill(p(a).bg_base);
+        }
+        out = out.sticky_top(top as f32);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(on_drop) = a.press_later("onFileDrop") {
+        out = out.on_drop_files(move |s: &mut S, files: &[std::path::PathBuf], tx: &mut rune::Tx| {
+            let paths = files
+                .iter()
+                .map(|p| Data::String(p.to_string_lossy().into_owned()))
+                .collect();
+            let (x, y) = tx.drop_point().map_or((0.0, 0.0), |pt| (f64::from(pt.x), f64::from(pt.y)));
+            on_drop.run(
+                s,
+                tx,
+                vec![("paths", Data::List(paths)), ("x", Data::Number(x)), ("y", Data::Number(y))],
+            );
+        });
+    }
     out = key_handler::<S>(a, out);
     Ok(focus(a, out))
 }
@@ -295,7 +326,14 @@ fn icon(a: &mut NodeArgs) -> Result<El, String> {
         Some("accent") => pal.v2.icon_accent,
         _ => pal.icon,
     });
-    Ok(rune_icon(named_icon(&name), size).color(color))
+    let mut el = rune_icon(named_icon(&name), size).color(color);
+    if a.flag("spin") {
+        let spec = rune::LoopSpec::rotation(0.9)
+            .fps(rune::AnimRate::DEFAULT_ICON_FPS)
+            .essential(a.flag("essential"));
+        el = el.looping(spec);
+    }
+    Ok(el)
 }
 
 /// A number whose changed digits roll (`opencode_ui::odometer`), or plain text.
@@ -466,19 +504,6 @@ static CHECKBOX_DASH: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M12.75 8H3.25" stroke="currentColor" stroke-linejoin="round" stroke-width="1"/>"#,
 };
-
-/// Desktop's compact `Badge` (`data-display/badge/badge.css:1-23`): a 16 pt tag, 4 in, radius 2,
-/// on `bg-layer-02` with a 0.5 hairline, its label 11/530 muted with tabular figures. With no
-/// room it gives way and its label is cut short (`min-w-0 shrink` over a `truncate` label,
-/// `site-chooser.tsx:366-368`).
-fn badge_widget(k: &rune_kit::Kit, label: &str) -> El {
-    let c = &k.c;
-    // CSS's 0.5 px border takes a device pixel of layout (`opencode_ui::widgets::badge`).
-    row()
-        .key("badge").center().h(16.0).px(4.0).radius(2.0).fill(c.layer_02).border(0.5, c.border_base)
-        .border_layout().shrink().min_w(0.0)
-        .child(text(label.to_owned()).font(TextStyle::new(11.0, 530.0).lh(11.0).tracking(0.05).features("\"tnum\"")).color(c.text_muted).truncate().shrink().min_w(0.0))
-}
 
 fn toggle_control(k: &rune_kit::Kit, radius: f32, base: Color, active: bool, disabled: bool) -> El {
     let c = &k.c;
@@ -695,29 +720,4 @@ pub fn ring_icons(view: f32, stroke: f32, percent: u32) -> (Option<OwnedIcon>, O
         made.map(|(_, ic)| ic)
     });
     (track, arc)
-}
-
-/// `ui.segmented`: the app's segmented control (`segmented-control-v2`): a 28 pt track on
-/// `layer-01` under a 0.5 pt `border-base` ring, each item 40 × 28 with its 16 pt icon, the picked
-/// one on `bg-base` with a 0.5 pt `border-strong` ring.
-fn segmented(a: &mut NodeArgs) -> Result<El, String> {
-    let pal = p(a);
-    let value = a.string("value").unwrap_or_default().to_owned();
-    let Some(Data::List(items)) = a.data("items") else { return Err("ui.segmented needs items".into()) };
-    let mut track = row().h(28.0).center_y().radius(6.0).fill(pal.layer1).box_shadow(Pal::ring_out(pal.border));
-    for item in items {
-        let id = item.get("id").as_str().unwrap_or_default().to_owned();
-        let help = item.get("label").as_str().unwrap_or_default().to_owned();
-        let glyph = named_icon(item.get("icon").as_str().unwrap_or_default());
-        let key = item.get("key").as_str().map_or_else(|| id.clone(), str::to_owned);
-        let on = id == value;
-        let b = el().key(key).size(40.0, 28.0).radius(6.0).center().motion(Spring::NONE)
-            .fill(if on { pal.bg_base } else { Color::TRANSPARENT })
-            .box_shadow(Pal::ring_out(if on { pal.q.border_strong } else { Color::TRANSPARENT }))
-            .role("button").label(help.clone()).help(help)
-            .child(rune_icon(glyph, 16.0).color(if on { pal.icon } else { pal.icon_muted }).group_color(pal.icon))
-            .hover_group();
-        track = track.child(if on { b } else { a.on_press_with(b, "onChange", vec![("value", Data::String(id))]) });
-    }
-    Ok(track)
 }

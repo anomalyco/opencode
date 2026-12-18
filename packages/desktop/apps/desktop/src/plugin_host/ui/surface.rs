@@ -14,7 +14,7 @@ use crate::plugin_host::images::load::Load;
 use crate::plugin_host::services::images::load_src;
 
 #[derive(Clone, Copy)]
-enum FitMode {
+pub(super) enum FitMode {
     Contain,
     Cover,
     Fill,
@@ -50,7 +50,7 @@ fn map_content_coords(x: f32, y: f32, w: f32, h: f32, image_size: Option<[u32; 2
     (f64::from(raw_nx.clamp(0.0, 1.0)), f64::from(raw_ny.clamp(0.0, 1.0)), inside)
 }
 
-fn button_info(button: PointerButton) -> (&'static str, i64) {
+pub(super) fn button_info(button: PointerButton) -> (&'static str, i64) {
     match button {
         PointerButton::Primary => ("left", 1),
         PointerButton::Secondary => ("right", 2),
@@ -62,7 +62,7 @@ fn button_info(button: PointerButton) -> (&'static str, i64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pointer_fields(
+pub(super) fn pointer_fields(
     kind: &'static str,
     x: f32,
     y: f32,
@@ -94,7 +94,7 @@ fn pointer_fields(
     ]
 }
 
-fn scroll_fields(ev: WheelEvent, size: [f32; 2], image_size: Option<[u32; 2]>, fit: FitMode) -> Vec<(&'static str, Data)> {
+pub(super) fn scroll_fields(ev: WheelEvent, size: [f32; 2], image_size: Option<[u32; 2]>, fit: FitMode) -> Vec<(&'static str, Data)> {
     let [w, h] = size;
     let (nx, ny, inside) = map_content_coords(ev.x, ev.y, w, h, image_size, fit);
     vec![
@@ -173,7 +173,17 @@ fn key_name_and_text(ev: &KeyEvent) -> (String, Option<String>) {
 
 /// Keys that must keep propagating to the host shell (focus traversal, dialog dismiss, and
 /// platform shortcuts like Cmd/Ctrl+W/Q/K) so a focused surface never traps keyboard navigation.
-fn should_pass_through(ev: &KeyEvent) -> bool {
+fn is_os_quit(ev: &KeyEvent) -> bool {
+    let cmd_q = matches!(ev.key, Key::Command('q' | 'Q'))
+        || (ev.mods.cmd && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("q")));
+    let alt_f4 = ev.mods.alt && matches!(ev.key, Key::Function(4));
+    cmd_q || alt_f4
+}
+
+fn should_pass_through(ev: &KeyEvent, capture_keys: bool) -> bool {
+    if capture_keys {
+        return is_os_quit(ev);
+    }
     matches!(ev.key, Key::Tab | Key::Escape | Key::Command(_)) || ev.mods.cmd
 }
 
@@ -335,9 +345,10 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
                 });
         }
 
+        let capture_keys = a.flag("captureKeys");
         if let Some(key_down) = on_key_down {
             out = out.on_key(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-                if should_pass_through(ev) {
+                if should_pass_through(ev, capture_keys) {
                     return false;
                 }
                 key_down.run(app, tx, key_fields("key-down", ev));
@@ -347,7 +358,7 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
 
         if let Some(key_up) = on_key_up {
             out = out.on_key_up(move |app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
-                if should_pass_through(ev) {
+                if should_pass_through(ev, capture_keys) {
                     return false;
                 }
                 key_up.run(app, tx, key_fields("key-up", ev));

@@ -22,6 +22,16 @@ pub struct AuxHostSlot {
     pub config: Option<AuxHostConfig>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for AuxHostSlot {
+    fn drop(&mut self) {
+        if let Some(cfg) = &self.config {
+            let mk = cfg.mailbox_key;
+            let _ok = PENDING_AUX_SUBMIT.try_with(|m| m.borrow_mut().retain(|_, (k, _)| *k != mk));
+        }
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct AuxHostConfig {
     pub mailbox_key: u64,
@@ -40,14 +50,133 @@ pub struct AuxHostConfig {
 /// Kernel state slot present on auxiliary plugin windows.
 pub static AUX_HOST: opencode_kernel::Slot<AuxHostSlot> = opencode_kernel::Slot::new();
 
+/// Shadow `TextEdit` kept inside an auxiliary plugin window for 0 ms keystroke echo.
+pub struct AuxEditorEntry {
+    pub edit: rune::TextEdit,
+    pub last_parent_text: String,
+    pub seed_ver: u64,
+}
+
+/// Per-auxiliary-window shadow editors synced back to the owning parent window's `EditorStore`.
+#[derive(Default)]
+pub struct AuxEditorsSlot {
+    pub editors: FxHashMap<(String, usize), AuxEditorEntry>,
+}
+
+/// Kernel state slot holding shadow editors for editable `ui.field` nodes in auxiliary windows.
+pub static AUX_EDITORS: opencode_kernel::Slot<AuxEditorsSlot> = opencode_kernel::Slot::new();
+
+type PendingForwardMap = FxHashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>;
+#[cfg(not(target_arch = "wasm32"))]
+type PendingAuxSubmit = FxHashMap<u64, (u64, rune_psychoscript::Press)>;
+
 thread_local! {
     /// UI-thread mailbox of freshly rendered `El` subtrees keyed by process-wide unique `mailbox_key`.
     static MAILBOX: RefCell<FxHashMap<u64, El>> = RefCell::new(FxHashMap::default());
     /// Active `(parent_app, optional_aux_waker)` while rendering an auxiliary window's JS `render`.
     static AUX_RENDER_CTX: RefCell<Option<(AppHandle<App>, Option<rune::Waker>)>> = const { RefCell::new(None) };
     /// UI-thread fallback queue for any `cx::Request`s raised outside the native event router.
-    static PENDING_FORWARD: RefCell<FxHashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>> =
-        RefCell::new(FxHashMap::default());
+    static PENDING_FORWARD: RefCell<PendingForwardMap> = RefCell::new(FxHashMap::default());
+    #[cfg(not(target_arch = "wasm32"))]
+    static PENDING_AUX_SUBMIT: RefCell<PendingAuxSubmit> = RefCell::new(FxHashMap::default());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static NEXT_AUX_SUBMIT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Returns the auxiliary window's shadow `TextEdit` for `(plugin, index)`, seeding from the
+/// parent snapshot on first edit or after an external parent `SetText` update.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn get_or_seed_aux_editor<'a>(
+    app: &'a mut App,
+    plugin: &str,
+    index: usize,
+    seed_text: &str,
+    seed_anchor: usize,
+    seed_focus: usize,
+    seed_ver: u64,
+) -> &'a mut rune::TextEdit {
+    let slot = app.kernel.slots.get_mut(&AUX_EDITORS);
+    let entry = slot.editors.entry((plugin.to_owned(), index)).or_insert_with(|| {
+        let mut edit = rune::TextEdit::new(seed_text);
+        let a = edit.text.floor_char_boundary(seed_anchor.min(edit.text.len()));
+        let b = edit.text.floor_char_boundary(seed_focus.min(edit.text.len()));
+        edit.set_selection(a, b);
+        AuxEditorEntry { edit, last_parent_text: seed_text.to_owned(), seed_ver }
+    });
+    if entry.seed_ver != seed_ver {
+        let a_seed = seed_text.floor_char_boundary(seed_anchor.min(seed_text.len()));
+        let b_seed = seed_text.floor_char_boundary(seed_focus.min(seed_text.len()));
+        if seed_text != entry.last_parent_text && seed_text != entry.edit.text {
+            entry.edit.text.clear();
+            entry.edit.text.push_str(seed_text);
+            entry.edit.set_selection(a_seed, b_seed);
+        } else if seed_text == entry.edit.text && (entry.edit.anchor != a_seed || entry.edit.focus != b_seed) {
+            entry.edit.set_selection(a_seed, b_seed);
+        }
+        entry.last_parent_text.clear();
+        entry.last_parent_text.push_str(seed_text);
+        entry.seed_ver = seed_ver;
+    }
+    &mut entry.edit
+}
+
+/// Forwards the shadow `TextEdit` state back to the owning parent window's `EditorStore`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sync_aux_editor_to_parent(aux: &mut App, plugin: &str, index: usize) {
+    let Some(parent) = parent_app(aux) else { return };
+    let key = (plugin.to_owned(), index);
+    let Some(entry) = aux.kernel.slots.get_mut(&AUX_EDITORS).editors.get_mut(&key) else { return };
+    let text = entry.edit.text.clone();
+    let anchor = entry.edit.anchor;
+    let focus = entry.edit.focus;
+    let focused = entry.edit.focused;
+    entry.last_parent_text.clone_from(&text);
+    let plugin = plugin.to_owned();
+    parent.update(move |parent_app: &mut App, tx: &mut Tx| {
+        let changed = crate::plugin_host::editors::sync_from_aux(parent_app, &plugin, index, &text, anchor, focus, focused);
+        if changed {
+            crate::plugin_host::input_changed(parent_app, &plugin, index, tx);
+        }
+        let _ = super::sync_renders(parent_app, tx);
+    });
+}
+
+/// Forwards a submit event from an auxiliary window's shadow editor to the owning parent window.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn submit_aux_editor_to_parent(
+    aux: &mut App,
+    plugin: &str,
+    index: usize,
+    on_submit: Option<rune_psychoscript::Press>,
+) {
+    sync_aux_editor_to_parent(aux, plugin, index);
+    let Some(parent) = parent_app(aux) else { return };
+    let mailbox_key = aux.kernel.slots.try_untracked(&AUX_HOST).and_then(|s| s.config.as_ref().map(|c| c.mailbox_key)).unwrap_or(0);
+    let submit_id = on_submit.map(|cb| {
+        let id = NEXT_AUX_SUBMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        PENDING_AUX_SUBMIT.with(|m| m.borrow_mut().insert(id, (mailbox_key, cb)));
+        id
+    });
+    let plugin = plugin.to_owned();
+    parent.update(move |parent_app: &mut App, tx: &mut Tx| {
+        let cb = submit_id.and_then(|id| PENDING_AUX_SUBMIT.with(|m| m.borrow_mut().remove(&id).map(|(_, cb)| cb)));
+        crate::plugin_host::ui::nodes::field::fire_submit(parent_app, &plugin, index, cb.as_ref(), tx);
+        let _ = super::sync_renders(parent_app, tx);
+    });
+}
+
+/// Forwards a handed `KeyPressed` chord from an auxiliary window's shadow editor to the parent.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn key_aux_editor_to_parent(aux: &mut App, plugin: &str, index: usize, name: &str) {
+    let Some(parent) = parent_app(aux) else { return };
+    let plugin = plugin.to_owned();
+    let name = name.to_owned();
+    parent.update(move |parent_app: &mut App, tx: &mut Tx| {
+        tx.instant();
+        crate::plugin_host::key_pressed(parent_app, &plugin, index, &name, tx);
+        let _ = super::sync_renders(parent_app, tx);
+    });
 }
 
 /// Stores a freshly rendered `El` subtree for auxiliary window `mailbox_key`.

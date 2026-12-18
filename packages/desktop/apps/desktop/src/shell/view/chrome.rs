@@ -60,11 +60,13 @@ pub(crate) struct WindowChrome {
     /// The window's own controls sit in a titlebar row every layout keeps: Windows, and Linux
     /// where the window's frame is Rune's.
     pub caption_row: bool,
+    /// Measured height of the global `window.top` plugin strip mounted directly below the titlebar row.
+    pub top_slot_h: f32,
 }
 
 thread_local! {
     static CHROME: Cell<WindowChrome> = const {
-        Cell::new(WindowChrome { lights_end: 0.0, row_h: 0.0, row_pad: 0.0, caption_w: 0.0, hairline: 1.0, layout: TabLayout::Horizontal, narrow: false, bottom: false, caption_row: WINDOWS })
+        Cell::new(WindowChrome { lights_end: 0.0, row_h: 0.0, row_pad: 0.0, caption_w: 0.0, hairline: 1.0, layout: TabLayout::Horizontal, narrow: false, bottom: false, caption_row: WINDOWS, top_slot_h: 0.0 })
     };
 }
 
@@ -115,7 +117,7 @@ pub(crate) fn saved_mac_titlebar() -> Titlebar {
 /// every zoom: 44pt zoomed out (`44 / min(zoom, 1)` in the shell, as Desktop's), and 44 shell
 /// points zoomed in.
 /// `notch`: the browser reports a top safe area (a phone's status bar or camera housing).
-pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: TabLayout, narrow: bool, bottom: bool, notch: bool) {
+pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: TabLayout, narrow: bool, bottom: bool, notch: bool, reserve_row: bool) {
     // Rune's own frame on Linux reports the titlebar's height, as Windows' does; a native frame
     // reports none.
     let caption_row = WINDOWS || (cfg!(target_os = "linux") && insets.height > 0.0);
@@ -126,13 +128,14 @@ pub(crate) fn set_chrome(insets: ChromeInsets, zoom: f32, scale: f32, layout: Ta
         // `mobileTopClearance`: `max(8px, min(16px, env(safe-area-inset-top) * 1000))`).
         _ if layout == TabLayout::Horizontal && narrow && !bottom && notch => (TOP_ROW_H + 8.0, TOP_ROW_PAD + 8.0),
         _ if layout == TabLayout::Horizontal => (TOP_ROW_H, TOP_ROW_PAD),
+        _ if reserve_row => (TOP_ROW_H, TOP_ROW_PAD),
         _ => (0.0, 0.0),
     };
     let hairline = scale.floor().max(1.0) / scale;
     // Linux's controls are in the row, so it stays at the window's top: along the foot they
     // would sit over the panels with nothing to move the window by.
     let bottom = narrow && bottom && (WINDOWS || !caption_row);
-    let chrome = WindowChrome { lights_end: insets.leading, row_h, row_pad, caption_w: insets.trailing, hairline, layout, narrow, bottom, caption_row };
+    let chrome = WindowChrome { lights_end: insets.leading, row_h, row_pad, caption_w: insets.trailing, hairline, layout, narrow, bottom, caption_row, top_slot_h: 0.0 };
     CHROME.with(|c| c.set(chrome));
 }
 
@@ -144,6 +147,7 @@ impl std::hash::Hash for WindowChrome {
             self.row_pad.to_bits(),
             self.caption_w.to_bits(),
             self.hairline.to_bits(),
+            self.top_slot_h.to_bits(),
         ]
         .hash(state);
         self.layout.hash(state);
@@ -154,6 +158,14 @@ impl std::hash::Hash for WindowChrome {
 /// The window's chrome for the view being built.
 pub(crate) fn chrome() -> WindowChrome {
     CHROME.with(Cell::get)
+}
+
+pub(crate) fn set_top_slot_h(h: f32) {
+    CHROME.with(|c| {
+        let mut next = c.get();
+        next.top_slot_h = if h.is_finite() && h > 0.0 { h } else { 0.0 };
+        c.set(next);
+    });
 }
 
 impl WindowChrome {
@@ -167,6 +179,11 @@ impl WindowChrome {
 
     /// Where the sidebar and panels start: under the titlebar row, or the shell's inset.
     pub fn top(&self) -> f32 {
+        self.chrome_top() + self.top_slot_h
+    }
+
+    /// Top inset reserved solely by the titlebar row (excluding `window.top`).
+    pub fn chrome_top(&self) -> f32 {
         match () {
             // A titlebar along the foot leaves the panels' top edge to the window's (`shell.tsx:221`).
             _ if self.bottom => 0.0,
@@ -178,7 +195,8 @@ impl WindowChrome {
     /// Where the main area starts (`<main>`, `shell.tsx`): right under the titlebar row, above
     /// the inset the panels keep in it. A plugin's server cover fills it from there.
     pub fn main_top(&self) -> f32 {
-        if self.bottom { 0.0 } else { self.row_h }
+        let bar = if self.bottom { 0.0 } else { self.row_h };
+        bar + self.top_slot_h
     }
 
     /// Whether the sidebar opens with its own header line (traffic lights, the toggle's slot).
