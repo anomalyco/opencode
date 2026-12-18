@@ -442,7 +442,12 @@ export function createData(config: CreateDataInput) {
   // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
   // once settled.
   const jobUpdates = new Map<string, Map<string, JobInfo | undefined>>()
-  const pendingUpdates = new Map<string, Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>>()
+  type PendingUpdate =
+    | SessionInboxInfo
+    | SessionInbox.Delivery
+    | { readonly quickReply: SessionInbox.QuickReply | undefined }
+    | undefined
+  const pendingUpdates = new Map<string, Map<string, PendingUpdate>>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -504,6 +509,31 @@ export function createData(config: CreateDataInput) {
     pendingUpdates.get(sessionID)?.set(inboxID, item ? { ...item, delivery } : delivery)
     if (index < 0 || !item || item.delivery === delivery) return
     setStore("session", "pending", sessionID, index, { ...item, delivery })
+  }
+
+  function updateQuickReply(sessionID: string, inboxID: string, quickReply: SessionInbox.QuickReply | undefined) {
+    const index = store.session.pending[sessionID]?.findIndex((item) => item.id === inboxID) ?? -1
+    const item = store.session.pending[sessionID]?.[index]
+    if (!item || item.type !== "user") {
+      pendingUpdates.get(sessionID)?.set(inboxID, { quickReply })
+      return
+    }
+    const updated = { ...item, quickReply }
+    pendingUpdates.get(sessionID)?.set(inboxID, updated)
+    setStore("session", "pending", sessionID, index, updated)
+  }
+
+  function clearQuickReplies(sessionID: string) {
+    const pending = store.session.pending[sessionID]
+    if (!pending?.some((item) => item.type === "user" && item.quickReply)) return
+    batch(() => {
+      pending.forEach((item, index) => {
+        if (item.type !== "user" || !item.quickReply) return
+        const updated = { ...item, quickReply: undefined }
+        pendingUpdates.get(sessionID)?.set(item.id, updated)
+        setStore("session", "pending", sessionID, index, updated)
+      })
+    })
   }
 
   // Inbox IDs of optimistic admissions awaiting acknowledgement, so rejection
@@ -1061,6 +1091,9 @@ export function createData(config: CreateDataInput) {
         }
         return
       }
+      case "session.inbox.quick_reply.updated":
+        updateQuickReply(event.data.sessionID, event.data.inboxID, event.data.quickReply ?? undefined)
+        return
       case "session.inbox.delivered": {
         const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
         removePending(event.data.sessionID, event.data.inboxID)
@@ -1343,6 +1376,7 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.execution.started":
+        clearQuickReplies(event.data.sessionID)
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) return
@@ -1364,6 +1398,7 @@ export function createData(config: CreateDataInput) {
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted":
+        clearQuickReplies(event.data.sessionID)
         setSessionActive(event.data.sessionID, "idle")
         message.update(event.data.sessionID, (draft) => {
           const latestAssistant = message.latestAssistant(draft)
@@ -1890,7 +1925,7 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.pending:${sessionID}`, async () => {
             const started = deletionEpoch
-            const updates = new Map<string, SessionInboxInfo | SessionInbox.Delivery | undefined>()
+            const updates = new Map<string, PendingUpdate>()
             pendingUpdates.set(sessionID, updates)
             try {
               const snapshot = await api().session.inbox.list({ sessionID }).catch(evictMissing)
@@ -1903,6 +1938,9 @@ export function createData(config: CreateDataInput) {
                 else if (typeof item === "string") {
                   const existing = current.get(id)
                   if (existing) current.set(id, { ...existing, delivery: item })
+                } else if ("quickReply" in item && !("id" in item)) {
+                  const existing = current.get(id)
+                  if (existing?.type === "user") current.set(id, { ...existing, quickReply: item.quickReply })
                 } else current.set(id, item)
               })
               const pending = [...current.values()]

@@ -17,6 +17,7 @@ import { extension } from "mime-types"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
+import { SessionInbox } from "@opencode/schema/session-inbox"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
@@ -370,8 +371,15 @@ function toLLMMessage(
           content: `The working directory has been changed to ${message.location.directory}.`,
         }),
       ]
-    case "user":
-      const content = userContent(message, paths)
+    case "user": {
+      const content = [...userContent(message, paths)]
+      const quickReply = message.metadata?.[SessionInbox.QUICK_REPLY_METADATA_KEY]
+      if (typeof quickReply === "string" && quickReply.length > 0)
+        content.push(
+          TextPart.make(
+            `Note: This message arrived while you were working. The user already saw this quick reply to it before the message reached you:\n<quick-reply>\n${quickReply}\n</quick-reply>\nContinue with the full request now.`,
+          ),
+        )
       if (content.length === 0) return []
       return [
         Message.make({
@@ -380,6 +388,7 @@ function toLLMMessage(
           content,
         }),
       ]
+    }
     case "synthetic":
       return [Message.make({ id: message.id, role: "user", content: message.text })]
     case "skill":

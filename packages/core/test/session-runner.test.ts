@@ -46,6 +46,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionRunnerLLM } from "@opencode/core/session/runner/llm"
+import { SessionQuickReply } from "@opencode/core/session/quick-reply"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -788,6 +789,25 @@ const messageTexts = (request: LLMRequest, role: "user" | "system") =>
 const userTexts = (request: LLMRequest) => messageTexts(request, "user")
 const systemTexts = (request: LLMRequest) => messageTexts(request, "system")
 const messageRoles = (request: LLMRequest | undefined) => request?.messages.map((message) => message.role)
+
+const isQuickReplyRequest = (request: LLMRequest) =>
+  request.system.some((part) => part.text.includes("short quick reply"))
+
+const subscribeQuickReplies = (s: Scenario) =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<SessionEvent.InboxQuickReplyUpdated>()
+    yield* s.bus.subscribe(SessionEvent.InboxQuickReplyUpdated).pipe(
+      Stream.filter((event) => event.data.sessionID === sessionID),
+      Stream.runForEach((event) => Queue.offer(events, event)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    return events
+  })
+
+const quickReplyEvents = (sessionID: Session.ID) =>
+  recordedEventTypes(sessionID).pipe(
+    Effect.map((types) => types.filter((type) => type.startsWith("session.inbox.quick_reply.updated"))),
+  )
 
 const recordedEventTypes = (id: Session.ID) =>
   Effect.gen(function* () {
@@ -8797,5 +8817,225 @@ describe("SessionRunnerLLM", () => {
           JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
+  })
+
+  scenario("answers a mid-turn queued message with a quick reply and delivers the quoted note", function* (s) {
+    const events = yield* subscribeQuickReplies(s)
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "work" }),
+      TestLLM.text("Immediate quick answer", "text-quick"),
+      TestLLM.text("Main done", "text-main"),
+      TestLLM.text("Queued handled", "text-queued"),
+    )
+    yield* s.admit("Start work")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    const queued = yield* s.session.prompt({
+      sessionID,
+      text: "Where is the config?",
+      delivery: "queue",
+    })
+
+    const pending = yield* Queue.take(events)
+    expect(pending.data).toMatchObject({
+      inboxID: queued.id,
+      quickReply: { status: "pending" },
+    })
+    const answered = yield* Queue.take(events)
+    expect(answered.data).toMatchObject({
+      inboxID: queued.id,
+      quickReply: { status: "answered", text: "Immediate quick answer" },
+    })
+    expect((yield* s.inbox).find((item) => item.id === queued.id)).toMatchObject({
+      type: "user",
+      quickReply: { status: "answered", text: "Immediate quick answer" },
+    })
+
+    const quickRequest = s.requests.find(isQuickReplyRequest)
+    expect(quickRequest).toBeDefined()
+    expect(quickRequest?.tools).toEqual([])
+    expect(quickRequest?.model).toEqual(s.requests[0]?.model)
+    expect(userTexts(quickRequest!)).toEqual(["Start work", "Where is the config?"])
+    expect(quickRequest!.system.some((part) => part.text.includes("short quick reply"))).toBe(true)
+
+    yield* tools.release
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(4)
+    expect(s.requests.filter(isQuickReplyRequest)).toHaveLength(1)
+    const delivered = s.requests.find(
+      (request) =>
+        !isQuickReplyRequest(request) &&
+        userTexts(request).some((text) => text.includes("Immediate quick answer")),
+    )
+    expect(delivered).toBeDefined()
+    expect(userTexts(delivered!)).toContain("Where is the config?")
+    expect(userTexts(delivered!).join("\n")).toContain("<quick-reply>\nImmediate quick answer\n</quick-reply>")
+    expect(yield* s.inbox).toEqual([])
+    const stored = (yield* s.context).find((message) => message.id === queued.id)
+    expect(stored).toMatchObject({ type: "user", text: "Where is the config?" })
+    expect(stored?.type === "user" ? stored.text : "").not.toContain("Immediate quick answer")
+  })
+
+  scenario("does not quick reply to an idle prompt", function* (s) {
+    yield* s.llm.push(TestLLM.text("Done", "text-done"))
+
+    yield* s.runPrompt("Hello")
+
+    expect(s.requests).toHaveLength(1)
+    expect(s.requests.some(isQuickReplyRequest)).toBe(false)
+    expect(yield* quickReplyEvents(sessionID)).toEqual([])
+  })
+
+  scenario("skips quick replies for synthetic and command prompts", function* (s) {
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "work" }), TestLLM.text("Done", "text-done"))
+    yield* s.admit("Start work")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+
+    const synthetic = yield* s.session.synthetic({
+      sessionID,
+      text: "Hook notice",
+      description: "notice",
+      delivery: "queue",
+      resume: false,
+    })
+    const command = yield* s.session
+      .prompt({
+        sessionID,
+        text: "Expanded command",
+        delivery: "queue",
+        resume: false,
+      })
+      .pipe(Effect.provideService(SessionQuickReply.Origin, "command"))
+    yield* s.session.cancelInbox({ sessionID, inboxID: synthetic.id })
+    yield* s.session.cancelInbox({ sessionID, inboxID: command.id })
+
+    yield* tools.release
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests.some(isQuickReplyRequest)).toBe(false)
+    expect(yield* quickReplyEvents(sessionID)).toEqual([])
+  })
+
+  scenario("keeps the main turn running when a quick reply fails", function* (s) {
+    const events = yield* subscribeQuickReplies(s)
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "work" }),
+      TestLLM.failAfter(providerUnavailable()),
+      TestLLM.text("Main done", "text-main"),
+      TestLLM.text("Queued handled", "text-queued"),
+    )
+    yield* s.admit("Start work")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    const queued = yield* s.session.prompt({
+      sessionID,
+      text: "Quick question",
+      delivery: "queue",
+    })
+
+    const pending = yield* Queue.take(events)
+    expect(pending.data.quickReply).toMatchObject({ status: "pending" })
+    const failed = yield* Queue.take(events)
+    expect(failed.data).toMatchObject({ inboxID: queued.id, quickReply: null })
+    const failedPending = (yield* s.inbox).find((item) => item.id === queued.id)
+    expect(failedPending?.type === "user" ? failedPending.quickReply : undefined).toBeUndefined()
+
+    yield* tools.release
+    yield* Fiber.join(run)
+
+    const context = yield* s.context
+    expect(context).toContainEqual(expect.objectContaining({ type: "user", id: queued.id, text: "Quick question" }))
+    expect(
+      context.some(
+        (message) =>
+          message.type === "assistant" &&
+          message.content.some((part) => part.type === "text" && part.text === "Main done"),
+      ),
+    ).toBe(true)
+    const delivered = s.requests.find(
+      (request) => !isQuickReplyRequest(request) && userTexts(request).includes("Quick question"),
+    )
+    expect(delivered).toBeDefined()
+    expect(userTexts(delivered!).join("\n")).not.toContain("quick reply")
+  })
+
+  const hangingQuickReply = () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      const aborted = yield* Deferred.make<void>()
+      return {
+        response: Stream.fromEffect(Deferred.succeed(started, undefined)).pipe(
+          Stream.flatMap(() => Stream.never),
+          Stream.ensuring(Deferred.succeed(aborted, undefined)),
+        ),
+        started: Deferred.await(started),
+        aborted: Deferred.await(aborted),
+      }
+    })
+
+  scenario("cancels an in-flight quick reply when its message is withdrawn", function* (s) {
+    const events = yield* subscribeQuickReplies(s)
+    const hanging = yield* hangingQuickReply()
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "work" }),
+      hanging.response,
+      TestLLM.text("Main done", "text-main"),
+    )
+    yield* s.admit("Start work")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    const queued = yield* s.session.prompt({
+      sessionID,
+      text: "Withdraw me",
+      delivery: "queue",
+    })
+    expect((yield* Queue.take(events)).data.quickReply).toMatchObject({ status: "pending" })
+    yield* hanging.started
+
+    yield* s.session.cancelInbox({ sessionID, inboxID: queued.id })
+    yield* hanging.aborted
+
+    expect((yield* s.inbox).find((item) => item.id === queued.id)).toBeUndefined()
+    expect(yield* quickReplyEvents(sessionID)).toEqual(["session.inbox.quick_reply.updated.1"])
+    yield* tools.release
+    yield* Fiber.join(run)
+    expect(s.requests).toHaveLength(3)
+  })
+
+  scenario("cleans up a quick reply when the turn is interrupted", function* (s) {
+    yield* subscribeQuickReplies(s)
+    const hanging = yield* hangingQuickReply()
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "work" }),
+      hanging.response,
+    )
+    yield* s.admit("Start work")
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    const queued = yield* s.session.prompt({
+      sessionID,
+      text: "Waiting behind the turn",
+      delivery: "queue",
+    })
+    yield* hanging.started
+
+    yield* s.session.interrupt(sessionID)
+    expect(yield* Fiber.await(run)).toMatchObject({ _tag: "Failure" })
+    yield* hanging.aborted
+
+    const interruptedPending = (yield* s.inbox).find((item) => item.id === queued.id)
+    expect(interruptedPending?.type === "user" ? interruptedPending.quickReply : undefined).toBeUndefined()
+    expect(yield* quickReplyEvents(sessionID)).toEqual([
+      "session.inbox.quick_reply.updated.1",
+      "session.inbox.quick_reply.updated.1",
+    ])
   })
 })

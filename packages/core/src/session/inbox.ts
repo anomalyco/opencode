@@ -14,6 +14,8 @@ import {
   MediaUserPayload,
   Move,
   MovePayload,
+  QUICK_REPLY_METADATA_KEY,
+  QuickReply,
   Synthetic,
   SyntheticPayload,
   User,
@@ -57,6 +59,8 @@ export {
   MediaUserPayload,
   Move,
   MovePayload,
+  QUICK_REPLY_METADATA_KEY,
+  QuickReply,
   Synthetic,
   SyntheticPayload,
   User,
@@ -99,12 +103,25 @@ function matches<Type extends Item["type"]>(
   return stored.sessionID === request.sessionID && stored.type === request.type
 }
 
-const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => ({
-  id: row.id,
-  sessionID: row.session_id,
-  time: { created: DateTime.makeUnsafe(row.time_created) },
-  ...decodeItem(row),
-})
+const quickReplyFromRow = (row: typeof SessionInboxTable.$inferSelect) =>
+  row.quick_reply_status === null
+    ? undefined
+    : QuickReply.make({
+        status: row.quick_reply_status,
+        ...(row.quick_reply_text === null ? {} : { text: row.quick_reply_text }),
+      })
+
+const fromRow = (row: typeof SessionInboxTable.$inferSelect): Info => {
+  const item = decodeItem(row)
+  const quickReply = item.type === "user" ? quickReplyFromRow(row) : undefined
+  return {
+    id: row.id,
+    sessionID: row.session_id,
+    time: { created: DateTime.makeUnsafe(row.time_created) },
+    ...item,
+    ...(quickReply === undefined ? {} : { quickReply }),
+  } as Info
+}
 
 export const find = Effect.fn("SessionInbox.find")(function* (db: DatabaseService, id: SessionMessage.ID) {
   const row = yield* db.select().from(SessionInboxTable).where(eq(SessionInboxTable.id, id)).get().pipe(Effect.orDie)
@@ -385,12 +402,22 @@ export const projectDelivered = Effect.fn("SessionInbox.projectDelivered")(funct
     .get()
     .pipe(Effect.orDie)
   if (!deleted) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
-  return delivered(deleted)
+  return {
+    ...delivered(deleted),
+    ...(deleted.type === "user" && deleted.quick_reply_status === "answered" && deleted.quick_reply_text !== null
+      ? { quickReply: deleted.quick_reply_text }
+      : {}),
+  }
 })
 
 /** A consumed row with its payload as stored, so user file refs reach the message without their blobs. */
 export type Delivered =
-  | { readonly id: SessionMessage.ID; readonly type: "user"; readonly payload: SessionStored.UserPayload }
+  | {
+      readonly id: SessionMessage.ID
+      readonly type: "user"
+      readonly payload: SessionStored.UserPayload
+      readonly quickReply?: string
+    }
   | { readonly id: SessionMessage.ID; readonly type: "synthetic"; readonly payload: SyntheticPayload }
   | { readonly id: SessionMessage.ID; readonly type: "compaction" | "move" }
 
@@ -439,6 +466,43 @@ export const projectDeliveryChanged = Effect.fn("SessionInbox.projectDeliveryCha
     .pipe(Effect.orDie)
   if (!updated) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
 })
+
+export const projectQuickReplyUpdated = Effect.fn("SessionInbox.projectQuickReplyUpdated")(function* (
+  db: DatabaseService,
+  input: PendingRef & { readonly quickReply: QuickReply | null },
+) {
+  const where = and(
+    eq(SessionInboxTable.id, input.id),
+    eq(SessionInboxTable.session_id, input.sessionID),
+    eq(SessionInboxTable.type, "user"),
+  )
+  if (input.quickReply === null) {
+    yield* db
+      .update(SessionInboxTable)
+      .set({ quick_reply_status: null, quick_reply_text: null })
+      .where(where)
+      .run()
+      .pipe(Effect.orDie)
+    return
+  }
+  yield* db
+    .update(SessionInboxTable)
+    .set({
+      quick_reply_status: input.quickReply.status,
+      quick_reply_text: input.quickReply.status === "answered" ? (input.quickReply.text ?? null) : null,
+    })
+    .where(where)
+    .run()
+    .pipe(Effect.orDie)
+})
+
+export const clearQuickReplies = (db: DatabaseService, sessionID: SessionSchema.ID) =>
+  db
+    .update(SessionInboxTable)
+    .set({ quick_reply_status: null, quick_reply_text: null })
+    .where(eq(SessionInboxTable.session_id, sessionID))
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
 
 const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
@@ -491,6 +555,7 @@ export const listWithRefs = Effect.fn("SessionInbox.listWithRefs")(function* (
   return kept.rows.map((row): MediaInfo => {
     if (row.type !== "user") return fromRow(row)
     const payload = decodeMediaUser(row.payload)
+    const quickReply = quickReplyFromRow(row)
     return MediaUser.make({
       id: row.id,
       sessionID: row.session_id,
@@ -498,6 +563,7 @@ export const listWithRefs = Effect.fn("SessionInbox.listWithRefs")(function* (
       type: "user",
       payload: payload.files ? { ...payload, files: SessionBlob.describe(payload.files, kept.meta) } : payload,
       delivery: row.delivery,
+      ...(quickReply === undefined ? {} : { quickReply }),
     })
   })
 })

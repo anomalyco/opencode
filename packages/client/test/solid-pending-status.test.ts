@@ -56,6 +56,8 @@ function fixture() {
         ),
       move: (id: string, delivery: "steer" | "queue") =>
         emit("session.inbox.delivery.changed", { inboxID: id, delivery }),
+      quickReply: (id: string, quickReply: { status: "pending" } | { status: "answered"; text: string } | null) =>
+        emit("session.inbox.quick_reply.updated", { inboxID: id, quickReply }),
       status: (id: string) => data.session.pending.status(sessionID, id),
     }
   })
@@ -224,6 +226,44 @@ test("optimistic prompt admission preserves inline data attachments before the s
     await sending
   } finally {
     gate.resolve()
+    setup.dispose()
+  }
+})
+
+test("shows a quick reply under a pending prompt and clears it when the turn ends", () => {
+  const setup = fixture()
+  try {
+    setup.enqueue("msg_quick", "queue")
+    setup.started()
+    setup.quickReply("msg_quick", { status: "pending" })
+    expect(setup.data.session.pending.list(sessionID)[0]).toMatchObject({
+      type: "user",
+      quickReply: { status: "pending" },
+    })
+    setup.quickReply("msg_quick", { status: "answered", text: "Short answer" })
+    expect(setup.data.session.pending.list(sessionID)[0]).toMatchObject({
+      type: "user",
+      quickReply: { status: "answered", text: "Short answer" },
+    })
+    setup.settled("succeeded")
+    const pending = setup.data.session.pending.list(sessionID)[0]
+    expect(pending?.type === "user" ? pending.quickReply : "synthetic").toBeUndefined()
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("clears a quick reply when its message is delivered", () => {
+  const setup = fixture()
+  try {
+    setup.enqueue("msg_quick", "queue")
+    setup.started()
+    setup.quickReply("msg_quick", { status: "answered", text: "Short answer" })
+    setup.deliver("msg_quick")
+    expect(setup.data.session.pending.list(sessionID)).toEqual([])
+    const message = setup.data.session.message.get(sessionID, "msg_quick")
+    expect(message?.type === "user" ? message.text : undefined).toBe("msg_quick")
+  } finally {
     setup.dispose()
   }
 })

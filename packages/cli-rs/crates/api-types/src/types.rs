@@ -1047,6 +1047,20 @@ pub struct SessionInboxUserPayload {
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
 }
 
+literal_enum! {
+SessionInboxQuickReplyStatus {
+    Pending => "pending",
+    Answered => "answered",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionInboxQuickReply {
+    pub status: SessionInboxQuickReplyStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionInboxUser {
     pub id: SessionMessageID,
@@ -1056,6 +1070,8 @@ pub struct SessionInboxUser {
     pub r#type: tag::User,
     pub payload: SessionInboxUserPayload,
     pub delivery: SessionInboxDelivery,
+    #[serde(rename = "quickReply", default, skip_serializing_if = "Option::is_none")]
+    pub quick_reply: Option<SessionInboxQuickReply>,
 }
 
 /// Output of `Client::session_prompt`.
@@ -4053,6 +4069,30 @@ pub struct SessionInboxDeliveryChanged {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionInboxQuickReplyUpdatedData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "inboxID")]
+    pub inbox_id: SessionMessageID,
+    #[serde(rename = "quickReply", default)]
+    pub quick_reply: Option<SessionInboxQuickReply>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionInboxQuickReplyUpdated {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::SessionInboxQuickReplyUpdated,
+    pub durable: SessionCreatedDurable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: SessionInboxQuickReplyUpdatedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionExecutionStarted {
     pub id: EventID,
     #[serde(serialize_with = "crate::ser::number")]
@@ -4952,6 +4992,7 @@ pub enum SessionEventDurable {
     SessionInboxEnqueued(SessionInboxEnqueued),
     SessionInboxCancelled(SessionInboxCancelled),
     SessionInboxDeliveryChanged(SessionInboxDeliveryChanged),
+    SessionInboxQuickReplyUpdated(SessionInboxQuickReplyUpdated),
     SessionExecutionStarted(SessionExecutionStarted),
     SessionExecutionSucceeded(SessionExecutionSucceeded),
     SessionExecutionFailed(SessionExecutionFailed),
@@ -5014,6 +5055,7 @@ impl SessionEventDurable {
             Some("session.inbox.enqueued") => raw.variant().map(Self::SessionInboxEnqueued),
             Some("session.inbox.cancelled") => raw.variant().map(Self::SessionInboxCancelled),
             Some("session.inbox.delivery.changed") => raw.variant().map(Self::SessionInboxDeliveryChanged),
+            Some("session.inbox.quick_reply.updated") => raw.variant().map(Self::SessionInboxQuickReplyUpdated),
             Some("session.execution.started") => raw.variant().map(Self::SessionExecutionStarted),
             Some("session.execution.succeeded") => raw.variant().map(Self::SessionExecutionSucceeded),
             Some("session.execution.failed") => raw.variant().map(Self::SessionExecutionFailed),
@@ -5072,6 +5114,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.r#type.as_str(),
             Self::SessionInboxCancelled(value) => value.r#type.as_str(),
             Self::SessionInboxDeliveryChanged(value) => value.r#type.as_str(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.r#type.as_str(),
             Self::SessionExecutionStarted(value) => value.r#type.as_str(),
             Self::SessionExecutionSucceeded(value) => value.r#type.as_str(),
             Self::SessionExecutionFailed(value) => value.r#type.as_str(),
@@ -5128,6 +5171,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.id.as_str(),
             Self::SessionInboxCancelled(value) => value.id.as_str(),
             Self::SessionInboxDeliveryChanged(value) => value.id.as_str(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.id.as_str(),
             Self::SessionExecutionStarted(value) => value.id.as_str(),
             Self::SessionExecutionSucceeded(value) => value.id.as_str(),
             Self::SessionExecutionFailed(value) => value.id.as_str(),
@@ -5184,6 +5228,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.created,
             Self::SessionInboxCancelled(value) => value.created,
             Self::SessionInboxDeliveryChanged(value) => value.created,
+            Self::SessionInboxQuickReplyUpdated(value) => value.created,
             Self::SessionExecutionStarted(value) => value.created,
             Self::SessionExecutionSucceeded(value) => value.created,
             Self::SessionExecutionFailed(value) => value.created,
@@ -5240,6 +5285,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.metadata.as_ref(),
             Self::SessionInboxCancelled(value) => value.metadata.as_ref(),
             Self::SessionInboxDeliveryChanged(value) => value.metadata.as_ref(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.metadata.as_ref(),
             Self::SessionExecutionStarted(value) => value.metadata.as_ref(),
             Self::SessionExecutionSucceeded(value) => value.metadata.as_ref(),
             Self::SessionExecutionFailed(value) => value.metadata.as_ref(),
@@ -5296,6 +5342,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.durable.aggregate_id.as_str(),
             Self::SessionInboxCancelled(value) => value.durable.aggregate_id.as_str(),
             Self::SessionInboxDeliveryChanged(value) => value.durable.aggregate_id.as_str(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.durable.aggregate_id.as_str(),
             Self::SessionExecutionStarted(value) => value.durable.aggregate_id.as_str(),
             Self::SessionExecutionSucceeded(value) => value.durable.aggregate_id.as_str(),
             Self::SessionExecutionFailed(value) => value.durable.aggregate_id.as_str(),
@@ -5354,6 +5401,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.durable.seq,
             Self::SessionInboxCancelled(value) => value.durable.seq,
             Self::SessionInboxDeliveryChanged(value) => value.durable.seq,
+            Self::SessionInboxQuickReplyUpdated(value) => value.durable.seq,
             Self::SessionExecutionStarted(value) => value.durable.seq,
             Self::SessionExecutionSucceeded(value) => value.durable.seq,
             Self::SessionExecutionFailed(value) => value.durable.seq,
@@ -5412,6 +5460,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.durable.version,
             Self::SessionInboxCancelled(value) => value.durable.version,
             Self::SessionInboxDeliveryChanged(value) => value.durable.version,
+            Self::SessionInboxQuickReplyUpdated(value) => value.durable.version,
             Self::SessionExecutionStarted(value) => value.durable.version,
             Self::SessionExecutionSucceeded(value) => value.durable.version,
             Self::SessionExecutionFailed(value) => value.durable.version,
@@ -5470,6 +5519,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.location.as_ref(),
             Self::SessionInboxCancelled(value) => value.location.as_ref(),
             Self::SessionInboxDeliveryChanged(value) => value.location.as_ref(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.location.as_ref(),
             Self::SessionExecutionStarted(value) => value.location.as_ref(),
             Self::SessionExecutionSucceeded(value) => value.location.as_ref(),
             Self::SessionExecutionFailed(value) => value.location.as_ref(),
@@ -5526,6 +5576,7 @@ impl SessionEventDurable {
             Self::SessionInboxEnqueued(value) => value.data.session_id.as_str(),
             Self::SessionInboxCancelled(value) => value.data.session_id.as_str(),
             Self::SessionInboxDeliveryChanged(value) => value.data.session_id.as_str(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.data.session_id.as_str(),
             Self::SessionExecutionStarted(value) => value.data.session_id.as_str(),
             Self::SessionExecutionSucceeded(value) => value.data.session_id.as_str(),
             Self::SessionExecutionFailed(value) => value.data.session_id.as_str(),
@@ -5610,6 +5661,7 @@ impl SessionLogItem {
             | Some("session.inbox.enqueued")
             | Some("session.inbox.cancelled")
             | Some("session.inbox.delivery.changed")
+            | Some("session.inbox.quick_reply.updated")
             | Some("session.execution.started")
             | Some("session.execution.succeeded")
             | Some("session.execution.failed")
@@ -10289,6 +10341,7 @@ pub enum V2Event {
     SessionInboxEnqueued(SessionInboxEnqueued),
     SessionInboxCancelled(SessionInboxCancelled),
     SessionInboxDeliveryChanged(SessionInboxDeliveryChanged),
+    SessionInboxQuickReplyUpdated(SessionInboxQuickReplyUpdated),
     SessionExecutionStarted(SessionExecutionStarted),
     SessionExecutionSucceeded(SessionExecutionSucceeded),
     SessionExecutionFailed(SessionExecutionFailed),
@@ -10412,6 +10465,7 @@ impl V2Event {
             Some("session.inbox.enqueued") => raw.variant().map(Self::SessionInboxEnqueued),
             Some("session.inbox.cancelled") => raw.variant().map(Self::SessionInboxCancelled),
             Some("session.inbox.delivery.changed") => raw.variant().map(Self::SessionInboxDeliveryChanged),
+            Some("session.inbox.quick_reply.updated") => raw.variant().map(Self::SessionInboxQuickReplyUpdated),
             Some("session.execution.started") => raw.variant().map(Self::SessionExecutionStarted),
             Some("session.execution.succeeded") => raw.variant().map(Self::SessionExecutionSucceeded),
             Some("session.execution.failed") => raw.variant().map(Self::SessionExecutionFailed),
@@ -10531,6 +10585,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => value.r#type.as_str(),
             Self::SessionInboxCancelled(value) => value.r#type.as_str(),
             Self::SessionInboxDeliveryChanged(value) => value.r#type.as_str(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.r#type.as_str(),
             Self::SessionExecutionStarted(value) => value.r#type.as_str(),
             Self::SessionExecutionSucceeded(value) => value.r#type.as_str(),
             Self::SessionExecutionFailed(value) => value.r#type.as_str(),
@@ -10648,6 +10703,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => value.id.as_str(),
             Self::SessionInboxCancelled(value) => value.id.as_str(),
             Self::SessionInboxDeliveryChanged(value) => value.id.as_str(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.id.as_str(),
             Self::SessionExecutionStarted(value) => value.id.as_str(),
             Self::SessionExecutionSucceeded(value) => value.id.as_str(),
             Self::SessionExecutionFailed(value) => value.id.as_str(),
@@ -10765,6 +10821,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => Some(value.created),
             Self::SessionInboxCancelled(value) => Some(value.created),
             Self::SessionInboxDeliveryChanged(value) => Some(value.created),
+            Self::SessionInboxQuickReplyUpdated(value) => Some(value.created),
             Self::SessionExecutionStarted(value) => Some(value.created),
             Self::SessionExecutionSucceeded(value) => Some(value.created),
             Self::SessionExecutionFailed(value) => Some(value.created),
@@ -10881,6 +10938,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => value.metadata.as_ref(),
             Self::SessionInboxCancelled(value) => value.metadata.as_ref(),
             Self::SessionInboxDeliveryChanged(value) => value.metadata.as_ref(),
+            Self::SessionInboxQuickReplyUpdated(value) => value.metadata.as_ref(),
             Self::SessionExecutionStarted(value) => value.metadata.as_ref(),
             Self::SessionExecutionSucceeded(value) => value.metadata.as_ref(),
             Self::SessionExecutionFailed(value) => value.metadata.as_ref(),
@@ -10989,6 +11047,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionInboxCancelled(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionInboxDeliveryChanged(value) => Some(value.durable.aggregate_id.as_str()),
+            Self::SessionInboxQuickReplyUpdated(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionExecutionStarted(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionExecutionSucceeded(value) => Some(value.durable.aggregate_id.as_str()),
             Self::SessionExecutionFailed(value) => Some(value.durable.aggregate_id.as_str()),
@@ -11106,6 +11165,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => Some(value.durable.seq),
             Self::SessionInboxCancelled(value) => Some(value.durable.seq),
             Self::SessionInboxDeliveryChanged(value) => Some(value.durable.seq),
+            Self::SessionInboxQuickReplyUpdated(value) => Some(value.durable.seq),
             Self::SessionExecutionStarted(value) => Some(value.durable.seq),
             Self::SessionExecutionSucceeded(value) => Some(value.durable.seq),
             Self::SessionExecutionFailed(value) => Some(value.durable.seq),
@@ -11223,6 +11283,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(value) => Some(value.durable.version),
             Self::SessionInboxCancelled(value) => Some(value.durable.version),
             Self::SessionInboxDeliveryChanged(value) => Some(value.durable.version),
+            Self::SessionInboxQuickReplyUpdated(value) => Some(value.durable.version),
             Self::SessionExecutionStarted(value) => Some(value.durable.version),
             Self::SessionExecutionSucceeded(value) => Some(value.durable.version),
             Self::SessionExecutionFailed(value) => Some(value.durable.version),
@@ -11351,6 +11412,7 @@ pub enum EventKind {
     SessionInboxEnqueued,
     SessionInboxCancelled,
     SessionInboxDeliveryChanged,
+    SessionInboxQuickReplyUpdated,
     SessionExecutionStarted,
     SessionExecutionSucceeded,
     SessionExecutionFailed,
@@ -11441,7 +11503,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 111;
+    pub const COUNT: usize = 112;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11471,6 +11533,7 @@ impl EventKind {
             "session.inbox.enqueued" => Self::SessionInboxEnqueued,
             "session.inbox.cancelled" => Self::SessionInboxCancelled,
             "session.inbox.delivery.changed" => Self::SessionInboxDeliveryChanged,
+            "session.inbox.quick_reply.updated" => Self::SessionInboxQuickReplyUpdated,
             "session.execution.started" => Self::SessionExecutionStarted,
             "session.execution.succeeded" => Self::SessionExecutionSucceeded,
             "session.execution.failed" => Self::SessionExecutionFailed,
@@ -11595,6 +11658,7 @@ impl V2Event {
             Self::SessionInboxEnqueued(_) => EventKind::SessionInboxEnqueued,
             Self::SessionInboxCancelled(_) => EventKind::SessionInboxCancelled,
             Self::SessionInboxDeliveryChanged(_) => EventKind::SessionInboxDeliveryChanged,
+            Self::SessionInboxQuickReplyUpdated(_) => EventKind::SessionInboxQuickReplyUpdated,
             Self::SessionExecutionStarted(_) => EventKind::SessionExecutionStarted,
             Self::SessionExecutionSucceeded(_) => EventKind::SessionExecutionSucceeded,
             Self::SessionExecutionFailed(_) => EventKind::SessionExecutionFailed,
@@ -16010,6 +16074,7 @@ pub mod tag {
         SessionIdle = "session.idle", SessionInboxCancelled = "session.inbox.cancelled",
         SessionInboxDelivered = "session.inbox.delivered",
         SessionInboxDeliveryChanged = "session.inbox.delivery.changed", SessionInboxEnqueued = "session.inbox.enqueued",
+        SessionInboxQuickReplyUpdated = "session.inbox.quick_reply.updated",
         SessionInstructionsUpdated = "session.instructions.updated",
         SessionMessageContentUpdated = "session.message.content.updated",
         SessionMetadataUpdated = "session.metadata.updated", SessionModelSelected = "session.model.selected",

@@ -2,7 +2,7 @@ export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, Effect, Exit, FiberMap, Layer, Stream } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -28,6 +28,7 @@ import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
+import { SessionQuickReply } from "../quick-reply.js"
 import { MediaLimit } from "../media-limit.js"
 import { ThinkingSignature } from "../thinking-signature.js"
 import { toSessionError } from "../to-session-error.js"
@@ -78,6 +79,23 @@ const layer = Layer.effect(
     const signatures = yield* ThinkingSignature.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
+    const quickReply = yield* SessionQuickReply.Service
+    const activeSessions = new Set<SessionSchema.ID>()
+    yield* bus
+      .subscribe(SessionEvent.InboxEnqueued)
+      .pipe(
+        Stream.runForEach((event) => {
+          if (!activeSessions.has(event.data.sessionID)) return Effect.void
+          if (event.data.item.type !== "user") return Effect.void
+          if (event.data.item.payload.metadata?.[SessionQuickReply.COMMAND_METADATA_KEY] === true) return Effect.void
+          return quickReply.start({
+            sessionID: event.data.sessionID,
+            inboxID: event.data.inboxID,
+            text: event.data.item.payload.text,
+          })
+        }),
+        Effect.forkScoped({ startImmediately: true }),
+      )
 
     // Completes an assistant whose step never published a terminal, so its row cannot stay open.
     const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
@@ -585,7 +603,18 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      drain: (input) => drain(input).pipe(Effect.annotateSpans("session.id", input.sessionID)),
+      drain: (input) =>
+        Effect.gen(function* () {
+          activeSessions.add(input.sessionID)
+          return yield* drain(input)
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => activeSessions.delete(input.sessionID)).pipe(
+              Effect.andThen(quickReply.end(input.sessionID)),
+            ),
+          ),
+          Effect.annotateSpans("session.id", input.sessionID),
+        ),
     })
   }),
 )
@@ -609,6 +638,7 @@ export const node = makeLocationNode({
     PluginHooks.node,
     Job.node,
     SessionTitle.node,
+    SessionQuickReply.node,
     MediaLimit.node,
     ThinkingSignature.node,
     Snapshot.node,

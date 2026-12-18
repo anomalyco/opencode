@@ -883,6 +883,17 @@ function terminalSummary(terminal: Terminal | undefined, advance: boolean) {
   }
 }
 
+const projectQuickReplyUpdated = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  event: SessionEvent.InboxQuickReplyUpdated,
+) {
+  yield* SessionInbox.projectQuickReplyUpdated(db, {
+    id: event.data.inboxID,
+    sessionID: event.data.sessionID,
+    quickReply: event.data.quickReply,
+  })
+})
+
 function projectIdle(
   db: DatabaseService,
   event:
@@ -892,6 +903,7 @@ function projectIdle(
 ) {
   return Effect.gen(function* () {
     yield* run(db, event)
+    yield* SessionInbox.clearQuickReplies(db, event.data.sessionID)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
     const terminal = yield* latestTerminal(db, event.data.sessionID)
     yield* setIdle(db, event.data.sessionID, terminal)
@@ -1043,6 +1055,7 @@ function projectSession(
     case SessionEvent.Moved.type:
       return Effect.gen(function* () {
         yield* run(db, event)
+        yield* SessionInbox.clearQuickReplies(db, event.data.sessionID)
         yield* setSession(db, event.data.sessionID, {
           directory: event.data.location.directory,
           path: event.data.subpath,
@@ -1107,7 +1120,10 @@ function projectSession(
           yield* insertMessage(db, event, {
             id: input.id,
             type: "user",
-            metadata: input.payload.metadata,
+            metadata:
+              input.quickReply === undefined
+                ? input.payload.metadata
+                : { ...input.payload.metadata, [SessionInbox.QUICK_REPLY_METADATA_KEY]: input.quickReply },
             text: input.payload.text,
             files: input.payload.files,
             agents: input.payload.agents,
@@ -1146,10 +1162,15 @@ function projectSession(
         sessionID: event.data.sessionID,
         delivery: event.data.delivery,
       })
+    case SessionEvent.InboxQuickReplyUpdated.type:
+      return projectQuickReplyUpdated(db, event)
     case SessionEvent.Execution.Started.type:
-      return setSession(db, event.data.sessionID, {
-        time_busy: event.created,
-        time_updated: sql`${SessionTable.time_updated}`,
+      return Effect.gen(function* () {
+        yield* SessionInbox.clearQuickReplies(db, event.data.sessionID)
+        yield* setSession(db, event.data.sessionID, {
+          time_busy: event.created,
+          time_updated: sql`${SessionTable.time_updated}`,
+        })
       })
     case SessionEvent.Execution.Succeeded.type:
     case SessionEvent.Execution.Failed.type:

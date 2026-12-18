@@ -255,6 +255,9 @@ export function Session(props: {
     data.session.pending.list(route.sessionID).flatMap((item) => (item.type === "user" ? [item] : [])),
   )
   const pendingDeliveries = createMemo(() => new Map(pendingUsers().map((item) => [item.id, item.delivery])))
+  const pendingQuickReplies = createMemo(
+    () => new Map(pendingUsers().flatMap((item) => (item.quickReply ? [[item.id, item.quickReply] as const] : []))),
+  )
   const queuedPrompts = createMemo(() =>
     pendingUsers().flatMap((item) =>
       item.delivery === "queue" ? [{ id: item.id, text: item.payload.text, payload: item.payload }] : [],
@@ -1831,6 +1834,7 @@ export function Session(props: {
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
+        pendingQuickReply: (inboxID) => pendingQuickReplies().get(inboxID),
         find: {
           pattern: findActivePattern,
           current: findCurrent,
@@ -2819,6 +2823,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const [hover, setHover] = createSignal(false)
   const color = createMemo(() => local.agent.color(data.session.get(ctx.sessionID)?.agent ?? "build"))
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
+  const quickReply = createMemo(() => ctx.pendingQuickReply(props.message.id))
   const dialog = useDialog()
   const renderer = useRenderer()
 
@@ -2828,6 +2833,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
 
   return (
     <Show when={props.message.text.trim() || files().length || skills().length}>
+      <>
       <box
         border={["left"]}
         borderColor={delivery() ? theme.border.base : color()}
@@ -2929,6 +2935,17 @@ function UserMessage(props: { message: SessionMessageUser }) {
           </Show>
         </box>
       </box>
+      <Show when={quickReply()}>
+        {(quickReply) => (
+          <box paddingLeft={2} paddingRight={2}>
+            <text>
+              <span style={{ fg: theme.text.muted }}>Quick reply: </span>
+              <span style={{ fg: theme.text.base }}>{quickReply().text ?? "…"}</span>
+            </text>
+          </box>
+        )}
+      </Show>
+      </>
     </Show>
   )
 }

@@ -18,6 +18,7 @@ import { Skill } from "../skill.js"
 import { SessionBlob } from "./blob.js"
 import { AttachmentError, SkillNotFoundError } from "./error.js"
 import { SessionStored } from "./stored.js"
+import { SessionQuickReply } from "./quick-reply.js"
 
 // Image types the resizer can decode; others such as HEIC and AVIF go to the provider unchanged.
 const RESIZABLE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"])
@@ -51,9 +52,14 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     delivery: request.input.delivery ?? "steer",
   })
   const prompt = yield* materialize(event.prompt, { stage: true })
+  const origin = yield* SessionQuickReply.Origin
+  const metadata =
+    origin === "command"
+      ? { ...event.metadata, [SessionQuickReply.COMMAND_METADATA_KEY]: true }
+      : event.metadata
   return {
     type: "user",
-    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
+    payload: SessionInbox.UserPayload.make({ ...prompt, metadata }),
     delivery: event.delivery,
   } satisfies SessionInbox.Item
 })

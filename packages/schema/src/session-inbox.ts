@@ -28,6 +28,16 @@ export const MediaUserPayload = Schema.Struct({
   files: Schema.Array(Attachment).pipe(optional),
 }).annotate({ identifier: "Session.Inbox.MediaUserPayload" })
 
+/** A short answer generated for a queued prompt while its turn is still running. */
+export interface QuickReply extends Schema.Schema.Type<typeof QuickReply> {}
+export const QuickReply = Schema.Struct({
+  status: Schema.Literals(["pending", "answered"]),
+  text: Schema.String.pipe(optional),
+}).annotate({ identifier: "Session.Inbox.QuickReply" })
+
+/** Internal user-message metadata key carrying a quick reply note to the model. */
+export const QUICK_REPLY_METADATA_KEY = "$opencodeQuickReply"
+
 export interface SyntheticPayload extends Schema.Schema.Type<typeof SyntheticPayload> {}
 export const SyntheticPayload = Schema.Struct({
   text: Schema.String,
@@ -67,7 +77,9 @@ const Enqueued = {
 }
 
 export interface User extends Schema.Schema.Type<typeof User> {}
-export const User = Schema.Struct({ ...Enqueued, ...UserItem.fields }).annotate({ identifier: "Session.Inbox.User" })
+export const User = Schema.Struct({ ...Enqueued, ...UserItem.fields, quickReply: QuickReply.pipe(optional) }).annotate({
+  identifier: "Session.Inbox.User",
+})
 
 /** A {@link User} whose files may stay on the server, for clients that opt into `experimental-media-uri`. */
 export interface MediaUser extends Schema.Schema.Type<typeof MediaUser> {}

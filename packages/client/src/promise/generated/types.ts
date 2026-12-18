@@ -100,6 +100,8 @@ export type SkillName = string
 
 export type SessionInboxDelivery = "steer" | "queue"
 
+export type SessionInboxQuickReply = { status: "pending" | "answered"; text?: string }
+
 export type SessionInboxSyntheticPayload = { text: string; description?: string; metadata?: { [x: string]: JsonValue } }
 
 export type SessionInboxCompactionPayload = {}
@@ -1732,6 +1734,16 @@ export type SessionInboxDeliveryChanged = {
   data: { sessionID: SessionID; inboxID: SessionMessageID; delivery: SessionInboxDelivery }
 }
 
+export type SessionInboxQuickReplyUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.inbox.quick_reply.updated"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; inboxID: SessionMessageID; quickReply: SessionInboxQuickReply | null }
+}
+
 export type SessionExecutionStarted = {
   id: EventID
   created: number
@@ -3247,6 +3259,7 @@ export type SessionInboxUser = {
   type: "user"
   payload: SessionInboxUserPayload
   delivery: SessionInboxDelivery
+  quickReply?: SessionInboxQuickReply
 }
 
 export type SessionMessageAssistantTool = {
@@ -3529,6 +3542,7 @@ export type SessionEventDurable =
   | SessionInboxEnqueued
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
+  | SessionInboxQuickReplyUpdated
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -3589,6 +3603,7 @@ export type V2Event =
   | SessionInboxEnqueued
   | SessionInboxCancelled
   | SessionInboxDeliveryChanged
+  | SessionInboxQuickReplyUpdated
   | SessionExecutionStarted
   | SessionExecutionSucceeded
   | SessionExecutionFailed
@@ -5255,6 +5270,7 @@ export type EventSubscribeInput = {
         | "session.inbox.enqueued"
         | "session.inbox.cancelled"
         | "session.inbox.delivery.changed"
+        | "session.inbox.quick_reply.updated"
         | "session.execution.started"
         | "session.execution.succeeded"
         | "session.execution.failed"
