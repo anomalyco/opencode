@@ -403,7 +403,6 @@ fn copy_limited(
     writer: &mut impl std::io::Write,
     limit: u64,
 ) -> Result<u64, CopyError> {
-    use std::io::Write as _;
     let mut buf = vec![0u8; DOWNLOAD_STREAM_CHUNK_BYTES];
     let mut total = 0u64;
     loop {
