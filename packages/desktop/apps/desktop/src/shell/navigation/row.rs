@@ -423,7 +423,6 @@ fn render_session_row(
             .hover_motion(INSTANT, INSTANT)
             .fill(if highlighted || marked { p.pressed } else { Color::TRANSPARENT })
             .hover(if highlighted { p.pressed } else { p.hover })
-            .press(p.pressed)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 if draggable && super::pin_drag::take_press(s, &uid_press) {
                     return;
