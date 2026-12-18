@@ -190,7 +190,7 @@ pub(in crate::plugin_host) fn run_impl(script: &dyn LiveVm, f: &JsFn, id: &str, 
         Some(Ok((wrapper, done))) => script
             .spawn_fn_with(
                 &wrapper,
-                |ctx| vec![f.val(ctx), ctx.new_str(id), done.val(ctx)],
+                |ctx| [f.val(ctx), ctx.new_str(id), done.val(ctx)],
                 Some(tx),
             )
             .is_ok(),
