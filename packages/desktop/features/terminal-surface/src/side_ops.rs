@@ -4,7 +4,7 @@
 //! `pty.*` events.
 
 use opencode_kit::persistent_pty::parse_persistent_pty_info;
-use opencode_ui::keymap::{Bind, sequence};
+use opencode_ui::keymap::{Bind, overrides, sequence};
 use rune::{Drag, El, Ime, Key, KeyEvent, KeyPlatform, PointerPress, Tx, icon, row, text};
 use serde_json::Value;
 use opencode_ui::palette::Pal;
@@ -125,7 +125,9 @@ pub fn dispatch_terminal_leader_chrome(
     }
     let m = ev.mods;
     let primary = input::primary_mod(m, tx.key_platform());
-    if primary && !m.alt && ev.is_command('f') {
+    let find_shift_fallback =
+        !overrides::is_overridden(Bind::Find) && primary && !m.alt && m.shift && ev.is_command('f');
+    if Bind::Find.matches_tx(ev, tx) || find_shift_fallback {
         tx.instant();
         find::open(host, &wk, &id);
         return true;

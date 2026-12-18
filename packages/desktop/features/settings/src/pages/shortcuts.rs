@@ -17,6 +17,7 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, KeySequence, T
 pub use self::conflicts::{ConflictCheck, ConflictTarget};
 pub use self::machine::{Capture, Effect, Event, State};
 pub use self::render::view;
+pub(crate) use self::cache::cached_entries as cached_shortcut_entries;
 use self::cache::{default_bindings_for, entries};
 use self::conflicts::{has_leader_modifier, is_default_spec};
 use self::machine::capture_button_key;

@@ -45,6 +45,40 @@ pub(crate) struct State {
 
 pub(crate) static SEQUENCE: opencode_kernel::Slot<State> = opencode_kernel::Slot::new();
 
+/// Whether `s`'s multi-stroke chord machine currently awaits a continuation stroke.
+pub(crate) fn is_pending(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&SEQUENCE).is_some_and(|st| st.machine.is_pending())
+}
+
+/// Cancels any pending multi-stroke chord sequence in `s`, returning `true` if one was active.
+pub(crate) fn cancel(s: &mut App, tx: &mut Tx) -> bool {
+    if !is_pending(s) {
+        return false;
+    }
+    let mut machine = s.kernel.slots.untracked(&SEQUENCE).machine.clone();
+    let effects = machine.step(ChordEvent::Cancel);
+    if effects.into_iter().any(|e| matches!(e, ChordEffect::PendingChanged)) {
+        set_machine(s, machine);
+        tx.instant();
+        return true;
+    }
+    false
+}
+
+/// Disarms any armed terminal leader prefix and cancels any pending multi-stroke chord on window
+/// blur, returning `true` if either visibly changed.
+pub(crate) fn disarm_on_blur(s: &mut App, tx: &mut Tx) -> bool {
+    disarm_leader(s, tx) | cancel(s, tx)
+}
+
+fn set_machine(s: &mut App, machine: ChordMachine) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let pending = machine.is_pending();
+    s.kernel.slots.get_mut(&SEQUENCE).machine = machine;
+    #[cfg(not(target_arch = "wasm32"))]
+    rune::Tracked::untracked(&s.workspace_panes.browser).host.set_sequence_pending(pending);
+}
+
 /// `key-sequence.tsx`'s row text: 13px on the compact 16px line.
 const ROW: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 
@@ -257,7 +291,7 @@ fn try_leader_multi_stroke(s: &mut App, leader_buf: BufferedKey, ev: &KeyEvent, 
         drop(machine.step(ChordEvent::Cancel));
         drop(machine.step(buffer(leader_buf)));
         drop(machine.step(buffer(buffered(ev, tx, chord))));
-        s.kernel.slots.get_mut(&SEQUENCE).machine = machine;
+        set_machine(s, machine);
         tx.instant();
         return true;
     }
@@ -410,7 +444,7 @@ fn key(s: &mut App, ev: &KeyEvent, editing: bool, tx: &mut Tx) -> bool {
     };
     if effects.into_iter().any(|e| matches!(e, ChordEffect::PendingChanged)) {
         tx.instant();
-        s.kernel.slots.get_mut(&SEQUENCE).machine = machine;
+        set_machine(s, machine);
     }
     if let Some((id, chord)) = run_id {
         run(s, &id, chord, tx);

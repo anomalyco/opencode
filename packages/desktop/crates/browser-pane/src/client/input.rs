@@ -1,8 +1,13 @@
 //! Keyboard, IME, and Wayland/X11 host-clipboard input routing for [`BrowserHost`].
 
+use std::sync::atomic::Ordering;
+
 use rune::{Ime, Key, KeyEvent, Tx};
 
-use crate::keys::{is_shell_shortcut, named_key_str, page_zoom_dir};
+use crate::keys::{
+    PageReload, is_page_edit_shortcut, is_page_edit_shortcut_tx, is_shell_shortcut, named_key_str,
+    page_reload_kind, page_zoom_dir,
+};
 use crate::protocol::{HostMsg, pack_mods};
 
 use super::BrowserHost;
@@ -61,6 +66,15 @@ pub(crate) enum KeyForward {
 }
 
 impl BrowserHost {
+    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
+        self.shell_shortcut = Some(check);
+    }
+
+    /// Records whether the owning window's multi-stroke chord machine awaits a continuation stroke.
+    pub fn set_sequence_pending(&self, pending: bool) {
+        self.sequence_pending.store(pending, Ordering::Release);
+    }
+
     /// Whether browser text Copy/Cut/Paste should route through Rune's host clipboard instead of
     /// CEF's native clipboard. Active on Linux when Rune runs on Wayland while CEF runs under X11
     /// Ozone (XWayland), where CEF touching the X11 clipboard breaks the Wayland host clipboard
@@ -143,6 +157,7 @@ impl BrowserHost {
         host_clipboard: bool,
         f6_forwarded: bool,
         claimed_shortcut: bool,
+        sequence_pending: bool,
     ) -> crate::EmbedKeyOutcome {
         use crate::EmbedKeyOutcome;
         if has_blocking_modal {
@@ -151,6 +166,9 @@ impl BrowserHost {
         if ev.key == Key::Function(6) {
             if !down && f6_forwarded {
                 return EmbedKeyOutcome::Handled;
+            }
+            if sequence_pending {
+                return EmbedKeyOutcome::Ignored;
             }
             if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
                 return EmbedKeyOutcome::Ignored;
@@ -163,10 +181,10 @@ impl BrowserHost {
                 };
             }
         }
-        if claimed_shortcut {
+        if claimed_shortcut || (sequence_pending && !matches!(ev.key, Key::Modifier { .. })) {
             return EmbedKeyOutcome::Ignored;
         }
-        if page_zoom_dir(ev).is_some() {
+        if !is_page_edit_shortcut(ev) && page_zoom_dir(ev).is_some() {
             return EmbedKeyOutcome::Handled;
         }
         if host_clipboard {
@@ -224,7 +242,14 @@ impl BrowserHost {
         }
     }
 
-    pub(crate) fn forward_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> KeyForward {
+    pub(crate) fn forward_key(
+        &mut self,
+        tab_id: u64,
+        ev: &KeyEvent,
+        down: bool,
+        tx: &Tx,
+        check_pending: bool,
+    ) -> KeyForward {
         if self.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
             if !down && ev.key == Key::Function(6) {
                 self.suppressed_keys
@@ -251,6 +276,7 @@ impl BrowserHost {
         // F6 and Shift+F6 leave the browser surface for Rune's landmark cycle (matching
         // `terminal-surface`) so a page cannot trap keyboard focus; Ctrl+F6 forwards plain F6
         // (and Ctrl+Shift+F6 forwards Shift+F6) to the page.
+        let pending_seq = check_pending && self.sequence_pending.load(Ordering::Acquire);
         if ev.key == Key::Function(6) {
             if !down
                 && self
@@ -268,6 +294,9 @@ impl BrowserHost {
                     mods: pack_mods(mods),
                 });
                 return KeyForward::Forwarded;
+            }
+            if pending_seq {
+                return KeyForward::Ignored;
             }
             if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.logo {
                 return KeyForward::Ignored;
@@ -291,10 +320,13 @@ impl BrowserHost {
                 return KeyForward::Forwarded;
             }
         }
-        if self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx)) {
+        if (pending_seq && !matches!(ev.key, Key::Modifier { .. }))
+            || self.shell_shortcut.map_or_else(|| is_shell_shortcut(ev, tx), |f| f(ev, tx))
+        {
             return KeyForward::Ignored;
         }
-        if let Some(dir) = page_zoom_dir(ev) {
+        let page_edit = is_page_edit_shortcut_tx(ev, tx);
+        if !page_edit && let Some(dir) = page_zoom_dir(ev) {
             if down {
                 self.reset_zoom_wheel(tab_id);
                 self.step_zoom(tab_id, dir);
@@ -372,23 +404,21 @@ impl BrowserHost {
                 }
             }
         }
+        if !page_edit && let Some(kind) = page_reload_kind(ev, tx) {
+            if down {
+                self.record_suppressed_key(&ev.key);
+                match kind {
+                    PageReload::Normal => self.reload(tab_id),
+                    PageReload::IgnoreCache => self.reload_ignore_cache(tab_id),
+                }
+                return KeyForward::StateChanged;
+            }
+            return KeyForward::Forwarded;
+        }
         if let Key::Command(c) = ev.key
             && no_extra_mods
         {
-            let lc = c.to_ascii_lowercase();
-            if lc == 'r' {
-                if down {
-                    self.record_suppressed_key(&ev.key);
-                    if ev.mods.shift {
-                        self.reload_ignore_cache(tab_id);
-                    } else {
-                        self.reload(tab_id);
-                    }
-                    return KeyForward::StateChanged;
-                }
-                return KeyForward::Forwarded;
-            }
-            let cmd = match lc {
+            let cmd = match c.to_ascii_lowercase() {
                 'a' if !ev.mods.shift => Some("select_all"),
                 'c' if !ev.mods.shift => Some("copy"),
                 'v' if ev.mods.shift && self.caps.host_clipboard() => Some("paste_plain"),
@@ -405,10 +435,6 @@ impl BrowserHost {
                 }
                 return KeyForward::Forwarded;
             }
-        }
-        if down && !cfg!(target_os = "macos") && ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd && ev.key == Key::Function(5) {
-            self.reload_ignore_cache(tab_id);
-            return KeyForward::StateChanged;
         }
         // Every other chord and the function keys go to the page, as official leaves them there
         // (`keys.ts` `pageShortcut` forwards only the shell's own): Ctrl+P / S / U, Ctrl+Shift+I,
