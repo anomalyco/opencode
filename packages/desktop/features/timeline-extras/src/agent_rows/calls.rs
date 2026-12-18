@@ -106,9 +106,6 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
 
 /// Call `call`'s window of `child`'s work, including the first call.
 pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -> Option<Window> {
-    if call.is_empty() {
-        return None;
-    }
     let scope = host.server_scope();
     let finish = |k: usize, began: Option<i64>, next: Option<Option<i64>>| {
         let from = if k == 0 {
