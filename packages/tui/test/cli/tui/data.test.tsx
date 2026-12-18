@@ -37,8 +37,12 @@ const formFields = [{ key: "authorization", type: "external", url: "https://exam
 
 const wait = until
 
-function emitEvent(events: ReturnType<typeof createEventStream>, event: OpenCodeEvent) {
-  events.emit({ ...event, location: { directory } })
+function emitEvent(
+  events: ReturnType<typeof createEventStream>,
+  event: OpenCodeEvent,
+  locationRef: { directory: string } = { directory },
+) {
+  events.emit({ ...event, location: locationRef })
 }
 
 const config = createTuiResolvedConfig({ session: { verbosity: "medium" } })
@@ -957,6 +961,84 @@ test("completes exploration and keeps live rows when a queued prompt is promoted
     // Promotion rebuilds every row; the live text must keep its store object or it remounts.
     expect(text).toMatchObject({ type: "part", ref: { messageID: "message-assistant", partID: "text:0" } })
     expect(rows.find((row) => row.type === "part")).toBe(text)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("renders a scheduled synthetic inbox notice live through enqueue and delivery", async () => {
+  const events = createEventStream()
+  const sessionID = "session-scheduled-notice"
+  const inboxID = "message-scheduled-notice"
+  const description = "Scheduled 21:34 · Daily summary"
+  const calls = createFetch((url) => {
+    if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: [], cursor: {} })
+  }, events)
+  let rows!: ReturnType<typeof createSessionRows>
+  let client!: ReturnType<typeof useClient>
+  let data!: ReturnType<typeof useData>
+  let synced = false
+
+  function Probe() {
+    client = useClient()
+    data = useData()
+    rows = createSessionRows(
+      () => sessionID,
+      () => (synced = true),
+    )
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <TestTuiContexts>
+      <ClientProvider api={createApi(calls.fetch)}>
+        <ProjectProvider>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ProjectProvider>
+      </ClientProvider>
+    </TestTuiContexts>
+  ))
+
+  try {
+    await wait(() => client.connection.status() === "connected" && synced)
+    emitEvent(
+      events,
+      {
+        id: "evt_scheduled_enqueued",
+        created: 1,
+        type: "session.inbox.enqueued",
+        durable: durable(sessionID, 1),
+        data: {
+          sessionID,
+          inboxID,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: { text: "Daily summary work", description },
+          },
+        },
+      },
+      { directory: "/scheduler" },
+    )
+    await wait(() => rows.some((row) => row.type === "message" && row.messageID === inboxID))
+    expect(data.session.message.get(sessionID, inboxID)).toMatchObject({ type: "synthetic", description })
+
+    emitEvent(
+      events,
+      {
+        id: "evt_scheduled_delivered",
+        created: 2,
+        type: "session.inbox.delivered",
+        durable: durable(sessionID, 2),
+        data: { sessionID, inboxID },
+      },
+      { directory: "/scheduler" },
+    )
+    await wait(() => !data.session.input.has(sessionID, inboxID))
+    expect(rows.some((row) => row.type === "message" && row.messageID === inboxID)).toBe(true)
+    expect(data.session.message.get(sessionID, inboxID)).toMatchObject({ type: "synthetic", description })
   } finally {
     app.renderer.destroy()
   }

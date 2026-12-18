@@ -1688,6 +1688,38 @@ test.each(["success", "failure", "cancel", "cancel-retry", "cancel-page", "join-
   },
 )
 
+test("a delivered synthetic inbox item missing its enqueue echo is recovered from transcript history", async () => {
+  const setup = transcript([])
+  try {
+    await setup.data.session.message.sync("ses_refresh")
+    setup.server.messages = [
+      {
+        id: "msg_scheduled",
+        type: "synthetic",
+        text: "Scheduled task",
+        description: "Scheduled 09:30 · Daily summary",
+        time: { created: 2 },
+      },
+    ]
+
+    setup.emit({
+      id: "evt_delivered",
+      created: 2,
+      type: "session.inbox.delivered",
+      durable: { aggregateID: "ses_refresh", seq: 2, version: 1 },
+      data: { sessionID: "ses_refresh", inboxID: "msg_scheduled" },
+    })
+
+    await wait(() => setup.ids().includes("msg_scheduled"))
+    expect(setup.data.session.message.get("ses_refresh", "msg_scheduled")).toMatchObject({
+      type: "synthetic",
+      description: "Scheduled 09:30 · Daily summary",
+    })
+  } finally {
+    setup.dispose()
+  }
+})
+
 test.each([
   {
     name: "after fewer new messages than a page",

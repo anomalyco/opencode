@@ -1064,9 +1064,13 @@ export function createData(config: CreateDataInput) {
       case "session.inbox.delivered": {
         const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
         removePending(event.data.sessionID, event.data.inboxID)
+        let missing = false
         message.update(event.data.sessionID, (draft, index) => {
           const position = index.get(event.data.inboxID)
-          if (position === undefined) return
+          if (position === undefined) {
+            missing = true
+            return
+          }
           const existing = draft[position]
           if (!existing || !admitted) return
           existing.time.created = event.created
@@ -1074,6 +1078,13 @@ export function createData(config: CreateDataInput) {
           draft.push(existing)
           message.reindex(draft, index, position)
         })
+        // A reconnect can miss the enqueue echo, leaving no optimistic row for
+        // delivery to move. The delivered item is now in message history, so
+        // re-read the transcript rather than silently omitting that row.
+        if (missing) {
+          result.session.message.invalidate(event.data.sessionID)
+          refresh(() => result.session.message.sync(event.data.sessionID))
+        }
         compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
         return
       }
