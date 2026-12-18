@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::{
     Anchor, CachedReview, CachedVcs, ChangeMode, DiffFetch, Load, RefreshEvent, ReviewCacheKey,
-    ReviewHost, ReviewPane, RefState, RefsAnswer, SessionReview, dir_key, expand_folder,
+    ReviewHost, ReviewPane, RefState, RefsAnswer, RootSort, SessionReview, dir_key, expand_folder,
     review_refs,
 };
 
@@ -277,7 +277,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
     prefetch_vcs(host, &directory);
     prefetch_references(host, &directory);
     if host.review().asked_covers(session_id, mode, rev, scope) { return; }
-    let (spec, ref_dirs) = {
+    let (spec, ref_dirs, root_sort) = {
         let review = host.review_mut();
         review.asked = Some((session_id.to_owned(), mode, rev, scope));
         let (collapsed, active_path, find_query, narrow_open) = review
@@ -293,17 +293,19 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         // Asa 3г: Git/Branch reviews always prefix every path with its root's display name,
         // the main root included; Turn keeps bare paths.
         let prefix = (mode != ChangeMode::Turn).then(|| opencode_kit::references::main_display(&directory));
+        let root_sort = review.sessions.get(session_id).map_or(RootSort::MainFirst, |sr| sr.root_sort);
         (
             ReviewFetchSpec {
                 session_id: session_id.to_owned(), directory, prefix, mode, revision: rev, diff_mode,
                 expand_mode, collapsed, active_path, find_query, narrow_open,
             },
             ref_dirs,
+            root_sort,
         )
     };
     host.trace_review_asked(session_id, rev);
-    host.review_mut().diff_fetch.request((spec, ref_dirs), move |(spec, ref_dirs)| async move {
-        fetch_with_refs(&srv, spec, scope, ref_dirs).await
+    host.review_mut().diff_fetch.request((spec, ref_dirs, root_sort), move |(spec, ref_dirs, root_sort)| async move {
+        fetch_with_refs(&srv, spec, scope, ref_dirs, root_sort).await
     });
 }
 
@@ -376,6 +378,7 @@ async fn fetch_with_refs(
     spec: ReviewFetchSpec,
     scope: ReviewFetchScope,
     ref_dirs: Vec<(String, String)>,
+    root_sort: RootSort,
 ) -> DiffFetch {
     let main_root = spec.prefix.clone();
     let collapsed = spec.collapsed.clone();
@@ -429,6 +432,7 @@ async fn fetch_with_refs(
         // Same build sequence as the fetch's own prepare, now over the merged meta.
         let mut tree = build_change_tree(&prepared.meta, &collapsed);
         insert_folder_nodes(&mut tree, prepared.folders.iter().map(String::as_str));
+        crate::sort_review_tree(&mut tree, main_root.as_deref(), root_sort);
         if let Some(path) = prepared.active_path.as_ref().filter(|p| tree.get(p).is_some_and(|n| !n.dir)) {
             tree.select(path);
         }

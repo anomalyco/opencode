@@ -21,7 +21,7 @@ use rune_kit::{FileNode, TreeModel};
 
 pub(crate) use file_text::FileTextFailure;
 use crate::{
-    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode, RefState,
+    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode, RefState, RootSort,
     REVIEW_CACHE_MAX_BYTES, REVIEW_CACHE_MAX_LINES, SharedSlice, diff_bytes, folders, meta_lines,
     mobile,
 };
@@ -83,6 +83,8 @@ pub struct SessionReview {
     /// The `@<root>/` display prefix the session's paths carry in Git/Branch modes (`None` in
     /// Turn mode, where paths stay bare); the inverse strip boundaries read it.
     pub main_root: Option<String>,
+    /// Root folder ordering of the change tree (main root pinned first by default).
+    pub root_sort: RootSort,
     pub(crate) generation: u64,
     pub(crate) folders: HashMap<String, folders::Listing>,
     /// The changed files as the server listed them, newest change first.
@@ -126,7 +128,7 @@ impl Default for SessionReview {
             mode: ChangeMode::Git, server_base: String::new(), payloads: DiffPayloads::Empty, diffs: DiffDocState::default(),
             diff_width: DiffWidthMode::Wide, deferred_pane_width: std::cell::Cell::new(None),
             seeded_pane_width: std::cell::Cell::new(None),
-            meta: SharedSlice::default(), root_count: 0, ref_states: HashMap::new(), main_root: None,
+            meta: SharedSlice::default(), root_count: 0, ref_states: HashMap::new(), main_root: None, root_sort: RootSort::MainFirst,
             generation: 0, folders: HashMap::new(), listed: SharedSlice::default(),
             tree: TreeModel::new().key("review-tree"), active_path: None,
             highlighted_filter_path: None, load: Load::Loading { focus: None },
