@@ -56,6 +56,7 @@ pub(super) enum PendingAction {
     Command {
         id: String,
         input: Option<String>,
+        restore_input: Option<String>,
         slash_raw: Option<String>,
         session_scoped: bool,
         origin: OriginContext,
@@ -412,6 +413,7 @@ pub(crate) fn queue_command_if_loading(
     known: Option<CommandWakeMeta>,
     id: &str,
     input: Option<&str>,
+    restore_input: Option<&str>,
     on_ran: &mut Option<Box<dyn FnOnce(&mut App) + 'static>>,
 ) -> bool {
     let (plugin, mut session_scoped, slash_name) = match known {
@@ -431,13 +433,14 @@ pub(crate) fn queue_command_if_loading(
     if input.is_some() {
         session_scoped = true;
     }
-    let slash_raw = input.map(|text| {
+    let slash_raw = restore_input.or(input).map(|text| {
         let name = slash_name.as_deref().unwrap_or(&plugin);
         if text.trim().is_empty() { format!("/{name}") } else { format!("/{name} {text}") }
     });
     let action = PendingAction::Command {
         id: id.to_owned(),
         input: input.map(str::to_owned),
+        restore_input: restore_input.map(str::to_owned),
         slash_raw,
         session_scoped,
         origin: OriginContext::capture(app),
@@ -615,7 +618,15 @@ pub(super) fn replay_actions(
             return;
         }
         match action {
-            PendingAction::Command { id, input, slash_raw, session_scoped, origin, on_ran } => {
+            PendingAction::Command {
+                id,
+                input,
+                restore_input,
+                slash_raw,
+                session_scoped,
+                origin,
+                on_ran,
+            } => {
                 if session_scoped && !origin.matches(app) {
                     if let Some(raw) = slash_raw {
                         restore_or_notify_slash(
@@ -632,6 +643,7 @@ pub(super) fn replay_actions(
                     app,
                     &id,
                     input.as_deref(),
+                    restore_input.as_deref(),
                     tx,
                     on_ran,
                 );

@@ -159,15 +159,19 @@ pub enum SlashRun {
 /// Runs plugin command `id` with `input`; false when there is none, it is off, or it declined
 /// or failed synchronously.
 pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
-    matches!(run_with_on_ran(app, id, input, tx, None), SlashRun::Ran | SlashRun::Queued)
+    matches!(run_with_on_ran(app, id, input, None, tx, None), SlashRun::Ran | SlashRun::Queued)
 }
 
 /// Runs plugin command `id` with `input`, returning the exact [`SlashRun`] outcome and invoking
 /// `on_ran` only once synchronous execution succeeds (including after `wasm32` cold-load replay).
+/// When `restore_input` is `Some`, `wasm32` cold-load cancellation/failure restores that
+/// unexpanded text instead of `input` (avoiding duplicating preserved composer attachments).
 pub(in crate::plugin_host) fn run_with_on_ran(
     app: &mut App,
     id: &str,
     input: Option<&str>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    restore_input: Option<&str>,
     tx: &mut Tx,
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
     mut on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
@@ -184,7 +188,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
     #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::command_owner_before_wake(app, id);
     crate::plugin_host::runtime::boot::adopt_later_for_command(app, id);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
-    #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner, id, input, &mut on_ran) { return SlashRun::Queued; }
+    #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner, id, input, restore_input, &mut on_ran) { return SlashRun::Queued; }
     if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
         return SlashRun::NotHandled;
     }
@@ -678,18 +682,21 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
 pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool { run(app, id, None, tx) }
 /// Runs plugin slash command `id` with `input`, returning its exact [`SlashRun`] outcome.
 pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> SlashRun {
-    run_with_on_ran(app, id, Some(input), tx, None)
+    run_with_on_ran(app, id, Some(input), None, tx, None)
 }
 /// Runs plugin slash command `id` with `input`, invoking `on_ran` only once execution succeeds
 /// (immediately on synchronous success, or after replay if queued while loading on `wasm32`).
+/// When `restore_input` is `Some`, queued `wasm32` cancellation/failure restores that original
+/// unexpanded text instead of `input`.
 pub fn run_slash_then(
     app: &mut App,
     id: &str,
     input: &str,
+    restore_input: Option<&str>,
     tx: &mut Tx,
     on_ran: impl FnOnce(&mut App) + 'static,
 ) -> SlashRun {
-    run_with_on_ran(app, id, Some(input), tx, Some(Box::new(on_ran)))
+    run_with_on_ran(app, id, Some(input), restore_input, tx, Some(Box::new(on_ran)))
 }
 
 /// One plugin command the composer's `/` offers: hidden ones too (`/btw`), while enabled.
