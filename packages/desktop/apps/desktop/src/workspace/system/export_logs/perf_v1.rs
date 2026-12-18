@@ -5,10 +5,9 @@
 //! never opened: live `procwatch::usage()` / `heap()`, `rune_perf_monitor::gauge_breakdown()`,
 //! `WindowHandle` residency + `layerPools`, and (when observed) rolling latency quantiles,
 //! `fastPaths`, `poseScroll`, frame points, and process memory history from
-//! `crate::shell::perf::snapshot_for_window(app)`. Unmeasured fields are always emitted as `null`
+//! `ExportLogsHost::perf_snapshot`. Unmeasured fields are always emitted as `null`
 //! rather than fabricated zeroes or empty arrays.
 
-use rune::Tracked;
 use rune::render::residency::{LayerSurfacePools, OwnerResidency, WindowResidency};
 use rune_perf_monitor::ui::{
     BinMetrics, CacheMetrics, FrameDetail, PLOT_CAPACITY, WindowMetrics, launch_origin,
@@ -19,11 +18,10 @@ use rune_perf_monitor::{
 };
 use serde_json::{Map, Value, json};
 
+use super::host::{BuildInfo, ExportLogsHost, PerfSnapshot, WindowSnapshot};
 use super::perf_export::{
     build_perf_json_with, fast_paths_json, pose_telemetry_json, stage_name,
 };
-use crate::shell::perf;
-use crate::{App, Route};
 
 const PERF_LITE_SCHEMA_VERSION: &str = "opencode.export.perf-lite.v1";
 const MAX_SPIKES: usize = 16;
@@ -31,40 +29,42 @@ const MAX_SPIKES: usize = 16;
 /// Captures BOTH `perf.json` (`opencode.export.perf.v1`) and `perf/rune-perf-v1.json`
 /// (`opencode.export.perf-lite.v1`) on the UI thread with zero disk I/O and zero new perf sampling
 /// leases.
-pub(super) fn build_perf_pair(app: &App, iso: &str) -> (Value, Value) {
-    let snap = perf::snapshot_for_export(app);
-    let summary_perf = build_perf_json_with(app, iso, &snap);
-    let v1 = build_rune_perf_v1(app, iso, &summary_perf, &snap);
+pub(super) fn build_perf_pair(
+    host: &dyn ExportLogsHost,
+    iso: &str,
+    build: BuildInfo,
+    window: &WindowSnapshot,
+) -> (Value, Value) {
+    let snap = host.perf_snapshot();
+    let summary_perf = build_perf_json_with(iso, window, &snap);
+    let v1 = build_rune_perf_v1(iso, build, window, &summary_perf, snap);
     (summary_perf, v1)
 }
 
-fn build_rune_perf_v1(app: &App, iso: &str, live_perf: &Value, snap: &perf::snapshot::PerfSnapshot) -> Value {
-    let w = &*snap.window;
-    let p = &*snap.process;
-    let panel_open = perf::active_edge(app).is_some();
-    let observed = snap.window.observed || w.has_frames();
+fn build_rune_perf_v1(
+    iso: &str,
+    build: BuildInfo,
+    window: &WindowSnapshot,
+    live_perf: &Value,
+    snap: PerfSnapshot,
+) -> Value {
+    let w = &snap.panel.window;
+    let p = &snap.panel.process;
+    let panel_open = snap.panel_open;
+    let observed = snap.observed || w.has_frames();
 
-    let plugins = Tracked::untracked(&app.plugins);
-    let win_id = Tracked::untracked(&app.window).id.clone();
-    let handle = crate::windows::handle(&win_id);
+    let handle = &window.handle;
     let residency_sample = handle.as_ref().and_then(|h| h.residency_sample());
     let viewport = handle
         .as_ref()
         .and_then(|h| h.outer_size())
         .map_or([0u32, 0u32], |(w, h)| [w.max(0.0).round() as u32, h.max(0.0).round() as u32]);
 
-    let meta = build_meta_json(app, viewport, plugins.dark.get(), plugins.running().count());
+    let meta = build_meta_json(build, window, &snap, viewport);
     let summary = build_summary_json(w, observed);
     let spikes = build_spikes_json(w, observed);
-    let memory = build_memory_json(app, p, residency_sample.as_ref());
+    let memory = build_memory_json(p, &snap, residency_sample.as_ref());
     let frames = build_frames_json(w, observed);
-
-    let (memo_hits, renders) = (plugins.hits.get(), plugins.renders.get());
-    let dep_stamps = crate::plugin_host::ui::dep_stamps::report(renders, memo_hits).and_then(|r| {
-        let mut buf = Vec::new();
-        r.write_json(&mut buf).ok()?;
-        serde_json::from_slice::<Value>(&buf).ok()
-    });
 
     let mut root = Map::new();
     root.insert("schema".into(), json!(PERF_LITE_SCHEMA_VERSION));
@@ -82,7 +82,7 @@ fn build_rune_perf_v1(app: &App, iso: &str, live_perf: &Value, snap: &perf::snap
         }),
     );
     root.insert("summary".into(), summary);
-    if let Some(fp) = snap.window.fast_paths.as_deref() {
+    if let Some(fp) = snap.fast_paths.as_deref() {
         root.insert("fastPaths".into(), fast_paths_json(fp));
     }
     root.insert("spikes".into(), spikes);
@@ -92,64 +92,50 @@ fn build_rune_perf_v1(app: &App, iso: &str, live_perf: &Value, snap: &perf::snap
         "diagnostics".into(),
         json!({
             "panelOpen": panel_open,
-            "perfPanelObserved": snap.window.observed,
+            "perfPanelObserved": snap.observed,
             "hasCapturedFrames": w.has_frames(),
-            "poseScroll": pose_telemetry_json(snap.window.pose_telemetry),
+            "poseScroll": pose_telemetry_json(snap.pose_telemetry),
             "surfaceStats": live_perf["window"]["surfaceStats"],
             "gpuResources": live_perf["window"]["gpuResources"],
             "marks": live_perf["marks"],
         }),
     );
-    if let Some(stamps) = dep_stamps {
+    if let Some(stamps) = snap.dep_stamps {
         root.insert("pluginDepStamps".into(), stamps);
     }
     Value::Object(root)
 }
 
-fn build_meta_json(app: &App, viewport: [u32; 2], dark: bool, running_plugins: usize) -> Value {
-    let channel = match crate::updater::build_channel() {
+fn build_meta_json(
+    build: BuildInfo,
+    window: &WindowSnapshot,
+    snap: &PerfSnapshot,
+    viewport: [u32; 2],
+) -> Value {
+    let channel = match build.channel {
         "stable" | "prod" | "latest" => "prod",
         "beta" => "beta",
         "dev" => "dev",
         _ => "local",
     };
-    let route_kind = if app.window.is_settings() || app.settings_open() {
-        "settings"
-    } else {
-        match *Tracked::untracked(&app.route) {
-            Route::Home => "home",
-            Route::Draft(_) => "draft",
-            Route::Session { .. } => "session",
-            Route::Automations => "automations",
-        }
-    };
-    let window_kind = match app.window.kind {
-        crate::windows::Kind::Main => "main",
-        crate::windows::Kind::Settings => "settings",
-    };
-    let display_hz = app
-        .kernel
-        .slots
-        .try_untracked(&crate::app::DISPLAY_HZ)
-        .and_then(|d| d.0.get())
-        .filter(|hz| hz.is_finite());
+    let display_hz = window.display_hz.filter(|hz| hz.is_finite());
 
     json!({
         "app": match channel { "prod" => "opencode", "beta" => "opencode-rune", _ => "opencode-dev" },
-        "appVersion": crate::updater::build_version(),
+        "appVersion": build.version,
         "channel": channel,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "routeKind": route_kind,
-        "windowKind": window_kind,
-        "theme": if dark { "dark" } else { "light" },
+        "routeKind": snap.route_kind,
+        "windowKind": snap.window_kind,
+        "theme": if snap.dark { "dark" } else { "light" },
         "displayHz": display_hz,
-        "scaleFactor": crate::windows::view_scale(app),
+        "scaleFactor": window.window_scale,
         "viewport": viewport,
-        "windowCount": crate::windows::host_window_count(),
-        "tabCount": Tracked::untracked(&app.tabs).len(),
-        "runningPluginCount": running_plugins,
-        "serverCount": crate::servers::runtime::listed().len(),
+        "windowCount": window.window_count,
+        "tabCount": snap.tab_count,
+        "runningPluginCount": snap.running_plugin_count,
+        "serverCount": snap.server_count,
     })
 }
 
@@ -322,21 +308,16 @@ fn detail_spike_json(d: &FrameDetail) -> Value {
 }
 
 fn build_memory_json(
-    app: &App,
     p: &rune_perf_monitor::ui::ProcessMetrics,
+    snap: &PerfSnapshot,
     residency_sample: Option<&rune::render::residency::ResidencySample>,
 ) -> Value {
     let mut breakdown = Map::new();
     for (name, bytes) in rune_perf_monitor::gauge_breakdown() {
         breakdown.insert(name.to_owned(), json!(bytes));
     }
-    let plugins_vm_bytes: u64 = Tracked::untracked(&app.plugins)
-        .list
-        .iter()
-        .map(|pl| pl.memory_bytes() as u64)
-        .sum();
-    if plugins_vm_bytes > 0 {
-        breakdown.insert("app.plugins.vm".into(), json!(plugins_vm_bytes));
+    if snap.plugins_vm_bytes > 0 {
+        breakdown.insert("app.plugins.vm".into(), json!(snap.plugins_vm_bytes));
     }
     let (sqlite_used, _) = opencode_storage::sqlite_memory();
     if let Ok(sqlite_bytes) = u64::try_from(sqlite_used)
@@ -395,11 +376,11 @@ fn build_memory_json(
         let delta = p.last_rest_drop_bytes.and_then(|d| i64::try_from(d).ok())?;
         Some(json!({ "atMs": finite(at), "deltaBytes": delta }))
     });
-    let last_maint = perf::maintenance_reclaim_for_window(app).and_then(|r| {
-        let at_ms = finite(r.at_ms_since(launch_origin()))?;
+    let last_maint = snap.last_maintenance_reclaim.and_then(|r| {
+        let at_ms = finite(r.at_ms)?;
         Some(json!({
             "atMs": at_ms,
-            "kind": r.kind.as_str(),
+            "kind": r.kind,
             "deltaBytes": r.delta_bytes,
             "primaryDeltaBytes": r.primary_delta_bytes,
             "commitDeltaBytes": r.commit_delta_bytes,
