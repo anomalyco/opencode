@@ -1,4 +1,7 @@
 //! Desktop host adapter implementing [`DiagHost`] and kernel/slot/method wiring for `shell::diag`.
+//!
+//! Remains in `apps/desktop` alongside `mod.rs` and the desktop-only `tab_profile.rs` benchmark
+//! when `capture`, `viewer`, `motion_log`, and `host` move into `features/diag`.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
@@ -6,10 +9,8 @@ use std::path::{Path, PathBuf};
 use opencode_kernel::Slot;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration};
-#[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))]
-use rune::Waker;
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{FileDialogOptions, Tx};
+use rune::{FileDialogOptions, Tx, Waker};
 
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,8 +20,6 @@ use super::capture::DiagCapture;
 use super::host::DiagHost;
 #[cfg(not(target_arch = "wasm32"))]
 use super::host::{BuildIdentity, FileDialogDone};
-#[cfg(feature = "frame-profile")]
-use super::host::{TabProfileConfig, TabProfileWorkload};
 #[cfg(not(target_arch = "wasm32"))]
 use super::motion_log::Events;
 #[cfg(not(target_arch = "wasm32"))]
@@ -209,105 +208,6 @@ impl DiagHost for App {
     fn motion_log_path(&self) -> Option<PathBuf> {
         crate::dirs::motion_log()
     }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_tab_count(&self) -> usize {
-        self.tabs.len()
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_all_tabs_have_transcripts(&self) -> bool {
-        self.tabs.iter().all(|tab| {
-            self.transcripts
-                .get(&tab.id)
-                .is_some_and(|t| !t.messages.is_empty())
-        })
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_setup_plugins(&mut self, waker: Waker) {
-        crate::tick::setup(self, waker);
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_workload(&self, usage_events: bool) -> TabProfileWorkload {
-        TabProfileWorkload {
-            sessions: self.sessions.len(),
-            projects: self.projects.len(),
-            plugins: self.plugins.list.len(),
-            worktrees: self
-                .projects
-                .iter()
-                .map(|p| opencode_kit::model::project_sandboxes(&p.id).len())
-                .sum(),
-            usage_events,
-        }
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_install_fixture_pages(&mut self) {
-        // Exercise begin_open/poll_open with an in-process page lane. All three transcripts
-        // are hydrated by the fixture; no real server, filesystem writes or network reads.
-        let cached = self
-            .tabs
-            .iter()
-            .map(|tab| {
-                std::sync::Arc::new(crate::session_pages::Page {
-                    epoch: 0,
-                    explicit_open: true,
-                    key: self.page_key(&tab.id),
-                    messages: vec![],
-                    cursor: None,
-                    stubs: vec![],
-                    asked: 0,
-                    history: false,
-                    read_of: Default::default(),
-                    images: vec![],
-                    bytes: 0,
-                    read: Default::default(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let (pool, _sender) = crate::session_pages::Pages::fixture(cached);
-        self.pages.set(pool);
-        for tab in self.tabs.iter() {
-            self.pages.sync.server_read(&tab.id);
-        }
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_queue_usage_event(&mut self, tab: usize) {
-        let id = self.tabs[tab].id.clone();
-        let cost = *self.clock;
-        self.later(Box::new(move |app, _| {
-            app.apply_event(
-                "session.usage.updated",
-                &serde_json::json!({ "sessionID": id, "cost": cost }),
-            );
-        }));
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_take_page_requests(&self) -> usize {
-        self.pages.profile_take_requests()
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_painted_session(&self) -> Option<(&str, usize)> {
-        self.painted_session()
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_tab_id(&self, tab: usize) -> &str {
-        self.tabs[tab].id.as_str()
-    }
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_for_each_transcript_encode(&self, measure: &mut dyn FnMut(&dyn Fn() -> Vec<u8>)) {
-        for transcript in self.transcripts.values() {
-            measure(&|| opencode_feature_restore::copies::encode(&transcript.messages));
-        }
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -373,18 +273,4 @@ impl Feature<App> for CaptureViewerFeature {
             )
             .after("language.poll");
     }
-}
-
-#[cfg(feature = "frame-profile")]
-pub(crate) fn run_tab_profile() {
-    super::tab_profile_impl::run(
-        TabProfileConfig {
-            has_fixture: crate::arg("--fixture").is_some(),
-            profile_plugins: crate::flag("--profile-plugins"),
-            profile_events: crate::flag("--profile-events"),
-            #[cfg(not(target_arch = "wasm32"))]
-            lazy_pua_fonts: crate::lazy_pua_fonts(),
-        },
-        || crate::spec(App::new),
-    );
 }

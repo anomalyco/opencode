@@ -1,18 +1,19 @@
 //! Desktop diagnostics shim (`capture`, `motion_log`, `viewer`, and `frame-profile` `tab_profile`).
 //!
-//! All diagnostic logic is decoupled behind [`host::DiagHost`] for extraction into
-//! `features/diag`; this module and [`adapter`] preserve existing `crate::shell::diag::*` paths,
-//! kernel slots, `Feature<App>` registration, and `App` methods for desktop callers.
+//! Diagnostic capture, viewer, and motion logging are decoupled behind [`host::DiagHost`] for
+//! extraction into `features/diag`. This module and [`adapter`] stay in `apps/desktop` to preserve
+//! existing `crate::shell::diag::*` paths, kernel slots, `Feature<App>` registration, and `App`
+//! methods; `tab_profile` (gated on `frame-profile`) also stays in `apps/desktop` and operates on
+//! `App` directly.
 
 mod adapter;
 pub mod host;
 pub mod motion_log;
+#[cfg(feature = "frame-profile")]
+pub(crate) mod tab_profile;
 
 #[path = "capture/mod.rs"]
 mod capture_impl;
-#[cfg(feature = "frame-profile")]
-#[path = "tab_profile.rs"]
-mod tab_profile_impl;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "viewer/mod.rs"]
 mod viewer_impl;
@@ -44,10 +45,4 @@ pub mod viewer {
     ) {
         super::viewer_impl::on_open_files(s, paths, tx);
     }
-}
-
-#[cfg(feature = "frame-profile")]
-pub(crate) mod tab_profile {
-    pub(crate) use super::adapter::run_tab_profile as run;
-    pub(crate) use super::tab_profile_impl::scope;
 }

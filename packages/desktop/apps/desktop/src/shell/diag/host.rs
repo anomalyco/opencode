@@ -1,5 +1,8 @@
 //! Object-safe host boundary and pure-data DTOs for diagnostic capture, offline capture viewing,
-//! live motion logging, and the opt-in `frame-profile` tab profiler.
+//! and live motion logging.
+//!
+//! The opt-in `frame-profile` tab profiler (`tab_profile.rs`) is a desktop benchmark that stays
+//! in `apps/desktop` alongside `adapter.rs` and `mod.rs` rather than crossing `DiagHost`.
 //!
 //! All non-view helpers operate on `&dyn DiagHost` / `&mut dyn DiagHost`. Thin generic
 //! `H: DiagHost + 'static` bounds appear only at `rune::El`, `Cx<H>`, `Runtime<H>`, and
@@ -9,10 +12,8 @@
 use std::path::{Path, PathBuf};
 
 use opencode_kernel::{AppEnv, AppFeedback, AppOverlays};
-#[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))]
-use rune::Waker;
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{FileDialogOptions, FileDialogResult, Tx};
+use rune::{FileDialogOptions, FileDialogResult, Tx, Waker};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::capture::DiagCapture;
@@ -34,27 +35,7 @@ pub struct BuildIdentity {
     pub commit: Option<&'static str>,
 }
 
-/// Launch flags and font handles supplied by the host application to the `frame-profile` runner.
-#[cfg(feature = "frame-profile")]
-pub struct TabProfileConfig {
-    pub has_fixture: bool,
-    pub profile_plugins: bool,
-    pub profile_events: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub lazy_pua_fonts: &'static [&'static [u8]],
-}
-
-/// Workload summary counters printed before sampling in the `frame-profile` runner.
-#[cfg(feature = "frame-profile")]
-pub struct TabProfileWorkload {
-    pub sessions: usize,
-    pub projects: usize,
-    pub plugins: usize,
-    pub worktrees: usize,
-    pub usage_events: bool,
-}
-
-/// Object-safe host boundary for `shell::diag` submodules.
+/// Object-safe host boundary for diagnostic `capture`, `viewer`, and `motion_log`.
 pub trait DiagHost: AppEnv + AppFeedback + AppOverlays {
     // --- Shared window & dialog hooks ---
 
@@ -164,36 +145,4 @@ pub trait DiagHost: AppEnv + AppFeedback + AppOverlays {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn motion_log_path(&self) -> Option<PathBuf>;
-
-    // --- Tab profile hooks (`frame-profile` builds) ---
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_tab_count(&self) -> usize;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_all_tabs_have_transcripts(&self) -> bool;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_setup_plugins(&mut self, waker: Waker);
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_workload(&self, usage_events: bool) -> TabProfileWorkload;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_install_fixture_pages(&mut self);
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_queue_usage_event(&mut self, tab: usize);
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_take_page_requests(&self) -> usize;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_painted_session(&self) -> Option<(&str, usize)>;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_tab_id(&self, tab: usize) -> &str;
-
-    #[cfg(feature = "frame-profile")]
-    fn profile_for_each_transcript_encode(&self, measure: &mut dyn FnMut(&dyn Fn() -> Vec<u8>));
 }
