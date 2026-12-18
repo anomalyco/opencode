@@ -84,7 +84,7 @@ pub(super) fn cached_service_env(isolated: bool) -> BTreeMap<String, String> {
 fn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap<String, String>) {
     // Official deletes an inherited XDG_STATE_HOME when the user's shell didn't set one
     // (`environment.ts:53`), unless this run explicitly rooted dirs via RUNE_DIRS_ROOT.
-    if !shell_env.contains_key("XDG_STATE_HOME") && !crate::dirs::rooted() {
+    if !shell_env.contains_key("XDG_STATE_HOME") && !super::host::rooted() {
         env.remove("XDG_STATE_HOME");
     }
     for (k, v) in shell_env {
@@ -97,7 +97,7 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
-    if isolated && let Some(data) = crate::dirs::data() {
+    if isolated && let Some(data) = super::host::data_dir() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
 

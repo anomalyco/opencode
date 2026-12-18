@@ -6,62 +6,66 @@
 mod imp {
     use std::sync::Arc;
 
-    use opencode_kernel::Slot;
     use opencode_ui::palette::Pal;
-    use rune::{Cx, Tx};
+    use rune::{Cx, Tx, Waker};
 
     use super::super::card::CardContent;
-    use crate::App;
+    use super::super::host::TabPreviewHost;
+    use super::super::preview::clear_preview;
 
     #[derive(Default)]
-    pub(in super::super) struct TabPreviewPopup;
+    pub struct TabPreviewPopup;
 
-    pub(in super::super) static TAB_PREVIEW_POPUP: Slot<TabPreviewPopup> = Slot::new();
-
-    #[derive(Clone, Default)]
-    pub(in super::super) struct PopupBridge;
-
-    pub(in super::super) fn setup_waker(_: &mut App, _: rune::Waker) {}
+    pub fn setup_waker(_: &dyn TabPreviewHost, _: Waker) {}
 
     #[inline]
-    pub(crate) fn wake_epoch(_: &App) -> u64 {
+    pub fn wake_epoch(_: &dyn TabPreviewHost) -> u64 {
         0
     }
 
     #[cfg(feature = "perf-monitor")]
     #[inline]
-    pub(crate) fn estimated_bytes(_: &App) -> usize {
+    pub fn estimated_bytes(_: &dyn TabPreviewHost) -> usize {
         0
     }
 
-    pub(crate) fn trim_idle(_: &App) {}
+    pub fn trim_idle(_: &dyn TabPreviewHost) {}
 
-    pub(crate) fn on_visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+    pub fn on_visibility(host: &mut dyn TabPreviewHost, shown: bool, tx: &mut Tx) {
         if !shown {
-            s.clear_preview(tx);
+            clear_preview(host, tx);
         }
     }
 
-    pub(in super::super) fn on_close(_: &mut App) {}
+    pub fn on_close(_: &dyn TabPreviewHost) {}
 
-    pub(in super::super) fn sync_previewed(_: &App, _: Option<(&str, &str)>, _: &mut Tx) {}
+    pub(in super::super) fn sync_previewed(
+        _: &dyn TabPreviewHost,
+        _: Option<(&str, &str)>,
+        _: &mut Tx,
+    ) {
+    }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn try_stage_native(
-        _: &App,
+    pub(in super::super) fn try_stage_native<H: 'static>(
+        _: &dyn TabPreviewHost,
         _: &str,
         _: &str,
         _: bool,
         _: &CardContent,
         _: &Arc<Pal>,
-        _: &mut Cx<App>,
+        _: &mut Cx<H>,
     ) -> bool {
         false
     }
 
-    pub(in super::super) fn stage_none(_: &App) {}
+    pub(in super::super) fn stage_none(_: &dyn TabPreviewHost) {}
 
-    pub(in super::super) fn poll(_: &mut App, _: f64, _: &mut Tx) -> (bool, Option<String>) {
+    pub(in super::super) fn poll(
+        _: &dyn TabPreviewHost,
+        _: f64,
+        _: &mut Tx,
+    ) -> (bool, Option<String>) {
         (false, None)
     }
 }
@@ -72,24 +76,23 @@ mod imp {
     use std::rc::Rc;
     use std::sync::Arc;
 
-    use opencode_kernel::Slot;
     use opencode_ui::palette::Pal;
     use rune::popup::{PopupHost, sanitize_scale_factor};
     use rune::{Cx, Tx, WakeKey, Waker, WindowHandle};
 
     use super::super::card::CardContent;
-    use super::super::host::{ParentRelease, PopupInner};
+    use super::super::host::TabPreviewHost;
     use super::super::machine::{
         DeferredParentReaction, DesiredNativePopup, PopupCardState, RetryWake, RetryWakeEffect,
         StagedState, build_placement, measure_card_view_size, step_retry_wake,
     };
-    use super::super::wants_native_popup;
-    use crate::App;
+    use super::super::popup_host::{ParentRelease, PopupInner};
+    use super::super::preview::clear_preview;
 
     const POPUP_RETRY_WAKE_KEY: WakeKey = WakeKey::new(0x7461_6270_706f_7072);
 
     #[derive(Clone)]
-    pub(crate) struct PopupBridge {
+    pub struct PopupBridge {
         inner: Rc<RefCell<PopupInner>>,
         wake_epoch: Rc<Cell<u64>>,
         parent_release: Rc<Cell<ParentRelease>>,
@@ -102,7 +105,7 @@ mod imp {
     }
 
     impl PopupBridge {
-        pub(crate) fn new() -> Self {
+        pub fn new() -> Self {
             let wake_epoch = Rc::new(Cell::new(0));
             let parent_release = Rc::new(Cell::new(ParentRelease::Live));
             let inner = PopupInner {
@@ -117,7 +120,7 @@ mod imp {
             }
         }
 
-        pub(crate) fn on_window(&self, handle: &WindowHandle) {
+        pub fn on_window(&self, handle: &WindowHandle) {
             self.parent_release.set(ParentRelease::Live);
             if let Ok(mut guard) = self.inner.try_borrow_mut() {
                 let inner = &mut *guard;
@@ -130,7 +133,7 @@ mod imp {
             }
         }
 
-        pub(crate) fn on_window_released(&self) {
+        pub fn on_window_released(&self) {
             match self.inner.try_borrow_mut() {
                 Ok(mut guard) => guard.close_parent(),
                 Err(_) => {
@@ -142,40 +145,39 @@ mod imp {
     }
 
     #[derive(Default)]
-    pub(in super::super) struct TabPreviewPopup {
+    pub struct TabPreviewPopup {
         bridge: PopupBridge,
     }
 
-    pub(in super::super) static TAB_PREVIEW_POPUP: Slot<TabPreviewPopup> = Slot::new();
-
-    pub(crate) fn install(app: &mut App, bridge: PopupBridge) {
-        app.kernel.slots.get_or_default(&TAB_PREVIEW_POPUP).bridge = bridge;
+    impl TabPreviewPopup {
+        /// Replaces the popup bridge installed for this window's preview slot.
+        pub fn set_bridge(&mut self, bridge: PopupBridge) {
+            self.bridge = bridge;
+        }
     }
 
-    pub(in super::super) fn setup_waker(app: &mut App, waker: Waker) {
-        let bridge = bridge_of(app);
-        let mut guard = bridge.inner.borrow_mut();
+    pub fn setup_waker(host: &dyn TabPreviewHost, waker: Waker) {
+        let Some(slot) = host.try_popup_untracked() else {
+            return;
+        };
+        let mut guard = slot.bridge.inner.borrow_mut();
         let inner = &mut *guard;
         inner.waker = Some(waker.clone());
-        if let Some(host) = inner.host.as_mut() {
-            PopupInner::bind_host_waker(host, Some(&waker), &inner.wake_epoch);
+        if let Some(popup_host) = inner.host.as_mut() {
+            PopupInner::bind_host_waker(popup_host, Some(&waker), &inner.wake_epoch);
         }
     }
 
     #[inline]
-    pub(crate) fn wake_epoch(app: &App) -> u64 {
-        app.kernel
-            .slots
-            .try_untracked(&TAB_PREVIEW_POPUP)
+    pub fn wake_epoch(host: &dyn TabPreviewHost) -> u64 {
+        host.try_popup_untracked()
             .map_or(0, |slot| slot.bridge.wake_epoch.get())
     }
 
     #[cfg(feature = "perf-monitor")]
     #[inline]
-    pub(crate) fn estimated_bytes(app: &App) -> usize {
-        app.kernel
-            .slots
-            .try_untracked(&TAB_PREVIEW_POPUP)
+    pub fn estimated_bytes(host: &dyn TabPreviewHost) -> usize {
+        host.try_popup_untracked()
             .and_then(|slot| {
                 slot.bridge
                     .inner
@@ -186,8 +188,8 @@ mod imp {
             .unwrap_or(0)
     }
 
-    pub(crate) fn trim_idle(app: &App) {
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+    pub fn trim_idle(host: &dyn TabPreviewHost) {
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         let Ok(mut guard) = slot.bridge.inner.try_borrow_mut() else {
@@ -207,17 +209,8 @@ mod imp {
         }
     }
 
-    #[inline]
-    fn bridge_of(app: &App) -> PopupBridge {
-        app.kernel
-            .slots
-            .untracked(&TAB_PREVIEW_POPUP)
-            .bridge
-            .clone()
-    }
-
-    fn dismiss_now(app: &App, tx: &mut Tx) {
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+    fn dismiss_now(host: &dyn TabPreviewHost, tx: &mut Tx) {
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         let mut guard = slot.bridge.inner.borrow_mut();
@@ -232,9 +225,8 @@ mod imp {
         inner.deferred_parent = DeferredParentReaction::None;
         let effects = inner.dismiss_floating();
         if !effects.is_empty() {
-            let win_id = &rune::Tracked::untracked(&app.window).id;
-            let _ = inner.run_effects(win_id, effects);
-            let _ = inner.drain_notifications(win_id);
+            let _ = inner.run_effects(host, effects);
+            let _ = inner.drain_notifications(host);
         }
         if inner.state.is_closed()
             && inner.host.as_ref().is_none_or(|h| !h.has_live_popups())
@@ -244,8 +236,12 @@ mod imp {
         }
     }
 
-    pub(in super::super) fn sync_previewed(app: &App, active: Option<(&str, &str)>, tx: &mut Tx) {
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+    pub(in super::super) fn sync_previewed(
+        host: &dyn TabPreviewHost,
+        active: Option<(&str, &str)>,
+        tx: &mut Tx,
+    ) {
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         let mut guard = slot.bridge.inner.borrow_mut();
@@ -267,9 +263,8 @@ mod imp {
         let was_closing = inner.state.is_closing();
         let effects = inner.sync_previewed_state(active);
         if !effects.is_empty() {
-            let win_id = &rune::Tracked::untracked(&app.window).id;
-            let _ = inner.run_effects(win_id, effects);
-            let _ = inner.drain_notifications(win_id);
+            let _ = inner.run_effects(host, effects);
+            let _ = inner.drain_notifications(host);
         }
         if active.is_none() && inner.state.is_closing() {
             if !was_closing {
@@ -285,11 +280,12 @@ mod imp {
         }
     }
 
-    pub(crate) fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) {
+    pub fn on_window_focus(host: &mut dyn TabPreviewHost, focused: bool, tx: &mut Tx) {
         if !focused {
-            app.clear_preview(tx);
+            clear_preview(host, tx);
         }
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+        let host: &dyn TabPreviewHost = host;
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         let mut guard = slot.bridge.inner.borrow_mut();
@@ -305,35 +301,34 @@ mod imp {
             inner.deferred_parent = DeferredParentReaction::None;
             let effects = inner.dismiss_floating();
             if !effects.is_empty() {
-                let win_id = &rune::Tracked::untracked(&app.window).id;
-                let _ = inner.run_effects(win_id, effects);
+                let _ = inner.run_effects(host, effects);
             }
         }
-        if let Some(host) = inner.host.as_mut() {
-            host.handle_parent_focus_changed(focused);
-            let _ = host.take_notifications();
+        if let Some(popup_host) = inner.host.as_mut() {
+            popup_host.handle_parent_focus_changed(focused);
+            let _ = popup_host.take_notifications();
         }
         if !focused && step_retry_wake(&mut inner.retry_wake, None) == RetryWakeEffect::Cancel {
             tx.cancel_wake(POPUP_RETRY_WAKE_KEY);
         }
     }
 
-    pub(crate) fn on_visibility(app: &mut App, shown: bool, tx: &mut Tx) {
+    pub fn on_visibility(host: &mut dyn TabPreviewHost, shown: bool, tx: &mut Tx) {
         if !shown {
-            app.clear_preview(tx);
-            dismiss_now(app, tx);
+            clear_preview(host, tx);
+            dismiss_now(host, tx);
         }
     }
 
-    pub(in super::super) fn on_close(app: &mut App) {
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+    pub fn on_close(host: &dyn TabPreviewHost) {
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         slot.bridge.on_window_released();
     }
 
-    pub(in super::super) fn stage_none(app: &App) {
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+    pub(in super::super) fn stage_none(host: &dyn TabPreviewHost) {
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         let mut guard = slot.bridge.inner.borrow_mut();
@@ -352,46 +347,47 @@ mod imp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn try_stage_native(
-        app: &App,
+    pub(in super::super) fn try_stage_native<H: 'static>(
+        host: &dyn TabPreviewHost,
         tab: &str,
         anchor: &str,
         vertical: bool,
         content: &CardContent,
         pal: &Arc<Pal>,
-        cx: &mut Cx<App>,
+        cx: &mut Cx<H>,
     ) -> bool {
-        if !wants_native_popup(app) {
-            stage_none(app);
+        if !host.wants_native_popup() {
+            stage_none(host);
             return false;
         }
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+        let Some(slot) = host.try_popup_untracked() else {
             return false;
         };
-        let zoom = app.effective_zoom_for(cx.system_text_scale()).clamp(0.25, 4.0);
+        let zoom = host
+            .effective_zoom_for(cx.system_text_scale())
+            .clamp(0.25, 4.0);
         let window_scale = sanitize_scale_factor(cx.env().scale / zoom);
-        let win_id = &rune::Tracked::untracked(&app.window).id;
         // Read-only eligibility check during render: never construct `PopupHost`, attach native
         // parent handles, or mutate `set_scale_factor` inside `view`.
         let eligible = {
             let inner = slot.bridge.inner.borrow();
             slot.bridge.parent_release.get() == ParentRelease::Live
                 && !inner.state.is_fallback_for(tab, anchor)
-                && inner.has_parent_candidate(win_id)
+                && inner.has_parent_candidate(host)
                 && inner
                     .host
                     .as_ref()
                     .is_none_or(PopupHost::is_native_supported)
         };
         if !eligible {
-            stage_none(app);
+            stage_none(host);
             return false;
         }
         let Some(anchor_view) = cx.window_layout(anchor) else {
-            stage_none(app);
+            stage_none(host);
             return true;
         };
-        let dir = crate::view::ui_direction();
+        let dir = host.ui_direction();
         let card_view_size = measure_card_view_size(content, dir);
         let win_view_size = cx.window_size();
         let Some(placement) = build_placement(
@@ -402,7 +398,7 @@ mod imp {
             vertical,
             dir,
         ) else {
-            stage_none(app);
+            stage_none(host);
             return true;
         };
         let desired = DesiredNativePopup {
@@ -432,8 +428,8 @@ mod imp {
         true
     }
 
-    pub(crate) fn on_frame_drawn(app: &App) {
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+    pub fn on_frame_drawn(host: &dyn TabPreviewHost) {
+        let Some(slot) = host.try_popup_untracked() else {
             return;
         };
         let Ok(mut guard) = slot.bridge.inner.try_borrow_mut() else {
@@ -445,8 +441,7 @@ mod imp {
         {
             return;
         }
-        let win_id = &rune::Tracked::untracked(&app.window).id;
-        let out = inner.flush_staged(win_id, false);
+        let out = inner.flush_staged(host, false);
         let _ = inner.flush_pending_release();
         inner
             .deferred_parent
@@ -460,12 +455,16 @@ mod imp {
         }
     }
 
-    pub(in super::super) fn poll(app: &mut App, now: f64, tx: &mut Tx) -> (bool, Option<String>) {
-        if !wants_native_popup(app) {
-            dismiss_now(app, tx);
+    pub(in super::super) fn poll(
+        host: &dyn TabPreviewHost,
+        now: f64,
+        tx: &mut Tx,
+    ) -> (bool, Option<String>) {
+        if !host.wants_native_popup() {
+            dismiss_now(host, tx);
             return (false, None);
         }
-        let Some(slot) = app.kernel.slots.try_untracked(&TAB_PREVIEW_POPUP) else {
+        let Some(slot) = host.try_popup_untracked() else {
             return (false, None);
         };
         let bridge = slot.bridge.clone();
@@ -490,10 +489,9 @@ mod imp {
             DeferredParentReaction::Redraw => (true, None),
             DeferredParentReaction::RestTab { tab, redraw } => (redraw, Some(tab)),
         };
-        let win_id = rune::Tracked::untracked(&app.window).id.clone();
         let defer_dismiss = tx.input_waiting();
-        let staged_out = inner.flush_staged(&win_id, defer_dismiss);
-        let drained_out = inner.drain_notifications(&win_id);
+        let staged_out = inner.flush_staged(host, defer_dismiss);
+        let drained_out = inner.drain_notifications(host);
         let _ = inner.flush_pending_release();
         if defer_dismiss && inner.state.is_closing() {
             tx.wake_after(std::time::Duration::ZERO);
@@ -515,12 +513,9 @@ mod imp {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use imp::{PopupBridge, install, on_frame_drawn, on_window_focus};
 #[cfg(feature = "perf-monitor")]
-pub(crate) use imp::estimated_bytes;
-pub(crate) use imp::{on_visibility, trim_idle, wake_epoch};
-pub(super) use imp::{
-    TAB_PREVIEW_POPUP, on_close, poll, setup_waker, stage_none,
-    sync_previewed, try_stage_native,
-};
+pub use imp::estimated_bytes;
+#[cfg(not(target_arch = "wasm32"))]
+pub use imp::{PopupBridge, on_frame_drawn, on_window_focus};
+pub use imp::{TabPreviewPopup, on_close, on_visibility, setup_waker, trim_idle, wake_epoch};
+pub(super) use imp::{poll, stage_none, sync_previewed, try_stage_native};

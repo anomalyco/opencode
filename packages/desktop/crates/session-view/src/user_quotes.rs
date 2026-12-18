@@ -6,6 +6,7 @@
 //! comment cards (`user_parts::quotes_on_message`).
 
 use opencode_kit::model::{FileComment, NoteComment, PromptComment, Quote};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Span, Tx, col, el, icon, rich, row, text};
 
 use crate::TimelineHost;
@@ -129,7 +130,7 @@ fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool, f
     rune::memo::layout_with("timeline-area", pred)
         .or_else(|| match s.timeline_frame() {
             Some(frame) => rune::memo::layout_with(frame, pred),
-            None => rune::memo::layout_with(&format!("scroll-{session}"), pred),
+            None => with_prefixed_key("scroll-", session, |key| rune::memo::layout_with(key, pred)),
         })
         .unwrap_or(t_def)
 }

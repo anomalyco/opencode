@@ -402,12 +402,7 @@ impl binding::Service for ComposerServiceHost {
 
     fn is_empty(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::ComposerEmpty);
-        with_app("Composer.IsEmpty", |app| {
-            let empty_text = app.mention_wire().text.is_empty();
-            let no_attach = !app.composer_ext.attach.any();
-            let no_quote = !app.kernel.slots.get(&crate::quote::QUOTE).any();
-            Ok(empty_text && no_attach && no_quote)
-        })
+        with_app("Composer.IsEmpty", |app| Ok(app.composer_draft_is_empty()))
     }
 
     fn agent(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {

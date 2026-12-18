@@ -19,9 +19,10 @@ use rustc_hash::FxHasher;
 mod band;
 mod keys;
 
-use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
+pub(super) use band::DiffEntry;
+use band::{band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
 use keys::{StackRowKey, fmt_line_no};
-use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PreparedDiff, file_gaps};
+use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PlanKey, PlanWeights, PreparedDiff, file_gaps};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -154,14 +155,14 @@ fn code_ch(font: rune::TextStyle) -> f32 {
 }
 
 impl Look {
-    fn new(p: &Pal, fd: &FileDiff, plain_add: bool) -> Look {
+    fn new(p: &Pal, fd: &FileDiff, plain_add: bool, lang: Option<&str>) -> Look {
         let font = CODE.lh(ROW);
         let ch = code_ch(font);
         let most = fd.last_line().max(1);
         // Numbers sit 2ch in (room for the bar), right-aligned in at least 3ch; code starts 2ch on.
         let digits = most.checked_ilog10().map_or(1, |d| d as usize + 1).max(3);
         let numbers = ch * (2.0 + digits as f32);
-        let theme = syntax(p);
+        let theme = p.syntax.syntax_for_lang(SyntaxTheme::from_kit(&crate::palette::kit(p)), p.diff_add, p.diff_del, lang);
         let pal_stamp = pal_stamp(p, &theme, ch, numbers);
         Look {
             p: *p,
@@ -330,22 +331,22 @@ fn resolve_items<S: TimelineHost>(
     s: &S,
     prepared: &PreparedDiff,
     gap_prefix: &str,
-) -> (Option<Rc<[Item]>>, u64) {
+) -> (Option<Rc<[Item]>>, u64, usize) {
     let gaps = prepared.gaps();
     if gaps.is_empty() || s.expanded().none_touched() {
-        return (None, 0);
+        return (None, 0, 0);
     }
     let patch_hash = prepared.rows_version();
-    let mut any_open = false;
+    let mut open_count = 0usize;
     let mut expand_h = FxHasher::default();
     for g in gaps {
         if g.len > 0 && gap_is_open(s, gap_prefix, *g, patch_hash) {
-            any_open = true;
+            open_count += 1;
             g.index.hash(&mut expand_h);
         }
     }
-    if !any_open {
-        return (None, 0);
+    if open_count == 0 {
+        return (None, 0, 0);
     }
     let mut items = Vec::with_capacity(prepared.items().len());
     for &item in prepared.items() {
@@ -364,7 +365,7 @@ fn resolve_items<S: TimelineHost>(
             other => items.push(other),
         }
     }
-    (Some(Rc::from(items)), expand_h.finish() | 1)
+    (Some(Rc::from(items)), expand_h.finish() | 1, open_count)
 }
 
 struct VirtualItems {
@@ -388,9 +389,10 @@ impl VirtualItems {
 /// `scope` identifying this mounted diff instance so virtualized row memos never collide across
 /// cards sharing a [`PreparedDiff`].
 pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {
-    let look = Look::new(p, &fd, plain_add);
-    let prepared = super::diff_cache::prepare(&fd, language(&fd));
-    let (expanded, expand_stamp) = resolve_items(s, &prepared, gap_prefix);
+    let lang = language(&fd);
+    let look = Look::new(p, &fd, plain_add, lang);
+    let prepared = super::diff_cache::prepare(&fd, lang);
+    let (expanded, expand_stamp, open_count) = resolve_items(s, &prepared, gap_prefix);
     let items: &[Item] = expanded.as_deref().unwrap_or_else(|| prepared.items());
     let card_key = StackRowKey::card_root(scope);
     let max_cols = max_unwrapped_cols(card_key.as_str(), &look);
@@ -398,9 +400,50 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
     let mut out = col().key(card_key.as_str()).dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
     if bottom_r > 0.0 { out = out.corners([0.0, 0.0, bottom_r, bottom_r]); }
     if items.len() > VIRTUAL {
-        let entries: Rc<[DiffEntry]> = plan_entries(items, &fd, &prepared, &look.theme, max_cols).into();
+        let (entries, gap_prefix) = if prepared.was_cached() {
+            let patch_hash = prepared.rows_version();
+            let is_open = |gi: usize| {
+                prepared.gaps().get(gi).is_some_and(|&g| g.len > 0 && gap_is_open(s, gap_prefix, g, patch_hash))
+            };
+            let plan_key = PlanKey { expand_stamp, item_count: items.len(), max_cols };
+            let weights = if max_cols > 0 && look.theme.has_weights() && prepared.has_syntax() {
+                PlanWeights::Weighted { web_syntax_gen: rune_kit::syntax::web_ready_generation(), theme: &look.theme }
+            } else {
+                PlanWeights::Unweighted
+            };
+            let (cached_entries, cached_prefix) = super::diff_cache::lookup_plan(
+                prepared.id(), &plan_key, weights, open_count, &is_open, gap_prefix,
+            );
+            let (entries, new_plan) = match cached_entries {
+                Some(entries) => (entries, None),
+                None => {
+                    let open_gaps: Box<[usize]> = if open_count == 0 {
+                        Box::default()
+                    } else {
+                        (0..prepared.gaps().len()).filter(|&gi| is_open(gi)).collect()
+                    };
+                    let entries: Rc<[DiffEntry]> = Rc::from(plan_entries(items, &fd, &prepared, &look.theme, max_cols));
+                    let store = (plan_key, weights, open_gaps, Rc::clone(&entries));
+                    (entries, Some(store))
+                }
+            };
+            let (prefix, new_prefix) = match cached_prefix {
+                Some(prefix) => (prefix, None),
+                None => {
+                    let prefix: Rc<str> = Rc::from(gap_prefix);
+                    let store = Rc::clone(&prefix);
+                    (prefix, Some(store))
+                }
+            };
+            if new_plan.is_some() || new_prefix.is_some() {
+                super::diff_cache::store_plan(prepared.id(), new_plan, new_prefix);
+            }
+            (entries, prefix)
+        } else {
+            (Rc::from(plan_entries(items, &fd, &prepared, &look.theme, max_cols)), Rc::from(gap_prefix))
+        };
         let rows = VirtualItems { prepared, expanded, expand_stamp };
-        return virtual_view::<S>(look, fd, rows, entries, max_cols, Rc::from(gap_prefix), scope, bottom_r, out);
+        return virtual_view::<S>(look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, out);
     }
     let build_inline = || {
         let entries = plan_entries(items, &fd, &prepared, &look.theme, max_cols);

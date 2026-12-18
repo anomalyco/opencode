@@ -52,6 +52,8 @@ pub(in crate::shell::view) fn used_state() -> Option<bool> {
 /// (`@max-[560px]:hidden`).
 pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> El {
     let dir = s.draft_dir();
+    let creates = s.draft_creates();
+    let source = s.draft_branch_dir();
     let project = s.draft_project();
     let projectless = dir.is_empty() || path::is_scratch(dir);
     let name = if projectless { t!("session.new.project.trigger.tooltip").to_owned() } else { project_or_dir(project, dir) };
@@ -71,19 +73,30 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .child(text(name.clone()).font(UI).color(p.muted).group_color(p.text).truncate_fade())
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted));
     let server = crate::servers::runtime::active(s);
-    let branch = s.sidebar_inbox.branches.get(server, dir);
-    let settled = !s.live() || s.sidebar_inbox.branches.settled(server, dir);
+    let branch = s.sidebar_inbox.branches.get(server, source);
+    let settled = !s.live() || s.sidebar_inbox.branches.settled(server, source);
     // `workspace/selector.tsx`: the checkout branch opens the location dialog. Local is a
     // destination in the dialog, not a second button next to the branch.
     let branch = project.filter(|p| project_git(&p.id) || branch.is_some()).map(|project| {
-        if s.draft_creates() {
-            return crate::new_worktree::trigger(s, p, branch.unwrap_or_else(|| t!("session.location.noBranch")));
+        if creates {
+            let current = if let Some(b) = branch {
+                crate::new_worktree::TriggerBranch::Branch(b)
+            } else if !settled && s.sidebar_inbox.branches.skeleton(server, source) {
+                crate::new_worktree::TriggerBranch::Skeleton
+            } else if !settled {
+                crate::new_worktree::TriggerBranch::Pending
+            } else if s.sidebar_inbox.branches.is_detached(server, source) {
+                crate::new_worktree::TriggerBranch::Branch("HEAD")
+            } else {
+                crate::new_worktree::TriggerBranch::Unresolved
+            };
+            return crate::new_worktree::trigger(s, p, current);
         }
         // Match official `NewSessionLocation` (`new-session/view.tsx:343-364`, `checkout-machine.ts`):
         // wait for `/api/vcs` to settle before showing "No branch", painting a 48×8 skeleton pill
         // only if loading exceeds 250 ms.
         let label = s.draft_base().or(branch).or_else(|| settled.then(|| t!("session.location.noBranch")));
-        let skeleton = label.is_none() && s.sidebar_inbox.branches.skeleton(server, dir);
+        let skeleton = label.is_none() && s.sidebar_inbox.branches.skeleton(server, source);
         let a11y = label.unwrap_or_else(|| t!("session.location.worktree"));
         let id = project.id.clone();
         let onboarding = !used();
@@ -124,7 +137,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .gap(12.0)
         .center_y()
         .child(pickers)
-        .children((show_folder && !projectless).then(|| folder(p, dir)))
+        .children((show_folder && !projectless).then(|| folder(p, source)))
 }
 
 /// A picker in the row, before its look: Desktop's `TRIGGER` (`view.tsx:274-275`).

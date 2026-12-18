@@ -8,12 +8,18 @@ use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
+use opencode_ui::popover::ViewportWindow;
+use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::style::{UI, hover_reveal};
 use opencode_ui::widgets::DialogSize;
-use rune::{Cx, Direction, El, PointerEvent, Tx, el, icon, row, text};
+use rune::{Cx, Direction, El, PointerEvent, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branches, rows, servers};
+use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branches, rows_slice, same_directory, servers};
+
+/// Row-count threshold above which [`view`] windows offscreen rows behind exact-height spacers.
+const WINDOW_THRESHOLD: usize = 24;
+const ROW_STRIDE: f32 = dlg::COMPACT_ROW_H + dlg::COMPACT_ROW_GAP;
 
 static DASHED_SQUARE: rune::Icon = rune::Icon {
     name: "dashed-square",
@@ -37,7 +43,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
         return [el().key("project-switcher-scrim"), el().key("project-switcher")];
     };
     let q = host.project_switcher().query();
-    let list_rows = rows(host);
+    let list_rows = rows_slice(host);
     let lit = active(host, &list_rows);
     let (placeholder, step_title) = step_meta(&open.mode);
 
@@ -59,59 +65,83 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
     // `command-palette-results` (`location/dialog.css:51-62`): 6 in at the sides and foot, rows 2
     // apart, 4 above the first row unless a group title starts the group.
     let mut list = dlg::compact_results_col("project-switcher-results").pt(if step_title.is_some() { 0.0 } else { 4.0 });
-    let mut content_h = if step_title.is_some() { 6.0_f32 } else { 10.0 };
+    let content_h = total_content_h(&list_rows, &open.mode, q, step_title.is_some());
+    let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H).max(0.0);
+    let window = (list_rows.len() > WINDOW_THRESHOLD)
+        .then(|| ViewportWindow::read("project-switcher-scroll", "project-switcher-results", scroll_h).clamped(content_h, scroll_h));
     // `currentDestination`: the drilled project's row the draft runs in shows a check.
     let current = match &open.mode {
         StepMode::Worktrees { project, .. } if host.draft_project().is_some_and(|d| &d.id == project) => host.draft_dir(),
         _ => None,
     };
+    let mut y = if step_title.is_some() { 0.0_f32 } else { 4.0 };
     if let Some(title) = step_title {
         // The list's heading, not a control or a Tab stop (opencode#66090): it was the step's
         // back button.
         list = list.role("group").label_static(title).child(dlg::compact_group_heading(p, "project-switcher-title", title));
-        content_h += 32.0;
+        y += 32.0;
     }
     if list_rows.is_empty() {
         let waiting = matches!(open.mode, StepMode::Branches { list: branches::List::Loading(_), .. });
         list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
-        content_h += dlg::COMPACT_EMPTY_H;
     }
     let numbered = host.offers_scratch();
     let mut shown_other_heading = false;
+    let mut children = Vec::with_capacity(if window.is_some() { 32 } else { list_rows.len() });
+    let mut skipped: Option<(usize, usize)> = None;
     for (idx, r) in list_rows.iter().enumerate() {
         if !q.is_empty() && open.mode == StepMode::Projects && r.section == "Other projects" && !shown_other_heading {
             shown_other_heading = true;
-            list = list.child(dlg::compact_group_heading(p, "psw-other-heading", t!("session.new.location.otherProjects")));
-            content_h += 32.0;
+            flush_gap(&mut children, &mut skipped);
+            children.push(dlg::compact_group_heading(p, "psw-other-heading", t!("session.new.location.otherProjects")));
+            y += 32.0;
         }
         // A hairline across the dialog before Add project, and between New worktree and the
         // worktrees (`dialog.tsx:371-382`).
-        let after_actions = idx > 0 && matches!(r.kind, RowKind::Worktree { main: false, .. }) && !matches!(list_rows[idx - 1].kind, RowKind::Worktree { main: false, .. });
-        if idx > 0 && (r.kind == RowKind::Add || after_actions) {
+        if has_divider(&list_rows, idx) {
+            flush_gap(&mut children, &mut skipped);
             // `new-session-location-action-divider`: a 1 pt rule at half its height, 2 above and below (`5 pt` + `2 pt` flex gap = `7 pt`).
-            list = list.child(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
-            content_h += 7.0;
+            children.push(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
+            y += 7.0;
         }
-        let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
+        let row_y = y;
+        y += ROW_STRIDE;
+        let is_active = lit.as_deref() == Some(r.key.as_str());
+        if !is_active && window.is_some_and(|vp| !vp.contains(row_y, dlg::COMPACT_ROW_H)) {
+            if let Some((_, count)) = &mut skipped {
+                *count += 1;
+            } else {
+                skipped = Some((idx, 1));
+            }
+            continue;
+        }
+        flush_gap(&mut children, &mut skipped);
+        let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, dir)));
         let shortcut = match r.kind {
             RowKind::Project { .. } if numbered => Bind::TABS.get(idx).copied(),
             RowKind::NoProject => Some(Bind::NoProject),
             RowKind::Add => Some(Bind::OpenProject),
             _ => None,
         };
-        let active = lit.as_deref() == Some(r.key.as_str());
-        let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
+        let tone = if is_active { KeycapTone::Selected } else { KeycapTone::Row };
         // The default first highlight isn't a keyboard choice.
         let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
-        let line = draw_row(s, p, r, active, q, w, numbered && !keyboard)
+        let line = draw_row(s, p, r, is_active, q, w, numbered && !keyboard)
             .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
-        list = list.child(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
-        content_h += 34.0;
+        children.push(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
     }
-    content_h -= 2.0;
+    flush_gap(&mut children, &mut skipped);
+    if !children.is_empty() {
+        list = list.children(children);
+    }
 
-    let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H).max(0.0);
-    let scroll = dlg::compact_listbox_scroll::<H>("project-switcher-scroll", placeholder, p, scroll_h, list);
+    let scroll = if window.is_some() {
+        // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+        let viewport = col().role("listbox").label_static(placeholder).w_full().h(scroll_h).on_scroll_offset(|_| {});
+        scroller("project-switcher-scroll").bar(Bar::MenuScroll).build::<H>(p, viewport, list)
+    } else {
+        dlg::compact_listbox_scroll::<H>("project-switcher-scroll", placeholder, p, scroll_h, list)
+    };
     let card = dlg::CompactCard { dialog: "project-switcher", label: placeholder, search: "project-switcher-search", divider: "project-switcher-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + scroll_h], search, None, scroll).modal(true, |s: &mut H| super::close(s, true));
     dlg::compact_modal_layer("project-switcher-scrim", p, size, win, dialog)
@@ -140,10 +170,35 @@ fn search_back_shell(p: &Pal) -> El {
         .child(icon(&ic::ARROW_LEFT, 16.0).color(p.icon_muted).mirror_in_rtl())
 }
 
-/// `sameDirectory`: one folder however its separators and trailing slash are written.
-fn same_dir(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches(['/', '\\']).replace('\\', "/");
-    norm(a) == norm(b)
+fn has_divider(list_rows: &[SwitcherRow], idx: usize) -> bool {
+    let Some(prev) = idx.checked_sub(1).and_then(|i| list_rows.get(i)) else {
+        return false;
+    };
+    let kind = &list_rows[idx].kind;
+    let after_actions = matches!(kind, RowKind::Worktree { main: false, .. }) && !matches!(prev.kind, RowKind::Worktree { main: false, .. });
+    *kind == RowKind::Add || after_actions
+}
+
+fn total_content_h(list_rows: &[SwitcherRow], mode: &StepMode, q: &str, has_title: bool) -> f32 {
+    let mut h = if has_title { 6.0 + 32.0 } else { 10.0 };
+    if list_rows.is_empty() {
+        return h + dlg::COMPACT_EMPTY_H - dlg::COMPACT_ROW_GAP;
+    }
+    if !q.is_empty() && *mode == StepMode::Projects && list_rows.iter().any(|r| r.section == "Other projects") {
+        h += 32.0;
+    }
+    if matches!(mode, StepMode::Projects | StepMode::Worktrees { .. }) {
+        let dividers = (1..list_rows.len()).filter(|&i| has_divider(list_rows, i)).count();
+        h += dividers as f32 * 7.0;
+    }
+    h + list_rows.len() as f32 * ROW_STRIDE - dlg::COMPACT_ROW_GAP
+}
+
+fn flush_gap(children: &mut Vec<El>, skipped: &mut Option<(usize, usize)>) {
+    if let Some((first, count)) = skipped.take() {
+        let spacer_h = count as f32 * ROW_STRIDE - dlg::COMPACT_ROW_GAP;
+        children.push(el().key(format!("psw-gap-{first}")).w_full().h(spacer_h).transition(Transition::none()));
+    }
 }
 
 /// A row (`palette-menu-row` at `data-size="compact"`, `dialog.css:97-121`): 28 tall, 6 in, 6 pt

@@ -166,6 +166,10 @@ impl SessionMenuHost for App {
         crate::windows::peer::touch(self);
     }
 
+    fn is_narrow(&self) -> bool {
+        self.narrow()
+    }
+
     fn on_rename_focus_taken(&mut self) {
         self.composer.focused = false;
         self.search.focused = false;
@@ -193,6 +197,10 @@ impl SessionMenuHost for App {
 
     fn open_session_in_background(&mut self, server: &ServerKey, id: &str) {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
+    }
+
+    fn pin_menu_extra(&self, server: &ServerKey, id: &str) -> Vec<crate::session_menu::Line> {
+        crate::tabs::pins::menu_lines(self, server, id)
     }
 
     fn run_pin_menu_extra(&mut self, server: &ServerKey, id: &str, menu_id: &str, tx: &mut Tx) -> bool {
@@ -367,7 +375,12 @@ impl Feature<App> for SessionMenuFeature {
                 |s, tx| {
                     let Some(id) = s.open_root_session() else { return };
                     tx.instant();
-                    s.begin_rename(&Target::active(s, &id, Spot::Header));
+                    let target = Target::active(s, &id, Spot::Header);
+                    if s.narrow() {
+                        s.open_rename_dialog(&target);
+                    } else {
+                        s.begin_rename(&target);
+                    }
                 },
             )
             // As in the TUI, `/rename <title>` renames and a bare `/rename` asks the server to
@@ -381,7 +394,11 @@ impl Feature<App> for SessionMenuFeature {
             .bind_id(Bind::Rename.id())
             .when(|s| {
                 let menus = s.kernel.slots.get(&MENUS);
-                s.open_root_session().is_some_and(|id| menus.renaming().is_none() && !menus.generating(crate::servers::runtime::active(s), &id))
+                s.open_root_session().is_some_and(|id| {
+                    menus.renaming().is_none()
+                        && !menus.rename_dialog_open()
+                        && !menus.generating(crate::servers::runtime::active(s), &id)
+                })
             }),
         );
         builder.add_command(

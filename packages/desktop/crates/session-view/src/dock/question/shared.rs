@@ -3,6 +3,7 @@
 
 use std::f32::consts::PI;
 
+use opencode_kit::model::{Field, FieldKind};
 use rune::{Anim, Color, Curve, Easing, El, KeyEvent, Shadow, Spring, TextEdit, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -78,8 +79,159 @@ pub(super) fn set_modality<S: DockHost>(s: &mut S, f: &Form, m: InputModality) {
     step(&mut dock(s, f).state, Event::Modality(m));
 }
 
-pub(super) fn press_option<S: DockHost>(s: &mut S, i: usize, tx: &mut Tx) {
-    let Some(f) = asking(s) else { return };
+pub(super) fn hover_option<S: DockHost>(s: &mut S, bound: &BoundRequest, option: usize) {
+    if !bound.matches_context(s) {
+        return;
+    }
+    let pending = with_asking(s, |id, session, fields| {
+        if id != bound.id || session != bound.session {
+            return None;
+        }
+        let d = s.dock();
+        let (tab, focus) = place_for(d, id, fields);
+        if editing_key(d, id, &fields[tab].key) {
+            return None;
+        }
+        Some((d.state.for_form(id).is_none(), focus))
+    })
+    .flatten();
+    let Some((needs_ensure, focus)) = pending else { return };
+    let d = s.dock_mut();
+    if needs_ensure {
+        (d.tab, d.focus) = (0, focus);
+        step(&mut d.state, Event::Ensure { form: &bound.id, focus });
+    }
+    step(&mut d.state, Event::Highlight { option, modality: InputModality::Pointer });
+}
+
+fn option_value_at(field: &Field, i: usize) -> Option<&str> {
+    if field.kind == FieldKind::Boolean {
+        match i {
+            0 => Some("true"),
+            1 => Some("false"),
+            _ => None,
+        }
+    } else {
+        field.options.get(i).map(|o| o.value.as_str())
+    }
+}
+
+#[inline(never)]
+pub(super) fn option_value(f: &Form, tab: usize, i: usize) -> Option<String> {
+    option_value_at(&f.fields[tab], i).map(str::to_owned)
+}
+
+fn resting_option_for(d: &Dock, form_id: &str, field: &Field) -> usize {
+    if d.picks.is_empty() {
+        return 0;
+    }
+    let key = format!("{form_id}/{}", field.key);
+    let Some(picks) = d.picks.get(&key) else {
+        return 0;
+    };
+    if field.kind == FieldKind::Boolean {
+        ["true", "false"].into_iter().position(|v| picks.iter().any(|p| p == v)).unwrap_or(0)
+    } else {
+        field.options.iter().position(|o| picks.iter().any(|p| p.as_str() == o.value.as_str())).unwrap_or(0)
+    }
+}
+
+#[inline(never)]
+pub(super) fn resting_option_in(d: &Dock, f: &Form, tab: usize) -> usize {
+    resting_option_for(d, &f.id, &f.fields[tab])
+}
+
+fn pick_focus_for(d: &Dock, form_id: &str, field: &Field) -> usize {
+    if has_custom(field) && !d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) {
+        row_count(field)
+    } else {
+        resting_option_for(d, form_id, field)
+    }
+}
+
+#[inline(never)]
+pub(super) fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
+    pick_focus_for(d, &f.id, &f.fields[tab])
+}
+
+#[inline(never)]
+pub(super) fn place_for(d: &Dock, form_id: &str, fields: &[Field]) -> (usize, usize) {
+    match d.state.for_form(form_id) {
+        Some(_) => (d.tab.min(fields.len() - 1), d.focus),
+        None => (0, pick_focus_for(d, form_id, &fields[0])),
+    }
+}
+
+#[inline(never)]
+pub(super) fn place_in(d: &Dock, f: &Form) -> (usize, usize) {
+    place_for(d, &f.id, &f.fields)
+}
+
+#[inline(never)]
+pub(super) fn ensure_dock<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock {
+    if d.state.for_form(&f.id).is_none() {
+        let focus = pick_focus_in(d, f, 0);
+        (d.tab, d.focus) = (0, focus);
+        step(&mut d.state, Event::Ensure { form: &f.id, focus });
+    }
+    d
+}
+
+pub(super) fn editing_key(d: &Dock, form_id: &str, field_key: &str) -> bool {
+    !d.typed.is_empty()
+        && d.typed.iter().any(|(k, t)| {
+            t.focused && k.strip_prefix(form_id).and_then(|rest| rest.strip_prefix('/')) == Some(field_key)
+        })
+}
+
+fn has_typed_text_for(d: &Dock, form_id: &str, field_key: &str, trimmed: bool) -> bool {
+    !d.typed.is_empty()
+        && d.typed.get(&format!("{form_id}/{field_key}")).is_some_and(|t| {
+            if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() }
+        })
+}
+
+#[inline(never)]
+pub(super) fn has_typed_text_in(d: &Dock, f: &Form, tab: usize, trimmed: bool) -> bool {
+    has_typed_text_for(d, &f.id, &f.fields[tab].key, trimmed)
+}
+
+#[inline(never)]
+pub(super) fn answered_in(d: &Dock, f: &Form, tab: usize) -> bool {
+    let k = f.key(tab);
+    d.picks.get(&k).is_some_and(|p| !p.is_empty()) || (d.custom_on(&k) && has_typed_text_in(d, f, tab, true))
+}
+
+#[inline(never)]
+pub(super) fn problem_in(d: &Dock, f: &Form, tab: usize) -> Option<Problem> {
+    let field = &f.fields[tab];
+    let k = f.key(tab);
+    let n = d.picks.get(&k).map_or(0, Vec::len) + usize::from(d.custom_on(&k) && has_typed_text_in(d, f, tab, true));
+    if n == 0 {
+        return field.required.then_some(match field.min_items {
+            Some(min) if min > 1 => Problem::Min(min),
+            _ => Problem::Required,
+        });
+    }
+    if let Some(min) = field.min_items && n < min { return Some(Problem::Min(min)); }
+    if let Some(max) = field.max_items && n > max { return Some(Problem::Max(max)); }
+    None
+}
+
+#[inline(never)]
+pub(super) fn initial_focus_for(d: &Dock, form_id: &str, fields: &[Field]) -> String {
+    let (tab, _) = place_for(d, form_id, fields);
+    let field = &fields[tab];
+    let n = row_count(field);
+    if n == 0 || (!d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) && has_typed_text_for(d, form_id, &field.key, false)) {
+        "q-input".to_owned()
+    } else {
+        format!("q-options-{tab}")
+    }
+}
+
+pub(super) fn press_option<S: DockHost>(s: &mut S, bound: &BoundRequest, i: usize, tx: &mut Tx) {
+    let Some(f) = asking_for(s, bound) else { return };
     s.dock().note_interacted(&f.id);
     let (tab, _) = place(s, &f);
     select(s, &f, tab, i);
@@ -133,7 +285,7 @@ pub(super) struct CustomInputSpec<S> {
     pub placeholder_ink: Color,
     pub on_focus: fn(&mut S, &Form, usize),
     pub on_change: fn(&mut S, &Form, usize),
-    pub on_key: fn(&mut S, &KeyEvent, &mut Tx) -> bool,
+    pub on_key: fn(&mut S, Form, &KeyEvent, &mut Tx) -> bool,
 }
 
 #[inline(never)]
@@ -154,29 +306,41 @@ fn custom_input_face(p: &Pal, edit: &TextEdit, spellcheck: bool, font: TextStyle
 }
 
 /// Shared `dir="auto"` custom-answer `textarea` + scroller (`session-question-dock-classic.tsx:725`, `question-prompt.css:361-420`).
-pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, live: bool, spec: CustomInputSpec<S>) -> El {
+pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<BoundRequest>, tab: usize, live: bool, spec: CustomInputSpec<S>) -> El {
     let empty_edit = TextEdit::new("");
     let edit = s.dock().typed.get(&f.key(tab)).unwrap_or(&empty_edit);
     let (id, field_key) = (f.id.clone(), f.fields[tab].key.clone());
     let (on_focus, on_change, on_key) = (spec.on_focus, spec.on_change, spec.on_key);
     let mut input = custom_input_face(p, edit, s.composer_spellcheck(), spec.font, spec.label, (spec.ink, spec.placeholder_ink));
     if live {
+        let (b_edit, b_focus, b_change, b_key) = (
+            std::rc::Rc::clone(bound),
+            std::rc::Rc::clone(bound),
+            std::rc::Rc::clone(bound),
+            std::rc::Rc::clone(bound),
+        );
         input = input
-            .on_edit(move |s: &mut S| s.dock_mut().typed_mut(&id, &field_key))
+            .on_edit_opt(move |s: &mut S| {
+                if !asking_matches(s, &b_edit) {
+                    return None;
+                }
+                Some(s.dock_mut().typed_mut(&id, &field_key))
+            })
             .on_focus_change(move |s: &mut S, focused: bool, _tx: &mut Tx| {
-                if focused {
+                if focused && let Some(f) = asking_for(s, &b_focus) {
                     s.composer_edit_mut().focused = false;
-                    if let Some(f) = asking(s) {
-                        on_focus(s, &f, place(s, &f).0);
-                    }
+                    on_focus(s, &f, place(s, &f).0);
                 }
             })
             .on_input_change(move |s: &mut S, _| {
-                if let Some(f) = asking(s) {
+                if let Some(f) = asking_for(s, &b_change) {
                     on_change(s, &f, place(s, &f).0);
                 }
             })
-            .on_input_key(move |s: &mut S, ev, tx| s.dock_dictation_key(ev, tx) || on_key(s, ev, tx));
+            .on_input_key(move |s: &mut S, ev, tx| {
+                let Some(f) = asking_for(s, &b_key) else { return false };
+                s.dock_dictation_key(ev, tx) || on_key(s, f, ev, tx)
+            });
     } else {
         input = input.disabled(true).focusable(false);
     }
@@ -247,10 +411,13 @@ fn progress_step_btn_face(p: &Pal, key: &'static str, label: &'static str, keys:
     }
 }
 
-fn progress_step_btn<S: DockHost>(p: &Pal, key: &'static str, label: &'static str, keys: Option<Vec<String>>, glyph: El, target: Option<usize>) -> El {
+fn progress_step_btn<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, key: &'static str, label: &'static str, keys: Option<Vec<String>>, glyph: El, target: Option<usize>) -> El {
     let b = progress_step_btn_face(p, key, label, keys, glyph, target.is_some());
     match target {
-        Some(target) => b.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { s.dock().note_interacted(&f.id); jump(s, &f, target, tx); }),
+        Some(target) => {
+            let bound = std::rc::Rc::clone(bound);
+            b.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking_for(s, &bound) { s.dock().note_interacted(&f.id); jump(s, &f, target, tx); })
+        }
         None => b,
     }
 }
@@ -279,18 +446,23 @@ fn dash_segment_face(p: &Pal, i: usize, color: Color, live: bool) -> El {
     if live { seg.hover(p.hover) } else { seg.disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) }
 }
 
-pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, live: bool, mode: ProgressMode) -> El {
+pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<BoundRequest>, tab: usize, live: bool, mode: ProgressMode) -> El {
     let total = f.fields.len();
     if let ProgressMode::Compact { show_counter } = mode {
         let (prev_glyph, next_glyph) = compact_progress_glyphs(p);
-        let prev = progress_step_btn::<S>(p, "q-progress-prev", opencode_i18n::t!("rune.question.previous"), Some(crate::keymap::Bind::QuestionBack.keycaps()), prev_glyph, (live && tab > 0).then(|| tab - 1));
-        let next = progress_step_btn::<S>(p, "q-progress-next", opencode_i18n::t!("rune.question.next"), None, next_glyph, (live && tab + 1 < total).then(|| tab + 1));
+        let prev = progress_step_btn::<S>(p, bound, "q-progress-prev", opencode_i18n::t!("rune.question.previous"), Some(crate::keymap::Bind::QuestionBack.keycaps()), prev_glyph, (live && tab > 0).then(|| tab - 1));
+        let next = progress_step_btn::<S>(p, bound, "q-progress-next", opencode_i18n::t!("rune.question.next"), None, next_glyph, (live && tab + 1 < total).then(|| tab + 1));
         return compact_progress_row(p, tab, total, show_counter, prev, next);
     }
     row().key("q-progress").gap(2.0).center_y().children((0..total).map(|i| {
         let color = if i == tab { p.icon_muted } else if answered(s, f, i) { p.bg_accent } else { p.q.layer4 };
         let seg = dash_segment_face(p, i, color, live);
-        if live { seg.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking(s) { jump(s, &f, i, tx) }) } else { seg }
+        if live {
+            let bound = std::rc::Rc::clone(bound);
+            seg.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking_for(s, &bound) { jump(s, &f, i, tx) })
+        } else {
+            seg
+        }
     }))
 }
 

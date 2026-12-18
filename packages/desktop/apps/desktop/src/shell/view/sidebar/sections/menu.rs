@@ -58,9 +58,11 @@ fn batch(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) {
     let again = at.clone();
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         tx.instant();
+        let before = (*s.route).clone();
         if let Some(id) = picked {
             run(s, &uids, id, again, tx);
         }
+        crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });
 }
 
@@ -83,6 +85,7 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     popup::open(s, session_menu::menu(&lines), at, tx, move |s: &mut App, picked, tx| {
         s.kernel.slots.get_mut(&session_menu::MENUS).on = None;
         tx.instant();
+        let before = (*s.route).clone();
         match picked {
             Some(hide) if hide.starts_with("hide:") => {
                 crate::shell::navigation::apply_hide(s, &target.server, &target.id, 0, hide, tx);
@@ -90,6 +93,7 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
             Some(id) => session_menu::run(s, &target, id, tx),
             None => {}
         }
+        crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });
 }
 

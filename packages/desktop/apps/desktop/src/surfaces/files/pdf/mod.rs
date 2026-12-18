@@ -12,6 +12,8 @@ use opencode_kernel::Slot;
 use rune::Tx;
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::hash::{Hash, Hasher};
@@ -53,8 +55,14 @@ enum PdfPhaseEvent {
 pub(super) struct PdfPreviewEntry {
     pub(super) token: String,
     pub(super) url: String,
+    pub(super) surface_key: String,
     pub(super) bytes_rev: u64,
     pub(super) phase: PdfPreviewPhase,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn surface_key(sid: &str, path: &str) -> String {
+    ["files-pdf-", sid, "-", path].concat()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,13 +114,55 @@ impl PdfPreviewEntry {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PdfPollStamp {
+    rev: u64,
+    status_seq: u64,
+    tabs_seq: u64,
+    mock: bool,
+    can_open: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub struct PdfPreviews {
-    pub(super) entries: HashMap<(String, String), PdfPreviewEntry>,
+    /// Indexed as `sid -> path -> entry` so lookups borrow `(&str, &str)` without allocating;
+    /// empty inner maps are removed on deletion so `entries.is_empty()` stays exact.
+    pub(super) entries: HashMap<String, HashMap<String, PdfPreviewEntry>>,
     pub(super) tab_to_file: HashMap<u64, (String, String)>,
     pub(super) focused_tab: Option<u64>,
     pub(super) rev: u64,
     pub(super) last_status_seq: u64,
+    /// Last settled idle `poll` input stamp; cleared whenever `poll` mutates state.
+    last_poll_stamp: Cell<Option<PdfPollStamp>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PdfPreviews {
+    pub(super) fn get(&self, sid: &str, path: &str) -> Option<&PdfPreviewEntry> {
+        self.entries.get(sid).and_then(|by_path| by_path.get(path))
+    }
+
+    fn get_mut(&mut self, sid: &str, path: &str) -> Option<&mut PdfPreviewEntry> {
+        self.entries.get_mut(sid).and_then(|by_path| by_path.get_mut(path))
+    }
+
+    fn insert(&mut self, sid: &str, path: &str, entry: PdfPreviewEntry) {
+        if let Some(by_path) = self.entries.get_mut(sid) {
+            by_path.insert(path.to_owned(), entry);
+        } else {
+            self.entries.insert(sid.to_owned(), HashMap::from([(path.to_owned(), entry)]));
+        }
+    }
+
+    fn remove(&mut self, sid: &str, path: &str) -> Option<PdfPreviewEntry> {
+        let by_path = self.entries.get_mut(sid)?;
+        let entry = by_path.remove(path)?;
+        if by_path.is_empty() {
+            self.entries.remove(sid);
+        }
+        Some(entry)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -134,28 +184,35 @@ impl PdfPreviews {
             let mut total = self
                 .entries
                 .capacity()
-                .saturating_mul(size_of::<((String, String), PdfPreviewEntry)>() + 1)
+                .saturating_mul(size_of::<(String, HashMap<String, PdfPreviewEntry>)>() + 1)
                 .saturating_add(
                     self.tab_to_file
                         .capacity()
                         .saturating_mul(size_of::<(u64, (String, String))>() + 1),
                 )
                 .saturating_add(PdfHttpServer::estimated_bytes_if_started());
-            for ((sid, path), entry) in &self.entries {
-                total = total
-                    .saturating_add(sid.capacity())
-                    .saturating_add(path.capacity())
-                    .saturating_add(entry.token.capacity())
-                    .saturating_add(entry.url.capacity());
-                match &entry.phase {
-                    PdfPreviewPhase::Spawning => {}
-                    PdfPreviewPhase::Attached { last_load_error, .. } => {
-                        total = total.saturating_add(
-                            last_load_error.as_ref().map_or(0, String::capacity),
-                        );
-                    }
-                    PdfPreviewPhase::Failed(err) => {
-                        total = total.saturating_add(err.capacity());
+            for (sid, by_path) in &self.entries {
+                total = total.saturating_add(sid.capacity()).saturating_add(
+                    by_path
+                        .capacity()
+                        .saturating_mul(size_of::<(String, PdfPreviewEntry)>() + 1),
+                );
+                for (path, entry) in by_path {
+                    total = total
+                        .saturating_add(path.capacity())
+                        .saturating_add(entry.token.capacity())
+                        .saturating_add(entry.url.capacity())
+                        .saturating_add(entry.surface_key.capacity());
+                    match &entry.phase {
+                        PdfPreviewPhase::Spawning => {}
+                        PdfPreviewPhase::Attached { last_load_error, .. } => {
+                            total = total.saturating_add(
+                                last_load_error.as_ref().map_or(0, String::capacity),
+                            );
+                        }
+                        PdfPreviewPhase::Failed(err) => {
+                            total = total.saturating_add(err.capacity());
+                        }
                     }
                 }
             }
@@ -200,7 +257,7 @@ pub(crate) fn has_pending_work(app: &App) -> bool {
             return true;
         }
         let can_open = can_open_pdf_tab(app);
-        pdfs.entries.values().any(|entry| {
+        pdfs.entries.values().flat_map(HashMap::values).any(|entry| {
             if entry.url.is_empty() {
                 return false;
             }
@@ -241,7 +298,7 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
     }
     let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
     let mut out = Vec::new();
-    for entry in pdfs.entries.values() {
+    for entry in pdfs.entries.values().flat_map(HashMap::values) {
         if let Some(tid) = entry.tab_id()
             && host.tab(tid).is_some_and(|t| t.loading)
             && !out.contains(&tid)
@@ -256,7 +313,7 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
         return out;
     }
     for (sid, path) in app.visible_file_tabs() {
-        if let Some(entry) = pdfs.entries.get(&(sid, path))
+        if let Some(entry) = pdfs.get(&sid, &path)
             && let Some(tid) = entry.tab_id()
             && host.tab(tid).is_some()
             && !out.contains(&tid)
@@ -270,14 +327,14 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
 /// Handles an engine-initiated tab close for an inline PDF preview tab.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
-    let Some(key) = app.kernel.slots.get_mut(&PDF_PREVIEWS).tab_to_file.remove(&tab_id) else {
+    let Some((sid, path)) = app.kernel.slots.get_mut(&PDF_PREVIEWS).tab_to_file.remove(&tab_id) else {
         return false;
     };
     let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
     if pdfs.focused_tab == Some(tab_id) {
         pdfs.focused_tab = None;
     }
-    if let Some(entry) = pdfs.entries.get_mut(&key) {
+    if let Some(entry) = pdfs.get_mut(&sid, &path) {
         entry.step(PdfPhaseEvent::TabDetached(tab_id));
     }
     pdfs.rev = pdfs.rev.wrapping_add(1);
@@ -299,7 +356,7 @@ pub fn close_all(app: &mut App) {
         pdfs.rev = pdfs.rev.wrapping_add(1);
     }
     let srv = PdfHttpServer::global().ok();
-    for entry in entries.into_values() {
+    for entry in entries.into_values().flat_map(HashMap::into_values) {
         if let Some(ref s) = srv {
             s.revoke(&entry.token);
         }
@@ -350,7 +407,6 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let key = (sid.to_owned(), path.to_owned());
         let registered = PdfHttpServer::global().and_then(|srv| {
             let pair = srv.register(bytes, path)?;
             Ok((srv, pair))
@@ -359,7 +415,7 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
             Ok((srv, (token, url))) => {
                 let existing_tab = {
                     let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-                    if let Some(entry) = pdfs.entries.get_mut(&key) {
+                    if let Some(entry) = pdfs.get_mut(sid, path) {
                         srv.revoke(&entry.token);
                         entry.token = token;
                         entry.url.clone_from(&url);
@@ -367,9 +423,16 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                         entry.step(PdfPhaseEvent::BytesRefreshed);
                         entry.tab_id()
                     } else {
-                        pdfs.entries.insert(
-                            key.clone(),
-                            PdfPreviewEntry { token, url: url.clone(), bytes_rev: 1, phase: PdfPreviewPhase::Spawning },
+                        pdfs.insert(
+                            sid,
+                            path,
+                            PdfPreviewEntry {
+                                token,
+                                url: url.clone(),
+                                surface_key: surface_key(sid, path),
+                                bytes_rev: 1,
+                                phase: PdfPreviewPhase::Spawning,
+                            },
                         );
                         None
                     }
@@ -381,12 +444,10 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                 } else if can_open_pdf_tab(app) {
                     let tid = open_pdf_tab(app, &url, path);
                     let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-                    if let Some(entry) = pdfs.entries.get_mut(&key)
-                        && let Some(old) = entry.step(PdfPhaseEvent::TabAttached(tid))
-                    {
+                    if let Some(old) = pdfs.get_mut(sid, path).and_then(|e| e.step(PdfPhaseEvent::TabAttached(tid))) {
                         pdfs.tab_to_file.remove(&old);
                     }
-                    pdfs.tab_to_file.insert(tid, key);
+                    pdfs.tab_to_file.insert(tid, (sid.to_owned(), path.to_owned()));
                 }
                 let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
                 let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
@@ -396,14 +457,21 @@ pub fn sync_preview(app: &mut App, sid: &str, path: &str, bytes: Arc<[u8]>) {
                 crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             }
             Err(err) => {
-                let old = app.kernel.slots.get_mut(&PDF_PREVIEWS).entries.remove(&key);
+                let old = app.kernel.slots.get_mut(&PDF_PREVIEWS).remove(sid, path);
                 if let Some(prev) = old {
                     cleanup_removed_entry(app, prev);
                 }
                 let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-                pdfs.entries.insert(
-                    key,
-                    PdfPreviewEntry { token: String::new(), url: String::new(), bytes_rev: 0, phase: PdfPreviewPhase::Failed(err) },
+                pdfs.insert(
+                    sid,
+                    path,
+                    PdfPreviewEntry {
+                        token: String::new(),
+                        url: String::new(),
+                        surface_key: surface_key(sid, path),
+                        bytes_rev: 0,
+                        phase: PdfPreviewPhase::Failed(err),
+                    },
                 );
                 pdfs.rev = pdfs.rev.wrapping_add(1);
                 crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
@@ -423,8 +491,7 @@ pub fn close_preview(app: &mut App, sid: &str, path: &str) {
         if is_empty(app) {
             return;
         }
-        let key = (sid.to_owned(), path.to_owned());
-        let Some(entry) = app.kernel.slots.get_mut(&PDF_PREVIEWS).entries.remove(&key) else {
+        let Some(entry) = app.kernel.slots.get_mut(&PDF_PREVIEWS).remove(sid, path) else {
             return;
         };
         cleanup_removed_entry(app, entry);
@@ -443,32 +510,18 @@ pub fn forget_session(app: &mut App, sid: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if is_empty(app) {
+        if app.kernel.slots.try_untracked(&PDF_PREVIEWS).is_none_or(|p| !p.entries.contains_key(sid)) {
             return;
         }
-        let keys: Vec<(String, String)> = app
-            .kernel
-            .slots
-            .get(&PDF_PREVIEWS)
-            .entries
-            .keys()
-            .filter(|(s, _)| s == sid)
-            .cloned()
-            .collect();
-        if keys.is_empty() {
-            return;
-        }
-        let mut removed = Vec::with_capacity(keys.len());
-        {
+        let removed = {
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-            for k in keys {
-                if let Some(entry) = pdfs.entries.remove(&k) {
-                    removed.push(entry);
-                }
-            }
+            let Some(by_path) = pdfs.entries.remove(sid) else {
+                return;
+            };
             pdfs.rev = pdfs.rev.wrapping_add(1);
-        }
-        for entry in removed {
+            by_path
+        };
+        for entry in removed.into_values() {
             cleanup_removed_entry(app, entry);
         }
         app.sync_visible_browser_tabs();
@@ -490,54 +543,73 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         if is_empty(app) {
             return false;
         }
-        let status_seq = rune::Tracked::untracked(&app.workspace_panes.browser).host.status_seq();
-        let can_open = can_open_pdf_tab(app);
-        let mut need_open: Vec<(String, String, String)> = Vec::new();
-        let mut drifted: Vec<(String, u64, String, String)> = Vec::new();
-        let mut state_changed = false;
-        {
+        let mock = app.use_mock_browser();
+        let (status_seq, need_open, drifted) = {
             let pdfs = app.kernel.slots.untracked(&PDF_PREVIEWS);
-            if pdfs.last_status_seq != status_seq {
-                state_changed = true;
-            }
             let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
-            for ((sid, path), entry) in &pdfs.entries {
-                if entry.url.is_empty() {
-                    continue;
-                }
-                match &entry.phase {
-                    PdfPreviewPhase::Failed(_) => {}
-                    PdfPreviewPhase::Spawning if can_open => {
-                        need_open.push((sid.clone(), path.clone(), entry.url.clone()));
+            let status_seq = host.status_seq();
+            let tabs_seq = host.tabs_seq();
+            // `can_open_pdf_tab` depends only on `mock` and `host.status()`, which only changes
+            // when `status_seq` advances, so reuse it on matching `(status_seq, mock)` without
+            // acquiring the shared engine mutex on idle polls.
+            let can_open = match pdfs.last_poll_stamp.get() {
+                Some(prev) if prev.status_seq == status_seq && prev.mock == mock => {
+                    if prev.rev == pdfs.rev && prev.tabs_seq == tabs_seq {
+                        return false;
                     }
-                    PdfPreviewPhase::Spawning => {}
-                    PdfPreviewPhase::Attached { tab_id, last_loading, last_load_error } => match host.tab(*tab_id) {
-                        Some(tab) => {
-                            if tab.loading != *last_loading || tab.load_error != *last_load_error {
-                                state_changed = true;
-                            }
-                            if is_drifted_url(&tab.url, &entry.url) {
-                                drifted.push((sid.clone(), *tab_id, entry.url.clone(), tab.url.clone()));
-                            }
+                    prev.can_open
+                }
+                _ => can_open_pdf_tab(app),
+            };
+            let mut need_open: Vec<(String, String, String)> = Vec::new();
+            let mut drifted: Vec<(String, u64, String, String)> = Vec::new();
+            let mut state_changed = pdfs.last_status_seq != status_seq;
+            for (sid, by_path) in &pdfs.entries {
+                for (path, entry) in by_path {
+                    if entry.url.is_empty() {
+                        continue;
+                    }
+                    match &entry.phase {
+                        PdfPreviewPhase::Failed(_) => {}
+                        PdfPreviewPhase::Spawning if can_open => {
+                            need_open.push((sid.clone(), path.clone(), entry.url.clone()));
                         }
-                        None if can_open => need_open.push((sid.clone(), path.clone(), entry.url.clone())),
-                        None => {}
-                    },
+                        PdfPreviewPhase::Spawning => {}
+                        PdfPreviewPhase::Attached { tab_id, last_loading, last_load_error } => match host.tab(*tab_id) {
+                            Some(tab) => {
+                                if tab.loading != *last_loading || tab.load_error != *last_load_error {
+                                    state_changed = true;
+                                }
+                                if is_drifted_url(&tab.url, &entry.url) {
+                                    drifted.push((sid.clone(), *tab_id, entry.url.clone(), tab.url.clone()));
+                                }
+                            }
+                            None if can_open => need_open.push((sid.clone(), path.clone(), entry.url.clone())),
+                            None => {}
+                        },
+                    }
                 }
             }
-        }
-        if !state_changed && need_open.is_empty() && drifted.is_empty() {
-            return false;
-        }
+            if !state_changed && need_open.is_empty() && drifted.is_empty() {
+                pdfs.last_poll_stamp.set(Some(PdfPollStamp {
+                    rev: pdfs.rev,
+                    status_seq,
+                    tabs_seq,
+                    mock,
+                    can_open,
+                }));
+                return false;
+            }
+            (status_seq, need_open, drifted)
+        };
         for (sid, path, url) in need_open {
             let tid = open_pdf_tab(app, &url, &path);
-            let key = (sid, path);
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-            if let Some(entry) = pdfs.entries.get_mut(&key) {
-                if let Some(old) = entry.step(PdfPhaseEvent::TabAttached(tid)) {
+            if let Some(old_tab) = pdfs.get_mut(&sid, &path).map(|e| e.step(PdfPhaseEvent::TabAttached(tid))) {
+                if let Some(old) = old_tab {
                     pdfs.tab_to_file.remove(&old);
                 }
-                pdfs.tab_to_file.insert(tid, key);
+                pdfs.tab_to_file.insert(tid, (sid, path));
             }
         }
         for (sid, tid, own_url, clicked_url) in drifted {
@@ -546,26 +618,29 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 app.route_web_or_app_link(Some(&sid), &clicked_url, LinkSource::FileViewer, LinkOpen::Click, tx);
             }
         }
-        let snaps: Vec<((String, String), bool, Option<String>)> = {
+        let snaps: Vec<(String, String, bool, Option<String>)> = {
             let pdfs = app.kernel.slots.untracked(&PDF_PREVIEWS);
             let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
-            pdfs.entries
-                .iter()
-                .filter_map(|(k, e)| {
-                    let tab = host.tab(e.tab_id()?)?;
-                    Some((k.clone(), tab.loading, tab.load_error.clone()))
-                })
-                .collect()
+            let mut out = Vec::new();
+            for (sid, by_path) in &pdfs.entries {
+                for (path, e) in by_path {
+                    if let Some(tab) = e.tab_id().and_then(|tid| host.tab(tid)) {
+                        out.push((sid.clone(), path.clone(), tab.loading, tab.load_error.clone()));
+                    }
+                }
+            }
+            out
         };
         {
             let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
             pdfs.last_status_seq = status_seq;
-            for (k, loading, load_error) in snaps {
-                if let Some(e) = pdfs.entries.get_mut(&k) {
+            for (sid, path, loading, load_error) in snaps {
+                if let Some(e) = pdfs.get_mut(&sid, &path) {
                     e.step(PdfPhaseEvent::SnapshotSynced { loading, load_error });
                 }
             }
             pdfs.rev = pdfs.rev.wrapping_add(1);
+            pdfs.last_poll_stamp.set(None);
         }
         app.sync_visible_browser_tabs();
         crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
@@ -591,15 +666,14 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
         let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
         browser.host.status_seq().hash(&mut h);
         if let Some(pdfs) = app.kernel.slots.try_untracked(&PDF_PREVIEWS)
-            && let Some(entry) = pdfs.entries.get(&(sid.to_owned(), path.to_owned()))
+            && let Some(entry) = pdfs.get(sid, path)
         {
             (entry.bytes_rev, entry.tab_id(), entry.error()).hash(&mut h);
             if let Some(tid) = entry.tab_id() {
                 if let Some(tab) = browser.host.tab(tid) {
                     (tab.loading, tab.load_error.as_deref()).hash(&mut h);
                 }
-                let surf_key = format!("files-pdf-{sid}-{path}");
-                browser.host.surface_ime_stamp(&surf_key, tid).hash(&mut h);
+                browser.host.surface_ime_stamp(&entry.surface_key, tid).hash(&mut h);
             }
         }
         h.finish()

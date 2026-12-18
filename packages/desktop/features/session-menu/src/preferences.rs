@@ -32,7 +32,7 @@ pub enum Kind {
 struct Prefs {
     hidden: Vec<String>,
     muted: Vec<String>,
-    /// `sessionKey -> activity_ms` for New navigation's Hide until reply (`opencode#67795`).
+    /// `sessionKey -> active_ms` (last idle) for New navigation's Hide until reply (`opencode#67795`).
     hidden_until_reply: BTreeMap<String, i64>,
     /// `sessionKey -> ms`: hidden for a while, until that time.
     hidden_until: BTreeMap<String, i64>,
@@ -86,6 +86,12 @@ impl Prefs {
         true
     }
 
+    fn show_expired(&mut self, now: i64) -> bool {
+        let before = self.hidden_until.len();
+        self.hidden_until.retain(|_, until| *until > now);
+        self.hidden_until.len() != before
+    }
+
     fn show_again(&mut self, k: &str) -> bool {
         let reply = self.hidden_until_reply.remove(k).is_some();
         let timed = self.hidden_until.remove(k).is_some();
@@ -111,6 +117,7 @@ enum Event<'a> {
     HideUntilReply(&'a str, i64),
     HideUntil(&'a str, i64),
     ShowAgain(&'a str),
+    ShowExpired(i64),
 }
 
 impl State {
@@ -132,7 +139,7 @@ impl State {
             }
             (
                 state @ (Self::Booted { .. } | Self::BootedDirty { .. } | Self::Ready { .. }),
-                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..)),
+                ev @ (Event::Set(..) | Event::HideUntilReply(..) | Event::HideUntil(..) | Event::ShowAgain(..) | Event::ShowExpired(..)),
             ) => {
                 let (mut prefs, mut generation, booted) = match state {
                     Self::Booted { prefs, generation } => (prefs, generation, Some(true)),
@@ -145,6 +152,7 @@ impl State {
                     Event::HideUntilReply(k, at) => prefs.hide_until_reply(k, at),
                     Event::HideUntil(k, until) => prefs.hide_until(k, until),
                     Event::ShowAgain(k) => prefs.show_again(k),
+                    Event::ShowExpired(now) => prefs.show_expired(now),
                     Event::HydrateBoot(_) | Event::HydrateReady(_) => unreachable!(),
                 };
                 let out = changed.then(|| {
@@ -326,16 +334,16 @@ pub fn has_hidden_until_reply() -> bool {
     })
 }
 
-/// Timestamp (ms) at which `(server, id)` was hidden until reply, if any (`opencode#67795`).
+/// Activity timestamp (last idle, ms) at which `(server, id)` was hidden until reply, if any (`opencode#67795`).
 pub fn hidden_at(server: &ServerKey, id: &str) -> Option<i64> {
     PREFS.with_borrow(|state| state.hidden_at(server.as_str(), id))
 }
 
-/// Hides `(server, id)` until its next reply after `activity_ms` (`hideUntilReply`, `opencode#67795`).
-pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, activity_ms: i64) {
+/// Hides `(server, id)` until its next reply after `active_ms` (`hideUntilReply`, `opencode#67795`).
+pub fn hide_until_reply(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str, active_ms: i64) {
     poll(host);
     let k = session_key(server.as_str(), id);
-    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, activity_ms))) {
+    if let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::HideUntilReply(&k, active_ms))) {
         host.storage_write_json(NAMESPACE, KEY, &value);
         poll(host);
         host.touch_peers();
@@ -367,6 +375,27 @@ pub fn show_again(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &str) 
         poll(host);
         host.touch_peers();
     }
+}
+
+/// Whether a timed hide has run out by `now_ms`, its session not yet shown again.
+pub fn timed_hide_due(now_ms: i64) -> bool {
+    PREFS.with_borrow(|state| match state {
+        State::Waiting => false,
+        State::Booted { prefs, .. } | State::BootedDirty { prefs, .. } | State::Ready { prefs, .. } => {
+            prefs.hidden_until.values().any(|&until| until <= now_ms)
+        }
+    })
+}
+
+/// Clears every timed hide that has run out by `now_ms`, so its session shows again; `true` when
+/// one had.
+pub fn show_expired(host: &mut dyn SessionMenuHost, now_ms: i64) -> bool {
+    poll(host);
+    let Some(value) = PREFS.with_borrow_mut(|state| state.step(Event::ShowExpired(now_ms))) else { return false };
+    host.storage_write_json(NAMESPACE, KEY, &value);
+    poll(host);
+    host.touch_peers();
+    true
 }
 
 /// A deleted session's preferences go (`forget`).

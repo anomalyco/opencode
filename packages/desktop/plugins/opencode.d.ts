@@ -13138,7 +13138,7 @@ interface ComposerService {
      */
     SendAttachment(id: string): boolean;
     /**
-     * True when the composer has neither text nor any file/quote/note attachment.
+     * True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments.
      * @since 1.22
      */
     IsEmpty(): boolean;

@@ -3,6 +3,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::model::Transcript;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use rune::Tx;
 
 use super::deferred;
@@ -71,9 +72,11 @@ pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     // browser, of the page's server (`?session=`, the address a session's page has).
     if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
         let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, server } if cur == id && *server == *active_srv);
-        let q = raw.to_lowercase();
         let found = s.sessions.iter().find(|x| x.id == raw)
-            .or_else(|| s.sessions.iter().find(|x| x.title.to_lowercase().contains(&q)))
+            .or_else(|| {
+                let q = LowerQuery::new(&raw);
+                s.sessions.iter().find(|x| q.matches(&x.title))
+            })
             .map(|x| x.id.clone());
         if let Some(id) = found {
             if !already(&id) { s.open(&id, tx); }

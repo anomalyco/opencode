@@ -160,25 +160,42 @@ pub fn withdraw_owner(owner: &str, kind: Kind, scope: u64, keep: Option<u64>) ->
 
 /// Withdraws entries owned specifically by `(owner, kind, vm)` without affecting sibling VMs.
 pub fn withdraw_vm(owner: &str, kind: Kind, vm: u64) -> bool {
-    REGISTRIES.with_borrow_mut(|map| {
-        let mut changed = false;
-        map.retain(|_, bucket| {
-            let before = bucket.entries.len();
-            bucket.entries.retain(|e| !(&*e.owner == owner && e.kind == kind && e.vm == vm));
-            if bucket.entries.len() != before {
-                bucket.generation = bump_gen();
-                changed = true;
-            }
-            !bucket.entries.is_empty()
-        });
-        changed
-    })
+    REGISTRIES
+        .try_with(|cell| {
+            let Ok(mut map) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let mut changed = false;
+            map.retain(|_, bucket| {
+                let before = bucket.entries.len();
+                bucket.entries.retain(|e| !(&*e.owner == owner && e.kind == kind && e.vm == vm));
+                if bucket.entries.len() != before {
+                    bucket.generation = bump_gen();
+                    changed = true;
+                }
+                !bucket.entries.is_empty()
+            });
+            changed
+        })
+        .unwrap_or(false)
 }
 
-pub fn owns_any_from_vm(owner: &str, kind: Kind, vm: u64) -> bool {
+pub fn any_owned_in_scope(
+    owner: &str,
+    kind: Kind,
+    scope: u64,
+    vm: u64,
+    mut matches_id: impl FnMut(&str) -> bool,
+) -> bool {
     REGISTRIES.with_borrow(|map| {
-        map.values()
-            .any(|b| b.entries.iter().any(|e| &*e.owner == owner && e.kind == kind && e.vm == vm))
+        map.iter().any(|(id, bucket)| {
+            bucket.entries.iter().any(|e| {
+                &*e.owner == owner
+                    && e.kind == kind
+                    && (kind == Kind::App || e.scope == scope)
+                    && e.vm == vm
+            }) && matches_id(id)
+        })
     })
 }
 

@@ -124,6 +124,7 @@ fn pending_card<S: TimelineHost>(s: &S, p: &Pal, call_id: &str, req: &PendingSec
             mut_draft: S::secret_draft_mut,
             on_dismiss: dismiss_inline::<S>,
             on_save: S::secret_save,
+            guard: None,
         },
     );
     secret_card_frame(p, call_id, header, action_row)

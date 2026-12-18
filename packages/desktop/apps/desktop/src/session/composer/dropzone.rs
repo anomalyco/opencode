@@ -5,10 +5,10 @@ pub use opencode_feature_composer_input::dropzone::*;
 
 use std::path::{Path, PathBuf};
 
+use opencode_pickers::PickerHost as _;
 use rune::{El, Tx};
 use session_view::composer::ComposerHost as _;
 use session_view::palette::Pal;
-use session_view::pickers::PickerHost as _;
 
 use crate::{App, Route};
 

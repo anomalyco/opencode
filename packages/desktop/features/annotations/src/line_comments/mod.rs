@@ -109,6 +109,8 @@ pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
     fn set_view_selection(&mut self, spot: &Spot, range: Option<Range>) {
         let _ = (spot, range);
     }
+    /// 64-bit stamp of host inputs read by passive selection resync; `0` disables caching.
+    fn selection_resync_stamp(&self) -> u64 { 0 }
 
     /// Reads up to two preview lines (`previewSelectedLines`) from the code or diff viewer at `spot`.
     fn line_preview(&self, spot: &Spot, range: Range) -> Option<String> {
@@ -300,6 +302,8 @@ pub struct LineComments {
     next: u64,
     focus_seq: Seq,
     field_seq: Seq,
+    mode_rev: u64,
+    poll: host::PollCache,
     /// The open editor's `@` search, and the editor it's for.
     pub(crate) mention_fetch: opencode_kit::async_task::AsyncLatest<(Attempt, Option<Vec<String>>)>,
     mention_for: Option<Spot>,
@@ -558,7 +562,7 @@ impl LineComments {
     }
 
     /// The editor open at `spot`.
-    pub fn draft_mut(&mut self, spot: &Spot) -> Option<&mut machine::Draft> { self.mode_mut(spot).and_then(Mode::draft_mut) }
+    pub fn draft_mut(&mut self, spot: &Spot) -> Option<&mut machine::Draft> { self.poll.invalidate_mention(); self.mode_mut(spot).and_then(Mode::draft_mut) }
 
     /// The text field of the editor open at `spot`, or the spare one.
     pub fn draft_text_mut(&mut self, spot: &Spot) -> &mut TextEdit {
@@ -618,7 +622,7 @@ impl LineComments {
             self.mention_fetch.cancel();
             changed = true;
         }
-        if changed { shrink_map(&mut self.by_server, 4); }
+        if changed { self.bump_modes(); shrink_map(&mut self.by_server, 4); }
         changed
     }
 
@@ -652,7 +656,7 @@ impl LineComments {
             self.mention_fetch.cancel();
             changed = true;
         }
-        if changed { shrink_map(&mut self.by_server, 4); }
+        if changed { self.bump_modes(); shrink_map(&mut self.by_server, 4); }
         changed
     }
 
@@ -724,7 +728,7 @@ impl LineComments {
         self.cancel_server_mention(server, &same_peer);
         if self.has_active_card_for(server, &same_peer) { self.active_card = None; }
         if self.plus_quiet.as_ref().is_some_and(|q| same_peer(&q.server, server)) { self.plus_quiet = None; }
-        if changed { shrink_map(&mut self.by_server, 4); }
+        if changed { self.bump_modes(); shrink_map(&mut self.by_server, 4); }
     }
 }
 

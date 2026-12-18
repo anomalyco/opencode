@@ -3,8 +3,7 @@
 //! draft. Focus leaving it for the draft keeps the preview to edit (`popover.close`); leaving
 //! it for anywhere else puts the draft back (`popover.dismiss`).
 
-use std::borrow::Cow;
-
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::popover::ViewportWindow;
 use rune::{Color, Cx, El, TextStyle, Transition, Tx, col, el, row, text};
 use session_view::composer::composer_fill;
@@ -26,19 +25,9 @@ const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 /// A shell entry's title: the mono face at 440.
 const SHELL_TITLE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(16.0).tracking(-0.04);
 
-/// Trims and lowercases `query`, borrowing it without allocating when it is already lowercase ASCII.
-fn fold_query(query: &str) -> Cow<'_, str> {
-    let trimmed = query.trim();
-    if trimmed.is_ascii() && !trimmed.as_bytes().iter().any(u8::is_ascii_uppercase) {
-        Cow::Borrowed(trimmed)
-    } else {
-        Cow::Owned(trimmed.to_lowercase())
-    }
-}
-
 /// Collects matching `(index, text)` history entries, newest first, mapped by `map`.
 fn collect_matching<'a, T>(host: &'a dyn SuggestionsHost, query: &str, mut map: impl FnMut(usize, &'a str) -> T) -> Vec<T> {
-    let query = fold_query(query);
+    let query = lower_query(query.trim());
     let entries = host.prompts().entries(host.shell_mode());
     let mut out = if query.is_empty() { Vec::with_capacity(entries.len()) } else { Vec::new() };
     for (i, entry) in entries.iter().enumerate() {
@@ -81,21 +70,19 @@ pub(super) fn has_history_id(host: &dyn SuggestionsHost, query: &str, id: &str) 
     let Some(entry) = host.prompts().entries(host.shell_mode()).get(index) else {
         return false;
     };
-    let query = fold_query(query);
+    let query = lower_query(query.trim());
     contains_fold(&entry.text, &query)
 }
 
-/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`: a
-/// zero-alloc ASCII byte scan when both are ASCII, the Unicode lowercase otherwise.
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
-    }
-    hay.to_lowercase().contains(needle_lower)
+/// The first (newest) matching history row ID for `query`, stopping at the first match instead of
+/// scanning every entry or allocating the full ID list.
+pub(super) fn first_history_id(host: &dyn SuggestionsHost, query: &str) -> Option<String> {
+    let query = lower_query(query.trim());
+    host.prompts()
+        .entries(host.shell_mode())
+        .iter()
+        .enumerate()
+        .find_map(|(i, entry)| contains_fold(&entry.text, &query).then(|| format!("history:{i}")))
 }
 
 struct PreparedHistory<'a> {

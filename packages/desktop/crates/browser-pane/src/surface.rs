@@ -7,17 +7,15 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use rune::{
-    Align, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Phase, PointerButton,
-    PointerEvent, Tx, WheelEvent, el,
+    Align, Cursor, Drag, El, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx,
+    WheelEvent, el,
 };
 
 use crate::client::{BrowserHost, KeyForward};
 use crate::frame::{self, TabSurface};
 use crate::protocol::{HostMsg, PointerBtn, pack_mods};
 
-/// Window points of pixel-precise `Ctrl/Cmd+wheel` scroll per zoom preset step (matches macOS
-/// `LINE_POINTS` and Rune's `PINCH_WHEEL * (1.2 - 1.0)`).
-const ZOOM_WHEEL_POINTS: f32 = 40.0;
+use self::ime::WheelZoom;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct HoveredCursor {
@@ -243,54 +241,22 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
         })
         .on_wheel(move |s: &mut S, w: WheelEvent, tx| {
             if !capture_wheel { return false; }
-            let step_dir = {
+            let step_dir = if !is_popup {
                 let host: &BrowserHost = match read {
                     Some(r) => r(s),
                     None => access(s),
                 };
-                if !is_popup {
-                    if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
-                        return false;
+                match host.zoom_step_for_wheel(tab_id, w, z) {
+                    WheelZoom::Step(dir) => Some(dir),
+                    WheelZoom::Consumed => {
+                        tx.live_only();
+                        return true;
                     }
-                    let zoom_mod = if cfg!(target_os = "macos") {
-                        w.mods.cmd && !w.mods.ctrl
-                    } else {
-                        w.mods.ctrl && !w.mods.logo
-                    };
-                    if zoom_mod && !w.mods.alt {
-                        if w.cancelled || w.phase == GesturePhase::Ended {
-                            host.reset_zoom_wheel(tab_id);
-                            tx.live_only();
-                            return true;
-                        }
-                        if w.phase == GesturePhase::Began {
-                            host.reset_zoom_wheel(tab_id);
-                        }
-                        if !w.momentum && w.dy.is_finite() && w.dy != 0.0 {
-                            let step_units = if w.notch && !w.precise {
-                                w.dy.signum()
-                            } else if let Some(ticks) = w.ticks.filter(|&t| t != 0.0) {
-                                ticks
-                            } else {
-                                (w.dy * z) / ZOOM_WHEEL_POINTS
-                            };
-                            if let Some(dir) = host.accumulate_zoom_wheel(tab_id, step_units) {
-                                Some(dir)
-                            } else {
-                                tx.live_only();
-                                return true;
-                            }
-                        } else {
-                            tx.live_only();
-                            return true;
-                        }
-                    } else {
-                        host.reset_zoom_wheel(tab_id);
-                        None
-                    }
-                } else {
-                    None
+                    WheelZoom::Blocked => return false,
+                    WheelZoom::Scroll => None,
                 }
+            } else {
+                None
             };
             if let Some(dir) = step_dir {
                 access(s).step_zoom(tab_id, dir);
@@ -313,7 +279,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 return true;
             }
             let host = access(s);
-            let out = host.forward_key(tab_id, ev, true, tx);
+            let out = host.forward_key(tab_id, ev, true, tx, true);
             if !is_popup && !matches!(out, KeyForward::Ignored) && let Some(t) = host.tab_mut(tab_id) {
                 t.prompts.record_document_input();
             }
@@ -338,7 +304,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 tx.live_only();
                 return true;
             }
-            match access(s).forward_key(tab_id, ev, false, tx) {
+            match access(s).forward_key(tab_id, ev, false, tx, true) {
                 KeyForward::Ignored => false,
                 KeyForward::Forwarded | KeyForward::PasteHost => {
                     tx.live_only();
@@ -612,39 +578,20 @@ impl BrowserHost {
                     host.send_mouse_button(tab_id, p.x * z, p.y * z, PointerBtn::Secondary, up, 1, mods);
                 }
             })
-            // Ctrl + wheel (and off macOS a pinch, which arrives as one) steps the page's zoom
-            // presets (`chromium.ts:289` `zoom-changed`), leaving the window's own pinch zoom alone.
-            // A macOS pinch gesture is no `zoom-changed` in Electron, so it goes on to the window.
+            // Trackpad/touchscreen pinches on every platform (including macOS) and Ctrl + wheel
+            // off macOS step the page's zoom presets (`chromium.ts:289` `zoom-changed`), leaving
+            // the window's own pinch zoom alone (including while a blocking page modal is open).
             // Deltas accumulate per tab so smooth-scroll / trackpad pinch gestures step at most one
             // preset per notch threshold instead of blasting from 100% to 25% / 500%. Because
             // `apps/browser-engine` has no unhandled-wheel round-trip, `browser-pane` stays
             // authoritative for zoom so CEF, `SiteZoom`, `Ctrl+0`, and the zoom pill stay in sync.
             .on_magnify(move |s: &mut S, m: MagnifyEvent, tx| {
-                if cfg!(target_os = "macos") && !m.wheel {
-                    return false;
-                }
                 let step_dir = {
                     let host: &BrowserHost = match read {
                         Some(r) => r(s),
                         None => access(s),
                     };
-                    if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
-                        return false;
-                    }
-                    if m.cancelled || m.phase == GesturePhase::Ended {
-                        host.reset_zoom_wheel(tab_id);
-                        tx.live_only();
-                        return true;
-                    }
-                    if m.phase == GesturePhase::Began {
-                        host.reset_zoom_wheel(tab_id);
-                    }
-                    if m.delta.is_finite() && m.delta != 0.0 {
-                        let step_units = (1.0 + m.delta).max(0.01).ln() / 1.2_f32.ln();
-                        host.accumulate_zoom_wheel(tab_id, step_units)
-                    } else {
-                        None
-                    }
+                    host.zoom_step_for_magnify(tab_id, m)
                 };
                 if let Some(dir) = step_dir {
                     access(s).step_zoom(tab_id, dir);
@@ -693,11 +640,29 @@ impl BrowserHost {
         }
     }
 
-    /// Forwards a wheel event to an embedded surface from an auxiliary window.
-    pub fn embed_wheel(&mut self, tab_id: u64, x: f32, y: f32, dx: f32, dy: f32, mods: rune::Mods) {
-        if self.tab(tab_id).is_some() {
-            self.note_wheel_scroll(tab_id);
-            self.send_wheel(tab_id, x, y, dx, dy, pack_mods(mods));
+    /// Forwards a wheel event to an embedded surface from an auxiliary window, stepping page zoom
+    /// on `Cmd+wheel` (macOS) or `Ctrl+wheel` (other platforms) to match `surface_el`.
+    pub fn embed_wheel(&mut self, tab_id: u64, w: WheelEvent) {
+        if self.tab(tab_id).is_none() {
+            return;
+        }
+        match self.zoom_step_for_wheel(tab_id, w, 1.0) {
+            WheelZoom::Step(dir) => self.step_zoom(tab_id, dir),
+            WheelZoom::Consumed | WheelZoom::Blocked => {}
+            WheelZoom::Scroll => {
+                self.note_wheel_scroll(tab_id);
+                self.send_wheel(tab_id, w.x, w.y, w.dx, w.dy, pack_mods(w.mods));
+            }
+        }
+    }
+
+    /// Forwards a pinch or `Ctrl+wheel` magnify event to an embedded surface from an auxiliary
+    /// window, stepping page zoom to match `surface_el`.
+    pub fn embed_magnify(&mut self, tab_id: u64, m: MagnifyEvent) {
+        if self.tab(tab_id).is_some()
+            && let Some(dir) = self.zoom_step_for_magnify(tab_id, m)
+        {
+            self.step_zoom(tab_id, dir);
         }
     }
 
@@ -733,7 +698,7 @@ impl BrowserHost {
         if self.tab(tab_id).is_none() {
             return EmbedKeyOutcome::Ignored;
         }
-        match self.forward_key(tab_id, ev, down, tx) {
+        match self.forward_key(tab_id, ev, down, tx, false) {
             KeyForward::Ignored => EmbedKeyOutcome::Ignored,
             KeyForward::Forwarded | KeyForward::StateChanged => EmbedKeyOutcome::Handled,
             KeyForward::PasteHost => EmbedKeyOutcome::PasteHost,

@@ -112,6 +112,7 @@ impl Server {
         #[cfg(not(target_arch = "wasm32"))]
         let req = req
             .config()
+            .max_idle_age(super::http::WRITE_IDLE_REUSE)
             .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
             .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
             .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT))
@@ -120,10 +121,12 @@ impl Server {
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
+        self.invalidate_inflight_gets();
         #[cfg(not(target_arch = "wasm32"))]
         let result = req.send(ureq::SendBody::from_reader(&mut reader));
         #[cfg(target_arch = "wasm32")]
         let result = req.send_async(ureq::SendBody::from_reader(&mut reader)).await;
+        self.invalidate_inflight_gets();
         if reader.stopped {
             return Err(UploadError::Aborted);
         }
@@ -137,7 +140,33 @@ impl Server {
         }
         if matches!(status, 401 | 403) {
             #[cfg(target_arch = "wasm32")]
-            super::web::handle_auth_status(self, status, false);
+            {
+                let ct = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_owned();
+                let www_authenticate = resp
+                    .headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let (bytes, _) = resp.into_body().into_parts();
+                if super::web::handle_auth_response(
+                    self,
+                    super::web::AuthResponse {
+                        status,
+                        from_info: false,
+                        redirected: false,
+                        content_type: &ct,
+                        www_authenticate: www_authenticate.as_deref(),
+                        body: super::web::AuthBody::Bytes(&bytes),
+                    },
+                ) {
+                    return Err(UploadError::Redirected(status));
+                }
+            }
             return Err(UploadError::Unauthorized(status));
         }
         if !(200..300).contains(&status) {
@@ -153,7 +182,12 @@ impl Server {
         }
         let text = read_response_bounded(resp.body_mut(), reader.sent, reader.report)?;
         let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
-        v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))
+        let written = v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))?;
+        crate::servers::fs::invalidate_file(&self.base, directory, &target);
+        if written != target {
+            crate::servers::fs::invalidate_file(&self.base, directory, &written);
+        }
+        Ok(written)
     }
 }
 

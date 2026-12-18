@@ -4,7 +4,9 @@
 use super::view_model::{NavSession, Status};
 use crate::{App, Route};
 
-/// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer working.
+/// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer
+/// working. Activity is the session's last idle time, which only advances when an execution
+/// terminates, unlike `time.updated` which also moves on metadata updates such as permission syncs.
 pub fn replied_since(session: &NavSession, hidden_at: i64) -> bool {
     session.request_since.is_some_and(|t| t > hidden_at)
         || (session.activity > hidden_at && session.status != Status::Working)
@@ -51,4 +53,11 @@ pub fn prune_replied(s: &mut App) -> bool {
     let next_stamp = super::reply_prune_stamp(s);
     s.kernel.slots.untracked(&super::NEW_NAV).reply_prune_stamp.set(Some(next_stamp));
     true
+}
+
+/// Shows again the sessions whose timed hide ran out (`hidden_until`, minute by minute as the
+/// list reads it); `true` when one came back.
+pub fn show_expired(s: &mut App) -> bool {
+    let now = s.now_minute_ms();
+    crate::session_menu::preferences::timed_hide_due(now) && crate::session_menu::preferences::show_expired(s, now)
 }

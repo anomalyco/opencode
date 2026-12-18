@@ -71,7 +71,7 @@ const ALLOWED_AUDIO_EXTS: &[&str] = &[
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn random_hex_128() -> std::io::Result<String> {
+pub(super) fn random_hex_128() -> std::io::Result<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -319,21 +319,22 @@ impl Server {
 
         let agent = self.agent();
         let url = format!("{}{path}", self.base);
-        let mut req = agent
-            .get(&url)
-            .config()
-            .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
-            .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
-            .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT))
-            .build()
-            .header("Accept-Encoding", "identity");
-        if let Some(auth) = &self.auth {
-            req = req.header("Authorization", auth);
-        }
-        let mut resp = req
-            .call()
-            .map_err(|e| WireError::new("GET", path, crate::wire_error::transport(e)).to_string())?;
+        let mut resp = super::http::call_idempotent(None, || {
+            let mut req = agent
+                .get(&url)
+                .config()
+                .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
+                .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
+                .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT))
+                .build()
+                .header("Accept-Encoding", "identity");
+            if let Some(auth) = &self.auth {
+                req = req.header("Authorization", auth);
+            }
+            req
+        })
+        .map_err(|e| WireError::new("GET", path, crate::wire_error::transport(e)).to_string())?;
         let status = resp.status().as_u16();
         if status == 206 {
             return Err(format!("GET {path}: unexpected partial content (http status: 206)"));

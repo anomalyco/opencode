@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{App, Source};
 
 pub use page::Page;
-use page::CleanReclaimStamp;
+use page::{server_ms, CleanReclaimStamp};
 pub(crate) use prune::{SHRINK_HEADROOM, has_ancestor_in, shrink_sessions_vec};
 use prune::{
     MAX_UNREAD_ROOT_PINS, PARKED_NO_TAB_MAX_ROOTS, PrunePolicy, PruneRequest, ReclaimMode,
@@ -90,7 +90,7 @@ impl App {
             let vanished = old.parent.is_none()
                 && !old.is_archived()
                 && prev_listed.contains(old.id.as_str())
-                && (complete || new_oldest.is_some_and(|oldest| old.active_ms() >= oldest));
+                && (complete || new_oldest.is_some_and(|oldest| server_ms(&old) >= oldest));
             if vanished {
                 let open = self.tabs.iter().any(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, &here) && t.id == old.id)
                     || matches!(&*self.route, crate::Route::Session { id, server } if crate::servers::runtime::same_peer_key(server, &here) && *id == old.id);

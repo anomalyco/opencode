@@ -30,9 +30,8 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
 /// Optical `(dx, dy)` shift in points centering `label`'s rendered glyph ink inside its laid-out
 /// text box at the active display scale (matching `opencode_ui::keycap::optical_offset`), so
 /// `×N` mono glyphs (`×` flush-left, digit right side-bearing) sit dead-center inside the pill.
-fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
+fn badge_optical_offset(label: &str, style: TextStyle, scale: f32) -> Option<(f32, f32)> {
     let (w, h) = rune::text::measure(label, &[], style, None);
-    let scale = crate::scroller::device_scale().max(1.0);
     let f = scale / 8.0;
     let optical_size = match style.optical_size {
         rune::OpticalSize::Auto => rune::OpticalSize::Fixed(style.size),
@@ -45,46 +44,74 @@ fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
         optical_size,
         ..style
     };
-    let Some([cx, cy]) = rune::text::ink(label, at_scale)
+    let [cx, cy] = rune::text::ink(label, at_scale)
         .map(|coarse| coarse.centre().map(|v| v / f))
-        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))
-    else {
-        return (0.0, 0.0);
-    };
+        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))?;
     let snap = |v: f32| (v * scale).round() / scale;
-    (snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy))
+    Some((snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy)))
 }
 
-type BadgeOffsetCache = (
-    u64,
-    rustc_hash::FxHashMap<(u64, u32, &'static str), (f32, f32)>,
-);
+const BADGE_OFFSET_CACHE_CAP: usize = 64;
+
+type BadgeOffsetKey = ((u64, u64), u64, u32, &'static str);
+
+thread_local! {
+    static BADGE_OFFSETS: std::cell::RefCell<rustc_hash::FxHashMap<BadgeOffsetKey, (f32, f32)>> =
+        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+    static BADGE_OFFSETS_REST_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn clear_badge_offsets_on_rest() {
+    BADGE_OFFSETS
+        .try_with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                map.clear();
+                map.shrink_to_fit();
+            }
+        })
+        .ok();
+}
 
 fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
-    thread_local! {
-        static OFFSETS: std::cell::RefCell<BadgeOffsetCache> =
-            std::cell::RefCell::new((0, rustc_hash::FxHashMap::default()));
+    let scale = crate::scroller::device_scale().max(1.0);
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return badge_optical_offset(label, BADGE_FONT, scale).unwrap_or((0.0, 0.0));
+    };
+    let key: BadgeOffsetKey = (stamp, n, scale.to_bits(), opencode_i18n::locale().id());
+    if let Ok(Some(off)) = BADGE_OFFSETS.try_with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|map| map.get(&key).copied())
+    }) {
+        return off;
     }
-    let epoch = rune::text::font_epoch();
-    let key = (
-        n,
-        crate::scroller::device_scale().max(1.0).to_bits(),
-        opencode_i18n::locale().id(),
-    );
-    OFFSETS.with_borrow_mut(|(cached_epoch, map)| {
-        if *cached_epoch != epoch {
-            map.clear();
-            *cached_epoch = epoch;
-        } else if let Some(&off) = map.get(&key) {
-            return off;
-        }
-        if map.len() >= 64 {
-            map.clear();
-        }
-        let off = badge_optical_offset(label, BADGE_FONT);
-        map.insert(key, off);
-        off
-    })
+    let Some(off) = badge_optical_offset(label, BADGE_FONT, scale) else {
+        return (0.0, 0.0);
+    };
+    if rune::text::metrics_stamp() != Some(stamp) {
+        return off;
+    }
+    BADGE_OFFSETS_REST_HOOK
+        .try_with(|done| {
+            if !done.replace(true) {
+                rune::register_thread_rest_hook(clear_badge_offsets_on_rest);
+            }
+        })
+        .ok();
+    BADGE_OFFSETS
+        .try_with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                if map.len() >= BADGE_OFFSET_CACHE_CAP && !map.contains_key(&key) {
+                    map.retain(|k, _| k.0 == stamp);
+                    if map.len() >= BADGE_OFFSET_CACHE_CAP {
+                        map.clear();
+                    }
+                }
+                map.insert(key, off);
+            }
+        })
+        .ok();
+    off
 }
 
 /// The repeat badge and its 6 pt gap, when present.
@@ -120,7 +147,7 @@ pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
 
 /// Collapsed activity summary server chip: borderless whisper-tint `20 pt` pill in proportional
 /// `13/20` `UI` font (keeping `g/p/y` descenders clear across fractional scales, matching
-/// `pickers/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
+/// `opencode-pickers/src/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
     micro_badge(
         p,

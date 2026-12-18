@@ -519,17 +519,45 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let token = |name: &str, fallback| session_view::palette::token(p.dark, name).unwrap_or(fallback);
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
-    let error = v.error.as_ref().map(|e| text(error_words(e)).font(rune::TextStyle::new(11.0, 440.0).lh(16.0)).color(token("state-fg-danger", p.danger)).wrap().role("alert").key("dialog-server-error"));
-    let field = |key: &str, edit: &TextEdit, name: &str, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(name.to_owned()).selection_style(p.field_selection).invalid(invalid).disabled(v.disabled)
+    let error_text = v.error.as_ref().map(error_words);
+    let error = error_text.as_deref().map(|words| {
+        text(words.to_owned())
+            .font(rune::TextStyle::new(11.0, 440.0).lh(16.0))
+            .color(token("state-fg-danger", p.danger))
+            .wrap()
+            .role("alert")
+            .key("dialog-server-error")
+    });
+    let field = |key: &str,
+                 edit: &TextEdit,
+                 name: &str,
+                 placeholder: &str,
+                 invalid: bool,
+                 pick: fn(&mut App) -> &mut TextEdit,
+                 which: Field| {
+        let mut input = TextInput::new(edit)
+            .large()
+            .width(None)
+            .placeholder(placeholder.to_owned())
+            .label(name.to_owned())
+            .selection_style(p.field_selection)
+            .invalid(invalid)
+            .disabled(v.disabled)
             .on_edit(move |s: &mut App| pick(s))
             .on_change(move |s: &mut App, tx: &mut Tx| {
                 let value = pick(s).text.clone();
                 dispatch(s, Event::FieldChanged(which, value), tx);
             })
-            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
-            .build(k)
-            .key(key.to_owned())
+            .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx));
+        if invalid && let Some(msg) = error_text.as_deref() {
+            input = input.description(msg);
+        }
+        let built = input.build(k).key(key.to_owned());
+        if invalid && error_text.is_some() {
+            built.described_by("dialog-server-error")
+        } else {
+            built
+        }
     };
     let group = |children: Vec<El>| col().w_full().min_w(0.0).gap(8.0).children(children);
     let mut body = col().key("dialog-server-form").w_full().min_w(0.0).gap(24.0);

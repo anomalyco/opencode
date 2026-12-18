@@ -2,7 +2,7 @@
 //! directory listing, file loading, opening files in tabs, sidebar filtering, search, and job execution.
 
 use opencode_code_view::prepared::Prior;
-use opencode_kit::{async_task::spawn_async, client::Server};
+use opencode_kit::{async_task::spawn_async, client::Server, servers::fs};
 use rune::Tx;
 use rune::time::Instant;
 
@@ -140,6 +140,7 @@ pub(crate) fn spawn_root_load(
     directory: String,
     event: TreeLoadEvent,
 ) -> bool {
+    if matches!(event, TreeLoadEvent::RetryNow) { fs::invalidate_dir(&srv.base, &directory, ""); }
     let had_pdfs = host.files_untracked().sessions.get(sid).is_some_and(|w| !w.pdfs.is_empty());
     let batch_gen = path_index::prepare_root_load(host.files_mut(), sid, &srv.base, &directory, event);
     if had_pdfs && host.files_untracked().sessions.get(sid).is_none_or(|w| w.pdfs.is_empty()) {
@@ -159,9 +160,7 @@ pub(crate) fn step_and_spawn_refresh(
 ) {
     let (dirs, batch_gen) = {
         let Some(ws) = host.files_mut().sessions.get_mut(sid) else { return };
-        if ws.tree_refresh.step(event) != TreeRefreshEffect::Run {
-            return;
-        }
+        if ws.tree_refresh.step(event) != TreeRefreshEffect::Run { return; }
         ws.tree_refresh_gen = ws.tree_refresh_gen.wrapping_add(1).max(1);
         let mut dirs = Vec::with_capacity(1 + ws.expanded_dirs.len());
         dirs.push(String::new());
@@ -278,6 +277,7 @@ pub fn refresh_workspace_tree(host: &mut dyn FilesHost, session_id: &str, force:
         if force { retry_workspace_files(host, session_id); } else { ensure_workspace_files(host, session_id); }
         return;
     }
+    if force { fs::invalidate_dir(&srv.base, &directory, ""); }
     let now = Instant::now();
     let event = if force { TreeRefreshEvent::Force(now) } else { TreeRefreshEvent::Request(now) };
     step_and_spawn_refresh(host, srv, session_id, directory, event);

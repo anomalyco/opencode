@@ -2,6 +2,7 @@
 //! breaks kept, long strings as wrapped prose blocks, and each item of a top-level array as its
 //! own block numbered in the gutter.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use rune::{Color, Direction, El, GrowthSpec, Span, col, row, text};
@@ -27,6 +28,14 @@ pub(super) struct TreeLine {
     mark: GutterMark,
     text: String,
     segs: Vec<(u32, u32, Ink)>,
+}
+
+impl TreeLine {
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.text
+            .capacity()
+            .saturating_add(self.segs.capacity().saturating_mul(std::mem::size_of::<(u32, u32, Ink)>()))
+    }
 }
 
 const DEPTH_COLS: usize = 2;
@@ -95,8 +104,9 @@ impl Builder {
                 }
             }
             Value::String(s) => {
+                let s = unix_breaks(s);
                 let avail = self.cols.saturating_sub(depth * DEPTH_COLS + label.as_ref().map_or(0, |l| l.len() + 1));
-                if s.contains('\n') || display_cols(s) > avail {
+                if s.contains('\n') || display_cols(&s) > avail {
                     let inner = if let Some((l, ink)) = head(Ink::Key) {
                         self.line(depth, mark, &[(l, ink)]);
                         depth + 1
@@ -107,7 +117,7 @@ impl Builder {
                         self.line(inner, mark, &[(ln, Ink::Prose)]);
                     }
                 } else {
-                    self.scalar(depth, mark, head(Ink::Key), s, Ink::Str);
+                    self.scalar(depth, mark, head(Ink::Key), &s, Ink::Str);
                 }
             }
             Value::Number(n) => self.scalar(depth, mark, head(Ink::Key), &n.to_string(), Ink::Num),
@@ -122,10 +132,12 @@ impl Builder {
                 self.line(depth, mark, &[("-", Ink::Punct)]);
                 self.walk(v, depth + 1, mark, None);
             }
-            Value::String(s) if !s.contains('\n') && display_cols(s) + 2 <= self.cols.saturating_sub(depth * DEPTH_COLS) => {
-                self.line(depth, mark, &[("- ", Ink::Punct), (s, Ink::Str)]);
-            }
             Value::String(s) => {
+                let s = unix_breaks(s);
+                if !s.contains('\n') && display_cols(&s) + 2 <= self.cols.saturating_sub(depth * DEPTH_COLS) {
+                    self.line(depth, mark, &[("- ", Ink::Punct), (&s, Ink::Str)]);
+                    return;
+                }
                 let mut first = true;
                 for ln in s.split('\n') {
                     let lead = if first { "- " } else { "  " };
@@ -148,6 +160,16 @@ impl Builder {
     }
 }
 
+/// `s` with `\r\n` and lone `\r` read as `\n`, as [`super::find`] reads text output. A `\r` left in
+/// a row (Windows output inside a JSON string) shapes as a second line in a one-line row, so the
+/// text slips off the row grid and overlaps its neighbours.
+fn unix_breaks(s: &str) -> Cow<'_, str> {
+    if !s.contains('\r') {
+        return Cow::Borrowed(s);
+    }
+    Cow::Owned(s.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
 /// The tree's visual rows for `v`, wrapped at `cols` columns.
 pub(super) fn build_tree(v: &Value, cols: usize) -> Vec<TreeLine> {
     let mut b = Builder { cols, out: Vec::new() };
@@ -166,8 +188,9 @@ fn ink(p: &Pal, i: Ink) -> Color {
     }
 }
 
-pub(super) fn build_tree_lines<S: TimelineHost>(p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout) -> (El, f32) {
-    let list = col().key("rows").dir(Direction::Ltr).w_full().min_w(layout.dialog_w).py(PAD_Y).selection_group(true);
+pub(super) fn build_tree_lines<S: TimelineHost>(p: &Pal, lines: &Rc<[TreeLine]>, layout: LineLayout, assistive: bool) -> (El, f32) {
+    let mut list = col().key("rows").dir(Direction::Ltr).w_full().min_w(layout.dialog_w).py(PAD_Y).selection_group(true);
+    if assistive { list = list.caret_browsing(true).tab_index(-1).no_focus_ring(); }
     if lines.len() <= VIRTUAL_LINES {
         return (static_rows(p, lines, layout, list), layout.dialog_w);
 

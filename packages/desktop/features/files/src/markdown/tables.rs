@@ -351,6 +351,7 @@ fn build_table_plan<H: FilesHost + 'static>(
         highlights,
         Vec::new(),
         inherited_dir,
+        false,
     )
     .table_plan(0, &style)
 }

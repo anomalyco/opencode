@@ -354,7 +354,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
             } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
                 Some(super::store::registry_generation(reg))
             } else {
-                n.strip_prefix("Contracts.").and_then(|s| s.strip_suffix(".Changed")).map(contract_generation)
+                n.strip_prefix("Contracts.").and_then(|s| s.strip_suffix(".Changed")).map(|id| contract_generation(app, id))
             }
         }
     }

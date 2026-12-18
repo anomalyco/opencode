@@ -327,7 +327,7 @@ fn partition_secrets(items: &[EnvSecretSummary]) -> (Vec<&EnvSecretSummary>, Vec
 
 #[inline(never)]
 fn secrets_header(p: &Pal, switcher: Option<El>, add: El) -> El {
-    let actions = row().center_y().gap(8.0).children(switcher).child(add);
+    let actions = row().center_y().gap(8.0).children(switcher.map(|sw| sw.mr(0.0))).child(add);
     header_with(p, t!("settings.secrets.title"), t!("settings.secrets.description"), Some(actions))
 }
 

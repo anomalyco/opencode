@@ -154,6 +154,7 @@ pub(super) fn prepare_side_frame(
 pub(super) fn side_region_outer_base() -> El {
     el().key("side-region")
         .role("complementary")
+        .label_static(opencode_i18n::t!("rune.settings.timeline.row.fileLinks.sidePanel"))
         .h_full()
         .motion(if opencode_ui::style::settled_software() {
             rune::Spring::NONE
@@ -328,9 +329,11 @@ pub(super) fn prepare_open_side_body<'a>(
                     .filter(|(sid, _)| sid == &r.session_id)
                     .map(|(_, k)| k);
                 let pt = crate::menus::designated_pose_pane(host, r, body_w, bottom_w, geom_known);
-                let empty_tabs = SessionTabs::default();
-                let stored =
-                    side.sessions.get(&r.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+                let stored = if let Some(st) = side.sessions.get(&r.session_id) {
+                    &st.tab_state.tabs
+                } else {
+                    SessionTabs::empty()
+                };
                 let follows = panes.iter().any(|&pane| {
                     let pane_held = if pane == SessionPane::Split { hsp } else { hs };
                     let selected = pane_held

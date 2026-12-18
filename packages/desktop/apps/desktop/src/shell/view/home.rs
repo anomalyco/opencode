@@ -138,6 +138,7 @@ pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     (
         super::shell_region_stamp(p),
+        crate::speech::listening(s),
         (crate::start_location::no_project(s), s.settings.start_in, crate::start_location::server_directory(s)),
         (super::project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
@@ -154,17 +155,28 @@ pub(crate) fn connection_required(s: &App) -> bool {
         || (s.live() && crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty())
 }
 
+fn home_heading() -> El {
+    el().key("home-heading")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h(1.0)
+        .role("heading")
+        .level(1)
+        .label_static(t!("home.title"))
+}
+
 pub(super) fn connection(s: &App, p: &Pal) -> El {
     if !connection_required(s) {
         return el();
     }
-    if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {
-        return no_servers_connected_home(p);
-    }
-    if servers::grouped(s) {
-        return col().w_full().grow(1.0).center().child(col().w_full().max_w(460.0).child(servers::groups(s, p, false, 460.0)));
-    }
-    no_server_home(s, p)
+    let body = if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {
+        no_servers_connected_home(p)
+    } else if servers::grouped(s) {
+        col().w_full().grow(1.0).center().child(col().w_full().max_w(460.0).child(servers::groups(s, p, false, 460.0)))
+    } else {
+        no_server_home(s, p)
+    };
+    body.children(crate::speech::listening(s).then(home_heading))
 }
 
 /// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
@@ -212,8 +224,9 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         .focusable(true)
         .tab_index(-1)
         .role("region")
-        .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
+        .label_static(t!("home.title"))
         .no_focus_ring()
+        .scroll_margin(16.0)
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             list::on_home_wheel(s, tx);
             false
@@ -227,7 +240,7 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         .bar(session_view::scroller::Bar::Styled(bar))
         .build::<App>(p, viewport, col().key("home-content").w_full().items_center().child(grid))
         .grow(1.0);
-    let mut page = col().key("home-page").grow(1.0).w_full().h_full();
+    let mut page = col().key("home-page").grow(1.0).w_full().h_full().children(crate::speech::listening(s).then(home_heading));
     if tier == Tier::Narrow {
         // `relative z-40 -mb-3 shrink-0 px-3 pt-3`.
         // Stacks over the Home scroller only, not over the shell's drawer scrim.
@@ -255,8 +268,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let can_create = selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s);
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
     let groups = s.home_groups(selected);
-    let nav_ids = std::rc::Rc::new(groups.iter().flat_map(|g| g.shown_ids(open).map(str::to_owned)).collect::<Vec<_>>());
-    let nav_ids_ver = row::nav_ids_version(&nav_ids);
+    let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);
     let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
     let labels_w = (width - 12.0 - 12.0 - 16.0 - row::ROW_GAP).max(0.0);
@@ -280,23 +292,32 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // While the pointer is on the list its order holds, so no row moves under it (`list.rs`).
     // Every row stays a Tab stop of its own (matching Desktop's row buttons), while unmodified
     // `Up`/`Down`/`Home`/`End` also move scoped focus within `"groups"` after row prefetch runs.
-    let mut list = col().key("groups").role("list").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
+    let has_items = groups.iter().any(|g| !g.rows.is_empty() || !g.folds.is_empty());
+    let mut list = col().key("groups").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
+    if has_items { list = list.role("list"); }
     if count > 0 { list = list.pt(tier.pick(4.0, 12.0)).pb(64.0); }
     // Headers and rows are siblings, as Desktop's are, so a stuck header stays until the next
     // one, drawn over it, takes its place; its title fades out as that one comes up
     // (`packages/app/src/home/scroll.ts`: `fadeEnd = stickyTop + 16` over 16, opencode#64665).
     let mut row_idx = 0usize;
+    let mut li_buf = [0u8; 96];
     let mut row_of = |ses: &SessionInfo, mb: f32| {
         let index = row_idx;
         row_idx += 1;
-        row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb)
+        let li_key_cow = row::stack_prefixed_key(b"li-", &ses.id, &mut li_buf);
+        let li_key: &str = &li_key_cow;
+        col()
+            .key(li_key)
+            .role("listitem")
+            .w_full()
+            .child(row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb))
     };
-    let (mut first_stop, mut last_stop): (Option<String>, Option<String>) = (None, None);
-    let mut note_stop = |key: String| {
+    let (mut first_stop, mut last_stop): (Option<row::StopRef<'_>>, Option<row::StopRef<'_>>) = (None, None);
+    let mut note_stop = |stop| {
         if first_stop.is_none() {
-            first_stop = Some(key.clone());
+            first_stop = Some(stop);
         }
-        last_stop = Some(key);
+        last_stop = Some(stop);
     };
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
@@ -316,29 +337,30 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         // that changes day glides to its new group rather than leaving one and entering another.
         list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
-            note_stop(format!("r-{}", ses.id));
+            note_stop(row::StopRef::Row(ses.id.as_str()));
             list = list.child(row_of(ses, 1.0));
         }
         for f in &group.folds {
-            note_stop(["fold-", title, "-", f.name].concat());
+            note_stop(row::StopRef::Fold(title, f.name));
             let folded = if open {
                 f.sessions
                     .iter()
                     .map(|ses| {
-                        note_stop(format!("r-{}", ses.id));
+                        note_stop(row::StopRef::Row(ses.id.as_str()));
                         row_of(ses, 0.0)
                     })
                     .collect()
             } else {
                 vec![]
             };
-            list = list.child(fold::view(p, title, f, open, folded, tier).mb(1.0));
+            list = list.child(fold::view(p, title, f, open, folded, tier).role("listitem").mb(1.0));
         }
         if n + 1 < count {
             list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
         }
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
+        let (first, last) = (first.into_key(), last.into_key());
         list = list.on_key(move |s: &mut App, ev, tx: &mut Tx| handle_groups_key(s, ev, tx, &first, &last));
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
@@ -479,8 +501,9 @@ fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
 #[cfg(feature = "stories")]
 pub(crate) fn session_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<String>>, index: usize) -> El {
     let snap = list::HomeStatusSnap::of(s);
-    let nav_ver = row::nav_ids_version(nav_ids);
-    row::list_row(s, p, ses, &snap, nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
+    let nav_ids: std::rc::Rc<[String]> = std::rc::Rc::from(nav_ids.as_slice());
+    let nav_ver = row::nav_ids_version(&nav_ids);
+    row::list_row(s, p, ses, &snap, &nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
 }
 
 /// A middle click, or ⌘-click (Ctrl+click off macOS) without Shift or Alt, opens a session as a
@@ -688,15 +711,22 @@ fn no_servers_connected_home(p: &Pal) -> El {
     session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+// Keep `no-server` / `no-server-remote` registered without `stories` so `smoke-app.sh`
+// (`--scene no-server`) runs against shipped release builds.
+#[cfg(not(target_arch = "wasm32"))]
 mod no_server_story {
+    #[cfg(feature = "stories")]
     use rune::{El, Play, col};
 
     use crate::App;
+    #[cfg(feature = "stories")]
     use crate::palette::Pal;
+    #[cfg(feature = "stories")]
     use crate::stories::{Story, Trigger, replay, stage};
 
+    #[cfg(feature = "stories")]
     const VARIANTS: &[(&str, usize)] = &[("Disconnected", 0), ("Checking", 1), ("Other address", 2)];
+    #[cfg(feature = "stories")]
     const KEYS: &[Trigger] = &[
         replay(open),
         Trigger {
@@ -719,11 +749,13 @@ mod no_server_story {
         s.launch.story_addr = (s.fixture_run.variant == 2).then(|| "http://127.0.0.1:14096".to_owned());
     }
 
+    #[cfg(feature = "stories")]
     fn open(s: &mut App, tx: &mut Play<App>) {
         setup(s);
         tx.instant();
     }
 
+    #[cfg(feature = "stories")]
     fn view(s: &App, p: &Pal) -> El {
         col()
             .key("story-no-server")
@@ -736,6 +768,7 @@ mod no_server_story {
             .child(super::home(s, p, [760.0, 440.0], [0.0, 0.0]))
     }
 
+    #[cfg(feature = "stories")]
     rune_register::register!(crate::stories::STORY_LIST: Story = [
         Story { path: "Home/No server", scene: |s| { setup(s); stage(s, view); }, knobs: &[], keys: KEYS, variants: VARIANTS },
     ]);

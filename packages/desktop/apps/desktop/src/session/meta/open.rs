@@ -188,6 +188,12 @@ fn apply_side_effects_effect(s: &mut App, effect: SideEffectsEffect, tx: &mut Tx
     }
 }
 
+/// Whether the open page came from a held key's repeats (`OpenMode::RapidRepeat`) that haven't
+/// settled yet.
+pub(crate) fn repeating(s: &App) -> bool {
+    matches!(s.kernel.slots.untracked(&PENDING_SIDE_EFFECTS), PendingRouteSideEffects::Armed { .. })
+}
+
 /// Whether background route side effects are currently deferred for `(server, session)`.
 pub(crate) fn is_side_effects_armed(
     s: &App,

@@ -485,12 +485,24 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
 }
 
 #[inline(never)]
-fn compact_grip_face(p: &Pal, entry: &ResolvedEntry, active: bool, focused: bool) -> El {
+fn compact_grip_face(
+    p: &Pal,
+    slug: &'static str,
+    entry: &ResolvedEntry,
+    active: bool,
+    focused: bool,
+) -> El {
     let mut grip = el()
         .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
         .role("tab")
+        .focusable(true)
         .focus_selected(active)
         .a11y_selected(active)
+        .focus_inset(p);
+    if active {
+        grip = grip.controls(format!("pane-panel-{slug}")).landmark_entry();
+    }
+    let mut grip = grip
         .label(entry.tab.title.clone())
         .help(entry.tab.file.as_ref().unwrap_or(&entry.tab.title).clone())
         .size(22.0, 22.0)
@@ -508,16 +520,22 @@ fn compact_grip_face(p: &Pal, entry: &ResolvedEntry, active: bool, focused: bool
 }
 
 #[inline(never)]
-fn compact_close_face(p: &Pal, key: &str) -> El {
-    strip_icon_btn(
+fn compact_close_face(p: &Pal, key: &str, title: &str) -> El {
+    let close_word = opencode_i18n::t!("common.close");
+    let btn = strip_icon_btn(
         p,
         format!("side-compact-close-{}", safe_id(key)),
-        opencode_i18n::t!("common.close"),
+        close_word,
         20.0,
         4.0,
-    )
-    .help(opencode_i18n::t!("common.close"))
-    .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted))
+    );
+    let btn = if title.is_empty() {
+        btn
+    } else {
+        btn.label(format!("{close_word} {title}"))
+    };
+    btn.help(close_word)
+        .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted))
 }
 
 #[inline(never)]
@@ -565,7 +583,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         entry.key.clone(),
     );
     let draggable = !entry.tab.pinned && entry.tab.draggable;
-    let grip = compact_grip_face(p, entry, active, focused)
+    let grip = compact_grip_face(p, slug, entry, active, focused)
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
             on_open_tab_menu(s, &menu_key, ev, tx)
         })
@@ -573,7 +591,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
             side_tab_gesture(s, &drag_key, &drag_title, draggable, focused, d, tx);
         });
     let close = entry.tab.can_close().then(|| {
-        compact_close_face(p, &entry.key)
+        compact_close_face(p, &entry.key, &entry.tab.title)
             .on_press(move |s: &mut H, tx: &mut Tx| close_side_tab(s, &close_key, tx))
     });
     compact_bar_frame(slug, Some(grip), close)

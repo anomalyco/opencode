@@ -259,8 +259,7 @@ pub use app::{App, Source, TabStatus};
 pub(crate) use app::{FIXTURE, arg, attended, auto_focus_composer, flag, harness_writes, headless, realtime};
 
 #[cfg(feature = "frame-profile")]
-#[path = "shell/diag/tab_profile.rs"]
-mod tab_profile;
+pub(crate) use shell::diag::tab_profile;
 pub use shell::nav::route::Route;
 pub use shell::panels;
 pub use surfaces::automations;
@@ -301,6 +300,8 @@ pub(crate) fn init_features() {
         settings::init();
         #[cfg(feature = "office")]
         office::init();
+        #[cfg(not(target_arch = "wasm32"))]
+        servers::init_sidecar();
     });
 }
 

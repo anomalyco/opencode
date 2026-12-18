@@ -5,17 +5,19 @@
 #[path = "chrome.rs"]
 mod chrome;
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{El, col};
 
 use super::blocks::{
-    file_run_foot_is_flush, file_run_head_is_card, file_runs_owned, file_step_is_card,
-    prefixed_file_key, thoughts_in_row, with_key,
+    GroupKind, StepItemHooks, WorkGroupPrep, classify_group, file_run_head_is_card,
+    file_runs_owned, file_step_is_card, full_col, prefixed_file_key, prepare_work_group,
+    step_foot_in, step_item_in, thoughts_in_row, with_apps_in, with_key,
 };
 use super::labels::{activity_words, used_words};
 use super::plan::{GroupPlan, Heading};
-use super::{Loc, Step, call, file_like, grouped_read, named_skill, source_call_id};
+use super::{Loc, Step, file_like, grouped_read, named_skill, source_call_id};
 use crate::TimelineHost;
 use crate::activity::{event_row, events, label as activity};
 use crate::palette::Pal;
@@ -61,52 +63,55 @@ pub fn group<S: TimelineHost>(
     turn: std::ops::Range<usize>,
     live: bool,
     fade: f32,
-    extra_after: &std::collections::HashSet<&str>,
+    extra_after: &HashSet<&str>,
 ) -> El {
-    if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
-        // Match the live thought row's outer padding slot, keeping the keyed header in place.
-        let inner = thoughts_in_row(
-            s,
-            p,
-            steps,
-            &[],
-            live,
-            false,
-            fade,
-            crate::style::sticky_top(),
-            Some(key),
-        );
-        return col().w_full().child(inner);
+    match classify_group(steps) {
+        GroupKind::Thoughts => {
+            // Match the live thought row's outer padding slot, keeping the keyed header in place.
+            let inner = thoughts_in_row(
+                s,
+                p,
+                steps,
+                &[],
+                live,
+                false,
+                fade,
+                crate::style::sticky_top(),
+                Some(key),
+            );
+            return full_col(inner);
+        }
+        GroupKind::Work => {
+            let WorkGroupPrep {
+                work,
+                rk,
+                hk,
+                dk,
+                hint,
+            } = prepare_work_group(key, steps);
+            let open = s.expanded().contains(&dk);
+            let disc = Rc::clone(&dk);
+            let (rk2, hk2, dk2) = (Rc::clone(&rk), Rc::clone(&hk), Rc::clone(&dk));
+            return event_row::view(
+                s,
+                p,
+                session,
+                &disc,
+                &work,
+                open,
+                move |s: &mut S, tx: &mut rune::Tx| {
+                    crate::disclosure::press_fold(s, tx, &dk, &rk, &hk, hint);
+                },
+                move |s: &mut S, tx: &mut rune::Tx| {
+                    if s.expanded().contains(&dk2) && !crate::disclosure::is_shutting(s, &dk2) {
+                        crate::disclosure::press_fold(s, tx, &dk2, &rk2, &hk2, 0.0);
+                    }
+                },
+            );
+        }
+        GroupKind::Normal => {}
     }
-    if steps.iter().all(is_work) {
-        let work = activity::work_events(steps);
-        // Work alone folds by its events key, while its timeline row and scroll hold live on `key`.
-        let disclosure = group_disclosure_key(key, steps);
-        let hint = run_events(steps)
-            .iter()
-            .filter(|e| e.title.is_some())
-            .count() as f32
-            * ROW_MIN_H;
-        let (rk, hk, dk) = (key.to_owned(), format!("{key}/trigger"), disclosure.clone());
-        let (rk2, hk2, dk2) = (rk.clone(), hk.clone(), disclosure.clone());
-        return event_row::view(
-            s,
-            p,
-            session,
-            &disclosure,
-            &work,
-            s.expanded().contains(&disclosure),
-            move |s: &mut S, tx: &mut rune::Tx| {
-                crate::disclosure::press_fold(s, tx, &dk, &rk, &hk, hint);
-            },
-            move |s: &mut S, tx: &mut rune::Tx| {
-                if s.expanded().contains(&dk2) && !crate::disclosure::is_shutting(s, &dk2) {
-                    crate::disclosure::press_fold(s, tx, &dk2, &rk2, &hk2, 0.0);
-                }
-            },
-        );
-    }
-    if s.expanded().contains(key) || crate::disclosure::is_shutting(s, key) {
+    if s.expanded().contains(key) || chrome::is_shutting_in(s.expanded(), key) {
         let plan = Rc::new(GroupPlan::new(
             s,
             session,
@@ -116,7 +121,17 @@ pub fn group<S: TimelineHost>(
             extra_after,
             &[],
         ));
-        let row = draw_group(s, p, session, key, &plan.heading, Some(&plan), turn, live, fade);
+        let row = draw_group(
+            s,
+            p,
+            session,
+            key,
+            &plan.heading,
+            Some(&plan),
+            turn,
+            live,
+            fade,
+        );
         return with_apps(s, p, session, row, steps);
     }
     let heading = Heading::new(
@@ -128,13 +143,12 @@ pub fn group<S: TimelineHost>(
 }
 
 // Keep the frames beside the disclosure so folding the steps never unmounts a live app.
-fn with_apps<S: TimelineHost>(s: &S, p: &Pal, session: &str, mut row: El, steps: &[Step]) -> El {
-    let mut apps = steps.iter().filter_map(call).filter(|c| c.summary().has_mcp_app())
-        .filter_map(|c| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, &c)).flatten());
-    if let Some(first) = apps.next() {
-        row = row.child(first).children(apps).pb(TRIGGER_INSET);
-    }
-    row
+fn with_apps<S: TimelineHost>(s: &S, p: &Pal, session: &str, row: El, steps: &[Step]) -> El {
+    with_apps_in(row, steps, &|c| {
+        s.mcp_apps_enabled(session)
+            .then(|| s.render_mcp_apps(p, session, c))
+            .flatten()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -149,9 +163,17 @@ pub(crate) fn planned_group<S: TimelineHost>(
     live: bool,
     fade: f32,
 ) -> El {
-    let apps = plan.deps.mcp_apps.then(|| {
-        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()], s.full_codemode(session))
-    }).flatten();
+    let apps = plan
+        .deps
+        .mcp_apps
+        .then(|| {
+            crate::timeline::group_hash::steps_from_locs(
+                &plan.at,
+                &messages[turn.clone()],
+                s.full_codemode(session),
+            )
+        })
+        .flatten();
     let row = draw_group(
         s,
         p,
@@ -169,6 +191,117 @@ pub(crate) fn planned_group<S: TimelineHost>(
     }
 }
 
+#[inline(never)]
+fn build_group_header(
+    p: &Pal,
+    key: &str,
+    trigger: El,
+    open: bool,
+    shutting: bool,
+    plan: Option<&Rc<GroupPlan>>,
+    track_header: &dyn Fn(&str, f32, El) -> (El, El),
+) -> (Option<El>, El) {
+    if open || shutting {
+        let files = plan.is_some_and(|p| p.files);
+        let open_thought = plan.is_some_and(|p| p.open_thought);
+        let sticky = crate::style::sticky_top();
+        let trigger = chrome::apply_open_trigger_chrome(p, trigger, sticky, files, open_thought);
+        let (anc, tracked) = with_key(format_args!("{key}/trigger"), |hk| {
+            track_header(hk, sticky, trigger)
+        });
+        (Some(anc), tracked)
+    } else {
+        // Match the open header's backing before the first rows slide under it.
+        // Starting transparent lets them show through the heading mid-fold.
+        (None, trigger.fill(p.bg_base))
+    }
+}
+
+#[inline(never)]
+fn wrap_group_root(trigger_anchor: Option<El>, trigger: El) -> El {
+    col()
+        .w_full()
+        .min_w(0.0)
+        .children(trigger_anchor)
+        .child(trigger)
+}
+
+#[inline(never)]
+fn finish_group_list(list: El, version: u64) -> El {
+    list.virtual_rows_version(version)
+        .virtual_overscan(0.5, 0.25)
+}
+
+struct OpenGroupStamps {
+    media: Option<u64>,
+    diagram: Option<(Option<u64>, Option<u64>, u64, u32)>,
+    script_file: Option<u64>,
+    text: Option<u64>,
+}
+
+struct OpenGroupPrep {
+    win: chrome::GroupTailWindow,
+    sight: Option<(String, String, Rc<GroupPlan>)>,
+    version: u64,
+    count: usize,
+    session: String,
+    group_key: String,
+    group_marks: Rc<crate::recall::Marks>,
+    list_base: El,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn prepare_open_group(
+    expanded: &crate::disclosure::Disclosures,
+    knobs: &rune_knobs::Knobs,
+    ends: &crate::jump::Ends,
+    session: &str,
+    key: &str,
+    plan: &Rc<GroupPlan>,
+    open: bool,
+    script_diffs: bool,
+    flatten: bool,
+    stamps: OpenGroupStamps,
+) -> OpenGroupPrep {
+    let win = chrome::compute_group_tail_window(expanded, key, plan, open);
+    let keys = &plan.keys[win.skip..win.end];
+    let group_marks = ends.recall.marks(session);
+    if open && win.rising_tail {
+        // Save the rise's first planned key until `on_visible_rows_detail` replaces it with
+        // the step actually visible below the sticky header.
+        let rise = expanded.opening_tail_until(key).map_or(0, f64::to_bits);
+        group_marks.set_tail_group(session, key, win.skip, rise, keys);
+    }
+    let session_owned = session.to_owned();
+    let group_key = key.to_owned();
+    let sight = (win.rising_tail && open)
+        .then(|| (session_owned.clone(), group_key.clone(), Rc::clone(plan)));
+    let flat = script_diffs && !flatten;
+    let version = chrome::hash_group_rows_version(
+        key,
+        keys,
+        flat,
+        flatten,
+        stamps.media,
+        stamps.diagram,
+        stamps.script_file,
+        stamps.text,
+    );
+    let count = keys.len();
+    let list_base = chrome::group_rows_list_base(knobs, win.settling_tail);
+    OpenGroupPrep {
+        win,
+        sight,
+        version,
+        count,
+        session: session_owned,
+        group_key,
+        group_marks,
+        list_base,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_group<S: TimelineHost>(
     s: &S,
@@ -182,96 +315,78 @@ fn draw_group<S: TimelineHost>(
     fade: f32,
 ) -> El {
     let open = s.expanded().contains(key);
-    let shutting = !open && crate::disclosure::is_shutting(s, key);
+    let shutting = !open && chrome::is_shutting_in(s.expanded(), key);
     let animate = (live || super::label_settle::is_settling(s, key))
         && s.smooth_timeline()
         && !s.reduced_motion();
     let press_key = key.to_owned();
     let press_session = session.to_owned();
-    let mut trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
+    let trigger = chrome::group_trigger_face(p, heading.text(), open, animate).on_press(
         move |s: &mut S, tx: &mut rune::Tx| {
             super::heights::press_group(s, tx, &press_session, &press_key);
         },
     );
-    let files = plan.is_some_and(|p| p.files);
-    let open_thought = plan.is_some_and(|p| p.open_thought);
-    let mut trigger_anchor = None;
-    if open || shutting {
-        let sticky = crate::style::sticky_top();
-        trigger = chrome::apply_open_trigger_chrome(p, trigger, sticky, files, open_thought);
-        let spring = crate::disclosure::springing(s).then(|| crate::disclosure::fold(s.knobs()));
-        let (anc, tracked) = with_key(format_args!("{key}/trigger"), |hk| {
+    let (trigger_anchor, trigger) =
+        build_group_header(p, key, trigger, open, shutting, plan, &|hk, sticky, el| {
+            let spring =
+                crate::disclosure::springing(s).then(|| crate::disclosure::fold(s.knobs()));
             s.ends()
                 .recall
                 .marks(session)
-                .group_header(hk, sticky, trigger, p.bg_base, spring)
+                .group_header(hk, sticky, el, p.bg_base, spring)
         });
-        trigger_anchor = Some(anc);
-        trigger = tracked;
-    } else {
-        // Match the open header's backing before the first rows slide under it.
-        // Starting transparent lets them show through the heading mid-fold.
-        trigger = trigger.fill(p.bg_base);
-    }
     let words = match heading {
-        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
-        Heading::Notice(n) => n.words(p),
+        Heading::Activity {
+            activity,
+            script_failed,
+        } => activity_words(s, p, session, key, activity, live, *script_failed),
+        Heading::Notice(n) => n.words(s, p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
-    trigger = chrome::finish_group_trigger(p, trigger, words, open);
-    let mut c = col()
-        .w_full()
-        .min_w(0.0)
-        .children(trigger_anchor)
-        .child(trigger);
+    let trigger = chrome::finish_group_trigger(p, trigger, words, open);
+    let mut c = wrap_group_root(trigger_anchor, trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         let top = crate::style::sticky_top();
-        let win = chrome::compute_group_tail_window(s.expanded(), key, plan, open);
-        let (skip, end) = (win.skip, win.end);
-        let keys = &plan.keys[skip..end];
         let script_diffs = s.full_codemode(session);
         let flatten = s.flatten_code_mode();
-        let flat = script_diffs && !flatten;
-        if open && win.rising_tail {
-            // Save the rise's first planned key until `on_visible_rows_detail` replaces it with
-            // the step actually visible below the sticky header.
-            let rise = s.expanded().opening_tail_until(key).map_or(0, f64::to_bits);
-            s.ends()
-                .recall
-                .marks(session)
-                .set_tail_group(session, key, skip, rise, keys);
-        }
-        let sight =
-            (win.rising_tail && open).then(|| (session.to_owned(), key.to_owned(), plan.clone()));
-        let diagram_ver = plan.deps.diagram.then(|| {
-            (
-                s.diagrams().open_id(),
-                crate::diagram::shown_id(),
-                rune_kit::mermaid::web_ready_generation(),
-                crate::genui::diagram_width_for(s, Some(session)).to_bits(),
-            )
-        });
-        let version = chrome::hash_group_rows_version(
+        let stamps = OpenGroupStamps {
+            diagram: plan.deps.diagram.then(|| {
+                (
+                    s.diagrams().open_id(),
+                    crate::diagram::shown_id(),
+                    rune_kit::mermaid::web_ready_generation(),
+                    crate::genui::diagram_width_for(s, Some(session)).to_bits(),
+                )
+            }),
+            media: plan.deps.media_stamp(s, session),
+            script_file: plan.deps.fallback.then(|| s.script_file_version(session)),
+            text: plan.deps.text_stamp(s, session),
+        };
+        let prep = prepare_open_group(
+            s.expanded(),
+            s.knobs(),
+            s.ends(),
+            session,
             key,
-            keys,
-            flat,
+            plan,
+            open,
+            script_diffs,
             flatten,
-            plan.deps.media_stamp(s, session),
-            diagram_ver,
-            plan.deps.fallback.then(|| s.script_file_version(session)),
-            plan.deps.text_stamp(s, session),
+            stamps,
         );
-        let (count, session, p, group_key) = (keys.len(), session.to_owned(), *p, key.to_owned());
-        let (row_keys, span, items) = (plan.clone(), turn, plan.clone());
-        let group_marks = s.ends().recall.marks(&session);
-        let list = chrome::group_rows_list_base(s.knobs(), win.settling_tail)
-            .virtual_rows_key_with(
+        let win = prep.win;
+        let (skip, end, count) = (win.skip, win.end, prep.count);
+        let (session, p, group_key, group_marks) =
+            (prep.session, *p, prep.group_key, prep.group_marks);
+        let (row_keys, span, items) = (Rc::clone(plan), turn, Rc::clone(plan));
+        let list = finish_group_list(
+            prep.list_base.virtual_rows_key_with(
                 count,
                 36.0,
                 move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
                 move |s: &S, j| {
                     crate::style::set_sticky_top(top);
-                    let _marks = crate::recall::enter(std::rc::Rc::clone(&group_marks));
+                    let _marks = crate::recall::enter(Rc::clone(&group_marks));
                     let gap = chrome::planned_step_gap(&items, skip, j);
                     let (built, closing, placeholder) = s
                         .with_transcript(&session, |t| {
@@ -311,10 +426,10 @@ fn draw_group<S: TimelineHost>(
                         s.reduced_motion(),
                     )
                 },
-            )
-            .virtual_rows_version(version)
-            .virtual_overscan(0.5, 0.25);
-        let list = if let Some((sight_session, sight_group, sight_keys)) = sight {
+            ),
+            prep.version,
+        );
+        let list = if let Some((sight_session, sight_group, sight_keys)) = prep.sight {
             list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
                 s.ends().recall.marks(&sight_session).set_tail_visible(
                     &sight_session,
@@ -349,6 +464,15 @@ pub(super) fn is_work(st: &Step) -> bool {
     matches!(st, Step::Notice(n) if events::notice_event(n).is_some())
 }
 
+/// Borrowed notice id for a work step (empty when `st` is not `Step::Notice`).
+#[inline]
+pub(super) fn work_notice_id<'a>(st: &'a Step<'_>) -> &'a str {
+    match st {
+        Step::Notice(n) => n.id.as_str(),
+        _ => "",
+    }
+}
+
 /// The disclosure a group folds by, which its row's clip watches (`timeline::wrap`): a group of
 /// thoughts alone opens by its first thought's row (`r-{msg}-{index}`), work alone by the events
 /// row it is (`{key}:events:{work}`), and anything else by the group's own key (`c-`).
@@ -361,7 +485,7 @@ pub fn group_disclosure_key(key: &str, steps: &[Step]) -> String {
     if let Some(first) = steps.first().filter(|st| is_work(st))
         && steps.iter().all(is_work)
     {
-        return format!("{key}:events:{}", work_key(first));
+        return format!("{key}:events:work-{}", work_notice_id(first));
     }
     key.to_owned()
 }
@@ -406,7 +530,7 @@ pub(super) fn plan(steps: &[Step], prefix: &[(usize, usize)]) -> Vec<(usize, usi
 /// group's steps, so a step joining the group above an open row never remounts the rows under it.
 pub(super) fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
     match &steps[i] {
-        st if is_work(st) => work_key(st),
+        st if is_work(st) => format!("work-{}", work_notice_id(st)),
         Step::Thought { msg, index, .. } => format!("r-{msg}-{index}"),
         Step::Notice(n) => format!("notice-{}", n.id),
         Step::Text { .. } => match at.get(i) {
@@ -420,19 +544,6 @@ pub(super) fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
         Step::Change { .. } => prefixed_file_key("files-", &steps[i]),
         _ => format!("step-{i}"),
     }
-}
-
-/// A run of work's key: its first report's.
-pub(super) fn work_key(st: &Step) -> String {
-    match st {
-        Step::Notice(n) => format!("work-{}", n.id),
-        _ => String::from("work-"),
-    }
-}
-
-/// Events in a run of work (`ContextGroup`'s `items`): shells reporting back, in order.
-pub(super) fn run_events(steps: &[Step]) -> Vec<events::Event> {
-    steps.iter().filter_map(activity::step_event).collect()
 }
 
 /// How far inside its box an open group's row visually starts (`TRIGGER_INSET` for a 28 pt
@@ -474,49 +585,20 @@ pub(super) fn step_foot<S: TimelineHost>(
     session: &str,
     live: bool,
     steps: &[Step],
-    after_ids: &std::collections::HashSet<&str>,
+    after_ids: &HashSet<&str>,
     output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
 ) -> f32 {
-    let Some(first) = steps.first() else {
-        return TRIGGER_INSET;
+    let cx = crate::tools::Ctx {
+        session,
+        live,
+        sticky: 0.0,
     };
-    match first {
-        st if is_work(st) => TRIGGER_INSET,
-        Step::Thought { .. } => TRIGGER_INSET,
-        Step::Notice(_) => 0.0,
-        Step::Text { body } => body.with_str(crate::timeline::rhythm::prose_bottom_trim),
-        st if grouped_read(st) || named_skill(st) => TRIGGER_INSET,
-        _ if file_like(first) => {
-            if file_run_foot_is_flush(steps, output_after) {
-                0.0
-            } else {
-                TRIGGER_INSET
-            }
-        }
-        st if st.tool_ref().is_some() => {
-            let id = st.tool_ref().map_or("", |t| t.id);
-            let cx = crate::tools::Ctx {
-                session,
-                live,
-                sticky: 0.0,
-            };
-            if call(st)
-                .is_some_and(|c| crate::tools::shows_body_with(s, cx, &c, after_ids.contains(id)))
-            {
-                0.0
-            } else {
-                TRIGGER_INSET
-            }
-        }
-        Step::Change { .. } => {
-            if file_run_foot_is_flush(steps, output_after) {
-                0.0
-            } else {
-                TRIGGER_INSET
-            }
-        }
-        _ => TRIGGER_INSET,
-    }
+    step_foot_in(
+        steps,
+        !output_after.is_empty(),
+        &|k| output_after.contains_key(k),
+        &|id, c| crate::tools::shows_body_with(s, cx, c, after_ids.contains(id)),
+    )
 }
 
 /// One open group's row, `steps` those it draws ([`plan`]).
@@ -530,109 +612,48 @@ fn step_item<S: TimelineHost>(
     steps: &[Step],
     live: bool,
     fade: f32,
-    after_ids: &std::collections::HashSet<String>,
+    after_ids: &HashSet<String>,
     output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> El {
-    let Some(first) = steps.first() else {
-        return col();
-    };
-    match first {
-        st if is_work(st) => {
-            let key = format!("{group}:events:{}", work_key(st));
-            let hold = format!("work-{key}");
-            let open = s.expanded().contains(&key);
-            col()
-                .key(hold.clone())
-                .w_full()
-                .child(event_row::grouped_view(
+    step_item_in(
+        group,
+        row_key,
+        steps,
+        cx.sticky,
+        live,
+        fade,
+        after_ids,
+        &StepItemHooks {
+            work: &|evs, key, hold| {
+                let open = s.expanded().contains(&key);
+                event_row::grouped_view(
                     s,
                     p,
                     cx.session,
                     &key,
-                    &run_events(steps),
+                    evs,
                     open,
                     crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
                     crate::disclosure::collapse::<S>(key.clone(), false, hold),
-                ))
-        }
-        // A 28 pt thought trigger has `TRIGGER_INSET` (6 pt) top overhang above its 16 pt line, so
-        // subtracting it aligns the stuck trigger with its resting spot `GROUP_GAP` under the group
-        // header with zero jump. Inside an open group, the nested row's key is its own `r-*` key.
-        Step::Thought { msg, index, .. } => with_key(format_args!("r-{msg}-{index}"), |rkey| {
-            thoughts_in_row(
-                s,
-                p,
-                steps,
-                &[],
-                live,
-                false,
-                fade,
-                (cx.sticky - TRIGGER_INSET).max(0.0),
-                Some(rkey),
-            )
-        }),
-        // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
-        Step::Notice(n) => with_key(format_args!("notice-{}", n.id), |k| {
-            col()
-                .key(k)
-                .w_full()
-                .child(crate::turn_errors::grouped_notice(s, p, n))
-        }),
-        // Commentary is keyed by its place among the group's steps, as it has no id.
-        Step::Text { body } => body.with_str(|b| {
-            with_key(format_args!("{group}:{row_key}"), |k| {
-                col()
-                    .w_full()
-                    .child(crate::timeline::parts::markdown_view_find_in(
-                        s,
-                        p,
-                        cx.session,
-                        k,
-                        b,
-                        if live { fade } else { 0.0 },
-                        false,
-                        None,
-                        None,
-                    ))
-            })
-        }),
-        st if grouped_read(st) => {
-            let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
-            with_key(format_args!("reads-{}", calls[0].id), |k| {
-                col()
-                    .key(k)
-                    .w_full()
-                    .child(crate::tools::cached_reads(s, p, cx, &calls, STEP_INSET))
-            })
-        }
-        st if file_like(st) => file_runs_owned(s, p, cx, steps, output_after),
-        st if named_skill(st) => {
-            let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
-            with_key(format_args!("skills-{}", calls[0].id), |k| {
-                col()
-                    .key(k)
-                    .w_full()
-                    .child(crate::tools::cached(s, p, cx, &calls, || {
-                        crate::tools::skill_group(s, p, cx, &calls)
-                    }))
-            })
-        }
-        st if st.tool_ref().is_some() => {
-            let Some(t) = st.tool_ref() else { return col() };
-            let c = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
-            let after_changes = after_ids.contains(t.id);
-            with_key(format_args!("step-{}", t.id), |k| {
-                col().key(k).w_full().child(crate::tools::view_in(
-                    s,
-                    p,
-                    cx,
-                    &c,
-                    after_changes,
-                    STEP_INSET,
-                ))
-            })
-        }
-        Step::Change { .. } => file_runs_owned(s, p, cx, steps, output_after),
-        _ => col(),
-    }
+                )
+            },
+            thought: &|rkey, sticky| {
+                thoughts_in_row(s, p, steps, &[], live, false, fade, sticky, Some(rkey))
+            },
+            notice: &|n| crate::turn_errors::grouped_notice(s, p, n),
+            text: &|k, b, step_fade| {
+                crate::timeline::parts::markdown_view_find_in(
+                    s, p, cx.session, k, b, step_fade, false, None, None,
+                )
+            },
+            reads: &|calls| crate::tools::cached_reads(s, p, cx, calls, STEP_INSET),
+            files: &|| file_runs_owned(s, p, cx, steps, output_after),
+            skills: &|calls| {
+                crate::tools::cached(s, p, cx, calls, || {
+                    crate::tools::skill_group(s, p, cx, calls)
+                })
+            },
+            tool: &|c, after_changes| crate::tools::view_in(s, p, cx, c, after_changes, STEP_INSET),
+        },
+    )
 }

@@ -3,9 +3,12 @@
 //! Add project; a search once there are more than seven or any others; each row with its avatar,
 //! name and ⋯ menu (Add project, Reveal in the file manager).
 
+use std::borrow::Cow;
+
 use opencode_i18n::t;
 use opencode_kit::model::Project;
 use opencode_kit::path;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::widgets;
@@ -29,14 +32,24 @@ pub struct State {
     pub others: bool,
 }
 
+fn folder_name_str(dir: &str) -> &str {
+    let base = path::basename(dir);
+    if base.is_empty() { dir } else { base }
+}
+
 /// The final path segment of `dir`, or `dir` itself when empty.
 pub fn folder_name(dir: &str) -> String {
-    Some(path::basename(dir)).filter(|n| !n.is_empty()).unwrap_or(dir).to_owned()
+    folder_name_str(dir).to_owned()
+}
+
+/// Borrowed counterpart to [`name`]: the project's name, else its folder's (`displayName`).
+fn name_str(p: &Project) -> &str {
+    if p.name.is_empty() { folder_name_str(&p.directory) } else { &p.name }
 }
 
 /// What a project goes by: its name, else its folder's (`displayName`).
 pub fn name(p: &Project) -> String {
-    if p.name.is_empty() { folder_name(&p.directory) } else { p.name.clone() }
+    name_str(p).to_owned()
 }
 
 /// Opens the project folder chooser while keeping Settings open, then opens `Page::Project`
@@ -74,8 +87,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let used = s.used_projects();
     let others = s.other_projects();
     let searchable = used.len() + others.len() > 7 || !others.is_empty();
-    let query = if searchable { s.settings_pages().projects.filter.text.trim().to_lowercase() } else { String::new() };
-    let hit = |x: &&Project| query.is_empty() || name(x).to_lowercase().contains(&query) || x.directory.to_lowercase().contains(&query);
+    let query = if searchable { lower_query(s.settings_pages().projects.filter.text.trim()) } else { Cow::Borrowed("") };
+    let hit = |x: &&Project| query.is_empty() || contains_fold(name_str(x), &query) || contains_fold(&x.directory, &query);
     let added: Vec<&Project> = used.iter().copied().filter(hit).collect();
     let rest: Vec<&Project> = others.iter().copied().filter(hit).collect();
     let add = (!(used.is_empty() && others.is_empty()))

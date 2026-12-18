@@ -660,6 +660,7 @@ pub(crate) fn doc_version_impl(app: &App, session: &str, path: &str) -> u64 {
     let plugins = rune::Tracked::untracked(&app.plugins);
     (opencode_ui::style::a11y_active(), plugins.plugin_available(crate::surfaces::browser::PLUGIN)).hash(&mut h);
     let files = app.kernel.slots.get(&crate::files::FILES);
+    files.read_width.hash(&mut h);
     if let Some(w) = matching_session(app, files, session) {
         if let Some(d) = w.docs.get(path) {
             hash_doc_state(w, path, d, &mut h);
@@ -715,8 +716,7 @@ pub(crate) fn view_impl(app: &App, pal: &crate::palette::Pal, sid: &str, path: &
     } else if ws_opt.is_none_or(|w| !w.docs.contains_key(path) && !w.images.contains_key(path) && !w.videos.contains_key(path) && !w.pdfs.contains_key(path)) {
         return col().key(format!("file-doc-{sid}-{path}")).w_full().grow(1.0).min_h(0.0).fill(pal.bg_base);
     }
-    let empty = crate::files::SessionFiles::default();
-    let ws = ws_opt.unwrap_or(&empty);
+    let ws = ws_opt.unwrap_or_else(|| files.empty_session());
     let server = app.comment_server_for_session(sid);
     let notes: std::rc::Rc<dyn crate::code_view::notes::LineNotes<App>> =
         crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);

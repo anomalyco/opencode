@@ -48,6 +48,19 @@ impl App {
         }
     }
 
+    /// Pending attachments belong to the draft before they become files or paths.
+    pub(crate) fn composer_draft_is_empty(&self) -> bool {
+        let attach = &self.composer_ext.attach;
+        let server = crate::servers::runtime::active(self);
+        let draft = crate::restore::draft_key_ref(&self.route);
+        self.composer.text.trim().is_empty()
+            && !attach.any()
+            && !self.kernel.slots.get(&crate::quote::QUOTE).any()
+            && !attach.has_pending_reads_for(server, draft)
+            && !attach.has_pending_uploads_for(server, draft)
+            && !self.has_pending_draft_blobs()
+    }
+
     pub fn send(&mut self, tx: &mut Tx) {
         self.submit_mode(SubmitMode::Default, tx);
     }
@@ -77,7 +90,6 @@ impl App {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
             return;
         }
-        let active_draft = crate::restore::draft_key(&self.route);
         let confirming_queue = matches!(
             &*self.route,
             Route::Session { id, .. }
@@ -87,14 +99,15 @@ impl App {
         );
         if confirming_queue || !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
             let active_server = crate::servers::runtime::active(self);
+            let active_draft = crate::restore::draft_key_ref(&self.route);
             let pending_reads = self
                 .composer_ext
                 .attach
-                .has_pending_reads_for(active_server, active_draft.as_deref());
+                .has_pending_reads_for(active_server, active_draft);
             let pending_uploads = self
                 .composer_ext
                 .attach
-                .has_pending_uploads_for(active_server, active_draft.as_deref());
+                .has_pending_uploads_for(active_server, active_draft);
             if pending_reads || self.has_pending_draft_blobs() {
                 crate::status_toast::say(
                     self,
@@ -156,19 +169,8 @@ impl App {
         // parked sessions, and shell mode leave the queue alone.
         if mode == SubmitMode::Alternate
             && !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
-            && self.composer.text.trim().is_empty()
-            && !self.composer_ext.attach.any()
+            && self.composer_draft_is_empty()
             && self.composer_ext.attach.context.is_empty()
-            && !self.composer_ext.attach.has_pending_uploads_for(
-                crate::servers::runtime::active(self),
-                active_draft.as_deref(),
-            )
-            && !self.composer_ext.attach.has_pending_reads_for(
-                crate::servers::runtime::active(self),
-                active_draft.as_deref(),
-            )
-            && !self.has_pending_draft_blobs()
-            && !self.kernel.slots.get(&crate::quote::QUOTE).any()
         {
             if self.opening.is_none()
                 && !self.dock_shown()

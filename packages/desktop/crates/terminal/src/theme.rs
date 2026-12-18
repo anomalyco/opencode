@@ -22,10 +22,12 @@ impl Rgb {
 
     #[cfg(not(terminal_wasm_guest))]
     pub fn to_rune(self) -> rune_core::Color {
+        static SRGB_LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+        let lut = SRGB_LUT.get_or_init(|| std::array::from_fn(|i| srgb_decode(i as f32 / 255.0)));
         rune_core::Color {
-            r: srgb_decode(f32::from(self.r) / 255.0),
-            g: srgb_decode(f32::from(self.g) / 255.0),
-            b: srgb_decode(f32::from(self.b) / 255.0),
+            r: lut[usize::from(self.r)],
+            g: lut[usize::from(self.g)],
+            b: lut[usize::from(self.b)],
             a: 1.0,
         }
     }

@@ -7,9 +7,10 @@
 //! align vertically down lists. Multi-character labels (`Esc`, `Tab`, `Ctrl`, `Shift`, `F12`, or
 //! multi-stroke tokens like `⌘K`) expand horizontally with symmetric padding.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
-use rune::{Color, Direction, El, OpticalSize, TextStyle, row, text};
+use rune::{Color, Direction, El, Family, OpticalSize, TextStyle, row, text};
 
 use crate::palette::Pal;
 
@@ -29,9 +30,99 @@ pub const LABEL_SM: TextStyle = TextStyle::new(10.0, 530.0)
 /// (helps asymmetric directional symbols like `←`, `→`, `⇥`, `⌫`).
 const HORIZONTAL_PULL: f32 = 0.3;
 
+/// Maximum number of resolved single-glyph offsets kept per thread before pruning stale stamps.
+const OPTICAL_CACHE_CAP: usize = 256;
+
+#[inline]
+fn canon_f32_bits(x: f32) -> u32 {
+    if x == 0.0 {
+        0
+    } else if x.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        x.to_bits()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum OpticalSizeKey {
+    Auto,
+    FontDefault,
+    Fixed(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct StyleKey {
+    size_bits: u32,
+    weight_bits: u32,
+    family: Family,
+    line_height_bits: u32,
+    tracking_bits: u32,
+    variations: &'static str,
+    features: &'static str,
+    optical_size: OpticalSizeKey,
+    italic: bool,
+}
+
+impl From<TextStyle> for StyleKey {
+    #[inline]
+    fn from(style: TextStyle) -> Self {
+        let TextStyle {
+            size,
+            weight,
+            family,
+            line_height,
+            tracking,
+            variations,
+            features,
+            optical_size,
+            italic,
+        } = style;
+        Self {
+            size_bits: canon_f32_bits(size),
+            weight_bits: canon_f32_bits(weight),
+            family,
+            line_height_bits: canon_f32_bits(line_height),
+            tracking_bits: canon_f32_bits(tracking),
+            variations,
+            features,
+            optical_size: match optical_size {
+                OpticalSize::Auto => OpticalSizeKey::Auto,
+                OpticalSize::FontDefault => OpticalSizeKey::FontDefault,
+                OpticalSize::Fixed(pt) => OpticalSizeKey::Fixed(canon_f32_bits(pt)),
+            },
+            italic,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct OpticalKey {
+    stamp: (u64, u64),
+    ch: char,
+    scale_bits: u32,
+    style: StyleKey,
+}
+
 thread_local! {
     /// Backing pixel scale text is laid out at this frame (`Cx::env().scale`).
     static SCALE: Cell<f32> = const { Cell::new(2.0) };
+    /// Bounded cache of resolved single-glyph [`optical_offset`] shifts keyed on Rune's active
+    /// measurement stamp (which already tracks font collection, fallbacks, and text language),
+    /// glyph, display scale, and canonicalized [`TextStyle`].
+    static OPTICAL_CACHE: RefCell<HashMap<OpticalKey, (f32, f32)>> = RefCell::new(HashMap::new());
+    static OPTICAL_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_optical_cache_on_rest() {
+    OPTICAL_CACHE
+        .try_with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                map.clear();
+                map.shrink_to_fit();
+            }
+        })
+        .ok();
 }
 
 /// Records the window's backing pixel scale for baseline-accurate optical glyph centering.
@@ -136,21 +227,12 @@ fn is_at_most_one_char(s: &str) -> bool {
     }
 }
 
-/// Optical `(dx, dy)` shift in points so single-glyph keys (`\``, `⌃`, `~`, `-`, `⏎`, `⇧`, `,`,
-/// `'`, arrows) sit visually centered inside their square cap.
-///
-/// Baseline punctuation (`,`, `.`, `;`) and ceiling quotes (`'`, `"`) clamp their shift so `,`
-/// lifts off the floor without reading as `'`, and `.` lifts without reading as `·`.
-pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
-    if single_char(upper).is_none_or(char::is_whitespace) {
-        return (0.0, 0.0);
-    }
+fn measured_optical_offset(upper: &str, style: TextStyle, scale: f32) -> ((f32, f32), bool) {
     let ratio = style.size / 11.0;
     let Some(ink) = rune::text::ink(upper, style) else {
-        return fallback_offset(upper, ratio);
+        return (fallback_offset(upper, ratio), false);
     };
     let (w, h) = rune::text::measure(upper, &[], style, None);
-    let scale = SCALE.get();
     let f = scale / 8.0;
     let optical_size = match style.optical_size {
         OpticalSize::Auto => OpticalSize::Fixed(style.size),
@@ -163,8 +245,10 @@ pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
         optical_size,
         ..style
     };
-    let baseline = rune::text::ink(upper, at_scale)
-        .map_or(0.0, |coarse| coarse.mass[1] / f - ink.mass[1]);
+    let (baseline, both_ink_present) = match rune::text::ink(upper, at_scale) {
+        Some(coarse) => (coarse.mass[1] / f - ink.mass[1], true),
+        None => (0.0, false),
+    };
     let [cx, cy] = ink.centre();
     let x = match upper {
         "↑" | "↓" => cx,
@@ -178,7 +262,64 @@ pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
         _ => raw_dy,
     };
     let snap = |v: f32| (v * scale).round() / scale;
-    (snap(dx), snap(dy))
+    ((snap(dx), snap(dy)), both_ink_present)
+}
+
+/// Optical `(dx, dy)` shift in points so single-glyph keys (`\``, `⌃`, `~`, `-`, `⏎`, `⇧`, `,`,
+/// `'`, arrows) sit visually centered inside their square cap.
+///
+/// Baseline punctuation (`,`, `.`, `;`) and ceiling quotes (`'`, `"`) clamp their shift so `,`
+/// lifts off the floor without reading as `'`, and `.` lifts without reading as `·`.
+///
+/// Resolved shifts are cached per thread under [`rune::text::metrics_stamp`] (bypassed when no
+/// stable stamp is available, the stamp shifts mid-call, or either `rune::text::ink` call returns
+/// `None`) and released on thread rest.
+pub fn optical_offset(upper: &str, style: TextStyle) -> (f32, f32) {
+    let Some(ch) = single_char(upper).filter(|c| !c.is_whitespace()) else {
+        return (0.0, 0.0);
+    };
+    let scale = SCALE.get();
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return measured_optical_offset(upper, style, scale).0;
+    };
+    let key = OpticalKey {
+        stamp,
+        ch,
+        scale_bits: canon_f32_bits(scale),
+        style: StyleKey::from(style),
+    };
+    if let Ok(Some(hit)) = OPTICAL_CACHE.try_with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|map| map.get(&key).copied())
+    }) {
+        return hit;
+    }
+    let (offset, both_ink_present) = measured_optical_offset(upper, style, scale);
+    if !both_ink_present || rune::text::metrics_stamp() != Some(stamp) {
+        return offset;
+    }
+    OPTICAL_REST_HOOK
+        .try_with(|done| {
+            if !done.replace(true) {
+                rune::register_thread_rest_hook(clear_optical_cache_on_rest);
+            }
+        })
+        .ok();
+    OPTICAL_CACHE
+        .try_with(|cell| {
+            if let Ok(mut map) = cell.try_borrow_mut() {
+                if map.len() >= OPTICAL_CACHE_CAP && !map.contains_key(&key) {
+                    map.retain(|k, _| k.stamp == stamp);
+                    if map.len() >= OPTICAL_CACHE_CAP {
+                        map.clear();
+                    }
+                }
+                map.insert(key, offset);
+            }
+        })
+        .ok();
+    offset
 }
 
 fn fallback_offset(upper: &str, ratio: f32) -> (f32, f32) {
@@ -198,15 +339,34 @@ fn fallback_offset(upper: &str, ratio: f32) -> (f32, f32) {
 
 /// Renders a single keycap (`"⌘"`, `"`"`, `"Esc"`, `"Ctrl"`).
 pub fn cap(p: &Pal, label: &str, size: Size, tone: Tone) -> El {
-    let upper = if label.is_ascii() {
-        label.to_ascii_uppercase()
-    } else {
-        label.to_uppercase()
-    };
     let (side, pad, radius, _, font) = size.metrics();
-    let (dx, dy) = optical_offset(&upper, font);
-    let single = is_at_most_one_char(&upper);
-    let glyph = text(upper).font(font).color(ink(p, tone)).offset(dx, dy);
+    let (glyph, dx, dy, single) = if let &[byte] = label.as_bytes()
+        && byte.is_ascii()
+    {
+        let buf = [byte.to_ascii_uppercase()];
+        // A single ASCII byte is always valid UTF-8.
+        let upper = std::str::from_utf8(&buf).unwrap_or(label);
+        let (dx, dy) = optical_offset(upper, font);
+        (text(upper), dx, dy, true)
+    } else if label.is_empty() {
+        (text(""), 0.0, 0.0, true)
+    } else if label.is_ascii() && label.len() <= 32 {
+        let mut buf = [0u8; 32];
+        for (dst, &src) in buf.iter_mut().zip(label.as_bytes()) {
+            *dst = src.to_ascii_uppercase();
+        }
+        // All bytes are ASCII, so UTF-8 validation always succeeds.
+        let upper = std::str::from_utf8(&buf[..label.len()]).unwrap_or(label);
+        (text(upper), 0.0, 0.0, false)
+    } else if label.is_ascii() {
+        (text(label.to_ascii_uppercase()), 0.0, 0.0, false)
+    } else {
+        let upper = label.to_uppercase();
+        let (dx, dy) = optical_offset(&upper, font);
+        let single = is_at_most_one_char(&upper);
+        (text(upper), dx, dy, single)
+    };
+    let glyph = glyph.font(font).color(ink(p, tone)).offset(dx, dy);
     let box_el = if single {
         row().w(side).h(side)
     } else {

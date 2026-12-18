@@ -8,7 +8,7 @@ use super::CaptureViewerSlot;
 
 impl CaptureViewerSlot {
     /// Approximate heap bytes retained by the currently loaded `.runecap` viewer (`0` when closed).
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub fn estimated_bytes(&self) -> usize {
         match &self.state {
             CaptureDrawerState::Closed => 0,
             #[cfg(not(target_arch = "wasm32"))]

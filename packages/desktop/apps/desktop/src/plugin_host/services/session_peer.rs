@@ -699,7 +699,7 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
             if !ctx.is_object(go_val) {
                 return Err(JsError::type_error("Models.SetGoUsage expects an object or null"));
             }
-            let window_of = |key: Key, name: &str| -> JsResult<session_view::pickers::GoWindow> {
+            let window_of = |key: Key, name: &str| -> JsResult<opencode_pickers::GoWindow> {
                 let w = ctx
                     .obj_get(go_val, key)
                     .filter(|v| ctx.is_object(*v))
@@ -708,9 +708,9 @@ pub(super) fn build_models(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> Js
                 let percent = ctx.obj_get_f64(w, KEY_PERCENT).ok_or_else(|| miss("percent"))?;
                 let limited = ctx.obj_get(w, KEY_LIMITED).and_then(Val::as_bool).ok_or_else(|| miss("limited"))?;
                 let resets_at = ctx.obj_get_f64(w, KEY_RESETS_AT).ok_or_else(|| miss("resetsAt"))?.floor() as i64;
-                Ok(session_view::pickers::GoWindow { percent, limited, resets_at })
+                Ok(opencode_pickers::GoWindow { percent, limited, resets_at })
             };
-            Some(session_view::pickers::GoUsage {
+            Some(opencode_pickers::GoUsage {
                 rolling: window_of(KEY_ROLLING, "rolling")?,
                 weekly: window_of(KEY_WEEKLY, "weekly")?,
                 monthly: window_of(KEY_MONTHLY, "monthly")?,

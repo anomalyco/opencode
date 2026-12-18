@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::{LowerQuery, lower_query};
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
@@ -187,38 +188,57 @@ fn subsequence(hay: &str, needle: &str) -> bool {
     needle.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
-fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let mut bytes = hay.bytes();
-        return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
-    }
-    subsequence(&hay.to_lowercase(), needle_lower)
+/// Only `İ` (`U+0130` -> `"i\u{0307}"`) and `K` (`U+212A` -> `"k"`) lowercase from non-ASCII into
+/// ASCII under `str::to_lowercase` (matching `opencode_search::case_fold`).
+#[inline]
+fn ascii_fold_safe(lower_ascii: &str) -> bool {
+    !lower_ascii.bytes().any(|b| matches!(b, b'i' | b'k'))
 }
 
-/// Case-insensitive substring check against an already-lowercased `needle_lower`:
-/// zero-alloc ASCII byte scan when both strings are ASCII, Unicode fallback otherwise.
-pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+/// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
+fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    if needle_lower.is_ascii() {
+        if ascii_fold_safe(needle_lower) || hay.is_ascii() {
+            let mut bytes = hay.bytes();
+            return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
+        }
+    } else if hay.is_ascii() {
+        return false;
+    } else if hay.contains('Σ') {
+        // Contextual final sigma (`Σ` -> `ς` vs `σ`) is the only case where `str::to_lowercase`
+        // differs from streaming `char::to_lowercase`.
+        return subsequence(&hay.to_lowercase(), needle_lower);
     }
-    hay.to_lowercase().contains(needle_lower)
+    let mut letters = hay.chars().flat_map(char::to_lowercase);
+    needle_lower.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// Case-insensitive prefix check against an already-lowercased `needle_lower`:
-/// zero-alloc ASCII byte slice check when both strings are ASCII, Unicode fallback otherwise.
+/// Case-insensitive substring check against an already-lowercased `needle_lower`, delegating to
+/// [`opencode_search::case_fold::contains_fold`].
+#[inline]
+pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    opencode_search::case_fold::contains_fold(hay, needle_lower)
+}
+
+/// Case-insensitive prefix check against an already-lowercased `needle_lower`.
 fn starts_with_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
+    if needle_lower.is_ascii() {
+        if ascii_fold_safe(needle_lower) || hay.is_ascii() {
+            return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
+        }
+    } else if hay.is_ascii() {
+        return false;
+    } else if hay.contains('Σ') {
+        return hay.to_lowercase().starts_with(needle_lower);
     }
-    hay.to_lowercase().starts_with(needle_lower)
+    let mut chars = hay.chars().flat_map(char::to_lowercase);
+    needle_lower.chars().all(|c| chars.next() == Some(c))
 }
 
 fn matches_lower(e: &Entry, q: &str) -> bool {
@@ -244,7 +264,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
 /// match every session).
 pub fn matches(e: &Entry, q: &str) -> bool {
     let q = q.trim();
-    q.is_empty() || matches_lower(e, &q.to_lowercase())
+    q.is_empty() || matches_lower(e, &lower_query(q))
 }
 
 /// `rankCommandPaletteEntries`: commands lead, then projects, sessions (open tabs first, then the
@@ -313,29 +333,35 @@ pub fn project_label(host: &dyn SwitcherHost, s: &SessionInfo) -> String {
     project_or_dir(host.project_for_session(s), &s.directory)
 }
 
-/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
-pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut by_id: HashMap<&str, &SessionInfo> = HashMap::new();
-    // Strictly newer wins so live-updated `sessions` records win equal-timestamp ties over
-    // cached `extra` snapshots (such as Home's selected-project cache).
+/// Deduplicates root sessions in `sessions` plus `extra` (strictly newer `updated` winning so
+/// live `sessions` beat equal-timestamp cached `extra` rows) and sorts once by `active_ms`
+/// descending, then by UTF-16 code units of `id`.
+fn merged_roots_by<'a>(
+    sessions: &'a [SessionInfo],
+    extra: &'a [SessionInfo],
+    active_ms: impl Fn(&SessionInfo) -> i64,
+) -> Vec<&'a SessionInfo> {
+    let mut by_id: HashMap<&'a str, &'a SessionInfo> = HashMap::new();
     for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
         if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
             by_id.insert(&s.id, s);
         }
     }
-    let mut all: Vec<&SessionInfo> = by_id.into_values().collect();
-    // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
-    // then by id, a code unit at a time.
-    all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
+    let mut all: Vec<(i64, &'a SessionInfo)> = by_id.into_values().map(|s| (active_ms(s), s)).collect();
+    // Newest activity first, then by id, a code unit at a time (unique IDs make this a strict total order).
+    all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.encode_utf16().cmp(b.1.id.encode_utf16())));
+    all.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
+pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
+    merged_roots_by(sessions, extra, SessionInfo::active_ms)
 }
 
 /// Convenience wrapper over [`merged_roots`] reading the host's loaded sessions and ordering by
 /// the host's recency timestamp (`SwitcherHost::session_active_ms`).
 pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut all = merged_roots(host.sessions(), extra);
-    all.sort_unstable_by(|a, b| host.session_active_ms(b).cmp(&host.session_active_ms(a)).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
+    merged_roots_by(host.sessions(), extra, |s| host.session_active_ms(s))
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where
@@ -455,14 +481,22 @@ pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
 pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let sw = host.switcher();
     let all = host.palette_commands_arc();
+    let commands_group = opencode_i18n::t!("palette.group.commands");
     let command = |c: &PaletteCommand| Entry {
         hint: c.hint,
         chord: c.chord,
-        ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), c.description.clone(), opencode_i18n::t!("palette.group.commands"))
+        ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), c.description.clone(), commands_group)
     };
     if sw.mode == SwitcherMode::Commands {
-        let q_lower = q.trim().to_lowercase();
-        return all.iter().filter(|c| c.id != COMMAND_SEARCH_ID).map(command).filter(|e| matches_lower(e, &q_lower)).collect();
+        let trimmed = q.trim();
+        let query = LowerQuery::new(trimmed);
+        // `Action::Command` has `id = ""` in `matches_lower`, so `parse_session_id` cannot match it.
+        let match_all = trimmed.is_empty() || query.matches(commands_group);
+        return all
+            .iter()
+            .filter(|c| c.id != COMMAND_SEARCH_ID && (match_all || query.matches(&c.title) || query.matches(&c.description)))
+            .map(command)
+            .collect();
     }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {
@@ -500,11 +534,14 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         };
         return common.into_iter().chain(recent_files(host)).chain(all_sessions.into_iter().take(RECENT)).collect();
     }
-    let q_lower = q.trim().to_lowercase();
+    let trimmed = q.trim();
+    let q_lower = lower_query(trimmed);
+    let query = LowerQuery::new(&q_lower);
+    let match_all_commands = trimmed.is_empty() || query.matches(commands_group);
     let found: Vec<Entry> = all
         .iter()
+        .filter(|c| match_all_commands || query.matches(&c.title) || query.matches(&c.description))
         .map(command)
-        .filter(|e| matches_lower(e, &q_lower))
         .chain(all_sessions)
         .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))
@@ -598,7 +635,7 @@ fn found_files(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     if found.is_some_and(|f| f.query == clean) {
         return found.into_iter().flat_map(|f| f.items.iter().cloned()).map(file_entry).collect();
     }
-    let needle = clean.to_lowercase();
+    let needle = lower_query(&clean);
     let found = found.into_iter().flat_map(|f| f.items.iter()).filter(|p| subsequence_fold(p, &needle));
     let known = host.local_workspace_files(sid, &clean, MATCHES);
     let mut out: Vec<String> = Vec::new();

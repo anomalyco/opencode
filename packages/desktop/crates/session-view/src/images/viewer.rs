@@ -628,6 +628,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .child(picture);
     let landing = landing(s, cx, v);
     let preview = Preview::new(zoom::<S>, natural, image)
+        .label(v.name.clone())
         .icons(
             &rune_theme_opencode::icons::MINUS,
             &rune_theme_opencode::icons::PLUS,
@@ -652,9 +653,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
             &crate::palette::kit(p),
             window,
             cx.is_reduced_motion(),
-        )
-        .role("dialog")
-        .label(v.name.clone());
+        );
     vec![scrim, preview]
 }
 

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{Project, SessionInfo};
 use rune::{Tracked, Tx};
 
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop};
@@ -173,6 +173,9 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     match m {
         Incoming::Reconnected => {
             tx.animated();
+            if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+                server.invalidate_inflight_gets();
+            }
             let active_server = crate::servers::runtime::active(s).clone();
             // Match official `case "server.connected"` (`packages/client/src/solid/data.ts:706-745`):
             // keep brief transient reconnects lean via `ensure_active` (retrying only missing/failed
@@ -679,12 +682,14 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Projects(mut projects) => {
             s.stops.active_sync.projects_landed();
+            crate::projects::preserve_project_activity(Tracked::untracked(&s.projects), &mut projects);
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
                 let e = m.entry(info.project.as_str()).or_insert(0);
                 *e = (*e).max(Tracked::untracked(&s.recent_page).active_ms(info));
                 m
             });
-            projects.sort_by_key(|p| std::cmp::Reverse(latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active)));
+            let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
+            projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
             if resync::projects_eq(Tracked::untracked(&s.projects), &projects) {
                 if !projects.is_empty() { opencode_ui::drop_off_ui(projects); }
                 return link_changed;

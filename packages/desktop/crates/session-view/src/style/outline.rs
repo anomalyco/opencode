@@ -394,3 +394,119 @@ pub(super) fn finish_markdown_el(
     md.build_str(&crate::palette::kit(p), md_src)
         .selection_group(false)
 }
+
+fn find_frontmatter_close(mut cursor: &str) -> Option<&str> {
+    while !cursor.is_empty() {
+        let (raw, after) = cursor.split_once('\n').unwrap_or((cursor, ""));
+        let trimmed = raw.strip_suffix('\r').unwrap_or(raw).trim_end_matches([' ', '\t']);
+        if trimmed == "---" || trimmed == "..." {
+            return Some(after);
+        }
+        cursor = after;
+    }
+    None
+}
+
+enum Frontmatter<'a> {
+    Done(&'a str),
+    Unclosed(&'a str),
+}
+
+fn split_yaml_frontmatter(src: &str) -> Frontmatter<'_> {
+    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let Some((first_raw, rest)) = body.split_once('\n') else {
+        return Frontmatter::Done(body);
+    };
+    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
+    if first != "---" {
+        return Frontmatter::Done(body);
+    }
+    match find_frontmatter_close(rest) {
+        Some(after) => Frontmatter::Done(after),
+        // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
+        None => Frontmatter::Unclosed(body),
+    }
+}
+
+fn has_heading_hint(src: &str) -> bool {
+    src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
+}
+
+fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
+    use rune_kit::markdown::Block;
+    let mut min_level = u8::MAX;
+    let mut stack = vec![blocks];
+    while let Some(slice) = stack.pop() {
+        for block in slice {
+            match block {
+                Block::Heading(level, _) => {
+                    min_level = min_level.min(*level);
+                    if min_level <= 1 {
+                        return 1;
+                    }
+                }
+                Block::Quote(inner) => stack.push(inner),
+                Block::List { items, .. } => {
+                    for item in items {
+                        stack.push(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    min_level
+}
+
+fn offset_for_min_level(min_level: u8) -> u8 {
+    if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+}
+
+fn min_heading_level_cached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+fn min_heading_level_uncached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
+/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
+/// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
+/// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
+pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
+    let (Frontmatter::Done(body) | Frontmatter::Unclosed(body)) = split_yaml_frontmatter(src);
+    let min_level = if streaming {
+        min_heading_level_uncached(body)
+    } else {
+        min_heading_level_cached(body)
+    };
+    offset_for_min_level(min_level)
+}
+
+/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
+/// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
+/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`). Also
+/// handles YAML frontmatter opened in `settled` and closed inside `tail`.
+pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
+    let (settled_body, tail_body) = match split_yaml_frontmatter(settled) {
+        Frontmatter::Done(body) => (body, tail),
+        Frontmatter::Unclosed(body) => match find_frontmatter_close(tail) {
+            Some(after) => ("", after),
+            None => (body, tail),
+        },
+    };
+    let settled_min = min_heading_level_cached(settled_body);
+    if settled_min == 1 {
+        return 2;
+    }
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail_body)))
+}

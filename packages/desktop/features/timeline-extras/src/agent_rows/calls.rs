@@ -7,7 +7,7 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
-use opencode_kit::model::{Assistant, Message, NoticeKind, Part, ToolStatus};
+use opencode_kit::model::{Assistant, Message, NoticeKind, Part, ToolPart, ToolStatus};
 
 use super::{AgentRowsHost, KEEP, Run, State, first_line, step_of_summary};
 
@@ -73,6 +73,19 @@ pub struct Window {
     pub next: Option<Option<i64>>,
 }
 
+fn is_call_to(t: &ToolPart, child: &str) -> bool {
+    if !matches!(t.name.as_str(), "task" | "subagent") {
+        return false;
+    }
+    let summary = t.payload.summary();
+    !(t.status == ToolStatus::Error && summary.meta_session_id().is_none())
+        && summary.subagent_session() == Some(child)
+}
+
+fn call_began(host: &dyn AgentRowsHost, scope: &str, t: &ToolPart) -> Option<i64> {
+    t.payload.summary().ran().or_else(|| get_scoped(&host.agent_rows().called, scope, &t.id).copied())
+}
+
 /// When each `subagent` or `task` call in `parent` that names `child` began, in order, by
 /// tool part id.
 pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> Vec<(&'a str, Option<i64>)> {
@@ -82,12 +95,9 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
         let Message::Assistant(a) = m else { continue };
         for p in &a.parts {
             if let Part::Tool(t) = p
-                && matches!(t.name.as_str(), "task" | "subagent")
-                && !(t.status == ToolStatus::Error && t.payload.summary().meta_session_id().is_none())
-                && t.payload.summary().subagent_session() == Some(child)
+                && is_call_to(t, child)
             {
-                let began = t.payload.summary().ran().or_else(|| get_scoped(&host.agent_rows().called, scope, &t.id).copied());
-                out.push((&*t.id, began));
+                out.push((&*t.id, call_began(host, scope, t)));
             }
         }
     }
@@ -96,11 +106,34 @@ pub fn calls_to<'a>(host: &'a dyn AgentRowsHost, parent: &str, child: &str) -> V
 
 /// Call `call`'s window of `child`'s work, including the first call.
 pub fn window(host: &dyn AgentRowsHost, parent: &str, call: &str, child: &str) -> Option<Window> {
-    let calls = calls_to(host, parent, child);
-    let k = calls.iter().position(|c| c.0 == call)?;
-    let created = host.session_info(child).map(|i| i.created).filter(|c| *c > 0);
-    let from = if k == 0 { calls[0].1.or(created) } else { calls[k].1 };
-    Some(Window { from, next: calls.get(k + 1).map(|c| c.1) })
+    let scope = host.server_scope();
+    let finish = |k: usize, began: Option<i64>, next: Option<Option<i64>>| {
+        let from = if k == 0 {
+            began.or_else(|| host.session_info(child).map(|i| i.created).filter(|c| *c > 0))
+        } else {
+            began
+        };
+        Window { from, next }
+    };
+    let mut index = 0usize;
+    let mut found: Option<(usize, Option<i64>)> = None;
+    for m in host.transcript(parent).map_or(&[][..], |t| &t.messages[..]) {
+        let Message::Assistant(a) = m else { continue };
+        for p in &a.parts {
+            let Part::Tool(t) = p else { continue };
+            if !is_call_to(t, child) {
+                continue;
+            }
+            if let Some((k, began)) = found {
+                return Some(finish(k, began, Some(call_began(host, scope, t))));
+            }
+            if &*t.id == call {
+                found = Some((index, call_began(host, scope, t)));
+            }
+            index += 1;
+        }
+    }
+    found.map(|(k, began)| finish(k, began, None))
 }
 
 /// How call `call` in `parent`, which started `child` or sent it more work, is going: only

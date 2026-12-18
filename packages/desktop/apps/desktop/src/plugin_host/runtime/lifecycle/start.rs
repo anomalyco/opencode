@@ -245,10 +245,11 @@ pub(in crate::plugin_host::runtime) fn start_loaded_impl(app: &mut App, i: usize
     }
     let half: std::rc::Rc<plugin::Half> = app.plugins.list[i].half.clone();
     let vm = script.vm_id();
-    let adopted = half.adopt(vm);
-    reap::reap_vm_resources(app, &id, &half, vm);
     let err = script.error();
     let timed_out = err.as_ref().is_some_and(|e| e.kind == ErrorKind::Timeout);
+    let adopted = half.adopt(vm);
+    let keep_vm = if err.is_none() && adopted { vm } else { None };
+    reap::reap_vm_resources(app, &id, &half, keep_vm);
     let boxed = engine::box_script(script);
     let event = match (err, adopted) {
         (None, true) => LifeEvent::Started(boxed),
@@ -258,6 +259,17 @@ pub(in crate::plugin_host::runtime) fn start_loaded_impl(app: &mut App, i: usize
         ),
     };
     drive(app, i, event);
+    if let Some(started_vm) = keep_vm
+        && app
+            .plugins
+            .list
+            .get(i)
+            .and_then(|p| p.script())
+            .and_then(opencode_plugin_runtime::machines::LiveVm::vm_id)
+            != Some(started_vm)
+    {
+        services::store::withdraw_vm(&id, plugin::Kind::Window, started_vm);
+    }
     if timed_out {
         restart_later(app, &id);
     }

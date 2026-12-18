@@ -106,12 +106,11 @@ pub(super) fn resolve_side_region_for(
         .or_else(|| host.session_project_id_str(&session_id).filter(|p| !p.is_empty()))
         .unwrap_or_default()
         .to_owned();
-    let empty_tabs = SessionTabs::default();
-    let stored = host
-        .side()
-        .sessions
-        .get(&session_id)
-        .map_or(&empty_tabs, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
 
     let providers = all_panels(host);
     let mut entries = Vec::new();

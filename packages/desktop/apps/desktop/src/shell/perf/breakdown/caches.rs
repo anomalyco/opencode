@@ -268,7 +268,7 @@ pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::Plug
         plugins
             .go_usage
             .len()
-            .saturating_mul(size_of::<(String, (u64, session_view::pickers::GoUsage))>().saturating_mul(2)),
+            .saturating_mul(size_of::<(String, (u64, opencode_pickers::GoUsage))>().saturating_mul(2)),
     );
     for pid in plugins.go_usage.keys() {
         total = total.saturating_add(pid.capacity());

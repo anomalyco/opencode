@@ -51,10 +51,9 @@ features/terminal-surface/src/grid/mod.rs | Pointer+Text | 1 | the terminal: the
 features/terminal-surface/src/grid/mod.rs | Text | 1 | the terminal viewport padding around the retained screen region: matches the terminal's I-beam (official's is the ghostty-web widget's own)
 features/terminal-surface/src/grid/pointer.rs | Default | 1 | the terminal's scroll bar, over the terminal's I-beam: packages/ui/src/components/scroll-view.css:34 default
 crates/browser-pane/src/surface.rs | dynamic | 1 | the web page's own cursor, as the engine reports it
-apps/desktop/src/surfaces/browser/comment.rs | Default | 1 | a page note's editor, over the page's cursor
+features/browser/src/comment.rs | Default | 1 | a page note's editor, over the page's cursor
 
 # not-allowed on a disabled control: Desktop's reset is `:not(:disabled)`, so official's `cursor: not-allowed` stays
-crates/session-view/src/composer/mod.rs | NotAllowed | 1 | a disabled Send: packages/ui/src/actions/submit.css:79
 crates/opencode-ui/src/widgets.rs | NotAllowed | 1 | `not_allowed`, for a disabled button-v2 that is not loading: packages/ui/src/actions/button/button.css:112-344, submit.css:79 (a loading one keeps the arrow, button.css:232)
 crates/session-view/src/dock/mod.rs | NotAllowed | 1 | a dock's disabled button (button-v2): packages/ui/src/actions/button/button.css:112-344, submit.css:79
 apps/desktop/src/session/composer/location_missing/view.rs | NotAllowed | 1 | the disabled moving button in the location dock footer (matching session_view::dock::button): packages/app/src/session/composer/location-missing.tsx:165,176 disabled
@@ -90,9 +89,10 @@ features/settings/src/pages/providers.rs | link | 1 | View all providers, with t
 # Selectable text (`.selectable`): the I-beam, as over `user-select: text` in official
 crates/opencode-ui/src/style.rs | selectable | 1 | the transcript's readable text: packages/session-ui/src/components/markdown.css:72 and message-part.css:1536-1547 user-select: text
 crates/session-view/src/style.rs | selectable | 1 | a code block's text: inside Markdown, packages/session-ui/src/components/markdown.css:72
+crates/session-view/src/timeline/wrap.rs | selectable | 1 | visually hidden 1x1 assistive-only turn-heading text child: needs selectable(true) so rune-runtime-a11y emits a TextRun under Role::Heading (UIA StyleId_Heading2)
 crates/opencode-code-view/src/diff/view.rs | selectable | 1 | a diff's text: packages/session-ui/src/components/session-review.css:71 user-select: text
 crates/opencode-code-view/src/file/view.rs | selectable | 1 | a file's text: packages/gui-plugins/src/file/view.tsx:525 select-text
-crates/session-view/src/pickers/manage.rs | Pointer | 1 | paintable model visibility rows: packages/app/src/settings/settings.css:1822-1825 cursor: pointer
+crates/opencode-pickers/src/manage.rs | Pointer | 1 | paintable model visibility rows: packages/app/src/settings/settings.css:1822-1825 cursor: pointer
 features/files/src/frontmatter.rs | Pointer | 1 | a long frontmatter's Show all: packages/gui-plugins/src/file/artifact-view.css:296 cursor: pointer
 features/settings/src/pages/models.rs | Pointer | 1 | paintable model visibility rows: packages/app/src/settings/settings.css:1822-1825 cursor: pointer
 features/settings/src/pages/theme_picker.rs | Pointer | 2 | theme picker trigger and clear button: packages/app/src/settings/appearance/theme-picker.css:20,155 cursor: pointer
@@ -108,6 +108,6 @@ features/connect/src/steps/auth.rs | selectable | 2 | the code and the command's
 apps/desktop/src/workspace/servers/connect_screen/view.rs | selectable | 1 | the `opencode pair` command a person copies: packages/app/src/servers/connect/screen.css:106 user-select: all
 features/connect/src/usage_limit.rs | selectable | 1 | the usage limit's detail: packages/app/src/providers/connect/chatgpt-usage-limit.tsx:73 select-text
 apps/desktop/src/plugin_host/runtime/trust.rs | selectable | 1 | a plugin's origin in the trust prompt: ours only (no official counterpart); kept so the path can be copied
-apps/desktop/src/surfaces/browser/prompts/view.rs | selectable | 1 | a page prompt's message: packages/gui-plugins/src/browser/refusal-bar.tsx:102 select-text
+features/browser/src/prompts/view.rs | selectable | 1 | a page prompt's message: packages/gui-plugins/src/browser/refusal-bar.tsx:102 select-text
 apps/desktop/src/session/composer/location_missing/view.rs | selectable | 1 | the missing location's path: packages/app/src/session/composer/location-missing.css:46 user-select: text
-apps/desktop/src/surfaces/automations/parts.rs | selectable | 1 | Automations inspector content box (prompt/code/output): packages/app/src/automations/view.tsx:251 select-text
+features/automations/src/parts.rs | selectable | 1 | Automations inspector content box (prompt/code/output): packages/app/src/automations/view.tsx:251 select-text

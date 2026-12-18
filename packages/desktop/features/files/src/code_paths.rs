@@ -59,9 +59,9 @@ impl CodePaths {
 /// How long a positive, confirmed-missing, missing-location, or transient-failed reply path
 /// answer stands. Negative entries clear early on file creation and stream reconnect (`watch.rs`).
 const FOUND_FOR: Duration = Duration::from_secs(60);
-const MISSING_FOR: Duration = Duration::from_secs(30);
+const MISSING_FOR: Duration = Duration::from_secs(120);
 const FAILED_FOR: Duration = Duration::from_secs(5);
-const MISSING_LOCATION_FOR: Duration = Duration::from_secs(60);
+const MISSING_LOCATION_FOR: Duration = Duration::from_secs(300);
 
 /// What a finished reply's inline-code path resolved to on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]

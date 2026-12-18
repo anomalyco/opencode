@@ -3,7 +3,11 @@
 //! dialog can't reach (`workspaces/selection/domain.ts:404-417`, `picker.tsx:29-76`). Blocking,
 //! so off the app's thread only.
 
+mod cache;
 mod wire;
+
+pub(crate) use cache::normalize_rel_dir;
+pub use cache::{clear_cache, estimated_bytes, invalidate_dir, invalidate_file, invalidate_server};
 
 use std::time::Duration;
 
@@ -48,8 +52,8 @@ pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 /// `GET /api/fs/list` (`client.file.list`): `path`'s entries, relative to `location` (the
 /// server's own directory when None), streamed directly from UTF-8 JSON bytes.
 pub async fn list(http: &HttpBase, location: Option<&str>, path: Option<&str>, timeout: Duration) -> Result<Listing, RequestError> {
-    let query = [location.map(|d| ("location%5Bdirectory%5D", d)), path.map(|p| ("path", p))];
-    get_listing(http, &with_query("/api/fs/list", &query), timeout).await
+    let server = http.apply_auth(Server::anonymous(http.url.trim_end_matches('/')));
+    list_server_inner(&server, location, path, timeout, false, false).await
 }
 
 /// `GET /api/fs/find` (`client.file.find`): entries matching `query` under `location`,
@@ -77,13 +81,55 @@ pub(crate) async fn list_from_server(
     location: &str,
     path: &str,
 ) -> Result<Listing, RequestError> {
-    let query = [Some(("location%5Bdirectory%5D", location)), Some(("path", path))];
+    list_server_inner(server, Some(location), Some(path), LIST_TIMEOUT, false, false).await
+}
+
+/// Streams `GET /api/fs/list` on an existing [`Server`] with an optional `location` and a `fresh`
+/// flag that bypasses the shared negative-404 cache and in-flight coalescing. Falls back to
+/// `location.or(Some(path))` when the response omits `location.directory`.
+pub async fn list_server_dir(
+    server: &Server,
+    location: Option<&str>,
+    path: &str,
+    fresh: bool,
+) -> Result<Listing, RequestError> {
+    list_server_inner(server, location, Some(path), LIST_TIMEOUT, fresh, true).await
+}
+
+async fn list_server_inner(
+    server: &Server,
+    location: Option<&str>,
+    path: Option<&str>,
+    timeout: Duration,
+    fresh: bool,
+    fallback_location: bool,
+) -> Result<Listing, RequestError> {
+    let query = [location.map(|d| ("location%5Bdirectory%5D", d)), path.map(|p| ("path", p))];
     let url = with_query("/api/fs/list", &query);
-    let raw = server
-        .get_json_within_with(&url, LIST_TIMEOUT, wire::parse_listing_bytes)
-        .await
-        .map_err(RequestError::from)?;
-    raw.into_listing()
+    let (dir_key, rel_key) = (location.unwrap_or(""), path.unwrap_or(""));
+    let auth = server.auth_header();
+    let flight = match cache::acquire(&server.base, auth, dir_key, rel_key, fresh, timeout) {
+        cache::Acquire::Miss(kind) => return Err(RequestError::from(kind.into_wire_error(&url))),
+        #[cfg(not(target_arch = "wasm32"))]
+        cache::Acquire::Shared(cache::SharedOutcome::Listing(listing)) => return Ok(listing),
+        #[cfg(not(target_arch = "wasm32"))]
+        cache::Acquire::Shared(_) => cache::standalone(&server.base, auth, dir_key, rel_key),
+        cache::Acquire::Fetch(flight) => flight,
+    };
+    let raw = match server.get_json_within_with(&url, timeout, wire::parse_listing_bytes).await {
+        Ok(raw) => raw,
+        Err(err) => {
+            flight.complete_err(&err);
+            return Err(RequestError::from(err));
+        }
+    };
+    let listing = if fallback_location {
+        raw.into_listing_or(location.or(path).unwrap_or(""))?
+    } else {
+        raw.into_listing()?
+    };
+    flight.complete_listing(&listing);
+    Ok(listing)
 }
 
 /// `GET /api/fs/find` paths streamed directly from UTF-8 JSON bytes without building a
@@ -114,7 +160,25 @@ pub async fn list_entries(server: &Server, directory: &str, rel_dir: &str) -> Re
         url.push_str("&path=");
         url.push_str(&crate::client::encode_component(rel_dir));
     }
-    server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_list_entries_bytes).await
+    let auth = server.auth_header();
+    let flight = match cache::acquire(&server.base, auth, directory, rel_dir, false, LIST_TIMEOUT) {
+        cache::Acquire::Miss(kind) => return Err(kind.into_wire_error(&url)),
+        #[cfg(not(target_arch = "wasm32"))]
+        cache::Acquire::Shared(cache::SharedOutcome::Entries(entries)) => return Ok(entries),
+        #[cfg(not(target_arch = "wasm32"))]
+        cache::Acquire::Shared(_) => cache::standalone(&server.base, auth, directory, rel_dir),
+        cache::Acquire::Fetch(flight) => flight,
+    };
+    match server.get_json_within_with(&url, LIST_TIMEOUT, wire::parse_list_entries_bytes).await {
+        Ok(entries) => {
+            flight.complete_entries(&entries);
+            Ok(entries)
+        }
+        Err(err) => {
+            flight.complete_err(&err);
+            Err(err)
+        }
+    }
 }
 
 /// Streams `/api/skill` JSON bytes to extract the non-empty `"content"` of the first entry whose

@@ -255,7 +255,7 @@ impl ScreenSession {
     }
 }
 
-type SyncStamp = (bool, u64, u64, u64, u64, u64);
+type SyncStamp = (bool, u64, u64, u64, u64, u64, u64);
 
 /// Slot-stored state for the full-window connect screen (zero fields added to `struct App`).
 pub struct ConnectScreen {
@@ -316,6 +316,7 @@ fn sync_stamp(s: &App) -> SyncStamp {
         super::runtime::version(),
         super::runtime::sidecar_stamp(),
         super::local_server_version(),
+        opencode_kit::servers::probe::intercepted_version(),
     )
 }
 
@@ -345,7 +346,10 @@ fn needs_screen(s: &App) -> Option<Option<String>> {
         | opencode_servers::ServerConn::Sidecar { http, .. } => http.url.clone(),
         opencode_servers::ServerConn::Plugin { .. } => return None,
     };
-    super::runtime::signed_out(&only.key()).then_some(Some(url))
+    // Leave SSO/reverse-proxy interceptions on the session/server "Sign in / Reload" recovery UI
+    // instead of dropping the user onto the password/pairing Connect screen.
+    (super::runtime::signed_out(&only.key()) && !opencode_kit::servers::probe::is_intercepted(&url))
+        .then_some(Some(url))
 }
 
 fn initial_pair_error(url: Option<&str>) -> Option<Error> {

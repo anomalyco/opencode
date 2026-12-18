@@ -30,7 +30,58 @@ fn make_narrow_tab(s: &App, t: &crate::tabs::Tab, current: Option<&str>) -> Narr
     let mark = draft_or_tab_status(s, t);
     let active = current == Some(t.uid_str());
     let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(s, &t.server, &t.id, active);
-    NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), has_draft, status: mark }
+    let pinned = !t.is_draft() && crate::tabs::pins::holds(s, t);
+    NarrowTab {
+        uid: t.uid(),
+        title,
+        is_draft: t.is_draft(),
+        has_draft,
+        pinned,
+        status: mark,
+    }
+}
+
+/// Open strip tab indices paired with their pinned flag in exact narrow-drawer order:
+/// visible pinned open tabs first (in `pins::visible_uids` order), then any remaining open pinned
+/// tabs (such as those inside folded pin groups), then unpinned open tabs in strip order.
+/// Excludes closed pinned sessions so keyboard navigation matches the visible drawer 1:1.
+pub(crate) fn ordered_open_tabs(s: &App) -> Vec<(usize, bool)> {
+    let open: Vec<usize> = (0..s.tabs.len())
+        .filter(|&i| s.tab_in_strip(&s.tabs[i]))
+        .collect();
+    let mut out = Vec::with_capacity(open.len());
+    let mut placed = vec![false; open.len()];
+    for uid in crate::tabs::pins::visible_uids(s) {
+        if let Some((pos, &idx)) = open
+            .iter()
+            .enumerate()
+            .find(|&(pos, &idx)| !placed[pos] && s.tabs[idx].uid_eq(&uid))
+        {
+            placed[pos] = true;
+            out.push((idx, true));
+        }
+    }
+    for (pos, &idx) in open.iter().enumerate() {
+        let t = &s.tabs[idx];
+        if !placed[pos] && !t.is_draft() && crate::tabs::pins::holds(s, t) {
+            placed[pos] = true;
+            out.push((idx, true));
+        }
+    }
+    for (pos, &idx) in open.iter().enumerate() {
+        if !placed[pos] {
+            out.push((idx, false));
+        }
+    }
+    out
+}
+
+/// Top-to-bottom visible tab UIDs for `NavSurface::Narrow`, matching `ordered_open_tabs` 1:1.
+pub(crate) fn nav_order(s: &App) -> Vec<String> {
+    ordered_open_tabs(s)
+        .into_iter()
+        .map(|(idx, _)| s.tabs[idx].uid())
+        .collect()
 }
 
 /// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `write_route_key`
@@ -62,6 +113,10 @@ impl NarrowHost for App {
 
     fn settings_open(&self) -> bool {
         App::settings_open(self)
+    }
+
+    fn home_shown(&self) -> bool {
+        App::home_shown(self)
     }
 
     fn active_server_key(&self) -> String {
@@ -104,9 +159,24 @@ impl NarrowHost for App {
         self.tab(uid).map(|t| make_narrow_tab(self, t, current))
     }
 
+    fn pin_icon(&self) -> Option<&'static rune::Icon> {
+        Some(&crate::shell::navigation::row_actions::PIN)
+    }
+
     fn narrow_tabs(&self) -> Vec<NarrowTab> {
-        let current = if self.settings_open() { None } else { self.current_tab_str() };
-        self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(|t| make_narrow_tab(self, t, current)).collect()
+        let current = if self.settings_open() {
+            None
+        } else {
+            self.current_tab_str()
+        };
+        ordered_open_tabs(self)
+            .into_iter()
+            .map(|(idx, pinned)| {
+                let mut tab = make_narrow_tab(self, &self.tabs[idx], current);
+                tab.pinned = pinned;
+                tab
+            })
+            .collect()
     }
 
     fn tab_avatar(&self, p: &Pal, uid: &str) -> El {
@@ -124,7 +194,15 @@ impl NarrowHost for App {
         });
         let active = !self.settings_open() && self.current_tab_str() == Some(t.uid_str());
         let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(self, &t.server, &t.id, active);
-        let tab = NarrowTab { uid: t.uid(), title: face.title, is_draft: t.is_draft(), has_draft, status: mark };
+        let pinned = !t.is_draft() && crate::tabs::pins::holds(self, t);
+        let tab = NarrowTab {
+            uid: t.uid(),
+            title: face.title,
+            is_draft: t.is_draft(),
+            has_draft,
+            pinned,
+            status: mark,
+        };
         Some((tab, avatar))
     }
 
@@ -311,6 +389,10 @@ impl NarrowHost for App {
         App::new_session(self, tx);
     }
 
+    fn open_home(&mut self, tx: &mut Tx) {
+        App::open_home(self, tx);
+    }
+
     fn open_session_search(&mut self, tx: &mut Tx) {
         App::open_session_search(self, tx);
     }
@@ -327,7 +409,8 @@ impl NarrowHost for App {
         let Some(target) = self.tab(uid).map(|t| crate::view::tab_strip::target(self, t)) else {
             return;
         };
-        crate::session_menu::open(self, target, press, tx);
+        // The narrow tabs drawer has no inline rename field, so open the shared Rename dialog.
+        crate::session_menu::open_dialog(self, target, press, tx);
     }
 
     fn has_more_views(&self) -> bool {
@@ -407,7 +490,10 @@ impl Feature<App> for NarrowFeature {
                 // Visually at the bottom (SURFACE_POPOVER), kept in `key_band::POPUP` after
                 // `overlay.popup` and ahead of `key_band::MODAL` to preserve existing key
                 // precedence (flagged for review).
-                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| key(s, ev, tx))
+                // Yield Escape to modals (such as the Rename or Delete dialog) stacked above the drawer.
+                .with_key_in(crate::overlays::key_band::POPUP, |s, ev, tx| {
+                    !crate::popup::modal_open_below_popup(s) && key(s, ev, tx)
+                })
                 .after_key("overlay.popup"),
         );
         // Precaution: layout and narrow machines coordinate sidebar/tab layout transitions.

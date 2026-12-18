@@ -10,6 +10,8 @@
 //! most the [`KEEP`] newest windows, holding at most [`BYTES`] of images between them; the oldest
 //! goes first when a close passes either, and every launch drops those older than 7 days.
 
+#![forbid(unsafe_code)]
+
 /// Browsers run single-window, so closed-window archiving and reopen are no-ops on `wasm32`.
 #[cfg(target_arch = "wasm32")]
 #[inline]
@@ -28,9 +30,9 @@ mod native {
 
     use serde_json::{Map, Value, json};
 
-    use super::super::store::Frame;
-    use super::super::{OPEN, Window, open};
-    use crate::App;
+    use super::super::host::{self, ClosedWindowArchive, WindowCommand, WindowsHost};
+    use super::super::registry;
+    use super::super::store_impl::{self, Frame};
 
     const NAMESPACE: &str = "rune.closedWindows";
     const KEEP: usize = 10;
@@ -55,46 +57,39 @@ mod native {
         v["files"].as_array().into_iter().flatten().filter(|f| f["blob"].is_object()).filter_map(|f| f["size"].as_u64()).sum()
     }
 
-    impl App {
-        /// This window is closing for good while others stay: what it held, and `frame`, is kept to
-        /// reopen, and the newest other window offers it back. False when it held nothing worth
-        /// keeping.
-        pub(crate) fn keep_closed_window(&self, frame: Option<Frame>) -> bool {
-            let id = self.window.id.clone();
-            // Snoozed tabs count: a window holding only those still has tabs to come back.
-            if id.is_empty() || (self.tabs.is_empty() && !crate::tabs::snooze::any(self)) {
-                return false;
+    /// This window is closing for good while others stay: what it held, and `frame`, is kept to
+    /// reopen, and the newest other window offers it back. False when it held nothing worth
+    /// keeping.
+    pub(crate) fn keep_closed_window(host: &dyn WindowsHost, frame: Option<Frame>) -> bool {
+        let Some(ClosedWindowArchive { id, now_ms: now, tab_count, drafts }) = host.closed_window_archive() else {
+            return false;
+        };
+        let rows: Map<String, Value> = host::storage_window_rows(&id)
+            .into_iter()
+            .map(|(k, v)| (k, Value::String(v.to_string())))
+            .collect();
+        let bytes: u64 = drafts.values().map(|d| image_bytes(d)).sum();
+        let keys: Vec<String> = drafts.keys().cloned().collect();
+        let snapshot = json!({ "closedAt": now, "tabs": tab_count, "rows": rows, "drafts": keys, "bytes": bytes, "frame": frame.map(|f| f.to_json()) });
+        let undo_id = id.clone();
+        host::storage_with_storage(move |s| {
+            for (k, d) in drafts {
+                s.documents().set(&kept_draft(&id, &k), Some(d));
             }
-            let rows: Map<String, Value> = crate::storage::window_rows(&id).into_iter().map(|(k, v)| (k, Value::String(v.to_string()))).collect();
-            let drafts = self.draft_documents();
-            let bytes: u64 = drafts.values().map(|d| image_bytes(d)).sum();
-            let keys: Vec<String> = drafts.keys().cloned().collect();
-            let now = *self.now_ms;
-            let snapshot = json!({ "closedAt": now, "tabs": self.tabs.len(), "rows": rows, "drafts": keys, "bytes": bytes, "frame": frame.map(|f| f.to_json()) });
-            crate::storage::with_storage(move |s| {
-                for (k, d) in drafts {
-                    s.documents().set(&kept_draft(&id, &k), Some(d));
-                }
-                let store = s.clone();
-                s.state().load(&[NAMESPACE], Some(Box::new(move || {
-                    store.state().set_json(NAMESPACE, &id, &snapshot);
-                    let mut index: VecDeque<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
-                    index.retain(|x| *x != id);
-                    index.push_front(id);
-                    trim(&store, index, now);
-                    store.commit_soon();
-                })));
-            });
-            let front = OPEN.with(|o| o.borrow().iter().filter(|w| w.id != self.window.id && w.life.saved()).max_by_key(|w| w.focused).map(|w| w.app.clone()));
-            if let Some(app) = front {
-                let id = self.window.id.clone();
-                app.update_if(move |s, _| {
-                    crate::undo::offer(s, opencode_i18n::t!("rune.undo.windowClosed"), crate::undo::Undoable::Window { id });
-                    true
-                });
-            }
-            true
+            let store = s.clone();
+            s.state().load(&[NAMESPACE], Some(Box::new(move || {
+                store.state().set_json(NAMESPACE, &id, &snapshot);
+                let mut index: VecDeque<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
+                index.retain(|x| *x != id);
+                index.push_front(id);
+                trim(&store, index, now);
+                store.commit_soon();
+            })));
+        });
+        if let Some(front_id) = registry::front_other_saved_id(&undo_id) {
+            host::dispatch_app(&front_id, WindowCommand::OfferUndoReopen { id: undo_id });
         }
+        true
     }
 
     /// Windows the profile has rows for and no launch opens again (`store::launch_ids`), the one
@@ -102,7 +97,7 @@ mod native {
     /// Reopen closed window brings it back within the rule below; then its own rows go, as a closed
     /// window's do. Runs on the storage thread once everything is read.
     pub fn keep_orphans(ids: Vec<String>, now_ms: i64) {
-        crate::storage::with_storage(move |s| keep_lost(s, ids, now_ms));
+        host::storage_with_storage(move |s| keep_lost(s, ids, now_ms));
     }
 
     /// Once a launch, after the first frame: the windows that have rows and that no launch opens
@@ -115,13 +110,18 @@ mod native {
     pub fn sweep_lost(now_ms: i64) {
         static DONE: std::sync::Once = std::sync::Once::new();
         DONE.call_once(|| {
-            let open = super::super::active_or_pending_ids();
-            let mark = super::super::store::new_id();
-            crate::storage::with_storage(move |s| {
+            let open = registry::active_or_pending_ids();
+            let mark = store_impl::new_id();
+            host::storage_with_storage(move |s| {
                 let listed = s.windows().ids().unwrap_or_default();
                 // The one made last first: ours in id order, then the imported ones (one stable
                 // partition pass instead of a sort on the same key).
-                let (mut lost, imported): (Vec<String>, Vec<String>) = s.windows().stored().into_iter().filter(|id| !listed.contains(id) && !open.contains(id) && super::super::store::made_before(id, &mark)).partition(|id| super::super::store::ours(id));
+                let (mut lost, imported): (Vec<String>, Vec<String>) = s
+                    .windows()
+                    .stored()
+                    .into_iter()
+                    .filter(|id| !listed.contains(id) && !open.contains(id) && store_impl::made_before(id, &mark))
+                    .partition(|id| store_impl::ours(id));
                 lost.extend(imported);
                 if lost.is_empty() {
                     return;
@@ -148,7 +148,7 @@ mod native {
                     let rows: Map<String, Value> = store.state().items(&opencode_storage::window_namespace(id)).unwrap_or_default().into_iter().map(|(k, v)| (k, Value::String(v.to_string()))).collect();
                     let tabs = rows.get("tabs").and_then(Value::as_str).and_then(|t| serde_json::from_str::<Vec<Value>>(t).ok()).map_or(0, |t| t.len());
                     // Snoozed tabs count: they come back when the window does.
-                    let snoozed = rows.get(crate::tabs::snooze::KEY).and_then(Value::as_str).map_or(0, crate::tabs::snooze::count_row);
+                    let snoozed = rows.get(host::snooze_row_key()).and_then(Value::as_str).map_or(0, host::snooze_count_row);
                     if tabs + snoozed > 0 {
                         let prefix = opencode_storage::draft_document(id, "");
                         let (mut keys, mut bytes) = (Vec::new(), 0u64);
@@ -178,9 +178,10 @@ mod native {
     /// is a ring buffer, so a close puts its window first in O(1) instead of shifting the rest.
     fn trim(store: &opencode_storage::Storage, index: VecDeque<String>, now_ms: i64) {
         let (mut kept, mut bytes) = (Vec::new(), 0u64);
+        let max_age_ms = host::draft_days() * DAY_MS;
         for id in index {
             let snapshot: Option<Value> = store.state().json(NAMESPACE, &id);
-            let fresh = snapshot.as_ref().and_then(|s| s["closedAt"].as_i64()).is_some_and(|at| now_ms - at <= crate::tabs::DRAFT_DAYS * DAY_MS);
+            let fresh = snapshot.as_ref().and_then(|s| s["closedAt"].as_i64()).is_some_and(|at| now_ms - at <= max_age_ms);
             let size = snapshot.as_ref().and_then(|s| s["bytes"].as_u64()).unwrap_or(0);
             if fresh && kept.len() < KEEP && (kept.is_empty() || bytes + size <= BYTES) {
                 bytes += size;
@@ -201,7 +202,7 @@ mod native {
     pub fn expire(now_ms: i64) {
         static DONE: std::sync::Once = std::sync::Once::new();
         DONE.call_once(|| {
-            crate::storage::with_storage(move |s| {
+            host::storage_with_storage(move |s| {
                 let store = s.clone();
                 s.state().load(&[NAMESPACE], Some(Box::new(move || {
                     let index: VecDeque<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
@@ -214,10 +215,10 @@ mod native {
     }
 
     /// Window `id`, closed and kept, opens again: its rows and drafts are written back on the
-    /// storage thread, then `s`'s next poll opens it where it was ([`poll`]).
-    pub fn reopen(s: &App, id: &str) {
-        let (id, wake) = (id.to_owned(), (*s.waker).clone());
-        crate::storage::with_storage(move |st| {
+    /// storage thread, then the next poll opens it where it was ([`poll`]).
+    pub fn reopen(host: &dyn WindowsHost, id: &str) {
+        let (id, wake) = (id.to_owned(), host.waker());
+        host::storage_with_storage(move |st| {
             let store = st.clone();
             st.state().load(&[NAMESPACE], Some(Box::new(move || {
                 let Some(snapshot) = store.state().json::<Value>(NAMESPACE, &id) else { return };
@@ -265,7 +266,7 @@ mod native {
 
     /// Every poll: windows whose rows came back open, each where it was when it closed (or where
     /// the system puts a new window, for one kept without a frame).
-    pub fn poll(s: &App) {
+    pub fn poll(host: &dyn WindowsHost) {
         if !HAS_BACK.load(Ordering::Acquire) {
             return;
         }
@@ -275,17 +276,17 @@ mod native {
             std::mem::take(&mut *guard)
         };
         for (id, frame) in back {
-            if OPEN.with(|o| o.borrow().iter().any(|w| w.id == id)) {
+            if registry::contains_open(&id) {
                 continue;
             }
-            let _ = open::open(s, Window::new(id, false), frame.and_then(open::refit), false);
+            host.open_reopened_window(id, frame);
         }
     }
 
     /// The newest window kept to reopen, for Reopen closed window: read on the storage thread.
-    pub fn reopen_newest(s: &App) {
-        let wake = (*s.waker).clone();
-        crate::storage::with_storage(move |st| {
+    pub fn reopen_newest(host: &dyn WindowsHost) {
+        let wake = host.waker();
+        host::storage_with_storage(move |st| {
             let store = st.clone();
             st.state().load(&[NAMESPACE], Some(Box::new(move || {
                 let index: Vec<String> = store.state().json(NAMESPACE, "index").unwrap_or_default();
@@ -309,7 +310,7 @@ mod native {
     static HAS_BACK_ASK: AtomicBool = AtomicBool::new(false);
 
     /// Every poll: asks for the newest kept window's rows when Reopen closed window found one.
-    pub fn poll_asked(s: &App) {
+    pub fn poll_asked(host: &dyn WindowsHost) {
         if !HAS_BACK_ASK.load(Ordering::Acquire) {
             return;
         }
@@ -319,7 +320,7 @@ mod native {
             std::mem::take(&mut *guard)
         };
         for id in asked {
-            reopen(s, &id);
+            reopen(host, &id);
         }
     }
 
@@ -333,7 +334,7 @@ mod native {
         let mut guard = BACK.lock().unwrap_or_else(|e| e.into_inner());
         for (id, frame) in guard.iter_mut() {
             if let Some(frame) = frame.take() {
-                super::super::store::save_frame(id, frame);
+                store_impl::save_frame(id, frame);
             }
             if !ids.contains(id) {
                 ids.push(id.clone());
@@ -343,6 +344,6 @@ mod native {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::include_pending_for_quit;
+pub(crate) use native::{include_pending_for_quit, keep_closed_window};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{expire, keep_orphans, poll, poll_asked, reopen, reopen_newest, sweep_lost};

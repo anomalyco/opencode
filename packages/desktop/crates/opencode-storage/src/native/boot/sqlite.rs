@@ -349,7 +349,14 @@ fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
             {
                 recent.push(format!("{name}:draft:{k}"));
             }
-            rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Present(value.into()));
+            let val = crate::cache::StateVal::Present(value.into());
+            if let Some(ns) = rows.get_mut(name) {
+                ns.insert(key.to_owned(), val);
+            } else {
+                let mut ns = BTreeMap::new();
+                ns.insert(key.to_owned(), val);
+                rows.insert(name.to_owned(), ns);
+            }
         }
     }
     {

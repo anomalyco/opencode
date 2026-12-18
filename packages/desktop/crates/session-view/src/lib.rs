@@ -31,7 +31,6 @@ mod video;
 pub mod jump;
 pub mod knobs;
 pub mod line_reveal;
-pub mod pickers;
 pub mod popover;
 pub mod question_row;
 pub mod recall;
@@ -49,6 +48,7 @@ pub mod turn_diff;
 pub mod turn_errors;
 pub mod turns;
 pub mod usage;
+pub use timeline::group_hash::{code_wrap_entry_hash, for_each_code_wrap_row};
 pub use timeline::user_markdown;
 pub use tools::fallback::ScriptFileFallback;
 
@@ -623,6 +623,12 @@ pub trait TimelineHost: Sized + 'static {
     fn code_wrap_overrides(&self) -> Option<&std::collections::HashMap<String, bool>> {
         None
     }
+    /// Order-independent stamp of code-wrap overrides affecting `session` (`0` when none apply).
+    /// Hosts tracking per-session ownership should override this in O(1) to avoid scanning all
+    /// overrides and invalidating unrelated sessions.
+    fn code_wrap_session_stamp(&self, _session: &str) -> u64 { timeline::group_hash::code_wrap_session_stamp(self.code_wrap_overrides()) }
+    /// Order-independent `(stamp, has_unwrap)` for code-wrap overrides scoped to `row_key`.
+    fn code_wrap_row_info(&self, row_key: &str) -> (u64, bool) { timeline::group_hash::code_wrap_row_info(self.code_wrap_overrides(), row_key) }
     /// Sets or clears a per-block code-wrap override (`None` resumes following `wrap_code_blocks`).
     fn set_code_wrap_override(&mut self, _key: String, _override: Option<bool>) {}
     /// The diff of session `session`'s run from prompt `from`, for Changed files; a host loads

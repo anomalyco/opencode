@@ -3282,7 +3282,7 @@
       { "name": "UpdateAttachment", "kind": "method", "sig": "(id: string, patch: ComposerAttachmentPatch) -> boolean", "since": "1.15", "doc": "Updates an existing composer attachment's comment or preview by id." },
       { "name": "DetachAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Removes a composer attachment by id." },
       { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "capability": "server-write", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." },
-      { "name": "IsEmpty", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "True when the composer has neither text nor any file/quote/note attachment." },
+      { "name": "IsEmpty", "kind": "method", "since": "1.22", "sig": "() -> boolean", "doc": "True when the active draft has no text, files, quotes, or notes. Files still loading or uploading count as attachments." },
       { "name": "Agent", "kind": "method", "since": "1.22", "sig": "() -> string?", "doc": "The currently selected composer agent name, if any." },
       { "name": "SetAgent", "kind": "method", "since": "1.22", "sig": "(agent: string) -> boolean", "doc": "Selects a composer agent by name. Returns true when the agent exists in the catalog." },
       { "name": "Selection", "kind": "method", "since": "1.22", "sig": "() -> EditorSelection", "doc": "The composer's active selection range in 0-based UTF-16 code-unit offsets." },

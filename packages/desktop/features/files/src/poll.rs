@@ -48,17 +48,17 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if host.files().any_paths_building() {
+    if host.files_untracked().any_paths_ready_or_dead() {
         changed |= host.files_mut().poll_paths();
     }
-    while let Ok(batch) = host.files().dir_results.1.try_recv() {
+    while let Ok(batch) = host.files_untracked().dir_results.1.try_recv() {
         let batches = &host.files().pending_dir_batches;
         batches.set(batches.get().saturating_sub(1));
         changed |= path_index::apply_dir_batch(host, batch, tx);
     }
     let mut should_trim_images = false;
     let mut should_trim_caches = false;
-    if !host.files().pending_script_reads.borrow().is_empty() {
+    if !host.files_untracked().pending_script_reads.borrow().is_empty() {
         let reqs: Vec<_> = host.files().pending_script_reads.borrow_mut().drain(..).collect();
         for (sid, path, origin) in reqs {
             let prev_rev = host.files().docs_version(&sid);
@@ -90,7 +90,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             }
         }
     }
-    while let Some(landed) = host.files().reads.take() {
+    while let Some(landed) = host.files_untracked().reads.take() {
         let was_img = matches!(landed.body, content::Body::Image { .. } | content::Body::Svg { image: Some(_), .. });
         if land_read(host, landed, tx) {
             changed = true;
@@ -98,7 +98,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             should_trim_caches = true;
         }
     }
-    if !host.files().find_fetches.is_empty() {
+    if !host.files_untracked().find_fetches.is_empty() {
         changed |= crate::data::poll_file_searches(host);
     }
     // A picture's size is known once it decodes: its stage lays out again.
@@ -106,6 +106,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed |= images_changed;
     should_trim_images |= images_landed;
     changed |= video::poll(host, tx);
+    changed |= crate::download::poll(host, tx);
     let route_deferred = host.is_route_side_effects_armed();
     let mut deferred = host.files_untracked().deferred_trims.get();
     if route_deferred {
@@ -127,11 +128,11 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let vis_stamp = if route_deferred { None } else { host.visibility_stamp() };
     let vis_quiet = route_deferred
         || (vis_stamp.is_some()
-            && vis_stamp == host.files().last_vis_stamp.get()
-            && host.files().shown == host.files().shown_watched
+            && vis_stamp == host.files_untracked().last_vis_stamp.get()
+            && host.files_untracked().shown == host.files_untracked().shown_watched
             && !should_trim_images
             && !should_trim_caches
-            && host.files().pending_mounted_images.borrow().is_empty());
+            && host.files_untracked().pending_mounted_images.borrow().is_empty());
     if !vis_quiet {
         // A session that comes on screen reads what changed while it was off.
         let active_session = host.checked_out_active_session_id();
@@ -288,15 +289,16 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     // Sync active file's live find query if open, borrowing `shown` without cloning when closed
     // or syncing a plain code document.
     let find_plan = {
-        let pane = host.files();
+        let pane = host.files_untracked();
         pane.shown.as_ref().and_then(|(sid, path)| {
             let ws = pane.sessions.get(sid)?;
             let doc = ws.docs.get(path).filter(|doc| doc.find_open())?;
-            let sync_doc = ws.is_forced_source(path)
-                || (!ws.html.contains_key(path)
-                    && !ws.tables.contains_key(path)
-                    && !ws.evicted_previews.contains_key(path)
-                    && ws.diagram.current(doc).is_none());
+            let sync_doc = doc.needs_find_sync()
+                && (ws.is_forced_source(path)
+                    || (!ws.html.contains_key(path)
+                        && !ws.tables.contains_key(path)
+                        && !ws.evicted_previews.contains_key(path)
+                        && ws.diagram.current(doc).is_none()));
             let sync_rendered = markdown::shows_rendered(ws, path);
             Some((sync_doc, sync_rendered))
         })
@@ -311,12 +313,12 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             }
         }
         if sync_rendered
-            && let Some((sid, path)) = host.files().shown.clone()
+            && let Some((sid, path)) = host.files_untracked().shown.clone()
         {
             changed |= markdown::sync_rendered_find(host, &sid, &path, tx);
         }
         let spoken_update = {
-            let pane = host.files();
+            let pane = host.files_untracked();
             pane.shown.as_ref().and_then(|(sid, path)| {
                 let ws = pane.sessions.get(sid)?;
                 let doc = ws.docs.get(path)?;
@@ -343,12 +345,12 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
                 host.files_mut().spoken_match = Some(result);
             }
             Some(None) => {}
-            None if host.files().spoken_match.is_some() => {
+            None if host.files_untracked().spoken_match.is_some() => {
                 host.files_mut().spoken_match = None;
             }
             None => {}
         }
-    } else if host.files().spoken_match.is_some() {
+    } else if host.files_untracked().spoken_match.is_some() {
         host.files_mut().spoken_match = None;
     }
     changed
@@ -440,7 +442,7 @@ fn mark_image_decodes_settled(pane_key: &Rc<Cell<[f32; 2]>>, seq: u64) {
 /// `sessions` is empty or every live image at the current `image_seq` has already landed.
 fn poll_decoded_images(host: &mut dyn FilesHost) -> (bool, bool) {
     let (pane_key, seq) = {
-        let pane = host.files();
+        let pane = host.files_untracked();
         if pane.sessions.is_empty() {
             return (false, false);
         }
@@ -489,7 +491,7 @@ fn poll_decoded_images(host: &mut dyn FilesHost) -> (bool, bool) {
 
 fn poll_syntax_highlights(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let any_pending = host
-        .files()
+        .files_untracked()
         .sessions
         .values()
         .any(|ws| ws.docs.values().any(opencode_code_view::CodeDocState::has_pending_highlights));
@@ -498,12 +500,12 @@ fn poll_syntax_highlights(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     }
     let visible = host.visible_file_tabs();
     let side_open = host.side_open();
-    let has_visible_pending = host.files().sessions.iter().any(|(sid, ws)| {
-        ws.docs.iter().any(|(path, doc)| {
-            doc.has_pending_highlights()
-                && (visible.iter().any(|(s, p)| s == sid && p == path)
-                    || (side_open && !ws.tab_opened.contains(path)))
-        })
+    let is_visible = |sid: &str, ws: &crate::SessionFiles, path: &str| {
+        visible.iter().any(|(s, p)| s.as_str() == sid && p.as_str() == path)
+            || (side_open && !ws.tab_opened.contains(path))
+    };
+    let has_visible_pending = host.files_untracked().sessions.iter().any(|(sid, ws)| {
+        ws.docs.iter().any(|(path, doc)| doc.has_pending_highlights() && is_visible(sid, ws, path))
     });
     if !has_visible_pending {
         return false;
@@ -511,6 +513,14 @@ fn poll_syntax_highlights(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
     if opencode_code_view::step_wasm_slice() {
         tx.wake_after(std::time::Duration::from_millis(4));
+    }
+    let has_visible_ready = host.files_untracked().sessions.iter().any(|(sid, ws)| {
+        ws.docs.iter().any(|(path, doc)| {
+            doc.has_pending_highlights() && is_visible(sid, ws, path) && doc.needs_highlight_poll()
+        })
+    });
+    if !has_visible_ready {
+        return false;
     }
     let mut updated = false;
     for ws in host.files_mut().sessions.values_mut() {
@@ -550,7 +560,7 @@ fn clear_shown_tree_key(pane: &mut crate::FilesPane, sid: &str) {
 /// off-screen or disconnected timers back to `Stale`/`Idle` without mutating tracked state
 /// or requesting wakes while idle.
 fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
-    let has_timer = host.files().sessions.values().any(|ws| {
+    let has_timer = host.files_untracked().sessions.values().any(|ws| {
         matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. })
             || matches!(ws.tree_load, TreeLoad::RetryWait { .. })
     });
@@ -562,7 +572,7 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let mut due_refresh = None;
     let mut due_retry = None;
     let mut park = Vec::new();
-    for (sid, ws) in host.files().sessions.iter() {
+    for (sid, ws) in host.files_untracked().sessions.iter() {
         let has_sched = matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. });
         let has_retry = matches!(ws.tree_load, TreeLoad::RetryWait { .. });
         if !has_sched && !has_retry {

@@ -2,7 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use super::SCROLL_SETTLE_SECS;
+/// Settle delay after the last tab-strip scroll tick before opening a warm preview card.
+pub(super) const SCROLL_SETTLE_SECS: f64 = 0.14;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum WheelLatch {

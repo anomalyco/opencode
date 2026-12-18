@@ -223,7 +223,10 @@ pub fn ensure(
         let entry = manifest.app.as_deref().unwrap_or("app.js");
         console::push(&manifest.id, LogLevel::Error, &format!("{entry}: {}", e.message));
     }
-    half.adopt(script.vm_id());
+    let vm = script.vm_id();
+    if !half.adopt(vm) || script.error().is_some() {
+        services::store::withdraw_owner(&manifest.id, Kind::App, 0, None);
+    }
     HALVES.with_borrow_mut(|h| {
         h.push(Rc::new(AppHalf {
             script: box_script(script),

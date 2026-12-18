@@ -25,35 +25,32 @@ use std::sync::mpsc::TryRecvError;
 
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_i18n::t;
-use opencode_kernel::{AppOverlays as _, Feature, KernelBuilder, OverlayRegistration, Slot};
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_kernel::{CommandEntry, EscapeLayer};
 use rune::rewind::capture::viewer::{CaptureViewer, PlaybackState};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{FileDialogOptions, FileDialogResult};
 use rune::{Tx, WakeKey};
 
-use self::keys::key;
-use self::machine::{CaptureDrawerState, Effect, Event, OpenBytesPayload, step};
+pub use self::keys::key;
 #[cfg(not(target_arch = "wasm32"))]
 use self::machine::PickerPickedPayload;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use self::paths::{is_single_external_runecap_for, on_open_files, open_picker, try_open_dropped_paths};
+use self::machine::{CaptureDrawerState, Effect, Event, OpenBytesPayload, step};
 #[cfg(not(target_arch = "wasm32"))]
 use self::paths::on_drop_files;
-use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::paths::{
+    is_single_external_runecap_for, on_open_files, open_picker, try_open_dropped_paths,
+};
+pub use self::view::layer;
+use super::host::DiagHost;
 
 /// Registered overlay identifier for the offline `.runecap` viewer drawer.
-pub(crate) const OVERLAY_ID: &str = "dialog.diag_capture_viewer";
+pub const OVERLAY_ID: &str = "dialog.diag_capture_viewer";
 
 /// Keyed timer wake for exact `f64` playback deadlines across 240/120/60/30 Hz and captured cadences.
 const VIEWER_PLAYBACK_WAKE_KEY: WakeKey = WakeKey::new(0x5243_4150_504C_4159);
 
-/// Per-window `.runecap` viewer state slot.
-pub(crate) static CAPTURE_VIEWER: Slot<CaptureViewerSlot> = Slot::new();
-
 #[derive(Default)]
-pub(crate) struct CaptureViewerSlot {
+pub struct CaptureViewerSlot {
     #[cfg(not(target_arch = "wasm32"))]
     next_seq: u64,
     state: CaptureDrawerState,
@@ -64,55 +61,9 @@ pub(crate) struct CaptureViewerSlot {
     closed_sink: CaptureViewer,
 }
 
-/// Kernel feature registration for the offline `.runecap` time-travel viewer drawer.
-pub(crate) struct CaptureViewerFeature;
-
-impl Feature<App> for CaptureViewerFeature {
-    fn id(&self) -> &'static str {
-        "feature.diag_viewer"
-    }
-
-    fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&CAPTURE_VIEWER);
-        builder.add_close("diag_viewer.closing", on_close);
-        #[cfg(not(target_arch = "wasm32"))]
-        builder.add_command(
-            CommandEntry::<App>::from_key(
-                "diag.open_capture",
-                opencode_i18n::key!("rune.command.diag.openCapture"),
-                crate::commands::order::DIAG_OPEN_CAPTURE,
-                open_picker,
-            )
-            .describe(opencode_i18n::key!(
-                "rune.command.diag.openCapture.description"
-            )),
-        );
-        builder.register_overlay(
-            OverlayRegistration::<App>::new(OVERLAY_ID)
-                .with_render(crate::overlays::layer::DIALOG, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    view::layer(s, p, cx)
-                })
-                .with_key(key)
-                .with_dismiss(close),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        builder.register_escape_layer(EscapeLayer::<App>::new(
-            "escape.diag_capture_inspect",
-            crate::overlays::escape_band::CHROME,
-            crate::diag_capture::has_active_inspect,
-            |s, _, tx| crate::diag_capture::cancel_inspect(s, tx),
-        ));
-        // Formats load failures through `I18N` and advances active viewer playback timers.
-        builder
-            .schedule(crate::tick::stage::INGEST_LOCAL, "diag_viewer.poll", poll)
-            .after("language.poll");
-    }
-}
-
 /// Opens an in-memory `.runecap` buffer in the offline viewer drawer (native and `wasm32`).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn open_bytes(s: &mut App, bytes: Vec<u8>, source_label: String, tx: &mut Tx) {
+pub fn open_bytes(s: &mut dyn DiagHost, bytes: Vec<u8>, source_label: String, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
     open_bytes_inner(s, bytes, source_label, return_focus, tx);
 }
@@ -120,8 +71,8 @@ pub(crate) fn open_bytes(s: &mut App, bytes: Vec<u8>, source_label: String, tx: 
 /// Opens an in-memory `.runecap` buffer in the offline viewer drawer, restoring focus to
 /// `return_focus` (falling back to the currently focused element when `None`) on close.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn open_bytes_with_focus(
-    s: &mut App,
+pub fn open_bytes_with_focus(
+    s: &mut dyn DiagHost,
     bytes: Vec<u8>,
     source_label: String,
     return_focus: Option<String>,
@@ -132,7 +83,7 @@ pub(crate) fn open_bytes_with_focus(
 }
 
 fn open_bytes_inner(
-    s: &mut App,
+    s: &mut dyn DiagHost,
     bytes: Vec<u8>,
     source_label: String,
     return_focus: Option<String>,
@@ -150,13 +101,13 @@ fn open_bytes_inner(
 }
 
 /// Closes the viewer drawer, cancels any in-flight load, stops playback, and releases decoded data.
-pub(crate) fn close(s: &mut App, tx: &mut Tx) {
+pub fn close(s: &mut dyn DiagHost, tx: &mut Tx) {
     let _ = dispatch(s, Event::Close, Some(tx));
 }
 
 /// Cancels pending loads and releases all decoded memory when a window closes.
-pub(crate) fn on_close(s: &mut App) {
-    let Some(slot) = s.kernel.slots.try_get_mut(&CAPTURE_VIEWER) else {
+pub fn on_close(s: &mut dyn DiagHost) {
+    let Some(slot) = s.viewer_try_mut() else {
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -174,9 +125,9 @@ pub(crate) fn on_close(s: &mut App) {
 }
 
 /// Polls in-flight off-UI load completion and active playback timers with an O(1) idle fast path.
-pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut dyn DiagHost, now: f64, tx: &mut Tx) -> bool {
     let action = {
-        let slot = s.kernel.slots.untracked(&CAPTURE_VIEWER);
+        let slot = s.viewer_untracked();
         match &slot.state {
             CaptureDrawerState::Closed | CaptureDrawerState::Failed(_) => return false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -212,7 +163,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         PollAction::Event(event) => dispatch(s, event, Some(tx)),
         PollAction::ViewerTick => {
-            let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
+            let slot = s.viewer_mut();
             match &mut slot.state {
                 CaptureDrawerState::Open(open) => {
                     let changed = open.viewer.poll(now, tx);
@@ -240,8 +191,8 @@ enum PollAction {
     ViewerTick,
 }
 
-pub(super) fn viewer_lens(s: &mut App) -> &mut CaptureViewer {
-    let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
+pub(super) fn viewer_lens<H: DiagHost + 'static>(s: &mut H) -> &mut CaptureViewer {
+    let slot = s.viewer_mut();
     match &mut slot.state {
         CaptureDrawerState::Open(open) => &mut open.viewer,
         #[cfg(not(target_arch = "wasm32"))]
@@ -253,9 +204,9 @@ pub(super) fn viewer_lens(s: &mut App) -> &mut CaptureViewer {
     }
 }
 
-fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
+fn dispatch(s: &mut dyn DiagHost, event: Event, mut tx: Option<&mut Tx>) -> bool {
     let effects = {
-        let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
+        let slot = s.viewer_mut();
         #[cfg(not(target_arch = "wasm32"))]
         {
             step(&mut slot.next_seq, &mut slot.state, event)
@@ -273,11 +224,7 @@ fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
                 if let Some(t) = tx.as_deref_mut() {
                     t.cancel_wake(VIEWER_PLAYBACK_WAKE_KEY);
                 }
-                s.kernel
-                    .slots
-                    .untracked(&CAPTURE_VIEWER)
-                    .worker
-                    .cancel(min_seq);
+                s.viewer_untracked().worker.cancel(min_seq);
             }
             #[cfg(not(target_arch = "wasm32"))]
             Effect::OpenPicker { seq } => {
@@ -285,7 +232,7 @@ fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
                     t.cancel_wake(VIEWER_PLAYBACK_WAKE_KEY);
                     let options = FileDialogOptions {
                         title: t!("rune.diagViewer.openTitle").to_owned(),
-                        directory: crate::dirs::downloads().or_else(crate::dirs::logs),
+                        directory: s.capture_dialog_dir(),
                         filters: vec![(
                             t!("rune.diagCapture.filterLabel").to_owned(),
                             vec!["runecap".to_owned()],
@@ -293,11 +240,12 @@ fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
                         add_to_recent: false,
                         ..Default::default()
                     };
-                    t.open_file(
+                    s.open_file_dialog(
                         options,
-                        move |s: &mut App, answer: FileDialogResult, tx: &mut Tx| {
+                        t,
+                        Box::new(move |s, answer, tx| {
                             on_picker_answer(s, seq, answer, tx);
-                        },
+                        }),
                     );
                 }
             }
@@ -307,17 +255,15 @@ fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
                 source,
                 source_label,
             } => {
-                let waker = (*s.waker).clone();
-                let res = s.kernel.slots.untracked(&CAPTURE_VIEWER).worker.enqueue(
-                    seq,
-                    source,
-                    source_label,
-                    waker,
-                );
+                let waker = s.diag_waker();
+                let res = s
+                    .viewer_untracked()
+                    .worker
+                    .enqueue(seq, source, source_label, waker);
                 match res {
                     Ok(rx) => {
                         let follow = {
-                            let slot = s.kernel.slots.get_mut(&CAPTURE_VIEWER);
+                            let slot = s.viewer_mut();
                             step(
                                 &mut slot.next_seq,
                                 &mut slot.state,
@@ -338,7 +284,7 @@ fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
                 }
             }
             Effect::OverlayOpened { return_focus } => {
-                s.composer.focused = false;
+                s.blur_composer();
                 s.on_overlay_opened(OVERLAY_ID, return_focus);
                 // Blur background focus without focusing the Close button so `Space` toggles
                 // playback immediately when the capture opens.
@@ -369,7 +315,7 @@ fn dispatch(s: &mut App, event: Event, mut tx: Option<&mut Tx>) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn on_picker_answer(s: &mut App, seq: u64, answer: FileDialogResult, tx: &mut Tx) {
+fn on_picker_answer(s: &mut dyn DiagHost, seq: u64, answer: FileDialogResult, tx: &mut Tx) {
     let event = match answer {
         Ok(Some(path)) => {
             let source_label = io::label_for_path(&path);

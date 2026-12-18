@@ -4,7 +4,7 @@ use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col};
 
 use super::RowShell;
-use super::super::group_hash::{self, RowMemoContext};
+use super::super::group_hash::RowMemoContext;
 use super::super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK,
     FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
@@ -98,14 +98,8 @@ impl RowSpec {
         let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key, resolved_chips);
         // A late delimiter (or EOF) can replace prefix + tail with one document.
         // Keep its parent stable and retire the old blocks in the same paint.
-        let (mut md_key_buf, mut md_key_owned) = ([0u8; 160], String::new());
-        let md_key = super::super::stream_prefix::stack_suffixed_key(
-            &mut md_key_buf,
-            &mut md_key_owned,
-            &self.key,
-            "-markdown",
-        );
-        let md_el = md_el.key(md_key).child_exit(rune::Transition::none());
+        let md_el = opencode_ui::virtual_key::with_prefixed_key(&self.key, "-markdown", |k| md_el.key(k))
+            .child_exit(rune::Transition::none());
         let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());
@@ -176,7 +170,7 @@ impl RowSpec {
         let line = (ctx.experiments_ver, paced);
         let has_fence = body_scan.has(FLAG_FENCE);
         let copied = has_fence.then(|| crate::copied::stamp(s));
-        let wrap = has_fence.then(|| (ctx.wrap_code, group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
+        let wrap = has_fence.then(|| (ctx.wrap_code, s.code_wrap_row_info(&self.key).0));
         let has_math = body_scan.has(FLAG_MATH);
         super::hold_math_if(s, has_math);
         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
