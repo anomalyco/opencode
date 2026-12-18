@@ -36,6 +36,7 @@ members = [
     "features/switcher",
     "features/tab-preview",
     "features/terminal-surface",
+    "features/tick-cadence",
     "features/timeline-extras",
     "features/tips",
     "features/updater",
