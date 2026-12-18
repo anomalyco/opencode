@@ -124,7 +124,8 @@ fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, selected: bool, pos: usize, 
 }
 
 fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
-    let draft_key = format!("nav-draft-{id}");
+    let (mut draft_buf, mut draft_ov) = ([0u8; 160], String::new());
+    let draft_key = stack_key(&mut draft_buf, &mut draft_ov, "nav-draft-", id);
     let ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -137,10 +138,10 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
             .hash(&mut h);
         h.finish()
     };
-    rune::memo(draft_key.as_str(), ver, || {
+    rune::memo(draft_key, ver, || {
         let uid = uid.to_owned();
         row()
-            .key(draft_key.clone())
+            .key(draft_key)
             .role("button")
             .label(title.clone())
             .focus_selected(selected)
@@ -193,7 +194,19 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
 }
 
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
-    let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
+    let (mut depth_buf, mut wrap_buf, mut wrap_ov) = ([0u8; 20], [0u8; 256], String::new());
+    let mut depth_at = depth_buf.len();
+    let mut n = more.depth;
+    loop {
+        depth_at -= 1;
+        depth_buf[depth_at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let depth = std::str::from_utf8(&depth_buf[depth_at..]).unwrap_or("0");
+    let wrap_key = stack_key_parts(&mut wrap_buf, &mut wrap_ov, &["nav-sub-more-wrap-", more.parent_uid.as_str(), "-", depth]);
     let ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -206,13 +219,13 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_dep
             .hash(&mut h);
         h.finish()
     };
-    rune::memo(wrap_key.as_str(), ver, || {
+    rune::memo(wrap_key, ver, || {
         let start = row_start(nesting, more.depth);
         let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
         let btn_key = more.element_key();
         let parent_key = more.parent_key.clone();
         let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
-        el().key(wrap_key.clone()).w_full()
+        el().key(wrap_key).w_full()
             .child(
                 row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
                     .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
@@ -518,6 +531,29 @@ pub(crate) fn stack_key<'a>(buf: &'a mut [u8; 160], overflow: &'a mut String, pr
     overflow.reserve(len);
     overflow.push_str(prefix);
     overflow.push_str(id);
+    overflow.as_str()
+}
+
+/// Concatenates `parts` into a stack buffer, falling back to `overflow` only past 256 bytes.
+#[inline]
+pub(crate) fn stack_key_parts<'a>(buf: &'a mut [u8; 256], overflow: &'a mut String, parts: &[&str]) -> &'a str {
+    let len = parts.iter().fold(0usize, |acc, p| acc.saturating_add(p.len()));
+    if let Some(dst) = buf.get_mut(..len) {
+        let mut at = 0;
+        for &part in parts {
+            let end = at + part.len();
+            dst[at..end].copy_from_slice(part.as_bytes());
+            at = end;
+        }
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    for &part in parts {
+        overflow.push_str(part);
+    }
     overflow.as_str()
 }
 
