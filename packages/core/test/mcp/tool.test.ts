@@ -8,7 +8,6 @@ import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
 import { McpResourceTools } from "@opencode/core/tool/plugin/mcp-resource"
-import { isRecord } from "@opencode/util/record"
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { testEffect } from "../lib/effect"
 import { permissionLayer } from "../lib/permission"
@@ -149,31 +148,6 @@ describe("MCP tools", () => {
       expect(
         JSON.parse((yield* run("return await tools.fixture.echo({ membership: 'gold' })")).output?.output),
       ).toMatchObject({ args: { membership: "gold" } })
-    }),
-  )
-
-  it.live("send undeclared fields so a strict server rejects stale schemas loudly", () =>
-    Effect.gen(function* () {
-      const { server, call } = yield* setup
-      const received: unknown[] = []
-      server.intercept((_request, body) => {
-        if (body?.method !== "tools/call" || !isRecord(body.params)) return undefined
-        received.push(body.params.arguments)
-        if (isRecord(body.params.arguments) && Object.hasOwn(body.params.arguments, "membership"))
-          return Response.json({
-            jsonrpc: "2.0",
-            id: body.id,
-            error: { code: -32602, message: "Unknown argument: membership" },
-          })
-        return undefined
-      })
-
-      const result = yield* call("direct_echo", { text: "hi", membership: "gold" })
-      expect(received).toEqual([{ text: "hi", membership: "gold" }])
-      expect(result).toMatchObject({
-        status: "error",
-        error: { message: expect.stringContaining("Unknown argument: membership") },
-      })
     }),
   )
 

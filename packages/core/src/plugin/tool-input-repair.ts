@@ -10,7 +10,6 @@ import { definition, normalizeContent } from "../tool/runtime.js"
 
 // Repairs apply only when the input schema unambiguously supports them:
 // - Stringified root or nested object: '{"limit":"20"}' -> { limit: 20 }
-// Unknown properties are left in place; validation decides what to do with them.
 // - Optional null or empty-object placeholder: { limit: null } -> {}
 // - Numeric or boolean string: { limit: "20", enabled: "false" } -> { limit: 20, enabled: false }
 // - Nullable field: { count: "2" } -> { count: 2 }
@@ -18,6 +17,7 @@ import { definition, normalizeContent } from "../tool/runtime.js"
 // - Positional tuple: { pair: ["2", "false"] } -> { pair: [2, false] }
 // - Typed dictionary: { counts: { first: "2" } } -> { counts: { first: 2 } }
 // - Nested fields and local references: { items: [{ count: "2" }] } -> { items: [{ count: 2 }] }
+// Unknown properties are left in place for the tool to accept or reject.
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const maxDepth = 6
@@ -109,7 +109,6 @@ type Node =
   | {
       readonly kind: "object"
       readonly fields: ReadonlyMap<string, Field>
-      readonly required: ReadonlyArray<PropertyKey>
       readonly extra: JsonSchema.JsonSchema | undefined
     }
   | {
@@ -169,11 +168,9 @@ function repairObject(
     const current = parsed[key]
     const field = node.fields.get(key)
     const schema = field ? field.schema : node.extra
-    const drop = field
-      ? current === null
-        ? field.dropsNull
-        : field.dropsEmpty && isRecord(current) && Object.keys(current).length === 0
-      : false
+    const drop =
+      field !== undefined &&
+      (current === null ? field.dropsNull : field.dropsEmpty && isRecord(current) && Object.keys(current).length === 0)
     const next = drop ? removed : schema ? repair(current, schema, root, depth + 1) : current
     if (next === current) return result
     const copy = result === parsed ? { ...parsed } : result
@@ -295,7 +292,6 @@ function compileObject(schema: JsonSchema.JsonSchema): Node {
   return {
     kind: "object",
     fields: new Map<string, Field>(fields),
-    required,
     extra: !patterned && isRecord(schema.additionalProperties) ? schema.additionalProperties : undefined,
   }
 }

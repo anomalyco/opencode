@@ -6,7 +6,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import type { Info } from "@opencode/schema/tool"
 import { Tool } from "../src/tool"
-import { decode, definition, execute, mcpExecute } from "../src/tool/runtime"
+import { decode, definition, execute } from "../src/tool/runtime"
 import { noToolCalls } from "./lib/tool"
 
 const context = {
@@ -425,9 +425,12 @@ test("raw JSON schemas validate and decode tool input", async () => {
     description: "Raw tool",
     inputSchema: input,
   })
-  expect(await Effect.runPromise(execute(tool, { value: "ok", extra: true }, context))).toEqual({
+  // Fields the schema does not declare reach the tool, nested ones too.
+  expect(
+    await Effect.runPromise(execute(tool, { value: "ok", extra: true, nested: { count: 1, extra: 2 } }, context)),
+  ).toEqual({
     output: undefined,
-    content: [{ type: "text", text: '{"value":"ok"}' }],
+    content: [{ type: "text", text: '{"value":"ok","extra":true,"nested":{"count":1,"extra":2}}' }],
   })
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1 }, context)))).toEqual(
     new Tool.Error({
@@ -455,39 +458,31 @@ test("raw JSON schemas validate and decode tool input", async () => {
   )
 })
 
-test("MCP tools keep undeclared input fields while validating declared fields", async () => {
-  const input = {
-    type: "object",
-    properties: {
-      value: { type: "string" },
-      nested: {
-        type: "object",
-        properties: { count: { type: "integer" } },
-        additionalProperties: false,
-      },
-    },
-    required: ["value"],
-    additionalProperties: false,
-  }
+test("decoded tool input keeps undeclared fields alongside defaults and transforms", async () => {
   const tool: Info = {
-    name: "mcp",
-    description: "MCP tool",
-    input,
-    execute: mcpExecute((input) => Effect.succeed({ content: JSON.stringify(input) })),
+    name: "decoded",
+    description: "Decoded tool",
+    input: Schema.Struct({
+      format: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("markdown"))),
+      choices: Schema.Array(
+        Schema.Struct({
+          label: Schema.Finite.pipe(
+            Schema.decodeTo(Schema.String, {
+              decode: SchemaGetter.transform(String),
+              encode: SchemaGetter.transform(Number),
+            }),
+          ),
+        }),
+      ),
+    }),
+    execute: (input) => Effect.succeed({ content: JSON.stringify(input) }),
   }
 
-  expect(
-    await Effect.runPromise(execute(tool, { value: "ok", extra: true, nested: { count: 1, extra: 2 } }, context)),
-  ).toEqual({
-    output: undefined,
-    content: [{ type: "text", text: '{"value":"ok","extra":true,"nested":{"count":1,"extra":2}}' }],
+  expect(await Effect.runPromise(decode(tool, { choices: [{ label: 1, note: "x" }], extra: true }))).toEqual({
+    format: "markdown",
+    choices: [{ label: "1", note: "x" }],
+    extra: true,
   })
-  expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1, extra: true }, context)))).toEqual(
-    new Tool.Error({
-      message:
-        'Invalid arguments for tool "mcp":\n- value: Expected string\n\nArguments provided:\n{\n  "value": 1,\n  "extra": true\n}\n\nUpdate the arguments and call the tool again.',
-    }),
-  )
 })
 
 test("Code Mode input errors name the expected input", async () => {
@@ -502,8 +497,11 @@ test("Code Mode input errors name the expected input", async () => {
   expect((await failure(true)).message).toContain("\n\nExpected input: { command: string; workdir?: string }\n\n")
   // A direct call's tool definition already shows the model the schema.
   expect((await failure(false)).message).not.toContain("Expected input:")
-  // Unknown keys are still ignored, as in plain JavaScript.
-  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({ command: "ls" })
+  // Unknown keys reach the tool, as in plain JavaScript.
+  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({
+    command: "ls",
+    timeout: 5,
+  })
 })
 
 test("raw JSON schemas resolve draft-07 definitions", async () => {
