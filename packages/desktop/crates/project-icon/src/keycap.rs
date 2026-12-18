@@ -10,9 +10,9 @@ use crate::pixels::enc;
 use crate::styles::{RADIUS, lerp, round_box};
 
 /// What a tile holds at rest.
-pub(crate) enum Body {
+pub(crate) enum Body<'a> {
     /// A monogram's uppercase letter and an optional explicitly chosen non-gray avatar colour (`0..8`).
-    Letter(String, Option<usize>),
+    Letter(&'a str, Option<usize>),
     /// A full-bleed custom image (raster or vector) filling the rounded squircle.
     Full(El),
     /// A transparent logo mark centred at 75% of the tile.
@@ -65,7 +65,7 @@ fn dome_layer(size: f32, radius: f32, peak: Color) -> El {
 }
 
 /// A resting project tile (`Body::Letter`, `Body::Full`, or `Body::Mark`).
-pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
+pub(crate) fn tile(pal: &Palette, body: Body<'_>, size: f32) -> El {
     let radius = size * RADIUS;
     if pal.forced {
         let (fill, border, content) = match body {
@@ -322,6 +322,44 @@ pub(crate) fn unread_rgba(
         }
     }
     out
+}
+
+/// Uppercased monogram initial stored inline on the stack (zero heap allocation for `None`,
+/// ASCII, and Unicode `to_uppercase()` expansions up to 12 UTF-8 bytes), falling back to an owned
+/// `String` only if a future Unicode expansion exceeds 12 bytes.
+pub(crate) enum InitialLetter {
+    Inline([u8; 12], u8),
+    Owned(String),
+}
+
+impl InitialLetter {
+    pub(crate) fn from_opt(first: Option<char>) -> Self {
+        let c = first.unwrap_or('?');
+        let mut buf = [0u8; 12];
+        if c.is_ascii() {
+            buf[0] = c.to_ascii_uppercase() as u8;
+            return Self::Inline(buf, 1);
+        }
+        let mut len = 0;
+        for ch in c.to_uppercase() {
+            let n = ch.len_utf8();
+            if len + n > buf.len() {
+                return Self::Owned(c.to_uppercase().to_string());
+            }
+            len += ch.encode_utf8(&mut buf[len..]).len();
+        }
+        Self::Inline(buf, len as u8)
+    }
+
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Inline(buf, len) => {
+                std::str::from_utf8(&buf[..usize::from(*len).min(buf.len())]).unwrap_or("?")
+            }
+            Self::Owned(s) => s.as_str(),
+        }
+    }
 }
 
 /// Single-character ASCII monogram supported by the pre-baked `Style::Desktop` raster path.
