@@ -428,12 +428,12 @@ impl FilesHost for App {
         tabs
     }
 
-    fn file_tab_opening(&mut self, sid: &str, origin: crate::files::ops::OpenOrigin) {
-        // The Open file launcher's tree is Open file's: a pick there opens the file with its tree
-        // shut, as from anywhere else. Only the tree beside an open file keeps itself shown.
-        let from_launcher = self.session_open_file_tabs(sid).1.as_deref() == Some(data::OPEN_TAB_ID);
-        if origin == crate::files::ops::OpenOrigin::Elsewhere || from_launcher {
-            self.workspace_panes.panel_sidebar.files_tree_shown = false;
+    fn file_tab_opening(&mut self, _sid: &str, origin: crate::files::ops::OpenOrigin) {
+        // A pick from the tree (including the Open file launcher's locked tree) leaves the tree
+        // shown. Opening from the timeline or elsewhere never closes a tree the user opened, and
+        // leaves the default shut state alone.
+        if origin == crate::files::ops::OpenOrigin::Sidebar {
+            self.workspace_panes.panel_sidebar.files_tree_shown = true;
         }
     }
 
