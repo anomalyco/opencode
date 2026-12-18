@@ -1,20 +1,21 @@
 //! Full v1 + v2 theme variant resolver matching `packages/ui/src/theme/{resolve,v2/resolve}.ts`
 //! and the token list emitted by `packages/desktop/apps/desktop/tools/themes.ts`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::color::{
-    ContrastDir, Oklch, Rgb, Rgba, Shift, alpha_ramp_rgba, blend, clamp, contrast_ratio,
-    ensure_contrast, format_rgba_hex, generate_neutral_alpha_scale, generate_neutral_scale,
-    generate_scale, hue_distance, oklch_to_rgb_exact, parse_css_color, parse_hex_rgb,
+    ContrastDir, Oklch, Rgb, Rgba, Shift, alpha_ramp_rgba, clamp, contrast_ratio, ensure_contrast,
+    format_rgba_hex, hue_distance, oklch_to_rgb_exact, parse_css_color, parse_hex_rgb,
     parse_opaque_hex_rgb, rgb_to_oklch, shift,
 };
-
-use super::tokens::{V1_BRIDGE_REFS, V1_KEYS, V2_KEYS, V2_PREFIXES, V2_SEMANTICS_DARK, V2_SEMANTICS_LIGHT};
+use super::tokens::{
+    V1_BRIDGE_REFS, V1_KEYS, V2_AVATAR_DARK, V2_AVATAR_LIGHT, V2_KEYS, V2_PREFIXES,
+    V2_SEMANTICS_DARK, V2_SEMANTICS_LIGHT,
+};
+use super::v1::insert_v1;
 
 const GREY_STEPS: [u16; 13] = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200];
 const HUE_STEPS: [u16; 12] = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200];
-const WHITE: Rgb = [0xff, 0xff, 0xff];
 
 
 #[derive(Clone, Copy)]
@@ -292,152 +293,6 @@ fn put_rgb(map: &mut HashMap<String, String>, key: impl Into<String>, rgb: Rgb) 
     map.insert(key.into(), format_rgba_hex([rgb[0], rgb[1], rgb[2], 255]));
 }
 
-fn insert_v1(
-    tokens: &mut HashMap<String, String>,
-    colors: &PaletteColors,
-    overrides: &BTreeMap<String, String>,
-    dark: bool,
-) {
-    let neutral = generate_neutral_scale(colors.neutral, dark, colors.ink);
-    let primary = generate_scale(colors.primary, dark);
-    let accent = generate_scale(colors.accent, dark);
-    let success = generate_scale(colors.success, dark);
-    let warning = generate_scale(colors.warning, dark);
-    let error = generate_scale(colors.error, dark);
-    let info = generate_scale(colors.info, dark);
-    let interactive = generate_scale(colors.interactive, dark);
-    let amber = generate_scale(
-        shift(
-            colors.warning,
-            if dark { Shift::new(-0.058, 1.14, -16.0) } else { Shift::new(-0.082, 0.94, -22.0) },
-        ),
-        dark,
-    );
-    let diff_add = generate_scale(
-        colors.diff_add.unwrap_or_else(|| {
-            shift(
-                colors.success,
-                if dark { Shift::new(-0.18, 0.7, 0.0) } else { Shift::new(0.14, 0.55, 0.0) },
-            )
-        }),
-        dark,
-    );
-    let diff_delete = generate_scale(
-        colors.diff_delete.unwrap_or_else(|| {
-            shift(
-                colors.error,
-                if dark { Shift::new(-0.08, 0.82, 0.0) } else { Shift::new(0.08, 0.7, 0.0) },
-            )
-        }),
-        dark,
-    );
-    let neutral_alpha = generate_neutral_alpha_scale(&neutral, dark);
-    let content = |seed: Rgb, scale: &[Rgb; 12]| {
-        let value = if dark && rgb_to_oklch(seed).l > 0.84 {
-            shift(seed, Shift::new(0.0, 1.18, 0.0))
-        } else {
-            scale[10]
-        };
-        shift(value, if dark { Shift::new(0.034, 1.3, 0.0) } else { Shift::new(-0.024, 1.18, 0.0) })
-    };
-
-    put_rgb(tokens, "background-base", neutral[0]);
-    put_rgb(tokens, "background-weak", neutral[2]);
-    put_rgb(tokens, "background-strong", neutral[0]);
-    put_rgb(tokens, "background-stronger", if dark { neutral[1] } else { [0xfc, 0xfc, 0xfc] });
-    put_rgb(tokens, "surface-base", neutral_alpha[1]);
-    put_rgb(tokens, "surface-raised-base", neutral_alpha[0]);
-    put_rgb(tokens, "surface-raised-base-hover", neutral_alpha[1]);
-    put_rgb(tokens, "surface-raised-stronger-non-alpha", if dark { neutral[2] } else { WHITE });
-
-    let (text_base, text_weak, text_weaker, text_strong) = if colors.compact {
-        let ink = colors.ink.unwrap_or(colors.neutral);
-        let tint = rgb_to_oklch(ink);
-        let body = shift(
-            ink,
-            Shift::new(
-                if dark { (0.88 - tint.l).max(0.0) * 0.4 } else { -(tint.l - 0.18).max(0.0) * 0.24 },
-                if dark { 1.04 } else { 1.02 },
-                0.0,
-            ),
-        );
-        let weak = shift(body, Shift::new(if dark { -0.11 } else { 0.11 }, 0.9, 0.0));
-        let weaker = shift(
-            body,
-            Shift::new(if dark { -0.2 } else { 0.21 }, if dark { 0.78 } else { 0.72 }, 0.0),
-        );
-        let strong = if dark { blend(WHITE, body, 0.9) } else { shift(body, Shift::new(-0.07, 1.04, 0.0)) };
-        (body, weak, weaker, strong)
-    } else {
-        (neutral[10], neutral[8], neutral[7], neutral[11])
-    };
-    put_rgb(tokens, "text-base", text_base);
-    put_rgb(tokens, "text-weak", text_weak);
-    put_rgb(tokens, "text-weaker", text_weaker);
-    put_rgb(tokens, "text-strong", text_strong);
-    put_rgb(tokens, "text-diff-add-base", diff_add[10]);
-    put_rgb(tokens, "text-diff-delete-base", diff_delete[9]);
-    put_rgb(
-        tokens,
-        "icon-base",
-        if colors.compact && !dark { text_weak } else { neutral[if dark { 9 } else { 8 }] },
-    );
-    put_rgb(tokens, "icon-weak-base", neutral[if dark { 5 } else { 6 }]);
-    put_rgb(tokens, "icon-strong-base", neutral[11]);
-    put_rgb(tokens, "icon-interactive-base", interactive[8]);
-    put_rgb(tokens, "icon-warning-base", amber[if dark { 8 } else { 6 }]);
-
-    let mut put_str = |k: &str, v: &str| {
-        tokens.insert(k.to_owned(), v.to_owned());
-    };
-    put_str("syntax-comment", "var(--text-weak)");
-    put_str("syntax-regexp", "var(--text-base)");
-    put_str("syntax-operator", if dark { "var(--text-weak)" } else { "var(--text-base)" });
-    put_str("syntax-punctuation", if dark { "var(--text-weak)" } else { "var(--text-base)" });
-    put_str("syntax-variable", "var(--text-strong)");
-    put_str("syntax-object", "var(--text-strong)");
-    if colors.compact {
-        put_rgb(tokens, "syntax-string", content(colors.success, &success));
-        put_rgb(tokens, "syntax-keyword", content(colors.accent, &accent));
-        put_rgb(tokens, "syntax-primitive", content(colors.primary, &primary));
-        put_rgb(tokens, "syntax-property", content(colors.info, &info));
-        put_rgb(tokens, "syntax-type", content(colors.warning, &warning));
-        put_rgb(tokens, "syntax-constant", content(colors.accent, &accent));
-        put_rgb(tokens, "syntax-info", content(colors.info, &info));
-    } else {
-        put_str("syntax-string", if dark { "#00ceb9" } else { "#006656" });
-        put_str("syntax-keyword", "var(--text-weak)");
-        put_str("syntax-primitive", if dark { "#ffba92" } else { "#fb4804" });
-        put_str("syntax-property", if dark { "#ff9ae2" } else { "#ed6dc8" });
-        put_str("syntax-type", if dark { "#ecf58c" } else { "#596600" });
-        put_str("syntax-constant", if dark { "#93e9f6" } else { "#007b80" });
-        put_str("syntax-info", if dark { "#93e9f6" } else { "#0092a8" });
-    }
-    put_rgb(tokens, "syntax-success", success[10]);
-    put_rgb(tokens, "syntax-warning", amber[10]);
-    put_rgb(tokens, "syntax-critical", error[10]);
-    put_rgb(tokens, "syntax-diff-add", diff_add[10]);
-    put_rgb(tokens, "syntax-diff-delete", diff_delete[10]);
-
-    for (k, v) in overrides {
-        tokens.insert(k.clone(), v.clone());
-    }
-    if colors.compact && let Some(weak) = overrides.get("text-weak") && !overrides.contains_key("text-weaker") {
-        if let Some(rgb) = weak.starts_with('#').then(|| parse_hex_rgb(weak)).flatten() {
-            put_rgb(
-                tokens,
-                "text-weaker",
-                shift(rgb, Shift::new(if dark { -0.12 } else { 0.12 }, 0.75, 0.0)),
-            );
-        } else {
-            tokens.insert("text-weaker".to_owned(), weak.clone());
-        }
-    }
-    if !overrides.contains_key("text-stronger") && let Some(strong) = tokens.get("text-strong").cloned() {
-        tokens.insert("text-stronger".to_owned(), strong);
-    }
-}
-
 fn insert_v2(
     tokens: &mut HashMap<String, String>,
     colors: &PaletteColors,
@@ -455,18 +310,24 @@ fn insert_v2(
     for (step, rgb) in GREY_STEPS.into_iter().zip(grey) {
         put_rgb(tokens, format!("v2-grey-{step}"), rgb);
     }
+    let blue = generate_v2_hue_scale(colors.interactive, dark, anchors);
+    let yellow = generate_v2_hue_scale(colors.warning, dark, anchors);
+    let pink = generate_v2_hue_scale(
+        distinct_plan_seed(colors.info, colors.accent, colors.interactive),
+        dark,
+        anchors,
+    );
     let ramps = [
-        ("blue", colors.interactive),
-        ("green", colors.success),
-        ("yellow", colors.warning),
-        ("red", colors.error),
-        ("purple", colors.accent),
-        ("pink", distinct_plan_seed(colors.info, colors.accent, colors.interactive)),
-        ("orange", shift(colors.warning, Shift::new(-0.082, 0.94, -22.0))),
-        ("cyan", shift(colors.info, Shift::new(0.128, 1.12, -12.0))),
+        ("blue", blue),
+        ("green", generate_v2_hue_scale(colors.success, dark, anchors)),
+        ("yellow", yellow),
+        ("red", generate_v2_hue_scale(colors.error, dark, anchors)),
+        ("purple", generate_v2_hue_scale(colors.accent, dark, anchors)),
+        ("pink", pink),
+        ("orange", generate_v2_hue_scale(shift(colors.warning, Shift::new(-0.082, 0.94, -22.0)), dark, anchors)),
+        ("cyan", generate_v2_hue_scale(shift(colors.info, Shift::new(0.128, 1.12, -12.0)), dark, anchors)),
     ];
-    for (name, seed) in ramps {
-        let scale = generate_v2_hue_scale(seed, dark, anchors);
+    for (name, scale) in ramps {
         for (step, rgb) in HUE_STEPS.into_iter().zip(scale) {
             put_rgb(tokens, format!("v2-{name}-{step}"), rgb);
         }
@@ -474,6 +335,23 @@ fn insert_v2(
     for &(k, v) in if dark { V2_SEMANTICS_DARK } else { V2_SEMANTICS_LIGHT } {
         tokens.insert(k.to_owned(), v.to_owned());
     }
+    for &(k, v) in if dark { V2_AVATAR_DARK } else { V2_AVATAR_LIGHT } {
+        tokens.insert(k.to_owned(), v.to_owned());
+    }
+    // Dynamic v2 semantics (`themeDynamicSemantics` in `v2/resolve.ts`).
+    let mut put_alpha = |k: &str, rgb: Rgb, alpha: f64| {
+        let a = (clamp(alpha, 0.0, 1.0) * 255.0).round() as u8;
+        tokens.insert(k.to_owned(), format_rgba_hex([rgb[0], rgb[1], rgb[2], a]));
+    };
+    put_alpha("v2-overlay-simple-tab-active-scrim", grey[if dark { 10 } else { 1 }], 0.0);
+    put_alpha("v2-overlay-simple-tab-hover-scrim", grey[if dark { 8 } else { 3 }], 0.0);
+    put_alpha("v2-overlay-simple-tab-scrim", grey[if dark { 12 } else { 1 }], 0.0);
+    put_alpha("v2-agent-plan-border", pink[if dark { 3 } else { 7 }], 0.2);
+    put_alpha("v2-agent-plan-background", pink[5], if dark { 0.1 } else { 0.08 });
+    put_alpha("v2-agent-build-border", blue[if dark { 2 } else { 7 }], if dark { 0.2 } else { 0.14 });
+    put_alpha("v2-agent-build-background", blue[5], if dark { 0.1 } else { 0.08 });
+    put_alpha("v2-agent-explore-border", yellow[if dark { 2 } else { 7 }], 0.2);
+    put_alpha("v2-agent-explore-background", yellow[5], if dark { 0.1 } else { 0.08 });
 
     // Foreground (`v2/foreground.ts`).
     let (bg_base, bg_layer02, bg_contrast, bg_inverse) = if dark {
@@ -569,7 +447,7 @@ fn resolve_token(tokens: &HashMap<String, String>, start: &str) -> Option<Rgba> 
 }
 
 fn is_v2_base_key(key: &str) -> bool {
-    V2_KEYS.contains(&key) || V2_PREFIXES.iter().any(|p| key.starts_with(p))
+    key == "avatar-fg" || V2_KEYS.contains(&key) || V2_PREFIXES.iter().any(|p| key.starts_with(p))
 }
 
 fn normalize_v2_key(raw: &str) -> String {
@@ -617,7 +495,14 @@ pub(super) fn resolve_pairs(
                 tokens.insert(target, v.clone());
             }
         }
-        let mut out = Vec::with_capacity(V2_KEYS.len() + V1_KEYS.len());
+        let mut extras = BTreeSet::new();
+        for k in overrides.keys().chain(v2_overrides.keys()) {
+            let out_key = k.strip_prefix("v2-").unwrap_or(k.as_str());
+            if !V2_KEYS.contains(&out_key) && !V1_KEYS.contains(&out_key) {
+                extras.insert(out_key.to_owned());
+            }
+        }
+        let mut out = Vec::with_capacity(V2_KEYS.len() + V1_KEYS.len() + extras.len());
         for &k in V2_KEYS {
             let lookup = format!("v2-{k}");
             if let Some(rgba) = resolve_token(&tokens, &lookup) {
@@ -629,25 +514,50 @@ pub(super) fn resolve_pairs(
                 out.push((k.to_owned(), format_rgba_hex(rgba)));
             }
         }
+        for k in extras {
+            let v2_k = format!("v2-{k}");
+            let prefer_v2 = is_v2_base_key(&k)
+                || v2_overrides.contains_key(&v2_k)
+                || overrides.contains_key(&v2_k);
+            let rgba = if prefer_v2 {
+                resolve_token(&tokens, &v2_k).or_else(|| resolve_token(&tokens, &k))
+            } else {
+                resolve_token(&tokens, &k).or_else(|| resolve_token(&tokens, &v2_k))
+            };
+            if let Some(rgba) = rgba {
+                out.push((k, format_rgba_hex(rgba)));
+            }
+        }
         return out;
     }
 
     // Overrides-only variant (no `palette` or `seeds`).
-    let mut merged = BTreeMap::new();
+    let mut keys = BTreeSet::new();
     for (k, v) in overrides {
-        tokens.insert(k.clone(), v.clone());
-        merged.insert(k, v);
+        let out_key = k.strip_prefix("v2-").unwrap_or(k.as_str()).to_owned();
+        if is_v2_base_key(k.as_str()) {
+            let v2_k = format!("v2-{k}");
+            if v.trim() != format!("var(--{v2_k})") {
+                tokens.entry(v2_k).or_insert_with(|| v.clone());
+            }
+        }
+        tokens.insert(k, v);
+        keys.insert(out_key);
     }
     if let Some(map) = v2_overrides_raw {
         for (k, v) in map {
             let raw = k.strip_prefix("--").unwrap_or(k);
             let out_key = raw.strip_prefix("v2-").unwrap_or(raw).to_owned();
-            tokens.insert(raw.to_owned(), v.clone());
-            merged.insert(out_key, v.clone());
+            let canonical = format!("v2-{out_key}");
+            if !raw.starts_with("v2-") && v.trim() != format!("var(--{raw})") {
+                tokens.insert(raw.to_owned(), v.clone());
+            }
+            tokens.insert(canonical, v.clone());
+            keys.insert(out_key);
         }
     }
-    let mut out = Vec::with_capacity(merged.len());
-    for (k, _) in merged {
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
         let v2_k = format!("v2-{k}");
         let rgba = resolve_token(&tokens, &v2_k).or_else(|| resolve_token(&tokens, &k));
         if let Some(rgba) = rgba {

@@ -3,6 +3,7 @@
 mod color;
 mod resolve;
 mod tokens;
+mod v1;
 
 use opencode_ui::palette::{pal, token};
 use rune::Color;
