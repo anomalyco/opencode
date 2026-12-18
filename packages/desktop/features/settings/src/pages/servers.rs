@@ -21,6 +21,7 @@ use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Align, El, Tx, col, el, icon, row, rule, text};
 use rune_kit::ButtonVariant;
@@ -365,7 +366,7 @@ fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server:
         Kind::Http(http) => {
             let key = ServerConn::http_server(&http.url).map_or_else(|| ServerKey::new(&http.url), |c| c.key());
             let health = s.server_health(&key);
-            let open = s.popup().open_at(&format!("settings-server-menu-{}", http.url));
+            let open = with_prefixed_key("settings-server-menu-", &http.url, |k| s.popup().open_at(k));
             http_server_row_wrap(&server.key, http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
         }
         Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden),

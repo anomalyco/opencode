@@ -115,3 +115,28 @@ pub fn with_prefixed_key<R>(prefix: &str, suffix: &str, f: impl FnOnce(&str) -> 
 pub fn emit_prefixed_key(prefix: &str, body: &str, emit: &mut dyn FnMut(&str)) {
     with_prefixed_key(prefix, body, emit);
 }
+
+/// Formats `n` as unpadded ASCII decimal digits into the tail of `buf` and returns the written
+/// slice without heap allocation (lossless on both 32-bit `wasm32` and 64-bit targets).
+#[inline]
+pub fn format_u64(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap_or("0")
+}
+
+/// Formats `"{prefix}{n}"` using [`format_u64`] and [`with_prefixed_key`] (zero heap allocation
+/// whenever `prefix.len() + decimal_digits(n) <= 256`, falling back to a single `String` for
+/// longer prefixes) and passes the resulting `&str` to `f`.
+#[inline]
+pub fn with_u64_key<R>(prefix: &str, n: u64, f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; 20];
+    with_prefixed_key(prefix, format_u64(n, &mut buf), f)
+}

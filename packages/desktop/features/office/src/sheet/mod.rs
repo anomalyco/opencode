@@ -14,6 +14,7 @@ pub mod state;
 
 use office_protocol::{LAST_CELL, Range};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Color, Cursor, El, Family, LineCap, ScrollPos, Shape, TextStyle, Tx, canvas, col, el, memo, row, text};
 
 use super::OfficeHost;
@@ -59,7 +60,7 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
         labels.name.clone()
     };
     let grid_labels = Labels { name: active_name, ..labels.clone() };
-    let grid = build_grid(id, &grid_labels, p.v2.border_focus, &key);
+    let grid = build_grid(id, &snap, &grid_labels, p.v2.border_focus, &key);
     let interactive = input::keys::<H>(input::pointer::<H>(grid, id, &key), id, grid_labels);
     // When a workbook opened during a first-time office-engine download, the plugin's document.sheets
     // was empty at OpenAsync time; render the sheet tab strip here so every sheet is reachable.
@@ -100,10 +101,9 @@ pub fn view<H: OfficeHost + 'static>(p: &Pal, id: u64, labels: Labels) -> El {
     interactive
 }
 
-fn build_grid(id: u64, labels: &Labels, focus: Color, key: &str) -> El {
-    let snap = registry::snapshot(id).unwrap_or_default();
+fn build_grid(id: u64, snap: &Snapshot, labels: &Labels, focus: Color, key: &str) -> El {
     let layout = snap.layout.clone().unwrap_or_default();
-    let header_w = row_header_width(&snap);
+    let header_w = row_header_width(snap);
     let (content_w, content_h) = (layout.width as f32, layout.height as f32);
     let anchor = snap.selection.anchor;
     let range = cover_merges(snap.selection.range(), &layout.merges);
@@ -124,8 +124,8 @@ fn build_grid(id: u64, labels: &Labels, focus: Color, key: &str) -> El {
     // tracks they light change, and each header only when its own place or lighting does.
     let frame_key = snap.frame.as_ref().map_or(0, |f| std::sync::Arc::as_ptr(f).addr());
     content = content
-        .child(memo(format!("office-sheet-columns-{id}"), (frame_key, header_w.to_bits(), content_w.to_bits(), range[1], range[3]), || column_headers(&snap, header_w, content_w, range)))
-        .child(memo(format!("office-sheet-rows-{id}"), (frame_key, header_w.to_bits(), content_h.to_bits(), range[0], range[2]), || row_headers(&snap, header_w, content_h, range)));
+        .child(with_u64_key("office-sheet-columns-", id, |k| memo(k, (frame_key, header_w.to_bits(), content_w.to_bits(), range[1], range[3]), || column_headers(snap, header_w, content_w, range))))
+        .child(with_u64_key("office-sheet-rows-", id, |k| memo(k, (frame_key, header_w.to_bits(), content_h.to_bits(), range[0], range[2]), || row_headers(snap, header_w, content_h, range))));
     let mut grid = col()
         .key(key.to_owned())
         .role("grid")
@@ -139,10 +139,10 @@ fn build_grid(id: u64, labels: &Labels, focus: Color, key: &str) -> El {
         .cursor(Cursor::Cell)
         .scroll_xy()
         .on_scroll_offset(move |at: ScrollPos| registry::scrolled(id, at.offset, at.viewport, header_w, frozen));
-    if let Some(cell) = active_cell(&snap) {
+    if let Some(cell) = active_cell(snap) {
         grid = grid.active_descendant(cell);
     }
-    grid.child(content).child(reader(&snap, range)).child(ring(v.size, header_w + content_w.max(1.0), focus))
+    grid.child(content).child(reader(snap, range)).child(ring(v.size, header_w + content_w.max(1.0), focus))
 }
 
 /// The keyboard's ring, over the cells and headers as Desktop's overlay lies over its canvas
@@ -156,7 +156,7 @@ fn ring(size: [f32; 2], content_w: f32, focus: Color) -> El {
 /// The row headers fit the longest row number on show (`rowHeaderWidth`): at least 28.
 fn row_header_width(snap: &Snapshot) -> f32 {
     let last = snap.frame.as_ref().map_or(1, |f| track(f.grid.start_row, f.grid.row_indices.as_deref(), f.grid.row_offsets.len().saturating_sub(1)) + 1);
-    let digits = last.max(1).to_string().len() as f32;
+    let digits = (last.max(1).ilog10() + 1) as f32;
     (digits * 6.2 + 12.0).ceil().max(28.0)
 }
 
@@ -205,7 +205,7 @@ fn column_headers(snap: &Snapshot, header_w: f32, content_w: f32, range: Range) 
             let selected = index >= range[1] && index <= range[3];
             let (x, w) = (x0 + pair[0], pair[1] - pair[0]);
             paint = header_paint(paint, [x, 0.0, w, HEADER_H], selected, true, header_w..width);
-            labels.push(memo(format!("office-col-{index}"), (x.to_bits(), w.to_bits(), selected), || header_label(x, 0.0, w, HEADER_H, column_name(index), selected, true)));
+            labels.push(with_u64_key("office-col-", u64::from(index), |k| memo(k, (x.to_bits(), w.to_bits(), selected), || header_label(x, 0.0, w, HEADER_H, column_name(index), selected, true))));
         }
     }
     // `paintHeaders` draws the edge along the cells over every header.
@@ -227,7 +227,7 @@ fn row_headers(snap: &Snapshot, header_w: f32, content_h: f32, range: Range) -> 
             let selected = index >= range[0] && index <= range[2];
             let (y, h) = (y0 + pair[0], pair[1] - pair[0]);
             paint = header_paint(paint, [0.0, y, header_w, h], selected, false, 0.0..height);
-            labels.push(memo(format!("office-row-{index}"), (y.to_bits(), h.to_bits(), header_w.to_bits(), selected), || header_label(0.0, y, header_w, h, (index + 1).to_string(), selected, false)));
+            labels.push(with_u64_key("office-row-", u64::from(index), |k| memo(k, (y.to_bits(), h.to_bits(), header_w.to_bits(), selected), || header_label(0.0, y, header_w, h, (index + 1).to_string(), selected, false))));
         }
     }
     paint = paint.line([header_w, 0.0], [header_w, height], 1.0, LineCap::Butt, ink_edge());
@@ -373,13 +373,15 @@ fn reader(snap: &Snapshot, range: Range) -> El {
         // down rebuilds the row it reaches, not the block.
         let span = (r >= range[0] && r <= range[2]).then(|| (range[1].max(left), range[3].min(right)));
         let key = (std::rc::Rc::as_ptr(read).addr(), std::sync::Arc::as_ptr(&layout).addr(), r, span);
-        grid = grid.child(memo(format!("office-reader-row-{r}"), key, || {
-            let mut row = el().role("row").child(el().role("rowheader").label((r + 1).to_string()));
-            for c in &columns {
-                let text = read.texts.get((r - top) as usize).and_then(|t| t.get((*c - left) as usize)).cloned().unwrap_or_default();
-                row = row.child(el().key(cell_key([r, *c])).role("gridcell").label(text).focus_selected(contains(range, [r, *c])));
-            }
-            row
+        grid = grid.child(with_u64_key("office-reader-row-", u64::from(r), |k| {
+            memo(k, key, || {
+                let mut row = el().role("row").child(el().role("rowheader").label((r + 1).to_string()));
+                for c in &columns {
+                    let text = read.texts.get((r - top) as usize).and_then(|t| t.get((*c - left) as usize)).cloned().unwrap_or_default();
+                    row = row.child(el().key(cell_key([r, *c])).role("gridcell").label(text).focus_selected(contains(range, [r, *c])));
+                }
+                row
+            })
         }));
     }
     grid
