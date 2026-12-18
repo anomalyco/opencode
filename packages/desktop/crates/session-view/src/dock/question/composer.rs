@@ -8,7 +8,7 @@ use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col};
 
 use super::shared::{
     CustomInputSpec, build_custom_input, dock_fade, hover_option, max_dock_h, options_scroll,
-    press_option, set_modality, wrap_body_card,
+    press_option, wrap_body_card,
 };
 use super::composer_fold;
 use super::*;
@@ -28,8 +28,9 @@ fn answer_label() -> &'static str {
     opencode_i18n::t!("ui.question.custom.placeholder")
 }
 
-fn active_option<S: DockHost>(
-    s: &S,
+#[inline(never)]
+fn active_option_ops(
+    s: &dyn ops::DockOps,
     f: &Form,
     tab: usize,
     n: usize,
@@ -38,9 +39,10 @@ fn active_option<S: DockHost>(
     if n == 0 || editing_here {
         return None;
     }
-    match s.dock().state.for_form(&f.id) {
+    let d = s.dock();
+    match d.state.for_form(&f.id) {
         Some(a) => a.active_option.filter(|&i| i < n),
-        None => Some(resting_option(s, f, tab).min(n - 1)),
+        None => Some(resting_option_dock(d, f, tab).min(n - 1)),
     }
 }
 
@@ -55,7 +57,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
         max_dock_h(s),
         !busy(s, f),
     );
-    let active = active_option(s, f, tab, n, editing_here);
+    let active = active_option_ops(s, f, tab, n, editing_here);
     let header_tint = composer_fold::header_tint(s, &f.id, live);
 
     let text_of = field_prompt(field);
@@ -96,7 +98,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
             },
             &|answers| {
                 let b = std::rc::Rc::clone(&bound);
-                answers.on_key(move |s: &mut S, ev, tx| key_for(s, &b, ev, tx))
+                answers.on_key(move |s: &mut S, ev, tx| key_for_ops(s, &b, ev, tx))
             },
             &|row_el, i| {
                 let b_hover = std::rc::Rc::clone(&bound);
@@ -239,7 +241,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
                 s.composer_edit_mut().focused = false;
                 activate_kept_draft(s, &f, tab);
                 if !editing(s, &f, tab) {
-                    focus_field_end(s, &f, tab);
+                    focus_field_end_ops(s, &f, tab);
                 }
                 tx.focus("q-input", false);
             });
@@ -248,38 +250,46 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
 }
 
 /// Composer question dock keys (`listKeys` + `nav`, `packages/app/src/session/requests/session-question-dock-classic.tsx:346-465,524-530`, `opencode#67989`, `opencode#68047`).
+#[inline]
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    key_ops(s, ev, tx)
+}
+
+#[inline(never)]
+fn key_ops(s: &mut dyn ops::DockOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(bound) = s.dock().rendered_for(DockKind::Question) else { return false };
-    key_for(s, &bound, ev, tx)
+    key_for_ops(s, &bound, ev, tx)
 }
 
-fn key_for<S: DockHost>(s: &mut S, bound: &BoundRequest, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(f) = asking_for(s, bound) else { return false };
-    key_with(s, f, ev, tx)
+#[inline(never)]
+fn key_for_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(f) = asking_for_ops(s, bound) else { return false };
+    key_with_ops(s, f, ev, tx)
 }
 
-fn key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let (tab, _) = place(s, &f);
-    let editing_here = editing(s, &f, tab) || tx.focused() == Some("q-input");
+#[inline(never)]
+fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let (tab, _) = place_dock(s.dock(), &f);
+    let editing_here = editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) || tx.focused() == Some("q-input");
     if !editing_here && !focus_in_dock(tx.focused()) {
         return false;
     }
-    if busy(s, &f) {
+    if s.dock_busy(&f.id) {
         return is_busy_key(ev, tx);
     }
     if ev.key == Key::Escape {
         if editing_here {
-            leave_composer_field(s, &f, tab, tx);
+            leave_composer_field_ops(s, &f, tab, tx);
         } else {
             step(
-                &mut dock(s, &f).state,
+                &mut ensure_dock_mut(s.dock_mut(), &f).state,
                 Event::Modality(InputModality::Keyboard),
             );
-            dismiss(s, &f, tx);
+            ops::question_dismiss(s, &f, tx);
         }
         return true;
     }
-    if step_back_or_advance(s, &f, tab, ev, true, enter_answer::<S>, tx) {
+    if ops::question_step_back_or_advance(s, &f, tab, ev, true, enter_answer_ops, tx) {
         return true;
     }
     if s.dock().is_minimized(&f.id)
@@ -293,38 +303,44 @@ fn key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
     let field = &f.fields[tab];
     let (n, allow_custom) = (row_count(field), has_custom(field));
-    let active = active_option(s, &f, tab, n, false);
-    match classify_option_key(
-        ev,
-        tx.focused(),
-        tx.key_repeat(),
-        n,
-        allow_custom,
-        active,
-        &|| has_typed_text(s, &f, tab, true),
-    ) {
+    let active = active_option_ops(s, &f, tab, n, false);
+    let action = {
+        let ro: &dyn ops::DockOps = s;
+        classify_option_key(
+            ev,
+            tx.focused(),
+            tx.key_repeat(),
+            n,
+            allow_custom,
+            active,
+            &|| has_typed_text_dock(ro.dock(), &f, tab, true),
+        )
+    };
+    match action {
         OptionKeyAction::Pass => false,
         OptionKeyAction::Consume => true,
         OptionKeyAction::JumpToField => {
             s.dock().note_interacted(&f.id);
-            jump_to_field(s, &f, tab, tx);
+            jump_to_field_ops(s, &f, tab, tx);
             true
         }
         OptionKeyAction::Highlight(to) => {
             s.dock().note_interacted(&f.id);
-            highlight_option(s, &f, tab, to, true, tx);
+            highlight_option_ops(s, &f, tab, to, true, tx);
             true
         }
         OptionKeyAction::Submit => {
-            try_submit_key(s, &f, tx, |s, f, tx| enter_answer(s, f, tab, tx));
+            if ops::question_begin_submit_key(s, &f, tx) {
+                enter_answer_ops(s, &f, tab, tx);
+            }
             true
         }
         OptionKeyAction::TypeIntoCustom => {
             let (k, multi) = (f.key(tab), f.multi(tab));
-            let d = dock(s, &f);
+            let d = ensure_dock_mut(s.dock_mut(), &f);
             step(&mut d.state, Event::Modality(InputModality::Keyboard));
             mark_custom_active(d, &k, multi);
-            let edit = focus_field_end(s, &f, tab);
+            let edit = focus_field_end_ops(s, &f, tab);
             edit.key(ev, None);
             edit.mark_edited();
             tx.focus("q-input", false);
@@ -335,8 +351,8 @@ fn key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool
                 return true;
             }
             s.dock().note_interacted(&f.id);
-            select(s, &f, tab, i);
-            let d = dock(s, &f);
+            ops::question_select(s, &f, tab, i);
+            let d = ensure_dock_mut(s.dock_mut(), &f);
             d.focus = i;
             step(
                 &mut d.state,
@@ -346,7 +362,7 @@ fn key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool
                 },
             );
             if is_digit && !f.multi(tab) {
-                next(s, &f, tx)
+                ops::question_next(s, &f, tx)
             } else {
                 reveal_option(&f.id, tab, i, tx)
             }
@@ -355,16 +371,18 @@ fn key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
 }
 
-fn focus_field_end<'a, S: DockHost>(s: &'a mut S, f: &Form, tab: usize) -> &'a mut TextEdit {
-    enter_field(s, f, tab);
+#[inline(never)]
+fn focus_field_end_ops<'a>(s: &'a mut dyn ops::DockOps, f: &Form, tab: usize) -> &'a mut TextEdit {
+    ops::question_enter_field(s, f, tab);
     let edit = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
     let end = edit.text.len();
     edit.set_selection(end, end);
     edit
 }
 
-fn highlight_option<S: DockHost>(
-    s: &mut S,
+#[inline(never)]
+fn highlight_option_ops(
+    s: &mut dyn ops::DockOps,
     f: &Form,
     tab: usize,
     i: usize,
@@ -374,7 +392,7 @@ fn highlight_option<S: DockHost>(
     if instant {
         tx.instant();
     }
-    let d = dock(s, f);
+    let d = ensure_dock_mut(s.dock_mut(), f);
     d.focus = i;
     step(
         &mut d.state,
@@ -386,69 +404,88 @@ fn highlight_option<S: DockHost>(
     reveal_option(&f.id, tab, i, tx);
 }
 
-fn jump_to_field<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
-    activate_kept_draft(s, f, tab);
-    set_modality(s, f, InputModality::Keyboard);
-    focus_field_end(s, f, tab);
+#[inline(never)]
+fn jump_to_field_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut Tx) {
+    ops::question_activate_kept_draft(s, f, tab);
+    s.set_question_modality(f, InputModality::Keyboard);
+    focus_field_end_ops(s, f, tab);
     tx.focus("q-input", false);
 }
 
 /// Escapes `q-input` back to listbox/Dismiss while keeping draft (`packages/app/src/session/requests/session-question-dock-classic.tsx:891-900`).
-fn leave_composer_field<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
-    blur_typing(s, f, tab);
+#[inline(never)]
+fn leave_composer_field_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut Tx) {
+    blur_typing_in(s.dock_mut(), f, tab);
     let n = row_count(&f.fields[tab]);
     if n == 0 {
-        set_modality(s, f, InputModality::Keyboard);
+        s.set_question_modality(f, InputModality::Keyboard);
         tx.focus("q-dismiss", true);
     } else {
-        let rest = land_composer_resting(s, f, tab, n);
-        set_modality(s, f, InputModality::Keyboard);
+        let rest = ops::question_land_composer_resting(s, f, tab, n);
+        s.set_question_modality(f, InputModality::Keyboard);
         reveal_option(&f.id, tab, rest, tx);
     }
 }
 
-fn enter_answer<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
-    let has_typed = s.dock().custom_on(&f.key(tab)) && has_typed_text(s, f, tab, true);
-    let editing_here = editing(s, f, tab) || tx.focused() == Some("q-input");
+#[inline(never)]
+fn enter_answer_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut Tx) {
+    let has_typed = s.dock().custom_on(&f.key(tab)) && has_typed_text_dock(s.dock(), f, tab, true);
+    let editing_here = editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) || tx.focused() == Some("q-input");
     let in_list = tx
         .focused()
         .is_some_and(|k| k.starts_with("q-options-") || k.starts_with("q-opt-"))
         || (tx.focused().is_none() && !has_typed);
     if in_list
-        && let Some(i) = active_option(s, f, tab, row_count(&f.fields[tab]), editing_here)
+        && let Some(i) = active_option_ops(s, f, tab, row_count(&f.fields[tab]), editing_here)
         && !f.multi(tab)
     {
-        select(s, f, tab, i);
+        ops::question_select(s, f, tab, i);
     }
-    next(s, f, tx);
+    ops::question_next(s, f, tx);
 }
 
 /// Composer focus landing on arrival/tab switch (`session-question-dock-classic.tsx:274-284,337-343,392`).
+#[inline]
 pub(super) fn land<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
+    land_ops(s, f, tab, tx);
+}
+
+#[inline(never)]
+pub(super) fn land_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut Tx) {
     let n = row_count(&f.fields[tab]);
     if has_custom(&f.fields[tab])
-        && (n == 0 || (s.dock().custom_on(&f.key(tab)) && has_typed_text(s, f, tab, false)))
+        && (n == 0 || (s.dock().custom_on(&f.key(tab)) && has_typed_text_dock(s.dock(), f, tab, false)))
     {
-        step(&mut dock(s, f).state, Event::ActiveOption(None));
-        enter_field(s, f, tab);
+        step(&mut ensure_dock_mut(s.dock_mut(), f).state, Event::ActiveOption(None));
+        ops::question_enter_field(s, f, tab);
         tx.focus_when_shown("q-input", false);
     } else if n > 0 {
-        let rest = land_composer_resting(s, f, tab, n);
+        let rest = ops::question_land_composer_resting(s, f, tab, n);
         reveal_option(&f.id, tab, rest, tx);
     }
 }
 
-/// Composer custom-field keys (`session-question-dock-classic.tsx:880-942`).
+fn advance_next(s: &mut dyn ops::DockOps, f: &Form, _tab: usize, tx: &mut Tx) {
+    ops::question_next(s, f, tx);
+}
+
+#[inline]
 fn typed_key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let (tab, _) = place(s, &f);
-    if busy(s, &f) {
+    typed_key_with_ops(s, f, ev, tx)
+}
+
+/// Composer custom-field keys (`session-question-dock-classic.tsx:880-942`).
+#[inline(never)]
+fn typed_key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let (tab, _) = place_dock(s.dock(), &f);
+    if s.dock_busy(&f.id) {
         return is_busy_key(ev, tx);
     }
     if ev.key == Key::Escape {
-        leave_composer_field(s, &f, tab, tx);
+        leave_composer_field_ops(s, &f, tab, tx);
         return true;
     }
-    if step_back_or_advance(s, &f, tab, ev, true, |s, f, _, tx| next(s, f, tx), tx) {
+    if ops::question_step_back_or_advance(s, &f, tab, ev, true, advance_next, tx) {
         return true;
     }
     if ev.mods.cmd || ev.mods.ctrl {
@@ -463,12 +500,12 @@ fn typed_key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -
             .is_none_or(|t| !t.is_composing() && t.anchor == t.focus);
         if collapsed && tx.input_at_visual_edge("q-input", true) == Some(true) {
             s.dock().note_interacted(&f.id);
-            stop_typing(s, &f, tab);
-            highlight_option(s, &f, tab, n - 1, false, tx);
+            stop_typing_in(s.dock_mut(), &f, tab);
+            highlight_option_ops(s, &f, tab, n - 1, false, tx);
             return true;
         }
     }
-    handle_typed_enter(s, &f, tab, ev, tx)
+    ops::question_handle_typed_enter(s, &f, tab, ev, tx)
 }
 
 fn reveal_option(form_id: &str, tab: usize, i: usize, tx: &mut Tx) {
