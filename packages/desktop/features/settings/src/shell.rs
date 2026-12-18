@@ -78,6 +78,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, (width, heigh
                 .focusable(true)
                 .tab_index(-1)
                 .no_focus_ring()
+                .scroll_margin(16.0)
                 .w_full()
                 .grow(1.0)
                 .shrink()
@@ -323,7 +324,7 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
         list = list.child(items);
     }
     let groups = opencode_ui::scroller::scroller("settings-nav-groups")
-        .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)), list);
+        .build::<H>(p, col().w_full().shrink().min_h(0.0).scroll_fade(rune::ScrollFade::feather(24.0)).scroll_margin(24.0), list);
     nav.child(col().key("settings-nav-room").w_full().max_h(room).child(groups))
 }
 

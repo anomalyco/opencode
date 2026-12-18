@@ -110,7 +110,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // panel keeps its place: scroll thumbs can run past the sidebar's end inside the aside's clip.
     // Snap springs and live resize to whole device pixels so docked tabs stay on `PaintKeep::shift`.
     let aside_spring = if sw { Spring::NONE } else if switching { GLIDE } else { SIDEBAR_SPRING };
-    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(aside_spring).motion_snaps();
+    let aside = el().key("sidebar").role("navigation").label_static(t!("rune.a11y.sidebar")).h_full().mr(-GAP_ROOM).motion(aside_spring).motion_snaps();
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
         lv.dock.cancel();

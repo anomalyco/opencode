@@ -134,6 +134,13 @@ pub(crate) fn build_rail<S: 'static>(
     );
     let scroll_target = [root_key, "/scroll-scroll-area/scroll"].concat();
     let drag_target = scroll_target.clone();
+    let files = doc.files();
+    let focus_file = doc.only().and_then(|i| files.get(i)).or_else(|| files.first().filter(|_| files.len() == 1));
+    let base_label = opencode_i18n::t!("rune.diff.label");
+    let rail_label = match focus_file.map(|f| f.path()).filter(|path| !path.is_empty()) {
+        Some(path) => format!("{base_label}: {path}"),
+        None => base_label.to_owned(),
+    };
     let track = col()
         .key(rail_key)
         .w(RAIL_W)
@@ -143,7 +150,7 @@ pub(crate) fn build_rail<S: 'static>(
         .fill(p.code_bg)
         .border_sides([0.0, 0.0, 0.0, 0.5], p.border_muted)
         .role("navigation")
-        .label(opencode_i18n::t!("rune.diff.label").to_owned())
+        .label(rail_label)
         .wheel_scrolls(scroll_target)
         .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
             let doc = (gm_layout)(s);

@@ -138,6 +138,7 @@ pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     (
         super::shell_region_stamp(p),
+        crate::speech::listening(s),
         (crate::start_location::no_project(s), s.settings.start_in, crate::start_location::server_directory(s)),
         (super::project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
@@ -154,17 +155,28 @@ pub(crate) fn connection_required(s: &App) -> bool {
         || (s.live() && crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty())
 }
 
+fn home_heading() -> El {
+    el().key("home-heading")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h(1.0)
+        .role("heading")
+        .level(1)
+        .label_static(t!("home.title"))
+}
+
 pub(super) fn connection(s: &App, p: &Pal) -> El {
     if !connection_required(s) {
         return el();
     }
-    if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {
-        return no_servers_connected_home(p);
-    }
-    if servers::grouped(s) {
-        return col().w_full().grow(1.0).center().child(col().w_full().max_w(460.0).child(servers::groups(s, p, false, 460.0)));
-    }
-    no_server_home(s, p)
+    let body = if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {
+        no_servers_connected_home(p)
+    } else if servers::grouped(s) {
+        col().w_full().grow(1.0).center().child(col().w_full().max_w(460.0).child(servers::groups(s, p, false, 460.0)))
+    } else {
+        no_server_home(s, p)
+    };
+    body.children(crate::speech::listening(s).then(home_heading))
 }
 
 /// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
@@ -212,8 +224,9 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         .focusable(true)
         .tab_index(-1)
         .role("region")
-        .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
+        .label_static(t!("home.title"))
         .no_focus_ring()
+        .scroll_margin(16.0)
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             list::on_home_wheel(s, tx);
             false
@@ -227,7 +240,7 @@ pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32;
         .bar(session_view::scroller::Bar::Styled(bar))
         .build::<App>(p, viewport, col().key("home-content").w_full().items_center().child(grid))
         .grow(1.0);
-    let mut page = col().key("home-page").grow(1.0).w_full().h_full();
+    let mut page = col().key("home-page").grow(1.0).w_full().h_full().children(crate::speech::listening(s).then(home_heading));
     if tier == Tier::Narrow {
         // `relative z-40 -mb-3 shrink-0 px-3 pt-3`.
         // Stacks over the Home scroller only, not over the shell's drawer scrim.
@@ -280,7 +293,9 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // While the pointer is on the list its order holds, so no row moves under it (`list.rs`).
     // Every row stays a Tab stop of its own (matching Desktop's row buttons), while unmodified
     // `Up`/`Down`/`Home`/`End` also move scoped focus within `"groups"` after row prefetch runs.
-    let mut list = col().key("groups").role("list").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
+    let has_items = groups.iter().any(|g| !g.rows.is_empty() || !g.folds.is_empty());
+    let mut list = col().key("groups").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
+    if has_items { list = list.role("list"); }
     if count > 0 { list = list.pt(tier.pick(4.0, 12.0)).pb(64.0); }
     // Headers and rows are siblings, as Desktop's are, so a stuck header stays until the next
     // one, drawn over it, takes its place; its title fades out as that one comes up
@@ -289,7 +304,11 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let mut row_of = |ses: &SessionInfo, mb: f32| {
         let index = row_idx;
         row_idx += 1;
-        row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb)
+        col()
+            .key(format!("li-{}", ses.id))
+            .role("listitem")
+            .w_full()
+            .child(row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb))
     };
     let (mut first_stop, mut last_stop): (Option<String>, Option<String>) = (None, None);
     let mut note_stop = |key: String| {
@@ -332,7 +351,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             } else {
                 vec![]
             };
-            list = list.child(fold::view(p, title, f, open, folded, tier).mb(1.0));
+            list = list.child(fold::view(p, title, f, open, folded, tier).role("listitem").mb(1.0));
         }
         if n + 1 < count {
             list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
