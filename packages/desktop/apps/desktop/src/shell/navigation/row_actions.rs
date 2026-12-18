@@ -1,7 +1,7 @@
 //! Inline row action buttons and session context menu for New navigation rows
 //! (`packages/app/src/shell/navigation/row-actions.tsx`, `opencode#67793`).
 
-use opencode_feature_settings::new_navigation::RowAction;
+use opencode_feature_settings::new_navigation::{HideAction, RowAction};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -204,6 +204,10 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                         let target = Target::on(&srv, &id, Spot::Row);
                         let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
                         crate::session_menu::run(s, &target, cmd, tx);
+                    }
+                    RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {
+                        let picked = format!("hide:{}", s.settings.new_navigation.hide_action.name());
+                        apply_hide(s, &srv, &id, activity, &picked, tx);
                     }
                     RowAction::HideUntilReply => {
                         let (srv, id) = (srv.clone(), id.clone());

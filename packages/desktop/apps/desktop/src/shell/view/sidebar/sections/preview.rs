@@ -70,6 +70,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
             let bare = |u: &str| bare(items, u, drop.as_ref());
             for u in uids.iter().filter(|u| *u != lead) {
                 if let Some(tab) = s.tab(u) {
+                    let pos = before.tab(u);
                     let card = super::row::preview_tab(s, p, tab, &nav_order, show_hints, false, None, bare(u));
                     cards.push(
                         el().key(format!("sec-preview-tab-{u}"))
@@ -198,7 +199,6 @@ fn section_card(
         _ => None,
     })?;
     let section = &found;
-    let group = model::is_group(id);
     let shown = sec::shown(s);
     let tab_indices: Vec<usize> = section
         .members

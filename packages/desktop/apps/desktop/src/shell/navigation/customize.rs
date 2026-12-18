@@ -2,7 +2,7 @@
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then Group by,
 //! Show on row and Actions (sorted by Manual, its own Group by).
 
-use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
+use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -87,11 +87,25 @@ fn row_menu(s: &App) -> Menu {
         .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()))
 }
 
-/// Actions: the row's hover buttons, toggles that stay open.
+/// Actions: the row's hover buttons, toggles that stay open. Hide picks what its button does:
+/// off, always one choice, or ask each time.
 fn actions_menu(s: &App) -> Menu {
     let nav = &s.settings.new_navigation;
     RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
-        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)).keep_open())
+        let on = nav.row_actions.contains(&a);
+        if a != RowAction::HideUntilReply {
+            return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());
+        }
+        let pick = |h: HideAction| Item::new(format!("navv:hide:{}", h.name()), h.label()).radio(on && nav.hide_action == h).keep_open();
+        let hide = Menu::new(a.label())
+            .min_width(160.0)
+            .item(Item::new("navv:hide:off", t!("rune.navigation.hide.off")).radio(!on).keep_open())
+            .separator()
+            .items(HideAction::ALL.into_iter().filter(|&h| h != HideAction::Ask).map(pick))
+            .separator()
+            .item(pick(HideAction::Ask));
+        let value = if on { nav.hide_action.label() } else { t!("rune.navigation.hide.off") };
+        m.submenu_value("navv:hideAction", a.label(), value, hide)
     })
 }
 
@@ -142,6 +156,18 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     if let Some(v) = rest.strip_prefix("groupBy:") {
         let next = GroupBy::parse(Some(v));
         s.change_settings(|x| x.new_navigation.group_by = next);
+        return;
+    }
+    if let Some(v) = rest.strip_prefix("hide:") {
+        let off = v == "off";
+        let next = HideAction::parse(Some(v));
+        s.change_settings(|x| {
+            let nav = &mut x.new_navigation;
+            nav.row_actions = toggle_row_action(&nav.row_actions, RowAction::HideUntilReply, !off);
+            if !off {
+                nav.hide_action = next;
+            }
+        });
         return;
     }
     if let Some(action) = rest.strip_prefix("action:").and_then(RowAction::parse) {

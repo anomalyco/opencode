@@ -69,6 +69,19 @@ named_enum! {
     } optional
 }
 
+named_enum! {
+    /// What the Hide quick action does: ask each time, or always the one picked (`hide:<name>`).
+    HideAction {
+        Ask => "ask", "rune.navigation.hide.ask",
+        Hour => "1h", "rune.navigation.hide.1h",
+        FourHours => "4h", "rune.navigation.hide.4h",
+        Day => "1d", "rune.navigation.hide.1d",
+        Week => "1w", "rune.navigation.hide.1w",
+        Reply => "reply", "rune.navigation.hide.reply",
+        Forever => "forever", "rune.navigation.hide.forever",
+    } default Ask
+}
+
 /// A saved row action: Archive, since replaced by Hide, becomes Hide.
 fn saved_row_action(name: &str) -> Option<RowAction> {
     if name == "archive" { Some(RowAction::HideUntilReply) } else { RowAction::parse(name) }
@@ -107,6 +120,7 @@ pub struct NavigationSettings {
     /// Each row's first line shows how long ago the session last changed.
     pub show_time: bool,
     pub row_actions: Vec<RowAction>,
+    pub hide_action: HideAction,
     /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
     pub subagents: bool,
     /// Archived sessions and the running shelf are always off: the menu doesn't offer them.
@@ -128,6 +142,7 @@ impl Default for NavigationSettings {
             show_server: false,
             show_time: false,
             row_actions: Vec::new(),
+            hide_action: HideAction::Ask,
             subagents: false,
             archived: false,
             running_at_bottom: false,
@@ -196,6 +211,7 @@ impl NavigationSettings {
             "showServer": self.show_server,
             "showTime": self.show_time,
             "rowActions": actions,
+            "hideAction": self.hide_action.name(),
             "subagents": self.subagents,
         });
         if let Some(layout) = &self.row_layout {
@@ -228,6 +244,7 @@ impl NavigationSettings {
             show_time: v["showTime"].as_bool().unwrap_or(d.show_time),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
+            hide_action: HideAction::parse(v["hideAction"].as_str()),
             subagents: false,
             archived: false,
             running_at_bottom: false,
