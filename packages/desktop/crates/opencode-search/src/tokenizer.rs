@@ -179,13 +179,11 @@ where
     ControlFlow::Continue(())
 }
 
+type Emit<'a> = dyn FnMut(&str, Range<usize>, bool) -> ControlFlow<()> + 'a;
+
 #[cold]
 #[inline(never)]
-fn tokenize_unicode_cold(
-    text: &str,
-    mode: Mode,
-    emit: &mut dyn FnMut(&str, Range<usize>, bool) -> ControlFlow<()>,
-) -> ControlFlow<()> {
+fn tokenize_unicode_cold(text: &str, mode: Mode, emit: &mut Emit<'_>) -> ControlFlow<()> {
     let bytes = text.as_bytes();
     let mut scratch = String::new();
     // One run buffer for the whole text, cleared per non-ASCII-bounded run.
@@ -297,10 +295,12 @@ pub fn try_tokenize_borrowed(
 /// must copy it.
 #[inline]
 pub fn tokenize_borrowed(text: &str, mode: Mode, mut emit: impl FnMut(&str, Range<usize>, bool)) {
-    let _ = try_tokenize_borrowed(text, mode, |value, bytes, colocated| {
+    match try_tokenize_borrowed(text, mode, |value, bytes, colocated| {
         emit(value, bytes, colocated);
         ControlFlow::Continue(())
-    });
+    }) {
+        ControlFlow::Continue(()) | ControlFlow::Break(()) => {}
+    }
 }
 
 pub fn tokenize(text: &str, mode: Mode, mut emit: impl FnMut(Token)) {

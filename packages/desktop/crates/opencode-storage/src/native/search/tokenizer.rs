@@ -45,7 +45,7 @@ unsafe extern "C" fn tokens(_: *mut ffi::Fts5Tokenizer, ctx: *mut c_void, flags:
     std::panic::catch_unwind(|| {
         let mode = if flags & ffi::FTS5_TOKENIZE_DOCUMENT != 0 { Mode::Document } else { Mode::Query };
         let mut rc = ffi::SQLITE_OK;
-        let _ = try_tokenize_borrowed(text, mode, |token, range, colocated| {
+        if try_tokenize_borrowed(text, mode, |token, range, colocated| {
             let Ok(len) = c_int::try_from(token.len()) else {
                 rc = ffi::SQLITE_TOOBIG;
                 return ControlFlow::Break(());
@@ -54,7 +54,11 @@ unsafe extern "C" fn tokens(_: *mut ffi::Fts5Tokenizer, ctx: *mut c_void, flags:
             // SAFETY: `emit` and `ctx` are FTS5's valid synchronous callback and context; `token` holds `len` valid UTF-8 bytes for this synchronous call and `range` are valid byte offsets within the `n`-byte input.
             rc = unsafe { emit(ctx, colocated, token.as_ptr().cast(), len, range.start as c_int, range.end as c_int) };
             if rc == ffi::SQLITE_OK { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
-        });
+        })
+        .is_break()
+        {
+            debug_assert_ne!(rc, ffi::SQLITE_OK);
+        }
         rc
     }).unwrap_or(ffi::SQLITE_ERROR)
 }
