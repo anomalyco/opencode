@@ -97,11 +97,15 @@ pub(super) fn first_history_id(host: &dyn SuggestionsHost, query: &str) -> Optio
 }
 
 /// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`, without
-/// allocating `hay.to_lowercase()` except when contextual Greek final sigma (`Σ` -> `ς`/`σ`) can
-/// affect a non-ASCII query.
+/// allocating `hay.to_lowercase()` except for long-query/haystack Two-Way fallback or when
+/// contextual Greek final sigma (`Σ` -> `ς`/`σ`) can affect a non-ASCII query.
 fn contains_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
+    }
+    // Avoid quadratic `O(n * m)` worst-case scans by delegating long queries to `str::contains` (Two-Way).
+    if needle_lower.len() > 32 && hay.len() > 128 {
+        return hay.to_lowercase().contains(needle_lower);
     }
     let nb = needle_lower.as_bytes();
     let ascii_needle = needle_lower.is_ascii();

@@ -520,9 +520,11 @@ fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchAr
         .collect()
 }
 
+pub(super) type ProjectionMatches = (Rc<[Item]>, Option<Rc<[usize]>>);
+
 /// Returns the shared command projection and, when `query` is non-empty, its cached ranked match
 /// indices (`None` means every entry in `list` matches in order).
-pub(super) fn resolve_matches(host: &dyn SlashHost, query: &str) -> Option<(Rc<[Item]>, Option<Rc<[usize]>>)> {
+pub(super) fn resolve_matches(host: &dyn SlashHost, query: &str) -> Option<ProjectionMatches> {
     ensure_projection(host);
     let mut cache = host.slash().projection.borrow_mut();
     let proj = cache.as_mut()?;
