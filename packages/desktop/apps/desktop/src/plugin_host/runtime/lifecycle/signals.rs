@@ -1,11 +1,12 @@
 //! Host-to-VM signal firing and per-VM event/process/watcher/WebSocket/media dispatch for
 //! [`super::poll`].
 
+use opencode_plugin_runtime::machines::LiveVm;
 use rune::Tx;
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Data, JsVal, Script};
 
-use super::super::{plugin, poll_state};
+use super::super::{engine, plugin, poll_state};
 use crate::App;
 use crate::plugin_host::{cx, services};
 use crate::shell::perf::spans;
@@ -64,6 +65,7 @@ fn fire_with_args(
 ) -> bool {
     let p = &app.plugins.list[i];
     p.script()
+        .and_then(engine::as_script)
         .is_some_and(|script| fire_signal_on(app, &p.half, script, signal, push))
 }
 
@@ -81,8 +83,12 @@ fn fire_value(app: &App, i: usize, signal: JsVal, args: Data) -> bool {
 
 /// Fires plugin `i`'s host signal `name` with `payload`, if its running VM made it.
 pub fn fire_named(app: &App, i: usize, name: &str, payload: Data) -> bool {
+    engine::ready(app).is_some_and(|eng| (eng.fire_named)(app, i, name, payload))
+}
+
+pub(in crate::plugin_host::runtime) fn fire_named_impl(app: &App, i: usize, name: &str, payload: Data) -> bool {
     let p = &app.plugins.list[i];
-    let Some(vm) = p.script().and_then(Script::vm_id) else { return false };
+    let Some(vm) = p.script().and_then(LiveVm::vm_id) else { return false };
     let Some(signal) = p.half.signal(vm, name) else {
         return false;
     };
@@ -127,7 +133,7 @@ pub(super) fn half_matches_any_event(
 }
 
 fn build_event_val(hctx: &mut HostCtx<'_>, srv: &str, ty: &str, data: &serde_json::Value) -> Val {
-    let event = hctx.new_object(3);
+    let event = hctx.new_object(4);
     let ty_val = hctx.new_str(ty);
     hctx.obj_set(event, KEY_EVENT_TYPE, ty_val);
     if !data.is_null() {
@@ -136,6 +142,8 @@ fn build_event_val(hctx: &mut HostCtx<'_>, srv: &str, ty: &str, data: &serde_jso
     }
     let srv_val = hctx.new_str(srv);
     hctx.obj_set(event, KEY_EVENT_SERVER_ID, srv_val);
+    const KEY_EVENT_SERVER: rune_psychoscript::bridge::Key = rune_psychoscript::bridge::Key::new("server");
+    hctx.obj_set(event, KEY_EVENT_SERVER, srv_val);
     event
 }
 

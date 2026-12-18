@@ -744,7 +744,9 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
-    if !shown && s.persists() {
+    if shown {
+        crate::rune_mcp::on_active(s);
+    } else if s.persists() {
         s.flush_pending_placement(tx);
         let _ = s.show_draft();
         let _ = s.hydrate_restore();

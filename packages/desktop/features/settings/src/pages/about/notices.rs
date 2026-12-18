@@ -233,9 +233,10 @@ mod web {
     }
 
     fn spawn_fetch() {
-        let started = rune::task::spawn("about-notices", || {
+        let started = opencode_kit::async_task::spawn_async("about-notices", async {
             let fetched = opencode_kit::client::Server::anonymous("")
                 .get_bytes_with_limit(URL, MAX_BYTES)
+                .await
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .map(|raw| Arc::<[Section]>::from(parse_notices(&raw).into_boxed_slice()));
@@ -284,7 +285,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
     }
     let scroll = scroller("settings-about-notices").build::<H>(
         p,
-        col().key("settings-notices-scroll").w_full().grow(1.0).shrink().min_h(0.0),
+        col().key("settings-notices-scroll").w_full().grow(1.0).shrink().min_h(0.0).scroll_margin(16.0),
         list,
     );
     let title = t!("settings.about.notices.title");

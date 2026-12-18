@@ -15,6 +15,10 @@ pub(super) const PAD: f32 = 12.0;
 pub(super) const GAP: f32 = 4.0;
 pub(super) const ANCHOR_GAP: f32 = 6.0;
 pub(super) const INNER_W: f32 = W - 2.0 * PAD;
+/// Transparent margin (in view points) around the native popup card so `p.floating`
+/// (`far`: `y = 8`, `blur = 16` => `sigma = 8`, `3 * sigma = 24`) renders unclipped on all sides.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) const FLOATING_SHADOW_INSET: f32 = 32.0;
 // The card's `font-variant-numeric: tabular-nums` reaches every line.
 pub(super) const PROJECT: TextStyle = TextStyle::new(13.0, 440.0)
     .lh(19.5)

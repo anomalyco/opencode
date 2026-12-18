@@ -424,6 +424,13 @@ fn build_server_menu(s: &dyn SettingsHost, server_key: &ServerKey, http_url: Opt
             menu = menu.item(Item::new("disable-local", t!("rune.server.menu.disableLocal")));
         }
     }
+    let plugin_items = s.server_row_menu_items(server_key.as_str());
+    if !plugin_items.is_empty() {
+        menu = menu.separator();
+        for (key, title, enabled) in plugin_items {
+            menu = menu.item(Item::new(format!("plugin:{key}"), title).enabled(enabled));
+        }
+    }
     if http_url.is_some() {
         menu = menu.separator().item(Item::new("remove", format!("{}…", t!("dialog.server.menu.remove"))));
     }
@@ -446,6 +453,7 @@ fn handle_server_menu_pick(
 ) {
     match picked {
         Some(p) if handle_shell_pick(s, p, shell_key, opts, tx) => {}
+        Some(p) if let Some(item_key) = p.strip_prefix("plugin:") => s.run_server_row_menu_item(item_key, server_key.as_str(), tx),
         Some("show") => {
             tx.instant();
             s.set_server_hidden(server_key, false, tx);

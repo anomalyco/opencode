@@ -16,6 +16,14 @@ use crate::{App, Route};
 pub(crate) static TODO_TICKS: Slot<Ticks> = Slot::new();
 
 impl TodosHost for App {
+    fn server_scope(&self) -> &str {
+        crate::agent_rows::active_server_scope(self)
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        crate::agent_rows::route_matches_active_server(self)
+    }
+
     fn is_session_running(&self, id: &str) -> bool {
         self.running.contains(id)
     }
@@ -135,6 +143,7 @@ impl Feature<App> for TimelineExtrasFeature {
                     {
                         let dismiss = rune::el()
                             .key("todo-dismiss")
+                            .a11y_hidden()
                             .absolute(0.0, 0.0)
                             .w_full()
                             .h_full()

@@ -3,22 +3,23 @@ title: "Members"
 description: "Invite people to an OpenCode Console workspace, manage their roles, and remove them."
 ---
 
-Owners and admins manage people from **Settings › Members**. Open a member to see their usage and budget policies.
+Owners and admins manage people in **Team › Members**. If you're the only member, open **Members** directly
+in the sidebar.
 
 ## Invite members
 
-1. Open **Settings › Members** and click **Invite Members**.
+1. On **Members**, click **Invite**.
 2. Add one or more email addresses. Separate them with spaces, commas, or semicolons, or paste a list.
-3. Click **Send invitations**.
+3. Choose **Member** or **Admin** under **Role**. For your first invitation, review the team name and spend limit.
+4. Click the invite button. For example, with two addresses it reads **Invite 2 people**.
 
 Each person receives an email titled **Join Acme Inc. on OpenCode** with a **Join workspace** button.
 
-Invitations expire after 7 days. Everyone joins as **Member**; [change their role](#change-a-role) after they join.
+Invitations expire after 7 days. To make someone an owner, [change their role](#change-a-role) after they join.
 
 <Callout>
-  On [OpenCode Go](/console/go) and Go Plus, people you invite use free models or the workspace balance. To give
-  everyone their own Go limits, upgrade to Go Teams ($20 per member per month, starting from one member). Each member
-  who joins is charged $20 a month from when they join.
+  On Go and Go Plus, people you invite use free models or the workspace balance. To give everyone their own Go limits,
+  upgrade to [Go Teams](/console/go#how-it-works).
 </Callout>
 
 Members can also join automatically:
@@ -37,12 +38,12 @@ If they are signed in with a different account, Console asks them to **Sign out 
 
 ## Manage pending invitations
 
-Pending invitations appear in the Members table as **Pending · Expires** followed by the date, or **Expired**.
+Look for **Pending** on **Members**. Expired and revoked invitations are listed separately.
 
 | Action | How                                                                                       |
 | ------ | ----------------------------------------------------------------------------------------- |
 | Resend | **⋯ › Resend invitation**. Sends a new link valid for 7 days; the old link stops working. |
-| Revoke | **⋯ › Remove...**. The link stops working immediately.                                    |
+| Revoke | **⋯ › Remove**. The link stops working immediately.                                       |
 
 ## Change a role
 
@@ -53,7 +54,7 @@ You can only grant roles up to your own, and the workspace always keeps at least
 
 ## Remove a member
 
-1. Click **⋯ › Remove...** in the member's row.
+1. Click **⋯ › Remove…** in the member's row.
 2. Confirm with **Remove member**.
 
 Access is revoked immediately, and you can invite them again later. Their past usage stays in the workspace's reports.
@@ -64,5 +65,5 @@ See [Revocation](/console/api#revocation).
 
 ## Member details
 
-Click a member to see their monthly budget, models and clients they use, usage charts, and request logs. From here
-you can set their [budget](/console/budgets#member-budgets) and export their usage as CSV.
+Click a member to see their usage, recent requests, API keys, and rules. From here you can set their
+[spend limit](/console/budgets#member-budgets) or click **Export usage** to download a CSV.

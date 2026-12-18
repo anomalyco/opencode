@@ -42,10 +42,7 @@ impl<W: Write> Zip<W> {
     }
 
     pub(super) fn add(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
-        let mut enc =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        enc.write_all(data)?;
-        let packed = enc.finish()?;
+        let packed = rune_deflate::compress_raw(data, rune_deflate::DEFAULT_LEVEL);
         let crc = crc32fast::hash(data);
         let (name, offset) = (name.as_bytes(), u32::try_from(self.at).unwrap_or(u32::MAX));
         let sizes = [

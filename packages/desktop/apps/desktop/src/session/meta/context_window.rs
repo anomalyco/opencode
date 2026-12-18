@@ -169,9 +169,9 @@ fn first_read(stubs: &[Stub], before: &[usize], first: usize) -> usize {
 pub struct Windows {
     map: FxHashMap<String, FxHashMap<String, Window>>,
     reader: Reader,
-    /// Last verified `(near_top_cell_id, near_top_ver, route_ver)` while `reader` is `Away` or
-    /// `Near`, so steady `poll_context_window` ticks skip `pages.near_top()` (`RefCell::borrow`).
-    last_near_top_ver: std::cell::Cell<Option<(u64, u64, u64)>>,
+    /// Last verified `(near_top_cell_id, near_top_ver, route_ver, checkout_ver)` while `reader` is
+    /// `Away` or `Near`, so steady `poll_context_window` ticks skip `pages.near_top()` (`RefCell::borrow`).
+    last_near_top_ver: std::cell::Cell<Option<(u64, u64, u64, u64)>>,
 }
 
 impl Windows {
@@ -215,6 +215,30 @@ impl Windows {
         }
     }
 
+    /// True when any cached context window or active `Reader` state belongs to `server`.
+    pub(crate) fn has_server(&self, server: &opencode_kit::servers::ServerKey) -> bool {
+        self.map.keys().any(|k| same_server_str(k, server))
+            || matches!(
+                &self.reader,
+                Reader::Near { server: s, .. } | Reader::Landed { server: s, .. } if same_server_str(s, server)
+            )
+    }
+
+    /// Drops every cached context window for `server` and resets `reader` when it pointed there.
+    pub(crate) fn forget_server(&mut self, server: &opencode_kit::servers::ServerKey) {
+        self.map.retain(|k, _| !same_server_str(k, server));
+        if self.map.is_empty() && self.map.capacity() > 0 {
+            self.map.shrink_to_fit();
+        } else if self.map.capacity() > self.map.len().saturating_mul(2).max(8) {
+            self.map.shrink_to(self.map.len());
+        }
+        let (next, _) = self.reader.step(ReaderEvent::ForgetServer(server));
+        if next != self.reader {
+            self.reader = next;
+            self.last_near_top_ver.set(None);
+        }
+    }
+
     /// Approximate owned heap bytes retained across per-session Desktop context windows.
     #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
@@ -247,7 +271,9 @@ impl Windows {
         }
         match &self.reader {
             Reader::Away => total,
-            Reader::Near(id) | Reader::Landed { id, .. } => total.saturating_add(id.capacity()),
+            Reader::Near { server, id } | Reader::Landed { server, id, .. } => {
+                total.saturating_add(server.capacity()).saturating_add(id.capacity())
+            }
         }
     }
 }
@@ -258,27 +284,50 @@ enum Reader {
     /// Away from the top.
     #[default]
     Away,
-    /// Within 200 px of session `0`'s top.
-    Near(String),
+    /// Within 200 px of session `id`'s top on `server`.
+    Near { server: String, id: String },
     /// A page of Rune's own landed above the reader (`session_pages` then asks again where the
     /// reader stands): still near the top in the next moment is the same approach, as Desktop's
     /// own page would have moved the reader down.
-    Landed { id: String, at: Instant },
+    Landed { server: String, id: String, at: Instant },
 }
 
 /// How long after Rune's page lands its report of the reader's place may take.
 const SETTLE: Duration = Duration::from_millis(300);
 
+enum ReaderEvent<'a> {
+    Poll { server: &'a str, near: &'a str, now: Instant },
+    Landed { server: &'a str, id: &'a str, at: Instant },
+    ForgetServer(&'a opencode_kit::servers::ServerKey),
+}
+
 impl Reader {
-    /// The reader's place at a poll (`near`: the session whose top it stands near, empty for none):
-    /// the next state, and whether it is a new approach.
-    fn step(&self, near: &str, now: Instant) -> (Reader, bool) {
-        match (self, near.is_empty()) {
-            (Reader::Landed { at, .. }, true) if now.duration_since(*at) < SETTLE => (self.clone(), false),
-            (_, true) => (Reader::Away, false),
-            (Reader::Near(id), false) if id == near => (self.clone(), false),
-            (Reader::Landed { id, at }, false) if id == near && now.duration_since(*at) < SETTLE => (Reader::Near(near.to_owned()), false),
-            (_, false) => (Reader::Near(near.to_owned()), true),
+    /// Explicit transition for [`Reader`]: returns the next state and whether a `Poll` started a
+    /// new approach of the timeline's top.
+    fn step(&self, event: ReaderEvent<'_>) -> (Reader, bool) {
+        match event {
+            ReaderEvent::Poll { server, near, now } => match (self, near.is_empty()) {
+                (Reader::Landed { server: s, at, .. }, true) if s == server && now.duration_since(*at) < SETTLE => {
+                    (self.clone(), false)
+                }
+                (_, true) => (Reader::Away, false),
+                (Reader::Near { server: s, id }, false) if s == server && id == near => (self.clone(), false),
+                (Reader::Landed { server: s, id, at }, false)
+                    if s == server && id == near && now.duration_since(*at) < SETTLE =>
+                {
+                    (Reader::Near { server: server.to_owned(), id: near.to_owned() }, false)
+                }
+                (_, false) => (Reader::Near { server: server.to_owned(), id: near.to_owned() }, true),
+            },
+            ReaderEvent::Landed { server, id, at } => {
+                (Reader::Landed { server: server.to_owned(), id: id.to_owned(), at }, false)
+            }
+            ReaderEvent::ForgetServer(server) => match self {
+                Reader::Near { server: s, .. } | Reader::Landed { server: s, .. } if same_server_str(s, server) => {
+                    (Reader::Away, false)
+                }
+                _ => (self.clone(), false),
+            },
         }
     }
 }
@@ -322,10 +371,19 @@ impl App {
         w.locate();
     }
 
-    /// The connection came back: each session reads afresh at its next opening. The open one
-    /// keeps what it holds until then, as Desktop's open timeline does.
+    /// The active server's connection came back: its sessions read afresh at their next opening.
+    /// The open one keeps what it holds until then, as Desktop's open timeline does.
     pub(crate) fn windows_forgotten(&mut self) {
-        for by_id in self.context_windows.map.values_mut() {
+        let srv = server_str(self);
+        let has_current = rune::Tracked::untracked(&self.context_windows)
+            .map
+            .get(srv)
+            .is_some_and(|by_id| by_id.values().any(|w| w.sync == Sync::Current));
+        if !has_current {
+            return;
+        }
+        let srv = srv.to_owned();
+        if let Some(by_id) = self.context_windows.map.get_mut(&srv) {
             for w in by_id.values_mut() {
                 w.sync = Sync::Forgotten;
             }
@@ -335,23 +393,26 @@ impl App {
     /// Each poll: the open session's timeline coming near its top reads Desktop's next page.
     pub(crate) fn poll_context_window(&mut self) -> bool {
         let (nt_id, nt_ver) = rune::Tracked::untracked(&self.pages).near_top_version();
-        let near_key = (nt_id, nt_ver, rune::Tracked::version(&self.route));
+        let near_key = (nt_id, nt_ver, rune::Tracked::version(&self.route), self.checkout.version());
         let unchanged = {
             let cw = rune::Tracked::untracked(&self.context_windows);
             if !matches!(cw.reader, Reader::Landed { .. }) && cw.last_near_top_ver.get() == Some(near_key) {
                 return false;
             }
+            let srv = server_str(self);
             let near = rune::Tracked::untracked(&self.pages).near_top();
             match &cw.reader {
                 Reader::Away if near.is_empty() => {
                     cw.last_near_top_ver.set(Some(near_key));
                     true
                 }
-                Reader::Near(id) if id.as_str() == &*near => {
+                Reader::Near { server, id } if server.as_str() == srv && id.as_str() == &*near => {
                     cw.last_near_top_ver.set(Some(near_key));
                     true
                 }
-                Reader::Landed { at, .. } => near.is_empty() && Instant::now().duration_since(*at) < SETTLE,
+                Reader::Landed { server, at, .. } => {
+                    server.as_str() == srv && near.is_empty() && Instant::now().duration_since(*at) < SETTLE
+                }
                 _ => false,
             }
         };
@@ -361,7 +422,7 @@ impl App {
         let near = String::from(&*rune::Tracked::untracked(&self.pages).near_top());
         let (reader, approached) = rune::Tracked::untracked(&self.context_windows)
             .reader
-            .step(&near, Instant::now());
+            .step(ReaderEvent::Poll { server: server_str(self), near: &near, now: Instant::now() });
         if reader == rune::Tracked::untracked(&self.context_windows).reader {
             if !matches!(reader, Reader::Landed { .. }) {
                 rune::Tracked::untracked(&self.context_windows).last_near_top_ver.set(Some(near_key));
@@ -371,7 +432,7 @@ impl App {
         let steady = !matches!(reader, Reader::Landed { .. });
         self.context_windows.reader = reader;
         self.context_windows.last_near_top_ver.set(steady.then_some(near_key));
-        let Reader::Near(id) = &self.context_windows.reader else { return false };
+        let Reader::Near { id, .. } = &self.context_windows.reader else { return false };
         // Rune paints a short latest page before the history behind it; standing at the top of
         // that is no reader's approach.
         let read = self.pages.first_read_done(id);
@@ -387,9 +448,23 @@ impl App {
         }
     }
 
-    /// A page of Rune's own landed above session `id`'s reader.
+    /// A page of Rune's own landed above session `id`'s reader. Ignored unless the checked-out
+    /// `(server, id)` matches the routed `Route::Session`, so parked-server `per_server` history
+    /// responses (and non-routed sessions) cannot overwrite the active timeline's shared `Reader`.
     pub(crate) fn context_window_landed(&mut self, id: &str) {
-        self.context_windows.reader = Reader::Landed { id: id.to_owned(), at: Instant::now() };
+        let server = self.checkout.active_untracked();
+        if !matches!(
+            rune::Tracked::untracked(&self.route),
+            crate::Route::Session { server: rsrv, id: rid } if crate::servers::runtime::same_peer_key(rsrv, server) && rid.as_str() == id
+        ) {
+            return;
+        }
+        let (next, _) = self.context_windows.reader.step(ReaderEvent::Landed {
+            server: server.as_str(),
+            id,
+            at: Instant::now(),
+        });
+        self.context_windows.reader = next;
         self.context_windows.last_near_top_ver.set(None);
     }
 
@@ -411,6 +486,12 @@ impl App {
             .and_then(|m| m.get(id))
             .is_none_or(|w| w.holds(message))
     }
+}
+
+fn same_server_str(raw: &str, server: &opencode_kit::servers::ServerKey) -> bool {
+    raw == server.as_str()
+        || (cfg!(target_arch = "wasm32")
+            && crate::servers::runtime::same_peer_key(&opencode_kit::servers::ServerKey::new(raw), server))
 }
 
 fn server_str(app: &App) -> &str {

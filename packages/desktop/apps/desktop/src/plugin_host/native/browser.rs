@@ -119,16 +119,20 @@ impl binding::Service for BrowserServiceHost {
                     return Ok(Vec::new());
                 };
                 Some(target)
+            } else if let Some(req) = sid.as_deref() {
+                let Some(target) = scope.resolve_in_flight(req) else {
+                    return Ok(Vec::new());
+                };
+                Some(target.to_owned())
             } else {
-                sid
+                None
             };
             let host = &app.workspace_panes.browser.host;
             Ok(match scoped {
                 Some(sid) => app
                     .workspace_panes
                     .browser
-                    .session_tabs
-                    .get(&sid)
+                    .tabs_for(crate::servers::runtime::active(app), &sid)
                     .map(|ids| ids.iter().copied().filter(|&id| host.tab(id).is_some()).collect())
                     .unwrap_or_default(),
                 None => host
@@ -299,11 +303,12 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
     let spec: opencode_plugin_spec::BrowserOpenSpec = arg_decode(ctx, args, 0, "BrowserOpenSpec")?;
     let scope = scope::TabScope::capture(ctx);
     app_later("Browser.OpenAsync", move |s, tx| {
-        if s.browser_unsupported() {
-            return done.complete(Data::Nil);
+        if s.browser_unsupported() { return done.complete(Data::Nil); }
+        if let Err(err) = scope.check_local_mcp_allowed(s) {
+            return if scope.is_builtin_mcp() { done.reject(err) } else { done.complete(Data::Nil) };
         }
         let sid = scope.target_session(s, spec.session_id.as_deref());
-        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser) {
+        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser || spec.session_id.is_some()) {
             return done.complete(Data::Nil);
         }
         let url = if spec.url.trim().is_empty() { "about:blank" } else { spec.url.as_str() };
@@ -466,6 +471,10 @@ pub fn version(app: &App) -> u64 {
     let editor_focused = super::super::editors::plugin_focused(app, "browser");
     let can_cache = matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
         && browser.active_app_reviews.borrow().is_empty();
+    // Subscribe enclosing `region_with` scopes to `BROWSER_PROMPTS` on both hit and miss paths:
+    // `surfaces.rs` renders `ui.browserSurface` inside `memo_with_hash`, which pauses `Tracked` reads.
+    let prompts = &crate::surfaces::browser::prompts::BROWSER_PROMPTS;
+    let _ = app.kernel.slots.try_get(prompts);
     let cache_key = can_cache.then(|| crate::surfaces::browser::poll_fast::browser_version_stamp(app, gh_gen, editor_focused));
     if let Some(k) = cache_key && let Some((prev, hash)) = browser.visibility.cache.dep_version.get() && prev == k {
         // Mirror miss-path Tracked reads: omit `Tracked<BrowserPane>` (#2554) and avoid
@@ -529,6 +538,11 @@ pub fn version(app: &App) -> u64 {
     host.focused_tab_id().filter(|&id| !super::embeds::is_embed_tab(app, id)).hash(&mut h);
     host.popup_ime_stamp().hash(&mut h);
     browser.overlay.hash_state(&mut h);
+    app.kernel
+        .slots
+        .try_tracked(prompts)
+        .map_or((0, 0), |t| (rune::Tracked::id(t), rune::Tracked::version(t)))
+        .hash(&mut h);
     {
         let mut acc = super::UnorderedHash::default();
         for (&id, r) in browser.active_app_reviews.borrow().iter() {
@@ -540,9 +554,9 @@ pub fn version(app: &App) -> u64 {
     browser.unseen_tabs.iter().for_each(|&id| unseen.insert_hash(id));
     unseen.finish_into(&mut h);
     let mut sessions = super::UnorderedHash::default();
-    for (sid, ids) in &browser.session_tabs {
+    for ((srv, sid), ids) in &browser.session_tabs {
         let mut sh = std::hash::DefaultHasher::new();
-        (sid, ids.len()).hash(&mut sh);
+        (srv.as_str(), sid, ids.len()).hash(&mut sh);
         ids.iter().for_each(|&id| (id, browser.openers.is_unnamed(id)).hash(&mut sh));
         sessions.insert_hash(sh.finish());
     }
@@ -672,6 +686,8 @@ fn browser_cursor_tab_visible(
             && super::embeds::active_mounted_tab_ids(app).contains(&tid))
         || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
             && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+        || (crate::surfaces::mcp_apps::is_mcp_app_tab(app, tid)
+            && crate::surfaces::mcp_apps::active_visible_tab_ids(app).contains(&tid))
 }
 
 /// Untracked check for whether the hovered browser, embed, or PDF cursor override must be updated

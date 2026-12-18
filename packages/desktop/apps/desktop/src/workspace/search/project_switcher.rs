@@ -143,9 +143,9 @@ impl ProjectSwitcherHost for App {
             if !s.live() {
                 return false;
             }
-            s.job(move |srv| {
-                let result = srv.branches(&directory, &query).ok();
-                Box::new(move |s: &mut App, _| apply_branch_answer(s, attempt, result))
+            s.job_async(move |srv| async move {
+                let result = srv.branches(&directory, &query).await.ok();
+                Box::new(move |s: &mut App, _: &mut rune::Tx| apply_branch_answer(s, attempt, result)) as crate::jobs::Apply
             });
             true
         });

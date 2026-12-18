@@ -6,6 +6,7 @@
 //! the same path merge under one row keyed by the id of its first change.
 
 use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolFileSummary, ToolPayload, ToolStatus};
 use rune::{El, col};
@@ -695,6 +696,16 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
     output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> El {
+    // A patchless deletion may render separately as a counts row. Use the final status
+    // across the script, including changes after an Output row, for the file menu.
+    let mut deleted = std::collections::BTreeSet::new();
+    for (_, _, _, file, _) in list {
+        if file.status == Some(opencode_kit::model::FileChangeStatus::Deleted) {
+            deleted.insert(file.file.as_ref());
+        } else {
+            deleted.remove(file.file.as_ref());
+        }
+    }
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
     let mut key_buf = String::new();
@@ -731,14 +742,16 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
             } else {
                 0
             };
-            let tag = (u8::from(last_in_card), file_ver);
+            let mut hash = rustc_hash::FxHasher::default();
+            (file_ver, &deleted).hash(&mut hash);
+            let tag = (u8::from(last_in_card), hash.finish());
             let drawn = super::cached_tag(s, p, cx, &probes, tag, || {
                 let items: Vec<(Call, &str, &ToolFileSummary)> = diffs
                     .iter()
                     .zip(&probes)
                     .map(|(&i, probe)| (*probe, list[i].0, list[i].3))
                     .collect();
-                super::files::stacked_script_changes(s, p, cx, &items, (true, last_in_card))
+                super::files::stacked_script_changes(s, p, cx, &items, (true, last_in_card), &deleted)
             });
             card = card.child(col().key(format!("patch-{}", ids[0])).w_full().child(drawn));
         }

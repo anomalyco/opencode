@@ -3,6 +3,20 @@
 //! third-party, dev/override, and unknown future command on the live JS path.
 
 use crate::App;
+use crate::keymap::Section;
+
+/// Maps a plugin manifest/registration command section onto the host keymap section.
+pub fn section(s: opencode_plugin_spec::CommandSection) -> Section {
+    use opencode_plugin_spec::CommandSection as C;
+    match s {
+        C::General => Section::General,
+        C::Session => Section::Session,
+        C::Navigation => Section::Navigation,
+        C::Model => Section::Models,
+        C::Terminal => Section::Terminal,
+        C::Prompt => Section::Prompt,
+    }
+}
 
 /// Single source of truth for dormant bundled command predicates evaluated natively in Rust so
 /// `handles_flag` and `evaluate` can never drift.
@@ -14,6 +28,7 @@ enum NativeFlag {
     NotMemoryLogActive,
     RoutedSessionInProject,
     ComposerOrLive,
+    TranscriptMediaEnabled,
 }
 
 fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
@@ -49,6 +64,8 @@ fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
         // while dormant, the routed session has no goal so `goal.clear` is hidden and disabled.
         ("goal", "goal.clear", "hidden") => Some(NativeFlag::AlwaysTrue),
         ("goal", "goal.clear", "enabled") => Some(NativeFlag::AlwaysFalse),
+        // `plugins/media/init.js`: `enabled = () => Diagnostics.Get("media.enabled") === "on"`.
+        ("media", "media.open", "enabled") => Some(NativeFlag::TranscriptMediaEnabled),
         _ => None,
     }
 }
@@ -90,5 +107,6 @@ pub(crate) fn evaluate(app: &App, plugin_id: &str, key: &str, flag: &str) -> Opt
             .and_then(|info| crate::plugin_host::services::session::session_project_id(app, info))
             .is_some(),
         NativeFlag::ComposerOrLive => app.has_composer() || app.live(),
+        NativeFlag::TranscriptMediaEnabled => app.settings.transcript_media(),
     })
 }

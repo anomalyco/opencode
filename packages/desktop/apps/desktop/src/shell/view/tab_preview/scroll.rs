@@ -2,15 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use super::{App, SCROLL_SETTLE_SECS, floating};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScrollSurface {
-    TabGroups = 0,
-    Sections = 1,
-    Consolidated = 2,
-    Customize = 3,
-}
+use super::SCROLL_SETTLE_SECS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum WheelLatch {
@@ -32,7 +24,6 @@ pub(super) enum ScrollHold {
 }
 
 pub(super) enum ScrollHoldEvent {
-    ScrollMoved { now: f64 },
     Wheel { now: f64 },
     PointerMoved,
     HoverCheck { now: f64, inside: bool },
@@ -48,15 +39,6 @@ pub(super) enum ScrollHoldEffect {
 
 pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -> ScrollHoldEffect {
     match event {
-        ScrollHoldEvent::ScrollMoved { now } => {
-            let next = now + SCROLL_SETTLE_SECS;
-            let (deadline, latch) = match *state {
-                ScrollHold::Open => (next, WheelLatch::Free),
-                ScrollHold::Until { deadline, latch } => (deadline.max(next), latch),
-            };
-            *state = ScrollHold::Until { deadline, latch };
-            ScrollHoldEffect::DeferUntil(deadline)
-        }
         ScrollHoldEvent::Wheel { now } => {
             let next = now + SCROLL_SETTLE_SECS;
             let deadline = match *state {
@@ -133,36 +115,6 @@ pub(super) fn step_scroll_hold(state: &mut ScrollHold, event: ScrollHoldEvent) -
 #[derive(Default)]
 pub(super) struct ScrollGate {
     pub(super) hold: ScrollHold,
-    pub(super) offsets: [Option<[f32; 2]>; 4],
     pub(super) last_pointer: Option<[f32; 2]>,
 }
 
-/// Observes scroll-offset movement on a sidebar tab scroller so warm tab previews stay suppressed
-/// through native scroll ownership and trackpad momentum, settling once scroll stops.
-pub(crate) fn watch_scroll(s: &App, surface: ScrollSurface) -> impl Fn(rune::ScrollPos) + 'static {
-    let gate = rune::Tracked::untracked(&s.gestures.tab_preview)
-        .scroll
-        .clone();
-    let bridge = floating::bridge_of(s);
-    let idx = surface as usize;
-    move |at: rune::ScrollPos| {
-        let mut g = gate.borrow_mut();
-        let moved = g.offsets[idx].is_some_and(|prev| {
-            (prev[0] - at.offset[0]).abs() > 0.01 || (prev[1] - at.offset[1]).abs() > 0.01
-        });
-        g.offsets[idx] = Some(at.offset);
-        if moved
-            && matches!(
-                at.source,
-                rune::ScrollSource::Direct
-                    | rune::ScrollSource::Momentum
-                    | rune::ScrollSource::EdgeReturn
-            )
-        {
-            let (_, _, now) = rune::scroll_watch_state();
-            let _ = step_scroll_hold(&mut g.hold, ScrollHoldEvent::ScrollMoved { now });
-            drop(g);
-            floating::dismiss_from_scroll(&bridge);
-        }
-    }
-}

@@ -11,9 +11,11 @@ const SHELL = __SHELL__;
 // `"build":"<BUILD>"` marker and `?v=<BUILD>` shell references so reverse proxies/CDNs that
 // inject beacons or minify HTML never break SW install.
 const DIGESTS = __DIGESTS__;
+// Content-addressed lazy split chunks emitted by `rune split` (`<name>[.<tag>].<hash12>.wasm`).
+const SPLIT_CHUNK_RE = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$/;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
 // lazy math/syntax/mermaid/themes/about assets, and Wasm.
-const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
+const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|plugins\/.*\.psbcpack$|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|terminal\.wasm$|app_bg\.wasm$|[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]{12}\.wasm$)/;
 const scope = new URL(self.registration.scope);
 const INDEX_KEY = new URL('./', scope);
 const WASM_KEY = new URL('app_bg.wasm', scope);
@@ -33,6 +35,11 @@ const STAGE_CACHE = `${STAGE_PREFIX}${BUILD}`;
 // up on upgrade so installed PWAs don't retain stale ~40 MiB caches indefinitely.
 const LEGACY_CACHE = /^rune-v2-[0-9a-f]{12}$/;
 const WORKBOX_LEGACY_CACHE = `workbox-precache-v2-${scope.href}`;
+// Maximum wait on a network-first index navigation before falling back to cached HTML when offline
+// or on a stalled link (skipped after `BYPASS_NEXT_NAV` during an explicit proxy re-auth reload).
+const NAV_NETWORK_TIMEOUT_MS = 3000;
+const BYPASS_NAV_WINDOW_MS = 10000;
+let bypassNextNavUntil = 0;
 // Active window client IDs -> reported build ID (`CLIENT_BUILD` message), used to prune old
 // build caches once no live window clients remain on an older build.
 const clientBuilds = new Map();
@@ -43,7 +50,7 @@ const deferredPriorStageCaches = new Set();
 let servingCachePromise = null;
 
 const isVersionedAsset = path =>
-  path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path.startsWith('snippets/');
+  path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path === 'terminal.wasm' || path === 'chunk-loader.js' || path === 'split-manifest.json' || path.startsWith('snippets/') || path.startsWith('plugins/');
 
 const assetFetchUrl = (path, bust) => {
   if (path === '') return new URL(bust ? `./?v=${BUILD}` : './', scope);
@@ -61,10 +68,79 @@ async function sha256Hex(buffer) {
   return hex;
 }
 
+const MAX_TERMINAL_WASM_BYTES = 8 * 1024 * 1024;
+const MAX_PLUGIN_PACK_BYTES = 4 * 1024 * 1024;
+const MAX_SPLIT_CHUNK_BYTES = 16 * 1024 * 1024;
+const MAX_SPLIT_MANIFEST_BYTES = 256 * 1024;
+const maxBytesFor = path => {
+  if (path === 'terminal.wasm') return MAX_TERMINAL_WASM_BYTES;
+  if (path.startsWith('plugins/') && path.endsWith('.psbcpack')) return MAX_PLUGIN_PACK_BYTES;
+  if (path === 'split-manifest.json') return MAX_SPLIT_MANIFEST_BYTES;
+  if (SPLIT_CHUNK_RE.test(path)) return MAX_SPLIT_CHUNK_BYTES;
+  return null;
+};
+
+async function readBoundedBuffer(response, maxBytes, label) {
+  if (maxBytes === null) return response.arrayBuffer();
+  const rawCl = response.headers.get('content-length');
+  if (rawCl !== null && rawCl.split(',').some(part => {
+    const n = Number(part.trim());
+    return Number.isFinite(n) && n > maxBytes;
+  })) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${label}: content-length exceeds ${maxBytes} bytes`);
+  }
+  if (!response.body) {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxBytes) {
+      throw new Error(`${label}: body exceeds ${maxBytes} bytes`);
+    }
+    return buffer;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${label}: body exceeds ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
+// Never cache redirected, non-basic, or unexpected HTML responses (e.g. a forward-auth
+// 200 OK login page) into non-digested asset slots.
+function isCacheableNonHtmlAsset(response) {
+  if (!response?.ok || response.type !== 'basic' || response.redirected) return false;
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  return !ct.includes('text/html');
+}
+
 async function verifyAndWrapResponse(digestPath, response) {
   const expected = DIGESTS[digestPath];
-  if (!expected) return response;
-  const buffer = await response.arrayBuffer();
+  if (!expected) {
+    if (!isCacheableNonHtmlAsset(response)) {
+      throw new Error(`unexpected non-digested asset response for ${digestPath} (${response.type}, ${response.status})`);
+    }
+    return response;
+  }
+  const buffer = await readBoundedBuffer(response, maxBytesFor(digestPath), digestPath);
   const actual = await sha256Hex(buffer);
   if (actual !== expected) {
     throw new Error(`digest mismatch for ${digestPath}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`);
@@ -88,6 +164,7 @@ async function verifyAndWrapIndexResponse(response) {
     'boot.js',
     'app.js',
     'app_bg.wasm',
+    ...(SHELL.includes('chunk-loader.js') ? ['chunk-loader.js'] : []),
     ...SHELL.filter(path => path.startsWith('snippets/')),
   ]);
   const seenPreloads = new Set();
@@ -224,8 +301,8 @@ function spaTargetUrl(url, path) {
 
 async function fetchVerifiedIndex(isUpgrade) {
   const attempt = async (bust, cacheMode) => {
-    const response = await fetch(assetFetchUrl('', bust), { cache: cacheMode, credentials: 'omit' });
-    if (!response.ok) throw new Error(`install fetch failed (${response.status}): index`);
+    const response = await fetch(assetFetchUrl('', bust), { cache: cacheMode, credentials: 'same-origin', redirect: 'manual' });
+    if (response.type === 'opaqueredirect' || !response.ok) throw new Error(`install fetch failed (${response.status || 302}): index`);
     return verifyAndWrapIndexResponse(response);
   };
   try {
@@ -298,7 +375,7 @@ self.addEventListener('install', event => {
     // Always start from a clean slate if a prior install attempt failed or was killed mid-write.
     await caches.delete(targetCacheName);
     const cache = await caches.open(targetCacheName);
-    const fetchOpts = { cache: isUpgrade ? 'reload' : 'no-cache', credentials: 'omit' };
+    const fetchOpts = { cache: isUpgrade ? 'reload' : 'no-cache', credentials: 'same-origin', redirect: 'manual' };
     // Fetch and SHA-256 verify every build-coupled `SHELL` file AND `app_bg.wasm?v=${BUILD}`.
     // On first install, `fetch(WASM_URL)` reuses the byte-0 `<link rel="preload">` HTTP cache
     // with zero double download; on upgrades, `cache: 'reload'` guarantees fresh bytes. Wait
@@ -313,15 +390,15 @@ self.addEventListener('install', event => {
         }
         const key = new URL(path, scope);
         const response = await fetch(assetFetchUrl(path, isUpgrade), fetchOpts);
-        if (!response.ok) throw new Error(`install fetch failed (${response.status}): ${path}`);
+        if (response.type === 'opaqueredirect' || !response.ok) throw new Error(`install fetch failed (${response.status || 302}): ${path}`);
         const verified = await verifyAndWrapResponse(path, response);
         await cache.put(key, verified);
       }),
       (async () => {
         const response = isUpgrade
-          ? await fetch(WASM_URL, { cache: 'reload', credentials: 'omit' })
+          ? await fetch(WASM_URL, { cache: 'reload', credentials: 'same-origin', redirect: 'manual' })
           : await fetch(WASM_URL);
-        if (!response.ok) throw new Error(`install fetch failed (${response.status}): app_bg.wasm`);
+        if (response.type === 'opaqueredirect' || !response.ok) throw new Error(`install fetch failed (${response.status || 302}): app_bg.wasm`);
         const verified = await verifyAndWrapResponse('app_bg.wasm', response);
         await cache.put(WASM_KEY, verified);
       })(),
@@ -343,7 +420,7 @@ self.addEventListener('install', event => {
       const url = new URL(path, scope);
       if (await cache.match(url)) return;
       const cached = await fetch(url, { cache: 'only-if-cached', mode: 'same-origin' }).catch(() => null);
-      if (cached?.ok) await cache.put(url, cached).catch(() => {});
+      if (isCacheableNonHtmlAsset(cached)) await cache.put(url, cached).catch(() => {});
     }));
     // Mark the cache complete only after every verified write has succeeded.
     await cache.put(COMPLETE_KEY, new Response(BUILD, { headers: { 'content-type': 'text/plain; charset=utf-8' } }));
@@ -363,6 +440,9 @@ self.addEventListener('message', event => {
     if (typeof event.waitUntil === 'function') event.waitUntil(wait);
   } else if (type === 'GET_BUILD') {
     event.ports?.[0]?.postMessage({ build: BUILD });
+  } else if (type === 'BYPASS_NEXT_NAV') {
+    bypassNextNavUntil = Date.now() + BYPASS_NAV_WINDOW_MS;
+    event.ports?.[0]?.postMessage({ ok: true });
   } else if (type === 'CLIENT_BUILD' && event.source?.id) {
     if (typeof event.data.build === 'string' && event.data.build) {
       clientBuilds.set(event.source.id, event.data.build);
@@ -370,6 +450,77 @@ self.addEventListener('message', event => {
     const wait = pruneOldBuildCaches(false);
     if (typeof event.waitUntil === 'function') event.waitUntil(wait);
   }
+});
+
+function normalizeNotificationServer(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+function clientServerOf(clientUrl, mountBase) {
+  try {
+    const parsed = new URL(clientUrl);
+    const rawServers = parsed.searchParams.getAll('server');
+    if (rawServers.length > 0) {
+      let resolved = null;
+      for (const raw of rawServers) {
+        const norm = normalizeNotificationServer(raw);
+        if (!norm || (resolved !== null && resolved !== norm)) return null;
+        resolved = norm;
+      }
+      return resolved;
+    }
+    return mountBase;
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const data = event.notification.data;
+  const id = typeof data?.id === 'string' ? data.id : (event.notification.tag || '');
+  const info = Array.isArray(data?.info) ? data.info : [];
+  const infoVal = key => info.find(pair => Array.isArray(pair) && pair[0] === key)?.[1];
+  const sid = typeof data?.session === 'string' ? data.session : infoVal('session');
+  const rawServer = typeof data?.server === 'string' && data.server ? data.server : infoVal('server');
+  const targetServer = rawServer && rawServer !== 'sidecar' ? normalizeNotificationServer(rawServer) : null;
+  const mountBase = scope.href.replace(/\/+$/, '');
+  event.waitUntil((async () => {
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const inScope = list.filter(c => typeof c.url === 'string' && c.url.startsWith(scope.href));
+    const candidates = targetServer
+      ? inScope.filter(c => clientServerOf(c.url, mountBase) === targetServer)
+      : inScope;
+    const target = candidates.find(c => c.focused) ?? candidates[0];
+    if (target) {
+      try { target.postMessage({ type: 'NOTIFICATION_CLICK', id, info }); } catch {}
+      if (typeof target.focus === 'function') {
+        try { await target.focus(); } catch {}
+      }
+      return;
+    }
+    if (typeof self.clients.openWindow === 'function') {
+      const url = new URL(scope.href);
+      if (url.origin !== self.location.origin) return;
+      if (targetServer && targetServer !== mountBase) {
+        url.searchParams.set('server', targetServer);
+      }
+      if (typeof sid === 'string' && /^ses_[A-Za-z0-9_-]+$/.test(sid)) {
+        url.searchParams.set('session', sid);
+      }
+      try { await self.clients.openWindow(url.href); } catch {}
+    }
+  })());
 });
 
 self.addEventListener('activate', event => {
@@ -456,6 +607,86 @@ self.addEventListener('fetch', event => {
 
   const cachePromise = openServingCache();
   let writePromise = Promise.resolve();
+  // Network-first for top-level index navigations (with cached fallback on offline/timeout/5xx/
+  // build-mismatch) so an expired same-origin reverse-proxy session cookie surfaces its redirect
+  // (`opaqueredirect` / 3xx), `401`/`403`, or HTML login wall instead of serving stale cached HTML.
+  // Versioned JS/Wasm/lazy assets stay strictly cache-first below.
+  if (isIndex && request.mode === 'navigate') {
+    const bypass = bypassNextNavUntil > Date.now();
+    if (bypass) bypassNextNavUntil = 0;
+    // Start the navigation fetch before awaiting CacheStorage; pass `request` with no `init` so
+    // Fetch preserves `mode: 'navigate'`, `Sec-Fetch-Mode: navigate`, `redirect: 'manual'`, and
+    // the exact query string (same-origin only, enforced by the `scope.origin` check above).
+    const network = fetch(request);
+    network.catch(() => {});
+    const navPromise = (async () => {
+      const cache = await cachePromise;
+      const kept = await cache.match(key);
+      let timer = null;
+      try {
+        const response = kept && !bypass
+          ? await Promise.race([
+              network,
+              new Promise(resolve => { timer = setTimeout(() => resolve(null), NAV_NETWORK_TIMEOUT_MS); }),
+            ])
+          : await network;
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        if (!response) {
+          network.then(r => { r?.body?.cancel?.().catch(() => {}); }, () => {});
+          return kept;
+        }
+        // Never cache or mask auth redirects, redirected responses, or `401`/`403` challenges:
+        // returning `opaqueredirect` on a navigation lets the browser follow the sign-in redirect.
+        if (
+          response.type === 'opaqueredirect' ||
+          response.redirected ||
+          (response.status >= 300 && response.status < 400) ||
+          response.status === 401 ||
+          response.status === 403 ||
+          response.type !== 'basic'
+        ) {
+          return response;
+        }
+        const fallback = () => {
+          if (!kept) return response;
+          response.body?.cancel?.().catch(() => {});
+          return kept;
+        };
+        if (!response.ok) return fallback();
+        const ct = (response.headers.get('content-type') ?? '').toLowerCase();
+        if (ct && !ct.includes('text/html')) return fallback();
+        const html = await response.clone().text();
+        // A 200 OK HTML page without `<script id="page"` is a proxy/captive-portal login wall
+        // rather than a newer OpenCode build: pass it through uncached.
+        if (!html.includes('<script id="page"')) return response;
+        try {
+          const verified = await verifyAndWrapIndexResponse(response);
+          writePromise = cache.put(key, verified.clone()).catch(() => {});
+          return verified;
+        } catch {
+          // Server rolled past `BUILD`: trigger SW update and keep serving the pinned cached
+          // shell when present so open tabs never mix old Wasm with new `index.html`.
+          self.registration.update().catch(() => {});
+          if (kept) return kept;
+          return new Response('Build version mismatch; updating service worker', {
+            status: 503,
+            headers: {
+              'content-type': 'text/plain; charset=utf-8',
+              'cache-control': 'no-store',
+              'x-opencode-build-mismatch': '1',
+            },
+          });
+        }
+      } catch (err) {
+        if (timer !== null) clearTimeout(timer);
+        if (kept) return kept;
+        throw err;
+      }
+    })();
+    event.respondWith(navPromise);
+    event.waitUntil(navPromise.then(() => writePromise, () => {}));
+    return;
+  }
   const responsePromise = (async () => {
     const cache = await cachePromise;
     const kept = await cache.match(key);
@@ -468,8 +699,10 @@ self.addEventListener('fetch', event => {
         : isVersionedAsset(path)
           ? assetFetchUrl(path, true)
           : request;
-    const response = await fetch(fetchTarget, { cache: 'no-cache', credentials: 'omit' });
-    if (!response.ok) return response;
+    const credentials = request.credentials === 'omit' ? 'omit' : 'same-origin';
+    const response = await fetch(fetchTarget, { cache: 'no-cache', credentials, redirect: 'manual' });
+    if (response.type === 'opaqueredirect' || !response.ok) return response;
+    if (SPLIT_CHUNK_RE.test(digestPath) && !DIGESTS[digestPath]) return response;
     if (isIndex || DIGESTS[digestPath]) {
       try {
         const verified = isIndex
@@ -492,8 +725,10 @@ self.addEventListener('fetch', event => {
         });
       }
     }
-    const copy = response.clone();
-    writePromise = cache.put(key, copy).catch(() => {});
+    if (isCacheableNonHtmlAsset(response)) {
+      const copy = response.clone();
+      writePromise = cache.put(key, copy).catch(() => {});
+    }
     return response;
   })();
   // Register both `respondWith` and `waitUntil` synchronously during dispatch (WebKit throws

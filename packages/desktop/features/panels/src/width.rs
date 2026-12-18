@@ -136,7 +136,11 @@ pub fn forget_session_compact(host: &mut dyn PanelsHost, session_id: &str) {
 pub fn is_sole_tab_in_pane(host: &dyn PanelsHost, sid: &str, pane: SessionPane, active: &str) -> bool {
     let Some(st) = host.side().sessions.get(sid) else { return false };
     let tabs = &st.tab_state.tabs;
-    let count = tabs.all.iter().filter(|k| session_tab_pane(tabs, k) == pane).count();
+    let count = tabs
+        .all
+        .iter()
+        .filter(|k| host.side_tab_on_active_server(k) && session_tab_pane(tabs, k) == pane)
+        .count();
     count == 1 && live_new_tabs(host, sid, pane, Some(active)).is_empty()
 }
 
@@ -163,12 +167,12 @@ pub fn active_compact_in_pane(host: &dyn PanelsHost, pane: SessionPane) -> Optio
     }
     let st = side.sessions.get(sid)?;
     let tabs = &st.tab_state.tabs;
-    let active = session_pane_tab(tabs, pane)?;
+    let active = session_pane_tab(tabs, pane).filter(|k| host.side_tab_on_active_server(k))?;
     if shown_new_tab(host, sid, pane, Some(active)).is_some() {
         return None;
     }
     if pane == SessionPane::Side {
-        let has_split = tabs.all.iter().any(|k| session_tab_pane(tabs, k) == SessionPane::Split)
+        let has_split = tabs.all.iter().any(|k| host.side_tab_on_active_server(k) && session_tab_pane(tabs, k) == SessionPane::Split)
             || side.adding.iter().any(|n| n.session_id == sid && n.pane == SessionPane::Split);
         if has_split || !is_sole_tab_in_pane(host, sid, SessionPane::Side, active) {
             return None;
@@ -188,14 +192,14 @@ pub fn is_panel_compact_eligible(host: &dyn PanelsHost, sid: &str, key: &str) ->
     let side = host.side();
     let Some(st) = side.sessions.get(sid) else { return false };
     let tabs = &st.tab_state.tabs;
-    if !tabs.all.iter().any(|k| k == key) {
+    if !host.side_tab_on_active_server(key) || !tabs.all.iter().any(|k| k == key) {
         return false;
     }
     match session_tab_pane(tabs, key) {
         SessionPane::Split => false,
         SessionPane::Bottom => true,
         SessionPane::Side => {
-            let has_split = tabs.all.iter().any(|k| session_tab_pane(tabs, k) == SessionPane::Split)
+            let has_split = tabs.all.iter().any(|k| host.side_tab_on_active_server(k) && session_tab_pane(tabs, k) == SessionPane::Split)
                 || side.adding.iter().any(|n| n.session_id == sid && n.pane == SessionPane::Split);
             !has_split && is_sole_tab_in_pane(host, sid, SessionPane::Side, key)
         }
@@ -305,7 +309,8 @@ pub fn quantize_drag_w(
 
 /// The width the routed session stores for its chat panel, and whether the user dragged it.
 fn stored_session_width(host: &dyn PanelsHost) -> (f32, bool) {
-    let stored = live_or_stored(host, host.side().chat_resize.dragging(), DragAxis::Chat, |st| st.session_width);
+    let stored = live_or_stored(host, host.side().chat_resize.dragging(), DragAxis::Chat, |st| st.session_width)
+        .or(host.side().default_session_width);
     (stored.unwrap_or(SESSION_DEFAULT_W), stored.is_some())
 }
 

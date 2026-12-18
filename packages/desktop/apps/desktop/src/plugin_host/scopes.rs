@@ -172,6 +172,7 @@ pub(crate) fn bump_contribution(kind: ContributionKind, slot: Option<SlotName>) 
         | ContributionKind::Popover
         | ContributionKind::McpTool
         | ContributionKind::Window => 0,
+        ContributionKind::MentionProvider => MASK_COMPOSER,
     };
     bump_mask(mask);
 }
@@ -183,7 +184,9 @@ fn slot_mask(at: SlotName) -> u8 {
         SlotName::SessionMessageFooter => MASK_SESSION,
         SlotName::SessionHeader => MASK_HEADER,
         SlotName::HomeMain | SlotName::NewSessionComposerAfter => MASK_PAGE_SLOTS,
-        SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => MASK_WINDOW_SLOTS,
+        SlotName::WindowTop | SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => MASK_WINDOW_SLOTS,
+        SlotName::ComposerBefore | SlotName::ComposerToolbar => MASK_COMPOSER,
+        SlotName::TitlebarEnd => MASK_TITLEBAR,
         SlotName::SessionLocationMenu | SlotName::SessionMessageMenu => 0,
     }
 }
@@ -239,7 +242,9 @@ pub(crate) fn slot_scope_epoch(at: SlotName) -> u64 {
         SlotName::SessionMessageFooter => scope_epoch(SurfaceScope::Session),
         SlotName::SessionHeader => scope_epoch(SurfaceScope::Header),
         SlotName::HomeMain | SlotName::NewSessionComposerAfter => page_slots_epoch(),
-        SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => window_slots_epoch(),
+        SlotName::WindowTop | SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => window_slots_epoch(),
+        SlotName::ComposerBefore | SlotName::ComposerToolbar => scope_epoch(SurfaceScope::Composer),
+        SlotName::TitlebarEnd => scope_epoch(SurfaceScope::Titlebar),
         SlotName::SessionLocationMenu | SlotName::SessionMessageMenu => super::epoch(),
     }
 }
@@ -258,8 +263,10 @@ pub(crate) fn surface_epoch_for_key(surface: &str) -> u64 {
         scope_epoch(SurfaceScope::Session)
     } else if surface.starts_with("slot:session.header:") {
         scope_epoch(SurfaceScope::Header)
-    } else if surface.starts_with("pill:") {
+    } else if surface.starts_with("pill:") || surface.starts_with("slot:composer.") {
         scope_epoch(SurfaceScope::Composer)
+    } else if surface.starts_with("slot:titlebar.") {
+        scope_epoch(SurfaceScope::Titlebar)
     } else if surface.starts_with("slot:home.main:") || surface.starts_with("slot:new-session.composer.after:") {
         page_slots_epoch()
     } else if surface.starts_with("slot:window.") {
@@ -279,7 +286,7 @@ fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
                     matches!(s.spec.at, SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList)
                 })
         }
-        SurfaceScope::Titlebar => !c.titlebar_items.is_empty(),
+        SurfaceScope::Titlebar => !c.titlebar_items.is_empty() || c.slots.iter().any(|s| s.spec.at == SlotName::TitlebarEnd),
         SurfaceScope::Sidebar => {
             !c.titlebar_items.is_empty()
                 || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarFooter | SlotName::SidebarSection))
@@ -292,7 +299,7 @@ fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
                 || c.slots.iter().any(|s| s.spec.at == SlotName::SessionMessageFooter)
         }
         SurfaceScope::Header => c.slots.iter().any(|s| s.spec.at == SlotName::SessionHeader),
-        SurfaceScope::Composer => !c.composer_pills.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()),
+        SurfaceScope::Composer => !c.composer_pills.is_empty() || !c.mention_providers.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()) || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::ComposerBefore | SlotName::ComposerToolbar)),
     }
 }
 
@@ -301,13 +308,13 @@ fn surface_key_in_scope(key: &str, scope: SurfaceScope) -> bool {
         SurfaceScope::Panels => {
             key.starts_with("panel:") || key.starts_with("label:") || key.starts_with("file:") || key.starts_with("slot:session.panel.")
         }
-        SurfaceScope::Titlebar => false,
+        SurfaceScope::Titlebar => key.starts_with("slot:titlebar."),
         SurfaceScope::Sidebar => key.starts_with("slot:sidebar."),
         SurfaceScope::Session => {
             key.starts_with("slot:session.message.footer:") || key.starts_with("code:")
         }
         SurfaceScope::Header => key.starts_with("slot:session.header:"),
-        SurfaceScope::Composer => key.starts_with("pill:"),
+        SurfaceScope::Composer => key.starts_with("pill:") || key.starts_with("slot:composer."),
     }
 }
 
@@ -317,7 +324,7 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
     if scope == SurfaceScope::Panels {
         (
-            crate::files::view::tree_width_generation(),
+            crate::files::split::ready_module(app).map_or(0, |m| (m.tree_width_generation)()),
             plugins.panel_scale.get().to_bits(),
             plugins.panel_width.get().to_bits(),
             plugins.last_sidebar_panel_w.get().to_bits(),
@@ -499,7 +506,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
     if !has_any {
         return 0;
     }
-    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
+    let directory = app.composer_pill_directory(session);
     let mut h = std::hash::DefaultHasher::new();
     let mut any_shown = false;
     for (i, pl) in plugins.listed() {
@@ -509,8 +516,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
         }
         if !pl.running() {
             if pl.tier != super::Tier::Bundled
-                || pl.manifest.id != "goal"
-                || super::dormant::goal_needs_wake(app, session)
+                || super::dormant::composer_pill_needs_wake(app, &pl.manifest.id, session, true)
             {
                 super::dormant::want_now(app, &pl.manifest.id);
             }
@@ -526,7 +532,7 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
                 })
             };
             let Some((key, cp_id, has_menu, has_run)) = meta else { continue };
-            let Some(view) = ui::surfaces::composer_pill_view(app, pl, script, key, session, directory, || {
+            let Some(view) = ui::surfaces::composer_pill_view(app, pl, script, key, session, directory, !has_menu, || {
                 pl.half.contribs.borrow().composer_pills.get(idx).and_then(|cp| cp.f("show").cloned())
             }) else {
                 continue;

@@ -7,8 +7,19 @@
 use rune::Tx;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::OPEN;
+use super::{OPEN, life};
 use crate::App;
+
+/// Window `id`'s `AppHandle<App>`, while it is open (excludes closed `Life::Kept` records).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn app_handle_of(id: &str) -> Option<rune::AppHandle<App>> {
+    OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .find(|w| w.id == id && w.life != life::Life::Kept)
+            .map(|w| w.app.clone())
+    })
+}
 
 /// What ⌘W does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +51,49 @@ pub fn close_window(other_windows: bool, mac: bool) -> CloseWindow {
     if mac && !other_windows && !rune::quitting() { CloseWindow::Hide } else { CloseWindow::Close }
 }
 
+/// Closes every open saved/Settings window other than `exclude_id` and `keep_id`, clears deferred
+/// `REST` launches, and requests close for pending `OPENING` (including promoted `PRE_REG`) windows.
+#[cfg(not(target_arch = "wasm32"))]
+fn close_other_windows(exclude_id: &str, keep_id: Option<&str>) {
+    let others: Vec<_> = OPEN.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|w| w.id != exclude_id && Some(w.id.as_str()) != keep_id && (w.life.saved() || w.life.is_settings()))
+            .map(|w| w.app.clone())
+            .collect()
+    });
+    for app in others {
+        app.close();
+    }
+    // Drain `REST` before reading `OPENING` so a `REST -> OPENING` handoff is never missed;
+    // drop the `OPENING` lock before touching `PRE_REG` or requesting close.
+    let dropped_rest = super::open::take_rest();
+    let opening: Vec<_> = super::OPENING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(id, _)| Some(id.as_str()) != keep_id)
+        .cloned()
+        .collect();
+    for (id, handle) in opening {
+        match handle {
+            Some(h) if !h.is_closed() => h.close(),
+            Some(_) => {}
+            None => {
+                super::step_pre_reg_id(&id, super::PreRegEvent::ClosePending);
+            }
+        }
+    }
+    if !dropped_rest.is_empty() && !rune::quitting() {
+        let ids = super::saved_ids();
+        if !ids.is_empty() {
+            super::store::save_ids(&ids);
+        } else if let Some(first) = dropped_rest.first() {
+            super::store::save_ids(std::slice::from_ref(first));
+        }
+    }
+}
+
 impl App {
     /// Whether another window of the app is open (a torn-out tab's window still following the
     /// pointer doesn't count).
@@ -51,7 +105,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let id = &rune::Tracked::untracked(&self.window).id;
-            OPEN.with(|o| o.borrow().iter().any(|w| w.id != *id && w.life.saved()))
+            super::has_other_saved(id)
         }
     }
 
@@ -101,10 +155,6 @@ impl App {
             tx.close_window();
             return;
         }
-        // The Inbox layout lists sessions in place of tabs, so ⌘W / ⌥⌘W do nothing there (`titlebar.tsx:597-600`, `opencode#66496`).
-        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
-            return;
-        }
         let has_tabs = self.tabs.iter().any(|t| !crate::tabs::strip_motion::closing(self, t));
         match close_key(self.current_tab(), has_tabs, self.other_windows()) {
             CloseKey::Tab(id) => self.close_tab_animated(&id, tx),
@@ -150,13 +200,8 @@ impl App {
         app.hide();
     }
 
-    /// ⇧⌘W and Close Window.
-    pub(crate) fn close_window(&mut self, tx: &mut Tx) {
-        if self.window.is_settings() {
-            tx.close_window();
-            return;
-        }
-        let others = self.other_windows();
+    /// Applies the last-window hide/defer policy for a main window given whether `others` remain.
+    fn finish_main_close(&mut self, others: bool, tx: &mut Tx) {
         match close_window(others, cfg!(target_os = "macos")) {
             CloseWindow::Close => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -173,6 +218,15 @@ impl App {
         }
     }
 
+    /// ⇧⌘W and Close Window.
+    pub(crate) fn close_window(&mut self, tx: &mut Tx) {
+        if self.window.is_settings() {
+            tx.close_window();
+            return;
+        }
+        self.finish_main_close(self.other_windows(), tx);
+    }
+
     /// ⌥⇧⌘W and File › Close All (AppKit's alternate of Close Window): every other window closes,
     /// and this one goes as Close Window takes the last (on macOS it hides; the app keeps running).
     pub(crate) fn close_all_windows(&mut self, tx: &mut Tx) {
@@ -183,14 +237,19 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let id = self.window.id.clone();
-            let others: Vec<_> = OPEN.with(|o| o.borrow().iter().filter(|w| w.id != id && (w.life.saved() || w.life.is_settings())).map(|w| w.app.clone()).collect());
-            for app in others {
-                app.close();
+            if self.window.is_settings() {
+                let lead = super::focused_main().filter(|(lead_id, _, _)| lead_id != &id);
+                close_other_windows(&id, lead.as_ref().map(|(lead_id, _, _)| lead_id.as_str()));
+                // Delegate to the lead main window's `close_all_windows` so it applies the
+                // last-window hide/defer policy even while async sibling closes stay in `OPEN`.
+                if let Some((_, _, lead_app)) = lead {
+                    lead_app.update(|w, tx| w.close_all_windows(tx));
+                }
+                tx.close_window();
+                return;
             }
-            match self.app_handle() {
-                Some(app) if cfg!(target_os = "macos") && !rune::quitting() => self.hide_window(app, tx),
-                _ => tx.close_window(),
-            }
+            close_other_windows(&id, Some(id.as_str()));
+            self.finish_main_close(false, tx);
         }
     }
 

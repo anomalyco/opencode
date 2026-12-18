@@ -8,30 +8,32 @@ use std::rc::Rc;
 
 use opencode_code_view::notes::{Handoff, LineNotes, diff_range};
 use opencode_code_view::{CodeDocState, DiffDocState, FileLineSelection};
+use opencode_kit::servers::ServerKey;
 use rune::{El, Tx};
 use rune_kit::diff::Side;
 use session_view::palette::Pal;
 
 use super::machine::{Event, Mode};
 use super::selection;
-use super::{LineCommentsHost, Range, Spot, Surface, focus, line_comment, sync_view_selection};
+use super::{LineCommentsHost, Range, Spot, Surface, focus, line_comment, resolve_bucket, sync_view_selection};
 
-/// A view's line comments: session `session`'s, in `surface`.
+/// A view's line comments: `(server, session)`'s, in `surface`.
 ///
 /// Implements [`LineNotes<H>`] for any host `H: LineCommentsHost + 'static` so viewers can pass
-/// `Notes::new(session_id, surface)` with no type arguments.
+/// `Notes::new(server, session_id, surface)` with no type arguments.
 pub struct Notes {
+    pub server: ServerKey,
     pub session: String,
     pub surface: Surface,
 }
 
 impl Notes {
-    pub fn new(session: &str, surface: Surface) -> Rc<Notes> {
-        Rc::new(Notes { session: session.to_owned(), surface })
+    pub fn new(server: ServerKey, session: &str, surface: Surface) -> Rc<Notes> {
+        Rc::new(Notes { server, session: session.to_owned(), surface })
     }
 
-    fn spot(&self, path: &str) -> Spot {
-        Spot { session: self.session.clone(), surface: self.surface, path: path.to_owned() }
+    fn spot(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
+        Spot { server: resolve_bucket(host, &self.server), session: self.session.clone(), surface: self.surface, path: path.to_owned() }
     }
 }
 
@@ -47,7 +49,7 @@ fn text_selection_impl(
         selection::Event::Press
     } else if let Some((path, range, backward)) = selected {
         selection::Event::Release(
-            selection::Offer { spot: notes.spot(path), range, viewer: viewer.to_owned(), backward },
+            selection::Offer { spot: notes.spot(host, path), range, viewer: viewer.to_owned(), backward },
             tx.clock(),
         )
     } else {
@@ -59,18 +61,22 @@ fn text_selection_impl(
 fn version_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     let lc = host.line_comments();
-    (lc.file_version(&notes.session, notes.surface, path), host.spellcheck()).hash(&mut h);
+    (
+        lc.file_version_matching(&notes.server, &notes.session, notes.surface, path, |a, b| host.same_peer_key(a, b)),
+        host.spellcheck(),
+    )
+        .hash(&mut h);
     h.finish()
 }
 
 fn commented_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str, side: Side, line: u32) -> bool {
     host.line_comments()
-        .session(&notes.session)
+        .session_matching(&notes.server, &notes.session, |a, b| host.same_peer_key(a, b))
         .is_some_and(|c| c.on_file(path).any(|c| c.selection.contains(line, Some(side))))
 }
 
 fn handoff_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: Handoff, tx: &mut Tx) {
-    let spot = notes.spot(path);
+    let spot = notes.spot(host, path);
     match h {
         Handoff::Selected(r) => line_comment(host, &spot, Event::LineSelected(r), tx),
         Handoff::Ended(r) => line_comment(host, &spot, Event::SelectionEnded(r), tx),
@@ -91,7 +97,7 @@ fn handoff_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: H
 }
 
 fn plus_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
-    let spot = notes.spot(path);
+    let spot = notes.spot(host, path);
     let current = host.line_comments().mode(&spot).gutter_selected();
     let range = current.filter(|r| r.contains(line, side)).unwrap_or(Range::line(line, side));
     line_comment(host, &spot, Event::DraftOpened(range), tx);
@@ -120,14 +126,14 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
 
     fn commented_lines(&self, s: &H, path: &str) -> Vec<(Side, u32)> {
         s.line_comments()
-            .session(&self.session)
+            .session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b))
             .map(|c| c.on_file(path).map(|it| (it.selection.anchor_side(), it.selection.anchor_line())).collect())
             .unwrap_or_default()
     }
 
     fn saved_comments_version(&self, s: &H, path: &str) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
-        if let Some(session) = s.line_comments().session(&self.session) {
+        if let Some(session) = s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)) {
             for c in session.on_file(path) {
                 (c.selection.anchor_side(), c.selection.anchor_line()).hash(&mut h);
             }
@@ -136,7 +142,7 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn annotations(&self, s: &H, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El> {
-        super::view::annotations::<H>(s, p, &self.spot(path), side, line)
+        super::view::annotations::<H>(s, p, &self.spot(s, path), side, line)
     }
 
     fn handoff(&self, s: &mut H, path: &str, h: Handoff, tx: &mut Tx) {
@@ -148,11 +154,11 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn plus_quiet(&self, s: &H) -> bool {
-        s.line_comments().plus_quiet_for(&self.session, self.surface)
+        s.line_comments().plus_quiet_for_matching(&self.server, &self.session, self.surface, |a, b| s.same_peer_key(a, b))
     }
 
     fn plus_quiet_on(&self, s: &H, path: &str) -> bool {
-        s.line_comments().plus_quiet_on(&self.session, self.surface, path)
+        s.line_comments().plus_quiet_on_matching(&self.server, &self.session, self.surface, path, |a, b| s.same_peer_key(a, b))
     }
 
     fn pointer_moved(&self, s: &mut H, tx: &mut Tx) {
@@ -160,17 +166,25 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn pose_quiet(&self, s: &H, path: &str) -> bool {
-        pose_quiet(s.line_comments(), &self.session, self.surface, path)
+        pose_quiet_matching(s.line_comments(), &self.server, &self.session, self.surface, path, |a, b| s.same_peer_key(a, b))
     }
 }
 
-/// No native text selection in flight or offered, and on `path` in `session`'s `surface`: no
-/// saved comment (its annotation row), selected lines, draft or comment editor (`Mode::Idle`),
-/// and no reveal. Hosts that cache a view by other dependencies read `lc` tracked, so any of
-/// these changing rebuilds the view (`C9-2` `PoseOnly` scroll pilot).
-pub fn pose_quiet(lc: &super::LineComments, session: &str, surface: Surface, path: &str) -> bool {
+/// No native text selection in flight or offered, and on `path` in `(server, session)`'s
+/// `surface`: no saved comment, selected lines, draft or comment editor (`Mode::Idle`), and no
+/// reveal. Hosts that cache a view by other dependencies read `lc` tracked, so any of these
+/// changing rebuilds the view (`C9-2` `PoseOnly` scroll pilot).
+pub fn pose_quiet(lc: &super::LineComments, server: &ServerKey, session: &str, surface: Surface, path: &str) -> bool {
+    pose_quiet_matching(lc, server, session, surface, path, |a, b| a == b)
+}
+
+/// Like [`pose_quiet`], matching equivalent peer keys via `same_peer`.
+pub fn pose_quiet_matching(
+    lc: &super::LineComments, server: &ServerKey, session: &str, surface: Surface, path: &str,
+    same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+) -> bool {
     matches!(lc.selection, selection::State::Idle)
-        && lc.session(session).is_none_or(|c| {
+        && lc.session_matching(server, session, same_peer).is_none_or(|c| {
             c.focus.target().is_none()
                 && matches!(c.mode(surface, path), Mode::Idle)
                 && c.on_file(path).next().is_none()
@@ -194,39 +208,65 @@ pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {
 /// lines selected in a view that lost them to a reload.
 pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let now = tx.clock();
-    let pending: Vec<(String, focus::Target, rune::machine::Attempt, f64)> = host
-        .line_comments()
-        .sessions
-        .iter()
-        .filter_map(|(sid, c)| Some((sid.clone(), c.focus.target()?.clone(), c.focus.deadline()?.0, c.focus.deadline()?.1)))
-        .collect();
-    for (sid, target, attempt, due) in pending {
-        if now + 1e-3 >= due {
+    let has_pending = host
+        .line_comments_untracked()
+        .by_server
+        .values()
+        .any(|sessions| sessions.values().any(|c| c.focus.target().is_some()));
+    if has_pending {
+        let now = tx.clock();
+        let pending: Vec<(ServerKey, String, focus::Target, rune::machine::Attempt, f64)> = host
+            .line_comments_untracked()
+            .by_server
+            .iter()
+            .flat_map(|(srv, sessions)| {
+                sessions.iter().filter_map(move |(sid, c)| {
+                    let (attempt, due) = c.focus.deadline()?;
+                    Some((srv.clone(), sid.clone(), c.focus.target()?.clone(), attempt, due))
+                })
+            })
+            .collect();
+        for (server, sid, target, attempt, due) in pending {
+            if now + 1e-3 >= due {
+                let lc = host.line_comments_mut();
+                if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
+                    drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+                }
+                changed = true;
+                continue;
+            }
+            let active = host.active_server();
+            if !host.same_peer_key(&server, &active) {
+                continue;
+            }
+            let Some(surface) = host.showing_surface(&server, &sid, &target.file) else { continue };
+            let Some(range) = host
+                .line_comments_untracked()
+                .by_server
+                .get(&server)
+                .and_then(|m| m.get(&sid))
+                .and_then(|c| c.list.iter().find(|c| c.id == target.id))
+                .map(|c| c.selection)
+            else {
+                continue;
+            };
+            let spot = Spot {
+                server: server.clone(),
+                session: sid.clone(),
+                surface,
+                path: target.file.clone(),
+            };
+            if !host.spot_on_active_server(&spot) {
+                continue;
+            }
+            line_comment(host, &spot, Event::CommentFocused { id: target.id.clone(), range }, tx);
+            host.scroll_to_lines(&spot, range, tx);
             let lc = host.line_comments_mut();
-            if let Some(c) = lc.sessions.get_mut(&sid) {
-                drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+            if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
+                drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::Set(None, now)));
             }
             changed = true;
-            continue;
         }
-        let Some(surface) = host.showing_surface(&sid, &target.file) else { continue };
-        let Some(range) = host
-            .line_comments()
-            .session(&sid)
-            .and_then(|c| c.list.iter().find(|c| c.id == target.id))
-            .map(|c| c.selection)
-        else {
-            continue;
-        };
-        let spot = Spot { session: sid.clone(), surface, path: target.file.clone() };
-        line_comment(host, &spot, Event::CommentFocused { id: target.id.clone(), range }, tx);
-        host.scroll_to_lines(&spot, range, tx);
-        let lc = host.line_comments_mut();
-        if let Some(c) = lc.sessions.get_mut(&sid) {
-            drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::Set(None, now)));
-        }
-        changed = true;
     }
     resync(host);
     changed
@@ -235,19 +275,47 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
 /// A view that reloaded its lines (a changed diff, a reread file) shows the mode's lines again,
 /// as Desktop hands its viewer `selectedLines` on every render.
 fn resync(host: &mut dyn LineCommentsHost) {
-    let wanted: Vec<(Spot, Range)> = host
-        .line_comments()
-        .sessions
-        .iter()
-        .flat_map(|(sid, c)| {
-            c.modes.iter().flat_map(move |(surface, m)| {
-                m.iter().filter_map(move |(path, mode)| {
-                    Some((Spot { session: sid.clone(), surface: *surface, path: path.clone() }, mode.selected()?))
-                })
-            })
+    let any = host.line_comments_untracked().by_server.values().any(|sessions| {
+        sessions.values().any(|c| {
+            c.modes
+                .values()
+                .flat_map(|m| m.values())
+                .any(|mode| mode.selected().is_some())
         })
-        .collect();
+    });
+    if !any {
+        return;
+    }
+    let mut wanted = Vec::new();
+    {
+        let ro: &dyn LineCommentsHost = &*host;
+        let active = ro.active_server();
+        for (server, sessions) in &ro.line_comments_untracked().by_server {
+            if !ro.same_peer_key(server, &active) {
+                continue;
+            }
+            for (sid, c) in sessions {
+                for (&surface, m) in &c.modes {
+                    for (path, mode) in m {
+                        let Some(range) = mode.selected() else { continue };
+                        if surface == Surface::Review
+                            && ro.showing_surface(server, sid, path) != Some(Surface::Review)
+                        {
+                            continue;
+                        }
+                        wanted.push((Spot { server: server.clone(), session: sid.clone(), surface, path: path.clone() }, range));
+                    }
+                }
+            }
+        }
+    }
     for (spot, range) in wanted {
+        if !host.spot_on_active_server(&spot) {
+            continue;
+        }
+        if spot.surface == Surface::Review && host.view_selection_on_other_file(&spot) {
+            continue;
+        }
         if host.view_selection(&spot) != Some(range) {
             host.set_view_selection(&spot, Some(range));
         }
@@ -280,6 +348,12 @@ pub fn scroll_code_doc(doc: &mut CodeDocState, session: &str, path: &str, range:
 /// Reads the highlighted line range of a [`DiffDocState`] in [`Range`] form.
 pub fn diff_doc_selection(diffs: &DiffDocState) -> Option<Range> {
     diffs.selection().map(diff_range)
+}
+
+/// Reads the highlighted line range of a [`DiffDocState`] for `path` in [`Range`] form.
+pub fn diff_doc_file_selection(diffs: &DiffDocState, path: &str) -> Option<Range> {
+    let file = diffs.file_index(path)?;
+    diffs.selection().filter(|s| s.file == file).map(diff_range)
 }
 
 /// Applies `range` to a [`DiffDocState`]'s selection for file `path`.

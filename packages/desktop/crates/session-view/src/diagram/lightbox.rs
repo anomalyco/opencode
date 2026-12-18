@@ -85,7 +85,9 @@ fn contain(box_: [f32; 2], size: [f32; 2]) -> f32 {
 
 /// The flight out and back: the image viewer's spring (its knob).
 pub(super) fn flight<S: TimelineHost>(s: &S) -> Spring {
-    Spring::new(s.knobs().get(&crate::knobs::IMAGE_FLIGHT), 0.0)
+    let secs = s.knobs().get(&crate::knobs::IMAGE_FLIGHT);
+    let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+    Spring::try_new(secs, 0.0).unwrap_or(Spring::NONE)
 }
 
 /// Scales the open diagram by `by` about `(x, y)`, which stays under the pointer.
@@ -264,12 +266,15 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .clip_rounded(6.0)
         .motion(spring)
         .transition(Transition::none())
-        .on_layout_tx(|s: &mut S, _, tx| match &mut s.diagrams_mut().open {
-            Some(Open { phase, .. }) if *phase == Phase::Opening => {
-                *phase = Phase::Open;
-                tx.animated();
+        .on_layout_tx(|s: &mut S, _, tx| {
+            if !s.diagrams().open.as_ref().is_some_and(|o| o.phase == Phase::Opening) {
+                tx.live_only();
+                return;
             }
-            _ => tx.live_only(),
+            if let Some(Open { phase, .. }) = &mut s.diagrams_mut().open {
+                *phase = Phase::Open;
+            }
+            tx.animated();
         })
         .child(
             el().key("diagram-lightbox-drawing")

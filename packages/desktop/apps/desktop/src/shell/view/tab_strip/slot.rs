@@ -39,14 +39,6 @@ impl TabBreaks {
         self.items.is_empty()
     }
 
-    pub(super) fn push(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        let length = length.max(0.0);
-        self.items.push(TabBreak::new(key, before, el, length));
-        if let Some(meta) = &mut self.meta {
-            meta.push((before, length.to_bits()));
-        }
-    }
-
     pub(super) fn take_meta(&mut self) -> Option<Vec<(usize, u32)>> {
         self.meta.take()
     }
@@ -381,6 +373,7 @@ pub(super) fn item<'a>(
     let muted = meta.muted;
     let display_mark = if muted { None } else { mark };
     let is_active = ctx.active_index == Some(index);
+    let panel_controls = is_active && !ctx.vertical && !s.settings_open() && !s.narrow();
     let prev_is_active = !ctx.vertical && index > 0 && ctx.active_index == Some(index - 1);
     let is_adjacent_to_active = !ctx.vertical
         && ctx.active_index.is_some_and(|a| index == a + 1 || a == index + 1);
@@ -405,8 +398,8 @@ pub(super) fn item<'a>(
     });
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = meta.routed;
-    let flight = active.then(|| active_flight(&uid, meta.on_shelf));
-    let heard = if draft { None } else { s.session_browser_heard(&t.id) };
+    let flight = active.then(|| active_flight(&uid));
+    let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let has_draft = meta.has_draft && !editing;
     let slot_pal = *p;
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when non-empty
@@ -418,9 +411,41 @@ pub(super) fn item<'a>(
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
         (
-            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, has_draft, unread),
-            (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref(), heard),
-            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
+            (
+                uid.as_str(),
+                t.server.as_str(),
+                is_active,
+                panel_controls,
+                is_adjacent_to_active,
+                prev_is_active,
+                mark,
+                display_mark,
+                muted,
+                has_draft,
+                unread,
+            ),
+            (
+                face.title.as_ref(),
+                drag_active,
+                ctx.drag_pressed,
+                marked,
+                active,
+                flight.as_deref(),
+                heard,
+            ),
+            (
+                strip_key,
+                ctx.vertical,
+                index,
+                tab_index,
+                ctx.count,
+                ctx.viewport_bits,
+                ctx.width_lock_bits,
+                ctx.nav_ids_ver,
+                ctx.order_ver,
+                prev_id,
+                slot_breaks,
+            ),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
             (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
             (switching, spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
@@ -432,6 +457,10 @@ pub(super) fn item<'a>(
     });
     let av_key_opt = (!draft || (show_hints && shortcut.is_some())).then(|| format!("tab-av-{strip_key}-{uid}"));
     let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
+    let close_title = face.title.trim();
+    if !close_title.is_empty() {
+        item = item.close_label(format!("{} {close_title}", opencode_i18n::t!("common.closeTab")));
+    }
     if !ctx.vertical && has_draft {
         item = item.help_detail(opencode_i18n::t!("rune.sidebar.unsentDraft"));
     }
@@ -505,6 +534,7 @@ pub(super) fn item<'a>(
                 .focusable(true)
                 .focus_selected(is_active)
                 .role("tab")
+                .controls(if panel_controls { "panel-body" } else { "" })
             })
         } else {
             decorate_slot(
@@ -529,6 +559,7 @@ pub(super) fn item<'a>(
                 sel_key,
                 target,
             )
+            .controls(if panel_controls { "panel-body" } else { "" })
         }
     })
 }

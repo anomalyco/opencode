@@ -40,6 +40,10 @@ impl FindHost for App {
         self.own_transcript_version(session)
     }
 
+    fn transcript_source_id(&self) -> u64 {
+        session_view::TimelineHost::transcript_source_id(self)
+    }
+
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
     }

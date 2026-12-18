@@ -14,19 +14,19 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::{effort_label, is_default_effort};
+use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::popover::{self as pop, LIST};
+use opencode_ui::style::UI;
 use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
 use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, WorkspaceRole, flyout, hover, workspace};
-use crate::palette::{Elevate as _, Pal};
-use crate::popover::{self as pop, LIST};
-use crate::style::UI;
 
 /// `<Dialog size="large" fit>` (`select-dialog.tsx`): the large size, 32 short of a narrower window
 /// and 96 short of a shorter one (the scrim's padding). It fits its rows up to the size's
 /// height, its top edge where the full-height dialog's would be (`dialog.css:166-176`).
-const SIZE: crate::dialog::DialogSize = crate::dialog::DialogSize::Large;
+const SIZE: opencode_ui::dialog::DialogSize = opencode_ui::dialog::DialogSize::Large;
 /// `search-list-empty`: "No model results" in the middle of 120 pt.
 const EMPTY_H: f32 = 120.0;
 /// `model-dialog-variant`: the lit row's effort is at most 120 wide.

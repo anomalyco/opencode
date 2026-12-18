@@ -54,6 +54,11 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn prepare_full_transcript(&mut self, _session: &str) {}
     /// Monotonic version that changes whenever `session`'s transcript changes.
     fn transcript_version(&self, session: &str) -> u64;
+    /// Stable identity of the host's active transcript store, disambiguating identical session IDs
+    /// across different servers or stores.
+    fn transcript_source_id(&self) -> u64 {
+        0
+    }
     /// Revert point message ID for `session`, if any (`SessionInfo::revert`).
     fn session_revert(&self, _session: &str) -> Option<&str> {
         None
@@ -215,12 +220,48 @@ impl Find {
         }
     }
 
-    /// A closed Find holds nothing: retire the closed pipeline off-thread and cancel its workers.
+    /// A closed Find holds nothing: cancel its workers and retire uniquely-owned pipeline buffers
+    /// off-thread when they reach the 64 KiB threshold.
     pub(crate) fn finish_close(&mut self, open: Box<OpenFind>) {
-        retire(open);
         self.input.clear();
         self.indexer.cancel();
         self.matcher.cancel();
+        let OpenFind {
+            session,
+            checked,
+            copying,
+            source,
+            index,
+            answer,
+            matching,
+            anchor,
+            source_id: _,
+            active: _,
+            indexing: _,
+            preview: _,
+        } = *open;
+        let matching_query = match matching {
+            scan::Matching::Idle => None,
+            scan::Matching::Running { query, .. } => Some(query),
+        };
+        let anchor_msg = match anchor {
+            Anchor::Message(msg) => Some(msg),
+            _ => None,
+        };
+        let checked_session = checked.map(|((_, s, _, _), _)| s);
+        let extra_bytes = session
+            .capacity()
+            .saturating_add(checked_session.as_ref().map_or(0, String::capacity))
+            .saturating_add(matching_query.as_ref().map_or(0, String::capacity))
+            .saturating_add(anchor_msg.as_ref().map_or(0, String::capacity));
+        scan::retire_pipeline_with(
+            copying,
+            source,
+            index,
+            answer,
+            (session, checked_session, matching_query, anchor_msg),
+            extra_bytes,
+        );
     }
 
     pub fn query(&self) -> &str {
@@ -274,7 +315,7 @@ impl Find {
         total = total
             .saturating_add(std::mem::size_of::<OpenFind>())
             .saturating_add(open.session.capacity())
-            .saturating_add(open.checked.as_ref().map_or(0, |((s, _, _), _)| s.capacity()));
+            .saturating_add(open.checked.as_ref().map_or(0, |((_, s, _, _), _)| s.capacity()));
         match &open.copying {
             Copying::Idle => {}
             Copying::Running { next, .. } | Copying::Done(next) => {
@@ -332,6 +373,15 @@ pub fn is_focused(s: &dyn FindHost) -> bool {
 
 /// Steps Find's machine and carries out what it asks.
 pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
+    let switching = match &event {
+        Event::Open { source_id, session } | Event::SessionChanged { source_id, session } => {
+            s.find().open().is_some_and(|o| (o.source_id, o.session.as_str()) != (*source_id, *session))
+        }
+        _ => false,
+    };
+    if switching && let Some(open) = s.find_mut().open_mut() {
+        scan::retire_pipeline(open);
+    }
     let effects = s.find_mut().state.step(event);
     for effect in effects {
         match effect {
@@ -354,7 +404,8 @@ pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
             Effect::Reveal => seek_active(s, tx),
             Effect::RequestPoll => tx.request_poll(),
             Effect::Release(open) => s.find_mut().finish_close(open),
-            Effect::RetireAnswer(answer) => retire(answer),
+            // `retire_pipeline` already drained superseded session state before `step`.
+            Effect::RetireAnswer(_) => {}
             Effect::Preview(effect) => preview::run_effect(effect, tx),
         }
     }
@@ -367,7 +418,8 @@ pub fn open(s: &mut dyn FindHost, tx: &mut Tx) {
     s.prepare_full_transcript(&id);
     s.close_picker();
     scan::sync_index_with(s, Some(tx));
-    apply_event(s, Event::Open { session: &id }, tx);
+    let source_id = s.transcript_source_id();
+    apply_event(s, Event::Open { source_id, session: &id }, tx);
     scan::sync_index_with(s, Some(tx));
     tx.instant();
 }
@@ -421,10 +473,24 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
 /// visible occurrence in the viewport (no scroll), else first below, else last above. Whitespace
 /// that leaves the trimmed query unchanged keeps the current match.
 pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
-    apply_event(s, Event::ClearTarget, tx);
+    if s.find().open().is_some_and(|o| matches!(o.anchor, Anchor::Message(_))) {
+        apply_event(s, Event::ClearTarget, tx);
+    }
     let same = {
         let f = s.find();
-        f.answered() == Some(f.query())
+        let q = f.query();
+        if q.is_empty() {
+            f.open().is_some_and(|o| {
+                matches!(o.answer, Answer::None)
+                    && o.active == 0
+                    && matches!(o.anchor, Anchor::Settled)
+                    && !o.preview.is_open()
+                    && matches!(o.indexing, scan::Indexing::Idle)
+                    && matches!(o.matching, scan::Matching::Idle)
+            })
+        } else {
+            f.answered() == Some(q)
+        }
     };
     if same {
         tx.instant();
@@ -455,7 +521,7 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
         let f = s.find();
         (f.open().and_then(|o| o.checked.as_ref().map(|c| c.1)), f.count(), f.counting())
     };
-    scan::sync_index_with(s, Some(tx));
+    let copy_advanced = scan::sync_index_with(s, Some(tx));
     let reveal_ran = flush_pending_reveal(s, tx);
     let close_stale = (s.find().preview_open()
         && (!s.find_previews_enabled() || !s.timeline_visible() || s.settings_open()))
@@ -471,8 +537,12 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     let Some(open) = f.open() else {
         return true;
     };
-    // A copy under way goes on next frame.
-    let copying = matches!(open.copying, Copying::Running { .. });
+    // A copy under way goes on next frame only while syncing is actively advancing it
+    // (opening Settings pauses syncing, so do not spin zero-delay wakes while paused).
+    let copying = copy_advanced && matches!(open.copying, Copying::Running { .. });
+    if copying {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
     landed
         || reveal_ran
         || preview_ran

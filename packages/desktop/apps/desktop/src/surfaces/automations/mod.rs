@@ -1,29 +1,30 @@
 //! Automations screen (packages/app/src/automations/, opencode#66393 + #66635 + #66899).
 //!
 //! Shows where automations run (folder, project) and which session they wake, with
-//! run now/pause/resume/delete controls, session links, and New automation draft creation.
+//! run now/pause/resume/edit/delete controls, session links, and New automation draft creation.
 
 #![forbid(unsafe_code)]
 
 mod delete_dialog;
 mod detail;
+mod edit;
 mod fold;
 pub mod format;
 mod list;
 mod parts;
-pub mod pill;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod samples;
 pub mod source;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod story;
+pub(super) mod story;
 pub mod view;
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::servers::ServerKey;
 use rune::{Icon, TextEdit, Tx};
 
@@ -62,6 +63,8 @@ pub struct State {
     pub folds: fold::Folds,
     pub mutate: MutatePhase,
     pub delete_modal: DeleteModal,
+    edit: edit::Edit,
+    edit_fields: edit::Fields,
     pub results: Arc<Mutex<Vec<BgResult>>>,
     /// Lock-free flag set after pushing into `results` so idle polls skip locking the mutex.
     pub has_results: Arc<AtomicBool>,
@@ -70,6 +73,26 @@ pub struct State {
     pub wake: std::cell::Cell<source::PollWake>,
     /// Last checked input version stamp gating open and background Automations polling.
     pub poll_stamp: std::cell::Cell<Option<source::PollStamp>>,
+    /// Monotonic revision bumped whenever `servers` keys or any server's `rows` change so the
+    /// projected entries cache stays warm across query, selection, fold, and poll-phase updates.
+    rows_version: u64,
+    /// Per-window cached projected entries and `multi_project` flag (interior mutability avoids
+    /// dirtying the tracked slot when reading inside a view).
+    entries_cache: std::cell::RefCell<Option<source::EntriesCache>>,
+}
+
+impl State {
+    #[inline]
+    fn note_rows_changed(&mut self) {
+        self.rows_version = self.rows_version.wrapping_add(1);
+    }
+
+    #[inline]
+    fn clear_entries_cache(&self) {
+        if let Ok(mut cache) = self.entries_cache.try_borrow_mut() {
+            *cache = None;
+        }
+    }
 }
 
 impl Default for State {
@@ -83,10 +106,14 @@ impl Default for State {
             folds: fold::Folds::default(),
             mutate: MutatePhase::Idle,
             delete_modal: DeleteModal::Closed,
+            edit: edit::Edit::Closed,
+            edit_fields: edit::Fields::default(),
             results: Arc::new(Mutex::new(Vec::new())),
             has_results: Arc::new(AtomicBool::new(false)),
             wake: std::cell::Cell::new(source::PollWake::Idle),
             poll_stamp: std::cell::Cell::new(None),
+            rows_version: 0,
+            entries_cache: std::cell::RefCell::new(None),
         }
     }
 }
@@ -124,6 +151,23 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     tx.instant();
 }
 
+/// Opens /automations on automation `id` (Session details' Automations list), the active
+/// server's first; an empty `id` opens the page as it was.
+pub fn open_by_id(s: &mut App, id: &str, tx: &mut Tx) {
+    if !id.is_empty() {
+        let active = crate::servers::runtime::active(s).clone();
+        let state = s.kernel.slots.get(&AUTOMATIONS);
+        let has = |srv: &ServerState| srv.rows.iter().any(|r| r.id == id);
+        let server = if state.servers.get(&active).is_some_and(has) {
+            active
+        } else {
+            state.servers.iter().find(|(_, srv)| has(srv)).map_or(active, |(k, _)| k.clone())
+        };
+        s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(source::entry_key(&server, id));
+    }
+    open(s, tx);
+}
+
 /// Opens the session referenced by an automation (model.ts:openSession).
 pub fn open_session(s: &mut App, server: &ServerKey, session_id: &str, tx: &mut Tx) {
     if *server != *crate::servers::runtime::active(s) {
@@ -141,7 +185,7 @@ pub fn open_new_automation(s: &mut App, prompt: Option<&str>, tx: &mut Tx) {
     let all = source::entries(s);
     let filtered = source::filtered_entries(s, &all);
     let selected = source::selected_entry(s, &filtered);
-    let Some((server, directory)) = source::draft_target(s, selected) else { return };
+    let Some((server, directory)) = source::draft_target(s, selected.map(Rc::as_ref)) else { return };
     if server != *crate::servers::runtime::active(s) {
         crate::servers::runtime::switch(s, &server);
     }
@@ -188,6 +232,10 @@ pub fn fix_in_session(s: &mut App, entry: &source::Entry, tx: &mut Tx) {
     tx.focus("prompt", false);
 }
 
+pub fn edit_modal_open(s: &App) -> bool {
+    matches!(s.kernel.slots.get(&AUTOMATIONS).edit, edit::Edit::Open(_))
+}
+
 pub fn delete_modal_open(s: &App) -> bool {
     !matches!(s.kernel.slots.get(&AUTOMATIONS).delete_modal, DeleteModal::Closed)
 }
@@ -206,7 +254,10 @@ pub fn cancel_delete(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub fn confirm_delete(s: &mut App, key: &str, server: &ServerKey, id: &str, tx: &mut Tx) {
-    let entry = source::entries(s).into_iter().find(|e| e.key == key && e.server == *server && e.row.id == id);
+    let entry = source::entries(s)
+        .iter()
+        .find(|e| e.key == key && e.server == *server && e.row.id == id)
+        .map(Rc::clone);
     s.kernel.slots.get_mut(&AUTOMATIONS).delete_modal = DeleteModal::Closed;
     if let Some(entry) = entry {
         source::mutate(s, &entry, Operation::Delete, tx);
@@ -240,44 +291,13 @@ impl Feature<App> for AutomationsFeature {
                 .with_dismiss(|s, tx| { cancel_delete(s, tx); }),
         );
         builder.register_overlay(
-            OverlayRegistration::<App>::new(pill::OVERLAY_ID)
-                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+            OverlayRegistration::<App>::new(edit::OVERLAY_ID)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    if let Route::Session { id, .. } = &*s.route
-                        && let Some(panel) = pill::panel(s, p, id)
-                    {
-                        let dismiss = rune::el()
-                            .key("automation-pill-dismiss")
-                            .absolute(0.0, 0.0)
-                            .w_full()
-                            .h_full()
-                            .transition(rune::Transition::none())
-                            .on_background_press(|s: &mut App, tx: &mut Tx| {
-                                tx.instant();
-                                pill::close(s);
-                            });
-                        vec![dismiss, panel]
-                    } else {
-                        Vec::new()
-                    }
+                    edit::view(s, p, cx)
                 })
-                .above("overlay.subagents"),
+                .with_dismiss(|s, tx| { edit::close(s, tx); }),
         );
-        builder.register_escape_layer(
-            EscapeLayer::<App>::new(
-                "escape.automations_pill",
-                crate::overlays::escape_band::PAGE_POPOVER,
-                pill::shown,
-                |s, _, tx| {
-                    tx.instant();
-                    pill::close(s);
-                },
-            )
-            .after("escape.activity"),
-        );
-        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
-            let changed = source::poll(s, now, tx);
-            pill::sync(s) || changed
-        });
+        builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| source::poll(s, now, tx));
     }
 }

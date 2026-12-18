@@ -192,18 +192,45 @@ pub(super) fn busy(app: &App, i: usize, id: &str) -> bool {
         } else {
             source_active(id)
         };
-    // `opencode_plugin_runtime::contracts::CONTRACTS` is thread-local: if this window's VM is the
-    // active provider of any `Kind::Window` contract (e.g. `review.*`, `browser.chrome`), keep it
-    // awake while another live window exists so sleeping it cannot withdraw a sibling window's
-    // contract. Non-provider VMs sleep freely because `lifecycle::stop` withdraws only `vm`.
-    let shared_window_contract_busy = app.any_other_live_window()
-        && half.adopted_vm.get().is_some_and(|vm| {
-            crate::plugin_host::services::store::owns_contract_from_vm(
-                id,
-                crate::plugin_host::plugin::Kind::Window,
-                vm,
-            )
-        });
+    // `Kind::Window` contracts and registries are scoped per window, so sibling windows never
+    // depend on this VM. Keep it awake only while another running plugin in the same window
+    // actively reads or holds a live `.Changed` listener for a contract or registry entry owned by
+    // `vm` in this window's scope (mere creation of `Contracts.Use`'s signal does not count).
+    let window_contract_busy = half.adopted_vm.get().is_some_and(|vm| {
+        let scope = crate::plugin_host::services::store::window_scope(app);
+        crate::plugin_host::services::store::any_contract_owned_in_scope(
+            id,
+            plugin::Kind::Window,
+            scope,
+            vm,
+            |is_registry, contract_id| {
+                plugins.list.iter().enumerate().any(|(j, other)| {
+                    if j == i || !other.running() {
+                        return false;
+                    }
+                    let read_hit = other.half.reads.try_borrow().is_ok_and(|reads| {
+                        reads.values().flatten().any(|dep| match dep {
+                            crate::plugin_host::cx::Dep::Contract(c) => {
+                                !is_registry && c == contract_id
+                            }
+                            crate::plugin_host::cx::Dep::Registry(r) => {
+                                is_registry && r == contract_id
+                            }
+                            _ => false,
+                        })
+                    });
+                    read_hit
+                        || other.half.adopted_vm.get().is_some_and(|other_vm| {
+                            other.half.has_contract_signal_listener(
+                                other_vm,
+                                is_registry,
+                                contract_id,
+                            )
+                        })
+                })
+            },
+        )
+    });
     half_io_busy(half)
         || plugins.shared.audio.borrow().is_busy_for(id)
         || (id == "debug" && crate::plugin_host::services::diag::memory_log_active())
@@ -214,7 +241,7 @@ pub(super) fn busy(app: &App, i: usize, id: &str) -> bool {
         || inspector_open
         || mcp_tools_busy(plugins, half)
         || source_busy
-        || shared_window_contract_busy
+        || window_contract_busy
         || crate::plugin_host::native::embeds::has_any(app, id)
         || crate::plugin_host::ui::prompt_dialog::is_open(app)
         || plugins.pending_requests.borrow().iter().any(|(p, _)| &**p == id)

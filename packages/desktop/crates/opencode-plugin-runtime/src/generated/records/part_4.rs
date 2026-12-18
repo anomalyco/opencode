@@ -13,6 +13,82 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `ThemeInfo` (zero dynamic key interning).
+pub mod theme_info {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_ID: Key = Key::new("id");
+    pub const KEY_NAME: Key = Key::new("name");
+    pub const KEY_SCHEME: Key = Key::new("scheme");
+}
+
+impl EncodeVal for spec::ThemeInfo {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_id = self.id.encode_val(ctx);
+        let v_name = self.name.encode_val(ctx);
+        let v_scheme = self.scheme.encode_val(ctx);
+        record(ctx, 3, |out| {
+            out.key_val(theme_info::KEY_ID, v_id);
+            out.key_val(theme_info::KEY_NAME, v_name);
+            out.key_val(theme_info::KEY_SCHEME, v_scheme);
+        })
+    }
+}
+
+/// Static property keys for `ToastAction` (zero dynamic key interning).
+pub mod toast_action {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_LABEL: Key = Key::new("label");
+    pub const KEY_REVEAL_PATH: Key = Key::new("revealPath");
+    pub const KEY_OPEN_URL: Key = Key::new("openUrl");
+    pub const KEY_RUN: Key = Key::new("run");
+    pub const KEY_VARIANT: Key = Key::new("variant");
+}
+
+/// Static property keys for `ToastSpec` (zero dynamic key interning).
+pub mod toast_spec {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_TITLE: Key = Key::new("title");
+    pub const KEY_DESCRIPTION: Key = Key::new("description");
+    pub const KEY_VARIANT: Key = Key::new("variant");
+    pub const KEY_ICON: Key = Key::new("icon");
+    pub const KEY_DURATION: Key = Key::new("duration");
+    pub const KEY_PERSISTENT: Key = Key::new("persistent");
+    pub const KEY_ACTIONS: Key = Key::new("actions");
+}
+
+/// Static property keys for `TurnSummary` (zero dynamic key interning).
+pub mod turn_summary {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_ID: Key = Key::new("id");
+    pub const KEY_MESSAGE_ID: Key = Key::new("messageId");
+    pub const KEY_ROLE: Key = Key::new("role");
+    pub const KEY_TEXT: Key = Key::new("text");
+    pub const KEY_TIMESTAMP: Key = Key::new("timestamp");
+    pub const KEY_STEPS: Key = Key::new("steps");
+    pub const KEY_COMPLETED: Key = Key::new("completed");
+}
+
+impl EncodeVal for spec::TurnSummary {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_id = self.id.encode_val(ctx);
+        let v_message_id = self.message_id.encode_val(ctx);
+        let v_role = self.role.encode_val(ctx);
+        let v_text = self.text.encode_val(ctx);
+        let v_timestamp = self.timestamp.encode_val(ctx);
+        let v_steps = self.steps.encode_val(ctx);
+        let v_completed = self.completed.encode_val(ctx);
+        record(ctx, 7, |out| {
+            out.key_val(turn_summary::KEY_ID, v_id);
+            out.key_val(turn_summary::KEY_MESSAGE_ID, v_message_id);
+            out.key_val(turn_summary::KEY_ROLE, v_role);
+            out.key_val(turn_summary::KEY_TEXT, v_text);
+            out.key_val(turn_summary::KEY_TIMESTAMP, v_timestamp);
+            out.key_val(turn_summary::KEY_STEPS, v_steps);
+            out.key_val(turn_summary::KEY_COMPLETED, v_completed);
+        })
+    }
+}
+
 /// Static property keys for `UpdaterState` (zero dynamic key interning).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updater_state {
@@ -138,6 +214,35 @@ impl EncodeVal for spec::VideoState {
             out.key_val(video_state::KEY_WIDTH, v_width);
             out.key_val(video_state::KEY_HEIGHT, v_height);
             if let Some(v) = v_error { out.key_val(video_state::KEY_ERROR, v); }
+        })
+    }
+}
+
+/// Static property keys for `WindowBounds` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod window_bounds {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_X: Key = Key::new("x");
+    pub const KEY_Y: Key = Key::new("y");
+    pub const KEY_WIDTH: Key = Key::new("width");
+    pub const KEY_HEIGHT: Key = Key::new("height");
+    pub const KEY_SCALE: Key = Key::new("scale");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncodeVal for spec::WindowBounds {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_x = self.x.encode_val(ctx);
+        let v_y = self.y.encode_val(ctx);
+        let v_width = self.width.encode_val(ctx);
+        let v_height = self.height.encode_val(ctx);
+        let v_scale = self.scale.encode_val(ctx);
+        record(ctx, 5, |out| {
+            out.key_val(window_bounds::KEY_X, v_x);
+            out.key_val(window_bounds::KEY_Y, v_y);
+            out.key_val(window_bounds::KEY_WIDTH, v_width);
+            out.key_val(window_bounds::KEY_HEIGHT, v_height);
+            out.key_val(window_bounds::KEY_SCALE, v_scale);
         })
     }
 }

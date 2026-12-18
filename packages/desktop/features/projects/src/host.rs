@@ -133,10 +133,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn current_tab(&self) -> Option<TabSummary> {
         None
     }
-    /// Tab UID to restore when arriving on Home with project navigation enabled.
-    fn restore_project_tab_uid(&self) -> Option<String> {
-        None
-    }
     /// Selects open window tab `uid`.
     fn select_tab(&mut self, uid: &str, tx: &mut Tx) {
         let _ = (uid, tx);
@@ -181,10 +177,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     /// Navigates Settings (keeping it open) to the project's General page for `dir`.
     fn open_settings_project(&mut self, dir: &str, tx: &mut Tx) {
         let _ = (dir, tx);
-    }
-    /// Whether project-centric vertical sidebar navigation is active (`project_navigation`).
-    fn project_navigation(&self) -> bool {
-        false
     }
 
     // --- Multi-server runtime & health ---
@@ -388,6 +380,12 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
 
     // --- Jobs ---
+
+    /// Weak token alive while the currently checked-out server half's job queue can still deliver
+    /// replies, or `None` when the host does not separate per-half queue lifetimes from jobs.
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        None
+    }
 
     /// Schedules an off-thread server request (session import upload or remote directory listing).
     fn spawn_job(&mut self, job: ProjectsJob) {

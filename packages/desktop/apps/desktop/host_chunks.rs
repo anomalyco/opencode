@@ -73,6 +73,12 @@ const WASM_HOST_CHUNKS: &[HostChunkSpec] = &[
         out_file: "lazy_signals.psbc",
     },
     HostChunkSpec {
+        rel_path: "src/plugin_host/services/mod.rs",
+        source: HostChunkSource::Const("TRACK_SIGNAL_JS"),
+        name: "=track_signal",
+        out_file: "track_signal.psbc",
+    },
+    HostChunkSpec {
         rel_path: "src/plugin_host/services/audio.rs",
         source: HostChunkSource::Const("START_CAPTURE_JS"),
         name: "=Audio.StartCaptureAsync",

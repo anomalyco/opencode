@@ -90,13 +90,12 @@ pub(crate) fn begin_panel_render(pane: crate::panels::SessionPane, mobile: bool)
 /// staying invariant when a single slot swaps its displayed `tab_id` or panel tab in place.
 pub(crate) fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<&str>) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = rustc_hash::FxHasher::default();
     kind.hash(&mut h);
     plugin.hash(&mut h);
     // Panel surface keys embed the active tab instance (`panel:<spec>:<sid>:<instance>`), so hash
     // the mounted pane slot instead of the raw `panel:*` key (retaining nested/non-panel keys).
-    let surface = crate::plugin_host::ui::tooltip::current_surface();
-    match PANEL_RENDER_SLOT.get() {
+    crate::plugin_host::ui::tooltip::with_current_surface(|surface| match PANEL_RENDER_SLOT.get() {
         Some(slot) if surface.starts_with("panel:") => {
             1u8.hash(&mut h);
             slot.hash(&mut h);
@@ -110,7 +109,7 @@ pub(crate) fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: 
             0u8.hash(&mut h);
             surface.hash(&mut h);
         }
-    }
+    });
     item.hash(&mut h);
     match node_key {
         Some(k) => {
@@ -250,16 +249,24 @@ pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Op
                         tx.live_only();
                     }
                 })
-                .child(s.workspace_panes.browser.host.surface_el_with_read(
-                    "browser-surface",
-                    surface_id,
-                    tab.id,
-                    scale / zoom,
-                    zoom,
-                    |app: &App| &rune::Tracked::untracked(&app.workspace_panes.browser).host,
-                    |app: &mut App| &mut app.workspace_panes.browser.host,
-                    App::focus_browser_page,
-                ))
+                .child(
+                    s.workspace_panes
+                        .browser
+                        .host
+                        .surface_el_with_read(
+                            "browser-surface",
+                            surface_id,
+                            tab.id,
+                            scale / zoom,
+                            zoom,
+                            |app: &App| {
+                                &rune::Tracked::untracked(&app.workspace_panes.browser).host
+                            },
+                            |app: &mut App| &mut app.workspace_panes.browser.host,
+                            App::focus_browser_page,
+                        )
+                        .description_static(opencode_i18n::t!("rune.a11y.browser.leave")),
+                )
                 .children(ext_popup)
                 .children(comment_overlay)
                 .children(modal);

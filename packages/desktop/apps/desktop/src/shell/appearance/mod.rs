@@ -5,6 +5,7 @@
 //! which Rune loads from the system by name.
 
 pub mod background;
+pub mod custom_themes;
 pub mod fonts;
 pub mod knobs;
 pub mod language;
@@ -195,6 +196,7 @@ pub(crate) fn invalidate_settings_cache() {
 /// polarity; `Scheme::System` warms the predicted polarity first and the opposite second.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn warm_launch_theme() {
+    custom_themes::warm_initial();
     let use_saved = crate::arg("--fixture").is_none()
         && !crate::demo::requested()
         && (!crate::headless()
@@ -299,12 +301,13 @@ pub fn apply_args(app: &mut App) {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     renderer::poll_renderer_recovery();
     fonts::ensure_for_knobs(rune::Tracked::untracked(&s.diag.knobs).as_ref(), Some(tx));
+    let themes_changed = custom_themes::poll(s, tx);
     let system = s.appearance_state.motion.system.get();
     if system == s.appearance_state.motion.applied {
-        return false;
+        return themes_changed;
     }
     s.appearance_state.motion.applied = system;
-    s.apply_reduce_motion()
+    s.apply_reduce_motion() || themes_changed
 }
 
 impl App {
@@ -312,6 +315,7 @@ impl App {
     /// Reduce motion and the terminal font knob.
     pub fn apply_appearance(&mut self) {
         crate::language::apply(self);
+        custom_themes::ensure_initial_loaded(self);
         crate::themes::set_active(&self.settings.theme);
         crate::keymap::overrides::apply(&self.settings.keybinds);
         self.apply_reduce_motion();
@@ -419,6 +423,7 @@ impl App {
 
     /// Every theme in a menu from the Theme row's button, the current one checked.
     pub fn open_theme_menu(&mut self, tx: &mut Tx) {
+        custom_themes::rescan_sync(self, tx);
         let themes = crate::themes::all();
         let menu = Menu::picker(opencode_i18n::t!("settings.general.row.theme.title"), themes.iter().map(|t| (t.id.clone(), t.name.clone())), &themes[crate::themes::index(&self.settings.theme)].id);
         popup::open(self, menu, "theme-select", tx, |s: &mut App, picked, tx| {

@@ -2,7 +2,7 @@
 //! sound Settings › Notifications › Sound effects picks for each event, played when the agent
 //! finishes or fails in a session with an open tab (or a listed session in list-based navigation layouts), or asks
 //! a permission or a question, and as
-//! a preview when picked. The clips ship as 22 kHz mono WAV (`assets/sounds`, converted from
+//! a preview when picked. The clips ship as 44.1 kHz mono WAV (`assets/sounds`, converted from
 //! Desktop's MP3s). Only a window with a person at it plays (`App::persists`). In a browser the
 //! clips aren't in the module: the page plays them from `sounds/` beside it (`scripts/web.ps1`).
 //! A packaged macOS app plays them from its bundle (`bundle`).

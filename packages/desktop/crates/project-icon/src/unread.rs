@@ -88,9 +88,9 @@ impl Icons {
         if src.is_none() {
             let name = if p.name.is_empty() { opencode_kit::path::basename(p.directory) } else { p.name };
             let first = name.chars().next().or_else(|| p.id.chars().next());
-            let letter = first.map_or_else(|| "?".into(), |c| c.to_uppercase().to_string());
+            let letter = initial_letter(first);
             let ink = keycap::letter_ink(pal, chosen);
-            tile = tile.center().child(text(letter).font(TextStyle::new(11.0, 560.0).lh(PT)).color(ink));
+            tile = tile.center().child(text(letter.as_str()).font(TextStyle::new(11.0, 560.0).lh(PT)).color(ink));
         }
         keycap::lift(pal, tile, PT).a11y_hidden()
     }

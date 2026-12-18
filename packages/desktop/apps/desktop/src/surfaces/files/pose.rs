@@ -108,7 +108,11 @@ fn certified_html_page(
 
 /// Bottom-corner clip radii `[bottom_right, bottom_left]` for a certified `PoseOnly` Files HTML
 /// tab in `session_id` at width `pane_w`, or `None` when not eligible.
-pub(crate) fn pane_pose_bottom_corners(
+pub(crate) fn pane_pose_bottom_corners(app: &App, session_id: &str, tab_key: &str, pane_w: f32) -> Option<[f32; 2]> {
+    super::split::ready_module(app).and_then(|m| (m.pose_bottom_corners)(app, session_id, tab_key, pane_w))
+}
+
+pub(crate) fn pane_pose_bottom_corners_impl(
     app: &App,
     session_id: &str,
     tab_key: &str,
@@ -137,6 +141,10 @@ pub(crate) fn pane_pose_bottom_corners(
 /// `bottom-body` clip corners synchronized with Files HTML `PoseOnly` certification and sidebar edge,
 /// keyed strictly on the displayed session (`reg.view_session`).
 pub(crate) fn pose_chrome_stamp(app: &App) -> u64 {
+    super::split::ready_module(app).map_or(0, |m| (m.pose_chrome_stamp)(app))
+}
+
+pub(crate) fn pose_chrome_stamp_impl(app: &App) -> u64 {
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
     let Some(reg) = crate::panels::peek_resolved_side_region(side) else {
         return 0;
@@ -289,9 +297,13 @@ fn certified_narrow_code(app: &App, sid: &str, path: &str) -> Option<u64> {
     if !doc.pose_scroll_candidate() {
         return None;
     }
+    let server = app.comment_server_for_session(sid);
     let lc = app.kernel.slots.get(&crate::line_comments::LINE_COMMENTS);
     let surface = crate::line_comments::Surface::Files;
-    crate::line_comments::host::pose_quiet(lc, sid, surface, path).then(|| doc.pose_scroll_key())
+    crate::line_comments::host::pose_quiet_matching(
+        lc, &server, sid, surface, path, crate::servers::runtime::same_peer_key,
+    )
+    .then(|| doc.pose_scroll_key())
 }
 
 /// Resolves the slot 7 `RetainedLayerId` for the narrow Files view's source file `(sid, path)`
@@ -349,6 +361,10 @@ pub(super) fn code_pose_layer_id(
 /// narrow plugin renders), so only the wrapped source-code pilot (`code_pose_layer_id`) can own
 /// slot 7.
 pub(crate) fn narrow_owns_pose(app: &App) -> bool {
+    super::split::ready_module(app).is_some_and(|m| (m.pose_narrow_owns)(app))
+}
+
+pub(crate) fn narrow_owns_pose_impl(app: &App) -> bool {
     if !app.narrow() || app.settings_open() || !app.narrow_view().starts_with("file") {
         return false;
     }

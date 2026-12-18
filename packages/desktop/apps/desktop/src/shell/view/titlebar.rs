@@ -22,6 +22,7 @@ const STRIP_BUCKET_PT: f32 = 8.0;
 const LIGHTS_W: f32 = 74.0;
 
 /// Matched-flight ids for the controls that move between the titlebar and the sidebar.
+pub(crate) const NAV_HOME: &str = "shell-nav-home";
 pub(crate) const NAV_SEARCH: &str = "shell-nav-search";
 pub(crate) const NAV_NEW: &str = "shell-nav-new";
 pub(crate) const NAV_AUTOMATIONS: &str = "shell-nav-automations";
@@ -129,37 +130,39 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         } else {
             toggle_button(s, p, false, false)
         };
-        return Some(bar.leading(toggle).build(&crate::palette::kit(p)));
+        let mut built = bar.leading(toggle);
+        if let Some(items) = crate::plugin_host::titlebar_items(s, p) {
+            let items = match ui_direction() {
+                rune::Direction::Rtl => items.ml(12.0),
+                _ => items.mr(12.0),
+            };
+            built = built.trailing(items);
+        }
+        return Some(built.build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
-    let proto = s.settings.navigation_prototype();
-    let settings = nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
-        .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
-        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
-    let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()
-        .child(search_button(p)).child(automations_button(s, p)).child(settings);
+    let settings_open = s.settings_open();
+    let route = rune::Tracked::untracked(&s.route);
+    let home_open = *route == Route::Home && *s.gestures.home_open && !settings_open;
+    let auto_open = *route == Route::Automations && !settings_open;
+    let nav_ver = (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        crate::keymap::overrides::version(),
+        home_open,
+        auto_open,
+    );
+    let nav = rune::memo("titlebar-nav", nav_ver, || {
+        row()
+            .gap(2.0)
+            .mr(-2.0)
+            .center_y()
+            .child(home_button(p, home_open))
+            .child(search_button(p))
+            .child(automations_button(p, auto_open))
+    });
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
-    // Under Settings › Group tabs each project's or server's tabs stand together, the tabs with
-    // no project after them (`grouped.horizontal()`, `titlebar.tsx:922`), a 16 × 1 divider
-    // between two groups (`tab-strip.tsx:1060-1068`).
-    let (visible_indices, sections) = if s.settings.new_navigation_enabled() {
-        crate::shell::navigation::tabs::horizontal_strip_indices(s, p)
-    } else {
-        let mut sections = super::tab_strip::Sections::default();
-        let visible_indices: Vec<usize> = match crate::tabs::auto_groups::groups(s) {
-            Some(groups) => groups.iter().filter(|g| !g.tabs.is_empty()).fold(vec![], |mut shown, g| {
-                if !shown.is_empty() {
-                    let line = el().key("auto-group-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-                    sections.push_break(format!("divider-{}", g.key), shown.len(), line, 1.0);
-                }
-                shown.extend(&g.tabs);
-                shown
-            }),
-            None if proto => s.tabs.iter().enumerate().filter(|(_, t)| s.tab_in_strip(t) && !crate::tabs::pins::holds(s, t)).map(|(i, _)| i).collect(),
-            None => (0..s.tabs.len()).filter(|&i| s.tab_in_strip(&s.tabs[i])).collect(),
-        };
-        (visible_indices, sections)
-    };
+    let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
     // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
     // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.
@@ -220,12 +223,21 @@ fn nav_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, pressed: bo
     if pressed { b.fill(p.pressed) } else { b }
 }
 
-fn automations_button(s: &App, p: &Pal) -> El {
-    let open = *s.route == Route::Automations && !s.settings_open();
+fn automations_button(p: &Pal, open: bool) -> El {
     nav_button(p, "automations", t!("automations.title"), &crate::automations::CLOCK, open)
         .help(t!("automations.title"))
         .matched(NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
+}
+
+fn home_button(p: &Pal, open: bool) -> El {
+    let label = t!("home.title");
+    nav_button(p, "home", label, &super::sidebar::pinned_area::SESSIONS_STACK, open)
+        .help(label).help_keys(crate::keymap::Bind::Home.keycaps())
+        .matched(NAV_HOME).matched_crop().motion(GLIDE)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        })
 }
 
 fn search_button(p: &Pal) -> El {

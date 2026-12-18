@@ -311,7 +311,7 @@ pub(in super::super) fn route_defer_eligible(
 ) -> bool {
     if Tracked::untracked(&app.queue.starts).has(id)
         || !crate::session::meta::open::is_side_effects_armed(app, rk, id)
-        || super::super::comes_back::has_active_engine_browser_tab(app, id)
+        || super::super::comes_back::has_active_engine_browser_tab(app, rk, id)
         || session_running_on(app, rk, id)
         || super::super::reconcile::session_browser_grant_on(app, rk, id)
             == Some(BrowserGrant::Held)
@@ -319,7 +319,7 @@ pub(in super::super) fn route_defer_eligible(
         return false;
     }
     let browser = Tracked::untracked(&app.workspace_panes.browser);
-    if browser.session_tabs.get(id).is_some_and(|ids| !ids.is_empty())
+    if browser.tabs_for(rk, id).is_some_and(|ids| !ids.is_empty())
         || st.preserved_wire_tabs.keys().any(|(srv, sid)| srv == rk && sid == id)
     {
         return false;

@@ -4,30 +4,52 @@
 //! (`restore::draft_doc`). Written behind when a session's list changes, never per keystroke in a
 //! comment box; read once after the storage opens, off the UI thread.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use opencode_kit::servers::ServerKey;
+use opencode_kit::servers::key::SCOPE_SEPARATOR;
 use rune_kit::diff::Side;
 use serde_json::{Value, json};
 
-use super::{LineComment, LineCommentsHost, Range};
+use super::{LineComment, LineCommentsHost, Range, resolve_bucket};
 
 pub const NAMESPACE: &str = "opencode.comments";
 pub const KEY_PREFIX: &str = "comments:";
 
-pub fn key(session: &str) -> String {
+pub fn key(server: &ServerKey, session: &str) -> String {
+    let srv = server.as_str();
+    let mut out = String::with_capacity(KEY_PREFIX.len() + srv.len() + SCOPE_SEPARATOR.len_utf8() + session.len());
+    out.push_str(KEY_PREFIX);
+    out.push_str(srv);
+    out.push(SCOPE_SEPARATOR);
+    out.push_str(session);
+    out
+}
+
+pub fn legacy_key(session: &str) -> String {
     [KEY_PREFIX, session].concat()
 }
 
 /// What's kept of the sessions' comments.
 #[derive(Default)]
 pub struct Saved {
-    /// Sessions whose list changed since it was written.
-    dirty: HashSet<String>,
+    /// `(server, session)` pairs whose list changed since they were written.
+    dirty: HashSet<(ServerKey, String)>,
+    /// Legacy unscoped `comments:<session>` rows claimed by an owning server, pending deletion
+    /// once the migrated scoped row flushes.
+    legacy_on_disk: HashMap<String, ServerKey>,
+    /// Servers permanently forgotten before the initial read landed, preventing resurrection.
+    forgotten_servers: Vec<ServerKey>,
     phase: Phase,
 }
 
-type LoadedComments = Vec<(String, Vec<LineComment>)>;
+#[derive(Default)]
+struct LoadedComments {
+    scoped: Vec<(ServerKey, String, Vec<LineComment>)>,
+    legacy: Vec<(String, Vec<LineComment>)>,
+}
+
 type SavedSlot = Arc<Mutex<Option<LoadedComments>>>;
 
 #[derive(Default)]
@@ -43,30 +65,83 @@ enum Phase {
 
 impl Saved {
     pub(super) fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
         let dirty_b = self
             .dirty
             .capacity()
-            .saturating_mul(std::mem::size_of::<String>() + 1)
-            .saturating_add(self.dirty.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+            .saturating_mul(size_of::<(ServerKey, String)>() + 1)
+            .saturating_add(self.dirty.iter().fold(0usize, |a, (srv, sid)| {
+                a.saturating_add(srv.as_str().len()).saturating_add(sid.capacity())
+            }));
+        let legacy_b = self
+            .legacy_on_disk
+            .capacity()
+            .saturating_mul(size_of::<(String, ServerKey)>() + 1)
+            .saturating_add(self.legacy_on_disk.iter().fold(0usize, |a, (sid, srv)| {
+                a.saturating_add(sid.capacity()).saturating_add(srv.as_str().len())
+            }));
+        let forgotten_b = self
+            .forgotten_servers
+            .capacity()
+            .saturating_mul(size_of::<ServerKey>())
+            .saturating_add(self.forgotten_servers.iter().fold(0usize, |a, srv| a.saturating_add(srv.as_str().len())));
         let phase_b = match &self.phase {
             Phase::Reading(slot) => slot.try_lock().ok().and_then(|g| {
-                g.as_ref().map(|rows| {
-                    rows.capacity()
-                        .saturating_mul(std::mem::size_of::<(String, Vec<LineComment>)>())
-                        .saturating_add(rows.iter().fold(0usize, |a, (sid, list)| {
+                g.as_ref().map(|loaded| {
+                    let scoped_b = loaded
+                        .scoped
+                        .capacity()
+                        .saturating_mul(size_of::<(ServerKey, String, Vec<LineComment>)>())
+                        .saturating_add(loaded.scoped.iter().fold(0usize, |a, (srv, sid, list)| {
+                            a.saturating_add(srv.as_str().len())
+                                .saturating_add(sid.capacity())
+                                .saturating_add(list.capacity().saturating_mul(size_of::<LineComment>()))
+                        }));
+                    let leg_b = loaded
+                        .legacy
+                        .capacity()
+                        .saturating_mul(size_of::<(String, Vec<LineComment>)>())
+                        .saturating_add(loaded.legacy.iter().fold(0usize, |a, (sid, list)| {
                             a.saturating_add(sid.capacity())
-                                .saturating_add(list.capacity().saturating_mul(std::mem::size_of::<LineComment>()))
-                        }))
+                                .saturating_add(list.capacity().saturating_mul(size_of::<LineComment>()))
+                        }));
+                    scoped_b.saturating_add(leg_b)
                 })
             }).unwrap_or(0),
             Phase::Unread | Phase::Read => 0,
         };
-        dirty_b.saturating_add(phase_b)
+        dirty_b.saturating_add(legacy_b).saturating_add(forgotten_b).saturating_add(phase_b)
     }
 
-    /// Session `sid`'s list changed.
-    pub fn touch(&mut self, sid: &str) {
-        self.dirty.insert(sid.to_owned());
+    /// `(server, sid)`'s list changed.
+    pub fn touch(&mut self, server: &ServerKey, sid: &str) {
+        self.dirty.insert((server.clone(), sid.to_owned()));
+    }
+
+    pub(super) fn is_dirty(&self, server: &ServerKey, sid: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.dirty.iter().any(|(srv, id)| id == sid && same_peer(srv, server))
+    }
+
+    pub(super) fn has_legacy_for_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        self.legacy_on_disk.values().any(|owner| same_peer(owner, server))
+    }
+
+    pub(super) fn touch_legacy_for_server(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        for (sid, owner) in &self.legacy_on_disk {
+            if same_peer(owner, server) {
+                self.dirty.insert((owner.clone(), sid.clone()));
+            }
+        }
+    }
+
+    pub(super) fn needs_forget_filter(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
+        !matches!(self.phase, Phase::Read) && !self.forgotten_servers.iter().any(|f| same_peer(f, server))
+    }
+
+    pub(super) fn record_forgotten(&mut self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) {
+        if self.needs_forget_filter(server, same_peer) {
+            self.forgotten_servers.push(server.clone());
+        }
     }
 }
 
@@ -135,19 +210,26 @@ pub fn decode(v: &Value) -> Vec<LineComment> {
 
 /// Every poll of a window that keeps state: the stored lists are read once, and lists that
 /// changed are written. True when stored comments came in.
+fn merge_loaded(target: &mut Vec<LineComment>, loaded: Vec<LineComment>) {
+    // Comments written meanwhile keep their place after the stored ones.
+    let mut fresh = std::mem::replace(target, loaded);
+    fresh.retain(|c| !target.iter().any(|x| x.id == c.id));
+    target.extend(fresh);
+}
+
 pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
     let mut landed = false;
     enum Action {
         None,
         StartRead,
-        Land(Vec<(String, Vec<LineComment>)>),
+        Land(LoadedComments),
     }
-    let action = match &host.line_comments().saved.phase {
+    let action = match &host.line_comments_untracked().saved.phase {
         Phase::Unread if host.storage_ready() => Action::StartRead,
         Phase::Reading(slot) => {
             let landed = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
             match landed {
-                Some(lists) => Action::Land(lists),
+                Some(loaded) => Action::Land(loaded),
                 None => Action::None,
             }
         }
@@ -160,11 +242,26 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
             host.load_saved_comments(
                 NAMESPACE,
                 Box::new(move |rows| {
-                    let lists = rows
-                        .into_iter()
-                        .filter_map(|(k, v)| Some((k.strip_prefix(KEY_PREFIX)?.to_owned(), decode(&serde_json::from_str(&v).ok()?))))
-                        .collect();
-                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(lists);
+                    let mut loaded = LoadedComments::default();
+                    for (k, v) in rows {
+                        let Some(rest) = k.strip_prefix(KEY_PREFIX) else { continue };
+                        let parsed = match rest.split_once(SCOPE_SEPARATOR) {
+                            Some((server, session)) if !server.is_empty() && !session.is_empty() => {
+                                Some((Some(ServerKey::new(server)), session.to_owned()))
+                            }
+                            Some(_) => None,
+                            None if !rest.is_empty() => Some((None, rest.to_owned())),
+                            None => None,
+                        };
+                        let Some((server, session)) = parsed else { continue };
+                        let Ok(val) = serde_json::from_str(&v) else { continue };
+                        let list = decode(&val);
+                        match server {
+                            Some(srv) => loaded.scoped.push((srv, session, list)),
+                            None => loaded.legacy.push((session, list)),
+                        }
+                    }
+                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(loaded);
                     if let Some(w) = wake {
                         w();
                     }
@@ -172,37 +269,114 @@ pub fn poll(host: &mut dyn LineCommentsHost) -> bool {
             );
             host.line_comments_mut().saved.phase = Phase::Reading(slot);
         }
-        Action::Land(lists) => {
-            let lc = host.line_comments_mut();
-            for (sid, list) in lists {
-                let session = lc.sessions.entry(sid).or_default();
-                // Comments written meanwhile keep their place after the stored ones.
-                let mut fresh = std::mem::replace(&mut session.list, list);
-                fresh.retain(|c| !session.list.iter().any(|x| x.id == c.id));
-                session.list.extend(fresh);
+        Action::Land(loaded) => {
+            let mut delete_keys = Vec::new();
+            let forgotten = std::mem::take(&mut host.line_comments_mut().saved.forgotten_servers);
+            for (server, sid, list) in loaded.scoped {
+                if forgotten.iter().any(|f| host.same_peer_key(f, &server)) {
+                    delete_keys.push(key(&server, &sid));
+                    let norm = host.normalize_peer_key(&server);
+                    if norm != server {
+                        delete_keys.push(key(&norm, &sid));
+                    }
+                    continue;
+                }
+                if list.is_empty() {
+                    continue;
+                }
+                let bucket = resolve_bucket(host, &server);
+                let lc = host.line_comments_mut();
+                let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
+                session.mutate_list(|target| merge_loaded(target, list));
+                if bucket != server {
+                    lc.saved.touch(&bucket, &sid);
+                    delete_keys.push(key(&server, &sid));
+                }
             }
-            lc.saved.phase = Phase::Read;
+            // Server removal drops tabs before `forget_server_state` runs; if any server was
+            // permanently removed while this boot read was in flight, leave legacy unscoped rows
+            // untouched rather than misassigning a removed server's row to a surviving server.
+            if forgotten.is_empty() {
+                for (sid, list) in loaded.legacy {
+                    let Some(server) = host.legacy_comment_server(&sid) else {
+                        continue;
+                    };
+                    let bucket = resolve_bucket(host, &server);
+                    let lc = host.line_comments_mut();
+                    if !list.is_empty() {
+                        let session = lc.by_server.entry(bucket.clone()).or_default().entry(sid.clone()).or_default();
+                        session.mutate_list(|target| {
+                            for c in list {
+                                if !target.iter().any(|x| x.id == c.id) {
+                                    target.push(c);
+                                }
+                            }
+                            target.sort_by_key(|c| c.time);
+                        });
+                    }
+                    lc.saved.legacy_on_disk.insert(sid.clone(), bucket.clone());
+                    lc.saved.touch(&bucket, &sid);
+                }
+            }
+            host.line_comments_mut().saved.phase = Phase::Read;
+            for dk in delete_keys {
+                host.delete_saved_comments(NAMESPACE, &dk);
+            }
             landed = true;
         }
         Action::None => {}
     }
     // Written only once the stored ones are in, so a write never drops what's on disk.
-    let should_flush = matches!(host.line_comments().saved.phase, Phase::Read) && !host.line_comments().saved.dirty.is_empty();
+    let should_flush = {
+        let lc = host.line_comments_untracked();
+        matches!(lc.saved.phase, Phase::Read) && !lc.saved.dirty.is_empty()
+    };
     if should_flush {
-        let writes: Vec<(String, Option<Value>)> = {
-            let lc = host.line_comments_mut();
-            std::mem::take(&mut lc.saved.dirty)
-                .into_iter()
-                .map(|sid| {
-                    let payload = lc.sessions.get(&sid).map(|s| &s.list).filter(|l| !l.is_empty()).map(|l| encode(l));
-                    (sid, payload)
-                })
-                .collect()
-        };
-        for (sid, payload) in writes {
+        let dirty: Vec<(ServerKey, String)> =
+            std::mem::take(&mut host.line_comments_mut().saved.dirty).into_iter().collect();
+        let mut writes: Vec<(ServerKey, String, Option<Value>)> = Vec::with_capacity(dirty.len());
+        {
+            let ro: &dyn LineCommentsHost = &*host;
+            let lc = ro.line_comments_untracked();
+            for (srv, sid) in dirty {
+                let payload = lc
+                    .session_matching(&srv, &sid, |a, b| ro.same_peer_key(a, b))
+                    .map(|s| s.list.as_slice())
+                    .filter(|l| !l.is_empty())
+                    .map(encode);
+                writes.push((srv, sid, payload));
+            }
+        }
+        for (srv, sid, payload) in writes {
+            let norm = host.normalize_peer_key(&srv);
+            let storage_key = key(&norm, &sid);
             match payload {
-                Some(val) => host.save_comments_json(NAMESPACE, &key(&sid), &val),
-                None => host.delete_saved_comments(NAMESPACE, &key(&sid)),
+                Some(val) => host.save_comments_json(NAMESPACE, &storage_key, &val),
+                None => {
+                    host.delete_saved_comments(NAMESPACE, &storage_key);
+                    if srv != norm {
+                        host.delete_saved_comments(NAMESPACE, &key(&srv, &sid));
+                    }
+                }
+            }
+            let drop_legacy = host
+                .line_comments_untracked()
+                .saved
+                .legacy_on_disk
+                .get(&sid)
+                .is_some_and(|owner| host.same_peer_key(owner, &srv));
+            if drop_legacy {
+                let removed = {
+                    let lc = host.line_comments_mut();
+                    let r = lc.saved.legacy_on_disk.remove(&sid).is_some();
+                    if r && lc.saved.legacy_on_disk.is_empty() && lc.saved.legacy_on_disk.capacity() > 0 {
+                        lc.saved.legacy_on_disk.shrink_to_fit();
+                    }
+                    r
+                };
+                if removed {
+                    host.delete_saved_comments(NAMESPACE, &legacy_key(&sid));
+                }
             }
         }
     }

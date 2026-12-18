@@ -107,6 +107,33 @@ pub(super) fn console_return(url: &str, own: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
 }
 
+/// Whether a notification click id is a single non-empty, non-traversal identifier without path
+/// separators, percent-encoded separators/dots/NUL, or control characters (including NUL).
+pub(super) fn is_valid_notification_id(id: &str) -> bool {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || id.contains(['/', '\\', '\0'])
+        || id.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let b = id.as_bytes();
+    let mut i = 0;
+    while i + 2 < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            && matches!(v, b'/' | b'\\' | b'.' | b'\0')
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// A query value: `%XX` escapes and `+` for a space, as `URLSearchParams` reads it.
 fn unpercent(s: &str) -> String {
     let b = s.as_bytes();

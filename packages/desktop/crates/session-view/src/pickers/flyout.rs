@@ -6,14 +6,14 @@
 //! (`placeFlyout`, `select-dialog-machine.ts:348-359`).
 
 use opencode_kit::model::{effort_label, is_default_effort};
+use opencode_ui::palette::Pal;
+use opencode_ui::popover::{self as pop, MENU};
+use opencode_ui::style::UI;
 use rune::{Align, Color, El, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::hover::ModelHover;
 use super::{Kind, PickerHost};
-use crate::palette::Pal;
-use crate::popover::{self as pop, MENU};
-use crate::style::UI;
 
 /// `FLYOUT_WIDTH_PX` floor; expands up to `MAX_W` so longer localized labels fit cleanly.
 const W: f32 = 160.0;
@@ -98,8 +98,8 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     }
     list = list.child(separator(p, "effort-separator"));
     let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
-    let fav_caps = crate::keymap::Bind::Favorite.keycaps();
-    flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + crate::keycap::chord_width(&fav_caps, crate::keycap::Size::Sm));
+    let fav_caps = opencode_ui::keymap::base::Bind::Favorite.keycaps();
+    flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + opencode_ui::keycap::chord_width(&fav_caps, opencode_ui::keycap::Size::Sm));
     let key = flyout.to_owned();
     let fav_lit = lit == Some("effort-favorite");
     list = list.child(item::<S>(p, lit, "effort-favorite", "menuitem", None, favorite, keycaps(p, fav_caps, fav_lit), move |s: &mut S, tx: &mut Tx| {
@@ -190,8 +190,8 @@ fn separator(p: &Pal, key: &str) -> El {
 
 /// Favorite's shortcut as Compact Square keycap chips.
 fn keycaps(p: &Pal, caps: Vec<String>, lit: bool) -> El {
-    let tone = if lit { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
-    crate::keycap::chord(p, caps, crate::keycap::Size::Sm, tone)
+    let tone = if lit { opencode_ui::keycap::Tone::Selected } else { opencode_ui::keycap::Tone::Row };
+    opencode_ui::keycap::chord(p, caps, opencode_ui::keycap::Size::Sm, tone)
 }
 
 /// `ModelDetails` compact and standalone (`details.tsx:150-172`): its provider and context

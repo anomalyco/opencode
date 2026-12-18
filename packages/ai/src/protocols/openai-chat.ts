@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
@@ -292,7 +292,64 @@ export const OpenAIChatEvent = Schema.StructWithRest(
 )
 export type OpenAIChatEvent = Schema.Schema.Type<typeof OpenAIChatEvent>
 const DONE = "[DONE]" as const
-const OpenAIChatStreamEvent = Schema.Union([Schema.Literal(DONE), Protocol.jsonEvent(OpenAIChatEvent)])
+const decodeOpenAIChatEventEffect = Schema.decodeUnknownEffect(OpenAIChatEvent)
+
+const isNullableString = (v: unknown) => v === undefined || v === null || typeof v === "string"
+
+// Fast-path validation for the 99% streaming delta chunk shape (text/reasoning chunks without usage/error/tool_calls),
+// bypassing nested StructWithRest unknown-key cloning on every token while falling back to the full schema for anything else.
+const isFastDeltaEvent = (value: unknown): value is OpenAIChatEvent => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false
+  const obj = value as Record<string, unknown>
+  if (obj.usage != null || obj.error != null) return false
+  const choices = obj.choices
+  if (choices === undefined || choices === null) return true
+  if (!Array.isArray(choices)) return false
+  for (let i = 0; i < choices.length; i++) {
+    const choice = choices[i]
+    if (choice === null || typeof choice !== "object" || Array.isArray(choice)) return false
+    const c = choice as Record<string, unknown>
+    if (c.usage != null) return false
+    if (!isNullableString(c.finish_reason) || !isNullableString(c.native_finish_reason)) return false
+    const delta = c.delta
+    if (delta === undefined || delta === null) continue
+    if (typeof delta !== "object" || Array.isArray(delta)) return false
+    const d = delta as Record<string, unknown>
+    if (d.tool_calls != null) return false
+    if (
+      !isNullableString(d.content) ||
+      !isNullableString(d.refusal) ||
+      !isNullableString(d.reasoning_content) ||
+      !isNullableString(d.reasoning) ||
+      !isNullableString(d.reasoning_text) ||
+      !isNullableString(d.reasoning_opaque)
+    )
+      return false
+  }
+  return true
+}
+
+const OpenAIChatStreamEventTarget = Schema.declare<OpenAIChatEvent | typeof DONE>(
+  (input): input is OpenAIChatEvent | typeof DONE =>
+    input === DONE || (typeof input === "object" && input !== null && !Array.isArray(input)),
+)
+
+const OpenAIChatStreamEvent: Schema.Codec<OpenAIChatEvent | typeof DONE, string> = Schema.String.pipe(
+  Schema.decodeTo(OpenAIChatStreamEventTarget, {
+    decode: SchemaGetter.transformEffect((frame: string): Effect.Effect<OpenAIChatEvent | typeof DONE, SchemaIssue.Issue> => {
+      if (frame === DONE) return Effect.succeed(DONE)
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(frame)
+      } catch (cause) {
+        return Effect.fail(new SchemaIssue.InvalidValue({ message: String(cause) }, frame))
+      }
+      if (isFastDeltaEvent(parsed)) return Effect.succeed(parsed)
+      return decodeOpenAIChatEventEffect(parsed).pipe(Effect.mapError((error) => error.issue))
+    }),
+    encode: SchemaGetter.transform((event) => (event === DONE ? DONE : JSON.stringify(event))),
+  }),
+)
 
 interface PendingToolDelta {
   readonly id?: string
@@ -577,9 +634,14 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
       toolMessage(options.toolCallID?.(part.id) ?? part.id, text.join("\n"), options.cacheControl?.(part.cache)),
     )
     const files = content.filter((item) => item.type === "file")
-    attachments.push(
-      ...(yield* Effect.forEach(files, (item) => lowerMedia(ProviderShared.toolFileMedia(item), options))),
+    // Image, video, and audio parts have no wire filename field, so label hoisted attachments with their name;
+    // PDFs already carry file.filename.
+    const media = yield* Effect.forEach(files, (item) =>
+      Effect.map(lowerMedia(ProviderShared.toolFileMedia(item), options), (lowered): OpenAIChatUserContent[] =>
+        item.name && lowered.type !== "file" ? [{ type: "text", text: item.name }, lowered] : [lowered],
+      ),
     )
+    attachments.push(...media.flat())
   }
   return { messages, attachments }
 })
@@ -631,6 +693,7 @@ const lowerMessages = Effect.fnUntraced(function* (
       modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
+  const nativeMidTurnSystem = request.model.capabilities?.systemUpdates === true
   const lowering = {
     ...options,
     metadataKey: request.model.api.metadataKey ?? request.model.provider,
@@ -653,14 +716,48 @@ const lowerMessages = Effect.fnUntraced(function* (
       messages.push({ role: "assistant", content: "Done." })
   }
   const pendingAttachments: OpenAIChatUserContent[] = []
+  const pendingToolCalls = new Set<string>()
+  const pendingSystemUpdates: OpenAIChatMessage[] = []
   const flushAttachments = () => {
     if (pendingAttachments.length === 0) return
     bridgeTools()
     messages.push({ role: "user", content: pendingAttachments.splice(0) })
   }
+  const flushSystemUpdates = () => {
+    if (pendingSystemUpdates.length === 0) return
+    flushAttachments()
+    bridgeTools()
+    messages.push(...pendingSystemUpdates.splice(0))
+  }
   for (const message of request.messages) {
+    if (message.role !== "tool" && message.role !== "system") {
+      pendingToolCalls.clear()
+      flushSystemUpdates()
+    }
     if (message.role === "user") bridgeTools()
     if (message.role === "system") {
+      if (nativeMidTurnSystem) {
+        const parts = yield* ProviderShared.systemUpdateText("OpenAI Chat", message)
+        const lowered: OpenAIChatMessage =
+          parts.some((part) => part.cache !== undefined) && options.cacheControl !== undefined
+            ? {
+                role: "system",
+                content: parts.map((part) => ({
+                  type: "text",
+                  text: part.text,
+                  cache_control: options.cacheControl?.(part.cache),
+                })),
+              }
+            : { role: "system", content: ProviderShared.joinText(parts) }
+        if (pendingToolCalls.size > 0) {
+          pendingSystemUpdates.push(lowered)
+        } else {
+          flushAttachments()
+          bridgeTools()
+          messages.push(lowered)
+        }
+        continue
+      }
       const part = yield* ProviderShared.wrappedSystemUpdate("OpenAI Chat", message)
       const cacheControl = options.cacheControl?.(part.cache)
       if (pendingAttachments.length > 0) {
@@ -706,11 +803,21 @@ const lowerMessages = Effect.fnUntraced(function* (
       const lowered = yield* lowerToolMessages(message, lowering)
       messages.push(...lowered.messages)
       pendingAttachments.push(...lowered.attachments)
+      for (const part of message.content) {
+        if (part.type === "tool-result") pendingToolCalls.delete(part.id)
+      }
+      if (pendingToolCalls.size === 0) flushSystemUpdates()
       continue
     }
     flushAttachments()
+    if (message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "tool-call") pendingToolCalls.add(part.id)
+      }
+    }
     messages.push(...(yield* lowerMessage(message, reasoningField, requireReasoning, lowering)))
   }
+  flushSystemUpdates()
   flushAttachments()
   return messages
 })
@@ -984,8 +1091,9 @@ const toolIndexByID = (
   id: string | undefined,
 ) => {
   if (!id) return undefined
-  const entry = Object.entries({ ...pendingTools, ...tools }).find(([, tool]) => tool?.id === id)
-  return entry ? Number(entry[0]) : undefined
+  for (const key in tools) if (tools[key]?.id === id) return Number(key)
+  for (const key in pendingTools) if (pendingTools[key]?.id === id) return Number(key)
+  return undefined
 }
 
 const reasoningDelta = (
@@ -1160,20 +1268,35 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     const detailDelta = Array.isArray(delta?.reasoning_details)
       ? knownReasoningDetails(delta.reasoning_details)
       : undefined
-    if (detailDelta !== undefined) appendReasoningDetails(state.reasoningDetails, detailDelta)
+    let reasoningDetails = state.reasoningDetails
+    if (detailDelta !== undefined) {
+      reasoningDetails = [...state.reasoningDetails]
+      appendReasoningDetails(reasoningDetails, detailDelta)
+    }
     const reasoningDetailsObserved = state.reasoningDetailsObserved || detailDelta !== undefined
     const reasoningOpaque = delta?.reasoning_opaque || state.reasoningOpaque
-    const deltaMetadata = reasoningMetadata(state.metadataKey, reasoningField)
     const text = detailDelta?.length
       ? (detailText(detailDelta, reasoningTextObserved) ?? reasoning?.text)
       : reasoning?.text
-    if (text !== undefined) lifecycle = Lifecycle.reasoningDelta(lifecycle, events, "reasoning-0", text, deltaMetadata)
+    if (text !== undefined)
+      lifecycle = Lifecycle.reasoningDelta(
+        lifecycle,
+        events,
+        "reasoning-0",
+        text,
+        reasoningMetadata(state.metadataKey, reasoningField),
+      )
     else if (
       (reasoningDetailsObserved || reasoningOpaque !== undefined) &&
       !lifecycle.reasoning.has("reasoning-0") &&
       (Boolean(delta?.content) || Boolean(delta?.refusal) || toolDeltas.length > 0)
     )
-      lifecycle = Lifecycle.reasoningStart(lifecycle, events, "reasoning-0", deltaMetadata)
+      lifecycle = Lifecycle.reasoningStart(
+        lifecycle,
+        events,
+        "reasoning-0",
+        reasoningMetadata(state.metadataKey, reasoningField),
+      )
     const reasoningEmitted = state.reasoningEmitted || lifecycle.reasoning.has("reasoning-0")
 
     // Reasoning is one response-wide channel: it stays open alongside text and
@@ -1269,7 +1392,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         lifecycle,
         reasoningField,
         reasoningTextObserved,
-        reasoningDetails: state.reasoningDetails,
+        reasoningDetails,
         reasoningDetailsObserved,
         reasoningOpaque,
         reasoningEmitted,

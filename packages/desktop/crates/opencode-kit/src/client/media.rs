@@ -50,12 +50,12 @@ impl Server {
 
     /// Authenticated media bytes from `path` (up to [`MAX_MEDIA_BYTES`]), sending credentials
     /// strictly via the `Authorization` HTTP header (never query parameters) with zero redirects.
-    pub fn get_media_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
+    pub async fn get_media_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
         #[cfg(not(target_arch = "wasm32"))]
         let timeout = Duration::from_secs(300);
         #[cfg(target_arch = "wasm32")]
         let timeout = Duration::from_secs(60);
-        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES)?
+        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES).await?
             .bytes("GET", path)
     }
 }
@@ -305,23 +305,6 @@ fn audio_ext_from_content_type(content_type: &str) -> Option<&'static str> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Server {
-    fn media_stream_agent(&self) -> ureq::Agent {
-        let cfg = net_trust::agent_config_for(&self.base)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_connections(0)
-            .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
-            .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
-            .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
-            .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT));
-        let built = if super::http::loopback(&self.base) {
-            cfg.proxy(None).build()
-        } else {
-            cfg.build()
-        };
-        net_trust::build_agent(built)
-    }
-
     /// Streams authenticated media chunks directly into a private owner-only [`TempMediaFile`]
     /// up to [`MAX_MEDIA_BYTES`] without buffering the full payload in RAM, using per-read stall
     /// timeouts instead of a short global deadline.
@@ -334,15 +317,24 @@ impl Server {
     ) -> Result<TempMediaFile, String> {
         use std::io::Read as _;
 
-        let agent = self.media_stream_agent();
+        let agent = self.agent();
         let url = format!("{}{path}", self.base);
-        let mut req = agent.get(&url).header("Accept-Encoding", "identity");
-        if let Some(auth) = &self.auth {
-            req = req.header("Authorization", auth);
-        }
-        let mut resp = req
-            .call()
-            .map_err(|e| WireError::new("GET", path, crate::wire_error::transport(e)).to_string())?;
+        let mut resp = super::http::call_idempotent(None, || {
+            let mut req = agent
+                .get(&url)
+                .config()
+                .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
+                .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
+                .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT))
+                .build()
+                .header("Accept-Encoding", "identity");
+            if let Some(auth) = &self.auth {
+                req = req.header("Authorization", auth);
+            }
+            req
+        })
+        .map_err(|e| WireError::new("GET", path, crate::wire_error::transport(e)).to_string())?;
         let status = resp.status().as_u16();
         if status == 206 {
             return Err(format!("GET {path}: unexpected partial content (http status: 206)"));

@@ -1,7 +1,10 @@
+import { AI } from "@opencode/ai/effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -13,6 +16,7 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
@@ -36,15 +40,15 @@ const gateway = Effect.acquireRelease(
         { id: "acme-coder", object: "model", owned_by: "acme" },
         { id: "text-embedding-3-small", object: "model", owned_by: "openai" },
       ] as unknown[],
-      replies: new Map<string, Reply>(),
+      replies: new Map<string, Reply | Promise<Reply>>(),
       requests: [] as { readonly url: URL; readonly headers: Headers }[],
     }
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
+      fetch: async (request) => {
         const url = new URL(request.url)
         state.requests.push({ url, headers: request.headers })
-        const reply = state.replies.get(url.pathname)
+        const reply = await state.replies.get(url.pathname)
         if (reply) return Response.json(reply.body, { status: reply.status })
         if (url.pathname !== "/v1/models") return new Response(null, { status: 404 })
         const after = url.searchParams.get("after")
@@ -79,6 +83,14 @@ const catalog = Effect.fn(function* () {
           variants: [{ id: Model.VariantID.make("low") }, { id: Model.VariantID.make("high") }],
         }),
         model("openai", "text-embedding-3-small", { name: "Embedding", type: "embedding" }),
+      ],
+    })
+    editor.add({
+      info: { ...Provider.Info.empty(Provider.ID.make("deepseek")), package: "@opencode/ai/providers/deepseek" },
+      models: [
+        model("deepseek", "deepseek-v4-pro", {
+          variants: ["none", "low", "high", "max"].map((id) => ({ id: Model.VariantID.make(id) })),
+        }),
       ],
     })
     editor.add({
@@ -142,6 +154,35 @@ const commandIdentity = {
 }
 
 describe("GatewayDiscoveryPlugin", () => {
+  it.effect("uses the provider's client certificate and refreshes with the default client when it is removed", () =>
+    Effect.gen(function* () {
+      const origin = "https://gateway.test"
+      const tls = { cert: "test-cert", key: "test-key", passphrase: "test-passphrase" }
+      const certificates: Provider.Settings["tls"][] = []
+      const client = (id: string) =>
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            certificates.push(yield* AI.CurrentTls)
+            return HttpClientResponse.fromWeb(request, Response.json({ data: [{ id }] }))
+          }),
+        )
+      yield* configure({
+        providers: { "acme-ai": acme(origin, { settings: { baseURL: `${origin}/v1`, tls } }) },
+      })
+      yield* install().pipe(
+        Effect.provideService(HttpClient.HttpClient, client("public")),
+        Effect.provideService(AIHttpClient, client("company")),
+      )
+
+      expect(yield* eventually(modelIDs, (ids) => ids.length > 0)).toEqual(["company"])
+      expect(certificates).toEqual([tls])
+
+      yield* reconfigure({ providers: { "acme-ai": acme(origin) } })
+      expect(yield* eventually(modelIDs, (ids) => ids.includes("public"))).toEqual(["public"])
+      expect(certificates).toEqual([tls, undefined])
+    }),
+  )
+
   it.live("lists an in-house gateway's models with the identity's token and models.dev's metadata", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway
@@ -209,7 +250,7 @@ describe("GatewayDiscoveryPlugin", () => {
     }),
   )
 
-  it.live("drops discovered models while the identity is signed out, keeping configured ones", () =>
+  it.live("keeps configured models on sign-out and discovers the next account's models on sign-in", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway
       const credentials = yield* Credential.Service
@@ -221,18 +262,21 @@ describe("GatewayDiscoveryPlugin", () => {
           "acme-ai": acme(acmeGateway.origin, { identity: "acme", models: { "team-model": { name: "Team model" } } }),
         },
       })
-      const signIn = credentials.create({
-        integrationID: Identity.integrationID("acme"),
-        value: Credential.OAuth.make({
-          type: "oauth",
-          methodID: Identity.METHOD,
-          access: "acme-jwt",
-          refresh: "acme-refresh",
-          expires: Date.now() + 3_600_000,
-          metadata: identity,
-        }),
-      })
-      const stored = yield* signIn
+      const signIn = (access: string) =>
+        credentials.create({
+          integrationID: Identity.integrationID("acme"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Identity.METHOD,
+            access,
+            refresh: "acme-refresh",
+            expires: 0,
+            metadata: identity,
+          }),
+        })
+      const stored = yield* signIn("acme-jwt")
+      const plugin = yield* Plugin.Service
+      yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
       yield* install()
 
       yield* discovered("openai/gpt-6-astra")
@@ -241,8 +285,10 @@ describe("GatewayDiscoveryPlugin", () => {
       yield* integrations.connection.remove(stored.id)
       expect(yield* eventually(modelIDs, (ids) => ids.length === 1)).toEqual(["team-model"])
 
-      yield* signIn
-      yield* discovered("openai/gpt-6-astra")
+      acmeGateway.state.list = [{ id: "new-model" }]
+      yield* signIn("new-jwt")
+      expect(yield* eventually(modelIDs, (ids) => ids.length > 1)).toEqual(["new-model", "team-model"])
+      expect(acmeGateway.state.requests.at(-1)?.headers.get("authorization")).toBe("Bearer new-jwt")
     }),
   )
 
@@ -330,14 +376,17 @@ describe("GatewayDiscoveryPlugin", () => {
               max_output_tokens: 32_000,
               architecture: { input_modalities: ["text", "image", "file"], output_modalities: ["text"] },
               supported_parameters: ["tools", "reasoning"],
+              reasoning: { supported_efforts: null },
               pricing: { prompt: "0.000002", completion: "0.000008", input_cache_read: "0.0000005" },
             },
             { id: "acme/plain", supported_parameters: ["temperature"] },
+            { id: "openai/gpt-6-astra", reasoning: { supported_efforts: ["xhigh"] } },
             { id: "acme/painter", architecture: { output_modalities: ["image"] } },
           ],
         },
       })
       yield* configure({ providers: { "acme-ai": acme(acmeGateway.origin, { discovery: { format: "openrouter" } }) } })
+      yield* catalog()
       yield* install()
 
       expect(yield* discovered("acme/vision-coder")).toMatchObject({
@@ -347,7 +396,45 @@ describe("GatewayDiscoveryPlugin", () => {
       })
       expect((yield* discovered("acme/vision-coder"))?.variants.length).toBeGreaterThan(0)
       expect(yield* discovered("acme/plain")).toMatchObject({ capabilities: { tools: false, input: ["text"] } })
-      expect(yield* modelIDs).toEqual(["acme/plain", "acme/vision-coder"])
+      expect((yield* discovered("openai/gpt-6-astra"))?.variants).toEqual([
+        { id: Model.VariantID.make("xhigh"), settings: { reasoningEffort: "xhigh" } },
+      ])
+      expect(yield* modelIDs).toEqual(["acme/plain", "acme/vision-coder", "openai/gpt-6-astra"])
+    }),
+  )
+
+  it.effect("uses OpenRouter's supported efforts ahead of the maker's variants, behind explicit config", () =>
+    Effect.gen(function* () {
+      const acmeGateway = yield* gateway
+      const id = "deepseek/deepseek-v4-pro"
+      acmeGateway.state.list = [
+        {
+          id,
+          supported_parameters: ["tools", "reasoning"],
+          reasoning: { supported_efforts: ["none", "high", "xhigh"] },
+        },
+        { id: "pinned", reasoning: { supported_efforts: ["high"] } },
+      ]
+      yield* configure({
+        providers: {
+          "acme-ai": acme(acmeGateway.origin, {
+            package: "@opencode/ai/providers/openrouter",
+            discovery: { format: "openrouter" },
+            models: { pinned: { capabilities: { reasoning: { supported: true, effort: ["low"] } } } },
+          }),
+        },
+      })
+      yield* catalog()
+      yield* install()
+
+      expect((yield* discovered(id))?.variants).toEqual([
+        { id: Model.VariantID.make("none"), settings: { reasoning: { effort: "none" } } },
+        { id: Model.VariantID.make("high"), settings: { reasoning: { effort: "high" } } },
+        { id: Model.VariantID.make("xhigh"), settings: { reasoning: { effort: "xhigh" } } },
+      ])
+      expect((yield* discovered("pinned"))?.variants).toEqual([
+        { id: Model.VariantID.make("low"), settings: { reasoning: { effort: "low" } } },
+      ])
     }),
   )
 
@@ -375,11 +462,14 @@ describe("GatewayDiscoveryPlugin", () => {
               supports_function_calling: true,
               supports_vision: false,
             }),
+            info("openai/gpt-6-astra", { mode: "chat", supports_reasoning: true }),
+            info("openai/gpt-6-astra", { mode: "chat", supports_reasoning: false }),
             info("embedder", { mode: "embedding" }),
           ],
         },
       })
       yield* configure({ providers: { "acme-ai": acme(acmeGateway.origin, { discovery: { format: "litellm" } }) } })
+      yield* catalog()
       yield* install()
 
       expect(yield* discovered("coder")).toMatchObject({
@@ -387,7 +477,8 @@ describe("GatewayDiscoveryPlugin", () => {
         limit: { context: 128_000, output: 64_000 },
         cost: [{ input: 3, output: 15, cache: { read: 3, write: 3 } }],
       })
-      expect(yield* modelIDs).toEqual(["coder"])
+      expect((yield* discovered("openai/gpt-6-astra"))?.variants).toEqual([])
+      expect(yield* modelIDs).toEqual(["coder", "openai/gpt-6-astra"])
 
       acmeGateway.state.replies.set("/v1/model/info", { status: 404, body: {} })
       acmeGateway.state.replies.set("/v1/models", { status: 200, body: { data: [{ id: "coder" }, { id: "other" }] } })
@@ -400,6 +491,29 @@ describe("GatewayDiscoveryPlugin", () => {
         },
       })
       expect(yield* eventually(modelIDs, (ids) => ids.includes("other"))).toEqual(["coder", "other"])
+    }),
+  )
+
+  it.effect("refreshes models ten minutes after each response", () =>
+    Effect.gen(function* () {
+      let requests = 0
+      const http = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const id = `model-${++requests}`
+          yield* Effect.sleep("125 millis")
+          return HttpClientResponse.fromWeb(request, Response.json({ data: [{ id }] }))
+        }),
+      )
+      yield* configure({ providers: { "acme-ai": acme("https://gateway.test") } })
+      yield* install().pipe(Effect.provideService(HttpClient.HttpClient, http))
+      yield* drain
+      expect(yield* modelIDs).toEqual(["model-1"])
+
+      for (const id of ["model-2", "model-3"]) {
+        yield* TestClock.adjust("10 minutes")
+        yield* drain
+        expect(yield* modelIDs).toEqual([id])
+      }
     }),
   )
 
@@ -481,6 +595,53 @@ describe("GatewayDiscoveryPlugin", () => {
       acmeGateway.state.replies.delete("/v1/models")
       yield* connect("sk-new")
       yield* discovered("openai/gpt-6-astra")
+    }),
+  )
+
+  it.effect("publishes a healthy gateway's models while another request is still pending", () =>
+    Effect.gen(function* () {
+      const healthy = yield* gateway
+      const slow = yield* gateway
+      const pending = Promise.withResolvers<Reply>()
+      healthy.state.list = [{ id: "ready" }]
+      slow.state.replies.set("/v1/models", pending.promise)
+      yield* configure({ providers: { "acme-ai": acme(healthy.origin), slow: acme(slow.origin) } })
+      yield* install()
+
+      yield* eventually(modelIDs, (ids) => ids.includes("ready") && slow.state.requests.length === 1)
+      slow.state.replies.set("/v1/models", { status: 200, body: { data: [{ id: "late" }] } })
+      pending.resolve({ status: 503, body: {} })
+      yield* advance(() => slow.state.requests.length === 2)
+      const models = yield* Model.Service
+      yield* eventually(models.get(Provider.ID.make("slow"), Model.ID.make("late")), (model) => model !== undefined)
+      expect(yield* modelIDs).toEqual(["ready"])
+      expect(healthy.state.requests).toHaveLength(1)
+    }),
+  )
+
+  it.effect("ignores late lists after discovery changes or is removed", () =>
+    Effect.gen(function* () {
+      const old = yield* gateway
+      const current = yield* gateway
+      const pending = Promise.withResolvers<Reply>()
+      old.state.replies.set("/v1/models", pending.promise)
+      current.state.list = [{ id: "current" }]
+      yield* configure({ providers: { "acme-ai": acme(old.origin), other: acme(old.origin) } })
+      yield* install()
+      yield* eventually(
+        Effect.sync(() => old.state.requests.length),
+        (count) => count === 2,
+      )
+
+      yield* reconfigure({
+        providers: { "acme-ai": acme(current.origin), other: { settings: { baseURL: old.origin } } },
+      })
+      yield* discovered("current")
+      pending.resolve({ status: 200, body: { data: [{ id: "stale" }] } })
+      yield* drain
+      expect(yield* modelIDs).toEqual(["current"])
+      const models = yield* Model.Service
+      expect(yield* models.get(Provider.ID.make("other"), Model.ID.make("stale"))).toBeUndefined()
     }),
   )
 

@@ -4,8 +4,10 @@
 //! and `JSON.parse` (used by the official app) accepts them. `serde_json` rejects them because
 //! Rust strings must hold valid Unicode scalar values (UTF-8).
 //!
-//! [`from_slice`] and [`from_str`] avoid any extra work or allocation on valid JSON: they run
-//! `serde_json` first and only scan for lone surrogate escapes when parsing fails.
+//! [`from_str`] runs `serde_json` directly with no extra scan or allocation on valid JSON, scanning
+//! for lone surrogate escapes only when parsing fails. [`from_slice`] validates UTF-8 across the
+//! entire buffer up front (including inside fields that `T` skips, with no allocation) and
+//! delegates to [`from_str`] so callers share the single `StrRead` deserializer family.
 //! [`parse_utf8_with`] (used when borrowing raw `&str` / `&RawValue` slices that `serde_json`
 //! skips without validating `\uXXXX` escapes) runs [`sanitize_lone_surrogates`] up front, using a
 //! fast linear byte check for `\ud` / `\uD` so clean buffers allocate nothing and parse once.
@@ -29,16 +31,29 @@ enum ScanState {
     InString,
 }
 
-/// Decodes JSON bytes, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside JSON
-/// strings with `\ufffd` only if the initial `serde_json::from_slice` fails.
+/// Decodes UTF-8 JSON bytes, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
+/// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
+///
+/// Validates UTF-8 up front across the whole slice and routes through [`from_str`] so callers share
+/// the single `StrRead` deserializer family instead of instantiating `SliceRead` for every `T`.
+/// Because UTF-8 is checked eagerly, malformed UTF-8 bytes are rejected even inside skipped fields
+/// (unlike `serde_json::from_slice` with `serde::de::IgnoredAny`), while preserving positioned
+/// JSON syntax diagnostics via [`lenient::StrictIgnored`].
 pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    match serde_json::from_slice(bytes) {
-        Ok(value) => Ok(value),
-        Err(first_err) => match sanitize_lone_surrogates(bytes) {
-            Some(sanitized) => serde_json::from_slice(&sanitized),
-            None => Err(first_err),
-        },
+    match std::str::from_utf8(bytes) {
+        Ok(text) => from_str(text),
+        Err(utf8_err) => Err(invalid_utf8_slice_err(bytes, utf8_err)),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_json::Error {
+    // Instantiate `SliceRead` once via `StrictIgnored` (unlike `serde::de::IgnoredAny`, which
+    // skips UTF-8 checks in `SliceRead::ignore_str`) to preserve positioned syntax diagnostics.
+    serde_json::from_slice::<lenient::StrictIgnored>(bytes)
+        .err()
+        .unwrap_or_else(|| serde::de::Error::custom(utf8_err))
 }
 
 /// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
@@ -47,7 +62,10 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
     match serde_json::from_str(text) {
         Ok(value) => Ok(value),
         Err(first_err) => match sanitize_lone_surrogates(text.as_bytes()) {
-            Some(sanitized) => serde_json::from_slice(&sanitized),
+            Some(sanitized) => match std::str::from_utf8(&sanitized) {
+                Ok(clean) => serde_json::from_str(clean),
+                Err(_) => Err(first_err),
+            },
             None => Err(first_err),
         },
     }

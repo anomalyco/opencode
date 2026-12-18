@@ -183,7 +183,11 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     let pills: Vec<_> = composer.pills().collect();
     let directory = host.active_directory();
     let server = host.server_key();
-    let skills = host.mentions().skills(&server);
+    let skills = if host.is_live() {
+        host.mentions().skills_for_matching(&server, &directory, |a, b| host.same_peer_key(a, b))
+    } else {
+        host.mentions().fixture_skills(&server)
+    };
     let attached = if pills.iter().any(|(_, pid)| pid.starts_with("attachment:")) {
         host.mention_attachments()
     } else {

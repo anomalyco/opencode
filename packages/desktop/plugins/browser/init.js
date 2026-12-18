@@ -60,7 +60,7 @@ const ADDRESS_BLANK_EPOCH = Object.freeze({ url: "", loading: false, settled: 0,
 const CLOSED_FIND = Object.freeze({ status: "closed", query: "" });
 const INITIAL_SITE_STATE = Object.freeze({ status: "closed", attempt: 0, detailed: false });
 const DEFAULT_PREFS = Object.freeze({
-    links: true,
+    linksInOpenCode: false,
     agentPages: true,
     advanced: false,
     welcomed: false,
@@ -74,7 +74,7 @@ function normalizePreferences(raw) {
         return { ...DEFAULT_PREFS };
     }
     return {
-        links: raw.links !== false,
+        linksInOpenCode: raw.linksInOpenCode === true,
         agentPages: raw.agentPages !== false,
         advanced: raw.advanced === true,
         welcomed: raw.welcomed === true,
@@ -333,7 +333,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const extLinkEditor = ctx.CreateEditor("");
     const siteSearch = ctx.CreateEditor("");
     const stored = Store.Value("history", { visits: [] });
-    const prefsStore = Store.Value("preferences", { links: true, agentPages: true, advanced: false, welcomed: false });
+    const prefsStore = Store.Value("preferences", { linksInOpenCode: false, agentPages: true, advanced: false, welcomed: false });
     const sitePermsStore = Store.Value("rune.sitePermissions", []);
     const extensionsStore = Store.Value("extensions", []);
     const extContract = Contracts.Use("browser.extensions");
@@ -1400,7 +1400,6 @@ module.exports = plugin.defineWindow((ctx) => {
         Browser,
         Server,
         System,
-        menuTrigger: true,
         editor,
         findEditor,
         state: () => state,

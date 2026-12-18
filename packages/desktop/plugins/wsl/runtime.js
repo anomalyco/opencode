@@ -9,6 +9,9 @@ const runtime = {};
 // How long a `wsl.exe` command may take: long enough for a cold start, short enough to fail
 // fast on a wedged distro.
 runtime.TIMEOUT = 20;
+// Optional `service.json` read on sidecar start: short enough that a slow login shell cannot
+// stall spawning the sidecar for the full `TIMEOUT`.
+runtime.SERVICE_CONFIG_TIMEOUT = 5;
 // Installs (WSL, a distro, OpenCode).
 runtime.INSTALL_TIMEOUT = 15 * 60;
 // How long a started server has to answer `/api/info`.
@@ -58,9 +61,42 @@ function isAllowedServiceEnv(key, value) {
     );
 }
 
-// The managed CLI's path, when installed.
-runtime.DISCOVER_SCRIPT =
-    'cli=""\nif [ -z "$cli" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi\nif [ -n "$cli" ]; then printf \'%s\\n\' "$cli"; fi\n';
+// The managed CLI's path, falling back to non-Windows-interop PATH entries and standard
+// install locations (so package-managed installs like `/usr/bin/opencode` are discovered).
+runtime.DISCOVER_SCRIPT = [
+    'cli=""',
+    'if [ -n "${HOME:-}" ] && [ -f "$HOME/.opencode/bin/opencode" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then',
+    '  cli="$HOME/.opencode/bin/opencode"',
+    'fi',
+    'if [ -z "$cli" ]; then',
+    '  __oc_rest="${PATH:-}:"',
+    '  while [ -n "$__oc_rest" ]; do',
+    '    __oc_dir="${__oc_rest%%:*}"',
+    '    __oc_rest="${__oc_rest#*:}"',
+    '    case "$__oc_dir" in',
+    '      /mnt|/mnt/*) continue ;;',
+    '      /*) ;;',
+    '      *) continue ;;',
+    '    esac',
+    '    __oc_dir="${__oc_dir%/}"',
+    '    if [ -f "$__oc_dir/opencode" ] && [ -x "$__oc_dir/opencode" ]; then',
+    '      cli="$__oc_dir/opencode"',
+    '      break',
+    '    fi',
+    '  done',
+    'fi',
+    'if [ -z "$cli" ]; then',
+    '  if [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/opencode" ] && [ -x "$HOME/.local/bin/opencode" ]; then',
+    '    cli="$HOME/.local/bin/opencode"',
+    '  elif [ -f /usr/local/bin/opencode ] && [ -x /usr/local/bin/opencode ]; then',
+    '    cli=/usr/local/bin/opencode',
+    '  elif [ -f /usr/bin/opencode ] && [ -x /usr/bin/opencode ]; then',
+    '    cli=/usr/bin/opencode',
+    '  fi',
+    'fi',
+    'if [ -n "$cli" ]; then printf \'%s\\n\' "$cli"; fi',
+    "",
+].join("\n");
 
 // Prints the saved `service.json` (or `service-local.json` for local builds) inside a
 // format-split sentinel so login-shell startup output cannot corrupt JSON parsing. Matches
@@ -189,7 +225,7 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         '  __oc_shell="${SHELL:-/bin/bash}"',
         "fi",
         '__oc_shell_name="${__oc_shell##*/}"',
-        'if [ -n "$__oc_shell" ] && [ -f "$__oc_shell" ] && [ -x "$__oc_shell" ]; then',
+        'if [ -n "$__oc_shell" ] && [ -f "$__oc_shell" ] && [ -x "$__oc_shell" ] && command -v timeout >/dev/null 2>&1; then',
         '  case "$__oc_shell_name" in',
         '    ""|nu|nu.exe) ;;',
         "    *)",
@@ -197,22 +233,34 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         '      if [ "$__oc_shell_name" = "fish" ]; then',
         `        __oc_probe_cmd=${runtime.quote(FISH_PATH_PROBE_CMD)}`,
         "      fi",
-        "      for __oc_probe_flag in -ilc -lc; do",
-        "        __oc_probe_rc=0",
-        "        if command -v timeout >/dev/null 2>&1; then",
-        '          __oc_probe_out=$(timeout 5 "$__oc_shell" "$__oc_probe_flag" "$__oc_probe_cmd" </dev/null 2>/dev/null) || __oc_probe_rc=$?',
-        "        else",
-        '          __oc_probe_out=$("$__oc_shell" "$__oc_probe_flag" "$__oc_probe_cmd" </dev/null 2>/dev/null) || __oc_probe_rc=$?',
-        "        fi",
-        '        __oc_probed_path=$(printf \'%s\\n\' "$__oc_probe_out" | awk \'/^__OC_PATH__=/{sub(/^__OC_PATH__=/, ""); val=$0} END{printf "%s", val}\' || true)',
-        '        if [ -n "$__oc_probed_path" ]; then',
-        '          PATH="${__oc_probed_path}${PATH:+:$PATH}"',
-        "          break",
-        "        fi",
-        '        if [ "$__oc_probe_rc" -eq 124 ]; then',
-        "          break",
-        "        fi",
-        "      done",
+        "      __oc_timeout_ok=0",
+        "      if timeout --foreground -k 1 1 true >/dev/null 2>&1; then",
+        "        __oc_timeout_args=(--foreground -k 1 5)",
+        "        __oc_timeout_ok=1",
+        "      elif timeout -k 1 1 true >/dev/null 2>&1; then",
+        "        __oc_timeout_args=(-k 1 5)",
+        "        __oc_timeout_ok=1",
+        "      elif timeout -s KILL 1 true >/dev/null 2>&1; then",
+        "        __oc_timeout_args=(-s KILL 5)",
+        "        __oc_timeout_ok=1",
+        "      fi",
+        '      if [ "$__oc_timeout_ok" -eq 1 ]; then',
+        "        for __oc_probe_flag in -ilc -lc; do",
+        '          __oc_probe_file=$(mktemp "${TMPDIR:-/tmp}/oc-path.XXXXXX" 2>/dev/null || true)',
+        '          [ -n "$__oc_probe_file" ] || break',
+        "          __oc_probe_rc=0",
+        '          timeout "${__oc_timeout_args[@]}" "$__oc_shell" "$__oc_probe_flag" "$__oc_probe_cmd" </dev/null >"$__oc_probe_file" 2>/dev/null || __oc_probe_rc=$?',
+        '          __oc_probed_path=$(awk \'/^__OC_PATH__=/{sub(/^__OC_PATH__=/, ""); val=$0} END{printf "%s", val}\' "$__oc_probe_file" 2>/dev/null || true)',
+        '          rm -f -- "$__oc_probe_file"',
+        '          if [ -n "$__oc_probed_path" ]; then',
+        '            PATH="${__oc_probed_path}${PATH:+:$PATH}"',
+        "            break",
+        "          fi",
+        '          case "$__oc_probe_rc" in',
+        "            124|137|143) break ;;",
+        "          esac",
+        "        done",
+        "      fi",
         "      ;;",
         "  esac",
         "fi",
@@ -264,6 +312,7 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         `export OPENCODE_SERVER_PASSWORD=${runtime.quote(password)}`,
         'export XDG_STATE_HOME="${HOME:-}/.local/state"',
         `exec ${runtime.quote(opencode)} --log-level ${packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port}`,
+        "",
     ].join("\n");
 };
 

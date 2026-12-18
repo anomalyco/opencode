@@ -1,4 +1,4 @@
-//! Multi-server Automations polling, /automation capability check, and pause/resume/delete
+//! Multi-server Automations polling, /automation capability check, and pause/resume/edit/delete
 //! mutations (packages/app/src/automations/source.ts, model.ts, opencode#66393).
 
 use std::collections::HashMap;
@@ -17,11 +17,13 @@ mod entries;
 mod mutate;
 mod state;
 use super::AUTOMATIONS;
+pub(super) use entries::EntriesCache;
 use entries::return_tab_dir;
 pub use entries::{
-    draft_target, entries, filtered_entries, multi_project, selected_entry, session_title,
+    Entry, Projection, draft_target, entries, entry_key, filtered_entries, multi_project,
+    projection, selected_entry, session_title,
 };
-pub use mutate::{MutatePhase, Operation, is_running, mutate, seed_fixture};
+pub use mutate::{MutatePhase, Operation, apply_edit, fixture_edit, is_running, mutate, seed_fixture, send_edit};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
 use state::{
     FetchEffect, FetchEvent, SharedCommand, WakeEvent, fetch_would_change, step_fetch, step_wake,
@@ -50,17 +52,31 @@ pub struct PollStamp {
     slot: u64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ServerState {
     pub server: Option<Server>,
+    pub endpoint_token: ProbeToken,
     pub phase: FetchPhase,
     pub rows: Vec<AutomationInfo>,
     pub commands: HashMap<String, CmdOffer>,
 }
 
+impl Default for ServerState {
+    fn default() -> Self {
+        Self {
+            server: None,
+            endpoint_token: ProbeToken::new(),
+            phase: FetchPhase::default(),
+            rows: Vec::new(),
+            commands: HashMap::new(),
+        }
+    }
+}
+
 pub enum BgResult {
     List {
         server: ServerKey,
+        token: ProbeToken,
         res: Result<AutomationEndpoint<Vec<AutomationInfo>>, String>,
     },
     Command {
@@ -71,27 +87,16 @@ pub enum BgResult {
     },
     Mutated {
         server: ServerKey,
+        token: ProbeToken,
         id: String,
         op: Operation,
         res: Result<Option<Box<AutomationInfo>>, String>,
     },
-}
-
-#[derive(Clone, Debug)]
-pub struct Entry {
-    pub key: String,
-    pub server: ServerKey,
-    pub project_name: String,
-    /// The creating session's title, when the app knows it.
-    pub creator: Option<String>,
-    /// The prompted session's title, when the app knows it.
-    pub recipient: Option<String>,
-    pub trigger: String,
-    pub row: AutomationInfo,
-}
-
-pub fn entry_key(server: &ServerKey, id: &str) -> String {
-    format!("{}\0{id}", server.as_str())
+    /// An edit dialog's save, with the server's reason when it refused.
+    Edited {
+        token: ProbeToken,
+        res: Result<Option<Box<AutomationInfo>>, String>,
+    },
 }
 
 fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
@@ -107,18 +112,13 @@ fn spawn_bg(
     results: Arc<Mutex<Vec<BgResult>>>,
     has_results: Arc<AtomicBool>,
     waker: Option<rune::Waker>,
-    run: impl FnOnce() -> BgResult + Send + 'static,
+    run: opencode_kit::async_task::BoxFuture<'static, BgResult>,
 ) -> bool {
-    rune::task::spawn(name, move || {
-        let msg = run();
-        let locked = results.lock();
-        if let Ok(mut q) = locked {
-            q.push(msg);
-        }
+    opencode_kit::async_task::spawn_async(name, async move {
+        let msg = run.await;
+        if let Ok(mut q) = results.lock() { q.push(msg); }
         has_results.store(true, Ordering::Release);
-        if let Some(w) = waker {
-            w();
-        }
+        if let Some(w) = waker { w(); }
     })
     .is_ok()
 }
@@ -126,6 +126,17 @@ fn spawn_bg(
 fn server_may_offer(srv: &ServerState) -> bool {
     !matches!(srv.phase, FetchPhase::Unsupported)
         && (srv.commands.is_empty() || srv.commands.values().any(|c| *c != CmdOffer::Absent))
+}
+
+fn endpoint_live(listed: &[crate::servers::runtime::Listed], key: &ServerKey, cur: Option<&Server>) -> bool {
+    let Some(cur) = cur else { return false };
+    let matches = |l: &crate::servers::runtime::Listed| {
+        !l.signed_out && cur.base == l.server.base && cur.auth_header() == l.server.auth_header()
+    };
+    listed.iter().find(|l| l.key == *key).map_or_else(
+        || listed.iter().any(|l| crate::servers::runtime::same_peer_key(&l.key, key) && matches(l)),
+        matches,
+    )
 }
 
 /// Invalidates cached `/automation` command availability for `server` and, when `refresh_list`
@@ -167,6 +178,60 @@ pub fn invalidate_commands(
     step_fetch(&mut srv.phase, event);
 }
 
+/// Drops cached automations, closes any open delete or edit dialog, and clears pending mutation
+/// state for `server` (or an aliased peer) on removal or connection replacement.
+pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
+    let same = crate::servers::runtime::same_peer_key;
+    let (has_server, has_modal, has_mutate, has_edit) = {
+        let Some(st) = s.kernel.slots.try_untracked(&AUTOMATIONS) else {
+            return;
+        };
+        (
+            st.servers.keys().any(|k| same(k, server)),
+            matches!(
+                &st.delete_modal,
+                super::DeleteModal::Confirm { server: cur, .. } if same(cur, server)
+            ),
+            matches!(
+                &st.mutate,
+                MutatePhase::Pending { server: cur, .. } if same(cur, server)
+            ),
+            st.edit.server().is_some_and(|cur| same(cur, server)),
+        )
+    };
+    if !has_server && !has_modal && !has_mutate && !has_edit {
+        return;
+    }
+    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+    if has_server {
+        if permanent {
+            st.servers.retain(|k, _| !same(k, server));
+        } else {
+            for (k, srv) in &mut st.servers {
+                if same(k, server) {
+                    srv.server = None;
+                    srv.endpoint_token = ProbeToken::new();
+                    srv.phase = FetchPhase::Idle;
+                    srv.rows.clear();
+                    srv.commands.clear();
+                }
+            }
+        }
+        st.note_rows_changed();
+        st.clear_entries_cache();
+    }
+    if has_mutate {
+        st.mutate = MutatePhase::Idle;
+    }
+    if has_edit {
+        st.edit = super::edit::Edit::Closed;
+    }
+    if has_modal {
+        st.delete_modal = super::DeleteModal::Closed;
+        opencode_kernel::AppOverlays::on_overlay_closed(s, super::DELETE_OVERLAY_ID);
+    }
+}
+
 pub fn is_loading(s: &App) -> bool {
     let st = s.kernel.slots.get(&AUTOMATIONS);
     let active = crate::servers::runtime::active(s);
@@ -200,6 +265,7 @@ pub fn is_failed(s: &App) -> bool {
 
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let same = crate::servers::runtime::same_peer_key;
 
     let landed: Vec<BgResult> = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
@@ -213,38 +279,46 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
     };
     let any_landed = !landed.is_empty();
+    let listed = any_landed.then(crate::servers::runtime::listed);
     for msg in landed {
+        let cur_listed = listed.as_deref().unwrap_or(&[]);
         match msg {
-            BgResult::List { server, res } => {
-                if let Some(srv) = s
+            BgResult::List { server, token, res } => {
+                let accept = s
                     .kernel
                     .slots
-                    .get_mut(&AUTOMATIONS)
+                    .untracked(&AUTOMATIONS)
                     .servers
-                    .get_mut(&server)
-                {
-                    let (event, next_rows) = match res {
-                        Ok(AutomationEndpoint::Supported(rows)) => {
-                            let rows_changed = srv.rows != rows;
-                            (FetchEvent::ListSupported { rows_changed, now }, Some(rows))
-                        }
-                        Ok(AutomationEndpoint::Unsupported) => {
-                            (FetchEvent::ListUnsupported { had_rows: !srv.rows.is_empty() }, None)
-                        }
-                        Err(_) => (FetchEvent::ListFailed { now }, None),
-                    };
-                    match step_fetch(&mut srv.phase, event) {
-                        FetchEffect::None => {}
-                        FetchEffect::Changed => changed = true,
-                        FetchEffect::ReplaceRows => {
-                            if let Some(rows) = next_rows {
-                                srv.rows = rows;
+                    .get(&server)
+                    .is_some_and(|srv| {
+                        srv.endpoint_token == token && endpoint_live(cur_listed, &server, srv.server.as_ref())
+                    });
+                if accept {
+                    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+                    if let Some(srv) = st.servers.get_mut(&server) {
+                        let (event, next_rows) = match res {
+                            Ok(AutomationEndpoint::Supported(rows)) => {
+                                let rows_changed = srv.rows != rows;
+                                (FetchEvent::ListSupported { rows_changed, now }, Some(rows))
                             }
-                            changed = true;
-                        }
-                        FetchEffect::ClearRows => {
-                            srv.rows.clear();
-                            changed = true;
+                            Ok(AutomationEndpoint::Unsupported) => {
+                                (FetchEvent::ListUnsupported { had_rows: !srv.rows.is_empty() }, None)
+                            }
+                            Err(_) => (FetchEvent::ListFailed { now }, None),
+                        };
+                        match step_fetch(&mut srv.phase, event) {
+                            FetchEffect::None => {}
+                            FetchEffect::Changed => changed = true,
+                            FetchEffect::ReplaceRows => {
+                                if let Some(rows) = next_rows { srv.rows = rows; }
+                                st.rows_version = st.rows_version.wrapping_add(1);
+                                changed = true;
+                            }
+                            FetchEffect::ClearRows => {
+                                srv.rows.clear();
+                                st.rows_version = st.rows_version.wrapping_add(1);
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -268,6 +342,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     .get(&server)
                     .is_some_and(|srv| {
                         matches!(srv.commands.get(&directory), Some(CmdOffer::Pending(cur)) if cur == &token)
+                            && endpoint_live(cur_listed, &server, srv.server.as_ref())
                     });
                 if accept
                     && let Some(srv) = s
@@ -283,21 +358,36 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             }
             BgResult::Mutated {
                 server,
+                token,
                 id,
                 op,
                 res,
             } => {
+                let (matches_pending, live_ok) = {
+                    let st = s.kernel.slots.untracked(&AUTOMATIONS);
+                    let pending = matches!(
+                        &st.mutate,
+                        MutatePhase::Pending { server: cur, token: cur_tok, .. }
+                            if same(cur, &server) && cur_tok == &token
+                    );
+                    let srv_ok = st.servers.get(&server).is_some_and(|srv| {
+                        srv.endpoint_token == token && endpoint_live(cur_listed, &server, srv.server.as_ref())
+                    });
+                    (pending, srv_ok)
+                };
+                if !matches_pending || !live_ok {
+                    if matches_pending {
+                        s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
+                        changed = true;
+                    }
+                    continue;
+                }
                 changed = true;
-                s.kernel.slots.get_mut(&AUTOMATIONS).mutate = MutatePhase::Idle;
+                let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+                st.mutate = MutatePhase::Idle;
                 match res {
                     Ok(updated) => {
-                        if let Some(srv) = s
-                            .kernel
-                            .slots
-                            .get_mut(&AUTOMATIONS)
-                            .servers
-                            .get_mut(&server)
-                        {
+                        if let Some(srv) = st.servers.get_mut(&server) {
                             if op == Operation::Delete {
                                 srv.rows.retain(|r| r.id != id);
                             } else if let Some(slot) = srv.rows.iter_mut().find(|r| r.id == id) {
@@ -312,6 +402,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                                 }
                             }
                             step_fetch(&mut srv.phase, FetchEvent::Mutated);
+                            st.rows_version = st.rows_version.wrapping_add(1);
                         }
                     }
                     Err(err) => crate::status_toast::fail(
@@ -320,6 +411,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                         &err,
                     ),
                 }
+            }
+            BgResult::Edited { token, res } => {
+                let event = match res {
+                    Ok(row) => super::edit::Event::Saved { token, row },
+                    Err(message) => super::edit::Event::Failed { token, message },
+                };
+                super::edit::dispatch(s, event, tx);
+                changed = true;
             }
         }
     }
@@ -391,7 +490,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    let listed = crate::servers::runtime::listed();
+    let listed = listed.unwrap_or_else(crate::servers::runtime::listed);
     // Poll faster while a run is in progress so its output appears soon after it finishes (`opencode#68521`).
     // In the background, leave zero-row servers quiet until `/automation` is confirmed offered.
     let refresh_window = |srv: &ServerState| -> Option<(f64, f64)> {
@@ -423,9 +522,14 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // location (and its stdio MCP servers) in parallel.
     let warm_active_dir = open.then(|| return_tab_dir(s, &active_srv)).flatten();
     let active_dir = match &*s.route {
-        Route::Session { id, .. } => s.session_untracked(id).map(|i| i.directory.clone()),
-        Route::Draft(_) => Some(s.draft_dir().to_owned()),
-        Route::Home | Route::Automations => None,
+        Route::Session { server, id } if same(server, &active_srv) => {
+            s.session_untracked(id).map(|i| i.directory.clone())
+        }
+        Route::Draft(id) => rune::Tracked::untracked(&s.tabs)
+            .iter()
+            .find(|t| t.is_draft() && t.id == *id && same(&t.server, &active_srv))
+            .map(|t| t.directory.clone()),
+        Route::Session { .. } | Route::Home | Route::Automations => None,
     };
     let prefetch_ready = s.slash_prefetch_ready();
     let shared_dir = if *s.route == Route::Automations {
@@ -515,11 +619,13 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
 
     // Inspect untracked first so idle polls never bump the Tracked slot or allocate collections.
+    let is_listed = |k: &ServerKey| listed.iter().any(|l| !l.signed_out && same(&l.key, k));
     let needs_mut = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
-        st.servers
-            .keys()
-            .any(|k| !listed.iter().any(|l| !l.signed_out && l.key == *k))
+        st.servers.keys().any(|k| !is_listed(k))
+            || matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if !is_listed(server))
+            || matches!(&st.mutate, MutatePhase::Pending { server, .. } if !is_listed(server))
+            || st.edit.server().is_some_and(|server| !is_listed(server))
             || listed.iter().filter(|l| !l.signed_out).any(|item| {
                 let Some(srv) = st.servers.get(&item.key) else {
                     return true;
@@ -534,14 +640,44 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             })
     };
 
+    let mut close_delete_overlay = false;
     let (mut to_fetch, mut to_check_cmd) = (Vec::new(), Vec::new());
     if needs_mut {
         let st = s.kernel.slots.get_mut(&AUTOMATIONS);
-        st.servers
-            .retain(|k, _| listed.iter().any(|l| !l.signed_out && l.key == *k));
+        let before_len = st.servers.len();
+        st.servers.retain(|k, _| is_listed(k));
+        if st.servers.len() != before_len {
+            st.note_rows_changed();
+            st.clear_entries_cache();
+            changed = true;
+        }
+        if matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if !is_listed(server)) {
+            st.delete_modal = super::DeleteModal::Closed;
+            close_delete_overlay = true;
+            changed = true;
+        }
+        if matches!(&st.mutate, MutatePhase::Pending { server, .. } if !is_listed(server)) {
+            st.mutate = MutatePhase::Idle;
+            changed = true;
+        }
+        if st.edit.server().is_some_and(|server| !is_listed(server)) {
+            st.edit = super::edit::Edit::Closed;
+            changed = true;
+        }
         for item in listed.iter().filter(|l| !l.signed_out) {
             let srv = st.servers.entry(item.key.clone()).or_default();
+            let replaced = srv.server.as_ref().is_some_and(|cur| {
+                cur.base != item.server.base || cur.auth_header() != item.server.auth_header()
+            });
             srv.server = Some(item.server.clone());
+            if replaced {
+                srv.endpoint_token = ProbeToken::new();
+                srv.phase = FetchPhase::Idle;
+                srv.rows.clear();
+                srv.commands.clear();
+                st.rows_version = st.rows_version.wrapping_add(1);
+                changed = true;
+            }
             if item.key == active_srv && let (Some(dir), Some(offer)) = (shared_dir, cached.as_ref())
                 && srv.commands.get(dir) != Some(offer)
             {
@@ -550,14 +686,29 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             }
             if is_due(srv) {
                 step_fetch(&mut srv.phase, FetchEvent::Start);
-                to_fetch.push((item.key.clone(), item.server.clone()));
+                to_fetch.push((item.key.clone(), item.server.clone(), srv.endpoint_token.clone()));
             }
             if let Some(d) = probe_action(&item.key, srv).0 {
                 let token = ProbeToken::new();
                 srv.commands.insert(d.clone(), CmdOffer::Pending(token.clone()));
                 to_check_cmd.push((item.key.clone(), item.server.clone(), d, token));
             }
+            if replaced {
+                if matches!(&st.mutate, MutatePhase::Pending { server, .. } if same(server, &item.key)) {
+                    st.mutate = MutatePhase::Idle;
+                }
+                if matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if same(server, &item.key)) {
+                    st.delete_modal = super::DeleteModal::Closed;
+                    close_delete_overlay = true;
+                }
+                if st.edit.server().is_some_and(|server| same(server, &item.key)) {
+                    st.edit = super::edit::Edit::Closed;
+                }
+            }
         }
+    }
+    if close_delete_overlay {
+        opencode_kernel::AppOverlays::on_overlay_closed(s, super::DELETE_OVERLAY_ID);
     }
 
     let mut spawn_failed = false;
@@ -567,17 +718,18 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             (Arc::clone(&st.results), Arc::clone(&st.has_results))
         };
         let waker = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
-        for (key, server) in to_fetch {
+        for (key, server, token) in to_fetch {
             let key_back = key.clone();
             if !spawn_bg(
                 "automations-list",
                 Arc::clone(&results),
                 Arc::clone(&has_results),
                 waker.clone(),
-                move || BgResult::List {
+                Box::pin(async move { BgResult::List {
                     server: key,
-                    res: server.list_automations().map_err(|e| e.to_string()),
-                },
+                    token,
+                    res: server.list_automations().await.map_err(|e| e.to_string()),
+                } }),
             ) && let Some(srv) = s
                 .kernel
                 .slots
@@ -596,15 +748,15 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 Arc::clone(&results),
                 Arc::clone(&has_results),
                 waker.clone(),
-                move || {
-                    let offered = server.has_slash_command(&directory, "automation").ok();
+                Box::pin(async move {
+                    let offered = server.has_slash_command(&directory, "automation").await.ok();
                     BgResult::Command {
                         server: key,
                         directory,
                         token,
                         offered,
                     }
-                },
+                }),
             ) && let Some(srv) = s
                 .kernel
                 .slots

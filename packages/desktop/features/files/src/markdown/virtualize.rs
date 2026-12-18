@@ -25,7 +25,7 @@ use super::cache::{self, HeightTable, PreparedDoc, VirtualSlot};
 use super::index::fences::FenceSyntaxCache;
 use super::index::{RowEntry, VirtualDoc};
 use super::tables::TablePlanCache;
-use super::{MdSliceOpts, MdView, PropertiesShown, build_markdown_slice, heading_key, scroll_key};
+use super::{MdSliceOpts, MdView, PropertiesShown, ReadFrame, ReadWidth, build_markdown_slice, heading_key, scroll_key};
 use crate::FilesHost;
 
 /// Default uniform fallback row height before per-row lower-bound estimates are queried.
@@ -42,10 +42,12 @@ struct SharedRowCtx {
     found: Rc<FxHashSet<String>>,
     pal: Pal,
     read_w: f32,
+    width: ReadWidth,
     env_stamp: u64,
     style_stamp: u64,
     table_layout_stamp: u64,
     paths_rev: Option<u64>,
+    math_gen: Option<u64>,
 }
 
 fn compute_env_stamp(p: &Pal) -> u64 {
@@ -61,7 +63,7 @@ fn compute_env_stamp(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn compute_style_stamp(p: &Pal, env_stamp: u64) -> u64 {
+fn compute_style_stamp(p: &Pal, env_stamp: u64, width: ReadWidth) -> u64 {
     let mut h = DefaultHasher::new();
     (
         p.theme,
@@ -69,6 +71,7 @@ fn compute_style_stamp(p: &Pal, env_stamp: u64) -> u64 {
         p.dark,
         p.forced,
         env_stamp,
+        width,
         opencode_i18n::locale().id(),
         crate::link_tip::version(),
         (
@@ -87,11 +90,11 @@ fn prepare_body_ctx(
     path: &str,
     paths: Option<&crate::code_paths::CodePaths>,
     slot: &VirtualSlot,
-    page: bool,
+    frame: ReadFrame,
 ) -> Rc<SharedRowCtx> {
-    let read_w = cache::effective_read_width(sid, path, slot, page);
+    let read_w = cache::effective_read_width(sid, path, slot, frame);
     let env_stamp = compute_env_stamp(p);
-    let style_stamp = compute_style_stamp(p, env_stamp);
+    let style_stamp = compute_style_stamp(p, env_stamp, frame.width);
     let paths_rev = paths.map(|c| c.rev);
     let table_layout_stamp = super::tables::table_layout_stamp(
         slot.doc.keys_rev,
@@ -102,6 +105,7 @@ fn prepare_body_ctx(
     );
     let base: Rc<str> = Rc::from(opencode_kit::path::parent(path));
     let found = slot.resolve_found(paths);
+    let math_gen = slot.doc.math.then(super::math_gen_tracked);
     Rc::new(SharedRowCtx {
         sid: sid.to_owned(),
         path: path.to_owned(),
@@ -109,10 +113,12 @@ fn prepare_body_ctx(
         found,
         pal: *p,
         read_w,
+        width: frame.width,
         env_stamp,
         style_stamp,
         table_layout_stamp,
         paths_rev,
+        math_gen,
     })
 }
 
@@ -143,12 +149,13 @@ fn estimate_virtual_row(
 
 #[inline(never)]
 fn stack_base(vdoc: &VirtualDoc) -> El {
-    col()
+    let base = col()
         .key(vdoc.list_key())
         .w_full()
         .selection_group(true)
         .virtual_selection_skip_eager(true)
-        .growth(GrowthSpec::default())
+        .growth(GrowthSpec::default());
+    if opencode_ui::style::a11y_active() { base.caret_browsing(true).tab_index(-1).no_focus_ring() } else { base }
 }
 
 #[inline(never)]
@@ -167,6 +174,7 @@ fn finish_stack_body(
             ctx.read_w.to_bits(),
             rune_kit::syntax::web_ready_generation(),
             rune_kit::mermaid::web_ready_generation(),
+            ctx.math_gen,
         ))
         .virtual_overscan(BLOCK_OVERSCAN_VP, BLOCK_EDGE_VP)
         .virtual_row_estimates_version((
@@ -174,6 +182,7 @@ fn finish_stack_body(
             vdoc.doc_rev,
             ctx.env_stamp,
             ctx.table_layout_stamp,
+            ctx.math_gen,
         ))
         .selection_copy(move |sel| {
             // Yield to Rune's native `CopyJoin` + `copy_html()` for all normal (`<= 10,000`-row)
@@ -202,7 +211,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     shown: PropertiesShown,
     paths: Option<&crate::code_paths::CodePaths>,
     slot: &VirtualSlot,
-    page: bool,
+    frame: ReadFrame,
 ) -> El {
     let vdoc = Rc::clone(&slot.doc);
     let heights = Rc::clone(&slot.heights);
@@ -210,7 +219,7 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     let tables = Rc::clone(&slot.tables);
     let fences = Rc::clone(&slot.fences);
     let mount_guard = recall.acquire_mount();
-    let ctx = prepare_body_ctx(p, sid, path, paths, slot, page);
+    let ctx = prepare_body_ctx(p, sid, path, paths, slot, frame);
     let count = vdoc.rows.len();
 
     let key_vdoc = Rc::clone(&vdoc);
@@ -272,14 +281,58 @@ pub(super) fn build_body<H: FilesHost + 'static>(
     finish_stack_body(stack, vdoc, &ctx, frontmatter)
 }
 
+/// Stack buffer holding `"mdr-{pane_tag:016x}-{row_idx}-inner"` (`<= 47` bytes on 64-bit) so
+/// both the row key (`as_str`) and memo key (`inner`) reuse [`VirtualDoc::emit_row_key`] with zero
+/// heap allocations.
+struct RowKeyBuf {
+    bytes: [u8; 64],
+    key_len: usize,
+}
+
+impl RowKeyBuf {
+    const INNER_SUFFIX: &[u8] = b"-inner";
+
+    #[inline]
+    fn new(vdoc: &VirtualDoc, row_idx: usize) -> Self {
+        let mut bytes = [0u8; 64];
+        let mut key_len = 0usize;
+        vdoc.emit_row_key(row_idx, &mut |key| {
+            let kb = key.as_bytes();
+            if let Some(end) = kb.len().checked_add(Self::INNER_SUFFIX.len())
+                && end <= bytes.len()
+            {
+                bytes[..kb.len()].copy_from_slice(kb);
+                bytes[kb.len()..end].copy_from_slice(Self::INNER_SUFFIX);
+                key_len = kb.len();
+            }
+        });
+        Self { bytes, key_len }
+    }
+
+    #[inline]
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.key_len]).unwrap_or("")
+    }
+
+    #[inline]
+    fn inner(&self) -> &str {
+        let end = if self.key_len > 0 {
+            self.key_len + Self::INNER_SUFFIX.len()
+        } else {
+            0
+        };
+        std::str::from_utf8(&self.bytes[..end]).unwrap_or("")
+    }
+}
+
 struct PreparedRow {
     row_meta: RowEntry,
     match_range: Range<usize>,
     active_in_row: Option<usize>,
-    row_memo_key: String,
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
     diagram_shown: Option<u64>,
+    collect_math: bool,
 }
 
 #[inline(never)]
@@ -320,14 +373,31 @@ fn prepare_virtual_row(
     // pieces get none: Rune's Markdown draws only an image that is its own block, and an image
     // in a table cell stays its alt text in a short document's table too (`lift_image` in
     // rune-kit's `markdown/parser/builder.rs`).
+    let body_str = vdoc.body_str(doc.text());
     let row_slice = (row_meta.table_piece().is_none() && row_meta.fence_piece().is_none())
-        .then(|| vdoc.body_str(doc.text()).and_then(|body| body.get(row_meta.src_range())))
+        .then(|| body_str.and_then(|body| body.get(row_meta.src_range())))
         .flatten();
     let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
         .then(|| super::FilePictures::new(host, &ctx.sid))
         .flatten();
     let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
-    let row_memo_key = vdoc.row_key(row_idx);
+    let (collect_math, math_stamp) = if !vdoc.math {
+        (false, 0u64)
+    } else if let Some((table_idx, _)) = row_meta.table_piece() {
+        let has_math = vdoc
+            .split_tables
+            .get(table_idx as usize)
+            .is_some_and(super::tables::SplitTableMeta::has_math);
+        (false, if has_math { super::math_gen_tracked() } else { 0 })
+    } else if row_slice.is_some_and(rune_kit::math::may_have_math) {
+        let mut stamp = 0u64;
+        vdoc.emit_row_key(row_idx, &mut |key| {
+            stamp = super::math_key_version_tracked(key);
+        });
+        (true, stamp)
+    } else {
+        (false, 0u64)
+    };
     let mut h = DefaultHasher::new();
     (
         vdoc.keys_rev,
@@ -346,6 +416,7 @@ fn prepare_virtual_row(
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(&ctx.sid, &ctx.path))),
             diagram_shown,
+            math_stamp,
         ),
     )
         .hash(&mut h);
@@ -353,10 +424,10 @@ fn prepare_virtual_row(
         row_meta,
         match_range,
         active_in_row,
-        row_memo_key,
         memo_stamp: h.finish(),
         row_pictures,
         diagram_shown,
+        collect_math,
     })
 }
 
@@ -456,8 +527,9 @@ fn render_virtual_row<H: FilesHost + 'static>(
         return el();
     };
     let row_yh = recall.row_yh(row_idx as u32);
+    let row_key = RowKeyBuf::new(vdoc, row_idx);
     let inner = memo(
-        format!("{}-inner", prep.row_memo_key),
+        row_key.inner(),
         prep.memo_stamp,
         || {
             let Some(ws) = host.files().sessions.get(&ctx.sid) else {
@@ -516,24 +588,32 @@ fn render_virtual_row<H: FilesHost + 'static>(
             ) else {
                 return el();
             };
-            build_markdown_slice::<H>(
-                &ctx.pal,
-                ctx.read_w,
-                &ctx.sid,
-                &ctx.path,
-                &ctx.base,
-                &ctx.found,
-                slice.render_src.as_ref(),
-                MdSliceOpts {
-                    highlights: slice.highlights,
-                    block_keys: slice.block_keys,
-                    inherited_dir: prep.row_meta.inherited_dir(),
-                    join_outer_selection: true,
-                    pictures: prep.row_pictures,
-                    row: row_idx,
-                    diagram_shown: prep.diagram_shown,
-                },
-            )
+            let build = || {
+                build_markdown_slice::<H>(
+                    &ctx.pal,
+                    ctx.read_w,
+                    &ctx.sid,
+                    &ctx.path,
+                    &ctx.base,
+                    &ctx.found,
+                    slice.render_src.as_ref(),
+                    MdSliceOpts {
+                        highlights: slice.highlights,
+                        block_keys: slice.block_keys,
+                        inherited_dir: prep.row_meta.inherited_dir(),
+                        join_outer_selection: true,
+                        pictures: prep.row_pictures,
+                        row: row_idx,
+                        diagram_shown: prep.diagram_shown,
+                        full_width: ctx.width == ReadWidth::Full,
+                    },
+                )
+            };
+            if prep.collect_math {
+                rune_kit::math::collect(row_key.as_str(), build)
+            } else {
+                build()
+            }
         },
     );
     wrap_virtual_row_shell(
@@ -547,7 +627,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
 }
 
 #[inline(never)]
-fn prepare_page_scroller(sid: &str, path: &str, body: El) -> (String, String, f32, El, El) {
+fn prepare_page_scroller(sid: &str, path: &str, body: El, width: ReadWidth) -> (String, String, f32, El, El) {
     let key = scroll_key(sid, path);
     let pane = format!("{key}-pane");
     let narrow = memo::layout_with(&pane, |r| r[2] <= 600.0).unwrap_or(false);
@@ -560,9 +640,9 @@ fn prepare_page_scroller(sid: &str, path: &str, body: El) -> (String, String, f3
         .scroll_fade(top_fade());
     // packages/gui-plugins/src/file/artifact-view.css: 12.5% padding on each side
     // of the sheet. The scroller already removed GUTTER from its width S, so inset
-    // 75% of (S - GUTTER) by GUTTER/8 per side to get 0.75*S - GUTTER. The 768 pt
-    // cap binds before the CSS padding reaches its 134 pt maximum.
-    let column = if narrow {
+    // 75% of (S - GUTTER) by GUTTER/8 per side to get 0.75*S - GUTTER. The `READ_W`
+    // cap binds before the CSS padding reaches its 134 pt maximum. Full width drops both.
+    let column = if narrow || width == ReadWidth::Full {
         col().w_full().px(24.0)
     } else {
         col().w_frac(0.75).px(opencode_ui::scroller::GUTTER * 0.125)
@@ -571,7 +651,7 @@ fn prepare_page_scroller(sid: &str, path: &str, body: El) -> (String, String, f3
         .w_full()
         .items_center()
         .py(pad_y)
-        .child(column.items_center().child(body.w_full().max_w(768.0)));
+        .child(column.items_center().child(width.cap(body.w_full())));
     (key, pane, gutter, viewport, content)
 }
 
@@ -610,7 +690,7 @@ fn finish_page_scroller(p: &Pal, pane: String, gutter: f32, scroll: El) -> El {
 }
 
 #[inline(never)]
-fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El) -> (String, El, El) {
+fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El, width: ReadWidth) -> (String, El, El) {
     let key = scroll_key(sid, path);
     let viewport = col()
         .w_full()
@@ -625,7 +705,7 @@ fn prepare_panel_scroller(p: &Pal, sid: &str, path: &str, body: El) -> (String, 
         .px(28.0)
         .pt(20.0)
         .pb(48.0)
-        .child(body.w_full().max_w(super::READ_W));
+        .child(width.cap(body.w_full()));
     (key, viewport, content)
 }
 
@@ -638,12 +718,12 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
     path: &str,
     body: El,
     virtual_slot: Option<&VirtualSlot>,
-    page: bool,
+    frame: ReadFrame,
 ) -> El {
     let scope_key = virtual_slot.map_or_else(|| super::flat_scope_key(sid, path), |slot| slot.doc.list_key());
     let vdoc = virtual_slot.map(|slot| Rc::clone(&slot.doc));
-    if page {
-        let (key, pane, gutter, viewport, content) = prepare_page_scroller(sid, path, body);
+    if frame.page {
+        let (key, pane, gutter, viewport, content) = prepare_page_scroller(sid, path, body, frame.width);
         let scroll_key = key.clone();
         // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
         // whether or not the document overflows, inside the sheet's right edge.
@@ -654,19 +734,19 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
         };
         let scroll = match virtual_slot {
             Some(slot) => {
-                cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build)
+                cache::attach_scroll_recall::<H>(sid, path, slot, frame, viewport, content, build)
             }
             None => build(viewport, content),
         };
         let scroll = super::quote::attach::<H>(scroll, sid, path, &scroll_key, scope_key, vdoc);
         return finish_page_scroller(p, pane, gutter, scroll);
     }
-    let (key, viewport, content) = prepare_panel_scroller(p, sid, path, body);
+    let (key, viewport, content) = prepare_panel_scroller(p, sid, path, body, frame.width);
     let scroll_key = key.clone();
     let build = |vp, ct| opencode_ui::scroller::scroller(key).build::<H>(p, vp, ct);
     let scroll = match virtual_slot {
         Some(slot) => {
-            cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build)
+            cache::attach_scroll_recall::<H>(sid, path, slot, frame, viewport, content, build)
         }
         None => build(viewport, content),
     };

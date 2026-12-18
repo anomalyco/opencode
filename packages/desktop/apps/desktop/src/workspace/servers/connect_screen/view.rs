@@ -26,7 +26,8 @@ fn scan_error_words(e: ScanError) -> &'static str {
     match e {
         ScanError::Camera => t!("server.connect.camera.error"),
         ScanError::Invalid => t!("server.connect.scan.invalid"),
-        ScanError::Decode => t!("server.connect.scan.failed"),
+        ScanError::Decode { stale: true } => "A new version is available. Reload the page to scan a QR code.",
+        ScanError::Decode { stale: false } => t!("server.connect.scan.failed"),
     }
 }
 
@@ -105,6 +106,31 @@ fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, video_view: &run
                 .wrap(),
         );
     }
+    if let ScanState::Active { error: Some(ScanError::Decode { stale }) } = scan {
+        let primary = if stale {
+            crate::widgets::button(t!("rune.plugins.reload"), ButtonVariant::Contrast)
+                .size(rune_kit::ButtonSize::Large)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    if !crate::connect::split::reload_browser_page() {
+                        dispatch_screen(s, ScreenEvent::ScanRetried, tx);
+                    }
+                })
+                .build(k)
+                .w_full()
+                .min_h(44.0)
+                .key("server-connect-scan-reload")
+        } else {
+            crate::widgets::button(t!("common.retry"), ButtonVariant::Contrast)
+                .size(rune_kit::ButtonSize::Large)
+                .on_press(|s: &mut App, tx: &mut Tx| dispatch_screen(s, ScreenEvent::ScanRetried, tx))
+                .build(k)
+                .w_full()
+                .min_h(44.0)
+                .key("server-connect-scan-retry")
+        };
+        sec = sec.child(primary);
+    }
     let cancel = crate::widgets::button(t!("common.cancel"), ButtonVariant::Neutral)
         .size(rune_kit::ButtonSize::Large)
         .on_press(|s: &mut App, tx: &mut Tx| dispatch_screen(s, ScreenEvent::ScanCancelled, tx))
@@ -136,7 +162,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
         .items_center()
         .gap(8.0)
         .mb(16.0)
-        .child(text(t!("server.connect.title")).font(TextStyle::new(20.0, 530.0).lh(28.0)).color(p.text).align(Align::Center).wrap())
+        .child(text(t!("server.connect.title")).role("heading").level(1).font(TextStyle::new(20.0, 530.0).lh(28.0)).color(p.text).align(Align::Center).wrap())
         .child(text(desc).font(TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).align(Align::Center).wrap());
 
     let mut content = col()
@@ -150,13 +176,14 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
     if let Mode::Scanning(scan) = open.mode {
         content = content.child(scanner_section(p, k, scan, &open.scanner_view, danger));
     } else {
+        let error_text = v.error.as_ref().map(error_words);
         let label = |words: &str| text(words.to_owned()).font(TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
-        let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-            TextInput::new(edit)
+        let field = |key: &str, edit: &TextEdit, name: &str, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
+            let mut input = TextInput::new(edit)
                 .large()
                 .width(None)
                 .placeholder(placeholder.to_owned())
-                .label(placeholder.to_owned())
+                .label(name.to_owned())
                 .selection_style(p.field_selection)
                 .invalid(invalid)
                 .disabled(v.disabled)
@@ -165,10 +192,16 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                     let value = pick(s).text.clone();
                     dispatch_form(s, Event::FieldChanged(which, value), tx);
                 })
-                .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
-                .build(k)
-                .min_h(44.0)
-                .key(key.to_owned())
+                .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx));
+            if invalid && let Some(msg) = error_text.as_deref() {
+                input = input.description(msg);
+            }
+            let built = input.build(k).min_h(44.0).key(key.to_owned());
+            if invalid && error_text.is_some() {
+                built.described_by("server-connect-error")
+            } else {
+                built
+            }
         };
 
         let invalid = v.error.is_some();
@@ -178,7 +211,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                 .child(
                     col().w_full().gap(8.0)
                         .child(label(t!("dialog.server.add.url")))
-                        .child(field("server-connect-url", &c.url, t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).url, Field::Url)),
+                        .child(field("server-connect-url", &c.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).url, Field::Url)),
                 )
                 .child(
                     col().w_full().gap(8.0)
@@ -188,6 +221,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                                 k,
                                 p.field_selection,
                                 &c.password,
+                                t!("dialog.server.add.password"),
                                 t!("dialog.server.add.passwordPlaceholder"),
                                 v.disabled,
                                 "server-connect-password",
@@ -203,7 +237,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
             form = form.child(
                 col().w_full().gap(8.0)
                     .child(label(t!("server.connect.link")))
-                    .child(field("server-connect-link", &c.link, t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).link, Field::Link)),
+                    .child(field("server-connect-link", &c.link, t!("server.connect.link"), t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&CONNECT_SCREEN).link, Field::Link)),
             );
         }
         if let Some(err) = v.error.as_ref() {

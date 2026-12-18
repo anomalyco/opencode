@@ -86,7 +86,7 @@ pub fn arg_record_vec<T: DeserializeOwned>(
 ) -> JsResult<Vec<T>> {
     match Data::from_val(ctx, args.arg(index)) {
         Data::Map(m) if m.is_empty() => Ok(Vec::new()),
-        other => other.decode().map_err(|e| JsError::runtime(format!("{label}: {e}"))),
+        other => crate::js::decode_data(&other).map_err(|e| JsError::runtime(format!("{label}: {e}"))),
     }
 }
 

@@ -3,7 +3,7 @@
 //! Open tabs keep their hot tail (`Transcript::messages`) uncompressed in RAM for `0.00 ms`
 //! instant tab switching. Older **complete turns** (cut strictly on `Message::User` boundaries)
 //! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd -1` on
-//! native, `flate2` fast deflate on `wasm32`, falling back to uncompressed bytes when a chunk does
+//! native, `rune-deflate` fast deflate on `wasm32`, falling back to uncompressed bytes when a chunk does
 //! not shrink).
 //!
 //! Packing splits cleanly into two steps so UI frames never block on zstd compression:
@@ -160,10 +160,10 @@ impl ColdChunk {
         while let Some(raw) = r.raw() { if let Ok(id) = std::str::from_utf8(raw) { f(id); } }
     }
 
-    fn decode(&self) -> Option<Vec<Message>> {
+    fn decode_with(&self, decompressor: &mut ChunkDecompressor) -> Option<Vec<Message>> {
         match &self.0.payload {
             ChunkPayload::Raw(bytes) => decode_messages(bytes),
-            ChunkPayload::Compressed(bytes) => decode_messages(&decompress(bytes, self.0.raw_len as usize)?),
+            ChunkPayload::Compressed(bytes) => decode_messages(&decompress(decompressor, bytes, self.0.raw_len as usize)?),
         }
     }
 }
@@ -193,7 +193,7 @@ impl PreparedColdPack {
     #[inline] pub fn last_id(&self) -> &str { &self.last_id }
     #[inline] pub fn raw_hash(&self) -> u64 { self.raw_hash }
 
-    /// Pure CPU compression (`zstd -1` on native, `flate2` on `wasm32`) producing a live
+    /// Pure CPU compression (`zstd -1` on native, `rune-deflate` on `wasm32`) producing a live
     /// [`ColdChunk`]. Safe to run on any background worker thread; allocates no persistent TLS
     /// zstd context and registers `user_ids` atomically with `ColdChunkInner` ownership.
     pub fn compress(self) -> ColdChunk {
@@ -727,8 +727,9 @@ impl Transcript {
         let target = &chunks[from_idx..];
         let expected: usize = target.iter().map(ColdChunk::msg_count).sum();
         let mut restored = Vec::with_capacity(expected.saturating_add(self.messages.len()));
+        let mut decompressor = ChunkDecompressor { #[cfg(not(target_arch = "wasm32"))] inner: None };
         for c in target {
-            let Some(msgs) = c.decode() else { return 0; };
+            let Some(msgs) = c.decode_with(&mut decompressor) else { return 0; };
             restored.extend(msgs);
         }
         let added = restored.len();
@@ -780,15 +781,17 @@ fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {
     }
 }
 
+/// Reusable per-unpack decompressor state (lazily allocates one `ZSTD_DCtx` on native; empty on `wasm32`).
+struct ChunkDecompressor { #[cfg(not(target_arch = "wasm32"))] inner: Option<zstd::bulk::Decompressor<'static>> }
+
 #[cfg(not(target_arch = "wasm32"))]
-fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    zstd::bulk::decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
+fn decompress(decompressor: &mut ChunkDecompressor, bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    if decompressor.inner.is_none() { decompressor.inner = Some(zstd::bulk::Decompressor::new().ok()?); }
+    decompressor.inner.as_mut()?.decompress(bytes, raw_len).ok().filter(|out| out.len() == raw_len)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn decompress(bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
-    use std::io::Read as _;
-    let mut out = Vec::with_capacity(raw_len);
-    flate2::read::DeflateDecoder::new(bytes).take(raw_len as u64 + 1).read_to_end(&mut out).ok()?;
+fn decompress(_decompressor: &mut ChunkDecompressor, bytes: &[u8], raw_len: usize) -> Option<Vec<u8>> {
+    let out = rune_deflate::decompress_raw_limit(bytes, raw_len).ok()?;
     (out.len() == raw_len).then_some(out)
 }

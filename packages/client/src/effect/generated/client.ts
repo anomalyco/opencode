@@ -1102,7 +1102,14 @@ const EndpointExperimentalGenerateTranscription =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTranscriptionInput) =>
     preserveEffect<ExperimentalGenerateTranscriptionOutput>()(
       raw["generate.transcription"]({
-        payload: { model: input["model"], audio: input["audio"], language: input["language"], prompt: input["prompt"] },
+        payload: {
+          model: input["model"],
+          audio: input["audio"],
+          images: input["images"],
+          language: input["language"],
+          prompt: input["prompt"],
+          timestamps: input["timestamps"],
+        },
       }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
@@ -2049,7 +2056,9 @@ const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (
 
 const EndpointExperimentalJobCancel = (raw: RawClient["server.experimental"]) => (input: ExperimentalJobCancelInput) =>
   preserveEffect<ExperimentalJobCancelOutput>()(
-    raw["job.cancel"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+    raw["job.cancel"]({ params: { id: input["id"] }, query: { quiet: input["quiet"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const EndpointExperimentalMachineList = (raw: RawClient["server.experimental"]) => () =>

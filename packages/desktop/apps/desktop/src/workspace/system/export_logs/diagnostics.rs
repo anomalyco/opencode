@@ -281,42 +281,29 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("smoothTimelineV2".into(), st.smooth_timeline().into());
     s.insert("styledMenus".into(), st.styled_menus().into());
     s.insert("timelineTiles".into(), st.timeline_tiles().into());
-    s.insert("tabLayout".into(), st.tab_layout.name().into());
     s.insert("effectiveTabLayout".into(), st.effective_tab_layout().name().into());
-    s.insert("navigation".into(), st.navigation.name().into());
-    s.insert("tabGrouping".into(), st.tab_grouping.name().into());
     s.insert("sharedSidePanel".into(), st.shared_side_panel.into());
-    s.insert("sidebarOrganize".into(), st.sidebar_organize.name().into());
     s.insert("mobileDiffWrap".into(), st.mobile_diff_wrap.into());
     s.insert("mobileTitlebarPosition".into(), st.mobile_titlebar.name().into());
-    s.insert("tabGroups".into(), st.tab_groups().into());
-    s.insert("sidebarSections".into(), st.sidebar_sections().into());
     s.insert("snoozeTabs".into(), st.snooze_tabs().into());
     s.insert(
         "newNavigation".into(),
         json!({
-            "enabled": st.new_navigation.enabled,
             "mode": st.new_navigation.mode.name(),
-            "tabPosition": st.new_navigation.tab_position.name(),
+            "sidebarSort": st.new_navigation.sidebar_sort.name(),
             "groupBy": st.new_navigation.group_by.name(),
+            "manualGroupBy": st.new_navigation.manual_group_by.name(),
             "rowDetails": st.new_navigation.row_details.name(),
-            "show": st.new_navigation.show.name(),
-            "showDays": st.new_navigation.show_days,
             "subagents": st.new_navigation.subagents,
             "archived": st.new_navigation.archived,
             "runningAtBottom": st.new_navigation.running_at_bottom,
-            "autoArchive": st.new_navigation.auto_archive.name(),
         }),
     );
     s.insert("showAgentPicker".into(), st.show_agent.into());
     s.insert("foldUserMessages".into(), st.fold_user.into());
     s.insert("followUpBehavior".into(), st.follow_up.name().into());
-    s.insert("questionSubmitKey".into(), st.question_submit.name().into());
-    s.insert("questionComposer".into(), st.question_composer().into());
     s.insert("newCodeModeTimeline".into(), st.new_code_mode_timeline().into());
     s.insert("transcriptMedia".into(), st.transcript_media().into());
-    s.insert("modelPresets".into(), st.model_presets().into());
-    s.insert("modelPresetsList".into(), st.model_presets_list().into());
     s.insert("modelRoles".into(), st.model_roles().into());
     s.insert("timelineDetail".into(), st.timeline_detail.to_json());
     s.insert("timelineWidth".into(), st.timeline_width.name().into());
