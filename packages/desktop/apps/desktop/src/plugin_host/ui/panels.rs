@@ -19,7 +19,7 @@ use super::surfaces::{render_lazy, stamp_surface_deps};
 use crate::App;
 use crate::palette::Pal;
 use crate::panels::width::quantize_bucket;
-use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
+use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane, SessionTabs};
 use crate::plugin_host::icons::{intern, resolve};
 use crate::plugin_host::services::map;
 use crate::plugin_host::{Plugin, commands, cx, dormant, epoch};
@@ -330,16 +330,16 @@ pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
     if pane != SessionPane::Bottom && has_side_width_dep(app) { return true; }
     let Some(sid) = app.panel_session_id() else { return false };
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
-    let tabs = side.sessions.get(sid).map(|st| &st.tab_state.tabs);
+    let session = side.sessions.get(sid);
     if let Some(reg) = crate::panels::peek_resolved_side_region(side).filter(|reg| reg.session_id == sid) {
-        let empty = crate::panels::SessionTabs::default();
-        let active = reg.pane_active(pane, tabs.unwrap_or(&empty));
+        let tabs = if let Some(st) = session { &st.tab_state.tabs } else { SessionTabs::empty() };
+        let active = reg.pane_active(pane, tabs);
         if let Some(entry) = active.as_deref().and_then(|key| reg.entry(key)) {
             return entry.plugin != "file" || !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file");
         }
     }
-    tabs.is_some_and(|t| crate::panels::tabs::session_pane_tab(t, pane).is_some()
-        || t.all.iter().any(|k| crate::panels::tabs::session_tab_pane(t, k) == pane))
+    session.is_some_and(|st| crate::panels::tabs::session_pane_tab(&st.tab_state.tabs, pane).is_some()
+        || st.tab_state.tabs.all.iter().any(|k| crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, k) == pane))
 }
 
 /// `app.side_width(laid_w)` quantized to 32 pt while a horizontal divider drag is
