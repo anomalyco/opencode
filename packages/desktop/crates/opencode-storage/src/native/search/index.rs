@@ -260,82 +260,115 @@ pub(crate) fn outbox(tx: &Connection, server: &str, id: &str, now: i64) -> rusql
 /// Streams a draft JSON document without building a `serde_json::Value` DOM: returns a top-level
 /// string or the last top-level `"text"` string (borrowing when unescaped), and `None` otherwise.
 fn words(doc: &str) -> Option<Cow<'_, str>> {
+    use std::cell::Cell;
     use std::fmt;
-    use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+    use serde_json::Value;
+
+    // Reserved sentinel honored by `serde_json::Value` when the workspace's `raw_value` feature is
+    // enabled; if any decoded map key matches it (including escapes), abort and fall back to `Value`.
+    const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+    #[cold]
+    #[inline(never)]
+    fn words_value_cold(doc: &str) -> Option<Cow<'_, str>> {
+        let mut v = serde_json::from_str::<Value>(doc).ok()?;
+        match v {
+            Value::String(s) => Some(Cow::Owned(s)),
+            _ => v.get_mut("text").and_then(|t| match t.take() {
+                Value::String(s) => Some(Cow::Owned(s)),
+                _ => None,
+            }),
+        }
+    }
+
+    enum DraftKey {
+        Text,
+        Other,
+    }
+
+    struct DraftKeySeed<'s>(&'s Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for DraftKeySeed<'_> {
+        type Value = DraftKey;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'s>(&'s Cell<bool>);
+            impl Visitor<'_> for V<'_> {
+                type Value = DraftKey;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a string key") }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    if v == RAW_VALUE_TOKEN {
+                        self.0.set(true);
+                        return Err(E::custom(""));
+                    }
+                    Ok(if v == "text" { DraftKey::Text } else { DraftKey::Other })
+                }
+            }
+            d.deserialize_str(V(self.0))
+        }
+    }
 
     // Mirrors `boot_packet::parse_recent_tab`: uses `deserialize_any` rather than `IgnoredAny` so
     // skipped fields still reject out-of-range numbers and lone surrogates like `Value`.
-    struct StrictIgnored;
-    impl<'de> Deserialize<'de> for StrictIgnored {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct V;
-            impl<'de> Visitor<'de> for V {
-                type Value = StrictIgnored;
+    struct StrictIgnored<'s>(&'s Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for StrictIgnored<'_> {
+        type Value = ();
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'s>(&'s Cell<bool>);
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = ();
                 fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
-                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictIgnored) }
-                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictIgnored) }
-                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictIgnored) }
-                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictIgnored) }
-                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictIgnored) }
-                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictIgnored) }
-                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictIgnored) }
+                fn visit_unit<E: de::Error>(self) -> Result<(), E> { Ok(()) }
+                fn visit_none<E: de::Error>(self) -> Result<(), E> { Ok(()) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> { Ok(()) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> { Ok(()) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> { Ok(()) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> { Ok(()) }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> { Ok(()) }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                    while seq.next_element_seed(StrictIgnored(self.0))?.is_some() {}
+                    Ok(())
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                    while map.next_entry_seed(DraftKeySeed(self.0), StrictIgnored(self.0))?.is_some() {}
+                    Ok(())
+                }
+            }
+            d.deserialize_any(V(self.0))
+        }
+    }
+
+    struct OptionalText<'s>(&'s Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for OptionalText<'_> {
+        type Value = Option<Cow<'de, str>>;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'s>(&'s Cell<bool>);
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = Option<Cow<'de, str>>;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(Some(Cow::Borrowed(v))) }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v.to_owned()))) }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v))) }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
-                    Ok(StrictIgnored)
+                    while seq.next_element_seed(StrictIgnored(self.0))?.is_some() {}
+                    Ok(None)
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                    Ok(StrictIgnored)
+                    while map.next_entry_seed(DraftKeySeed(self.0), StrictIgnored(self.0))?.is_some() {}
+                    Ok(None)
                 }
             }
-            d.deserialize_any(V)
+            d.deserialize_any(V(self.0))
         }
     }
 
-    struct IsTextKey(bool);
-    impl<'de> Deserialize<'de> for IsTextKey {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct V;
-            impl Visitor<'_> for V {
-                type Value = IsTextKey;
-                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a string key") }
-                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(IsTextKey(v == "text")) }
-            }
-            d.deserialize_str(V)
-        }
-    }
-
-    struct OptionalText<'a>(Option<Cow<'a, str>>);
-    impl<'de> Deserialize<'de> for OptionalText<'de> {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct V;
-            impl<'de> Visitor<'de> for V {
-                type Value = OptionalText<'de>;
-                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
-                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(OptionalText(None)) }
-                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(OptionalText(None)) }
-                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(OptionalText(None)) }
-                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(OptionalText(None)) }
-                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(OptionalText(None)) }
-                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(OptionalText(None)) }
-                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(OptionalText(Some(Cow::Borrowed(v)))) }
-                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(OptionalText(Some(Cow::Owned(v.to_owned())))) }
-                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(OptionalText(Some(Cow::Owned(v)))) }
-                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
-                    Ok(OptionalText(None))
-                }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                    Ok(OptionalText(None))
-                }
-            }
-            d.deserialize_any(V)
-        }
-    }
-
-    struct DraftTextVisitor;
-    impl<'de> Visitor<'de> for DraftTextVisitor {
+    struct DraftTextVisitor<'s>(&'s Cell<bool>);
+    impl<'de> Visitor<'de> for DraftTextVisitor<'_> {
         type Value = Option<Cow<'de, str>>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
         fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
@@ -348,25 +381,26 @@ fn words(doc: &str) -> Option<Cow<'_, str>> {
         fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v.to_owned()))) }
         fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v))) }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<StrictIgnored>()?.is_some() {}
+            while seq.next_element_seed(StrictIgnored(self.0))?.is_some() {}
             Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
             let mut text = None;
-            while let Some(IsTextKey(is_text)) = map.next_key::<IsTextKey>()? {
-                if is_text {
-                    text = map.next_value::<OptionalText<'de>>()?.0;
-                } else {
-                    map.next_value::<StrictIgnored>()?;
+            while let Some(key) = map.next_key_seed(DraftKeySeed(self.0))? {
+                match key {
+                    DraftKey::Text => text = map.next_value_seed(OptionalText(self.0))?,
+                    DraftKey::Other => map.next_value_seed(StrictIgnored(self.0))?,
                 }
             }
             Ok(text)
         }
     }
 
+    let saw_raw = Cell::new(false);
     let mut de = serde_json::Deserializer::from_str(doc);
-    match de.deserialize_any(DraftTextVisitor) {
+    match de.deserialize_any(DraftTextVisitor(&saw_raw)) {
         Ok(res) if de.end().is_ok() => res,
+        _ if saw_raw.get() => words_value_cold(doc),
         _ => None,
     }
 }
