@@ -53,6 +53,13 @@ impl Default for State {
     }
 }
 
+fn default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> {
+    if *server != s.active_server_key() {
+        return None;
+    }
+    s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned)
+}
+
 /// Reads the server's plugins, skills, MCPs, integrations, and Console extension sources.
 pub fn load(s: &mut dyn SettingsHost) {
     let key = s.settings_pages().server.key.clone();
@@ -72,12 +79,10 @@ pub fn load(s: &mut dyn SettingsHost) {
         s.sync_mcp(dir);
     }
     s.sync_catalogs(active_dir.as_deref());
+    let default_dir = default_dir_for(s, &key);
     s.spawn_job(SettingsJob::ForServer {
         server: key.clone(),
-        request: SettingsRequest::LoadExtensions {
-            server: key,
-            active_dir,
-        },
+        request: SettingsRequest::LoadExtensions { server: key, active_dir, default_dir },
     });
 }
 
@@ -160,9 +165,10 @@ pub fn on_config_updated(s: &mut dyn SettingsHost) {
     }
     let st = &s.settings_pages().extensions;
     let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
+    let default_dir = default_dir_for(s, &server);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
-        request: SettingsRequest::ReloadConsoleSources { server, active_dir },
+        request: SettingsRequest::ReloadConsoleSources { server, active_dir, default_dir },
     });
 }
 
@@ -187,9 +193,10 @@ fn select_tab(s: &mut dyn SettingsHost, tab: ExtensionsTab, tx: &mut Tx) {
 fn retry_sources(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let st = &s.settings_pages().extensions;
     let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
+    let default_dir = default_dir_for(s, &server);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
-        request: SettingsRequest::ReloadConsoleSources { server, active_dir },
+        request: SettingsRequest::ReloadConsoleSources { server, active_dir, default_dir },
     });
 }
 

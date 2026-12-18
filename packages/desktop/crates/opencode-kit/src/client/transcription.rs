@@ -11,7 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use super::{Server, encode_component};
+use super::Server;
+use crate::integration::with_location_query;
 use crate::wire_error::WireError;
 
 const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -115,10 +116,7 @@ pub fn parse_transcription_result(v: &Value) -> TranscriptionResult {
 impl Server {
     /// Lists enabled transcription models (`GET /api/model?types=transcription`).
     pub async fn list_transcription_models(&self, directory: Option<&str>) -> Result<Vec<TranscriptionModel>, WireError> {
-        let path = match directory.filter(|d| !d.is_empty()) {
-            Some(dir) => format!("/api/model?types=transcription&location[directory]={}", encode_component(dir)),
-            None => "/api/model?types=transcription".to_owned(),
-        };
+        let path = with_location_query("/api/model?types=transcription", directory);
         self.get(&path).await.map(|v| parse_transcription_models(&v))
     }
 

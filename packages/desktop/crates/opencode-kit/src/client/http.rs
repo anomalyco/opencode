@@ -15,6 +15,7 @@ use super::Server;
 use crate::wire_error::{WireError, WireKind, explanation, is_json, parse_retry_after, transport};
 
 /// A response as it came, its body read.
+#[derive(Clone)]
 pub(crate) struct Answer {
     pub status: u16,
     pub content_type: String,
@@ -158,6 +159,8 @@ impl Server {
             return 0;
         }
         let base_cell = std::mem::size_of::<std::sync::OnceLock<(String, ureq::Agent)>>();
+        #[cfg(not(target_arch = "wasm32"))]
+        let base_cell = base_cell.saturating_add(self.transport.flight.estimated_bytes());
         let Some((cached_base, _agent)) = self.agent.get() else {
             return base_cell;
         };
@@ -179,15 +182,46 @@ impl Server {
 
     pub(crate) async fn exchange_with_limit(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
         let url = self.endpoint_url(path);
+        #[cfg(not(target_arch = "wasm32"))]
+        if method == "GET" && body.is_none() && let Some(key) = super::flight::FlightKey::build(&url, headers, self.auth.as_deref(), limit) {
+            return self.exchange_get_singleflight(path, &url, timeout, headers, limit, key).await;
+        }
+        self.exchange_once(method, path, &url, body, timeout, headers, limit).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn exchange_get_singleflight(&self, path: &str, url: &str, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64, key: super::flight::FlightKey) -> Result<Answer, WireError> {
+        let started = Instant::now();
+        match self.transport.flight.enter(key) {
+            super::flight::Enter::Lead(guard) => {
+                let result = self.exchange_once("GET", path, url, None, timeout, headers, limit).await;
+                guard.finish(result.as_ref().ok().filter(|a| (200..300).contains(&a.status)));
+                result
+            }
+            super::flight::Enter::Wait(slot) => match slot.wait(timeout) {
+                super::flight::WaitOutcome::Answer(answer) => Ok(answer),
+                super::flight::WaitOutcome::TimedOut => Err(WireError::new("GET", path, WireKind::TimedOut)),
+                super::flight::WaitOutcome::Retry => {
+                    let remaining = timeout.map(|t| t.saturating_sub(started.elapsed()));
+                    if remaining == Some(Duration::ZERO) {
+                        return Err(WireError::new("GET", path, WireKind::TimedOut));
+                    }
+                    self.exchange_once("GET", path, url, None, remaining, headers, limit).await
+                }
+            },
+        }
+    }
+
+    async fn exchange_once(&self, method: &'static str, path: &str, url: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)], limit: u64) -> Result<Answer, WireError> {
         let fail = |kind| WireError::new(method, path, kind);
         let a = self.agent();
         #[cfg(not(target_arch = "wasm32"))]
         let sent = match (method, body) {
             ("GET", _) => call_idempotent(timeout, || {
-                self.dress_with_limit(a.get(url.as_str()), headers, timeout, limit)
+                self.dress_with_limit(a.get(url), headers, timeout, limit)
             }),
             ("HEAD", _) => call_idempotent(timeout, || {
-                self.dress_with_limit(a.head(url.as_str()), headers, timeout, limit)
+                self.dress_with_limit(a.head(url), headers, timeout, limit)
             }),
             ("DELETE", None) => self.dress_with_limit(a.delete(url), headers, timeout, limit).call(),
             ("DELETE", Some(b)) => self.dress_with_limit(a.delete(url).force_send_body(), headers, timeout, limit).header("Content-Type", "application/json").send(b),
