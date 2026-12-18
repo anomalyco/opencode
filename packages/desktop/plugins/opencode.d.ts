@@ -12617,7 +12617,7 @@ interface LinksService {
 
 /** Published commands, as the palette runs them. The window half only: `ctx.GetService("Commands")`. */
 interface CommandsService {
-    /** Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. */
+    /** Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. Unprivileged (`User`/`Package`) plugins may pass `input` only to their own commands; host calls disallow `input` and allow non-destructive UI/navigation commands without extra capabilities, while `session.undo`, `session.redo`, `session.compact`, and `prompt.stop` require `server-write`. */
     Run(commandId: string, input?: string): boolean;
     /** A command's effective keybind. */
     Keybind(commandId: string): string | null;
@@ -13663,7 +13663,7 @@ interface ShadersService {
      */
     SetWindowShader(target: ShaderTarget, spec: WindowShaderSpec): Contribution;
     /**
-     * Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Multiple filters compose in ascending `order`.
+     * Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Targeting `"content"`, `"sidebar"`, or `"timeline"` requires no capability; targeting `"window"` requires `shaders` so an untrusted plugin cannot obscure the full window and Settings chrome. Multiple filters compose in ascending `order`.
      * @since 1.22
      */
     SetWindowFilter(target: ShaderTarget, filter: ColorFilterSpec, order?: number): Contribution;

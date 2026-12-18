@@ -175,9 +175,10 @@ hoist reactive host service reads above `view.Memo` so cache hits keep invalidat
 
 ## WGSL shaders and `ColorMatrix` filters
 
-`Shaders.SetWindowFilter` and `ui.shader({ filter })` apply composable sRGB `ColorMatrix` adjustments (`grayscale`,
+`ui.shader({ filter })` and `Shaders.SetWindowFilter` apply composable sRGB `ColorMatrix` adjustments (`grayscale`,
 `sepia`, `saturate`, `contrast`, `brightness`, `invert`, `hueRotate` in degrees, `opacity`, or a 20-float `matrix`)
-with zero offscreen layers and no capability on both desktop and `wasm32`.
+with zero offscreen layers on both desktop and `wasm32`. Subtree filters and `"content"` / `"sidebar"` / `"timeline"`
+targets need no capability; whole-window `Shaders.SetWindowFilter("window", ...)` requires `shaders`.
 
 For full custom effects (such as a CRT filter), request `capabilities = ["shaders"]` (desktop only, high-impact):
 
@@ -236,7 +237,7 @@ Third-party installed and package plugins are default-deny and only receive capa
 | `network`         | Outbound HTTP and WebSocket connections (high-impact)                                    |
 | `workspace-write` | Writing, renaming, and deleting workspace files (high-impact)                            |
 | `terminal`        | Creating and controlling workspace terminals (high-impact)                               |
-| `server-write`    | Mutating requests to OpenCode servers; implies `server-rpc` (high-impact)                |
+| `server-write`    | Mutating requests to OpenCode servers & mutating `Commands.Run` (`session.undo`/`redo`/`compact`, `prompt.stop`); implies `server-rpc` (high-impact) |
 | `server-rpc`      | Calling server plugin RPC methods (`Server.RpcAsync`)                                    |
 | `servers`         | Registering server sources and switching servers                                         |
 | `secrets`         | Reading and writing credentials in the OS keychain (high-impact)                         |
@@ -245,7 +246,7 @@ Third-party installed and package plugins are default-deny and only receive capa
 | `microphone`      | Capturing audio from the microphone                                                      |
 | `clipboard-read`  | Reading text or images from the clipboard                                                |
 | `power`           | Keeping the display or system awake                                                      |
-| `shaders`         | Compiling and running custom WGSL fragment shaders on desktop (high-impact)              |
+| `shaders`         | Custom desktop WGSL fragment shaders & whole-window `SetWindowFilter("window")` (high-impact) |
 
 ## Editor types and bundling
 

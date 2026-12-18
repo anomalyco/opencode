@@ -587,7 +587,7 @@
       { "value": "network", "since": "1.20", "doc": "Make outbound HTTP and WebSocket connections (`Http`, `WebSocket`)." },
       { "value": "workspace-write", "since": "1.20", "doc": "Write, rename, delete, download, or open workspace files externally (`Workspace.WriteFileAsync`, `CreateDirAsync`, `DeleteFileAsync`, `RenameFileAsync`, `SaveDownloadAsync`, `SaveFileAsAsync`, `OpenIn`)." },
       { "value": "terminal", "since": "1.20", "doc": "Create, attach to, and control workspace terminals (`Terminal`)." },
-      { "value": "server-write", "since": "1.20", "doc": "Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`)." },
+      { "value": "server-write", "since": "1.20", "doc": "Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`, and session-mutating `Commands.Run` ids: `session.undo`, `session.redo`, `session.compact`, `prompt.stop`)." },
       { "value": "servers", "since": "1.20", "doc": "Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`)." },
       { "value": "secrets", "since": "1.20", "doc": "Read, write, and delete credentials in the OS keychain (`Secrets`)." },
       { "value": "embeds", "since": "1.20", "doc": "Create and control embedded web views and browser tabs (`Embeds`, `Browser`, `Contracts.Use(\"browser\")`)." },
@@ -596,7 +596,7 @@
       { "value": "clipboard-read", "since": "1.20", "doc": "Read content from the system clipboard (`System.ClipboardImageAsync`)." },
       { "value": "power", "since": "1.20", "doc": "Prevent the display or system from sleeping (`Power`)." },
       { "value": "server-rpc", "since": "1.22", "doc": "Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility." },
-      { "value": "shaders", "since": "1.22", "doc": "Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`). High-impact: an adversarial infinite loop can stall or reset the GPU driver." }
+      { "value": "shaders", "since": "1.22", "doc": "Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter(\"window\", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome." }
     ] },
     { "name": "ShaderTarget", "rust": true, "doc": "Shell region a plugin window shader or color filter attaches to.", "values": [
       { "value": "window", "since": "1.22", "doc": "The entire window root." },
@@ -3137,7 +3137,7 @@
       { "name": "Exists", "kind": "method", "sig": "(link: Link) -> boolean", "doc": "Whether a handler matches and says the target exists." }
     ] },
     { "name": "Commands", "halves": ["window"], "rust": true, "doc": "Published commands, as the palette runs them.", "members": [
-      { "name": "Run", "kind": "method", "sig": "(commandId: string, input: string?) -> boolean", "doc": "Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled." },
+      { "name": "Run", "kind": "method", "sig": "(commandId: string, input: string?) -> boolean", "doc": "Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. Unprivileged (`User`/`Package`) plugins may pass `input` only to their own commands; host calls disallow `input` and allow non-destructive UI/navigation commands without extra capabilities, while `session.undo`, `session.redo`, `session.compact`, and `prompt.stop` require `server-write`." },
       { "name": "Keybind", "kind": "method", "sig": "(commandId: string) -> string?", "doc": "A command's effective keybind." }
     ] },
     { "name": "Theme", "halves": ["window", "app"], "rust": true, "doc": "The theme and the user's appearance settings.", "members": [
@@ -3437,7 +3437,7 @@
       { "name": "SetUniforms", "kind": "method", "rust": false, "platforms": ["desktop"], "since": "1.22", "sig": "(id: string, values: { number }, offset: integer?) -> boolean", "doc": "Updates floats in a live uniform block starting at `offset` (default `0`, clamped to 64 floats) with zero view rebuilds." },
       { "name": "ReleaseUniforms", "kind": "method", "platforms": ["desktop"], "since": "1.22", "sig": "(id: string) -> boolean", "doc": "Releases a live uniform block owned by this plugin." },
       { "name": "SetWindowShader", "kind": "method", "rust": false, "capability": "shaders", "platforms": ["desktop"], "since": "1.22", "sig": "(target: ShaderTarget, spec: WindowShaderSpec) -> Contribution", "doc": "Attaches a custom WGSL shader to a shell region (`window`, `content`, `sidebar`, or `timeline`). Highest `order` wins per target; no-op on `wasm32`." },
-      { "name": "SetWindowFilter", "kind": "method", "rust": false, "since": "1.22", "sig": "(target: ShaderTarget, filter: ColorFilterSpec, order: number?) -> Contribution", "doc": "Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Multiple filters compose in ascending `order`." }
+      { "name": "SetWindowFilter", "kind": "method", "rust": false, "since": "1.22", "sig": "(target: ShaderTarget, filter: ColorFilterSpec, order: number?) -> Contribution", "doc": "Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Targeting `\"content\"`, `\"sidebar\"`, or `\"timeline\"` requires no capability; targeting `\"window\"` requires `shaders` so an untrusted plugin cannot obscure the full window and Settings chrome. Multiple filters compose in ascending `order`." }
     ] },
     { "name": "Secrets", "halves": ["window", "app"], "rust": true, "capability": "secrets", "since": "1.15", "doc": "OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.", "members": [
       { "name": "Available", "kind": "method", "sig": "() -> boolean", "since": "1.15", "doc": "True when an OS keyring backend is available on this platform." },

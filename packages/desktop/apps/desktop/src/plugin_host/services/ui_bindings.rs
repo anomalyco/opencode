@@ -441,13 +441,9 @@ impl svc_bindings::links::Service for LinksHost {
 fn is_safe_public_command(id: &str) -> bool {
     matches!(
         id,
-        "session.compact"
-            | "session.new"
-            | "session.undo"
-            | "session.redo"
+        "session.new"
             | "session.fork"
             | "session.jumpToMessage"
-            | "prompt.stop"
             | "message.previous"
             | "message.next"
             | "model"
@@ -487,6 +483,12 @@ fn is_safe_public_command(id: &str) -> bool {
     )
 }
 
+/// Session-mutating host commands permitted without arguments from unprivileged
+/// (`User` / `Package`) plugins only when `Capability::ServerWrite` is granted.
+fn is_mutating_public_command(id: &str) -> bool {
+    matches!(id, "session.undo" | "session.redo" | "session.compact" | "prompt.stop")
+}
+
 struct CommandsHost(Rc<crate::plugin_host::plugin::Half>);
 
 impl svc_bindings::commands::Service for CommandsHost {
@@ -497,9 +499,17 @@ impl svc_bindings::commands::Service for CommandsHost {
                 cx::ask(&self.0.id, Request::RunCommand { id, input });
                 return Ok(true);
             }
-            if !(input.is_none() && is_safe_public_command(&id)) {
+            if input.is_some() {
                 return Err(super::JsError::runtime(format!(
-                    "Commands.Run: plugin {:?} may only run its own commands or allowlisted non-destructive UI commands without input (denied {id:?})",
+                    "Commands.Run: plugin {:?} may not pass input to cross-plugin or host command {id:?}",
+                    self.0.id
+                )));
+            }
+            if is_mutating_public_command(&id) {
+                self.0.require(spec::Capability::ServerWrite, "Commands.Run")?;
+            } else if !is_safe_public_command(&id) {
+                return Err(super::JsError::runtime(format!(
+                    "Commands.Run: plugin {:?} may only run its own commands, allowlisted non-destructive UI commands, or (with `server-write`) session-mutating commands without input (denied {id:?})",
                     self.0.id
                 )));
             }

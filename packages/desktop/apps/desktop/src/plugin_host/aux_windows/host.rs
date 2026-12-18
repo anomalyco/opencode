@@ -66,17 +66,19 @@ pub struct AuxEditorsSlot {
 /// Kernel state slot holding shadow editors for editable `ui.field` nodes in auxiliary windows.
 pub static AUX_EDITORS: opencode_kernel::Slot<AuxEditorsSlot> = opencode_kernel::Slot::new();
 
+type PendingForwardMap = FxHashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>;
+#[cfg(not(target_arch = "wasm32"))]
+type PendingAuxSubmit = FxHashMap<u64, (u64, rune_psychoscript::Press)>;
+
 thread_local! {
     /// UI-thread mailbox of freshly rendered `El` subtrees keyed by process-wide unique `mailbox_key`.
     static MAILBOX: RefCell<FxHashMap<u64, El>> = RefCell::new(FxHashMap::default());
     /// Active `(parent_app, optional_aux_waker)` while rendering an auxiliary window's JS `render`.
     static AUX_RENDER_CTX: RefCell<Option<(AppHandle<App>, Option<rune::Waker>)>> = const { RefCell::new(None) };
     /// UI-thread fallback queue for any `cx::Request`s raised outside the native event router.
-    static PENDING_FORWARD: RefCell<FxHashMap<u64, Vec<(Rc<str>, crate::plugin_host::cx::Request)>>> =
-        RefCell::new(FxHashMap::default());
+    static PENDING_FORWARD: RefCell<PendingForwardMap> = RefCell::new(FxHashMap::default());
     #[cfg(not(target_arch = "wasm32"))]
-    static PENDING_AUX_SUBMIT: RefCell<FxHashMap<u64, (u64, rune_psychoscript::Press)>> =
-        RefCell::new(FxHashMap::default());
+    static PENDING_AUX_SUBMIT: RefCell<PendingAuxSubmit> = RefCell::new(FxHashMap::default());
 }
 
 #[cfg(not(target_arch = "wasm32"))]

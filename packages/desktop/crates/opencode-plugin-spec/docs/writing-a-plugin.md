@@ -93,6 +93,8 @@ render: (view, props) => {
                 text: "Compact",
                 size: "small",
                 onPress: view.Handler(() => {
+                    // Mutating host commands (session.compact/undo/redo, prompt.stop)
+                    // require capabilities = ["server-write"] on user/package plugins.
                     Commands.Run("session.compact");
                 }),
             }),
@@ -308,7 +310,7 @@ ui.canvas({
 
 ## 12. Custom WGSL shaders and `ColorMatrix` filters
 
-`ColorMatrix` filters (`Shaders.SetWindowFilter` and `ui.shader({ filter })`) allocate no offscreen layer, need no capability, and run on both desktop and `wasm32`. Custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader({ shader })`) run on desktop only and require the high-impact `shaders` capability (`capabilities = ["shaders"]`). Active window shaders and filters survive dormant VM sleep (0 MB VM heap) and are removed on `Withdraw()`, `Release()`, reload, disable, or window close.
+`ColorMatrix` filters (`ui.shader({ filter })` and `Shaders.SetWindowFilter` on `"content"`, `"sidebar"`, or `"timeline"`) allocate no offscreen layer, need no capability, and run on both desktop and `wasm32`. Targeting `"window"` with `Shaders.SetWindowFilter("window", ...)` requires `shaders` so an untrusted plugin cannot obscure the entire OS window (including Settings). Custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader({ shader })`) run on desktop only and also require the high-impact `shaders` capability (`capabilities = ["shaders"]`). Active window shaders and filters survive dormant VM sleep (0 MB VM heap) and are removed on `Withdraw()`, `Release()`, reload, disable, or window close.
 
 ```wgsl
 // crt.wgsl (Rune injects RuneShaderIn, u_rune, rune_sample_srgb, rune_from_srgb, rune_param, rune_tex0..3)

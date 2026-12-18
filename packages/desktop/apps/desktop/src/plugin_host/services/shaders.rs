@@ -613,6 +613,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let v_wf = vmx.clone();
     method(ctx, obj, "SetWindowFilter", move |ctx, args| {
         let target = parse_target(&super::arg_str(ctx, args, 0)?)?;
+        if target == spec::ShaderTarget::Window {
+            v_wf.half.require(spec::Capability::Shaders, "Shaders.SetWindowFilter(\"window\")")?;
+        }
         let filter_data = super::val_to_data(ctx, arg_val(args, 1))?;
         let order = arg_opt_f64(args, 2)?.map_or(0.0, |n| f64::from(sanitize_f32(n)));
         let matrix = parse_color_filter(&filter_data).map_err(JsError::runtime)?;

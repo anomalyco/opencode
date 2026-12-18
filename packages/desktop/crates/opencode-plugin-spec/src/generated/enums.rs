@@ -1202,7 +1202,7 @@ string_enum! {
         WorkspaceWrite = "workspace-write",
         /// Create, attach to, and control workspace terminals (`Terminal`).
         Terminal = "terminal",
-        /// Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`).
+        /// Send mutating requests to OpenCode servers (`Server.RequestAsync` non-GET/HEAD, `Server.PairAsync`, `Server.RpcAsync`, `Composer.SendAttachment`, and session-mutating `Commands.Run` ids: `session.undo`, `session.redo`, `session.compact`, `prompt.stop`).
         ServerWrite = "server-write",
         /// Register server sources and switch connected servers (`ctx.AddServerSource`, `Servers.Connect`).
         Servers = "servers",
@@ -1220,7 +1220,7 @@ string_enum! {
         Power = "power",
         /// Call server plugin RPC methods (`Server.RpcAsync`). Automatically implied by `server-write` for backwards compatibility.
         ServerRpc = "server-rpc",
-        /// Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`). High-impact: an adversarial infinite loop can stall or reset the GPU driver.
+        /// Compile and run custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader` with `shader`) and attach whole-window `ColorMatrix` filters (`Shaders.SetWindowFilter("window", ...)`). High-impact: an adversarial infinite loop can stall or reset the GPU driver, and a whole-window filter can obscure all window chrome.
         Shaders = "shaders",
     }
 }
