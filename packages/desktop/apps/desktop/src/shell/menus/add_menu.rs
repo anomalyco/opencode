@@ -775,7 +775,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
             menu = menu.child(r);
         }
     }
-    let scrim = el().key("add-dismiss")
+    let scrim = el().key("add-dismiss").a11y_hidden()
         .transition(rune::Transition::none())
         .absolute(0.0, 0.0)
         .w_full()

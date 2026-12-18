@@ -69,7 +69,7 @@ fn empty_header(s: &App, p: &Pal) -> El {
         .center_y()
         .window_drag()
         .child(crate::view::sidebar::collapsed_slot(s))
-        .child(text(t!("automations.title")).key("automations-title").font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
 }
 
 fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
@@ -84,7 +84,7 @@ fn sidebar_header(s: &App, p: &Pal, has_draft: bool) -> El {
         .center_y()
         .window_drag()
         .child(crate::view::sidebar::collapsed_slot(s))
-        .child(text(t!("automations.title")).key("automations-title").font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
         .child(spacer());
     if has_draft {
         let new_btn = IconButton::new(&ic::PLUS)
@@ -151,7 +151,7 @@ fn empty_state(s: &App, p: &Pal, has_draft: bool) -> El {
         .w_full()
         .gap(4.0)
         .items_center()
-        .child(text(heading).font(EMPTY_TITLE).color(p.text).align(Align::Center).wrap());
+        .child(text(heading).role("heading").level(2).font(EMPTY_TITLE).color(p.text).align(Align::Center).wrap());
     if has_draft && !loading && !failed {
         copy = copy.child(text(t!("automations.empty.description")).font(EMPTY_DESC).color(p.muted).align(Align::Center).wrap());
     }
