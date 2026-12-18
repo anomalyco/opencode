@@ -57,6 +57,14 @@ pub struct PopoverRow {
     pub keycaps: Vec<String>,
 }
 
+/// Picks a composer suggestion row, focusing the composer first when auto-focus applies.
+pub(crate) fn pick_suggestion(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
+    if host.auto_focus_composer(tx) {
+        host.composer_mut().focused = true;
+    }
+    super::suggest_pick(host, id, tx);
+}
+
 /// The popover over the composer, 8 points up and as wide (`editor.tsx:1281-1289`): rows of an
 /// optional lead, a label and a muted description (`:1378-1404`). It appears and goes at once,
 /// and so does its highlight.
@@ -88,11 +96,6 @@ pub fn popup<H: SuggestionsHost + 'static>(p: &Pal, spec: PopoverSpec, rows: Vec
         rows,
         active,
         |s, id, tx| super::suggest_pointed(s, id, tx),
-        |s, id, tx| {
-            if s.auto_focus_composer(tx) {
-                s.composer_mut().focused = true;
-            }
-            super::suggest_pick(s, id, tx);
-        },
+        |s, id, tx| pick_suggestion(s, id, tx),
     )
 }

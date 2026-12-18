@@ -350,13 +350,27 @@ fn refresh_suggestions_with_ids(
                 )
         );
     if !skip_results {
-        let ids = match reused_ids {
-            ReusedIds::All(ids) if unchanged => Cow::Borrowed(ids),
-            _ => Cow::Owned(suggestion_ids(host)),
+        let first_history;
+        let ids: Option<Cow<'_, [String]>> = match (reused_ids, &host.suggest().state) {
+            (ReusedIds::All(ids), _) if unchanged => Some(Cow::Borrowed(ids)),
+            // `machine::results` for `Popover::History` keeps any active row that still matches
+            // (both `First` and `Chosen`) and otherwise selects the first match.
+            (_, Popover::History { list, .. })
+                if list.active.id().is_some_and(|id| history::has_history_id(host, &list.query, id)) =>
+            {
+                None
+            }
+            (_, Popover::History { list, .. }) => {
+                first_history = history::first_history_id(host, &list.query);
+                Some(Cow::Borrowed(first_history.as_slice()))
+            }
+            _ => Some(Cow::Owned(suggestion_ids(host))),
         };
-        let step = machine::step(&mut host.suggest_mut().state, Event::Results(&ids));
-        for effect in step.effects {
-            apply_suggestion(host, effect, tx);
+        if let Some(ids) = ids {
+            let step = machine::step(&mut host.suggest_mut().state, Event::Results(&ids));
+            for effect in step.effects {
+                apply_suggestion(host, effect, tx);
+            }
         }
     }
     let auto_close = matches!(
@@ -650,8 +664,8 @@ pub fn suggest_edited(host: &mut dyn SuggestionsHost) {
 
 /// The search field of the commands menu or the history list changed (`popover.query`).
 pub fn suggest_query(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
-    let query = host.suggest().search.text.clone();
-    suggest(host, Event::Query(&query), tx);
+    let query = SmallStr::new(&host.suggest().search.text);
+    suggest(host, Event::Query(query.as_str()), tx);
 }
 
 /// The pointer moved over a row (`popover.active`); a stale row isn't offered.
