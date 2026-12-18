@@ -22,14 +22,18 @@ use super::tool::{COLD_STR_MIN_BYTES, ColdStr};
 /// Minimum UTF-8 byte length before boxing/compressing a settled prose body.
 const PROSE_COMPRESS_MIN_BYTES: usize = COLD_STR_MIN_BYTES;
 
-const FLAG_BLANK: u8 = 1 << 0;
-const FLAG_HAS_FENCE: u8 = 1 << 1;
-const FLAG_HAS_TICK: u8 = 1 << 2;
-const FLAG_MAY_HAVE_MERMAID: u8 = 1 << 3;
-const FLAG_MAY_HAVE_MATH: u8 = 1 << 4;
-const FLAG_MAY_HAVE_SESSION_ID: u8 = 1 << 5;
-const FLAG_HAS_IMAGE: u8 = 1 << 6;
-const FLAG_HAS_URL: u8 = 1 << 7;
+const FLAG_BLANK: u16 = 1 << 0;
+const FLAG_HAS_FENCE: u16 = 1 << 1;
+const FLAG_HAS_TICK: u16 = 1 << 2;
+const FLAG_MAY_HAVE_MERMAID: u16 = 1 << 3;
+const FLAG_MAY_HAVE_MATH: u16 = 1 << 4;
+const FLAG_MAY_HAVE_SESSION_ID: u16 = 1 << 5;
+const FLAG_HAS_IMAGE: u16 = 1 << 6;
+const FLAG_HAS_URL: u16 = 1 << 7;
+const FLAG_HAS_WWW: u16 = 1 << 8;
+const FLAG_MAY_HAVE_VIDEO_LINK: u16 = 1 << 9;
+const FLAG_MAY_HAVE_INLINE_MEDIA: u16 = 1 << 10;
+const FLAG_HAS_PIPE: u16 = 1 << 11;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -68,8 +72,13 @@ fn may_have_math_str(s: &str) -> bool {
             && (has_ascii_ci(s.as_bytes(), b"math") || has_ascii_ci(s.as_bytes(), b"latex")))
 }
 
-fn compute_flags(s: &str) -> u8 {
-    let mut flags = 0u8;
+#[inline]
+fn may_have_video_link_str(s: &str) -> bool {
+    s.contains('[') && crate::path::mentions_video(s)
+}
+
+fn compute_flags(s: &str) -> u16 {
+    let mut flags = 0u16;
     if s.trim().is_empty() {
         flags |= FLAG_BLANK;
     }
@@ -82,6 +91,9 @@ fn compute_flags(s: &str) -> u8 {
     }
     if s.contains('`') {
         flags |= FLAG_HAS_TICK;
+        if crate::path::mentions_inline_media(s) {
+            flags |= FLAG_MAY_HAVE_INLINE_MEDIA;
+        }
     }
     if s.contains('$')
         || s.contains("\\(")
@@ -99,6 +111,15 @@ fn compute_flags(s: &str) -> u8 {
     }
     if s.contains("://") {
         flags |= FLAG_HAS_URL;
+    }
+    if s.contains("www.") {
+        flags |= FLAG_HAS_WWW;
+    }
+    if may_have_video_link_str(s) {
+        flags |= FLAG_MAY_HAVE_VIDEO_LINK;
+    }
+    if s.contains('|') {
+        flags |= FLAG_HAS_PIPE;
     }
     flags
 }
@@ -141,7 +162,7 @@ fn classify_top(s: &str) -> ProseTopKind {
 struct SettledProse {
     body: ColdStr,
     hash: u64,
-    flags: u8,
+    flags: u16,
     top_kind: ProseTopKind,
 }
 
@@ -382,6 +403,48 @@ impl ProseText {
         }
     }
 
+    /// Whether the text contains `www.` (`O(1)` when settled, zero decompression).
+    #[inline]
+    pub fn may_have_www(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => s.contains("www."),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_HAS_WWW) != 0,
+        }
+    }
+
+    /// Whether the text may contain a Markdown link to a video file (`O(1)` when settled, zero
+    /// decompression).
+    #[inline]
+    pub fn may_have_video_link(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => may_have_video_link_str(s),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_MAY_HAVE_VIDEO_LINK) != 0,
+        }
+    }
+
+    /// Whether the text may contain an inline-code media mention (`O(1)` when settled, zero
+    /// decompression).
+    #[inline]
+    pub fn may_have_inline_media(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => crate::path::mentions_inline_media(s),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_MAY_HAVE_INLINE_MEDIA) != 0,
+        }
+    }
+
+    /// Whether the text contains `|` (`O(1)` when settled, zero decompression).
+    #[inline]
+    pub fn may_have_pipe(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => s.contains('|'),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_HAS_PIPE) != 0,
+        }
+    }
+
     /// Precomputed first-line Markdown kind (`O(1)` when settled, zero decompression).
     #[inline]
     pub fn top_kind(&self) -> ProseTopKind {
@@ -419,6 +482,22 @@ impl ProseText {
             ProseStorage::Empty => Cow::Borrowed(""),
             ProseStorage::Live(s) => Cow::Borrowed(s.as_str()),
             ProseStorage::Settled(sp) => sp.body.as_cow(),
+        }
+    }
+
+    /// Appends the uncompressed UTF-8 bytes of `self` directly into `dst`, delegating settled
+    /// bodies to [`ColdStr::write_into_vec`] so native zstd payloads skip an intermediate `String`
+    /// allocation. Returns `false` (leaving `dst` unchanged) when decompression or UTF-8 validation
+    /// fails, matching [`Self::as_cow`]'s `""` fallback.
+    #[inline]
+    pub(crate) fn write_into_vec(&self, dst: &mut Vec<u8>) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => true,
+            ProseStorage::Live(s) => {
+                dst.extend_from_slice(s.as_bytes());
+                true
+            }
+            ProseStorage::Settled(sp) => sp.body.write_into_vec(dst),
         }
     }
 

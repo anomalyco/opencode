@@ -37,7 +37,7 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
     body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
 };
 
-/// What navigation groups add to a strip (`TabStripSection`,
+/// What breaks and labels add to a strip (`TabStripSection`,
 /// `tab-strip.tsx:642-658`, `tabLabel`, `tab-strip.tsx:1027`): what stands between its tabs,
 /// which of them a header names, and optional faint trailing labels on vertical tabs.
 #[derive(Default)]
@@ -51,14 +51,6 @@ pub(crate) struct Sections {
     /// Vertical only: optional faint trailing label per tab (e.g. its server name in Customize,
     /// `packages/app/src/shell/titlebar/tab-strip.tsx:1027`).
     pub labels: Vec<Option<String>>,
-}
-
-impl Sections {
-    /// Appends a break before tab `before` and records its boundary/length metadata so per-tab
-    /// `slot::item` memoization remains valid while group breaks are present.
-    pub(crate) fn push_break(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        self.breaks.push(key, before, el, length);
-    }
 }
 
 /// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
@@ -190,14 +182,6 @@ pub(crate) fn tab_strip_filtered(
     sections: Sections,
 ) -> El {
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
-}
-
-/// A vertical side strip of `indices` (in `s.tabs`) partitioned by optional `sections` breaks
-/// (e.g. manual group headers and the ungrouped-tabs barrier). Keeping every section in one
-/// `TabStrip` lets all side tabs share `App.gestures.tab_drag` without sibling drag-state
-/// reconciliation cancelling drags; `TabStrip` prevents drags from crossing break boundaries.
-pub(crate) fn grouped_strip(s: &App, p: &Pal, key: &str, indices: &[usize], sections: Sections) -> El {
-    strip(s, p, key, TabOrientation::Vertical, None, None, indices, false, sections, false)
 }
 
 /// Precomputed per-tab display face, status, menu target, and routing flags shared between
@@ -503,7 +487,7 @@ fn strip(
                         on || (renaming_any && menus.renames(&target(s, t))) || previewed == Some(uid)
                     }
                 };
-                TabSlot { id: uid.into(), pinned: false, two_line: false, keep }
+                TabSlot::new(uid).keep(keep)
             })
             .collect();
         let order: std::rc::Rc<[usize]> = indices.into();

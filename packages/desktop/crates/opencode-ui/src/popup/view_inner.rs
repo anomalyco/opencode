@@ -552,6 +552,7 @@ pub(super) fn scrim_base(hover_passes: bool) -> El {
         .w_full()
         .h_full()
         .focusable(false)
+        .a11y_hidden()
         .press_focuses_below();
     let base = if hover_passes {
         base.hover_passes_below()

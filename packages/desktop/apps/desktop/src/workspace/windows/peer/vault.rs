@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use rune::Tracked;
+use rustc_hash::FxHashSet;
 
 use crate::App;
 
@@ -167,11 +168,7 @@ impl ServerData {
         if self.projects.is_empty() {
             *self.projects = std::mem::take(&mut *from.projects);
         }
-        for info in from.sessions.drain(..) {
-            if !self.sessions.iter().any(|x| x.id == info.id) {
-                self.sessions.push(info);
-            }
-        }
+        absorb_unique(&mut self.sessions, &mut from.sessions, |x| x.id.as_str());
         for (id, transcript) in std::mem::take(&mut *from.transcripts) {
             self.transcripts.entry(id).or_insert(transcript);
         }
@@ -181,11 +178,7 @@ impl ServerData {
             .active_sync
             .absorb(std::mem::take(&mut from.stops.active_sync));
         self.requests.extend(std::mem::take(&mut *from.requests));
-        for p in std::mem::take(&mut *from.pending) {
-            if !self.pending.iter().any(|x| x.id() == p.id()) {
-                self.pending.push(p);
-            }
-        }
+        absorb_unique(&mut self.pending, &mut from.pending, Pending::id);
         for (id, inbox) in std::mem::take(&mut *from.inboxes) {
             match self.inboxes.entry(id) {
                 std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().absorb_pending_list_reads(&inbox),
@@ -257,6 +250,69 @@ impl ServerData {
         }
         for ib in self.inboxes.values_mut() {
             ib.clear_list_reads();
+        }
+    }
+}
+
+/// Appends entries from `src` whose keys are not already present in `dst` or earlier in `src`,
+/// preserving existing and first-seen order without bumping `dst` when nothing is added.
+fn absorb_unique<T>(dst: &mut Tracked<Vec<T>>, src: &mut Tracked<Vec<T>>, key: fn(&T) -> &str) {
+    if Tracked::untracked(src).is_empty() {
+        return;
+    }
+    let incoming = std::mem::take(&mut **src);
+    let dst_len = Tracked::untracked(dst).len();
+    if let [only] = incoming.as_slice() {
+        let target = key(only);
+        if Tracked::untracked(dst)
+            .iter()
+            .any(|item| key(item) == target)
+        {
+            return;
+        }
+        if dst_len == 0 {
+            **dst = incoming;
+        } else {
+            dst.extend(incoming);
+        }
+        return;
+    }
+    let mut add_count = 0usize;
+    let keep: Vec<bool> = {
+        let mut seen: FxHashSet<&str> = FxHashSet::with_capacity_and_hasher(
+            dst_len.saturating_add(incoming.len()),
+            Default::default(),
+        );
+        for item in Tracked::untracked(dst) {
+            seen.insert(key(item));
+        }
+        incoming
+            .iter()
+            .map(|item| {
+                let fresh = seen.insert(key(item));
+                if fresh {
+                    add_count += 1;
+                }
+                fresh
+            })
+            .collect()
+    };
+    if add_count == 0 {
+        return;
+    }
+    if add_count == incoming.len() {
+        if dst_len == 0 {
+            **dst = incoming;
+        } else {
+            dst.extend(incoming);
+        }
+        return;
+    }
+    let out = &mut **dst;
+    out.reserve(add_count);
+    for (item, take) in incoming.into_iter().zip(keep) {
+        if take {
+            out.push(item);
         }
     }
 }

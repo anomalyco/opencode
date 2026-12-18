@@ -1,5 +1,7 @@
 //! Selected automation: controls above independently scrolling definition and run details.
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
 use opencode_ui::palette::{Pal, kit};
@@ -22,19 +24,19 @@ use super::source::{self, Entry, MutatePhase, Operation};
 /// The section that holds what a run does: its prompt, code or command.
 pub(super) const DO_BODY: &str = "auto-do-body";
 
-pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, width: f32) -> El {
+pub(super) fn inspector(s: &App, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
     let info = &entry.row;
     let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
     let busy = !matches!(s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Idle);
     let running = source::is_running(s, entry);
     let mut definition = col().w_full().child(action_section(p, s, entry));
-    if let AutomationAction::Code { args: Some(args), .. } = &info.action {
+    if let Some(body) = entry.pretty_args() {
         let args = Section {
             slot: "auto-do-args",
             glyph: &ic::CODE_SLASH,
             title: t!("automations.args"),
             description: Some(text(t!("automations.argsHint")).font(META).color(p.muted).wrap()),
-            body: &serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string()),
+            body,
             kind: Body::Arguments,
         };
         definition = definition.child(rule(p)).child(args.render(s, p, &entry.key));
@@ -43,7 +45,7 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
     let output = if failed {
         Some(failure_card(s, p, entry, busy))
     } else {
-        info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()).map(|out| {
+        entry.last_output_body().map(|out| {
             Section {
                 slot: "auto-last-output",
                 glyph: &ic::TERMINAL,
@@ -83,7 +85,7 @@ pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, wi
     )
 }
 
-fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool, running: bool, width: f32) -> El {
+fn header(p: &Pal, entry: &Rc<Entry>, multi_project: bool, failed: bool, busy: bool, running: bool, width: f32) -> El {
     let info = &entry.row;
     let is_event = matches!(info.trigger, AutomationTrigger::Event { .. });
     let live = info.status == AutomationStatus::Active && is_event;
@@ -111,14 +113,14 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
 
     let trigger_el = if let AutomationTrigger::Event { args, .. } = &info.trigger {
         match event_filter_tooltip(args.as_ref()) {
-            Some(tip) => text(entry.trigger.clone())
+            Some(tip) => text(&entry.trigger)
                 .key("auto-when-trigger")
                 .font(BODY)
                 .color(p.text)
                 .help(tip)
                 .help_above()
                 .dir(Direction::Auto),
-            None => text(entry.trigger.clone()).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto),
+            None => text(&entry.trigger).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto),
         }
     } else if let Some((before, time, after)) = trigger_time_span(info, &entry.trigger) {
         let time_el = match at_trigger_instant(info) {
@@ -135,7 +137,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
         }
         r
     } else {
-        text(entry.trigger.clone()).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto)
+        text(&entry.trigger).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto)
     };
 
     let mut sub = row()
@@ -151,7 +153,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
     if multi_project && !entry.project_name.trim().is_empty() {
         sub = sub
             .child(text("·").font(BODY).color(p.faint))
-            .child(text(entry.project_name.clone()).font(BODY).color(p.muted).dir(Direction::Auto));
+            .child(text(&entry.project_name).font(BODY).color(p.muted).dir(Direction::Auto));
     }
 
     let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
@@ -166,7 +168,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
                     .key("auto-run-now"),
             );
         } else {
-            let target = entry.clone();
+            let target = Rc::clone(entry);
             actions = actions.child(
                 button(t!("automations.action.runNow"), ButtonVariant::Neutral)
                     .control_size(ControlSize::Small)
@@ -181,7 +183,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
         let paused = info.status == AutomationStatus::Paused;
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
         let op = if paused { Operation::Resume } else { Operation::Pause };
-        let target = entry.clone();
+        let target = Rc::clone(entry);
         actions = actions.child(
             button(label, ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
@@ -191,14 +193,20 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
                 .key("auto-pause-resume"),
         );
     }
-    let (key, server, id, name) = (entry.key.clone(), entry.server.clone(), info.id.clone(), info.name.clone());
+    let target = Rc::clone(entry);
     actions = actions.child(
         button(t!("automations.delete.button"), ButtonVariant::Danger)
             .control_size(ControlSize::Small)
             .disabled(busy)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                super::ask_delete(s, key.clone(), server.clone(), id.clone(), name.clone());
+                super::ask_delete(
+                    s,
+                    target.key.clone(),
+                    target.server.clone(),
+                    target.row.id.clone(),
+                    target.row.name.clone(),
+                );
             })
             .build(&kit(p))
             .key("auto-delete"),
@@ -206,7 +214,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
 
     let heading = col()
         .min_w(0.0)
-        .child(text(info.name.clone()).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
+        .child(text(&entry.name).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
         .child(sub);
     let controls = if width < 490.0 {
         col().gap(10.0).child(heading.w_full()).child(actions.flex_wrap())
@@ -220,7 +228,7 @@ fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool,
         .child(rule(p))
 }
 
-fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
+fn failure_card(s: &App, p: &Pal, entry: &Rc<Entry>, busy: bool) -> El {
     let info = &entry.row;
     let heading = if info.status == AutomationStatus::Paused {
         status_label(info)
@@ -237,13 +245,13 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         title_line = title_line.child(rune::el::text_fmt(format_args!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
     }
     let mut left = col().w_full().gap(6.0).child(title_line);
-    if let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()) {
+    if let Some(out) = entry.last_output_body() {
         let vp = col().w_full().max_h(128.0);
-        let excerpt = selectable_text(out.to_owned(), CODE, p.muted, Direction::Ltr);
+        let excerpt = selectable_text(out, CODE, p.muted, Direction::Ltr);
         left = left.child(session_view::scroller::scroller("auto-failure-output").build::<App>(p, vp, excerpt));
     }
 
-    let fix_entry = entry.clone();
+    let fix_entry = Rc::clone(entry);
     let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
         button(t!("automations.action.fixInSession"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
@@ -252,7 +260,7 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
             .key("auto-fix-in-session"),
     );
     if info.status == AutomationStatus::Paused {
-        let resume_entry = entry.clone();
+        let resume_entry = Rc::clone(entry);
         btns = btns.child(
             button(t!("automations.action.resume"), ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
@@ -275,8 +283,8 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
 }
 
 fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
-    let (desc, body, kind) = match &entry.row.action {
-        AutomationAction::Prompt { prompt, to } => {
+    let (desc, kind) = match &entry.row.action {
+        AutomationAction::Prompt { to, .. } => {
             let desc = match to {
                 AutomationTarget::Session(id) => {
                     let link = session_link(p, "auto-recipient-link", entry.server.clone(), id, unknown_session(entry.recipient.clone()), BODY_MED);
@@ -284,15 +292,15 @@ fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
                 }
                 AutomationTarget::Subagent(agent) => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
             };
-            (desc, prompt.as_str(), Body::Prompt)
+            (desc, Body::Prompt)
         }
-        AutomationAction::Code { code, .. } => {
+        AutomationAction::Code { .. } => {
             let desc = sentence(t!("automations.do.code", token = SLOT), inline_token(p, "send"), p.muted);
-            (desc, code.as_str(), Body::Script)
+            (desc, Body::Script)
         }
-        AutomationAction::Shell { command } => {
+        AutomationAction::Shell { .. } => {
             let desc = text(t!("automations.do.shell")).font(BODY).color(p.muted).wrap();
-            (desc, command.as_str(), Body::Command)
+            (desc, Body::Command)
         }
     };
     Section {
@@ -300,7 +308,7 @@ fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
         glyph: super::list::action_icon(&entry.row.action),
         title: t!("automations.action"),
         description: Some(desc),
-        body,
+        body: entry.action_body(),
         kind,
     }.render(s, p, &entry.key)
 }

@@ -302,7 +302,7 @@ pub(super) fn stop_impl(id: &str) {
         services::reap(&a.half, None);
         a.half.clear_stopped_vm();
         services::notifications::reap_app(id);
-        services::store::withdraw_owner(id, Kind::App, None);
+        services::store::withdraw_owner(id, Kind::App, 0, None);
         bump_wake_seq();
         crate::plugin_host::contrib::bump();
     }
@@ -378,7 +378,7 @@ fn run_dispose_all(app: Option<&App>) {
         if let Some(s) = as_script(&*a.script) { s.close_completions(); }
         services::reap(&a.half, None);
         a.half.clear_stopped_vm();
-        services::store::withdraw_owner(&a.half.id, Kind::App, None);
+        services::store::withdraw_owner(&a.half.id, Kind::App, 0, None);
     }
     opencode_plugin_runtime::process::flush_detached(Duration::from_millis(500));
     services::app_meta::cleanup_temp_dirs();

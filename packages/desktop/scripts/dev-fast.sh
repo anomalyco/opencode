@@ -22,6 +22,12 @@ FEATURES="knobs"
 if [ "${OPENCODE_DEV_OFFICE:-0}" = "1" ]; then
   FEATURES="knobs,office"
 fi
+# Keep build-time plugin embedding available when an env override requires it (matches dev.sh).
+if [ "${OPENCODE_RUNE_EMBED_PLUGINS:-}" = "1" ] \
+  || [ "${OPENCODE_RUNE_PACKAGED:-}" = "1" ] \
+  || [ "${OPENCODE_RUNE_BUILD_CHANNEL:-local}" != "local" ]; then
+  FEATURES="${FEATURES},embed-plugins"
+fi
 
 CARGO_ARGS=(run --profile dev-fast -p opencode-desktop --no-default-features --features "$FEATURES")
 

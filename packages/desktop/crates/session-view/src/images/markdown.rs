@@ -6,21 +6,28 @@
 
 mod evict;
 
+use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{Image, ImageCache, Pixels, Waker};
+use rustc_hash::FxHashMap;
 
-use crate::media::parse::{favicon_host, has_image_suffix, percent_decode_path, percent_encode};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::media::parse::{favicon_host, percent_encode};
+use crate::media::parse::{has_image_suffix, percent_decode_path};
 
 use super::FullLoad;
 #[cfg(target_arch = "wasm32")]
 use super::budget::VisibilityMode;
 use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_PIXEL_BUDGET, PeerScope, Residency, ResidencyClock};
-use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, load_full, md_effective_pt};
+#[cfg(not(target_arch = "wasm32"))]
+use super::cache::FAVICON_MAX_PT;
+use super::cache::{MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, load_full, md_effective_pt};
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
 const MAX_READERS: usize = 4;
 
@@ -30,16 +37,77 @@ pub type FileFetch = Arc<dyn Fn(&str, &str) -> opencode_kit::async_task::BoxFutu
 pub type WebFetch = Arc<dyn Fn(&str) -> opencode_kit::async_task::BoxFuture<'static, Result<Vec<u8>, String>> + Send + Sync>;
 
 /// What a source is fetched from.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 enum Source {
     File { directory: String, path: String },
     Web(String),
 }
 
-fn source_mime(source: &Source) -> &'static str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SourceRef<'a> {
+    File { directory: &'a str, path: &'a str },
+    Web(&'a str),
+}
+
+enum SourceCow<'a> {
+    File { directory: Cow<'a, str>, path: Cow<'a, str> },
+    Web(Cow<'a, str>),
+}
+
+impl Source {
+    fn as_key(&self) -> SourceRef<'_> {
+        match self {
+            Self::File { directory, path } => SourceRef::File { directory, path },
+            Self::Web(url) => SourceRef::Web(url),
+        }
+    }
+}
+
+impl SourceRef<'_> {
+    fn to_source(self) -> Source {
+        match self {
+            Self::File { directory, path } => Source::File { directory: directory.to_owned(), path: path.to_owned() },
+            Self::Web(url) => Source::Web(url.to_owned()),
+        }
+    }
+}
+
+impl SourceCow<'_> {
+    fn as_key(&self) -> SourceRef<'_> {
+        match self {
+            Self::File { directory, path } => SourceRef::File { directory, path },
+            Self::Web(url) => SourceRef::Web(url),
+        }
+    }
+
+    fn into_owned(self) -> SourceCow<'static> {
+        match self {
+            Self::File { directory, path } => {
+                SourceCow::File { directory: Cow::Owned(directory.into_owned()), path: Cow::Owned(path.into_owned()) }
+            }
+            Self::Web(url) => SourceCow::Web(Cow::Owned(url.into_owned())),
+        }
+    }
+}
+
+trait SourceKey {
+    fn key(&self) -> SourceRef<'_>;
+}
+
+impl SourceKey for Source { fn key(&self) -> SourceRef<'_> { self.as_key() } }
+impl SourceKey for SourceRef<'_> { fn key(&self) -> SourceRef<'_> { *self } }
+impl PartialEq for Source { fn eq(&self, other: &Self) -> bool { self.as_key() == other.as_key() } }
+impl Eq for Source {}
+impl Hash for Source { fn hash<H: Hasher>(&self, state: &mut H) { self.as_key().hash(state); } }
+impl<'a> Borrow<dyn SourceKey + 'a> for Source { fn borrow(&self) -> &(dyn SourceKey + 'a) { self } }
+impl PartialEq for dyn SourceKey + '_ { fn eq(&self, other: &Self) -> bool { self.key() == other.key() } }
+impl Eq for dyn SourceKey + '_ {}
+impl Hash for dyn SourceKey + '_ { fn hash<H: Hasher>(&self, state: &mut H) { self.key().hash(state); } }
+
+fn source_mime(source: SourceRef<'_>) -> &'static str {
     let name = match source {
-        Source::File { path, .. } => path.as_str(),
-        Source::Web(url) => url.split(['?', '#']).next().unwrap_or(""),
+        SourceRef::File { path, .. } => path,
+        SourceRef::Web(url) => url.split(['?', '#']).next().unwrap_or(""),
     };
     match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
         Some("gif") => "image/gif",
@@ -163,9 +231,11 @@ pub struct MdStore {
     worker_visibility: Arc<Mutex<VisibilityMode>>,
     fetcher: RefCell<Fetcher>,
     cache: RefCell<Option<Arc<ImageCache>>>,
-    slots: RefCell<HashMap<Source, Slot>>,
+    slots: RefCell<FxHashMap<Source, Slot>>,
     /// What the readers fetched, already decoding (or a failure), waiting for the view.
     fetched: Arc<Mutex<Vec<FetchedEntry>>>,
+    /// True while `fetched` may hold entries so `land_no_trim` skips the mutex when idle.
+    has_fetched: Arc<AtomicBool>,
     /// A fetch or decode finished since the host last polled: the view must run again.
     landed: Arc<AtomicBool>,
     /// Counts fetches and decodes that finished, for the rows that draw pictures to rebuild.
@@ -186,6 +256,7 @@ impl Default for MdStore {
             cache: RefCell::default(),
             slots: RefCell::default(),
             fetched: Arc::default(),
+            has_fetched: Arc::default(),
             landed: Arc::default(),
             version: Arc::default(),
         }
@@ -286,11 +357,12 @@ impl MdStore {
     /// The picture for markdown image `src` in a reply of a session in `directory`, once it is
     /// fetching or decoding; `None` when there is none to show (an unknown type, a failed read).
     pub fn image(&self, directory: Option<&str>, src: &str) -> Option<Image> {
-        self.get(image_source(directory, src)?, MD_MAX_PT)
+        let source = image_source(directory, src)?;
+        self.get(source.as_key(), MD_MAX_PT)
     }
 
-    fn load_from_slot(&self, source: &Source) -> Option<FullLoad> {
-        let bytes = match self.slots.borrow().get(source)? {
+    fn load_from_slot(&self, source: SourceRef<'_>) -> Option<FullLoad> {
+        let bytes = match self.slots.borrow().get(&source as &dyn SourceKey)? {
             Slot::Fetching => return Some(FullLoad::Fetching),
             Slot::Failed(_) => return Some(FullLoad::Unavailable),
             Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. } => bytes.clone(),
@@ -309,11 +381,12 @@ impl MdStore {
         if self.is_hidden() { return FullLoad::Fetching; }
         let _ = self.land_no_trim();
         let Some(source) = image_source(directory, src) else { return FullLoad::Unavailable };
-        if let Some(hit) = self.load_from_slot(&source) {
+        let key = source.as_key();
+        if let Some(hit) = self.load_from_slot(key) {
             return hit;
         }
-        let _ = self.get(source.clone(), MD_MAX_PT);
-        self.load_from_slot(&source).unwrap_or(FullLoad::Unavailable)
+        let _ = self.get(key, MD_MAX_PT);
+        self.load_from_slot(key).unwrap_or(FullLoad::Unavailable)
     }
 
     fn with_loaded_slot<R>(
@@ -322,7 +395,8 @@ impl MdStore {
         src: &str,
         f: impl FnOnce(&Arc<[u8]>, Option<[u32; 2]>, &Arc<()>) -> R,
     ) -> Option<R> {
-        match self.slots.borrow().get(&image_source(directory, src)?)? {
+        let source = image_source(directory, src)?;
+        match self.slots.borrow().get(&source.as_key() as &dyn SourceKey)? {
             Slot::Decoding { bytes, size, live, .. } | Slot::Held { bytes, size, live, .. } => {
                 Some(f(bytes, *size, live))
             }
@@ -335,8 +409,8 @@ impl MdStore {
         self.with_loaded_slot(directory, src, |_, size, _| size).flatten()
     }
 
-    fn failure(&self, source: &Source) -> Option<String> {
-        match self.slots.borrow().get(source)? {
+    fn failure(&self, source: SourceRef<'_>) -> Option<String> {
+        match self.slots.borrow().get(&source as &dyn SourceKey)? {
             Slot::Failed(reason) => Some(reason.clone()),
             Slot::Decoding { image, .. } => image.error().map(|e| e.to_string()),
             _ => None,
@@ -346,8 +420,9 @@ impl MdStore {
     pub(crate) fn accepts_image(&self, d: Option<&str>, s: &str) -> bool { image_source(d, s).is_some() }
     pub(crate) fn read_image(&self, directory: Option<&str>, src: &str) -> Result<Option<Image>, String> {
         let Some(source) = image_source(directory, src) else { return Ok(None) };
-        let image = self.get(source.clone(), MD_MAX_PT);
-        match self.failure(&source) {
+        let key = source.as_key();
+        let image = self.get(key, MD_MAX_PT);
+        match self.failure(key) {
             Some(reason) => Err(reason),
             None => Ok(image),
         }
@@ -366,20 +441,29 @@ impl MdStore {
 
     /// The favicon to draw before a link to `url`, once it has decoded: Google's favicon
     /// service for a public host, as Desktop asks; `None` for GitHub (its mark), private and
-    /// local hosts, and until it loads.
+    /// local hosts, browser (`wasm32`) builds where cross-origin fetches fail CORS, and until it
+    /// loads.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn favicon(&self, url: &str) -> Option<Pixels> {
         let host = favicon_host(url)?;
-        let image = self.get(Source::Web(format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host))), FAVICON_MAX_PT)?;
+        let url = format!("https://www.google.com/s2/favicons?domain={}&sz=32", percent_encode(&host));
+        let image = self.get(SourceRef::Web(&url), FAVICON_MAX_PT)?;
         (image.is_ready() && image.error().is_none() && image.size().is_some_and(|[w, _]| w > 0)).then(|| image.pixels().clone())
     }
+
+    /// Cross-origin favicon fetches fail CORS in browser builds, so omit them on `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn favicon(&self, _url: &str) -> Option<Pixels> { None }
 
     /// Site `host`'s own favicon, as the Sources experiment's site icons ask the site for it
     /// (`site-icon.tsx`: `https://<host>/favicon.ico`), and where it stands. A favicon that failed
     /// stays failed until the fetches change, so later tiles of its host show the letter at once.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn site_icon(&self, host: &str) -> SiteIcon {
-        let source = Source::Web(format!("https://{host}/favicon.ico"));
-        let image = self.get(source.clone(), FAVICON_MAX_PT);
-        if matches!(self.slots.borrow().get(&source), Some(Slot::Failed(_))) {
+        let url = format!("https://{host}/favicon.ico");
+        let source = SourceRef::Web(&url);
+        let image = self.get(source, FAVICON_MAX_PT);
+        if matches!(self.slots.borrow().get(&source as &dyn SourceKey), Some(Slot::Failed(_))) {
             return SiteIcon::Failed;
         }
         match image {
@@ -392,14 +476,18 @@ impl MdStore {
         }
     }
 
-    fn get(&self, source: Source, max_pt: f32) -> Option<Image> {
+    /// Cross-origin `/favicon.ico` fetches fail CORS in browser builds; show letter tiles at once.
+    #[cfg(target_arch = "wasm32")]
+    pub fn site_icon(&self, _host: &str) -> SiteIcon { SiteIcon::Failed }
+
+    fn get(&self, source: SourceRef<'_>, max_pt: f32) -> Option<Image> {
         #[cfg(target_arch = "wasm32")]
         if self.is_hidden() { return None; }
         self.land();
         let now = self.clock.next_tick();
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
         let display = self.display_retention();
-        let held = match self.slots.borrow_mut().get_mut(&source) {
+        let held = match self.slots.borrow_mut().get_mut(&source as &dyn SourceKey) {
             Some(Slot::Decoding { image, thumb, last_used, last_frame, .. }) if thumb.supports(display) => {
                 *last_used = now;
                 *last_frame = cur_frame;
@@ -413,30 +501,38 @@ impl MdStore {
             let scale = display_scale();
             let eff_pt = md_effective_pt(size, max_pt);
             let cache = self.cache()?;
-            let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display);
-            self.slots.borrow_mut().insert(source.clone(), Slot::Decoding { image: image.clone(), bytes, size, thumb, last_used: now, last_frame: cur_frame, live });
-            self.trim_with_global(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, Some(&source), GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, true, PeerScope::ParkedThenActive, false);
+            let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(source), size, eff_pt, scale, display);
+            self.slots.borrow_mut().insert(source.to_source(), Slot::Decoding { image: image.clone(), bytes, size, thumb, last_used: now, last_frame: cur_frame, live });
+            self.trim_with_global(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, Some(source), GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, true, PeerScope::ParkedThenActive, false);
             return Some(image);
         }
         let scale = display_scale();
-        match self.enqueue(source.clone(), max_pt, scale, display) {
+        let owned = source.to_source();
+        match self.enqueue(owned.clone(), max_pt, scale, display) {
             Enqueue::Unready => {}
-            Enqueue::Queued => { self.slots.borrow_mut().insert(source, Slot::Fetching); }
-            Enqueue::Failed => { self.slots.borrow_mut().insert(source, Slot::Failed("Image reader stopped".into())); }
+            Enqueue::Queued => { self.slots.borrow_mut().insert(owned, Slot::Fetching); }
+            Enqueue::Failed => { self.slots.borrow_mut().insert(owned, Slot::Failed("Image reader stopped".into())); }
         }
         None
     }
 
+    fn take_fetched(&self) -> Vec<FetchedEntry> {
+        let mut queue = self.fetched.lock().unwrap_or_else(|e| e.into_inner());
+        let items = std::mem::take(&mut *queue);
+        self.has_fetched.store(false, Ordering::Relaxed);
+        items
+    }
+
     /// Drains finished reader entries into `slots` without running LRU eviction.
     fn land_no_trim(&self) -> Option<Source> {
+        if !self.has_fetched.load(Ordering::Acquire) { return None; }
         #[cfg(target_arch = "wasm32")]
         if self.is_hidden() {
-            let dropped = std::mem::take(&mut *self.fetched.lock().unwrap_or_else(|e| e.into_inner()));
-            drop(dropped);
+            drop(self.take_fetched());
             return None;
         }
         let mut slots = self.slots.try_borrow_mut().ok()?;
-        let fetched = std::mem::take(&mut *self.fetched.lock().unwrap_or_else(|e| e.into_inner()));
+        let fetched = self.take_fetched();
         if fetched.is_empty() { return None; }
         let now = self.clock.next_tick();
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
@@ -455,7 +551,7 @@ impl MdStore {
     /// Takes what the readers fetched: each picture already decoding.
     fn land(&self) {
         let Some(last) = self.land_no_trim() else { return };
-        self.trim_with_global(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, Some(&last), GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, true, PeerScope::ParkedThenActive, false);
+        self.trim_with_global(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, Some(last.as_key()), GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_BYTES_BUDGET, true, PeerScope::ParkedThenActive, false);
     }
 
     fn cache(&self) -> Option<Arc<ImageCache>> {
@@ -511,7 +607,7 @@ impl MdStore {
         }
         p.1 += 1;
         drop(p);
-        let (fetched, landed, version) = (self.fetched.clone(), self.landed.clone(), self.version.clone());
+        let (fetched, has_fetched, landed, version) = (self.fetched.clone(), self.has_fetched.clone(), self.landed.clone(), self.version.clone());
         #[cfg(target_arch = "wasm32")]
         let worker_vis = self.worker_visibility.clone();
         let pool_w = pool.clone();
@@ -542,10 +638,14 @@ impl MdStore {
                     let bytes: Arc<[u8]> = bytes.into();
                     let size = dimensions(&bytes);
                     let eff_pt = md_effective_pt(size, max_pt);
-                    let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(&source), size, eff_pt, scale, display);
+                    let (image, thumb) = decode_thumb(&cache, &bytes, source_mime(source.as_key()), size, eff_pt, scale, display);
                     Landed { image, bytes, size, thumb }
                 });
-                fetched.lock().unwrap_or_else(|e| e.into_inner()).push((source, read));
+                {
+                    let mut queue = fetched.lock().unwrap_or_else(|e| e.into_inner());
+                    queue.push((source, read));
+                    has_fetched.store(true, Ordering::Release);
+                }
                 notify_landed(&version, &landed, Some(&waker));
             }
         })
@@ -566,62 +666,90 @@ impl MdStore {
     }
 }
 
-/// What image `src` reads: a public web URL as is; a verified local path (or `file:` URL)
-/// through the server, in its own directory when absolute, else in the session's. Refuses raw
-/// UNC/device paths and non-public web URLs before enqueuing any zero-click fetch.
-fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
-    let raw = src.trim();
-    if raw.is_empty() || browser_policy::is_raw_unc_href(raw) {
-        return None;
+fn decode_path(s: &str) -> Option<Cow<'_, str>> {
+    if !s.contains('%') {
+        return (!s.chars().any(char::is_control) && !s.starts_with("//")).then_some(Cow::Borrowed(s));
     }
-    // Keep artifact view routes intact. An empty server URL matches only relative routes.
-    let artifact = browser_policy::preview::artifact_link(raw, "")
-        .or_else(|| browser_policy::preview::artifact_address(raw).map(|_| raw.to_owned()));
-    if let Some(path) = artifact {
-        return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });
-    }
-    // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
-    if let Some(path) = percent_decode_path(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {
-        return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });
-    }
-    let value = raw.replace(['\\'], "/").replace("%5C", "/").replace("%5c", "/");
-    let lower = value.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        return browser_policy::is_public_http_url(raw).then(|| Source::Web(raw.to_owned()));
-    }
-    if value.is_empty() || value.starts_with("//") || value.chars().any(char::is_control) {
-        return None;
-    }
-    let path = match lower.strip_prefix("file://") {
-        Some(_) => {
-            let rest = &value[7..];
-            let (host, path) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
-            if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
-                return None;
-            }
-            let path = format!("/{path}");
-            // `file:///C:/x` names a drive.
-            if path.len() > 3 && path.as_bytes()[2] == b':' { path[1..].to_owned() } else { path }
-        }
-        None => value,
-    };
-    let path = percent_decode_path(&path)?;
-    if browser_policy::is_raw_unc_href(&path) || browser_policy::is_unc_or_device_path(&path) {
+    percent_decode_path(s).map(Cow::Owned)
+}
+
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.as_bytes().get(..prefix.len()).filter(|h| h.eq_ignore_ascii_case(prefix.as_bytes())).and_then(|_| s.get(prefix.len()..))
+}
+
+fn is_http_prefix(s: &str) -> bool { strip_prefix_ascii_ci(s, "http://").is_some() || strip_prefix_ascii_ci(s, "https://").is_some() }
+
+fn unwrap_file_url(value: &str) -> Option<&str> {
+    let Some(rest) = strip_prefix_ascii_ci(value, "file://") else { return Some(value) };
+    let (host, slash_path) = rest.find('/').map_or((rest, "/"), |i| rest.split_at(i));
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") { return None; }
+    // `file:///C:/x` names a drive.
+    Some(if slash_path.len() > 3 && slash_path.as_bytes()[2] == b':' { &slash_path[1..] } else { slash_path })
+}
+
+fn local_image_source<'a>(directory: Option<&'a str>, path: &'a str) -> Option<SourceCow<'a>> {
+    if browser_policy::is_raw_unc_href(path) || browser_policy::is_unc_or_device_path(path) {
         return None;
     }
     let drive = path.len() > 2 && path.as_bytes()[1] == b':' && path.as_bytes()[0].is_ascii_alphabetic() && matches!(path.as_bytes()[2], b'/' | b'\\');
     if !drive && path.split_once(':').is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))) {
         return None;
     }
-    if !has_image_suffix(&path) {
+    if !has_image_suffix(path) {
         return None;
     }
     if drive || path.starts_with('/') {
         let (dir, name) = path.rsplit_once('/')?;
-        let dir = if dir.is_empty() || dir.ends_with(':') { format!("{dir}/") } else { dir.to_owned() };
-        return Some(Source::File { directory: dir, path: name.to_owned() });
+        let dir = if dir.is_empty() || dir.ends_with(':') { &path[..dir.len() + 1] } else { dir };
+        return Some(SourceCow::File { directory: Cow::Borrowed(dir), path: Cow::Borrowed(name) });
     }
-    Some(Source::File { directory: directory?.to_owned(), path })
+    Some(SourceCow::File { directory: Cow::Borrowed(directory?), path: Cow::Borrowed(path) })
+}
+
+/// What image `src` reads: a public web URL as is; a verified local path (or `file:` URL)
+/// through the server, in its own directory when absolute, else in the session's. Refuses raw
+/// UNC/device paths and non-public web URLs before enqueuing any zero-click fetch.
+fn image_source<'a>(directory: Option<&'a str>, src: &'a str) -> Option<SourceCow<'a>> {
+    let raw = src.trim();
+    if raw.is_empty() || browser_policy::is_raw_unc_href(raw) {
+        return None;
+    }
+    // Keep artifact view routes intact. An empty server URL matches only relative routes.
+    let artifact = browser_policy::preview::artifact_link(raw, "")
+        .map(Cow::Owned)
+        .or_else(|| browser_policy::preview::artifact_address(raw).map(|_| Cow::Borrowed(raw)));
+    if let Some(path) = artifact {
+        return if has_image_suffix(&path) { Some(SourceCow::File { directory: Cow::Borrowed(""), path }) } else { None };
+    }
+    // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
+    if !is_http_prefix(raw)
+        && let Some(decoded) = decode_path(raw)
+        && let Some(has_backslash) = opencode_kit::machine_path::parse(&decoded).map(|mp| mp.path.contains('\\'))
+    {
+        let path = if has_backslash { Cow::Owned(opencode_kit::machine_path::canonical(&decoded)?) } else { decoded };
+        return if has_image_suffix(&path) { Some(SourceCow::File { directory: Cow::Borrowed(""), path }) } else { None };
+    }
+    let value = if raw.contains(['\\', '%']) && (raw.contains('\\') || raw.contains("%5C") || raw.contains("%5c")) {
+        Cow::Owned(raw.replace('\\', "/").replace("%5C", "/").replace("%5c", "/"))
+    } else {
+        Cow::Borrowed(raw)
+    };
+    if is_http_prefix(&value) {
+        return browser_policy::is_public_http_url(raw).then_some(SourceCow::Web(Cow::Borrowed(raw)));
+    }
+    if value.is_empty() || value.starts_with("//") || value.chars().any(char::is_control) {
+        return None;
+    }
+    match value {
+        Cow::Borrowed(v) => match decode_path(unwrap_file_url(v)?)? {
+            Cow::Borrowed(p) => local_image_source(directory, p),
+            Cow::Owned(p) => local_image_source(directory, &p).map(SourceCow::into_owned),
+        },
+        Cow::Owned(v) => {
+            let p = decode_path(unwrap_file_url(&v)?)?;
+            local_image_source(directory, &p).map(SourceCow::into_owned)
+        }
+    }
 }
 
 /// What a reply's markdown needs to show pictures: the store and the session's directory.

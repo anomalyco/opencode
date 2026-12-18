@@ -787,8 +787,6 @@
   "settings.about.notices.openMono": "A fonte para código e terminal. Ela é baseada na Iosevka.",
   "settings.appearance.theme.clear": "Limpar filtro",
   "settings.appearance.theme.search": "Pesquisar temas",
-  "settings.experimental.row.modelPresets.description": "Alterne entre modelo, nível de esforço e velocidade em um único menu de favoritos, agrupados por provedor de pagamento",
-  "settings.experimental.row.modelPresets.title": "Modelos favoritos",
   "settings.experimental.row.modelRoles.description": "Atribua modelos específicos a subagentes e tarefas em segundo plano em uma página dedicada a funções",
   "settings.experimental.row.modelRoles.title": "Funções do modelo",
   "settings.experimental.row.newCodeModeTimeline.description": "Exiba os scripts do Code Mode como linhas nativas na linha do tempo quando a nova linha do tempo estiver ativada",

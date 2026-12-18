@@ -5,15 +5,17 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::effort_label;
+use opencode_ui::palette::Pal;
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
-use super::{ROW_TEXT, SMALL, keys_label, maker_icon, mod_label, promo_pill, speed_mark};
-use crate::palette::Pal;
+use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
 use crate::pickers::presets::actions::{choose_row, toggle_favorite_row};
 use crate::pickers::presets::reorder::{self, Placement, ROW_H};
 use crate::pickers::presets::state::{Row, RowKind};
-use crate::pickers::presets::{Offer, STAR, STAR_FILLED, Speed, bolts_of};
+use crate::pickers::presets::{
+    Offer, STAR, STAR_FILLED, Speed, bolts_of, dated_offer_label, short_offer_label,
+};
 use crate::pickers::{PickerHost, Pickers};
 
 const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnum\"");
@@ -24,7 +26,6 @@ struct PresetRowData<'a> {
     host: Option<&'a str>,
     is_active: bool,
     is_cur: bool,
-    show_effort: bool,
     drag: Option<(usize, Placement)>,
     offered: &'a [Speed],
     offer: Option<&'a Offer>,
@@ -38,7 +39,7 @@ fn preset_row_hash(
     d: &PresetRowData<'_>,
     query: &str,
 ) -> (Option<Range<usize>>, u64) {
-    let mark = name_match_range(&d.r.model.name, query);
+    let mark = name_match_range(offer_name(&d.r.model.name, d.offer), query);
     let kind_tag = match d.r.kind {
         RowKind::Preset(i) => (1u8, i),
         RowKind::Model => (0u8, 0),
@@ -62,10 +63,9 @@ fn preset_row_hash(
         &d.r.preset,
         d.number,
         d.host,
-        crate::style::hover_none(),
+        opencode_ui::style::hover_none(),
         d.is_active,
         d.is_cur,
-        d.show_effort,
     )
         .hash(&mut h);
     d.drag
@@ -110,48 +110,45 @@ fn preset_row_inner(
     hooks: &PresetRowHooks<'_>,
 ) -> El {
     let is_preset = matches!(d.r.kind, RowKind::Preset(_));
-    let name_el = matched_name(p, &d.r.model.name, mark);
-    // Beside who serves it, the name keeps its own width and the host takes the room left, so the
-    // host shortens first (`preset-menu.css`: the name's `flex-grow: 0`, the host's `flex: 1 1 0`).
-    // Not `.grow(0.0)`: Rune's grow is `flex: g 1 0`, whose zero basis left the name no width.
+    let name_el = matched_name(p, offer_name(&d.r.model.name, d.offer), mark);
+    // Keep the effort and speed beside the name, as in the composer. The provider gets
+    // only the space left after these and the fixed-width action slot (preset-menu.css).
     let mut name_group = row()
         .key("preset-name")
         .gap(6.0)
         .center_y()
+        .grow(1.0)
         .min_w(0.0)
         .shrink()
         .child(name_el);
-    if d.host.is_none() {
-        name_group = name_group.grow(1.0);
-    }
-    if d.show_effort && let Some(variant) = d.r.preset.variant.as_deref() {
+    if let Some(variant) = d.r.preset.variant.as_deref() {
         let eff = effort_label(variant);
         name_group = name_group.child(text(eff).font(ROW_TEXT).color(super::effort_ink(p)));
     }
     if let Some(sp) = d.r.preset.speed.as_deref() {
         name_group = name_group.child(speed_mark(p, sp, d.offered));
     }
-    if let Some(offer) = d.offer {
-        name_group = name_group.child(promo_pill(p, offer));
+    if let Some(host) = d.host {
+        // Keep short providers at their natural width so the discount follows immediately.
+        // When space runs out, fade the provider (including its separator) before the name.
+        name_group = name_group.child(
+            text(format!("·  {host}"))
+                .key("preset-host")
+                .font(ROW_TEXT)
+                .color(p.faint)
+                .truncate_fade()
+                .shrink_by(1000.0)
+                .help_when_truncated(host)
+                .help_above(),
+        );
     }
-
-    let host_el = d.host.map(|h| {
-        row()
-            .key("preset-host")
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .justify_end()
-            .center_y()
-            .child(
-                text(h.to_owned())
-                    .font(SMALL)
-                    .color(p.faint)
-                    .truncate_fade()
-                    .shrink()
-                    .min_w(0.0),
-            )
-    });
+    if let Some(offer) = d.offer {
+        let mut tag = offer_tag(p, short_offer_label(offer));
+        if let Some(date) = dated_offer_label(offer) {
+            tag = tag.help(date).help_above();
+        }
+        name_group = name_group.child(tag);
+    }
 
     let fav_label = if is_preset {
         opencode_i18n::t!("model.presets.unfavorite")
@@ -196,7 +193,7 @@ fn preset_row_inner(
             );
         }
         actions = actions.child(star_btn);
-        if !crate::style::hover_none() && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
+        if !opencode_ui::style::hover_none() && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
             actions = actions.group_opacity(0.0, 1.0);
         }
     }
@@ -216,7 +213,6 @@ fn preset_row_inner(
         })
         .child(maker_icon(p, pk, d.r.model))
         .child(name_group)
-        .children(host_el)
         .child(actions);
     if !d.is_active && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
         line = if d.drag.is_some() {
@@ -268,7 +264,6 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     is_active: bool,
     is_cur: bool,
     query: &str,
-    show_effort: bool,
     drag: Option<(usize, Placement)>,
     offered: &[Speed],
     offer: Option<&Offer>,
@@ -279,7 +274,6 @@ pub(super) fn memo_preset_row<S: PickerHost>(
         host,
         is_active,
         is_cur,
-        show_effort,
         drag,
         offered,
         offer,
@@ -342,21 +336,15 @@ fn name_match_range(name: &str, query: &str) -> Option<Range<usize>> {
 }
 
 fn matched_name(p: &Pal, name: &str, mark: Option<Range<usize>>) -> El {
-    if let Some(r) = mark {
-        return rich(
-            name.to_owned(),
-            vec![Span::new(r.start, r.end).weight(530.0)],
-        )
+    let label = if let Some(r) = mark {
+        rich(name.to_owned(), vec![Span::new(r.start, r.end).weight(530.0)])
+    } else {
+        text(name.to_owned())
+    };
+    label
         .font(ROW_TEXT)
         .color(p.text)
         .truncate_fade()
-        .shrink()
-        .min_w(0.0);
-    }
-    text(name.to_owned())
-        .font(ROW_TEXT)
-        .color(p.text)
-        .truncate_fade()
-        .shrink()
-        .min_w(0.0)
+        .help_when_truncated(name)
+        .help_above()
 }

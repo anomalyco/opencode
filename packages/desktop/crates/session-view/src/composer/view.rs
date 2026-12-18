@@ -182,6 +182,9 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .pt(16.0)
         .pb(8.0)
         .color(p.text)
+        // Break inside overlong tokens (`overflow-wrap: anywhere`, matching `dock/question/shared.rs`)
+        // so unbroken words don't clip past the vertical-only scroller and hide the caret.
+        .wrap_anywhere()
         .w_full()
         .min_h(spec.min_editor_h)
         // Official Desktop snaps composer line-wrap height in

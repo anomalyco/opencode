@@ -36,14 +36,16 @@ pub enum Limit {
 
 /// The limit a step's error is, and when it resets (epoch ms), if known.
 pub fn limit(a: &Assistant) -> Option<(Limit, Option<i64>)> {
-    let e = a.failure()?;
+    limit_for(a.failure()?, a.completed.unwrap_or(a.created))
+}
+
+fn limit_for(e: &StepError, base: i64) -> Option<(Limit, Option<i64>)> {
     Some(match e.kind.as_str() {
         "provider.free-limit" | "provider.go-limit" => {
             // OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is no reset time.
             if e.kind == "provider.free-limit" {
                 return Some((Limit::Free, None));
             }
-            let base = a.completed.unwrap_or(a.created);
             let at = e.retry_after_ms.filter(|d| (0..=MAX_RETRY_AFTER_MS).contains(d)).filter(|_| base > 0).map(|d| base + d);
             (Limit::Go, at)
         }
@@ -249,8 +251,7 @@ fn go_balance_meta(body: Option<&str>) -> Option<GoAccessMeta> {
 /// OpenCode Go refusing for its subscription's standing when Console offers a step, or an empty
 /// balance (402) (`goAccess`, `packages/session-ui/src/timeline/go-access.ts:12-43`). Anything
 /// else stays a plain error.
-fn go_access_meta(a: &Assistant) -> Option<GoAccessMeta> {
-    let e = a.failure()?;
+fn go_access_meta(e: &StepError) -> Option<GoAccessMeta> {
     if e.kind == "provider.go-limit" {
         return None;
     }
@@ -389,9 +390,14 @@ fn status_line<S: TimelineHost>(p: &Pal, words: String, actions: Vec<InlineActio
 
 /// The turn's error row: a limit or Go access notice, or the warning mark and the error.
 pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
-    if let Some((kind, at)) = limit(a) {
+    step_error(s, p, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created))
+}
+
+/// Renders a turn error from an assistant step or a failed `idle` message.
+pub fn step_error<S: TimelineHost>(s: &S, p: &Pal, failure: Option<&StepError>, fallback: &str, base_ms: i64) -> El {
+    if let Some(e) = failure && let Some((kind, at)) = limit_for(e, base_ms) {
         if kind == Limit::Go {
-            let meta = go_limit_meta(a.failure().and_then(|f| f.body.as_deref()));
+            let meta = go_limit_meta(e.body.as_deref());
             let words = match meta.window {
                 Some(window) => {
                     let product = go_product_name(meta.product);
@@ -433,8 +439,9 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
             .map(|label| InlineAction::SwitchModel(label.to_owned()));
         return status_line::<S>(p, words, action.into_iter().collect());
     }
-    if a.failure().is_some_and(|f| f.kind == "provider.go-access" || f.status == Some(402))
-        && let Some(meta) = go_access_meta(a)
+    if let Some(e) = failure
+        && (e.kind == "provider.go-access" || e.status == Some(402))
+        && let Some(meta) = go_access_meta(e)
     {
         let words = go_access_line(&meta);
         let action = meta.action.map(|(kind, url)| InlineAction::External {
@@ -443,7 +450,7 @@ pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
         });
         return status_line::<S>(p, words, action.into_iter().collect());
     }
-    let message = unwrap_error(a.failure().map_or(a.error().unwrap_or(""), |f| f.message.as_str()));
+    let message = unwrap_error(failure.map_or(fallback, |f| f.message.as_str()));
     row().key("error").w_full().gap(8.0).role("alert").label(message.clone()).child(mark(p)).child(titled(p, &message))
 }
 
@@ -588,7 +595,7 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
                 crate::disclosure::collapse_in_row::<S>(key.clone(), false, row_key.to_owned(), hold, 0.0),
             )
         }
-        NoticeKind::Idle => col(),
+        NoticeKind::Idle(_) => col(),
         NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) => {
             if s.timeline_tiles() {
                 crate::activity::notice_glyph::tile(s, p, session_of(s), n, row_key)

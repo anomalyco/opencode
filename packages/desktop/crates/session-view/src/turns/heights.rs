@@ -24,7 +24,7 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
         let flat = script_diffs && !flatten_cm;
         s.with_transcript(session, |t| {
             let proj = crate::timeline::rows(s, t);
-            let row = (0..proj.len()).rev().filter_map(|i| proj.get(i)).find(|r| r.key == group_key)?;
+            let row = proj.rfind_key(group_key)?;
             let crate::timeline::RowContent::Turn { start, end, detail: turn_row, .. } = &row.content else {
                 return None;
             };

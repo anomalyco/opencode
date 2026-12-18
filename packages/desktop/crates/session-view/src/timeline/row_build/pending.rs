@@ -175,7 +175,13 @@ impl RowSpec {
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
-        if let Some(w) = cache && !ctx.assistive && !pf.flags[2] && !pf.flags[3] && !needs_vp {
+        if let Some(w) = cache
+            && !ctx.assistive
+            && !pf.flags[2]
+            && !pf.flags[3]
+            && !needs_vp
+            && !scan.needs_block_width()
+        {
             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, message + 1, has_math, false, None, Box::new([]));
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {

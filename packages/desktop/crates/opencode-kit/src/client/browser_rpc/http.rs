@@ -28,6 +28,8 @@ mod abort;
 mod errors;
 mod inputs;
 
+#[cfg(not(target_arch = "wasm32"))]
+use abort::AgentKey;
 pub use abort::AbortHandle;
 pub use errors::{classify_attach_error, classify_error};
 
@@ -79,6 +81,7 @@ impl Server {
         Ok(val.get_mut("output").map_or(Value::Null, Value::take))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn abortable_rpc_post_encoded(
         &self,
         method: &str,
@@ -87,14 +90,16 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<(String, Vec<u8>), RpcCallError> {
-        let (status, body) = self.abortable_post_limited(&path, payload, abort, timeout, ok_limit)?;
+        let (status, body) = self.abortable_post_limited(&path, payload, abort, timeout, ok_limit, reuse)?;
         if status >= 300 {
             return Err(classify_error(method, &path, status, &body));
         }
         Ok((path, body))
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn abortable_rpc_post<I: Serialize + ?Sized>(
         &self,
@@ -104,11 +109,13 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<(String, Vec<u8>), RpcCallError> {
         let (path, payload) = Self::encode_rpc_input(method, location, input)?;
-        self.abortable_rpc_post_encoded(method, path, &payload, abort, timeout, ok_limit)
+        self.abortable_rpc_post_encoded(method, path, &payload, abort, timeout, ok_limit, reuse)
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     fn abortable_rpc_call<I: Serialize + ?Sized>(
         &self,
@@ -118,8 +125,9 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<Value, RpcCallError> {
-        let (path, body) = self.abortable_rpc_post(method, location, input, abort, timeout, ok_limit)?;
+        let (path, body) = self.abortable_rpc_post(method, location, input, abort, timeout, ok_limit, reuse)?;
         Self::decode_rpc_output(method, &path, 200, &body)
     }
 
@@ -201,7 +209,7 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<Command, RpcCallError> {
         let input = CommandInput { session_id, connection_id, request_id };
-        let out = self.abortable_rpc_call("command", location, &input, abort, Some(SHORT_TIMEOUT), 10 << 20)?;
+        let out = self.abortable_rpc_call("command", location, &input, abort, Some(SHORT_TIMEOUT), 10 << 20, false)?;
         let cmd: Command = serde_json::from_value(out)
             .map_err(|e| RpcCallError::invalid_input(format!("Could not decode browser command: {e}")))?;
         WireFile::validate_batch(&cmd.files).map_err(RpcCallError::invalid_input)?;
@@ -239,7 +247,7 @@ impl Server {
             other => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, other.to_string()),
         })?;
         let (status, body) = self
-            .abortable_post_limited(&path, &payload, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT)
+            .abortable_post_limited(&path, &payload, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT, false)
             .map_err(|e| classify_ticket_error(&e.to_string(), None))?;
         if status >= 300 {
             let err = classify_error("tunnel.ticket", &path, status, &body);
@@ -302,7 +310,7 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<String, RpcCallError> {
         let input = TunnelOpenInput { session_id, connection_id, target };
-        let out = self.abortable_rpc_call("tunnel.open", location, &input, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT)?;
+        let out = self.abortable_rpc_call("tunnel.open", location, &input, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT, true)?;
         out.as_str().map(str::to_owned).ok_or_else(|| RpcCallError::internal("tunnel.open did not return a tunnel ID"))
     }
 
@@ -330,7 +338,7 @@ impl Server {
             data: base64::engine::general_purpose::STANDARD.encode(data),
             end: end.then_some(true),
         };
-        self.abortable_rpc_post("tunnel.write", location, &input, abort, Some(SHORT_TIMEOUT), 64 << 10).map(|_| ())
+        self.abortable_rpc_post("tunnel.write", location, &input, abort, Some(SHORT_TIMEOUT), 64 << 10, true).map(|_| ())
     }
 
     /// Closes a server tunnel (`experimental.browser/tunnel.close`, 5 s timeout).
@@ -356,7 +364,7 @@ impl Server {
         abort: &AbortHandle,
     ) -> Result<TunnelRead, RpcCallError> {
         let input = TunnelIdInput { session_id, connection_id, tunnel_id };
-        let out = self.abortable_rpc_call("tunnel.read", location, &input, abort, None, DEFAULT_RPC_LIMIT)?;
+        let out = self.abortable_rpc_call("tunnel.read", location, &input, abort, None, DEFAULT_RPC_LIMIT, true)?;
         let data_b64 = out.get("data").and_then(Value::as_str).unwrap_or("");
         let eof = out.get("eof").and_then(Value::as_bool).unwrap_or(false);
         let data = base64::engine::general_purpose::STANDARD
@@ -378,7 +386,7 @@ impl Server {
         let Ok((path, payload)) = Self::encode_rpc_input("attach", location, &input) else {
             return AttachOutcome::Closed;
         };
-        match self.abortable_post_limited(&path, &payload, abort, None, DEFAULT_RPC_LIMIT) {
+        match self.abortable_post_limited(&path, &payload, abort, None, DEFAULT_RPC_LIMIT, false) {
             Ok((status, body)) if status < 300 => {
                 let output = crate::json::from_slice::<Value>(&body)
                     .ok()
@@ -405,37 +413,40 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        reuse: bool,
     ) -> Result<(u16, Vec<u8>), RpcCallError> {
         use std::io::Read as _;
-        if abort.is_aborted() {
-            return Err(RpcCallError::aborted());
-        }
         let is_loopback = http::loopback(&self.base);
-        let mut config_builder = net_trust::agent_config_for(&self.base)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_idle_connections(0)
-            .timeout_connect(Some(CONNECT_TIMEOUT));
-        if !is_loopback {
-            config_builder = config_builder.timeout_resolve(Some(CONNECT_TIMEOUT));
-        }
-        if let Some(t) = timeout {
-            config_builder = config_builder.timeout_global(Some(t));
-        }
-        let config = if is_loopback {
-            config_builder.proxy(None).build()
-        } else {
-            config_builder.build()
-        };
-        let agent: ureq::Agent = net_trust::build_agent(config);
-        if !abort.register_agent(&agent) {
-            agent.shutdown();
+        let is_http = self.base.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"));
+        let key = AgentKey { is_loopback, is_http, reuse };
+        let Some(agent) = abort.acquire_agent(key, || {
+            let max_idle = usize::from(reuse);
+            let mut config_builder = net_trust::agent_config_for(&self.base)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .max_idle_connections(max_idle)
+                .max_idle_connections_per_host(max_idle)
+                .max_idle_age(http::WRITE_IDLE_REUSE)
+                .timeout_connect(Some(CONNECT_TIMEOUT));
+            if !is_loopback {
+                config_builder = config_builder.timeout_resolve(Some(CONNECT_TIMEOUT));
+            }
+            let config = if is_loopback {
+                config_builder.proxy(None).build()
+            } else {
+                config_builder.build()
+            };
+            net_trust::build_agent(config)
+        }) else {
             return Err(RpcCallError::aborted());
-        }
+        };
         let url = format!("{}{path}", self.base);
         let mut req = agent.post(url).header("Content-Type", "application/json");
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
+        }
+        if let Some(t) = timeout {
+            req = req.config().timeout_global(Some(t)).build();
         }
         let outcome = (|| {
             let mut resp = match req.send(payload) {
@@ -464,7 +475,9 @@ impl Server {
             }
             Ok((status, body))
         })();
-        abort.clear_agent();
+        if !reuse {
+            abort.clear_agent();
+        }
         outcome
     }
 
@@ -476,6 +489,7 @@ impl Server {
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
+        _reuse: bool,
     ) -> Result<(u16, Vec<u8>), RpcCallError> {
         if abort.is_aborted() {
             return Err(RpcCallError::aborted());

@@ -160,7 +160,7 @@ async fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
     if !is_json_content_type(content_type) {
         return Err(false);
     }
-    let mut body = resp.body_mut().with_config().limit(MAX_REDEEM_BYTES).read_to_string().map_err(|_| false)?;
+    let mut body = net_trust::read_body_string_limited(resp.body_mut(), MAX_REDEEM_BYTES).map_err(|_| false)?;
     let parsed = serde_json::from_str::<TokenResponse>(&body)
         .ok()
         .and_then(|r| r.token)

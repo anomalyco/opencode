@@ -471,7 +471,7 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
         let last = t
             .messages
             .iter()
-            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle)))?;
+            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))?;
         let Message::Assistant(a) = last else { return None };
         let failure = a.failure()?;
         let completed = a.completed.get()?;
@@ -494,7 +494,7 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
                 body: err.body.as_deref(),
             },
         );
-        changed |= crate::rewind::take_back::recall_recent_limit(s, &session_id);
+        changed |= crate::rewind::limit_recall::recall_recent_limit(s, &session_id);
     }
     changed
 }

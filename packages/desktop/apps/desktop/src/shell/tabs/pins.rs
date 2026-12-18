@@ -199,10 +199,12 @@ impl PinsDoc {
     }
 
     pub fn is_pinned(&self, r: &PinRef) -> bool {
-        self.items.iter().any(|item| match item {
-            PinItem::Session(s) => s == r,
-            PinItem::Group(g) => g.sessions.contains(r),
-        })
+        self.is_pinned_on(&r.server, &r.session_id)
+    }
+
+    /// Borrowed equivalent of [`Self::is_pinned`] matching `PinRef`'s `(server, session_id)` equality.
+    pub fn is_pinned_on(&self, server: &ServerKey, id: &str) -> bool {
+        self.refs().any(|s| s.server == *server && s.session_id == id)
     }
 
     /// Every pinned session in the pins' order, a group's among them (`pins.ts` `pinnedRefs`).
@@ -470,11 +472,7 @@ pub fn is_current(s: &App, r: &PinRef) -> bool {
 }
 
 pub fn holds(s: &App, tab: &Tab) -> bool {
-    if tab.is_draft() {
-        return false;
-    }
-    let r = PinRef::new(tab.server.clone(), tab.id.clone());
-    state(s).doc.is_pinned(&r)
+    !tab.is_draft() && state(s).doc.is_pinned_on(&tab.server, &tab.id)
 }
 
 /// Sessions shown for a group: all when open, or only the active session while collapsed.
@@ -494,14 +492,14 @@ pub fn visible_items(s: &App) -> Vec<PinItem> {
     let mut out = Vec::new();
     for item in &doc.items {
         match item {
-            PinItem::Session(r) if !crate::servers::registry::is_hidden(s, &r.server) => {
+            PinItem::Session(r) if !crate::servers::registry::is_hidden(s, &r.server) && !crate::plugin_host::services::session::owners::is_hidden(s, &r.session_id) => {
                 out.push(PinItem::Session(r.clone()));
             }
             PinItem::Group(g) => {
                 let sessions: Vec<PinRef> = g
                     .sessions
                     .iter()
-                    .filter(|r| !crate::servers::registry::is_hidden(s, &r.server))
+                    .filter(|r| !crate::servers::registry::is_hidden(s, &r.server) && !crate::plugin_host::services::session::owners::is_hidden(s, &r.session_id))
                     .cloned()
                     .collect();
                 if !sessions.is_empty() {
@@ -623,7 +621,7 @@ pub fn menu_lines(s: &App, server: &ServerKey, session_id: &str) -> Vec<Line> {
     if current_group.is_some() {
         sub = sub.separator().item(Item::new("pin:group-out", t!("tabs.groups.removeFromGroup")));
     }
-    // Navigation groups sessions in `navigation.groups`, not in pin folders (`pinned-area.tsx:629`).
+    // Navigation doesn't group sessions in pin folders (`pinned-area.tsx:629`).
     let _ = sub;
     vec![Line::Extra(pin_item)]
 }
@@ -632,16 +630,10 @@ fn reveal_pin(s: &App, r: &PinRef, tx: &mut Tx) {
     if crate::servers::registry::is_hidden(s, &r.server) {
         return;
     }
-    use crate::tabs::actions::NavSurface;
-    let scope = match s.nav_surface() {
-        NavSurface::Tabs
-            if s.settings.new_navigation.tab_position
-                == opencode_feature_settings::new_navigation::TabPosition::Side =>
-        {
-            "nav-tabs-scroll"
-        }
-        _ => return,
-    };
+    if !crate::tabs::sections::on(s) {
+        return;
+    }
+    let scope = crate::tabs::sections::SCROLL_KEY;
     if let Some(g) = state(s).doc.group_of(r) {
         tx.scroll_into_view_in(scope, format!("pin-group-row-{}", g.id));
     }

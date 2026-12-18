@@ -167,6 +167,7 @@ fn prepare_tab_bar(
 fn tab_list_base(slug: &'static str) -> El {
     row()
         .key(format!("side-tab-list-{slug}"))
+        .role("tablist")
         .gap(8.0)
         .center_y()
 }
@@ -226,6 +227,7 @@ fn add_tab_button_face(p: &Pal, slug: &'static str, menu_open: bool) -> El {
         28.0,
         6.0,
     )
+    .has_popup(rune::HasPopup::Menu)
     .expanded(menu_open)
     .focus_inset(p)
     .fill(if menu_open {
@@ -284,6 +286,7 @@ fn assemble_tab_bar(
     strip: El,
     add_btn: El,
     compact: bool,
+    end_slots: Vec<El>,
     trailing: Option<El>,
 ) -> El {
     // Stationary edge-pinned gradient scrims over `p.bg_base` replace `ScrollFade::feather` so
@@ -342,6 +345,7 @@ fn assemble_tab_bar(
         .center_y()
         .window_drag()
         .child(strip)
+        .children(end_slots)
         .children(trailing)
 }
 
@@ -474,16 +478,19 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         None
     };
 
+    let end_slots = host.panel_end_slots(p, session_id, pane);
     assemble_tab_bar(
-        p, prep.slug, viewport, fades, strip, add_btn, compact, trailing,
+        p, prep.slug, viewport, fades, strip, add_btn, compact, end_slots, trailing,
     )
 }
 
 #[inline(never)]
-fn compact_grip_face(p: &Pal, entry: &ResolvedEntry, focused: bool) -> El {
+fn compact_grip_face(p: &Pal, entry: &ResolvedEntry, active: bool, focused: bool) -> El {
     let mut grip = el()
         .key(format!("side-compact-tab-{}", safe_id(&entry.key)))
         .role("tab")
+        .focus_selected(active)
+        .a11y_selected(active)
         .label(entry.tab.title.clone())
         .help(entry.tab.file.as_ref().unwrap_or(&entry.tab.title).clone())
         .size(22.0, 22.0)
@@ -514,7 +521,13 @@ fn compact_close_face(p: &Pal, key: &str) -> El {
 }
 
 #[inline(never)]
-fn compact_bar_frame(grip: Option<El>, close: Option<El>) -> El {
+fn compact_bar_frame(slug: &'static str, grip: Option<El>, close: Option<El>) -> El {
+    let tabs = grip.map(|g| {
+        row()
+            .key(format!("side-compact-tab-list-{slug}"))
+            .role("tablist")
+            .child(g)
+    });
     row()
         .w_full()
         .h(crate::width::COMPACT_SIDE_BAR_H)
@@ -522,7 +535,7 @@ fn compact_bar_frame(grip: Option<El>, close: Option<El>) -> El {
         .gap(2.0)
         .center()
         .window_drag()
-        .children(grip)
+        .children(tabs)
         .children(close)
 }
 
@@ -531,17 +544,20 @@ fn compact_bar_frame(grip: Option<El>, close: Option<El>) -> El {
 pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
     _host: &H,
     p: &Pal,
-    _pane: SessionPane,
+    pane: SessionPane,
     entries: &[&ResolvedEntry],
     pane_active: Option<&str>,
+    shown_new_id: Option<&str>,
     focused: bool,
 ) -> El {
-    let active = pane_active
+    let slug = pane_slug(pane);
+    let entry = pane_active
         .and_then(|k| entries.iter().find(|e| e.key == k).copied())
         .or_else(|| entries.first().copied());
-    let Some(entry) = active else {
-        return compact_bar_frame(None, None);
+    let Some(entry) = entry else {
+        return compact_bar_frame(slug, None, None);
     };
+    let active = shown_new_id.is_none() && pane_active == Some(entry.key.as_str());
     let (drag_key, drag_title, close_key, menu_key) = (
         entry.key.clone(),
         entry.tab.title.clone(),
@@ -549,7 +565,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         entry.key.clone(),
     );
     let draggable = !entry.tab.pinned && entry.tab.draggable;
-    let grip = compact_grip_face(p, entry, focused)
+    let grip = compact_grip_face(p, entry, active, focused)
         .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
             on_open_tab_menu(s, &menu_key, ev, tx)
         })
@@ -560,7 +576,7 @@ pub(super) fn compact_side_bar<H: PanelsHost + 'static>(
         compact_close_face(p, &entry.key)
             .on_press(move |s: &mut H, tx: &mut Tx| close_side_tab(s, &close_key, tx))
     });
-    compact_bar_frame(Some(grip), close)
+    compact_bar_frame(slug, Some(grip), close)
 }
 
 fn strip_icon_btn(

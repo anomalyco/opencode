@@ -1,18 +1,18 @@
 //! Viewport layout for preset rows, group headings, and search notices.
 
+use opencode_ui::palette::Pal;
+use opencode_ui::popover as pop;
 use rune::{El, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::rows::memo_preset_row;
 use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label, speed_icon};
-use crate::palette::Pal;
 use crate::pickers::presets::reorder::{EDGE, Placement, ROW_H as PRESET_ROW_H};
 use crate::pickers::presets::state::{Entry, Row, RowKind, row_offer};
 use crate::pickers::presets::{
     Offer, Preset, STAR, Speed, same_preset, speed_name, speed_query, tune,
 };
 use crate::pickers::{PickerHost, Pickers};
-use crate::popover as pop;
 
 const PRESET_BANNER_EST_H: f32 = 34.0;
 /// A space between two words of [`SMALL`] text laid out as separate elements.
@@ -41,7 +41,6 @@ struct RowRenderArgs<'a> {
     is_active: bool,
     is_cur: bool,
     highlight_q: &'a str,
-    show_effort: bool,
     drag: Option<(usize, Placement)>,
     offered: &'a [Speed],
     offer: Option<&'a Offer>,
@@ -143,7 +142,6 @@ fn list_section_inner(
                             Vec::new()
                         };
                         let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
-                        let show_effort = matches!(r.kind, RowKind::Preset(_)) || r.preset.variant.is_some() || is_cur;
                         body = body.child(render_row(RowRenderArgs {
                             row: r,
                             number: *number,
@@ -151,7 +149,6 @@ fn list_section_inner(
                             is_active,
                             is_cur,
                             highlight_q,
-                            show_effort,
                             drag,
                             offered: &offered,
                             offer: offer.as_ref(),
@@ -305,7 +302,7 @@ fn list_section_inner(
             rune::DragAutoScroll::new(EDGE, 360.0)
                 .on_pointer_drag(pk.preset_menu.drag.can_scroll()),
         );
-    crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
+    opencode_ui::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 
 pub(super) fn list_section<S: PickerHost>(
@@ -337,7 +334,6 @@ pub(super) fn list_section<S: PickerHost>(
                 a.is_active,
                 a.is_cur,
                 a.highlight_q,
-                a.show_effort,
                 a.drag,
                 a.offered,
                 a.offer,

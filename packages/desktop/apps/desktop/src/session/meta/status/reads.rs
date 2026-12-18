@@ -1,7 +1,9 @@
 //! The pending-request read machine behind [`super`]: which sessions' permissions and forms
 //! this connection has read, the response-gated background pacer, and retry backoff.
 
+use std::borrow::Borrow;
 use std::collections::hash_map::Entry;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Tx, WakeKey};
@@ -38,13 +40,66 @@ enum BgPacer {
     Pause { until: f64 },
 }
 
-pub(super) type ReadKey = (String, Option<String>);
+/// Owned composite key for [`RequestReads::sessions`] (`(session, directory)`), enabling
+/// zero-allocation borrowed lookup via `(&str, Option<&str>)`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ReadKey(pub(super) String, pub(super) Option<String>);
+
+trait ReadKeyRef {
+    fn parts(&self) -> (&str, Option<&str>);
+}
+
+impl ReadKeyRef for ReadKey {
+    #[inline]
+    fn parts(&self) -> (&str, Option<&str>) {
+        (self.0.as_str(), self.1.as_deref())
+    }
+}
+
+impl ReadKeyRef for (&str, Option<&str>) {
+    #[inline]
+    fn parts(&self) -> (&str, Option<&str>) {
+        (self.0, self.1)
+    }
+}
+
+impl Hash for ReadKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialEq for dyn ReadKeyRef + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn ReadKeyRef + '_ {}
+
+impl Hash for dyn ReadKeyRef + '_ {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn ReadKeyRef + 'a> for ReadKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn ReadKeyRef + 'a) {
+        self
+    }
+}
+
+#[inline]
+fn normalize_dir<'a>(session: &str, directory: Option<&'a str>) -> Option<&'a str> {
+    directory.filter(|d| session == "global" && !d.is_empty())
+}
 
 pub(super) fn read_key(session: &str, directory: Option<&str>) -> ReadKey {
-    let dir = (session == "global")
-        .then(|| directory.filter(|d| !d.is_empty()).map(str::to_owned))
-        .flatten();
-    (session.to_owned(), dir)
+    ReadKey(session.to_owned(), normalize_dir(session, directory).map(str::to_owned))
 }
 
 pub(super) enum ReadEvent {
@@ -159,12 +214,25 @@ impl RequestReads {
         self.epoch
     }
 
-    pub(super) fn is_key_read_or_active(&self, key: &ReadKey) -> bool {
-        matches!(self.sessions.get(key), Some(SessionRead::Read | SessionRead::InFlight { .. } | SessionRead::Retry { .. }))
+    #[inline]
+    fn get_ref(&self, session: &str, directory: Option<&str>) -> Option<SessionRead> {
+        if self.sessions.is_empty() {
+            return None;
+        }
+        let key = (session, directory);
+        let lookup: &dyn ReadKeyRef = &key;
+        self.sessions.get(lookup).copied()
+    }
+
+    pub(super) fn is_key_read_or_active(&self, session: &str, directory: Option<&str>) -> bool {
+        matches!(
+            self.get_ref(session, normalize_dir(session, directory)),
+            Some(SessionRead::Read | SessionRead::InFlight { .. } | SessionRead::Retry { .. })
+        )
     }
 
     pub(super) fn is_read_or_active(&self, id: &str) -> bool {
-        !self.sessions.is_empty() && self.is_key_read_or_active(&(id.to_owned(), None))
+        self.is_key_read_or_active(id, None)
     }
 
     /// True while any permission/form read is actively in flight, queued behind the pacer, or
@@ -191,11 +259,11 @@ impl RequestReads {
     }
 
     pub(super) fn is_settled(&self, id: &str) -> bool {
-        matches!(self.sessions.get(&(id.to_owned(), None)), Some(SessionRead::Read | SessionRead::Retry { .. }))
+        matches!(self.get_ref(id, None), Some(SessionRead::Read | SessionRead::Retry { .. }))
     }
 
     pub(super) fn is_global_read_or_active(&self, directory: Option<&str>) -> bool {
-        self.is_key_read_or_active(&read_key("global", directory))
+        self.is_key_read_or_active("global", directory)
     }
 
     fn pacer_open(&self, now: f64) -> bool {
@@ -291,7 +359,7 @@ impl RequestReads {
     ) -> bool {
         let slack = |len: usize, cap: usize| (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2);
         self.sse_seen.iter().any(|(rid, &ep)| ep <= self.reset_epoch || !is_live_request(rid))
-            || self.sessions.iter().any(|((sid, _), st)| {
+            || self.sessions.iter().any(|(ReadKey(sid, _), st)| {
                 sid != "global" && matches!(st, SessionRead::Read) && !keep_session(sid)
             })
             || slack(self.sse_seen.len(), self.sse_seen.capacity())
@@ -309,7 +377,7 @@ impl RequestReads {
         let sse_before = self.sse_seen.len();
         self.sse_seen.retain(|rid, &mut ep| ep > reset && is_live_request(rid));
         let sess_before = self.sessions.len();
-        self.sessions.retain(|(sid, _), st| {
+        self.sessions.retain(|ReadKey(sid, _), st| {
             sid == "global" || !matches!(st, SessionRead::Read) || keep_session(sid)
         });
         if self.sessions.len() != sess_before {
@@ -332,7 +400,7 @@ impl RequestReads {
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
             );
-        for (sid, dir) in self.sessions.keys() {
+        for ReadKey(sid, dir) in self.sessions.keys() {
             total = total
                 .saturating_add(sid.capacity())
                 .saturating_add(dir.as_ref().map_or(0, String::capacity));
@@ -353,8 +421,10 @@ impl RequestReads {
         if epoch <= self.reset_epoch {
             return true;
         }
-        let key = read_key(session, directory);
-        matches!(self.sessions.get(&key), Some(SessionRead::InFlight { epoch: cur, .. }) if *cur > epoch)
+        matches!(
+            self.get_ref(session, normalize_dir(session, directory)),
+            Some(SessionRead::InFlight { epoch: cur, .. }) if cur > epoch
+        )
     }
 
     pub(super) fn step(&mut self, event: ReadEvent) -> Vec<ReadEffect> {
@@ -372,7 +442,7 @@ impl RequestReads {
                 };
                 self.epoch += 1;
                 let epoch = self.epoch;
-                let (session, directory) = entry.key().clone();
+                let ReadKey(session, directory) = entry.key().clone();
                 let next = SessionRead::InFlight { epoch, attempts };
                 match entry {
                     Entry::Occupied(mut e) => {
@@ -396,7 +466,7 @@ impl RequestReads {
                 };
                 self.epoch += 1;
                 let epoch = self.epoch;
-                let (session, directory) = entry.key().clone();
+                let ReadKey(session, directory) = entry.key().clone();
                 let next = SessionRead::InFlight { epoch, attempts };
                 match entry {
                     Entry::Occupied(mut e) => {
@@ -448,7 +518,7 @@ impl RequestReads {
                     });
                     if let Some((key, attempts)) = next_pick {
                         let epoch = self.next_epoch();
-                        let (session, directory) = key.clone();
+                        let ReadKey(session, directory) = key.clone();
                         self.sessions.insert(key.clone(), SessionRead::InFlight { epoch, attempts });
                         self.pacer = BgPacer::InFlight(key);
                         effects.push(ReadEffect::Fetch { session, directory, epoch });

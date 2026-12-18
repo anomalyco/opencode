@@ -1,6 +1,7 @@
 //! JSON-RPC 2.0 request and notification dispatch between loopback MCP App wrapper pages and the
 //! OpenCode server (`POST /api/experimental/mcp/:server/app/{resource,call}`).
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_kit::servers::ServerKey;
@@ -68,11 +69,11 @@ fn handle_notification(
                 if let Some(ready) = entry.ready_mut() {
                     ready.initialized = true;
                 }
-                (entry.input.clone(), entry.call.tool_result_json())
+                (Rc::clone(&entry.input), entry.call.tool_result_json())
             };
             srv.push_rpc(
                 token,
-                &rpc_notification("ui/notifications/tool-input", json!({ "arguments": payload.0 })),
+                &rpc_notification("ui/notifications/tool-input", json!({ "arguments": &*payload.0 })),
             );
             srv.push_rpc(token, &rpc_notification("ui/notifications/tool-result", payload.1));
             true

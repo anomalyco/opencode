@@ -1,5 +1,6 @@
 //! The storybook's Sidebar › Session motion: the Sessions list as rows arrive, change status
-//! section, cross between the pinned block and the list, and sections fold. Server news comes
+//! section, cross between the pinned block and the list, reorder as replies arrive, hide and come
+//! back, and sections fold. Server news comes
 //! through fixture playback, so it takes the same path (`list::animate_moves`) live news does;
 //! pins and folds are the clicks they stand for. R replays.
 
@@ -13,7 +14,14 @@ use crate::stories::fixture_ids::{SIXTH, THIRD};
 use crate::stories::{Story, Trigger, replay};
 use crate::tabs::pins::{self, PinRef};
 
-const VARIANTS: &[(&str, usize)] = &[("New sessions arrive", 0), ("Status sections", 1), ("Pin and unpin", 2), ("Fold sections", 3)];
+const VARIANTS: &[(&str, usize)] = &[
+    ("New sessions arrive", 0),
+    ("Status sections", 1),
+    ("Pin and unpin", 2),
+    ("Fold sections", 3),
+    ("Replies reorder", 4),
+    ("Hide and come back", 5),
+];
 
 const KEYS: &[Trigger] = &[replay(start)];
 
@@ -26,7 +34,7 @@ fn start(s: &mut App, tx: &mut Play<App>) {
     s.settings.new_navigation.mode = NavMode::Sessions;
     s.settings.new_navigation.running_at_bottom = false;
     let variant = *s.fixture_run.variant;
-    s.settings.new_navigation.group_by = if variant == 0 || variant == 2 { GroupBy::None } else { GroupBy::Status };
+    s.settings.new_navigation.group_by = if matches!(variant, 0 | 2 | 4) { GroupBy::None } else { GroupBy::Status };
     let srv = crate::servers::runtime::active(s).clone();
     pins::update(s, |d| {
         for id in [THIRD, SIXTH, FOURTH] {
@@ -38,6 +46,20 @@ fn start(s: &mut App, tx: &mut Play<App>) {
         true
     });
     let at = *s.clock + 0.6;
+    let now = *s.now_ms;
+    // The list's rows top to bottom, with when each last moved, for replies that land between two.
+    let rows: Vec<(String, i64)> = {
+        let (_, view) = crate::shell::navigation::cached_view(s);
+        view.sections
+            .iter()
+            .filter(|sec| sec.kind != crate::shell::navigation::view_model::SectionKind::Pinned)
+            .flat_map(|sec| sec.rows.iter())
+            .filter_map(|r| match r {
+                crate::shell::navigation::view_model::Row::Session(sr) if sr.depth == 0 => Some((sr.session.id.to_string(), sr.session.activity)),
+                _ => None,
+            })
+            .collect()
+    };
     let mut news = |t: f64, ty: &str, id: &str, data: serde_json::Value| {
         let mut data = data;
         data["sessionID"] = id.into();
@@ -54,6 +76,19 @@ fn start(s: &mut App, tx: &mut Play<App>) {
             news(2.8, "session.execution.succeeded", FOURTH, json!({}));
             news(4.2, "session.execution.succeeded", FIFTH, json!({}));
         }
+        4 if rows.len() > 9 => {
+            // Rows 2 and 3 swap: the third replies just after the second.
+            news(0.0, "demo.reply", &rows[2].0, json!({ "updated": rows[1].1 + 1 }));
+            // A row far down the list replies and jumps to the top.
+            news(1.6, "demo.reply", &rows[9].0, json!({ "updated": now + 1_000 }));
+            // Two rows reply in the same frame.
+            news(3.2, "demo.reply", &rows[5].0, json!({ "updated": now + 3_000 }));
+            news(3.2, "demo.reply", &rows[7].0, json!({ "updated": now + 2_000 }));
+        }
+        5 => {
+            // Hidden until it replies, then it replies.
+            news(1.4, "demo.reply", FOURTH, json!({ "updated": now + 1_000 }));
+        }
         _ => {}
     }
     s.wake_at_playback();
@@ -63,6 +98,16 @@ fn start(s: &mut App, tx: &mut Play<App>) {
             tx.after(2.0, |s, tx| pin(s, tx, THIRD, false));
             tx.after(3.4, |s, tx| pin(s, tx, FOURTH, false));
             tx.after(4.8, |s, tx| pin(s, tx, SIXTH, true));
+        }
+        5 => {
+            tx.after(0.3, |s, tx| hide(s, tx, FOURTH, "hide:reply"));
+            // Hidden until the next minute, which comes back when the minute turns.
+            tx.after(0.6, |s, tx| {
+                tx.animated();
+                let srv = crate::servers::runtime::active(s).clone();
+                let until = s.now_minute_ms() + 60_000;
+                crate::session_menu::preferences::hide_until(s, &srv, FIFTH, until);
+            });
         }
         3 => {
             tx.after(0.6, |s, tx| fold(s, tx, 0));
@@ -79,6 +124,14 @@ fn pin(s: &mut App, tx: &mut Play<App>, id: &str, on: bool) {
     tx.animated();
     let r = PinRef::new(crate::servers::runtime::active(s).clone(), id);
     pins::update(s, |d| if on { d.pin(r) } else { d.unpin(&r) });
+}
+
+/// Hides `id` as its row's Hide menu does.
+fn hide(s: &mut App, tx: &mut Play<App>, id: &str, how: &str) {
+    tx.animated();
+    let srv = crate::servers::runtime::active(s).clone();
+    let activity = s.session(id).map_or(0, opencode_kit::model::SessionInfo::active_ms);
+    crate::shell::navigation::apply_hide(s, &srv, id, activity, how, tx);
 }
 
 /// Folds or opens the `nth` collapsible section, as its header does.

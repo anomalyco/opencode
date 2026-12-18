@@ -126,7 +126,7 @@ pub(crate) fn open_file_spec(
     });
     let preview = o.preview == Some(true);
     with_app("Workspace.OpenFile", |app| {
-        let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
+        let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_or_override_plugin(id));
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
         let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
@@ -173,7 +173,7 @@ pub(crate) fn open_file_spec(
         }
         app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
-            let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));
+            let builtin_now = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
             if !builtin_now {
                 // Third-party plugins always open workspace files in the Files source viewer
                 // on the allowed session only — never minting an `oc-preview://` grant
@@ -348,7 +348,7 @@ pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResul
         // outside the folder keeps the `/` its absolute path starts at, and a skill's virtual
         // file its `skill://<id>/<file>` whole.
         let path = crate::files::data::document_path(&path);
-        let tab_scoped = caller.as_deref() == Some(PLUGIN) && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(PLUGIN);
+        let tab_scoped = caller.as_deref() == Some(PLUGIN) && rune::Tracked::untracked(&app.plugins).is_builtin_or_override_plugin(PLUGIN);
         Ok((sid, path, tab_scoped))
     })?;
     Ok(document(ctx, &sid, &path, tab_scoped))
@@ -366,7 +366,7 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;
             let tool_sid = scope.target;
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));
+                let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_or_override_plugin(id));
                 if !is_builtin && tool_sid.is_none() && s.active_session_id() != Some(sid.as_str()) {
                     return;
                 }

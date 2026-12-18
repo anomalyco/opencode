@@ -716,6 +716,15 @@ pub fn set_user_comments(id: &str, comments: Vec<PromptComment>) {
     }
 }
 
+/// Seeds comments for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_comments(id: &str, comments: Vec<PromptComment>) {
+    if comments.is_empty() { return; }
+    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), comments.into());
+    crate::model::extras_changed();
+}
+
 /// Raw fields streamed from one `metadata.comments[]` JSON object without building a `Value` DOM.
 #[derive(Default)]
 pub(crate) struct WireCommentFields {

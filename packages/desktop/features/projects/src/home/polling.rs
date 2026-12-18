@@ -2,13 +2,14 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kit::servers::ServerKey;
 use opencode_servers::health::{Health, ProbeResult};
 use opencode_servers::home_load::{self, Connection, Target, Timer, Unavailable};
 use rune::Tx;
 use rune::machine::Effects;
 
-use super::navigation::{sync, sync_stamp, topology_stamp};
-use super::{Adding, Armed, Browser, selection, server};
+use super::navigation::{sync, sync_stamp, topology_stamp, with_selection};
+use super::{Adding, Armed, Browser, server};
 use crate::host::ProjectsHost;
 use crate::remote_picker;
 
@@ -36,6 +37,44 @@ fn needs_retarget(state: &home_load::State, target: Option<&Target>) -> bool {
     }
 }
 
+/// What [`poll`] records before stepping state so it skips server-list hashing unless a sync runs,
+/// and skips snapshotting completely when `closed || import_settled` already guarantees `true`.
+enum BeforeSnapshot {
+    Ignored,
+    List(home_load::ListView),
+    Full(u64),
+}
+
+/// Hashes Home's visible state from borrowed fields so active polls detect changes without
+/// allocating a snapshot `Vec` or cloning `ServerKey`, `Health`, or steady-state selection.
+fn snapshot_stamp(host: &dyn ProjectsHost) -> u64 {
+    let mut h = DefaultHasher::new();
+    let st = host.home_state();
+    with_selection(&st.machine, |sel_server, sel_dir| {
+        (sel_server.map(ServerKey::as_str), sel_dir).hash(&mut h);
+    });
+    st.machine.is_pending_verification().hash(&mut h);
+    st.servers.len().hash(&mut h);
+    for v in &st.servers {
+        (
+            v.key.as_str(),
+            &v.health,
+            v.projects.len(),
+            v.loaded,
+            v.label.as_str(),
+            v.conn.label(),
+            v.sign_in_required(),
+            v.connecting(),
+        )
+            .hash(&mut h);
+        for p in &v.projects {
+            (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut h);
+        }
+    }
+    list_view(host).hash(&mut h);
+    h.finish()
+}
+
 /// Each poll: syncs on initial hydration, topology/store changes, picker close, or landed [`super::add`]
 /// (and full input changes while Home or its browser modal shows); keeps `home_load` in step.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
@@ -60,16 +99,13 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         wake_timers(&host.home_state().timers, tx);
         return import_settled;
     }
-    let snapshot = |h: &dyn ProjectsHost| {
-        let servers = h.home_state().servers.iter().map(|v| {
-            let mut ph = DefaultHasher::new();
-            (v.label.as_str(), v.conn.label(), v.sign_in_required(), v.connecting()).hash(&mut ph);
-            for p in &v.projects { (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut ph); }
-            (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded, ph.finish())
-        }).collect::<Vec<_>>();
-        (selection(h), h.home_state().machine.is_pending_verification(), servers, list_view(h))
+    let before = if closed || import_settled {
+        BeforeSnapshot::Ignored
+    } else if needs_sync {
+        BeforeSnapshot::Full(snapshot_stamp(host))
+    } else {
+        BeforeSnapshot::List(list_view(host))
     };
-    let before = snapshot(host);
     if needs_sync { sync(host); }
     let next_target = if needs_sync { shown.then(|| target(host)) } else { next_target };
     if needs_retarget(&host.home_state().load, next_target.as_ref()) {
@@ -97,7 +133,11 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         run_load(host, fx, tx);
     }
     wake_timers(&host.home_state().timers, tx);
-    closed || import_settled || before != snapshot(host)
+    match before {
+        BeforeSnapshot::Ignored => true,
+        BeforeSnapshot::List(prev) => prev != list_view(host),
+        BeforeSnapshot::Full(prev) => prev != snapshot_stamp(host),
+    }
 }
 
 fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {

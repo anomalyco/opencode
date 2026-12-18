@@ -400,6 +400,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         Vec::new()
     }
     fn run_server_add_menu_item(&mut self, _key: &str, _tx: &mut Tx) {}
+    fn server_row_menu_items(&self, _server_key: &str) -> Vec<(String, String, bool)> {
+        Vec::new()
+    }
+    fn run_server_row_menu_item(&mut self, _item_key: &str, _server_key: &str, _tx: &mut Tx) {}
     fn plugin_server_row(&self, _p: &Pal, _key: &str) -> Option<El> {
         None
     }

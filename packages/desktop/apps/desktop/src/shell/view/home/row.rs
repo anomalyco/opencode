@@ -1,6 +1,7 @@
 //! Memoized Home session row (`HomeSessionRow`) and shared row pieces (`Parts`, `location`,
 //! `avatar`) extracted from [`super`].
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -21,13 +22,22 @@ pub(super) fn nav_ids_version(nav_ids: &[String]) -> u64 {
     h.finish()
 }
 
+/// Borrowed equivalent of [`project_or_dir`], matching its exact logic without allocating a
+/// `String` before the [`rune::memo`] hit check.
+fn project_or_dir_cow<'a>(project: Option<&'a model::Project>, dir: &'a str) -> Cow<'a, str> {
+    if opencode_kit::path::is_scratch(dir) {
+        return Cow::Borrowed(opencode_i18n::t!("navigation.section.noProject"));
+    }
+    Cow::Borrowed(project.map_or_else(|| opencode_kit::path::basename(dir), |p| p.name.as_str()))
+}
+
 /// Pre-resolved display and status inputs for one Home session row or search result, read once
 /// before `rune::memo` so memo hits preserve enclosing `Tracked` subscriptions and memo misses
 /// avoid redundant lookups.
 pub(super) struct RowMeta<'a> {
     pub server: &'a opencode_kit::servers::ServerKey,
     pub project: Option<&'a model::Project>,
-    pub name: String,
+    pub name: Cow<'a, str>,
     pub open: bool,
     pub busy: bool,
     pub unread: bool,
@@ -40,7 +50,7 @@ impl<'a> RowMeta<'a> {
     pub(super) fn of(s: &'a App, ses: &'a SessionInfo, snap: &HomeStatusSnap<'_>, stacked_row: bool) -> Self {
         let server = crate::servers::runtime::active(s);
         let project = s.project_for_session(ses);
-        let name = project_or_dir(project, &ses.directory);
+        let name = project_or_dir_cow(project, &ses.directory);
         // `HomeSessionIndicators`: a busy session shows its activity ring instead of the dot.
         let marks = snap.marks(&ses.id);
         let busy = marks.busy;
@@ -92,7 +102,7 @@ impl<'a> RowMeta<'a> {
             self.server.as_str(),
             (ses.id.as_str(), &*ses.title, ses.directory.as_str()),
             project_key,
-            (self.name.as_str(), self.open, self.busy, self.unread, self.show_location, self.branch),
+            (&*self.name, self.open, self.busy, self.unread, self.show_location, self.branch),
             (show_project, labels_w.to_bits(), stacked, gap.to_bits()),
         )
             .hash(h);
@@ -249,7 +259,7 @@ impl Parts {
         // reads (a left-to-right name in a right-to-left row would otherwise sit at the row's far end).
         let project_el = show_project.then(|| {
             row().key("project-room").grow(1.0).shrink().min_w(0.0).child(
-                text(meta.name.clone())
+                text(&*meta.name)
                     .key("project-name")
                     .font(project_font)
                     .color(p.muted)

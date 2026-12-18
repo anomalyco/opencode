@@ -250,9 +250,11 @@ impl PanelsHost for App {
         )
     }
 
-    fn panel_tabs_stamp(&self) -> u64 {
-        tabs_stamp::panel_tabs_stamp(self)
-    }
+    fn panel_tabs_stamp(&self) -> u64 { tabs_stamp::panel_tabs_stamp(self) }
+    fn panel_end_slots_version(&self) -> u64 { crate::plugin_host::panel_end_slots_version(self) }
+    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> { crate::plugin_host::panel_end_slots(self, p, sid, pane) }
+    fn panel_new_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_slots(self, p, sid, pane, w) }
+    fn panel_new_list_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_list_slots(self, p, sid, pane, w) }
 
     fn ensure_panel_plugin(&mut self, plugin: &str) {
         if plugin == crate::surfaces::mcp_apps::PLUGIN {

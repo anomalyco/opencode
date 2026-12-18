@@ -233,7 +233,8 @@ pub enum OutboxReadiness {
 pub struct Log {
     pub(crate) store: store::Store,
     pub(crate) retry: Retry,
-    pub(crate) sent: Vec<Sent>,
+    sent: Vec<Sent>,
+    index: HashMap<String, usize>,
     checks: HashMap<String, ReceiptCheck>,
     pub(crate) restores: Vec<Arc<crate::queue::restore::RestoreFence>>,
     pub(crate) listened_token: std::cell::Cell<Option<u64>>,
@@ -310,6 +311,7 @@ impl Log {
                 self.sent.remove(i);
             }
         }
+        self.reindex();
     }
 
     pub fn state(&self, id: &str) -> Option<State> {
@@ -317,15 +319,15 @@ impl Log {
     }
 
     pub fn get(&self, id: &str) -> Option<&Sent> {
-        self.sent.iter().find(|s| s.id == id)
+        self.index.get(id).and_then(|&i| self.sent.get(i))
     }
 
     pub fn durable(&self, id: &str) -> Option<&Sent> {
-        self.sent.iter().find(|s| s.journaled && s.id == id && s.phase != Phase::Accepted)
+        self.get(id).filter(|s| s.journaled && s.phase != Phase::Accepted)
     }
 
     pub fn journaled(&self, id: &str) -> bool {
-        self.sent.iter().any(|s| s.id == id && s.journaled)
+        self.get(id).is_some_and(|s| s.journaled)
     }
 
     /// Each poll: a prompt sending longer than [`SLOW_SEND`] says so (`view::footer`); when the
@@ -380,8 +382,7 @@ impl Log {
 
     /// Takes prompt `id` out of the outbox, its row with it.
     pub fn take(&mut self, id: &str) -> Option<Sent> {
-        let at = self.sent.iter().position(|s| s.id == id)?;
-        let mut s = self.sent.remove(at);
+        let mut s = self.remove_entry(id)?;
         self.forget(&mut s);
         Some(s)
     }
@@ -479,7 +480,7 @@ impl Sent {
 /// Steps prompt `id`'s machine and carries out what it says.
 pub fn step_send(host: &mut dyn SendFailedHost, id: &str, event: Event) -> bool {
     let (before, after, effects) = {
-        let Some(s) = host.unsent_mut().sent.iter_mut().find(|s| s.id == id) else { return false };
+        let Some(s) = host.unsent_mut().get_mut(id) else { return false };
         let before = s.result();
         let effects = machine::step(s, event);
         let after = s.result();

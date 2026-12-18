@@ -178,8 +178,10 @@ fn trigger_shell(p: &Pal, open: bool, committed_id: &str, committed_name: &str) 
     let swatch = theme_swatch::resolve(committed_id, p.dark, p);
     row()
         .key(TRIGGER_KEY)
-        .role("button")
+        .role("combobox")
         .label_static(t!("settings.general.row.theme.title"))
+        .a11y_value(committed_name)
+        .has_popup(rune::HasPopup::Listbox)
         .expanded(open)
         .h(28.0)
         .pl(8.0)
@@ -273,12 +275,16 @@ fn popover_portals_inner(
     let filtered = filtered_theme_ids(&query.text);
     let has_query = !query.text.is_empty();
 
-    let input = (hooks.wire_input)(popover::search_field(
+    let mut input = popover::search_field(
         p,
         INPUT_KEY,
         query,
         t!("settings.appearance.theme.search"),
-    ));
+    );
+    if !active_id.is_empty() && filtered.iter().any(|id| id == active_id) {
+        input = input.active_descendant(option_key(active_id));
+    }
+    let input = (hooks.wire_input)(input);
 
     let clear = has_query.then(|| {
         (hooks.wire_clear)(
@@ -335,6 +341,7 @@ fn popover_portals_inner(
                     .key(option_key(id))
                     .role("option")
                     .label(name.clone())
+                    .checked(selected)
                     .w_full()
                     .h(28.0)
                     .px(8.0)

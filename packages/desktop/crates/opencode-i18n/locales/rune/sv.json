@@ -258,6 +258,7 @@
   "rune.updater.applyFailed": "Kunde inte installera uppdateringen {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Kunde inte söka efter uppdateringar. Försök igen senare.",
   "rune.web.loading": "Laddar…",
+  "rune.web.needsWasm": "Uppdatera din webbläsare för att använda OpenCode: Chrome eller Edge 114, Firefox 112, Safari 17.4 eller senare. På iPhone och iPad kräver alla webbläsare iOS 17.4.",
   "rune.web.signOut": "Logga ut",
   "session.markRead": "Markera som läst",
   "session.markUnread": "Markera som oläst",

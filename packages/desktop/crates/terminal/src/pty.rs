@@ -491,14 +491,27 @@ impl TerminalSession {
     }
 
     fn ask_worker<T>(&self, cmd: impl FnOnce(Sender<T>) -> WorkerCmd) -> Option<T> {
+        // A page's worker runs on the thread that would wait for it (`persistent_pty_web.rs` /
+        // `wasm/mod.rs`), so it cannot reply inline and `recv_timeout` panics on `wasm32`.
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         let (tx, rx) = mpsc::channel();
         self.inbox.send(cmd(tx)).then_some(())?;
         rx.recv_timeout(SHOW_WAIT).ok()
     }
 
-    /// The OSC 8 link of a viewport cell, asked of the worker (a click's wait: microseconds).
+    /// The OSC 8 link of a viewport cell from the latest published snapshot (synchronous on both
+    /// native and `wasm32`), falling back to the worker on native only when the table truncated.
     pub fn hyperlink_at(&self, col: u16, row: u16) -> Option<String> {
-        self.ask_worker(|reply| WorkerCmd::LinkAt { col, row, reply }).flatten()
+        let snap = self.peek();
+        if let Some(uri) = snap.hyperlink_at(col, row) {
+            return Some(uri.to_owned());
+        }
+        if snap.hyperlinks.as_ref().is_some_and(|h| h.truncated) {
+            return self.ask_worker(|reply| WorkerCmd::LinkAt { col, row, reply }).flatten();
+        }
+        None
     }
 
     /// Drops the scrollback in this window's view, keeping the screen (ED 3).

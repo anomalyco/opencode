@@ -119,6 +119,7 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
         r.drafts = HashMap::new();
         r.draft_owners.clear();
         r.shown_server = None;
+        r.shown_unhydrated = None;
     }
     // `restore_ui` resets `Written::default()` and calls `note_written` below, so skip
     // computing immediately-discarded draft digests on the pre-Frame-0 boot path.
@@ -310,26 +311,90 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
     true
 }
 
+fn shown_composer_untouched(host: &dyn RestoreHost, key: &str) -> bool {
+    let c = host.composer();
+    c.text.is_empty()
+        && c.history_len() == (0, 0)
+        && host.composer_mode() == Mode::Normal
+        && host.attach_files().is_empty()
+        && host.attach_paths().is_empty()
+        && host.attach_context().is_empty()
+        && !host.quote_any()
+        && host.active_queue_edit_stash(key).is_none()
+        && !host.restore().blobs.has_any_for(key)
+}
+
+fn has_parked_shell(modes: &[(String, Mode)], key: &str) -> bool {
+    modes.iter().rev().find(|(k, _)| k.as_str() == key).is_some_and(|(_, m)| *m == Mode::Shell)
+}
+
+fn written_has_draft(host: &dyn RestoreHost, key: &str, server: Option<&ServerKey>) -> bool {
+    host.restore().written.borrow().drafts.keys().any(|enc| match TabKey::parse(enc) {
+        Some(TabKey::Draft(id)) => id == key,
+        Some(TabKey::Session { session_id, server: owner }) => {
+            session_id == key && server.is_none_or(|s| host.same_peer_key(s, &owner))
+        }
+        None => false,
+    })
+}
+
 /// Takes saved drafts into the window: a draft is its text, or `{ text, mode }` for one in
 /// shell mode, as Desktop keeps the mode in the draft it persists (`ComposerPersistedState.mode`).
-/// A draft the window already holds keeps its own. When `record_written` is true (post-Frame-0
-/// hydration), records canonical serialized `digest_value(d)` digests matching `persist/drafts.rs`
-/// so non-canonical JSON escapes never trigger unnecessary writes.
+/// A draft the window already holds keeps its own, except when the shown tab opened empty while
+/// awaiting async draft hydration (for example on `wasm32` before IndexedDB loads) and the
+/// composer is still untouched. When `record_written` is true (post-Frame-0 hydration), records
+/// canonical serialized `digest_value(d)` digests matching `persist/drafts.rs` so non-canonical
+/// JSON escapes never trigger unnecessary writes.
 fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_written: bool) {
     let mut ran_codec = false;
+    let mut parked_modes: Option<Vec<(String, Mode)>> = None;
+    let mut queued = Vec::new();
+    let mut queued_loaded = false;
     for (key, d) in drafts {
         let k = match key {
             TabKey::Draft(id) => id.clone(),
             TabKey::Session { session_id, .. } => session_id.clone(),
         };
-        let skip = {
+        let (hydrate_shown, clear_unhydrated, skip) = {
             let r = host.restore();
             if record_written {
                 r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
             }
-            r.drafts.contains_key(&k) || r.parked.contains_key(&k) || r.shown.as_deref() == Some(k.as_str())
+            let has_parked_queue = match key {
+                TabKey::Draft(_) => false,
+                TabKey::Session { server, .. } => {
+                    if !queued_loaded {
+                        queued_loaded = true;
+                        if host.has_parked_queue_drafts() {
+                            host.parked_queue_drafts(&mut queued);
+                        }
+                    }
+                    queued.iter().any(|(srv, sid, ..)| sid == &k && host.same_peer_key(srv, server))
+                }
+            };
+            let has_memory = r.drafts.contains_key(&k)
+                || r.parked.contains_key(&k)
+                || r.edits.contains_key(&k)
+                || r.blobs.has_any_for(&k)
+                || has_parked_queue
+                || has_parked_shell(parked_modes.get_or_insert_with(|| host.parked_composer_modes()), &k);
+            let is_shown = r.shown.as_deref() == Some(k.as_str());
+            let matches_shown_server = match key {
+                TabKey::Draft(_) => true,
+                TabKey::Session { server, .. } => {
+                    r.shown_server.as_ref().is_none_or(|s| host.same_peer_key(s, server))
+                }
+            };
+            let waiting_shown =
+                is_shown && matches_shown_server && r.shown_unhydrated.as_deref() == Some(k.as_str());
+            let hydrate_shown =
+                record_written && waiting_shown && !has_memory && shown_composer_untouched(host, &k);
+            (hydrate_shown, waiting_shown, has_memory || (is_shown && !hydrate_shown))
         };
         if skip {
+            if clear_unhydrated {
+                host.restore_mut().shown_unhydrated = None;
+            }
             continue;
         }
         let draft = draft_doc::decode(d);
@@ -337,6 +402,9 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
         let keep_owner = !draft.text.trim().is_empty() || parked_kept || draft.shell;
         {
             let r = host.restore_mut();
+            if clear_unhydrated {
+                r.shown_unhydrated = None;
+            }
             if !draft.text.is_empty() {
                 if draft.text.len() >= DraftText::COMPRESS_MIN_BYTES {
                     ran_codec = true;
@@ -351,7 +419,16 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
             }
         }
         if draft.shell {
-            host.park_composer_mode(k, Mode::Shell);
+            host.park_composer_mode(k.clone(), Mode::Shell);
+            if !hydrate_shown && let Some(modes) = &mut parked_modes {
+                modes.push((k.clone(), Mode::Shell));
+            }
+        }
+        if hydrate_shown && (!draft.text.is_empty() || parked_kept || draft.shell) {
+            parked::put_composer_draft(host, Some(&k));
+            if draft.shell {
+                host.swap_composer_mode_draft(None, Some(&k));
+            }
         }
     }
     if ran_codec {
@@ -410,7 +487,9 @@ pub fn hydrate_restore(host: &mut dyn RestoreHost) -> bool {
     }
     // A draft that still can't be read after its load stays where it is, unshown.
     if pending.is_empty() || matches!(host.restore().hydration, Hydration::Loading { .. }) {
-        host.restore_mut().hydration = Hydration::Done;
+        let r = host.restore_mut();
+        r.hydration = Hydration::Done;
+        r.shown_unhydrated = None;
         return true;
     }
     let read = Arc::new(AtomicBool::new(false));
@@ -589,17 +668,28 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     };
     if key == host.restore().shown || host.stage_active() {
         if !host.stage_active() && host.restore().shown_server != next_server {
+            let server_changed = host.restore().shown_server.as_ref().is_some_and(|prev| {
+                next_server.as_ref().is_none_or(|next| !host.same_peer_key(prev, next))
+            });
             if let Some(id) = key.as_deref()
                 && !id.starts_with("draft_")
             {
                 if host.restore().shown_server.is_some() {
                     host.park_queue_edit(id);
                 }
-                host.restore_mut().shown_server = next_server;
+                let r = host.restore_mut();
+                r.shown_server = next_server;
+                if server_changed {
+                    r.shown_unhydrated = None;
+                }
                 host.resume_queue_edit(id);
                 return true;
             }
-            host.restore_mut().shown_server = next_server;
+            let r = host.restore_mut();
+            r.shown_server = next_server;
+            if server_changed {
+                r.shown_unhydrated = None;
+            }
         }
         return false;
     }
@@ -625,19 +715,38 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     let (text, parked) = parked::take_composer_draft(host, old_shown.as_deref());
     let (old, old_server) = {
         let r = host.restore_mut();
+        r.shown_unhydrated = None;
         (r.shown.take(), r.shown_server.take())
     };
     if let Some(old) = old {
         parked::park_draft_for(host, old.clone(), text, parked, old_server);
         parked::keep_edit(host, old, edit);
     }
+    let had_memory = key.as_deref().is_some_and(|k| {
+        let r = host.restore();
+        r.drafts.contains_key(k)
+            || r.parked.contains_key(k)
+            || r.edits.contains_key(k)
+            || r.blobs.has_any_for(k)
+    });
     // Another draft replaces this one: no list or recalled prompt applies to it (`history.reset`).
     host.suggest_drop();
     parked::put_composer_draft(host, key.as_deref());
+    let shown_unhydrated = (!host.restore().hydrated() && !had_memory)
+        .then(|| {
+            key.as_deref()
+                .filter(|k| {
+                    shown_composer_untouched(host, k)
+                        && !written_has_draft(host, k, next_server.as_ref())
+                })
+                .map(str::to_owned)
+        })
+        .flatten();
     {
         let r = host.restore_mut();
         r.shown = key.clone();
         r.shown_server = next_server;
+        r.shown_unhydrated = shown_unhydrated;
     }
     if let Some(next) = key.as_deref() {
         host.resume_queue_edit(next);

@@ -1,4 +1,4 @@
-//! State, list derivation, and row actions for the experimental model preset menu
+//! State, list derivation, and row actions for the model preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
 use std::collections::{HashMap, HashSet};

@@ -17,9 +17,11 @@ mod entries;
 mod mutate;
 mod state;
 use super::AUTOMATIONS;
+pub(super) use entries::EntriesCache;
 use entries::return_tab_dir;
 pub use entries::{
-    draft_target, entries, filtered_entries, multi_project, selected_entry, session_title,
+    Entry, Projection, draft_target, entries, entry_key, filtered_entries, multi_project,
+    projection, selected_entry, session_title,
 };
 pub use mutate::{MutatePhase, Operation, is_running, mutate, seed_fixture};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
@@ -90,23 +92,6 @@ pub enum BgResult {
         op: Operation,
         res: Result<Option<Box<AutomationInfo>>, String>,
     },
-}
-
-#[derive(Clone, Debug)]
-pub struct Entry {
-    pub key: String,
-    pub server: ServerKey,
-    pub project_name: String,
-    /// The creating session's title, when the app knows it.
-    pub creator: Option<String>,
-    /// The prompted session's title, when the app knows it.
-    pub recipient: Option<String>,
-    pub trigger: String,
-    pub row: AutomationInfo,
-}
-
-pub fn entry_key(server: &ServerKey, id: &str) -> String {
-    format!("{}\0{id}", server.as_str())
 }
 
 fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
@@ -226,6 +211,8 @@ pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
                 }
             }
         }
+        st.note_rows_changed();
+        st.clear_entries_cache();
     }
     if has_mutate {
         st.mutate = MutatePhase::Idle;
@@ -297,36 +284,32 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     .is_some_and(|srv| {
                         srv.endpoint_token == token && endpoint_live(cur_listed, &server, srv.server.as_ref())
                     });
-                if accept
-                    && let Some(srv) = s
-                        .kernel
-                        .slots
-                        .get_mut(&AUTOMATIONS)
-                        .servers
-                        .get_mut(&server)
-                {
-                    let (event, next_rows) = match res {
-                        Ok(AutomationEndpoint::Supported(rows)) => {
-                            let rows_changed = srv.rows != rows;
-                            (FetchEvent::ListSupported { rows_changed, now }, Some(rows))
-                        }
-                        Ok(AutomationEndpoint::Unsupported) => {
-                            (FetchEvent::ListUnsupported { had_rows: !srv.rows.is_empty() }, None)
-                        }
-                        Err(_) => (FetchEvent::ListFailed { now }, None),
-                    };
-                    match step_fetch(&mut srv.phase, event) {
-                        FetchEffect::None => {}
-                        FetchEffect::Changed => changed = true,
-                        FetchEffect::ReplaceRows => {
-                            if let Some(rows) = next_rows {
-                                srv.rows = rows;
+                if accept {
+                    let st = s.kernel.slots.get_mut(&AUTOMATIONS);
+                    if let Some(srv) = st.servers.get_mut(&server) {
+                        let (event, next_rows) = match res {
+                            Ok(AutomationEndpoint::Supported(rows)) => {
+                                let rows_changed = srv.rows != rows;
+                                (FetchEvent::ListSupported { rows_changed, now }, Some(rows))
                             }
-                            changed = true;
-                        }
-                        FetchEffect::ClearRows => {
-                            srv.rows.clear();
-                            changed = true;
+                            Ok(AutomationEndpoint::Unsupported) => {
+                                (FetchEvent::ListUnsupported { had_rows: !srv.rows.is_empty() }, None)
+                            }
+                            Err(_) => (FetchEvent::ListFailed { now }, None),
+                        };
+                        match step_fetch(&mut srv.phase, event) {
+                            FetchEffect::None => {}
+                            FetchEffect::Changed => changed = true,
+                            FetchEffect::ReplaceRows => {
+                                if let Some(rows) = next_rows { srv.rows = rows; }
+                                st.rows_version = st.rows_version.wrapping_add(1);
+                                changed = true;
+                            }
+                            FetchEffect::ClearRows => {
+                                srv.rows.clear();
+                                st.rows_version = st.rows_version.wrapping_add(1);
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -410,6 +393,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                                 }
                             }
                             step_fetch(&mut srv.phase, FetchEvent::Mutated);
+                            st.rows_version = st.rows_version.wrapping_add(1);
                         }
                     }
                     Err(err) => crate::status_toast::fail(
@@ -645,6 +629,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let before_len = st.servers.len();
         st.servers.retain(|k, _| is_listed(k));
         if st.servers.len() != before_len {
+            st.note_rows_changed();
+            st.clear_entries_cache();
             changed = true;
         }
         if matches!(&st.delete_modal, super::DeleteModal::Confirm { server, .. } if !is_listed(server)) {
@@ -667,6 +653,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 srv.phase = FetchPhase::Idle;
                 srv.rows.clear();
                 srv.commands.clear();
+                st.rows_version = st.rows_version.wrapping_add(1);
                 changed = true;
             }
             if item.key == active_srv && let (Some(dir), Some(offer)) = (shared_dir, cached.as_ref())

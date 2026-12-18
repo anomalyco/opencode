@@ -15,9 +15,17 @@ fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
     ((hash >> 64) as u64, hash as u64)
 }
 
+fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if std::fs::read(path).ok().as_deref() != Some(bytes) {
+        std::fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_I18N");
     let bundle_assets = std::env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
@@ -122,8 +130,8 @@ fn main() -> io::Result<()> {
         let txt_name = OsString::from(format!("{id}.txt"));
         let spans_name = OsString::from(format!("{id}.spans"));
         if let Some(beside) = &beside {
-            std::fs::write(beside.join(&txt_name), &txt)?;
-            std::fs::write(beside.join(&spans_name), &spans)?;
+            write_if_changed(&beside.join(&txt_name), &txt)?;
+            write_if_changed(&beside.join(&spans_name), &spans)?;
         }
         written.insert(txt_name);
         written.insert(spans_name);

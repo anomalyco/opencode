@@ -134,6 +134,7 @@ fn apply_fixture_mutation(s: &mut App, server: &ServerKey, id: &str, op: Operati
         }
         r.time.updated = now_ms;
     }
+    st.note_rows_changed();
     st.delete_modal = DeleteModal::Closed;
 }
 
@@ -157,6 +158,8 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
     let st = s.kernel.slots.get_mut(&AUTOMATIONS);
     st.fixture_mode = true;
     st.servers = servers;
+    st.note_rows_changed();
+    st.clear_entries_cache();
     st.query = Default::default();
     st.selected = None;
     st.show_done = false;

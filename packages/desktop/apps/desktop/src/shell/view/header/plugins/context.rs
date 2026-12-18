@@ -158,7 +158,13 @@ pub(super) fn context_button(
     let (usage, popover_open) = (snap.usage?, snap.open);
     let lang = opencode_i18n::locale().id();
     let open = compact && popover_open;
-    let region_key = scoped(scope, "session-header-context");
+    let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
+    let region_key = if scope.is_empty() {
+        super::super::super::session::stack_region_key(&mut key_buf, &mut key_owned, "session-header-ctx-", sid)
+    } else {
+        key_owned = scoped(scope, "session-header-context");
+        key_owned.as_str()
+    };
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced),
         lang,
@@ -171,7 +177,7 @@ pub(super) fn context_button(
         crate::plugin_host::scope_epoch(crate::plugin_host::SurfaceScope::Header),
         rune::Tracked::untracked(&s.plugins).half("context").map(|h| h.epoch.get()),
     );
-    Some(rune::region_with(region_key.clone(), inputs, || {
+    Some(rune::region_with(region_key, inputs, || {
         let percent = match usage.reading {
             MeterReading::Measured { percent, .. } => percent.unwrap_or(0),
             MeterReading::Zero | MeterReading::Unmeasured => 0,
@@ -185,6 +191,7 @@ pub(super) fn context_button(
             let mut btn = row()
                 .key(btn_key)
                 .role("button")
+                .expanded(open)
                 .h(28.0)
                 .px(6.0)
                 .gap(8.0)
@@ -200,7 +207,8 @@ pub(super) fn context_button(
             if open {
                 btn = btn.fill(p.pressed);
             }
-            return row().key(region_key).center_y().child(btn);
+            let inner = row().key(scoped(scope, "session-header-context")).center_y().child(btn);
+            return if scope.is_empty() { row().center_y().child(inner) } else { inner };
         }
 
         let label = plugin_message(s, "context", lang, "usage.toggle", "Toggle session context");
@@ -260,7 +268,8 @@ pub(super) fn context_button(
             btn = btn.child(el().w(6.0).center().child(dot)).child(cost);
         }
 
-        row().key(region_key).center_y().child(btn)
+        let inner = row().key(scoped(scope, "session-header-context")).center_y().child(btn);
+        if scope.is_empty() { row().center_y().child(inner) } else { inner }
     }))
 }
 
@@ -327,6 +336,8 @@ fn toggle_context_popover(app: &mut App, anchor: &str, tx: &mut Tx) {
         plugin: Rc::from("context"),
         id: "usage".to_owned(),
         anchor: anchor.to_owned(),
+        point: None,
+        offset: 0.0,
         side: Side::Bottom,
         align: Align::End,
         gap: 4.0,

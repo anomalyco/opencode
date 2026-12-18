@@ -569,32 +569,88 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
     }
 }
 
+/// Outcome of a live `/api/fs/list` or `/api/fs/find` call, distinguishing a missing workspace
+/// location (`404 LocationNotFoundError`) and a missing path (`404 FileNotFoundError`) from
+/// untagged `404`s and transient failures.
+pub(crate) enum FsFetch<T> {
+    Ok(T),
+    MissingLocation,
+    MissingPath,
+    Failed,
+}
+
+fn classify_fs_error<T>(err: opencode_kit::wire_error::WireError) -> FsFetch<T> {
+    match err.kind {
+        opencode_kit::wire_error::WireKind::Status { status: 404, ref tag, .. } => {
+            match tag.as_deref() {
+                Some("LocationNotFoundError") => FsFetch::MissingLocation,
+                Some("FileNotFoundError") => FsFetch::MissingPath,
+                _ => FsFetch::Failed,
+            }
+        }
+        _ => FsFetch::Failed,
+    }
+}
+
+/// Lists direct children of `rel_dir` (`""` for workspace root) via `/api/fs/list`, keeping
+/// `404 LocationNotFoundError` and `404 FileNotFoundError` distinct from transient errors.
+pub(crate) async fn fetch_live_dir_status(
+    server: &Server,
+    directory: &str,
+    rel_dir: &str,
+) -> FsFetch<Vec<(String, bool)>> {
+    match opencode_kit::servers::fs::list_entries(server, directory, rel_dir).await {
+        Ok(Some(entries)) => FsFetch::Ok(
+            entries
+                .into_iter()
+                .filter_map(|(raw, is_dir)| {
+                    let p = normalize_path(&raw);
+                    (!p.is_empty()).then_some((p, is_dir))
+                })
+                .collect(),
+        ),
+        Ok(None) => FsFetch::Failed,
+        Err(err) => classify_fs_error(err),
+    }
+}
+
 /// Lists direct children of `rel_dir` (`""` for workspace root) via `/api/fs/list`.
 /// Returns `None` when the server/network request fails or returns an invalid payload,
 /// distinguishing a failed ask from a legitimately empty directory (`Some(vec![])`).
 pub async fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
-    let entries = opencode_kit::servers::fs::list_entries(server, directory, rel_dir).await.ok()??;
-    Some(
-        entries
-            .into_iter()
-            .filter_map(|(raw, is_dir)| {
-                let p = normalize_path(&raw);
-                (!p.is_empty()).then_some((p, is_dir))
-            })
+    match fetch_live_dir_status(server, directory, rel_dir).await {
+        FsFetch::Ok(entries) => Some(entries),
+        FsFetch::MissingLocation | FsFetch::MissingPath | FsFetch::Failed => None,
+    }
+}
+
+/// Searches workspace files via `/api/fs/find`, keeping `404 LocationNotFoundError` distinct
+/// from transient failures so callers can avoid futile follow-up `/api/fs/list` probes.
+pub(crate) async fn fetch_live_find_status(
+    server: &Server,
+    directory: &str,
+    query: &str,
+    limit: usize,
+) -> FsFetch<Vec<String>> {
+    let raw = match opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)).await {
+        Ok(raw) => raw,
+        Err(err) => return classify_fs_error(err),
+    };
+    let mut seen = BTreeSet::new();
+    FsFetch::Ok(
+        raw.into_iter()
+            .map(|path| normalize_path(&path))
+            .filter(|norm| !norm.is_empty() && seen.insert(norm.clone()))
             .collect(),
     )
 }
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
 pub async fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
-    let Ok(raw) = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)).await else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    raw.into_iter()
-        .map(|path| normalize_path(&path))
-        .filter(|norm| !norm.is_empty() && seen.insert(norm.clone()))
-        .collect()
+    match fetch_live_find_status(server, directory, query, limit).await {
+        FsFetch::Ok(paths) => paths,
+        FsFetch::MissingLocation | FsFetch::MissingPath | FsFetch::Failed => Vec::new(),
+    }
 }
 
 /// Builds a `TreeModel` over known files and directories; empty directories keep a placeholder

@@ -85,18 +85,11 @@ fn mount_event(
                 });
             }
             match tab.mount {
-                mount::Mount::Retrying { .. } => {
-                    if !shown() {
-                        Some(mount::MountEvent::Sync { shown: false, connection })
-                    } else if matches!(status, SessionStatus::Connected) {
-                        Some(mount::MountEvent::Connected { now })
-                    } else {
-                        None
-                    }
-                }
-                mount::Mount::Settling { due, .. } if now.is_some_and(|n| n >= due) => {
-                    Some(mount::MountEvent::Stable)
-                }
+                mount::Mount::Retrying { .. } | mount::Mount::Settling { .. }
+                    if matches!(status, SessionStatus::Exited { .. }) => Some(mount::MountEvent::Exited),
+                mount::Mount::Retrying { .. } if !shown() => Some(mount::MountEvent::Sync { shown: false, connection }),
+                mount::Mount::Retrying { .. } if matches!(status, SessionStatus::Connected) => Some(mount::MountEvent::Connected { now }),
+                mount::Mount::Settling { due, .. } if now.is_some_and(|n| n >= due) => Some(mount::MountEvent::Stable),
                 _ => None,
             }
         }

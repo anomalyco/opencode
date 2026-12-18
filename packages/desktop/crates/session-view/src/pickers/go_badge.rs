@@ -3,9 +3,8 @@
 //! two-tone fill, and the blocky GO (`opencode-go.svg`'s G, `logo.tsx`'s O) 8 pt tall with its
 //! counters recessed at 28 %.
 
+use opencode_ui::palette::Pal;
 use rune::{Color, El, Icon, Shadow, el, icon};
-
-use crate::palette::Pal;
 
 pub const W: f32 = 25.0;
 pub const H: f32 = 16.5;

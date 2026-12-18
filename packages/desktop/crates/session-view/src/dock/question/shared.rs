@@ -109,10 +109,12 @@ pub(super) fn attach_option_content(base: El, p: &Pal, opt: OptionContent<'_>) -
         .key("main").grow(1.0).shrink().gap(opt.gap)
         .child(text(opt.label.to_owned()).key("label").dir(rune::Direction::Auto).font(LABEL).color(p.text).wrap_anywhere())
         .children((!opt.desc.is_empty()).then(|| text(opt.desc.to_owned()).key("description").dir(rune::Direction::Auto).font(DESC).color(p.muted).wrap_anywhere()));
-    base.key(format!("q-opt-{}", opt.idx))
+    let base = base.key(format!("q-opt-{}", opt.idx))
         .role(opt.role)
         .label(opt.label.to_owned())
-        .checked(opt.picked)
+        .checked(opt.picked);
+    let base = if opt.desc.is_empty() { base } else { base.description(opt.desc.to_owned()) };
+    base
         .no_focus_ring()
         .child(mark(p, opt.multi, opt.picked, opt.instant, opt.unpicked))
         .child(main)

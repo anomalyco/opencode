@@ -4,6 +4,7 @@
 pub use opencode_feature_composer_input::slash::*;
 
 use opencode_kit::client::Server;
+use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Cx, El, TextEdit, Tx};
 use session_view::palette::Pal;
 
@@ -21,24 +22,43 @@ fn data_truthy(d: &rune_psychoscript::Data) -> bool {
     }
 }
 
+/// Whether `t` contains at least one `Message::User` visible before `boundary`, matching the only
+/// transcript-dependent built-in `/` command predicates (`/undo` via `can_undo_session` and
+/// `/fork` via `can_fork_session`).
+fn transcript_has_visible_user_message(t: &Transcript, boundary: Option<&str>) -> bool {
+    let Some(b) = boundary else {
+        return t.has_user_message();
+    };
+    if let Some(pos) = t.hot_index_of(b) {
+        return t.cold_chunks().iter().any(|c| !c.user_ids().is_empty())
+            || t.first_user_in(0..pos).is_some();
+    }
+    !t.visible_user_message_ids(Some(b)).is_empty()
+}
+
 /// Hashes dynamic `enabled` predicate outcomes for listed plugin slash commands, reusing
 /// `cx::answer`'s recorded-dependency cache (zero VM entry while deps and surface versions hold).
-/// Returns `false` if a running plugin script is currently re-entered so the caller bypasses caching.
-fn hash_plugin_slash_flags(app: &App, h: &mut std::hash::DefaultHasher) -> bool {
+/// Preserves the two-phase hash order (dormant bundled first, then adopted-script predicates)
+/// without allocating a temporary `Vec`, dropping each `contribs` borrow before calling
+/// `cx::answer`. Returns `false` if a script is re-entered, detaches, or mutates contributions
+/// during evaluation so the caller bypasses caching.
+fn hash_plugin_slash_flags(app: &App, contrib_epoch: u64, h: &mut std::hash::DefaultHasher) -> bool {
     use std::hash::Hash;
-    let mut dynamic: Vec<(usize, &'static str, opencode_plugin_runtime::js::JsFn)> = Vec::new();
-    for (i, p) in app.plugins.listed() {
-        let dormant_bundled = p.tier == crate::plugin_host::Tier::Bundled
-            && matches!(p.life, crate::plugin_host::Life::Dormant);
-        let has_script = p.adopted_script().is_some();
+    let plugins = &*app.plugins;
+    let mut any_script = false;
+    for (_, p) in plugins.listed() {
+        if p.adopted_script().is_some() {
+            any_script = true;
+            continue;
+        }
+        if p.tier != crate::plugin_host::Tier::Bundled
+            || !matches!(p.life, crate::plugin_host::Life::Dormant)
+        {
+            continue;
+        }
         let contribs = p.half.contribs.borrow();
         for c in &contribs.commands {
-            if c.spec.slash.is_none() {
-                continue;
-            }
-            if has_script && let Some(f) = c.f("enabled") {
-                dynamic.push((i, c.key, f.clone()));
-            } else if dormant_bundled
+            if c.spec.slash.is_some()
                 && crate::plugin_host::dormant::recorded_fn(app, &p.manifest.id, "commands", c.key, "enabled")
             {
                 (
@@ -49,23 +69,52 @@ fn hash_plugin_slash_flags(app: &App, h: &mut std::hash::DefaultHasher) -> bool 
             }
         }
     }
-    for (i, key, f) in dynamic {
-        let Some(p) = app.plugins.list.get(i) else { continue };
-        let Some(script) = p.adopted_script() else { continue };
-        if script.is_entered() {
-            return false;
+    if !any_script {
+        return true;
+    }
+    for (_, p) in plugins.listed() {
+        if p.adopted_script().is_none() {
+            continue;
         }
-        let asked = p.half.surface_version(Some(script));
-        let answer = crate::plugin_host::cx::answer(app, asked, format!("command:{key}:enabled"), || {
-            crate::plugin_host::runtime::engine::ready(app)
-                .and_then(|eng| (eng.eval_fn)(script, &f, &[]))
-                .map_or(rune_psychoscript::Data::Nil, |d| rune_psychoscript::Data::Bool(data_truthy(&d)))
-        });
-        let enabled = match answer {
-            rune_psychoscript::Data::Bool(b) => b,
-            _ => true,
-        };
-        (key, asked, enabled).hash(h);
+        let mut cmd_idx = 0;
+        loop {
+            let next = {
+                let contribs = p.half.contribs.borrow();
+                let mut found = None;
+                while let Some(c) = contribs.commands.get(cmd_idx) {
+                    cmd_idx += 1;
+                    if c.spec.slash.is_some()
+                        && let Some(f) = c.f("enabled")
+                    {
+                        found = Some((c.key, f.clone(), cmd_idx < contribs.commands.len()));
+                        break;
+                    }
+                }
+                found
+            };
+            let Some((key, f, has_more)) = next else { break };
+            let Some(script) = p.adopted_script() else { return false };
+            if script.is_entered() {
+                return false;
+            }
+            let asked = p.half.surface_version(Some(script));
+            let answer = crate::plugin_host::cx::answer(app, asked, format!("command:{key}:enabled"), || {
+                crate::plugin_host::runtime::engine::ready(app)
+                    .and_then(|eng| (eng.eval_fn)(script, &f, &[]))
+                    .map_or(rune_psychoscript::Data::Nil, |d| rune_psychoscript::Data::Bool(data_truthy(&d)))
+            });
+            if crate::plugin_host::contrib::epoch() != contrib_epoch {
+                return false;
+            }
+            let enabled = match answer {
+                rune_psychoscript::Data::Bool(b) => b,
+                _ => true,
+            };
+            (key, asked, enabled).hash(h);
+            if !has_more {
+                break;
+            }
+        }
     }
     true
 }
@@ -129,12 +178,17 @@ impl SlashHost for App {
         };
         let active_dir = self.composer_directory();
         let picked_model = self.composer_ext.pickers.selections.get(scope).map(|s| &s.model);
-        let session_meta = session_id.and_then(|id| self.session_untracked(id)).map(|s| {
-            (s.parent.is_some(), s.revert(), s.model.as_deref(), s.agent.as_str())
-        });
+        let session = session_id.and_then(|id| self.session_untracked(id));
+        let revert = session.and_then(SessionInfo::revert);
+        let session_meta = session.map(|s| (s.parent.is_some(), revert, s.model.as_deref(), s.agent.as_str()));
+        let has_visible_user_message = session.is_none_or(|s| s.parent.is_none())
+            && session_id
+                .and_then(|id| rune::Tracked::untracked(&self.transcripts).get(id))
+                .is_some_and(|t| transcript_has_visible_user_message(t, revert));
+        let contrib_epoch = crate::plugin_host::contrib::epoch();
         (
             crate::keymap::overrides::version(),
-            crate::plugin_host::contrib::epoch(),
+            contrib_epoch,
             opencode_i18n::locale().id(),
             session_id,
             active_server,
@@ -151,7 +205,7 @@ impl SlashHost for App {
             rune::Tracked::version(&self.composer_ext.pickers.catalog),
             picked_model,
             session_meta,
-            session_id.map(|id| self.own_transcript_version(id)),
+            has_visible_user_message,
             session_id.is_some_and(|id| self.exporting(active_server, id)),
             self.kernel.slots.version(&crate::session::meta::flags::FLAGS),
         )
@@ -165,7 +219,7 @@ impl SlashHost for App {
             rune::Tracked::version(&self.plugins),
         )
             .hash(&mut h);
-        if !hash_plugin_slash_flags(self, &mut h) {
+        if !hash_plugin_slash_flags(self, contrib_epoch, &mut h) {
             return 0;
         }
         h.finish().max(1)
@@ -217,6 +271,10 @@ impl SlashHost for App {
         if let Some(words) = self.kernel.commands.get(id).copied().filter(|e| e.is_enabled(self)).and_then(|e| e.words) {
             return words(self, args, tx);
         }
+        if id == "btw.ask" {
+            self.run_btw_slash(args, tx);
+            return;
+        }
         crate::plugin_host::run_slash(self, id, args, tx);
     }
 
@@ -226,6 +284,55 @@ impl SlashHost for App {
 }
 
 impl App {
+    /// Runs `/btw` with pending composer quotes formatted via [`opencode_kit::quote::model_text`]
+    /// (including an unsaved open quote-comment draft, and leaving in-flight sends, file review
+    /// comments, and plugin notes untouched), removing consumed quotes only when dispatch succeeds.
+    fn run_btw_slash(&mut self, args: &str, tx: &mut Tx) {
+        let body = args.trim();
+        let (keys, quotes) = {
+            let slot = self.kernel.slots.get(&crate::quote::QUOTE);
+            if !slot.any() {
+                (Vec::new(), Vec::new())
+            } else {
+                let sending = slot.comment.key().filter(|_| slot.comment.sending());
+                let mut keys = Vec::new();
+                let mut quotes = Vec::new();
+                for (item, comment) in slot
+                    .items
+                    .iter()
+                    .filter(|item| sending != Some(item.key))
+                    .zip(slot.quotes())
+                {
+                    if comment.quote().is_some() {
+                        keys.push(item.key);
+                        quotes.push(comment);
+                    }
+                }
+                (keys, quotes)
+            }
+        };
+        let has_question = !body.is_empty() || quotes.iter().any(|c| c.comment().is_some());
+        if keys.is_empty() || !has_question {
+            crate::plugin_host::run_slash(self, "btw.ask", args, tx);
+            return;
+        }
+        let has_session = self
+            .active_session_id()
+            .and_then(|id| self.session_untracked(id))
+            .is_some_and(|s| !s.id.is_empty());
+        if !has_session {
+            crate::plugin_host::run_slash(self, "btw.ask", args, tx);
+            return;
+        }
+        let input = opencode_kit::quote::model_text(body, &quotes);
+        crate::plugin_host::run_slash_then(self, "btw.ask", &input, Some(args), tx, move |app| {
+            let slot = app.kernel.slots.get_mut(&crate::quote::QUOTE);
+            for key in keys {
+                slot.remove(key);
+            }
+        });
+    }
+
     pub fn slash_query(&self) -> Option<String> {
         opencode_feature_composer_input::slash::slash_query(self)
     }

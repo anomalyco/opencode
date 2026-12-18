@@ -565,6 +565,14 @@ impl SettingsHost for App {
         crate::plugin_host::run_menu_item(self, key, "", tx);
     }
 
+    fn server_row_menu_items(&self, server_key: &str) -> Vec<(String, String, bool)> {
+        crate::plugin_host::commands::server_row_menu_items(self, server_key)
+    }
+
+    fn run_server_row_menu_item(&mut self, item_key: &str, server_key: &str, tx: &mut Tx) {
+        crate::plugin_host::run_menu_item(self, item_key, server_key, tx);
+    }
+
     fn plugin_server_row(&self, p: &Pal, key: &str) -> Option<El> {
         split::plugin_server_row(self, p, key)
     }
@@ -636,22 +644,23 @@ pub(super) fn before_settings_open_app(s: &mut App) {
     s.close_picker(false);
     s.close_switcher(false);
     s.composer.focused = false;
-    crate::shell::navigation::groups::commit_rename(s);
 }
 
 pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
     if s.window.focused {
         crate::notifications::seen_routed(s);
     }
-    if s.has_composer() && crate::auto_focus_composer(tx) {
+    if let Some(focus) = s.kernel.overlays.take_dismissed_focus(crate::settings::OVERLAY_ID)
+        && focus != "prompt"
+    {
+        tx.return_focus(focus, tx.focus_visible());
+    } else if s.has_composer() && crate::auto_focus_composer(tx) {
         s.composer.focused = true;
     } else {
         tx.blur();
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
-    if matches!(*s.route, crate::Route::Session { .. }) {
-        tx.focus("settings", tx.focus_visible());
-    }
+pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
+    tx.focus_when_shown("settings", tx.focus_visible());
 }

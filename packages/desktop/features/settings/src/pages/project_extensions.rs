@@ -89,9 +89,10 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str) {
     s.sync_mcp("");
     s.sync_mcp(dir);
     s.sync_catalogs(Some(dir));
+    let default_dir = s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
-        request: SettingsRequest::LoadProjectExtensions { server, dir: dir.to_owned() },
+        request: SettingsRequest::LoadProjectExtensions { server, dir: dir.to_owned(), default_dir },
     });
 }
 
@@ -113,9 +114,10 @@ pub fn on_updated(s: &mut dyn SettingsHost, event_dir: Option<&str>) {
         return;
     }
     let dir = dir.clone();
+    let default_dir = s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned);
     s.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
-        request: SettingsRequest::LoadProjectExtensions { server, dir },
+        request: SettingsRequest::LoadProjectExtensions { server, dir, default_dir },
     });
 }
 

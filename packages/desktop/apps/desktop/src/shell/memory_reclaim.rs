@@ -139,6 +139,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     let _ = win_compact_event(s, now, false);
     let input_waiting = tx.input_waiting();
+    if input_waiting || (tx.window_visible() && (changed || !s.running.is_empty())) {
+        crate::rune_mcp::on_active(s);
+    }
     let slice_active = slice::is_active(s);
     // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
     // maintenance slice is in flight, and the active sweep deadline has not arrived.
@@ -241,6 +244,7 @@ fn is_window_hidden(s: &App) -> bool {
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let _ = record_input_activity(s, InputEvent::Rested);
     slice::cancel_on_rest(s, tx);
+    crate::rune_mcp::on_rest(s, tx);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]
     let mode = if is_window_hidden(s) {
@@ -253,7 +257,9 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
     trim_view_tls_and_web_fetch(s);
+    opencode_kit::servers::fs::clear_cache();
     opencode_storage::trim_cold();
+    clear_server_etag_caches(s);
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     {
         crate::purge_free_pages();
@@ -616,6 +622,20 @@ pub(crate) fn on_tab_closed(
         // (and all-windows-idle compaction runs on `on_rest`); macOS relies on `libmalloc`
         // auto-scavenging. On Linux this runs `mi_collect(true)` on explicit tab close.
         reclaim_heap_on_close();
+    }
+}
+
+fn clear_server_etag_caches(s: &App) {
+    crate::servers::runtime::with_runtime_listed(|listed, own| {
+        for item in listed {
+            item.server.clear_etag_cache();
+        }
+        if let Some(own) = own {
+            own.clear_etag_cache();
+        }
+    });
+    if let crate::Source::Live { server, .. } = Tracked::untracked(&s.source) {
+        server.clear_etag_cache();
     }
 }
 

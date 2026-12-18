@@ -1,7 +1,10 @@
 //! Plugin popovers, flyout menus, and modal dialogs drawn over the app shell.
 
-use rune::{El, Tx, col, el};
-use rune_psychoscript::Data;
+use std::rc::Rc;
+
+use opencode_ui::focus::FocusExt as _;
+use rune::{El, Tx, col, el, text};
+use rune_psychoscript::{Data, JsFn};
 use session_view::palette::Elevate as _;
 
 use super::surfaces::render;
@@ -9,7 +12,116 @@ use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::map;
 use crate::plugin_host::services::session::{UsageLookup, usage_lookup_for};
-use crate::plugin_host::{Flyout, FlyoutEvent, Overlay, requests};
+use crate::plugin_host::{Flyout, FlyoutEvent, LiveVm, Overlay, commands, requests, runtime::engine};
+
+/// Evaluates a composer pill's `show(props)` inside the `psychoscript` split chunk, decoding
+/// `ComposerPillView` and pinning each row's optional `run` callback when `capture_runs` is true.
+pub(in crate::plugin_host) fn eval_composer_pill_impl(
+    vm: &dyn LiveVm,
+    show: &JsFn,
+    session: &str,
+    directory: &str,
+    capture_runs: bool,
+) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)> {
+    let script = engine::as_script(vm)?;
+    script
+        .eval_fn_with(
+            show,
+            |ctx| {
+                let obj = ctx.new_object(2);
+                let sid = ctx.new_str(session);
+                let dir = ctx.new_str(directory);
+                ctx.obj_set_str(obj, "sessionId", sid);
+                ctx.obj_set_str(obj, "directory", dir);
+                vec![obj]
+            },
+            |ctx, val| {
+                if val.is_nullish() {
+                    return None;
+                }
+                let data = Data::from_val(ctx, val);
+                let view: opencode_plugin_spec::ComposerPillView =
+                    opencode_plugin_runtime::js::decode_data(&data).ok()?;
+                let mut runs = Vec::new();
+                if capture_runs
+                    && let Some(rows) = view.rows.as_ref().filter(|r| !r.is_empty())
+                    && let Some(arr) = ctx.obj_get_str(val, "rows")
+                    && let Some(len) = ctx.array_len(arr)
+                {
+                    let count = len.min(rows.len());
+                    runs.reserve(count);
+                    for idx in 0..count {
+                        let run = ctx
+                            .array_get(arr, idx)
+                            .filter(|item| ctx.is_object(*item))
+                            .and_then(|item| ctx.obj_get_str(item, "run"))
+                            .filter(|v| !v.is_nullish())
+                            .and_then(|v| JsFn::pin(ctx, v));
+                        runs.push(run);
+                    }
+                }
+                Some((view, runs))
+            },
+        )
+        .ok()
+        .flatten()
+}
+
+fn pill_rows_menu(
+    p: &Pal,
+    plugin: &Rc<str>,
+    list_key: &str,
+    rows: &[opencode_plugin_spec::ComposerPillRow],
+    row_runs: &[Option<JsFn>],
+) -> El {
+    let look = crate::popover::Look { inset: 0.0, pad_l: 8.0, pad_r: 8.0, gap: 6.0, ..crate::popover::MENU }.for_pointer();
+    let mut list = crate::popover::List::new("rows", look);
+    for (idx, r) in rows.iter().enumerate() {
+        let row_key = if r.id.is_empty() { format!("row-{idx}") } else { format!("row-{idx}-{}", r.id) };
+        let run = row_runs.get(idx).and_then(Option::as_ref).cloned();
+        let mut opt = crate::popover::Opt::new(row_key, r.label.clone()).role("menuitem");
+        if let Some(icon_name) = &r.icon {
+            let ink = super::slots::pill_tone_ink(p, r.tone);
+            let glyph = rune::icon(crate::plugin_host::icons::resolve(plugin, icon_name), 14.0).color(ink);
+            opt = opt.lead(el().size(16.0, 16.0).center().child(glyph));
+        }
+        if let Some(detail) = r.detail.as_deref().filter(|d| !d.is_empty()) {
+            opt = opt.trailing(
+                text(detail.to_owned())
+                    .key("detail")
+                    .font(crate::view::UI)
+                    .color(p.muted)
+                    .max_w(120.0)
+                    .shrink()
+                    .truncate(),
+            );
+        }
+        let item = match run {
+            Some(run) => {
+                let pl_id = plugin.clone();
+                crate::popover::option_tx::<App>(
+                    p,
+                    look,
+                    opt,
+                    |_, tx| tx.live_only(),
+                    move |s: &mut App, tx: &mut Tx| {
+                        requests::close_popover(s, tx);
+                        let pi = s.plugins.running().find(|(_, pl)| pl.half.id == pl_id).map(|(pi, _)| pi);
+                        if let Some(pi) = pi {
+                            commands::spawn(s, pi, &run, &[], tx);
+                        }
+                    },
+                )
+                .hover(p.row_active)
+                .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
+                .focus_default(p)
+            }
+            None => crate::popover::option_tx::<App>(p, look, opt.disabled(true), |_, tx| tx.live_only(), |_, _| {}),
+        };
+        list.row(item);
+    }
+    list.build(list_key, 270.0)
+}
 
 /// The open plugin popover and the scrim under it that closes it.
 pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
@@ -21,41 +133,57 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         Overlay::Closed => return Vec::new(),
         Overlay::Popover { plugin, id, data, .. } | Overlay::PillMenu { plugin, id, data, .. } => (plugin, id, data),
     };
-    let Some((i, _)) = app.plugins.running().find(|(_, pl)| pl.half.id == *plugin) else { return Vec::new() };
+    let Some((i, _)) = app.plugins.running().find(|(_, pl)| pl.half.id == *plugin) else {
+        if matches!(&app.plugins.overlay, Overlay::PillMenu { .. }) {
+            super::slots::request_pill_menu_reconcile(app);
+        }
+        return Vec::new();
+    };
     let half = &app.plugins.list[i].half;
     let scrim = crate::popover::scrim::<App>("plugin-popover-scrim", requests::close_popover)
         .press_focuses_below()
         .on_secondary_press(|s: &mut App, _: rune::PointerPress, tx: &mut Tx| requests::close_popover(s, tx));
     let scrim = if crate::popup::PRESS_ON_DOWN { scrim.press_on_down() } else { scrim };
-    if let Overlay::PillMenu { anchor, .. } = &app.plugins.overlay {
-        let menu_sid = match data {
-            Data::Map(m) => match m.get("sessionId") {
-                Some(Data::String(s)) => Some(s.as_str()),
-                _ => None,
-            },
-            _ => None,
-        };
-        if menu_sid.is_some() && menu_sid != app.active_session_id() {
+    if let Overlay::PillMenu { anchor, scope, .. } = &app.plugins.overlay {
+        if !super::slots::pills::composer_scope_matches(app, scope) {
             return Vec::new();
         }
         let pill = half.contribs.borrow().composer_pills.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("renderMenu").cloned(), c.f("show").cloned()));
-        let Some((key, Some(menu), show)) = pill else { return Vec::new() };
+        let Some((key, menu, show)) = pill else {
+            super::slots::request_pill_menu_reconcile(app);
+            return Vec::new();
+        };
         let pl = &app.plugins.list[i];
-        let sid = menu_sid.unwrap_or("");
+        let sid = scope.as_str();
         let dir = app.composer_pill_directory(sid);
-        let view = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, || show)).map(|(_, v)| v);
-        let Some(view) = view else { return Vec::new() };
-        let mut menu_data = data.clone();
-        if let Data::Map(m) = &mut menu_data {
-            m.insert("directory".into(), Data::String(dir.to_owned()));
-        }
-        let content = render(app, p, i, &["pill:", id.as_str()].concat(), &menu, menu_data);
-        // The host keeps only the frame: everything inside, any heading included, is the
-        // plugin's, and the view's title (else its label) names it (`plugin-pills.tsx`).
-        let name = view.title.unwrap_or(view.label);
+        let cached = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, menu.is_none(), || show)).map(|(_, v)| v);
+        let Some(cached) = cached else {
+            super::slots::request_pill_menu_reconcile(app);
+            return Vec::new();
+        };
+        let name = cached.view.title.unwrap_or(cached.view.label);
+        let (role, content) = match menu {
+            Some(menu) => {
+                let mut menu_data = data.clone();
+                if let Data::Map(m) = &mut menu_data {
+                    m.insert("directory".into(), Data::String(dir.to_owned()));
+                }
+                ("dialog", render(app, p, i, &["pill:", id.as_str()].concat(), &menu, menu_data))
+            }
+            None => {
+                let Some(rows) = cached.view.rows.as_deref().filter(|r| !r.is_empty()) else {
+                    super::slots::request_pill_menu_reconcile(app);
+                    return Vec::new();
+                };
+                let list_key = if sid.is_empty() { ["plugin-pill-rows-", key].concat() } else { ["plugin-pill-rows-", sid, "-", key].concat() };
+                ("menu", pill_rows_menu(p, plugin, &list_key, rows, &cached.row_runs))
+            }
+        };
+        // For `renderMenu`, the host keeps only the frame; for `rows`, it renders a standard
+        // popover menu. In both cases the view's title (else its label) names it (`plugin-pills.tsx`).
         let card = col()
             .key(if sid.is_empty() { ["plugin-pill-popover-", key].concat() } else { ["plugin-pill-popover-", sid, "-", key].concat() })
-            .role("dialog")
+            .role(role)
             .label(name)
             .w(320.0)
             // `w-80 p-1` inside a 0.5 transparent border (`[data-composer-pill-panel]`).
@@ -67,7 +195,7 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             .child(content);
         return wrap_popover_modal(app, vec![scrim, crate::popover::place(&app.diag.knobs, card, anchor, rune::Side::Top, rune::Align::Start, 8.0)]);
     }
-    let Overlay::Popover { anchor, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
+    let Overlay::Popover { anchor, point, offset, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
     let found = half.contribs.borrow().popovers.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("render").cloned()));
     let Some((key, Some(f))) = found else { return Vec::new() };
     // Match the wide header (`shell/view/header/plugins/context.rs`): only mark usage unmeasured
@@ -90,7 +218,22 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
     if key == "browser.site" {
         content = content.motion(rune::Spring::NONE).instant_changes();
     }
-    let mut out = vec![scrim, crate::popover::place(&app.diag.knobs, content, anchor, *side, *align, *gap)];
+    let (dx, dy) = match side {
+        rune::Side::Top | rune::Side::Bottom => (*offset, 0.0),
+        rune::Side::Left | rune::Side::Right => (0.0, *offset),
+    };
+    let placed = if let Some([x, y]) = point {
+        content
+            .transition(crate::popover::motion::transition(&app.diag.knobs, *side, *align))
+            .anchored_rect_fit([x + dx, y + dy, 0.0, 0.0], *side, *align, *gap)
+            .anchored_round()
+    } else if *offset != 0.0 {
+        let shifted = col().ml(dx).mt(dy).child(content);
+        crate::popover::place(&app.diag.knobs, col().key(["plugin-popover-wrap-", key].concat()).child(shifted), anchor, *side, *align, *gap)
+    } else {
+        crate::popover::place(&app.diag.knobs, content, anchor, *side, *align, *gap)
+    };
+    let mut out = vec![scrim, placed];
     out.extend(flyout_view(app, p, i, flyout));
     wrap_popover_modal(app, out)
 }
@@ -141,7 +284,7 @@ fn flyout_view(app: &App, p: &Pal, i: usize, flyout: &Flyout) -> Option<El> {
 
 /// The open plugin dialog's card sized for `win`, without its modal scrim or focus trap (for
 /// standalone story stages as well as [`dialog_view`]).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub fn dialog_card(app: &App, p: &Pal, win: [f32; 2]) -> Option<(&'static str, El)> {
     dialog_card_at(app, p, win).map(|(key, card, _)| (key, card))
 }

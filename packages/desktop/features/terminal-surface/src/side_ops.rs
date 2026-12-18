@@ -4,8 +4,8 @@
 //! `pty.*` events.
 
 use opencode_kit::persistent_pty::parse_persistent_pty_info;
-use opencode_ui::keymap::{Bind, logo_held, sequence};
-use rune::{Drag, El, Ime, Key, KeyEvent, PointerPress, Tx, icon, row, text};
+use opencode_ui::keymap::{Bind, sequence};
+use rune::{Drag, El, Ime, Key, KeyEvent, KeyPlatform, PointerPress, Tx, icon, row, text};
 use serde_json::Value;
 use opencode_ui::palette::Pal;
 use terminal::ScrollOp;
@@ -124,7 +124,7 @@ pub fn dispatch_terminal_leader_chrome(
         return true;
     }
     let m = ev.mods;
-    let primary = if cfg!(target_os = "macos") { m.cmd } else { m.ctrl };
+    let primary = input::primary_mod(m, tx.key_platform());
     if primary && !m.alt && ev.is_command('f') {
         tx.instant();
         find::open(host, &wk, &id);
@@ -183,8 +183,8 @@ pub(crate) fn key_terminal_in(
         input::DispatchMode::Standard
     };
     let is_fired_chord = sequence::fired_is("").is_some();
-    let mac_legacy_logo = cfg!(target_os = "macos")
-        && logo_held(ev.mods)
+    let mac_legacy_logo = tx.key_platform() == KeyPlatform::Mac
+        && input::logo_held_on(ev.mods, KeyPlatform::Mac)
         && host
             .terminal()
             .workspaces

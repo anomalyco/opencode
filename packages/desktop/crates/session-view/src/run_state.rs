@@ -128,7 +128,7 @@ pub fn current_step<'a>(t: &'a Transcript, revert: Option<&str>) -> Option<(&'a 
     let end = t.visible_len(revert);
     let start = t.prev_turn_boundary_before(end).unwrap_or(0);
     let last = t.messages[start..end].iter().rev().find(|m| {
-        !matches!(m, Message::Notice(n) if n.kind != opencode_kit::model::NoticeKind::Idle)
+        !matches!(m, Message::Notice(n) if !matches!(n.kind, opencode_kit::model::NoticeKind::Idle(_)))
     });
     match last {
         Some(Message::Assistant(a)) if a.completed.is_none() && (!a.has_error() || a.retry().is_some()) => {
@@ -172,8 +172,8 @@ pub(crate) fn thought_folded_in_group<S: TimelineHost>(s: &S, session: &str, det
     s.with_transcript(session, |t| {
         let start = t.messages.iter().enumerate().rposition(|(i, m)| match m {
             Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => true,
-            Message::Notice(n) if n.kind == NoticeKind::Idle => s.turn_diffs() && t.messages[..i].iter().rev()
-                .take_while(|m| !matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
+            Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_)) => s.turn_diffs() && t.messages[..i].iter().rev()
+                .take_while(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))
                 .any(|m| matches!(m, Message::Assistant(a) if !a.changed().is_empty())),
             Message::Notice(n) => !crate::timeline::echoes_user_shell(n, &t.messages) && !crate::detail::notice_folds(n, detail) && notice_placement(n, detail) != Placement::Hidden,
             Message::Assistant(_) => aborted(m) && matches!(t.messages.get(i + 1), Some(Message::Assistant(_))),

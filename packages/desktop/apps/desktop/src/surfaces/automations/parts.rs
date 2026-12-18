@@ -1,9 +1,13 @@
 //! Shared workbench sections, metadata and copy controls.
 
+use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
-use rune::{Anim, Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Anim, Color, Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
@@ -27,7 +31,7 @@ pub(super) fn rule(p: &Pal) -> El {
 }
 
 /// Single selectable text helper so `parts.rs` keeps its single allow-listed `.selectable(true)`.
-pub(super) fn selectable_text(body: String, style: TextStyle, color: rune::Color, dir: Direction) -> El {
+pub(super) fn selectable_text(body: Rc<str>, style: TextStyle, color: Color, dir: Direction) -> El {
     text(body).font(style).color(color).w_full().wrap_anywhere().selectable(true).dir(dir)
 }
 
@@ -121,16 +125,16 @@ pub(super) enum Body {
     Output,
 }
 
-pub(super) struct Section<'a> {
+pub(super) struct Section {
     pub slot: &'static str,
     pub glyph: &'static rune::Icon,
     pub title: &'static str,
     pub description: Option<El>,
-    pub body: &'a str,
+    pub body: Rc<str>,
     pub kind: Body,
 }
 
-impl Section<'_> {
+impl Section {
     pub fn render(self, s: &App, p: &Pal, id: &str) -> El {
         let slot = self.slot;
         let body = self.body;
@@ -147,21 +151,21 @@ impl Section<'_> {
         let clip_key = format!("{slot}-text");
         let width = rune::memo::layout_with(&clip_key, |r| r[2]).unwrap_or(520.0);
         let dir = if matches!(self.kind, Body::Prompt) { Direction::Auto } else { Direction::Ltr };
-        let mut words = selectable_text(body.to_owned(), style, p.text, dir);
+        let mut words = selectable_text(Rc::clone(&body), style, p.text, dir);
         let mut gutter = None;
         // Keep one selectable text run, with numbers outside the copied text. Bound syntax
         // work on the UI thread; large scripts still have full selection and copy.
         if let Some(lang) = language && body.len() <= 65_536 {
-            let highlights = Highlighter::builtin().highlight(Some(lang), body);
             let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
-            words = words.spans(theme.spans(&highlights, 0));
-            gutter = Some(line_numbers(p, body, width));
+            let spans = Highlighter::builtin().shared_spans(Some(lang), &body, &theme, 0);
+            words = words.spans_shared(spans);
+            gutter = Some(text(cached_line_numbers(&body, width)).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden());
         }
         let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
             .children(gutter)
             .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
         let mut toggle = None;
-        if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(body, style, width) > fold::OVER {
+        if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(&body, style, width) > fold::OVER {
             let key = fold_key(id, slot);
             let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&key) == Fold::Open;
             if !open {
@@ -180,7 +184,7 @@ impl Section<'_> {
                 row().w_full().center_y().gap(8.0)
                     .child(icon(self.glyph, 16.0).color(p.icon_muted))
                     .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-                    .child(copy_button(s, p, &format!("automation-copy:{id}:{slot}"), body)),
+                    .child(copy_button(s, p, format!("automation-copy:{id}:{slot}"), body)),
             )
             .children(self.description)
             .child(clip.mt(12.0))
@@ -188,7 +192,105 @@ impl Section<'_> {
     }
 }
 
-fn line_numbers(p: &Pal, body: &str, width: f32) -> El {
+const GUTTER_CACHE_CAP: usize = 8;
+
+struct GutterCacheEntry {
+    width_bits: u32,
+    font_epoch: u64,
+    hash_fx: u64,
+    body: Rc<str>,
+    numbers: Rc<str>,
+}
+
+thread_local! {
+    static GUTTER_CACHE: RefCell<Vec<GutterCacheEntry>> = const { RefCell::new(Vec::new()) };
+    static GUTTER_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn rest_clear_gutter_cache() {
+    GUTTER_CACHE
+        .try_with(|cell| {
+            let Ok(mut cache) = cell.try_borrow_mut() else { return };
+            cache.clear();
+            cache.shrink_to_fit();
+        })
+        .ok();
+}
+
+fn hash_body(body: &str) -> u64 {
+    let mut h = rustc_hash::FxHasher::default();
+    body.hash(&mut h);
+    h.finish()
+}
+
+fn find_gutter_entry(
+    cache: &[GutterCacheEntry],
+    body: &Rc<str>,
+    hash_slot: &mut Option<u64>,
+) -> Option<usize> {
+    if let Some(idx) = cache.iter().position(|e| Rc::ptr_eq(&e.body, body)) {
+        return Some(idx);
+    }
+    if !cache.iter().any(|e| e.body.len() == body.len()) {
+        return None;
+    }
+    let hash_fx = *hash_slot.get_or_insert_with(|| hash_body(body));
+    cache
+        .iter()
+        .position(|e| e.body.len() == body.len() && e.hash_fx == hash_fx && e.body == *body)
+}
+
+fn cached_line_numbers(body: &Rc<str>, width: f32) -> Rc<str> {
+    GUTTER_REST_HOOK.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(rest_clear_gutter_cache);
+        }
+    });
+    let width_bits = width.to_bits();
+    let font_epoch = rune::text::font_epoch();
+    let mut hash_slot = None;
+    let hit = GUTTER_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else { return None };
+        let idx = find_gutter_entry(&cache, body, &mut hash_slot)?;
+        let last = cache.len() - 1;
+        if idx != last {
+            let entry = cache.remove(idx);
+            cache.push(entry);
+        }
+        let entry = &mut cache[last];
+        if !Rc::ptr_eq(&entry.body, body) {
+            entry.body = Rc::clone(body);
+        }
+        (entry.width_bits == width_bits && entry.font_epoch == font_epoch)
+            .then(|| Rc::clone(&entry.numbers))
+    });
+    if let Some(numbers) = hit {
+        return numbers;
+    }
+    let numbers: Rc<str> = Rc::from(build_line_numbers(body, width));
+    let hash_fx = hash_slot.unwrap_or_else(|| hash_body(body));
+    GUTTER_CACHE.with(|cell| {
+        let Ok(mut cache) = cell.try_borrow_mut() else { return };
+        let mut lookup_hash = Some(hash_fx);
+        if let Some(idx) = find_gutter_entry(&cache, body, &mut lookup_hash) {
+            cache.remove(idx);
+        }
+        if cache.len() >= GUTTER_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(GutterCacheEntry {
+            width_bits,
+            font_epoch,
+            hash_fx,
+            body: Rc::clone(body),
+            numbers: Rc::clone(&numbers),
+        });
+    });
+    numbers
+}
+
+fn build_line_numbers(body: &str, width: f32) -> String {
     use std::fmt::Write;
     let mut numbers = String::new();
     for (i, line) in body.split('\n').enumerate() {
@@ -201,7 +303,7 @@ fn line_numbers(p: &Pal, body: &str, width: f32) -> El {
         }
     }
     numbers.pop();
-    text(numbers).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden()
+    numbers
 }
 
 pub(super) fn fold_key(id: &str, slot: &str) -> String {
@@ -233,10 +335,9 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool) -> El {
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }
 
-fn copy_button(s: &App, p: &Pal, copy_key: &str, body: &str) -> El {
-    let done = s.copied(copy_key);
+fn copy_button(s: &App, p: &Pal, copy_key: String, body: Rc<str>) -> El {
+    let done = s.copied(&copy_key);
     let label = if done { t!("automations.copied") } else { t!("automations.copy") };
-    let (copy_key, body) = (copy_key.to_owned(), body.to_owned());
     let glyph = if done {
         icon(&ic::CHECK, 14.0).color(p.success)
     } else {
@@ -257,7 +358,7 @@ fn copy_button(s: &App, p: &Pal, copy_key: &str, body: &str) -> El {
         .press(p.pressed)
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.copy(body.clone());
+            tx.copy(&*body);
             s.mark_copied(copy_key.clone(), tx);
         })
         .child(glyph)

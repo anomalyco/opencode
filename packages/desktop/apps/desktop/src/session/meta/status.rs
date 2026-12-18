@@ -441,7 +441,7 @@ impl App {
 }
 
 fn needs_inbox_requests(s: &App) -> bool {
-    rune::Tracked::untracked(&s.settings).new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
+    rune::Tracked::untracked(&s.settings).new_navigation.recent_list()
 }
 
 fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
@@ -449,8 +449,13 @@ fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
         return false;
     }
     open_id.is_none_or(|id| {
-        !rune::Tracked::untracked(&s.pages).is_fetching_newest(id)
-            && rune::Tracked::untracked(&s.request_reads).is_settled(id)
+        // Check `request_reads` first (zero-alloc) so unsettled tabs skip the page-queue lock.
+        // Call `is_fetching_newest` directly rather than caching it or gating on
+        // `has_in_flight_work`: `SharedQueue` mutates outside `StatusPollStamp`, and
+        // `PageFlight` can drop before `Queue::active` clears on a duplicate `early::claim` or
+        // worker panic unwind.
+        rune::Tracked::untracked(&s.request_reads).is_settled(id)
+            && !rune::Tracked::untracked(&s.pages).is_fetching_newest(id)
     })
 }
 
@@ -506,19 +511,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
         return false;
     }
-    let (deferring, settled) = {
-        let active_srv = crate::servers::runtime::active(s);
-        let active_open = match &*s.route {
-            Route::Session { id, server } if server == active_srv && !s.queue.starts.has(id) => Some(id.as_str()),
-            _ => None,
-        };
-        let deferring = active_open.is_some_and(|id| {
-            crate::session::meta::open::is_side_effects_armed(s, active_srv, id)
-        });
-        let settled = !deferring && active_tab_settled(s, active_open);
-        (deferring, settled)
-    };
-    let stamp_of = |s: &App, settled: bool| -> StatusPollStamp {
+    let stamp_of = |s: &App, deferring: bool, settled: bool| -> StatusPollStamp {
         let (sessions_id, sessions_ver) = crate::session_cost::sessions_lineage_version(s);
         let flags = u8::from(needs_inbox_requests(s))
             | (u8::from(settled) << 1)
@@ -552,13 +545,30 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             s.settings_open(),
         )
     };
-    let rr = rune::Tracked::untracked(&s.request_reads);
-    if let Some(cached) = rr.poll_stamp.get()
-        && cached.stamp == stamp_of(s, settled)
-        && (!settled || cached.next_due.is_none_or(|at| now + 1e-9 < at))
-    {
-        return false;
-    }
+    let deferring = {
+        let active_srv = crate::servers::runtime::active(s);
+        let active_open = match &*s.route {
+            Route::Session { id, server } if server == active_srv && !s.queue.starts.has(id) => Some(id.as_str()),
+            _ => None,
+        };
+        let deferring = active_open.is_some_and(|id| {
+            crate::session::meta::open::is_side_effects_armed(s, active_srv, id)
+        });
+        if let Some(cached) = rune::Tracked::untracked(&s.request_reads).poll_stamp.get() {
+            let cached_settled = (cached.stamp.2 & (1 << 1)) != 0;
+            // Verify the due timer and tracked stamp before `active_tab_settled` so cache misses
+            // skip it; `reconnect::down` and `Pages::is_fetching_newest` sit outside
+            // `StatusPollStamp` and can flip without bumping tracked cells, so re-check `settled`
+            // on a matching stamp instead of assuming `cached_settled`.
+            if (!cached_settled || cached.next_due.is_none_or(|at| now + 1e-9 < at))
+                && cached.stamp == stamp_of(s, deferring, cached_settled)
+                && (!deferring && active_tab_settled(s, active_open)) == cached_settled
+            {
+                return false;
+            }
+        }
+        deferring
+    };
     let active_srv = crate::servers::runtime::active(s).clone();
     let active_open = match &*s.route {
         Route::Session { id, server } if *server == active_srv && !s.queue.starts.has(id) => Some(id.clone()),
@@ -604,7 +614,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 for tab_id in ordered.iter().filter(|id| shown != Some(id.as_str())) {
                     if let Some(cands) = by_ancestor.remove(tab_id.as_str()) {
                         for sid in owned_unique(cands) {
-                            push((sid, None));
+                            push(ReadKey(sid, None));
                         }
                     }
                 }
@@ -614,19 +624,19 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             let rr = rune::Tracked::untracked(&s.request_reads);
             for sid in s.inbox_request_ids() {
                 if !rr.is_read_or_active(&sid) {
-                    push((sid, None));
+                    push(ReadKey(sid, None));
                 }
             }
         }
         let rr = rune::Tracked::untracked(&s.request_reads);
-        for key in s
-            .pending
-            .iter()
-            .map(|p| read_key(p.session(), p.directory()))
-            .chain(s.requests.iter().filter(|(sid, _)| sid != "global").map(|(sid, _)| (sid.clone(), None)))
-        {
-            if !rr.is_key_read_or_active(&key) {
-                push(key);
+        for p in &*s.pending {
+            if !rr.is_key_read_or_active(p.session(), p.directory()) {
+                push(read_key(p.session(), p.directory()));
+            }
+        }
+        for (sid, _) in &*s.requests {
+            if sid != "global" && !rr.is_read_or_active(sid) {
+                push(ReadKey(sid.clone(), None));
             }
         }
         if !keys.is_empty() || rune::Tracked::untracked(&s.request_reads).has_due_timer(now) {
@@ -642,7 +652,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let rr = rune::Tracked::untracked(&s.request_reads);
     let final_settled = !deferring && active_tab_settled(s, active_open.as_deref());
     let cache = (!(final_settled && rr.has_due_timer(now))).then(|| StatusPollCache {
-        stamp: stamp_of(s, final_settled),
+        stamp: stamp_of(s, deferring, final_settled),
         next_due: final_settled.then(|| rr.next_wake_due(now)).flatten(),
     });
     rr.poll_stamp.set(cache);

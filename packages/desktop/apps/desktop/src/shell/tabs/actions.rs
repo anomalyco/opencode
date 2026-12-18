@@ -1,8 +1,9 @@
 use rune::Tx;
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::pickers::PickerHost as _;
-use crate::tabs::{self, ClosedTab, Tab, TabKind};
+use crate::tabs::{self, ClosedGroup, ClosedTab, Tab, TabKind};
 use crate::{App, Route, TabStatus};
 
 /// Active session/tab list layout presented by the sidebar or titlebar (`App::nav_surface`).
@@ -17,39 +18,39 @@ pub(crate) enum NavSurface {
 }
 
 impl App {
-    fn has_stale_tab_titles(&self, here: &opencode_kit::servers::ServerKey) -> bool {
+    /// Syncs cached title and directory on active-server session tabs without bumping
+    /// `Tracked::version(&self.tabs)` when nothing changed. Returns `true` if any tab changed.
+    fn sync_tab_titles(&mut self) -> bool {
+        let here = crate::servers::runtime::active(self);
         let sessions = rune::Tracked::untracked(&self.sessions);
-        !sessions.is_empty()
-            && rune::Tracked::untracked(&self.tabs)
-                .iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == *here)
-                .any(|t| {
-                    sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()).is_some_and(|s| {
-                        &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str()
-                    })
-                })
+        let tabs = rune::Tracked::untracked(&self.tabs);
+        if sessions.is_empty() || !tabs.iter().any(|t| t.kind == TabKind::Session && t.server == *here) { return false; }
+        // Forward insert keeps the last match, matching `sessions.iter().rev().find(...)`.
+        let mut by_id = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+        for s in sessions { by_id.insert(s.id.as_str(), s); }
+        let stale = tabs.iter().filter(|t| t.kind == TabKind::Session && t.server == *here).any(|t| {
+            by_id.get(t.id.as_str()).is_some_and(|&s| &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str())
+        });
+        if !stale { return false; }
+        let here = here.clone();
+        for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
+            if let Some(&s) = by_id.get(t.id.as_str()) {
+                let title: &str = &s.title;
+                let dir = s.directory.as_str();
+                if t.title.as_str() != title { title.clone_into(&mut t.title); }
+                if t.directory.as_str() != dir { dir.clone_into(&mut t.directory); }
+            }
+        }
+        true
     }
 
     pub(crate) fn save_tabs(&mut self) {
-        // Keep titles fresh for sessions outside the loaded list next launch without bumping
-        // `Tracked::version(&self.tabs)` when nothing actually changed.
-        let here = crate::servers::runtime::active(self);
-        if self.has_stale_tab_titles(here) {
-            let here = here.clone();
-            let sessions = rune::Tracked::untracked(&self.sessions);
-            for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
-                if let Some(s) = sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()) {
-                    let title: &str = &s.title;
-                    let dir = s.directory.as_str();
-                    if t.title.as_str() != title {
-                        title.clone_into(&mut t.title);
-                    }
-                    if t.directory.as_str() != dir {
-                        dir.clone_into(&mut t.directory);
-                    }
-                }
-            }
-        }
+        // Keep titles fresh for sessions outside the loaded list next launch.
+        self.sync_tab_titles();
+        self.persist_tabs();
+    }
+
+    fn persist_tabs(&self) {
         if self.persists() {
             // The mixed list and what `tabs.info` keeps of each, as Desktop's window file has them.
             let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = crate::session_menu::tabs_with_pending_deletes(self)
@@ -72,10 +73,94 @@ impl App {
     /// changed is saved again, so a launch that can't reach the server still names its tabs (it was
     /// saved only when the tabs themselves changed).
     pub(crate) fn note_tab_titles(&mut self) {
-        let here = crate::servers::runtime::active(self);
-        if self.has_stale_tab_titles(here) {
-            self.save_tabs();
+        if self.sync_tab_titles() {
+            self.persist_tabs();
         }
+    }
+
+    /// Returns the root session ID for active-server session tab `t` when it should be collapsed
+    /// or promoted, or `None` when it is already a root (including cyclic lineages, where
+    /// [`Self::root_of`] returns `t.id` unchanged) or targets a known-missing root with no tab.
+    fn child_tab_root<'a>(&'a self, here: &opencode_kit::servers::ServerKey, all_tabs: &[Tab], t: &'a Tab) -> Option<&'a str> {
+        if t.kind != TabKind::Session || t.server != *here {
+            return None;
+        }
+        let root = self.root_of(&t.id);
+        if root == t.id.as_str() {
+            return None;
+        }
+        let has_root = all_tabs.iter().any(|o| o.kind == TabKind::Session && o.server == *here && o.id == root);
+        if !has_root && crate::session_state::is_missing(self, root) {
+            return None;
+        }
+        Some(root)
+    }
+
+    /// Collapses or promotes any active-server session tab whose session resolves to a distinct
+    /// root (`root_of(&t.id) != t.id`), including while an intermediate ancestor is still loading
+    /// so `current_tab()` and `close_tab()` stay aligned.
+    pub(crate) fn reconcile_child_tabs(&mut self, mut tx: Option<&mut Tx>) -> bool {
+        let here = self.checkout.active_untracked();
+        let all_tabs = rune::Tracked::untracked(&self.tabs);
+        if !all_tabs.iter().any(|t| self.child_tab_root(here, all_tabs, t).is_some()) {
+            return false;
+        }
+        let here = here.clone();
+        let plan: Vec<(usize, String, String)> = all_tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| self.child_tab_root(&here, all_tabs, t).map(|root| (i, t.uid(), root.to_owned())))
+            .collect();
+        let mut remove_indices: Vec<usize> = Vec::new();
+        let mut remaps: Vec<(String, String)> = Vec::with_capacity(plan.len());
+        for (i, old_uid, root) in plan {
+            let root_exists = rune::Tracked::untracked(&self.tabs).iter().enumerate().any(|(j, o)| {
+                j != i
+                    && !remove_indices.contains(&j)
+                    && o.kind == TabKind::Session
+                    && o.server == here
+                    && o.id == root
+            });
+            let root_uid = if root_exists {
+                remove_indices.push(i);
+                tabs::session_uid(&here, &root)
+            } else {
+                let (title, directory) = self
+                    .session_untracked(&root)
+                    .map(|s| (s.title.to_string(), s.directory.clone()))
+                    .unwrap_or_default();
+                let tab = Tab::session_on(root, here.clone(), title, directory);
+                let uid = tab.uid();
+                self.tabs[i] = tab;
+                uid
+            };
+            remaps.push((old_uid, root_uid));
+        }
+        for i in remove_indices.into_iter().rev() {
+            self.tabs.remove(i);
+        }
+        for (old_uid, root_uid) in remaps {
+            if rune::Tracked::untracked(&self.gestures.home_return_tab).as_deref() == Some(old_uid.as_str()) {
+                *self.gestures.home_return_tab = Some(root_uid);
+            }
+            tabs::strip_motion::cancel_user_close(self, &old_uid);
+        }
+        let routed_child = match rune::Tracked::untracked(&self.route) {
+            Route::Session { server, id } if *server == here => self.root_of(id) != id.as_str(),
+            _ => false,
+        };
+        if routed_child {
+            if rune::Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            if let Some(tx) = tx.as_deref_mut()
+                && tx.focused() == Some("prompt")
+            {
+                tx.blur();
+            }
+        }
+        self.save_tabs();
+        true
     }
 
     /// Whether `tab` belongs to an active, visible (non-hidden, non-disabled) server
@@ -83,6 +168,7 @@ impl App {
     pub(crate) fn tab_visible(&self, tab: &Tab) -> bool {
         !(tab.server.is_sidecar() && crate::servers::local_server_disabled())
             && !crate::servers::registry::is_hidden(self, &tab.server)
+            && (tab.is_draft() || !crate::plugin_host::services::session::owners::is_hidden(self, &tab.id))
     }
 
     /// Updates server visibility and immediately leaves any session/draft/preview on a hidden
@@ -167,9 +253,26 @@ impl App {
         self.save_tabs();
     }
 
-    /// The root of a session's family.
+    fn parent_here<'a>(&'a self, cur: &str) -> Option<&'a str> {
+        match self.session_untracked(cur) {
+            Some(info) => info.parent.as_deref(),
+            None => crate::session_state::known_parent_here(self, cur),
+        }
+        .filter(|p| !p.is_empty() && *p != cur)
+    }
+
+    /// The root of a session's family (matching `session_state::ancestors_here` without its
+    /// 32-hop cap), or `id` unchanged when its parent chain enters a cycle.
     pub fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
-        self.ancestors(id).last().unwrap_or(id)
+        let (mut slow, mut fast) = (id, id);
+        while let Some(mid) = self.parent_here(fast) {
+            let Some(next_fast) = self.parent_here(mid) else { return mid };
+            let Some(next_slow) = self.parent_here(slow) else { return slow };
+            slow = next_slow;
+            fast = next_fast;
+            if slow == fast { return id; }
+        }
+        fast
     }
 
     /// A tab's mark, from its family's marks (`session_status`): busy while anything in the
@@ -212,13 +315,16 @@ impl App {
     }
 
     pub(crate) fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
+        let open = matches!(&*self.route, Route::Session { server, id: open } if server == crate::servers::runtime::active(self) && open == id);
+        self.status_from_marks_as(id, marks, open)
+    }
+
+    /// Session `id`'s mark as if it were open or not (`open`), whatever the route.
+    pub(crate) fn status_from_marks_as(&self, id: &str, marks: crate::session::meta::status::Marks, open: bool) -> Option<TabStatus> {
         if marks.busy {
             return Some(TabStatus::Busy);
         }
-        let here = crate::servers::runtime::active(self);
-        if matches!(&*self.route, Route::Session { server, id: open } if server == here && open == id)
-            && !crate::session_menu::unread::manual(self, here, id)
-        {
+        if open && !crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id) {
             return None;
         }
         if marks.attention {
@@ -324,7 +430,7 @@ impl App {
     /// Whether the active layout lists sessions rather than open tabs, surfacing drafts in a
     /// dedicated Drafts section (the Sidebar's list).
     pub(crate) fn uses_drafts_section(&self) -> bool {
-        self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
+        self.settings.new_navigation.recent_list()
     }
 
     fn dispose_empty_draft_state(&mut self, id: String) {
@@ -468,7 +574,8 @@ impl App {
         self.save_tabs();
     }
 
-    fn record_closed_or_dispose_tab(&mut self, tab: Tab, index: usize, was_shown: bool) -> Option<(opencode_kit::servers::ServerKey, String)> {
+    fn record_closed_or_dispose_tab(&mut self, tab: Tab, index: usize, group: Option<ClosedGroup>, was_shown: bool) -> Option<(opencode_kit::servers::ServerKey, String)> {
+        crate::tabs::sections::on_tab_closed(self, &tab);
         let (id, server) = (tab.id.clone(), tab.server.clone());
         match tab.kind {
             TabKind::Session => {
@@ -476,7 +583,7 @@ impl App {
                 // while it works against that server.
                 crate::servers::runtime::with_server(self, &server, |s| s.forget_history(|s, x| s.root_of(x) == id));
                 let prompted = crate::servers::runtime::with_server(self, &server, |s| s.prompted(&id)).unwrap_or(false);
-                self.gestures.closed.push(ClosedTab { tab, index, prompted });
+                self.gestures.closed.push(ClosedTab { tab, index, prompted, group });
                 *self.gestures.tab_closed_ms = Some(*self.now_ms);
                 Some((server, id))
             }
@@ -486,7 +593,7 @@ impl App {
                 self.forget_draft_history(&id);
                 if was_shown { self.park_shown_draft(); }
                 let now = *self.now_ms;
-                self.gestures.closed.push_draft(ClosedTab { tab, index, prompted: false }, now);
+                self.gestures.closed.push_draft(ClosedTab { tab, index, prompted: false, group }, now);
                 *self.gestures.tab_closed_ms = Some(now);
                 crate::undo::offer(self, opencode_i18n::t!("rune.undo.draftClosed"), crate::undo::Undoable::DraftTab { draft: id });
                 None
@@ -535,8 +642,9 @@ impl App {
         let shown = self.current_tab().as_deref() == Some(uid.as_str());
         if !shown && self.animate_sidebar_tabs() { tx.animated(); } else { tx.instant(); }
         let next = if shown { self.next_tab_after_closing(&uid) } else { None };
+        let group = crate::tabs::sections::closed_membership(self, &uid);
         let tab = self.tabs.remove(i);
-        let closed_session = self.record_closed_or_dispose_tab(tab, i, shown);
+        let closed_session = self.record_closed_or_dispose_tab(tab, i, group, shown);
         self.finish_close_tabs(shown, next, closed_session, tx);
     }
 
@@ -555,11 +663,13 @@ impl App {
         let next = (!remaining_uids.is_empty()).then(|| remaining_uids[first_idx.min(remaining_uids.len() - 1)].clone());
 
         if !shown && self.animate_sidebar_tabs() { tx.animated(); }
+        let mut groups: Vec<Option<ClosedGroup>> = indices.iter().map(|&i| crate::tabs::sections::closed_membership(self, &self.tabs[i].uid())).collect();
         let mut closed_sessions = Vec::new();
         for i in indices.into_iter().rev() {
+            let group = groups.pop().flatten();
             let tab = self.tabs.remove(i);
             let was_shown = current.as_deref() == Some(tab.uid().as_str());
-            if let Some(closed) = self.record_closed_or_dispose_tab(tab, i, was_shown) {
+            if let Some(closed) = self.record_closed_or_dispose_tab(tab, i, group, was_shown) {
                 closed_sessions.push(closed);
             }
         }
@@ -580,12 +690,15 @@ impl App {
         self.reopen_closed(None, false, tx);
     }
 
-    pub(crate) fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, switch_server: bool) -> (Tab, String) {
-        let at = if append { self.tabs.len() } else { entry.index.min(self.tabs.len()) };
-        let tab = entry.tab;
+    pub(crate) fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
+        let at = self.reopen_insert_index(&entry, append);
+        let (tab, group) = (entry.tab, entry.group);
         let uid = tab.uid();
         if switch_server { crate::servers::runtime::switch(self, &tab.server); }
         self.tabs.insert(at, tab.clone());
+        if !append && let Some(g) = &group {
+            crate::tabs::sections::restore_closed(self, &uid, g, activate);
+        }
         (tab, uid)
     }
 
@@ -598,7 +711,7 @@ impl App {
         let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| {
             (e.tab.server.is_sidecar() && sidecar_off) || (hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server))
         }) else { return };
-        let (tab, uid) = self.insert_closed_entry(entry, append, true);
+        let (tab, uid) = self.insert_closed_entry(entry, append, true, true);
         if !append && self.animate_sidebar_tabs() { crate::tabs::strip_motion::mark_coming(self, &uid, tx); }
         // A draft comes back with what it held (its words and the rest stayed parked).
         if tab.is_draft() { self.select_tab(&uid, tx) } else { self.open(&tab.id, tx) }
@@ -609,7 +722,7 @@ impl App {
     /// it is. Its uid, if it was kept.
     pub(crate) fn put_back_closed(&mut self, server: &opencode_kit::servers::ServerKey, target: &str) -> Option<String> {
         let entry = self.gestures.closed.take_on(&self.tabs, server, target)?;
-        let (_, uid) = self.insert_closed_entry(entry, false, false);
+        let (_, uid) = self.insert_closed_entry(entry, false, false, false);
         self.save_tabs();
         Some(uid)
     }
@@ -654,13 +767,10 @@ impl App {
     ///
     /// Shared by `view::sidebar::list` and `nav_order` / `nav_current` / `nav_select` so
     /// keyboard shortcuts (⌥↑/⌥↓, ⌃Tab, ⌘1–⌘9, ⌥⇧↑/⌥⇧↓) always match the visible sidebar order.
+    /// The Sidebar sorted by Manual is side tabs (`NavSurface::Tabs` in the vertical layout).
     pub(crate) fn nav_surface(&self) -> NavSurface {
-        use crate::settings::new_navigation::NavMode;
         if self.narrow() { return NavSurface::Narrow; }
-        match self.settings.new_navigation.mode {
-            NavMode::Sessions => NavSurface::Sessions,
-            NavMode::Tabs => NavSurface::Tabs,
-        }
+        if self.settings.new_navigation.recent_list() { NavSurface::Sessions } else { NavSurface::Tabs }
     }
 
     /// The exact top-to-bottom (or left-to-right for top tabs) visible session/draft order shown by

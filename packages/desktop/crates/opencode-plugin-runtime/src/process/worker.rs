@@ -81,7 +81,7 @@ pub(super) fn start(mut job: Job) {
     {
         let (tx, rx) = channel::<Vec<u8>>();
         if !initial_stdin.is_empty() {
-            let _ = tx.send(initial_stdin);
+            let _sent = tx.send(initial_stdin);
         }
         let published = if keep_stdin {
             let (ok, prev) = job
@@ -91,7 +91,7 @@ pub(super) fn start(mut job: Job) {
                 .ok()
                 .map(|mut slot| {
                     if job.ctl.is_active() {
-                        (true, std::mem::replace(&mut *slot, Some(tx)))
+                        (true, (*slot).replace(tx))
                     } else {
                         (false, None)
                     }
@@ -174,8 +174,18 @@ pub(super) fn start(mut job: Job) {
         }
         let closed_stdin = waiter.ctl.stdin.lock().ok().and_then(|mut stdin| stdin.take());
         drop(closed_stdin);
-        if let Some(text) = log.map(|l| l.take(waiter.spec.encoding)).filter(|t| !t.is_empty()) {
-            waiter.send(Event::Output { stream: 2, text });
+        if let Some(l) = log {
+            if waiter.spec.encoding == Some(Encoding::Bytes) {
+                let bytes = l.take_bytes();
+                if !bytes.is_empty() {
+                    waiter.send(Event::OutputBytes { stream: 2, bytes });
+                }
+            } else {
+                let text = l.take(waiter.spec.encoding);
+                if !text.is_empty() {
+                    waiter.send(Event::Output { stream: 2, text });
+                }
+            }
         }
         let msg = match status {
             Ok(s) => Event::Exit { code: s.code().map(i64::from), error: String::new() },
@@ -226,15 +236,23 @@ impl StderrFile {
         self.1.as_ref()?.try_clone().ok().map(Stdio::from)
     }
 
-    fn take(mut self, encoding: Option<Encoding>) -> String {
+    fn take_bytes(mut self) -> Vec<u8> {
         let Some(mut file) = self.1.take() else {
-            return String::new();
+            return Vec::new();
         };
         if file.seek(SeekFrom::Start(0)).is_err() {
-            return String::new();
+            return Vec::new();
         }
         let mut bytes = Vec::new();
         if file.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut bytes).is_err() && bytes.is_empty() {
+            return Vec::new();
+        }
+        bytes
+    }
+
+    fn take(self, encoding: Option<Encoding>) -> String {
+        let bytes = self.take_bytes();
+        if bytes.is_empty() {
             return String::new();
         }
         let mut decoder = Decoder::new(encoding);
@@ -256,6 +274,15 @@ impl Drop for StderrFile {
 /// Reads one pipe to its end, sending decoded chunks.
 fn read(mut pipe: Box<dyn Read + Send>, stream: u8, job: &Job) {
     let mut buf = vec![0u8; 8192];
+    if job.spec.encoding == Some(Encoding::Bytes) {
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => job.send(Event::OutputBytes { stream, bytes: buf[..n].to_vec() }),
+            }
+        }
+        return;
+    }
     let mut decoder = Decoder::new(job.spec.encoding);
     loop {
         match pipe.read(&mut buf) {

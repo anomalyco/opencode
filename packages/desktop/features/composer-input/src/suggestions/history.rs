@@ -3,6 +3,8 @@
 //! draft. Focus leaving it for the draft keeps the preview to edit (`popover.close`); leaving
 //! it for anywhere else puts the draft back (`popover.dismiss`).
 
+use std::borrow::Cow;
+
 use opencode_ui::popover::ViewportWindow;
 use rune::{Color, Cx, El, TextStyle, Transition, Tx, col, el, row, text};
 use session_view::composer::composer_fill;
@@ -24,17 +26,63 @@ const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 /// A shell entry's title: the mono face at 440.
 const SHELL_TITLE: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(16.0).tracking(-0.04);
 
+/// Trims and lowercases `query`, borrowing it without allocating when it is already lowercase ASCII.
+fn fold_query(query: &str) -> Cow<'_, str> {
+    let trimmed = query.trim();
+    if trimmed.is_ascii() && !trimmed.as_bytes().iter().any(u8::is_ascii_uppercase) {
+        Cow::Borrowed(trimmed)
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    }
+}
+
+/// Collects matching `(index, text)` history entries, newest first, mapped by `map`.
+fn collect_matching<'a, T>(host: &'a dyn SuggestionsHost, query: &str, mut map: impl FnMut(usize, &'a str) -> T) -> Vec<T> {
+    let query = fold_query(query);
+    let entries = host.prompts().entries(host.shell_mode());
+    let mut out = if query.is_empty() { Vec::with_capacity(entries.len()) } else { Vec::new() };
+    for (i, entry) in entries.iter().enumerate() {
+        if contains_fold(&entry.text, &query) {
+            out.push(map(i, entry.text.as_str()));
+        }
+    }
+    out
+}
+
+/// The sent prompts the history list's query finds, newest first, as row IDs (`history:<n>`),
+/// without cloning prompt text.
+pub fn history_ids(host: &dyn SuggestionsHost, query: &str) -> Vec<String> {
+    collect_matching(host, query, |i, _| format!("history:{i}"))
+}
+
 /// The sent prompts the history list's query finds, newest first, by id (`history:<n>`) and
 /// title (`interaction.ts` `suggestions`: the label and the description, lowercased).
 pub fn history_rows(host: &dyn SuggestionsHost, query: &str) -> Vec<(String, String)> {
-    let query = query.trim().to_lowercase();
-    host.prompts()
-        .entries(host.shell_mode())
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| contains_fold(&e.text, &query))
-        .map(|(i, e)| (format!("history:{i}"), e.text.clone()))
-        .collect()
+    collect_matching(host, query, |i, text| (format!("history:{i}"), text.to_owned()))
+}
+
+/// Parses a canonical `history:<index>` row ID (rejecting leading zeros and signs) so
+/// `parse_history_id(id) == Some(i)` iff `id == format!("history:{i}")`.
+fn parse_history_id(id: &str) -> Option<usize> {
+    let rest = id.strip_prefix("history:")?;
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// Whether `id` names a currently matching history entry for `query`, without building row IDs
+/// or cloning prompt text.
+pub(super) fn has_history_id(host: &dyn SuggestionsHost, query: &str, id: &str) -> bool {
+    let Some(index) = parse_history_id(id) else {
+        return false;
+    };
+    let Some(entry) = host.prompts().entries(host.shell_mode()).get(index) else {
+        return false;
+    };
+    let query = fold_query(query);
+    contains_fold(&entry.text, &query)
 }
 
 /// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`: a
@@ -50,23 +98,25 @@ fn contains_fold(hay: &str, needle_lower: &str) -> bool {
     hay.to_lowercase().contains(needle_lower)
 }
 
-struct PreparedHistory {
-    rows: Vec<(String, String)>,
-    active: Option<String>,
+struct PreparedHistory<'a> {
+    rows: Vec<(usize, &'a str)>,
+    active: Option<&'a str>,
+    active_index: Option<usize>,
     font: TextStyle,
     lit: Color,
     list_h: f32,
 }
 
-fn prepare_history_view(host: &dyn SuggestionsHost, p: &Pal, boundary: Option<f32>) -> Option<PreparedHistory> {
+fn prepare_history_view<'a>(host: &'a dyn SuggestionsHost, p: &Pal, boundary: Option<f32>) -> Option<PreparedHistory<'a>> {
     let Popover::History { list, .. } = &host.suggest().state else { return None };
-    let rows = history_rows(host, &list.query);
-    let active = list.active.id().map(str::to_owned);
+    let rows = collect_matching(host, &list.query, |i, text| (i, text));
+    let active = list.active.id();
+    let active_index = active.and_then(parse_history_id);
     let font = if host.shell_mode() { SHELL_TITLE } else { TITLE };
     let lit = if p.dark { Color::WHITE.alpha(0.10) } else { p.hover };
     let limit = max_height(boundary.unwrap_or(2.0 * 320.0), true, true);
     let list_h = (rows.len().max(1) as f32 * ROW_H).min(limit - 2.0 * PAD - 28.0);
-    Some(PreparedHistory { rows, active, font, lit, list_h })
+    Some(PreparedHistory { rows, active, active_index, font, lit, list_h })
 }
 
 fn on_pointed(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
@@ -147,9 +197,9 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
             out.push(el().key(format!("history-gap-{first}")).w_full().h(n as f32 * ROW_H).transition(Transition::none()));
         }
     };
-    for (idx, (id, title)) in prepared.rows.iter().enumerate() {
+    for (idx, &(entry_idx, title)) in prepared.rows.iter().enumerate() {
         let y = idx as f32 * ROW_H;
-        let is_active = prepared.active.as_deref() == Some(id.as_str());
+        let is_active = prepared.active_index == Some(entry_idx);
         if !is_active && !window.is_none_or(|w| w.contains(y, ROW_H)) {
             if let Some((_, n)) = &mut skipped {
                 *n += 1;
@@ -159,20 +209,22 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
             continue;
         }
         flush_gap(&mut row_els, &mut skipped);
-        let (point, pick) = (id.clone(), id.clone());
+        let id = format!("history:{entry_idx}");
+        let pick = id.clone();
         let title = if title.is_empty() {
             opencode_i18n::t!("ui.promptInput.history.contextOnly").to_owned()
         } else {
             title.replace('\n', " ")
         };
+        let row_el = row_shell(p, &id, title, prepared.font, is_active, prepared.lit);
         row_els.push(
-            row_shell(p, id, title, prepared.font, is_active, prepared.lit)
-                .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| on_pointed(s, &point, tx))
+            row_el
+                .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| on_pointed(s, &id, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| on_pick(s, &pick, tx)),
         );
     }
     flush_gap(&mut row_els, &mut skipped);
-    let active_key = prepared.active.as_deref().map(|id| format!("history-row-{id}"));
+    let active_key = prepared.active.map(|id| format!("history-row-{id}"));
     let search = suggest_search::<H>(
         p,
         &s.suggest().search,

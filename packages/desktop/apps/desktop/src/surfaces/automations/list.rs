@@ -1,5 +1,7 @@
 //! Status groups in the workbench index. Search reveals matching completed rows.
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTrigger};
 use opencode_ui::palette::Pal;
@@ -19,7 +21,7 @@ const ROW_SUB: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0).tracking(-0.02);
 
 const STATUSES: [AutomationStatus; 3] = [AutomationStatus::Active, AutomationStatus::Paused, AutomationStatus::Done];
 
-pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected: Option<&Entry>) -> El {
+pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
     let st = s.kernel.slots.get(&AUTOMATIONS);
     let has_query = !st.query.text.trim().is_empty();
     let mut content = col().key("automations-list").w_full();
@@ -35,15 +37,20 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected
         );
     }
     for status in STATUSES {
-        let items: Vec<&Entry> = filtered.iter().copied().filter(|e| e.row.status == status).collect();
-        if items.is_empty() {
+        let count = filtered.iter().filter(|e| e.row.status == status).count();
+        if count == 0 {
             continue;
         }
         let done = status == AutomationStatus::Done;
         let open = !done || st.show_done || has_query;
-        let mut section = col().key(format!("auto-group-{}", status.as_str())).w_full();
+        let group_key = match status {
+            AutomationStatus::Active => "auto-group-active",
+            AutomationStatus::Paused => "auto-group-paused",
+            AutomationStatus::Done => "auto-group-done",
+        };
+        let mut section = col().key(group_key).w_full();
         if done {
-            section = section.child(done_toggle(p, open, items.len()));
+            section = section.child(done_toggle(p, open, count));
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
             section = section.child(
@@ -56,14 +63,14 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected
                     .label(label)
                     .gap(6.0)
                     .child(text(label).font(GROUP_LABEL).color(p.muted))
-                    .child(text(opencode_i18n::integer(items.len() as i64)).font(ROW_SUB).color(p.faint)),
+                    .child(text(opencode_i18n::integer(count as i64)).font(ROW_SUB).color(p.faint)),
             );
         }
         if status != AutomationStatus::Active {
             section = section.child(parts::rule(p));
         }
         if open {
-            for entry in items {
+            for entry in filtered.iter().copied().filter(|e| e.row.status == status) {
                 let is_selected = selected.is_some_and(|cur| cur.key == entry.key);
                 let running = super::source::is_running(s, entry);
                 section = section.child(list_row(p, entry, running, is_selected)).child(parts::rule(p));
@@ -123,9 +130,9 @@ fn row_dot(info: &opencode_kit::model::AutomationInfo) -> Option<(bool, &'static
     None
 }
 
-fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
+fn list_row(p: &Pal, entry: &Rc<Entry>, running: bool, selected: bool) -> El {
     let info = &entry.row;
-    let key = entry.key.clone();
+    let target = Rc::clone(entry);
     let dot = row_dot(info);
     let icon_color = if selected { p.icon } else { p.icon_muted };
     let ring = if selected { p.layer3 } else { p.bg_base };
@@ -154,19 +161,19 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
         .shrink()
         .min_w(0.0)
         .gap(4.0)
-        .child(text(info.name.clone()).font(ROW_TITLE).color(name_ink).group_color(p.text).w_full().truncate().dir(Direction::Auto))
-        .child(text(entry.trigger.clone()).font(ROW_SUB).color(sub_ink).w_full().truncate().dir(Direction::Auto));
+        .child(text(&entry.name).font(ROW_TITLE).color(name_ink).group_color(p.text).w_full().truncate().dir(Direction::Auto))
+        .child(text(&entry.trigger).font(ROW_SUB).color(sub_ink).w_full().truncate().dir(Direction::Auto));
 
     let label = if running {
-        format!("{}, {}", info.name, t!("automations.status.running"))
+        [info.name.as_str(), ", ", t!("automations.status.running")].concat()
     } else {
         match dot {
-            Some((_, note)) => format!("{}, {note}", info.name),
+            Some((_, note)) => [info.name.as_str(), ", ", note].concat(),
             None => info.name.clone(),
         }
     };
     row()
-        .key(format!("auto-row-{}", info.id))
+        .key(&entry.row_key)
         .role("button")
         .label(label)
         .focus_selected(selected)
@@ -185,7 +192,7 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
                 tx.scroll_to_instant("automations-detail-scroll", 0.0, 0.0);
                 tx.scroll_to_instant("automations-result-scroll", 0.0, 0.0);
             }
-            s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(key.clone());
+            s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(target.key.clone());
         })
         .child(glyph_box)
         .child(lines)

@@ -46,7 +46,7 @@ use rune::Tx;
 use rune_psychoscript::Data;
 
 pub use catalogs::Catalogs;
-pub use commands::{commands, key, run_command, run_slash, slash_commands};
+pub use commands::{SlashRun, commands, key, run_command, run_slash, run_slash_then, slash_commands};
 pub use contrib::{
     code_block_actions, mcp_call, mcp_tools, mcp_tools_generation, menubar_items_in, open_link, run_menu_item,
     run_menubar, server_menu_items, settings_search,
@@ -71,7 +71,7 @@ pub use servers::{
     connect as connect_server, cover as server_cover, row as server_row, stage as servers_stage,
 };
 pub use sources::{Origin, Tier};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use surfaces::dialog_card;
 pub use surfaces::{
     WindowSlotRender, dialog_view_in, draft_composer_after_slots, file_viewer, has_live_settings_section, has_running_slot, has_slot,
@@ -82,6 +82,7 @@ pub use surfaces::{
 };
 pub(crate) use surfaces::WINDOW_SLOT_REGIONS;
 pub use trust::dialog as trust_dialog;
+pub use ui::slots::{composer_before_slots, composer_toolbar_slots, draft_pill_views, location_menu_slots, panel_end_slots, panel_end_slots_version, panel_new_list_slots, panel_new_slots};
 pub use ui::view::settings_section;
 
 use crate::App;
@@ -371,6 +372,11 @@ impl PluginHost {
         self.list.iter().any(|p| p.half.is_builtin(id) && p.running())
     }
 
+    /// Whether `id` is a live bundled built-in plugin or its explicit `plugins-override/` replacement.
+    pub fn is_builtin_or_override_plugin(&self, id: &str) -> bool {
+        self.list.iter().any(|p| p.half.is_builtin_or_override(id) && p.running())
+    }
+
     /// Whether plugin enabled/disabled overrides have been loaded from storage (or the boot packet).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn records_known(&self) -> bool {
@@ -581,6 +587,37 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
         plugins.events.borrow_mut().push((srv, ty.to_owned(), std::sync::Arc::clone(data)));
         runtime::poll_state::mark_dirty(app);
     }
+}
+
+/// Fires `Composer.Submitted` non-blockingly on every running plugin listening to it.
+pub fn composer_submitted(app: &App, session_id: Option<String>, directory: String, mode: &'static str) {
+    app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+        const SIGNAL: &str = "Composer.Submitted";
+        runtime::boot::doze_owed(s);
+        runtime::boot::adopt_later_signal(s, SIGNAL);
+        dormant::wake_signal(s, SIGNAL);
+        let payload = services::map([
+            ("sessionId", session_id.map_or(Data::Nil, Data::String)),
+            ("directory", if directory.is_empty() { Data::Nil } else { Data::String(directory) }),
+            ("mode", Data::String(mode.to_owned())),
+        ]);
+        let count = s.plugins.list.len();
+        let mut fired = false;
+        for i in 0..count {
+            let listens = s.plugins.list[i].running()
+                && s.plugins.list[i]
+                    .half
+                    .adopted_vm
+                    .get()
+                    .is_some_and(|vm| s.plugins.list[i].half.has_signal(vm, SIGNAL));
+            if listens {
+                fired |= runtime::lifecycle::fire_named(s, i, SIGNAL, payload.clone());
+            }
+        }
+        if fired {
+            requests::carry_out(s, tx);
+        }
+    }));
 }
 
 /// Every plugin field gives up the keyboard (the side region switched tabs).
