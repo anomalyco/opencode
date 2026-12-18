@@ -215,7 +215,7 @@ fn draw_group<S: TimelineHost>(
     }
     let words = match heading {
         Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
-        Heading::Notice(n) => n.words(p),
+        Heading::Notice(n) => n.words(s, p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
     trigger = chrome::finish_group_trigger(p, trigger, words, open);
