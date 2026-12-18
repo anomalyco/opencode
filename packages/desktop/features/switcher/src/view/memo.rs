@@ -30,7 +30,9 @@ pub(super) fn memo_row<H: SwitcherHost + 'static>(
     fulltext: &[FullTextRow],
 ) -> El {
     let hash = memo_hash(s, p, e, lit, q, sq, w, place, fulltext);
-    rune::memo(format!("palette-row-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    // `rune::memo` assigns its ID as the root element's key, so reuse `sw-*` to match
+    // `switcher-input`'s `active_descendant` and `scroll_into_view_in` lookups.
+    rune::memo(format!("sw-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
 }
 
 #[allow(clippy::too_many_arguments)]
