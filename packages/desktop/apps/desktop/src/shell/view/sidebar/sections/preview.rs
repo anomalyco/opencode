@@ -76,7 +76,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                             .absolute(x, 0.0)
                             .unmirrored()
                             .w(items_w)
-                            .h(super::ROW_H)
+                            .h(pos.map_or(super::ROW_H, |r| r.pill[1] - r.pill[0]))
                             .opacity(0.0)
                             .opacity_motion(Spring::NONE)
                             .offset(0.0, lead_y + 3.0)
@@ -93,7 +93,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                         .absolute(x, 0.0)
                         .unmirrored()
                         .w(items_w)
-                        .h(super::ROW_H)
+                        .h(lead_pos.pill[1] - lead_pos.pill[0])
                         .opacity(1.0)
                         .opacity_motion(Spring::NONE)
                         .offset(0.0, lead_y)
@@ -138,7 +138,7 @@ pub(crate) fn overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
                             .absolute(x, 0.0)
                             .unmirrored()
                             .w(items_w)
-                            .h(super::ROW_H)
+                            .h(pos.pill[1] - pos.pill[0])
                             .opacity(1.0)
                             .opacity_motion(Spring::NONE)
                             .offset(0.0, origin_y + pos.pill[0])
@@ -211,14 +211,16 @@ fn section_card(
         .motion(super::GLIDE)
         .child(super::header::preview_header(s, p, section, &tab_indices, lifted));
     if !section.collapsed {
+        let grouped = model::is_group(id);
+        let style = super::look::section_style(s);
         let rows = tab_indices.iter().filter_map(|&i| {
             let tab = s.tabs.get(i)?;
             Some(
                 el().key(format!("row-{}", tab.uid()))
                     .w_full()
-                    .h(super::SLOT_H)
+                    .h(style.slot_h(tab.uid_str(), grouped))
                     .py(super::REACH)
-                    .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, false, None, group)),
+                    .child(super::row::preview_tab(s, p, tab, nav_order, show_hints, false, None, grouped)),
             )
         });
         block = block.child(col().key("rows").w_full().pt(super::REACH).children(rows));

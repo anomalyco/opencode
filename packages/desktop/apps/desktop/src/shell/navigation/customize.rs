@@ -1,6 +1,6 @@
 //! List options menu for New navigation's Sessions sidebar
-//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then sorted by
-//! Manual only its Group by.
+//! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then Group by,
+//! Show on row and Actions (sorted by Manual, its own Group by).
 
 use opencode_feature_settings::new_navigation::{GroupBy, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
 use opencode_i18n::t;
@@ -76,7 +76,26 @@ fn sort_menu(s: &App) -> Menu {
         .submenu_value("navv:sort", t!("rune.navigation.sort.title"), current.label(), sort)
 }
 
-/// The Sidebar sorted by Manual's menu: Sort and Group by (none, or project).
+/// Show on row: toggles that stay open. Server only while more than one server is connected.
+fn row_menu(s: &App) -> Menu {
+    let nav = &s.settings.new_navigation;
+    let servers = crate::servers::registry::visible(s).len();
+    Menu::new(t!("rune.navigation.view.row"))
+        .min_width(160.0)
+        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
+        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
+        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()))
+}
+
+/// Actions: the row's hover buttons, toggles that stay open.
+fn actions_menu(s: &App) -> Menu {
+    let nav = &s.settings.new_navigation;
+    RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)).keep_open())
+    })
+}
+
+/// The Sidebar sorted by Manual's menu: Sort, Group by (none, or project), Show on row and Actions.
 fn manual_menu(s: &App) -> Menu {
     let current = s.settings.new_navigation.manual_group_by;
     let group_by = ManualGroupBy::ALL.into_iter().fold(
@@ -85,6 +104,8 @@ fn manual_menu(s: &App) -> Menu {
     );
     sort_menu(s)
         .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
+        .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s))
 }
 
 fn build_menu(s: &App) -> Menu {
@@ -99,20 +120,10 @@ fn build_menu(s: &App) -> Menu {
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
 
-    let row = Menu::new(t!("rune.navigation.view.row"))
-        .min_width(160.0)
-        .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
-        .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
-        .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()));
-
-    let actions = RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
-        m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(nav.row_actions.contains(&a)).keep_open())
-    });
-
     sort_menu(s)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
-        .submenu("navv:row", t!("rune.navigation.view.row"), row)
-        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions)
+        .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s))
 }
 
 fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {

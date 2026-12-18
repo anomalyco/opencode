@@ -3,11 +3,20 @@
 //! multi-picked tabs.
 
 use super::*;
-use crate::tabs::sections::model::SectionStyle;
+use crate::shell::navigation::row::{Design, Shown};
+use crate::tabs::sections::model::{Lines, SectionStyle};
 
-/// Settled section style: 12 pt clear spacing around Whisper headers.
-pub(crate) fn section_style(_s: &App) -> SectionStyle {
-    SectionStyle::Spacing
+/// Settled section style: 12 pt clear spacing around Whisper headers, and rows one or two lines
+/// tall as Show on row asks (Recent's designs, `navigation/row/design.rs`).
+pub(crate) fn section_style(s: &App) -> SectionStyle {
+    let shown = shown(s);
+    let lines = |under_project| if Design::of(shown, under_project, false).two_line() { Lines::Two } else { Lines::One };
+    SectionStyle { loose: lines(false), grouped: lines(true) }
+}
+
+/// What the Show on row menu turns on, Server only while more than one server is connected.
+pub(super) fn shown(s: &App) -> Shown {
+    Shown::of(&s.settings.new_navigation, crate::servers::registry::visible(s).len())
 }
 
 /// Where a row stands in the list: `over` flies above the others (its section was just made);
