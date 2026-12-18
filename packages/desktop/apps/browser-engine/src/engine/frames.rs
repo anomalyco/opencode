@@ -132,7 +132,7 @@ impl EngineManager {
             ring.lock().unwrap().on_resize();
         }
         #[cfg(target_os = "macos")]
-        t.frames.lock().unwrap().on_resize();
+        let repaint_popup = t.frames.lock().unwrap_or_else(|e| e.into_inner()).on_resize(scale_changed);
         if !t.render_mode.is_awake() {
             super::lifecycle::note_hidden_resize(&mut t.render_mode, scale_changed);
         } else {
@@ -145,6 +145,11 @@ impl EngineManager {
                 t.screen_info_sync.step(ScreenInfoEvent::Resized { now: Instant::now() });
             }
             t.host.was_resized();
+            #[cfg(target_os = "macos")]
+            if repaint_popup {
+                t.host.invalidate(PaintElementType::VIEW);
+                t.host.invalidate(PaintElementType::POPUP);
+            }
         }
         self.on_tab_resize_extensions(tab_id, width_pt, height_pt);
     }
@@ -211,7 +216,7 @@ impl EngineManager {
                 t.host.invalidate(PaintElementType::default());
             }
             #[cfg(target_os = "macos")]
-            if t.frames.lock().unwrap().poll_repaint(now) {
+            if t.frames.lock().unwrap_or_else(|e| e.into_inner()).poll_repaint(now) {
                 t.host.invalidate(PaintElementType::default());
             }
         }

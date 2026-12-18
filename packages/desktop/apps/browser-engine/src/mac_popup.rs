@@ -10,8 +10,8 @@
 
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cef::{AcceleratedPaintInfo, Browser, ImplBrowser, ImplBrowserHost, PaintElementType, Rect};
@@ -78,15 +78,21 @@ struct CfOwned(*const c_void);
 
 impl Drop for CfOwned {
     fn drop(&mut self) {
-        // SAFETY: `CfOwned` is constructed solely from non-null owned `CFTypeRef` values.
-        unsafe { CFRelease(self.0) };
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is a non-null owned `CFTypeRef`.
+            unsafe { CFRelease(self.0) };
+            self.0 = std::ptr::null();
+        }
     }
 }
 
 fn cf_number_i32(value: i32) -> Option<CfOwned> {
     // SAFETY: `value` lives on the stack for the duration of `CFNumberCreate`, which copies it.
     let raw = unsafe { CFNumberCreate(std::ptr::null(), K_CF_NUMBER_SINT32_TYPE, (&raw const value).cast()) };
-    (!raw.is_null()).then_some(CfOwned(raw))
+    if raw.is_null() {
+        return None;
+    }
+    Some(CfOwned(raw))
 }
 
 /// Owned `IOSurfaceRef` backing a private clean view snapshot or a freshly composited output frame.
@@ -102,8 +108,11 @@ unsafe impl Send for OwnedIoSurface {}
 
 impl Drop for OwnedIoSurface {
     fn drop(&mut self) {
-        // SAFETY: `self.ptr` is a non-null owned `IOSurfaceRef` returned by `IOSurfaceCreate`.
-        unsafe { CFRelease(self.ptr.cast_const()) };
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` is a non-null owned `IOSurfaceRef` returned by `IOSurfaceCreate`.
+            unsafe { CFRelease(self.ptr.cast_const()) };
+            self.ptr = std::ptr::null_mut();
+        }
     }
 }
 
@@ -162,7 +171,10 @@ impl OwnedIoSurface {
         let dict = CfOwned(dict_raw);
         // SAFETY: `dict.0` is a valid non-null `CFDictionaryRef` of `IOSurface` properties.
         let ptr = unsafe { IOSurfaceCreate(dict.0) };
-        (!ptr.is_null()).then_some(Self { ptr, width, height })
+        if ptr.is_null() {
+            return None;
+        }
+        Some(Self { ptr, width, height })
     }
 
     pub(crate) fn as_ptr(&self) -> *const c_void {
@@ -204,9 +216,12 @@ struct LockedSurface {
 
 impl Drop for LockedSurface {
     fn drop(&mut self) {
-        // SAFETY: `self.ptr` was successfully locked with `self.options` and remains live for `'a`.
-        unsafe {
-            let _ = IOSurfaceUnlock(self.ptr, self.options, std::ptr::null_mut());
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` was successfully locked with `self.options` and remains live for `'a`.
+            unsafe {
+                let _ = IOSurfaceUnlock(self.ptr, self.options, std::ptr::null_mut());
+            }
+            self.ptr = std::ptr::null_mut();
         }
     }
 }
@@ -297,9 +312,15 @@ fn copy_all_rows(dst: &mut WriteLock<'_>, src: &ReadLock<'_>) {
     }
 }
 
+#[inline]
+fn same_scale(a: f32, b: f32) -> bool {
+    (a.max(1.0) - b.max(1.0)).abs() <= 0.01
+}
+
 struct PopupPixels {
     width: u32,
     height: u32,
+    scale: f32,
     bgra: Vec<u8>,
 }
 
@@ -312,6 +333,8 @@ struct PopupOverlay {
     popup: Option<PopupPixels>,
     /// Private clean `PET_VIEW` snapshot; never sent to the host until moved out via `take()`.
     view: Option<OwnedIoSurface>,
+    /// Normalized display scale (`>= 1.0`) at which `view` was captured.
+    view_scale: Option<f32>,
     /// True once a popup-composited frame has been handed to the host without a subsequent clean frame.
     slot_dirty: bool,
 }
@@ -320,14 +343,37 @@ impl PopupOverlay {
     fn clear_surfaces(&mut self) {
         self.popup = None;
         self.view = None;
+        self.view_scale = None;
         self.slot_dirty = false;
     }
 
-    fn store_clean_view(&mut self, raw: *const c_void) -> Option<()> {
+    fn take_view(&mut self) -> Option<OwnedIoSurface> {
+        self.view_scale = None;
+        self.view.take()
+    }
+
+    /// Drops any cached clean view or popup pixels captured at a different display scale.
+    /// Returns `(dropped_view, dropped_popup)`.
+    fn drop_stale_scale(&mut self, scale: f32) -> (bool, bool) {
+        let dropped_view = self.view.is_some() && self.view_scale.is_none_or(|s| !same_scale(s, scale));
+        if dropped_view {
+            self.view = None;
+            self.view_scale = None;
+        }
+        let dropped_popup = self.popup.as_ref().is_some_and(|p| !same_scale(p.scale, scale));
+        if dropped_popup {
+            self.popup = None;
+        }
+        (dropped_view, dropped_popup)
+    }
+
+    fn store_clean_view(&mut self, raw: *const c_void, scale: f32) -> Option<()> {
         // SAFETY: caller guarantees `raw` is a live `IOSurfaceRef` for this call.
         let src = unsafe { ReadLock::new(raw) }?;
         let (w, h) = (src.width(), src.height());
         if !matches!(&self.view, Some(v) if v.width == w && v.height == h) {
+            self.view = None;
+            self.view_scale = None;
             self.view = Some(OwnedIoSurface::create(w, h)?);
         }
         let view = self.view.as_mut()?;
@@ -335,25 +381,31 @@ impl PopupOverlay {
         unsafe { view.copy_color_space_from(raw) };
         let mut dst = WriteLock::new(view)?;
         copy_all_rows(&mut dst, &src);
+        self.view_scale = Some(scale.max(1.0));
         Some(())
     }
 
     fn composite(&mut self, scale: f32) -> MacPopupOutcome {
+        let (dropped_view, dropped_popup) = self.drop_stale_scale(scale);
         let Some(rect) = self.rect else {
             return MacPopupOutcome::None;
         };
         let Some(popup) = self.popup.as_ref() else {
-            return MacPopupOutcome::None;
+            return if dropped_view || dropped_popup {
+                MacPopupOutcome::NeedsInvalidate { view: dropped_view || self.view.is_none(), popup: dropped_popup }
+            } else {
+                MacPopupOutcome::None
+            };
         };
         let Some(view) = self.view.as_ref() else {
-            return MacPopupOutcome::NeedsViewInvalidate;
+            return MacPopupOutcome::NeedsInvalidate { view: true, popup: dropped_popup };
         };
         let (pos_x, pos_y) = rect.to_device_origin(scale);
         let Some(blit) = clip_popup_blit(pos_x, pos_y, popup.width, popup.height, view.width, view.height) else {
             if std::mem::replace(&mut self.slot_dirty, false) {
                 return match self.clone_view_surface() {
-                    Some(clean) => MacPopupOutcome::Present(clean),
-                    None => MacPopupOutcome::NeedsViewInvalidate,
+                    Some(surface) => MacPopupOutcome::Present { surface, invalidate_view_on_fail: true },
+                    None => MacPopupOutcome::NeedsInvalidate { view: true, popup: false },
                 };
             }
             return MacPopupOutcome::None;
@@ -384,7 +436,7 @@ impl PopupOverlay {
             }
         }
         self.slot_dirty = true;
-        MacPopupOutcome::Present(out)
+        MacPopupOutcome::Present { surface: out, invalidate_view_on_fail: false }
     }
 
     fn clone_view_surface(&self) -> Option<OwnedIoSurface> {
@@ -406,13 +458,13 @@ enum MacPopupOutcome {
     /// Tab is in software mode; caller should fall through to `cpu_popup`.
     Unhandled,
     None,
-    Present(OwnedIoSurface),
-    NeedsViewInvalidate,
+    Present { surface: OwnedIoSurface, invalidate_view_on_fail: bool },
+    NeedsInvalidate { view: bool, popup: bool },
 }
 
 pub(crate) enum ViewPaintOutcome {
     Skip,
-    ForwardRaw { width: u32, height: u32 },
+    ForwardRaw { width: u32, height: u32, invalidate_popup: bool },
     PresentOwned(OwnedIoSurface),
 }
 
@@ -428,8 +480,21 @@ impl TabFrames {
         Self { repaint: RepaintNeed::Idle, popup: shared_texture.then(PopupOverlay::default) }
     }
 
-    pub fn on_resize(&mut self) {
+    /// Resets transient-resize recovery and drops cached popup backing surfaces whose size or
+    /// scale is now stale. Returns `true` when an open popup needs fresh `VIEW`/`POPUP` paints
+    /// after a display-scale change.
+    pub fn on_resize(&mut self, scale_changed: bool) -> bool {
         step_repaint(&mut self.repaint, RepaintEvent::Resized);
+        let Some(p) = &mut self.popup else {
+            return false;
+        };
+        p.view = None;
+        p.view_scale = None;
+        if scale_changed {
+            p.popup = None;
+            return p.shown;
+        }
+        false
     }
 
     pub fn clear(&mut self) {
@@ -455,7 +520,7 @@ impl TabFrames {
             p.shown = true;
             p.popup = None;
             return if awake && p.view.is_none() {
-                MacPopupOutcome::NeedsViewInvalidate
+                MacPopupOutcome::NeedsInvalidate { view: true, popup: false }
             } else {
                 MacPopupOutcome::None
             };
@@ -464,13 +529,13 @@ impl TabFrames {
         p.rect = None;
         p.popup = None;
         let was_dirty = std::mem::replace(&mut p.slot_dirty, false);
-        let clean = p.view.take();
+        let clean = p.take_view();
         if !was_dirty || !awake {
             return MacPopupOutcome::None;
         }
         match clean {
-            Some(surface) => MacPopupOutcome::Present(surface),
-            None => MacPopupOutcome::NeedsViewInvalidate,
+            Some(surface) => MacPopupOutcome::Present { surface, invalidate_view_on_fail: true },
+            None => MacPopupOutcome::NeedsInvalidate { view: true, popup: false },
         }
     }
 
@@ -478,13 +543,14 @@ impl TabFrames {
         let Some(p) = &mut self.popup else {
             return MacPopupOutcome::Unhandled;
         };
+        let (dropped_view, dropped_popup) = p.drop_stale_scale(scale);
         let Some(next) = rect else {
             p.rect = None;
             p.popup = None;
             if awake && std::mem::replace(&mut p.slot_dirty, false) {
-                return match p.view.take() {
-                    Some(surface) => MacPopupOutcome::Present(surface),
-                    None => MacPopupOutcome::NeedsViewInvalidate,
+                return match p.take_view() {
+                    Some(surface) => MacPopupOutcome::Present { surface, invalidate_view_on_fail: true },
+                    None => MacPopupOutcome::NeedsInvalidate { view: true, popup: false },
                 };
             }
             return MacPopupOutcome::None;
@@ -494,6 +560,12 @@ impl TabFrames {
         }
         let moved = p.rect != Some(next);
         p.rect = Some(next);
+        if (dropped_view || dropped_popup) && awake && p.shown {
+            return MacPopupOutcome::NeedsInvalidate {
+                view: dropped_view || p.view.is_none(),
+                popup: dropped_popup || p.popup.is_none(),
+            };
+        }
         if moved && awake && p.shown && p.popup.is_some() {
             p.composite(scale)
         } else {
@@ -509,6 +581,7 @@ impl TabFrames {
         if !p.shown || raw.is_null() {
             return MacPopupOutcome::None;
         }
+        let _ = p.drop_stale_scale(scale);
         // SAFETY: `info.shared_texture_io_surface` is a valid `IOSurfaceRef` during `on_accelerated_paint`.
         let Some(src) = (unsafe { ReadLock::new(raw) }) else {
             return MacPopupOutcome::None;
@@ -532,7 +605,7 @@ impl TabFrames {
             bgra[d_off..d_off + row_bytes].copy_from_slice(s_row);
         }
         drop(src);
-        p.popup = Some(PopupPixels { width: src_rect.width, height: src_rect.height, bgra });
+        p.popup = Some(PopupPixels { width: src_rect.width, height: src_rect.height, scale: scale.max(1.0), bgra });
         p.composite(scale)
     }
 
@@ -562,56 +635,80 @@ impl TabFrames {
             return ViewPaintOutcome::Skip;
         }
         let Some(p) = &mut self.popup else {
-            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h };
+            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false };
         };
         if !p.shown {
             p.clear_surfaces();
-            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h };
+            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: false };
         }
+        let (_, dropped_popup) = p.drop_stale_scale(scale);
         let raw = info.shared_texture_io_surface;
-        if raw.is_null() || tex_w == 0 || tex_h == 0 || p.store_clean_view(raw).is_none() {
+        if raw.is_null() || tex_w == 0 || tex_h == 0 || p.store_clean_view(raw, scale).is_none() {
             p.view = None;
+            p.view_scale = None;
             p.slot_dirty = false;
-            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h };
+            return ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup };
         }
         if let (Some(popup), Some(rect), Some(view)) = (p.popup.as_ref(), p.rect, p.view.as_ref()) {
             let (pos_x, pos_y) = rect.to_device_origin(scale);
             if clip_popup_blit(pos_x, pos_y, popup.width, popup.height, view.width, view.height).is_some()
-                && let MacPopupOutcome::Present(out) = p.composite(scale)
+                && let MacPopupOutcome::Present { surface, .. } = p.composite(scale)
             {
-                return ViewPaintOutcome::PresentOwned(out);
+                return ViewPaintOutcome::PresentOwned(surface);
             }
         }
         p.slot_dirty = false;
-        ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h }
+        ViewPaintOutcome::ForwardRaw { width: tex_w, height: tex_h, invalidate_popup: dropped_popup }
     }
 }
 
-fn send_owned(tab_id: u64, surface: OwnedIoSurface, mach_port: &AtomicU32, frame_seq: &AtomicU64) {
+fn lock_frames(frames: &Mutex<TabFrames>) -> MutexGuard<'_, TabFrames> {
+    frames.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn invalidate(browser: Option<&Browser>, view: bool, popup: bool) {
+    if let Some(host) = browser.and_then(|b| b.host()) {
+        if view {
+            host.invalidate(PaintElementType::VIEW);
+        }
+        if popup {
+            host.invalidate(PaintElementType::POPUP);
+        }
+    }
+}
+
+fn send_owned(tab_id: u64, surface: OwnedIoSurface, mach_port: &AtomicU32, frame_seq: &AtomicU64) -> bool {
     let id = frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let port = mach_port.load(Ordering::Relaxed);
     // SAFETY: `surface` owns a live, unlocked `IOSurfaceRef` for the duration of `send_surface`.
-    let _ = unsafe { mach_tx::send_surface(port, tab_id, id, surface.width(), surface.height(), surface.as_ptr()) };
+    unsafe { mach_tx::send_surface(port, tab_id, id, surface.width(), surface.height(), surface.as_ptr()) }
 }
 
 fn emit_outcome(
     tab_id: u64,
     browser: Option<&Browser>,
     outcome: MacPopupOutcome,
+    frames: &Mutex<TabFrames>,
     mach_port: &AtomicU32,
     frame_seq: &AtomicU64,
 ) -> bool {
     match outcome {
         MacPopupOutcome::Unhandled => false,
         MacPopupOutcome::None => true,
-        MacPopupOutcome::Present(surface) => {
-            send_owned(tab_id, surface, mach_port, frame_seq);
+        MacPopupOutcome::Present { surface, invalidate_view_on_fail } => {
+            if !send_owned(tab_id, surface, mach_port, frame_seq) && invalidate_view_on_fail {
+                {
+                    let mut guard = lock_frames(frames);
+                    if let Some(p) = &mut guard.popup {
+                        p.slot_dirty = true;
+                    }
+                }
+                invalidate(browser, true, false);
+            }
             true
         }
-        MacPopupOutcome::NeedsViewInvalidate => {
-            if let Some(host) = browser.and_then(|b| b.host()) {
-                host.invalidate(PaintElementType::VIEW);
-            }
+        MacPopupOutcome::NeedsInvalidate { view, popup } => {
+            invalidate(browser, view, popup);
             true
         }
     }
@@ -626,8 +723,8 @@ pub(crate) fn on_show(
     mach_port: &AtomicU32,
     frame_seq: &AtomicU64,
 ) -> bool {
-    let outcome = frames.lock().unwrap().on_popup_show(show, awake);
-    emit_outcome(tab_id, browser, outcome, mach_port, frame_seq)
+    let outcome = lock_frames(frames).on_popup_show(show, awake);
+    emit_outcome(tab_id, browser, outcome, frames, mach_port, frame_seq)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -642,8 +739,8 @@ pub(crate) fn on_size(
     frame_seq: &AtomicU64,
 ) -> bool {
     let parsed = rect.and_then(PopupRect::from_cef);
-    let outcome = frames.lock().unwrap().on_popup_size(parsed, scale, awake);
-    emit_outcome(tab_id, browser, outcome, mach_port, frame_seq)
+    let outcome = lock_frames(frames).on_popup_size(parsed, scale, awake);
+    emit_outcome(tab_id, browser, outcome, frames, mach_port, frame_seq)
 }
 
 pub(crate) fn on_popup_paint(
@@ -655,6 +752,6 @@ pub(crate) fn on_popup_paint(
     mach_port: &AtomicU32,
     frame_seq: &AtomicU64,
 ) {
-    let outcome = frames.lock().unwrap().paint_popup(info, scale);
-    let _ = emit_outcome(tab_id, browser, outcome, mach_port, frame_seq);
+    let outcome = lock_frames(frames).paint_popup(info, scale);
+    let _ = emit_outcome(tab_id, browser, outcome, frames, mach_port, frame_seq);
 }

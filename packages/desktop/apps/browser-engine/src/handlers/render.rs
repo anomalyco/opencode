@@ -445,7 +445,7 @@ wrap_render_handler! {
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    let scale = self.view_state.lock().unwrap().scale;
+                    let scale = self.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale;
                     crate::mac_popup::on_popup_paint(
                         self.tab_id,
                         _browser.as_deref(),
@@ -464,11 +464,11 @@ wrap_render_handler! {
             let id = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
             #[cfg(target_os = "macos")]
             {
-                let scale = self.view_state.lock().unwrap().scale;
-                let outcome = self.frames.lock().unwrap().paint_view(self.tab_id, info, scale);
+                let scale = self.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale;
+                let outcome = self.frames.lock().unwrap_or_else(|e| e.into_inner()).paint_view(self.tab_id, info, scale);
                 match outcome {
                     crate::mac_popup::ViewPaintOutcome::Skip => {}
-                    crate::mac_popup::ViewPaintOutcome::ForwardRaw { width, height } => {
+                    crate::mac_popup::ViewPaintOutcome::ForwardRaw { width, height, invalidate_popup } => {
                         if self.tab_id != 0 && width > 0 && height > 0 {
                             note_macos_tab_attempted_accel_frame(self.tab_id);
                         }
@@ -478,6 +478,9 @@ wrap_render_handler! {
                                 port, self.tab_id, id, width, height, info.shared_texture_io_surface,
                             )
                         };
+                        if invalidate_popup {
+                            crate::mac_popup::invalidate(_browser.as_deref(), false, true);
+                        }
                     }
                     crate::mac_popup::ViewPaintOutcome::PresentOwned(surface) => {
                         if self.tab_id != 0 && surface.width() > 0 && surface.height() > 0 {
