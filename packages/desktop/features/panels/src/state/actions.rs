@@ -10,10 +10,10 @@ use crate::tabs::{SessionTabs, move_session_tab, session_tab_pane, split_panel_k
 use crate::{PanelRegistration, SESSION_PANES, SessionPane};
 
 use super::{
-    BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, ResolvedRegion, SavedKeyboardFocus, SideMenu,
-    SideState, WidthHoldEvent, bottom_open, bottom_stored_open, find_panel, panes_shown,
-    release_strip_width_holds, resolve_side_region, session_side_mut, shown_new_tab, side_open,
-    side_stored_open,
+    BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, ResolvedRegion, SavedKeyboardFocus,
+    SessionSideState, SideMenu, SideState, WidthHoldEvent, bottom_open, bottom_stored_open,
+    find_panel, panes_shown, release_strip_width_holds, resolve_side_region, session_side_mut,
+    shown_new_tab, side_open, side_stored_open,
 };
 
 pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_tab};
@@ -146,6 +146,19 @@ pub fn adopt_child_strip(host: &mut dyn PanelsHost, child: &str) -> bool {
     true
 }
 
+/// Mutates `sid`'s stored side state without allocating a key `String` when already present.
+fn with_session_mut<R>(
+    side: &mut SideState,
+    sid: &str,
+    f: impl FnOnce(&mut SessionSideState) -> R,
+) -> R {
+    if let Some(st) = side.sessions.get_mut(sid) {
+        f(st)
+    } else {
+        f(side.sessions.entry(sid.to_owned()).or_default())
+    }
+}
+
 /// Sets the side region's open state: shared across sessions while `sharedSidePanel` is on
 /// (`tabs.tsx` `setRegion`, #64950), otherwise per-session.
 fn set_side_open(side: &mut SideState, shared: bool, sid: &str, open: bool) {
@@ -155,7 +168,7 @@ fn set_side_open(side: &mut SideState, shared: bool, sid: &str, open: bool) {
             side.shared_mounted.insert(sid.to_owned());
         }
     } else {
-        side.sessions.entry(sid.to_owned()).or_default().visibility.step(open);
+        with_session_mut(side, sid, |st| st.visibility.step(open));
     }
 }
 
@@ -277,7 +290,7 @@ pub fn dismiss_side_new_tab(host: &mut dyn PanelsHost, new_id: &str) {
             .any(|n| n.session_id == sid && n.pane == SessionPane::Bottom);
         if !any_bottom_tab && !any_bottom_new {
             let side = host.side_mut();
-            side.sessions.entry(sid.clone()).or_default().bottom_open = false;
+            with_session_mut(side, &sid, |st| st.bottom_open = false);
             side.menu = SideMenu::Closed;
         }
     }
@@ -430,7 +443,7 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     {
         let side = host.side_mut();
         side.menu = SideMenu::Closed;
-        side.sessions.entry(sid.clone()).or_default().bottom_open = true;
+        with_session_mut(side, &sid, |st| st.bottom_open = true);
         side.focus.focus();
         side.active_pane_focus = SessionPane::Bottom;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
@@ -489,10 +502,12 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     host.on_side_tab_selected(key);
     let pane = {
         let side = host.side_mut();
-        let st = side.sessions.entry(sid.clone()).or_default();
-        let p = session_tab_pane(&st.tab_state.tabs, key);
-        st.tab_state.tabs.active = Some(key.to_owned());
-        st.tab_state.tabs.selected.insert(p, key.to_owned());
+        let p = with_session_mut(side, &sid, |st| {
+            let p = session_tab_pane(&st.tab_state.tabs, key);
+            st.tab_state.tabs.active = Some(key.to_owned());
+            st.tab_state.tabs.selected.insert(p, key.to_owned());
+            p
+        });
         side.adding.retain(|n| !(n.session_id == sid && n.pane == p));
         prune_chosen_new_tab(side);
         side.focus.focus();
@@ -525,13 +540,12 @@ pub fn move_side_tab(host: &mut dyn PanelsHost, key: &str, pane: SessionPane, be
     {
         let side = host.side_mut();
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-        {
-            let st = side.sessions.entry(sid.clone()).or_default();
+        with_session_mut(side, &sid, |st| {
             st.tab_state.tabs = move_session_tab(&st.tab_state.tabs, key, pane, before);
             if pane == SessionPane::Bottom {
                 st.bottom_open = true;
             }
-        }
+        });
         if pane != SessionPane::Bottom {
             set_side_open(side, shared, &sid, true);
         }

@@ -11,6 +11,7 @@ use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::scroller::scroller;
+use opencode_ui::virtual_key::{format_u64, with_stack_key_parts, with_u64_key};
 use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window};
 use rune::{Cursor, Cx, El, Link, LinkPaint, Span, TextStyle, Tx, col, row, rule, text};
 
@@ -319,7 +320,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
 }
 
 fn render_section<H: SettingsHost + 'static>(p: &Pal, idx: usize, sec: &Section, expanded: &BTreeSet<usize>) -> El {
-    let mut out = col().key(format!("notice-sec-{idx}")).w_full().gap(8.0);
+    let mut out = with_u64_key("notice-sec-", idx as u64, |k| col().key(k)).w_full().gap(8.0);
     out = out.child(text(sec.title.clone()).font(HEADING).color(p.text).wrap().w_full());
     for (bi, block) in sec.blocks.iter().enumerate() {
         let el_block = match block {
@@ -376,7 +377,19 @@ fn render_entry<H: SettingsHost + 'static>(
         .items_start()
         .child(col().grow(1.0).shrink().min_w(0.0).child(lead))
         .children(license.map(|lic| text(lic.to_owned()).font(COMPACT).color(p.faint)));
-    let mut entry = col().key(format!("notice-entry-{sec_idx}-{bi}")).w_full().gap(2.0).child(heading);
+    let (mut sec_buf, mut bi_buf) = ([0u8; 20], [0u8; 20]);
+    let mut entry = with_stack_key_parts(
+        &[
+            "notice-entry-",
+            format_u64(sec_idx as u64, &mut sec_buf),
+            "-",
+            format_u64(bi as u64, &mut bi_buf),
+        ],
+        |k| col().key(k),
+    )
+    .w_full()
+    .gap(2.0)
+    .child(heading);
     if !notes.is_empty() {
         entry = entry.child(text(notes.join("\n")).font(META).color(p.faint).wrap_anywhere().w_full());
     }
@@ -386,8 +399,7 @@ fn render_entry<H: SettingsHost + 'static>(
 fn render_disclosure<H: SettingsHost + 'static>(p: &Pal, id: usize, title: &str, body: &str, open: bool) -> El {
     let glyph = if open { "▾ " } else { "▸ " };
     let label = [glyph, title].concat();
-    let summary = row()
-        .key(format!("notice-disclosure-{id}"))
+    let summary = with_u64_key("notice-disclosure-", id as u64, |k| row().key(k))
         .role("button")
         .label(title.to_owned())
         .expanded(open)
@@ -400,8 +412,7 @@ fn render_disclosure<H: SettingsHost + 'static>(p: &Pal, id: usize, title: &str,
     let mut out = col().w_full().gap(8.0).child(summary);
     if open {
         out = out.child(
-            col()
-                .key(format!("notice-license-{id}"))
+            with_u64_key("notice-license-", id as u64, |k| col().key(k))
                 .w_full()
                 .padding(12.0)
                 .radius(8.0)
