@@ -489,6 +489,7 @@ export const make = (deps: Deps) => {
           mode: liveJob ? ("background" as const) : ("none" as const),
           commit: () => deps.store.release(sessionID, period?.startedSeq),
           deliver: Effect.void,
+          abandon: () => Effect.void,
         }
       }
     }
@@ -507,6 +508,7 @@ export const make = (deps: Deps) => {
         mode: jobState.mode,
         commit: () => deps.store.release(sessionID, period?.startedSeq),
         deliver: Effect.void,
+        abandon: () => Effect.void,
       }
     }
     // Under subagent_join the report lists nothing: never build or store an outstanding list.
@@ -569,7 +571,15 @@ export const make = (deps: Deps) => {
       }),
     )
 
-    return { mode: jobState.mode, commit, deliver }
+    return {
+      mode: jobState.mode,
+      commit,
+      deliver,
+      abandon:
+        jobState.mode === "background"
+          ? () => deps.jobs.abandonSubagentReport(sessionID, jobState.notificationID)
+          : () => Effect.void,
+    }
   })
 
   return { started, setJoin, clear, prepare, recheck, recheckAll, restoreHeld, cancelIdle }
