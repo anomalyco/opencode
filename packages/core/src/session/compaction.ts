@@ -120,12 +120,14 @@ type Result = {
 }
 
 type Failure = {
+  readonly emptyLimit?: boolean
   readonly error: SessionError.Error
 }
 
 type Prepared = Effect.Success<ReturnType<SessionModelRequest.Interface["compaction"]>>
 
 type Streamed = {
+  readonly stopped?: boolean
   readonly text: string
 }
 
@@ -652,6 +654,7 @@ export const layer = Layer.effect(
       // text. An overflow already proved the count low, so it keeps the character estimate.
       const measured = trigger.reason === "overflow" ? undefined : measuredPrompt({ ...context, messages })
 
+      const history = withoutTail(prepared.request, keepID)
       // Hooks saw the request without the summary prompt, so it is appended here. A reply that ignores the
       // template gets one reminder before it counts as a failure.
       const send = (request: LLMRequest, size?: Estimate) =>
@@ -661,7 +664,43 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
           )
-          const reply = yield* stream(context, prompted, prepared, background)
+          const first = yield* Effect.result(stream(context, prompted, prepared, background))
+          if (Result.isFailure(first)) {
+            const cause = first.failure
+            if (
+              cause instanceof AIError ||
+              !cause.emptyLimit ||
+              trigger.reason !== "auto" ||
+              background ||
+              previous ||
+              (request !== prepared.request && request !== history)
+            )
+              return yield* Effect.fail(cause)
+
+            // No visible draft to continue. Only retry if a whole suffix can be replayed
+            // beside the summary, so no exchange is dropped to reduce the request.
+            const from = recoveryStart(messages, prepared.request.messages, Math.min(keep, tailLimit(budget)))
+            if (!from) return yield* Effect.fail(cause)
+            const prefix = withoutTail(request, from)
+            if (prefix === request || !prefix.messages.some((m) => m.role === "user")) return yield* Effect.fail(cause)
+            const shorter = fitOutput(
+              { ...prompted, messages: [...prefix.messages, Message.user(prompt)] },
+              context.model.limit,
+            )
+            const next = yield* Effect.result(stream(context, shorter, prepared))
+            if (Result.isFailure(next)) {
+              const error = next.failure
+              return yield* Effect.fail(error instanceof AIError ? { error: toSessionError(error) } : error)
+            }
+            if (
+              !next.success.stopped ||
+              !filled(next.success.text) ||
+              !next.success.text.split("\n").some((line) => !line.trim().startsWith("#") && /[\p{L}\p{N}]/u.test(line))
+            )
+              return yield* Effect.fail(cause)
+            return { text: next.success.text, metadata: { keepID: from } }
+          }
+          const reply = first.success
           if (filled(reply.text)) return reply
 
           const nudged = fitOutput(
@@ -698,7 +737,7 @@ export const layer = Layer.effect(
         send,
         {
           fit: fit - overhead,
-          history: withoutTail(prepared.request, keepID),
+          history,
           measured,
           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
           text: trigger.reason === "overflow",
@@ -993,14 +1032,23 @@ export const layer = Layer.effect(
                       }),
                     )
                   case "length":
-                    return unusable({
-                      type: "compaction.failed",
-                      message: "Compaction summary reached the output token limit",
+                    return Effect.fail<Failure>({
+                      emptyLimit:
+                        streamed.text.length === 0 &&
+                        request.maxTokens !== undefined &&
+                        request.maxTokens > 0 &&
+                        (event.usage?.outputTokens ?? 0) >= request.maxTokens &&
+                        event.usage?.inputTokens !== undefined &&
+                        event.usage.inputTokens + request.maxTokens < inputWindow(context.model.limit),
+                      error: {
+                        type: "compaction.failed",
+                        message: "Compaction summary reached the output token limit",
+                      },
                     })
                   case "content-filter":
                     return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
                   default:
-                    return Effect.succeed(streamed)
+                    return Effect.succeed({ ...streamed, stopped: event.reason === "stop" })
                 }
               }),
             )
@@ -1211,6 +1259,39 @@ const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: n
   return {
     keepID: first?.message.id,
   }
+}
+
+// Only move complete text exchanges. Recent text abbreviates tool results and
+// represents attachments by name, so those must stay in the summarized prefix.
+const recoveryStart = (stored: ReadonlyArray<SessionMessage.Info>, sent: readonly Message[], keep: number) => {
+  let from: SessionMessage.ID | undefined
+  for (let i = stored.length - 1, j = sent.length - 1; i > 0 && j >= 0; i--, j--) {
+    const message = stored[i]
+    const outgoing = sent[j]
+    // A hook may edit or reorder messages. Replay is built from storage, so never
+    // replace transformed content with a different version of the same exchange.
+    if (outgoing.id !== message.id || outgoing.role !== message.type) break
+    if (message.type !== "assistant" && message.type !== "user") break
+    if (message.type === "user" && (message.files?.length || message.skills?.length)) break
+    const parts =
+      message.type === "user"
+        ? [{ type: "text", text: message.text } as const]
+        : message.content.filter((part) => part.type !== "reasoning")
+    const visible = outgoing.content.filter((part) => part.type !== "reasoning")
+    if (
+      !parts.length ||
+      parts.length !== visible.length ||
+      parts.some((part, index) => {
+        const sentPart = visible[index]
+        return part.type !== "text" || sentPart.type !== "text" || part.text !== sentPart.text
+      })
+    )
+      break
+    keep -= Token.estimate(SessionRecentText.messageToText(message)) + 1
+    if (keep < 0) break
+    if (message.type === "user") from = message.id
+  }
+  return from
 }
 
 /** The request without the retained tail, which starts at the message with ID `from`. */
