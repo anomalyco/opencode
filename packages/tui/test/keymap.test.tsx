@@ -4,7 +4,7 @@ import type { TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
-import { createSignal } from "solid-js"
+import { createSignal, onCleanup } from "solid-js"
 import { ConfigProvider, useConfig, type Info, type Interface } from "../src/config"
 import { Keymap } from "../src/context/keymap"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
@@ -330,6 +330,63 @@ test("unmatched leader sequences do not type into the focused input", async () =
     app.mockInput.typeText("z")
     expect(input.plainText).toBe("probe-z")
     expect(calls).toEqual(["leader"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("matchesCommand checks active single-key bindings and overrides", async () => {
+  const info: Info = {}
+  const service: Interface = {
+    get: async () => info,
+    update: async (update) => {
+      update(info)
+      return info
+    },
+  }
+  const [enabled, setEnabled] = createSignal(true)
+  const results: boolean[] = []
+  let config!: ReturnType<typeof useConfig>
+
+  function Harness() {
+    config = useConfig()
+    const keymap = Keymap.use()
+    Keymap.createLayer(() => ({
+      mode: "global",
+      enabled,
+      commands: [{ id: "terminal.toggle", run() {} }],
+    }))
+    onCleanup(
+      keymap.intercept("key", ({ event }) => {
+        results.push(keymap.matchesCommand(event, ["terminal.toggle"]))
+      }),
+    )
+    return <box />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()} service={service}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 40, height: 5, kittyKeyboard: true },
+  )
+  try {
+    app.mockInput.pressKey("`", { ctrl: true })
+    app.mockInput.pressKey("r", { ctrl: true })
+    app.mockInput.pressKey("t")
+    setEnabled(false)
+    app.mockInput.pressKey("`", { ctrl: true })
+    setEnabled(true)
+    await config.update((draft) => {
+      draft.keybinds = { "terminal.toggle": "f12" }
+    })
+    app.mockInput.pressKey("`", { ctrl: true })
+    app.mockInput.pressKey("F12")
+    expect(results).toEqual([true, false, false, false, false, true])
   } finally {
     app.renderer.destroy()
   }
