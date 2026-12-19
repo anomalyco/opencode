@@ -2,7 +2,7 @@
 //! editable-subtree privacy boundary, sensitive-field redaction hooks, and ref preservation
 //! (`packages/gui-plugins/src/browser/snapshot.ts`).
 
-mod format;
+pub(crate) mod format;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};

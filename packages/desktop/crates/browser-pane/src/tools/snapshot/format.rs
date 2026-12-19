@@ -541,7 +541,7 @@ pub(super) fn push_quoted_excerpt(out: &mut String, s: &str, max_chars: usize) {
 /// `hay.to_lowercase().contains(lower_needle)` for an already lowercased needle without heap
 /// allocation except for two narrow fallbacks: a `> 32 B` needle in a `> 128 B` haystack (linear
 /// Two-Way `str::contains`), or a non-ASCII needle searching a haystack containing contextual `Σ`.
-fn contains_folded(hay: &str, lower_needle: &str) -> bool {
+pub(crate) fn contains_folded(hay: &str, lower_needle: &str) -> bool {
     if lower_needle.is_empty() {
         return true;
     }
