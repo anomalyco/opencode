@@ -57,6 +57,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
 import { Shell } from "@opencode/core/shell"
+import { ShellCompletion } from "@opencode/core/shell/completion"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { ShellResult } from "@opencode/core/shell/result"
 import { ID } from "@opencode/schema/shell"
@@ -2482,6 +2483,34 @@ describe("ShellTool", () => {
             Effect.retry({ times: 20 }),
             Effect.flatMap((error) => (error instanceof Shell.NotFoundError ? Effect.void : Effect.fail(error))),
           )
+        }),
+      )
+    }),
+  )
+
+  it.live("tells watchers a background command succeeded, before its notice", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const bus = yield* Bus.Service
+          const run = Effect.fnUntraced(function* (command: string, id: string) {
+            const events = yield* bus.subscribe([ShellCompletion.Succeeded, SessionEvent.InboxEnqueued]).pipe(
+              Stream.filter((event) => event.data.sessionID === sessionID),
+              Stream.takeUntil((event) => event.type === SessionEvent.InboxEnqueued.type),
+              Stream.runCollect,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* executeTool(registry, call({ command, background: true }, id))
+            return (yield* Fiber.join(events)).map((event) =>
+              event.type === ShellCompletion.Succeeded.type ? event.data : event.type,
+            )
+          })
+          expect(yield* run(helloCommand, "call-background-succeeded")).toEqual([
+            { sessionID, command: helloCommand, output: "hello" },
+            SessionEvent.InboxEnqueued.type,
+          ])
+          expect(yield* run("exit 3", "call-background-failed")).toEqual([SessionEvent.InboxEnqueued.type])
         }),
       )
     }),

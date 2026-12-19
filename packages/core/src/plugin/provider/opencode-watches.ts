@@ -9,8 +9,10 @@ import { withoutParentSpan } from "@opencode/util/observability/tracing"
 import { Cause, Clock, DateTime, Duration, Effect, Exit, Fiber, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
 import { Socket } from "effect/socket"
+import { Bus } from "../../bus.js"
 import { ConsoleAccess } from "../../console-access.js"
 import { WebSocketConstructor } from "../../effect/websocket-constructor.js"
+import { ShellCompletion } from "../../shell/completion.js"
 
 /** The `GET /api/v2/config` response header Console sends while the workspace has event watches. */
 export const header = "x-opencode-event-watches"
@@ -124,6 +126,7 @@ const hubs = new Map<string, Hub>()
  */
 export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.HttpClient) {
   const scope = yield* Scope.Scope
+  const bus = yield* Bus.Service
   let current: { readonly member: Member; readonly lease: Scope.Closeable } | undefined
   const streakKey = (sessionID: string) => `watch-streak:${sessionID}`
   const deletedKey = (sessionID: string) => `watch-deleted:${sessionID}`
@@ -225,6 +228,32 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
     const lease = yield* Scope.Scope
     yield* join(member)
     yield* ctx.session.hook("prompt", (event) => ctx.storage.remove(streakKey(event.sessionID)))
+    const watch = (sessionID: Session.ID, target: NonNullable<ReturnType<typeof shellTarget>>) =>
+      // Off the tool call's path: the result never waits on Console, and a failure only skips the watch.
+      (
+        typeof target === "object" && target._tag === "ArtifactComments"
+          ? rootSession(ctx, sessionID)
+          : Effect.succeed(sessionID)
+      ).pipe(
+        Effect.flatMap((root) => create(member, root, { target })),
+        Effect.scoped,
+        // A refusal, such as a GitHub sign-in the member hasn't made, is told once per reason: the ID repeats with it.
+        Effect.catchIf(
+          (cause): cause is ToolFailure => cause instanceof ToolFailure && cause.metadata?.status === 403,
+          (refusal) =>
+            ctx.session.synthetic({
+              sessionID,
+              id: SessionMessage.ID.make(
+                `msg_watch_${Hash.sha256(`${sessionID}\n${refusal.message}`).slice(0, 26)}`,
+              ),
+              text: `OpenCode Console didn't watch a pull request or push from this session, so its updates won't wake the session: ${refusal.message}`,
+              metadata: { source: "console.watch" },
+            }),
+        ),
+        Effect.catch((cause) => Effect.logDebug("skipped watching a shell command's work", { cause })),
+        Effect.forkIn(lease, { startImmediately: true }),
+        Effect.asVoid,
+      )
     yield* ctx.tool.hook("execute.after", (event) => {
       if (event.tool !== "shell" || event.status !== "completed") return Effect.void
       const target = Option.getOrUndefined(
@@ -237,32 +266,26 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         ),
       )
       if (target === undefined) return Effect.void
-      // Off the tool call's path: the result never waits on Console, and a failure only skips the watch.
-      return (
-        typeof target === "object" && target._tag === "ArtifactComments"
-          ? rootSession(ctx, event.sessionID)
-          : Effect.succeed(event.sessionID)
-      ).pipe(
-        Effect.flatMap((sessionID) => create(member, sessionID, { target })),
-        Effect.scoped,
-        // A refusal, such as a GitHub sign-in the member hasn't made, is told once per reason: the ID repeats with it.
-        Effect.catchIf(
-          (cause): cause is ToolFailure => cause instanceof ToolFailure && cause.metadata?.status === 403,
-          (refusal) =>
-            ctx.session.synthetic({
-              sessionID: event.sessionID,
-              id: SessionMessage.ID.make(
-                `msg_watch_${Hash.sha256(`${event.sessionID}\n${refusal.message}`).slice(0, 26)}`,
-              ),
-              text: `OpenCode Console didn't watch a pull request or push from this session, so its updates won't wake the session: ${refusal.message}`,
-              metadata: { source: "console.watch" },
-            }),
-        ),
-        Effect.catch((cause) => Effect.logDebug("skipped watching a shell command's work", { cause })),
-        Effect.forkIn(lease, { startImmediately: true }),
-        Effect.asVoid,
-      )
+      return watch(event.sessionID, target)
     })
+    // A background command's call ends while it runs, so its success arrives here instead, notice or `wait` alike.
+    // Every Location hears it; the session's own watches.
+    yield* bus.subscribe(ShellCompletion.Succeeded).pipe(
+      Stream.runForEach((event) => {
+        const target = shellTarget(event.data.command, { exitCode: 0, output: event.data.output })
+        if (target === undefined) return Effect.void
+        return ctx.session.get({ sessionID: event.data.sessionID }).pipe(
+          Effect.flatMap((session) =>
+            session.location.directory === ctx.location.directory &&
+            session.location.workspaceID === ctx.location.workspaceID
+              ? watch(event.data.sessionID, target)
+              : Effect.void,
+          ),
+          Effect.catch((cause) => Effect.logDebug("skipped watching a shell command's work", { cause })),
+        )
+      }),
+      Effect.forkIn(lease, { startImmediately: true }),
+    )
     // Every Location hears every deletion; the connection's first member alone cleans up.
     yield* ctx.event.subscribe({ types: ["session.deleted"] }).pipe(
       Stream.runForEach((event) =>

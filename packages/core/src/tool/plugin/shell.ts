@@ -26,6 +26,7 @@ import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { Shell } from "../../shell.js"
+import { ShellCompletion } from "../../shell/completion.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
@@ -255,6 +256,7 @@ const notify = Effect.fnUntraced(function* (
     readonly shellID: string
     readonly command: string
     readonly settled: Deferred.Deferred<Output>
+    readonly bus: Pick<Bus.Interface, "publish">
     readonly worker?: boolean
     readonly isClosed?: () => Effect.Effect<boolean>
     readonly release: Effect.Effect<void>
@@ -264,17 +266,23 @@ const notify = Effect.fnUntraced(function* (
   if (!info || info.status === "running") return
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
-  // Teardown or `wait` already returning this result inline skips the notice.
-  if (
+  const closing =
     CodeModeAgents.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
-    (input.isClosed !== undefined && (yield* input.isClosed())) ||
-    !(yield* jobs.deliver(input.id))
-  ) {
+    (input.isClosed !== undefined && (yield* input.isClosed()))
+  const output = info.status === "completed" && !closing ? yield* Deferred.await(input.settled) : undefined
+  // Before the notice, which `wait` may claim instead; global because the session's own Location acts on it.
+  if (output?.exit === 0 && ShellResult.notice(output) === undefined)
+    yield* input.bus.publish(
+      ShellCompletion.Succeeded,
+      { sessionID: input.sessionID, command: input.command, output: output.output },
+      { global: true },
+    )
+  // Teardown or `wait` already returning this result inline skips the notice.
+  if (closing || !(yield* jobs.deliver(input.id))) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
     return yield* input.release
   }
-  const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
   const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
   // A session deleted while its command ran has no one left to tell.
   yield* sessions
@@ -400,6 +408,7 @@ export const reattach = Effect.fnUntraced(function* (input: {
   readonly shell: Shell.Interface
   readonly jobs: Job.Interface
   readonly sessions: Pick<Session.Interface, "synthetic">
+  readonly bus: Pick<Bus.Interface, "publish">
   readonly sessionID: SessionSchema.ID
   readonly info: ShellSchema.Info
   // The job's existing durable row, if the previous server had backgrounded it.
@@ -420,6 +429,7 @@ export const reattach = Effect.fnUntraced(function* (input: {
     shellID: input.info.id,
     command: input.info.command,
     settled,
+    bus: input.bus,
   })
   const current = yield* input.shell.get(input.info.id).pipe(Effect.option)
   if (Option.isSome(current) && current.value.status !== "running")
@@ -437,6 +447,7 @@ export const Plugin = {
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const jobs = yield* Job.Service
+    const bus = yield* Bus.Service
     const access = yield* FileAccess.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
     const shell = yield* Shell.Service
@@ -527,6 +538,7 @@ export const Plugin = {
           shellID,
           command,
           settled,
+          bus,
           worker: CodeModeAgents.isOpenWorker(sessionID),
           isClosed: () =>
             sessions.get(sessionID).pipe(
@@ -868,6 +880,7 @@ export const Plugin = {
             shell,
             jobs,
             sessions,
+            bus,
             sessionID: context.sessionID,
             info,
             ...(pending ? { notificationID: pending.notificationID } : {}),
@@ -918,7 +931,6 @@ export const Plugin = {
     })
 
     // The descriptions name the selected shell, so they're rebuilt whenever it changes.
-    const bus = yield* Bus.Service
     yield* bus.subscribe(ShellSelect.Event.Updated).pipe(
       Stream.runForEach(() => ctx.tool.reload()),
       Effect.forkScoped({ startImmediately: true }),

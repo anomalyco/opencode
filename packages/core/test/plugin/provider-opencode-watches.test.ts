@@ -2,20 +2,24 @@ import { describe, expect } from "bun:test"
 import type { Plugin as PluginContext } from "@opencode/plugin/effect"
 import { DateTime, Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
+import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
 import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
+import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { OpencodeWatches } from "@opencode/core/plugin/provider/opencode-watches"
+import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SyntheticConflictError } from "@opencode/core/session/error"
 import { SessionMessage } from "@opencode/core/session/message"
+import { ShellCompletion } from "@opencode/core/shell/completion"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/core/agent"
-import { advance } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { eventually, waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { noToolCalls } from "../lib/tool"
@@ -1151,6 +1155,43 @@ describe("OpencodePlugin event watches", () => {
         expect(created().map((request) => request.body)).toEqual([
           { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
           { sessionID: session.id, target: { _tag: "GitHubBranch", repo: "acme/app", branch: "feature" } },
+        ])
+      }),
+    ),
+  )
+
+  it.effect("watches a background shell command's work when it succeeds, from the session's own Location", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const sessions = yield* Session.Service
+        const { host } = yield* start(console)
+        const created = () =>
+          console.state.requests.filter((request) => request.method === "POST" && request.path === "/api/event-watches")
+        const succeeded = (sessionID: Session.ID) =>
+          bus.publish(
+            ShellCompletion.Succeeded,
+            {
+              sessionID,
+              command: "git push -u origin feature && gh pr create --fill 2>&1",
+              output:
+                "To github.com:Acme/App.git\n * [new branch] feature -> feature\nhttps://github.com/Acme/App/pull/42\n",
+            },
+            { global: true },
+          )
+        const other = yield* sessions.create({
+          title: "other location",
+          location: Location.Ref.make({ directory: AbsolutePath.make("/elsewhere") }),
+        })
+        yield* succeeded(other.id)
+        yield* drain
+        expect(created()).toEqual([])
+
+        const session = yield* host.session.create({})
+        yield* succeeded(session.id)
+        yield* waitUntil(Effect.sync(() => created().length === 1))
+        expect(created().map((request) => request.body)).toEqual([
+          { sessionID: session.id, target: "https://github.com/Acme/App/pull/42" },
         ])
       }),
     ),
