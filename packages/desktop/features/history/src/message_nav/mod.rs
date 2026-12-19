@@ -283,6 +283,13 @@ pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut 
     true
 }
 
+/// Whether a message jump moves focus into the timeline. `tx.assistive_technology()` is always
+/// true on `wasm32`; keep focus/selection jump native-only so Web pointer jumps do not clear
+/// selection, steal focus from the composer, or paint a ring.
+pub(crate) fn focuses_timeline(tx: &Tx) -> bool {
+    cfg!(not(target_arch = "wasm32")) && tx.assistive_technology()
+}
+
 /// The ids of session `sid`'s prompts the timeline shows, top to bottom (`visibleUserMessages`).
 pub fn prompt_ids(host: &dyn MessageNavHost, sid: &str) -> Vec<String> {
     prompt_list(host, sid).iter().map(|(id, _)| id.clone()).collect()
@@ -302,9 +309,7 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
-    // `tx.assistive_technology()` is always true on `wasm32`; keep focus/selection jump native-only
-    // so Web pointer jumps do not clear selection, steal focus from the composer, or paint a ring.
-    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
+    let focus_timeline = focuses_timeline(tx);
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         tx.scroll_to_y(scroll, f32::MAX);

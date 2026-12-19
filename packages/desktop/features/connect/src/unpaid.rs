@@ -124,6 +124,24 @@ fn targets(host: &dyn ConnectHost) -> Vec<Target> {
     out
 }
 
+fn initial_model_index(models: &[Model], current_key: Option<&str>) -> usize {
+    current_key
+        .and_then(|k| models.iter().position(|m| m.key.as_ref() == k))
+        .unwrap_or(0)
+}
+
+fn initial_target_key(host: &dyn ConnectHost) -> String {
+    let models = free_models(host);
+    let current_key = host.current_model_key();
+    if let Some(m) = models.get(initial_model_index(&models, current_key.as_deref())) {
+        format!("unpaid-model-{}", m.key)
+    } else if let Some((id, _)) = featured_providers(host).into_iter().next() {
+        format!("unpaid-provider-{id}")
+    } else {
+        "unpaid-view-more-providers".to_owned()
+    }
+}
+
 /// Opens the unpaid free-model picker modal.
 pub fn open(host: &mut dyn ConnectHost, tx: &mut Tx) {
     tx.instant();
@@ -132,6 +150,7 @@ pub fn open(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let dir = (!dir.is_empty()).then_some(dir);
     catalog::sync_catalogs(host, dir);
     crate::apply_modal(host, ModalEvent::OpenUnpaid, tx);
+    tx.scroll_into_view_in("unpaid-models-scroll", initial_target_key(host));
 }
 
 /// Opens the unpaid free-model picker directly for scenes/previews.
@@ -167,7 +186,12 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let list = targets(host);
     match ev.key {
         Key::Escape => close(host, tx),
-        Key::Down | Key::Up if ev.mods == Mods::default() && !list.is_empty() => {
+        Key::Down | Key::Up
+            if ev.mods == Mods::default()
+                && !tx.key_modifier_state().hyper()
+                && !tx.key_modifier_state().xkb_meta()
+                && !list.is_empty() =>
+        {
             let n = list.len();
             let focused = tx.focused();
             let current = focused
@@ -268,10 +292,7 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
             ),
         );
 
-        let autofocus_idx = current_key
-            .as_deref()
-            .and_then(|k| models.iter().position(|m| m.key.as_ref() == k))
-            .unwrap_or(0);
+        let autofocus_idx = initial_model_index(&models, current_key.as_deref());
         for (idx, m) in models.iter().enumerate() {
             let display = display_model_name(&m.name);
             let is_current = current_key.as_deref() == Some(m.key.as_ref());

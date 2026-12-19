@@ -63,6 +63,7 @@ fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
         .no_focus_ring()
         .child(
             rune::text(heading)
+                .key("text")
                 .font(crate::style::UI)
                 .color(rune::Color::TRANSPARENT)
                 .nowrap()
