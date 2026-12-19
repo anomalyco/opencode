@@ -1,5 +1,5 @@
 //! Session-list retention policies, ancestor-chain lookup, and `Vec<SessionInfo>` capacity
-//! shrinking shared by [`super::App::sessions_listed`], active/maintenance memory sweeps, and
+//! shrinking shared by `App::sessions_listed`, active/maintenance memory sweeps, and
 //! `memory_reclaim/keep.rs`.
 
 use std::collections::{HashMap, HashSet};
@@ -35,16 +35,7 @@ const PARKED_NO_TAB_MAX_SESSIONS: usize = 250;
 pub(super) const MAX_UNREAD_ROOT_PINS: usize = opencode_kit::client::SESSION_INDEX_LIMIT;
 
 #[derive(Clone, Copy)]
-pub(super) struct PruneRequest<'a> {
-    pub(super) here: &'a opencode_kit::servers::ServerKey,
-    pub(super) incoming_len: usize,
-    pub(super) keep_incoming: usize,
-    pub(super) verify: &'a [String],
-    pub(super) policy: PrunePolicy,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct PrunePolicy {
+pub struct PrunePolicy {
     pub(super) max_sessions: usize,
     pub(super) max_roots: usize,
     /// When `true` (`Maintenance` / `FullRest` / tab close / 0-tab parked server), drop
@@ -55,7 +46,7 @@ pub(super) struct PrunePolicy {
 }
 
 impl PrunePolicy {
-    pub(super) const fn listed() -> Self {
+    pub const fn listed() -> Self {
         Self {
             max_sessions: MAX_RETAINED_SESSIONS,
             max_roots: MAX_RETAINED_ROOTS,
@@ -63,7 +54,7 @@ impl PrunePolicy {
         }
     }
 
-    pub(super) const fn for_reclaim(mode: ReclaimMode) -> Self {
+    pub const fn for_reclaim(mode: ReclaimMode) -> Self {
         match mode {
             ReclaimMode::Active => Self::listed(),
             ReclaimMode::Maintenance => Self {
@@ -78,10 +69,16 @@ impl PrunePolicy {
             },
         }
     }
+
+    /// Returns `true` when `list` could have at least one row evicted under this policy.
+    pub fn should_prune(self, list: &[SessionInfo]) -> bool {
+        list.len() > self.max_sessions
+            || (self.prune_orphan_subagents && list.iter().any(|s| s.parent.is_some()))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum ReclaimMode {
+pub enum ReclaimMode {
     /// 30 s `SweepMode::Active` on an active/tabbed server: trims `Vec<SessionInfo>` slack and
     /// caps rows above `MAX_RETAINED_SESSIONS` using `PrunePolicy::listed()` (never drops orphan
     /// subagents mid-interaction).
@@ -97,7 +94,7 @@ pub(super) enum ReclaimMode {
 /// Returns `true` if `cur` or any transitive `parent_of` ancestor belongs to `seeds` (including an
 /// unloaded seed parent ID whose own `SessionInfo` has not landed yet). Zero heap allocation for
 /// chains of depth `<= 16`.
-pub(crate) fn has_ancestor_in<'s, 'k, S: BuildHasher>(
+pub fn has_ancestor_in<'s, 'k, S: BuildHasher>(
     mut cur: &'s str,
     seeds: &HashSet<&'k str, S>,
     mut parent_of: impl FnMut(&str) -> Option<&'s str>,
@@ -160,7 +157,7 @@ const MIN_SHRINK_CAPACITY: usize = 128;
 const SHRINK_TRIGGER_SLACK: usize = 64;
 
 /// Extra slots left by `shrink_to` so subsequent live pushes do not immediately reallocate.
-pub(crate) const SHRINK_HEADROOM: usize = 16;
+pub const SHRINK_HEADROOM: usize = 16;
 
 #[inline]
 fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
@@ -173,13 +170,13 @@ fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
 }
 
 #[inline]
-pub(super) fn needs_sessions_shrink(len: usize, capacity: usize, parked_zero_tab: bool) -> bool {
+pub fn needs_sessions_shrink(len: usize, capacity: usize, parked_zero_tab: bool) -> bool {
     capacity > sessions_shrink_floor(len, parked_zero_tab).saturating_add(SHRINK_TRIGGER_SLACK)
 }
 
 /// Reclaims excess `Vec<SessionInfo>` doubling slack above `floor + SHRINK_TRIGGER_SLACK`,
 /// leaving `SHRINK_HEADROOM` spare slots. Returns `true` when capacity was shrunk.
-pub(crate) fn shrink_sessions_vec(sessions: &mut Vec<SessionInfo>, parked_zero_tab: bool) -> bool {
+pub fn shrink_sessions_vec(sessions: &mut Vec<SessionInfo>, parked_zero_tab: bool) -> bool {
     let floor = sessions_shrink_floor(sessions.len(), parked_zero_tab);
     if sessions.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
         sessions.shrink_to(floor.saturating_add(SHRINK_HEADROOM));

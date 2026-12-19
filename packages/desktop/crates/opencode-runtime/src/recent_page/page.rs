@@ -13,10 +13,10 @@ use super::SHRINK_HEADROOM;
 /// Per-server clean-check stamp for `prune_sessions_on_reclaim`: skips O(N) family-graph builds
 /// when `sessions_structural_version`, `tabs_version`, and the kept-set inputs are unchanged.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct CleanReclaimStamp {
-    pub(super) sessions_structural: (u64, u64),
-    pub(super) tabs_version: (u64, u64),
-    pub(super) kept_set_digest: u64,
+pub struct CleanReclaimStamp {
+    pub sessions_structural: (u64, u64),
+    pub tabs_version: (u64, u64),
+    pub kept_set_digest: u64,
 }
 
 #[derive(Clone, Default)]
@@ -59,8 +59,7 @@ pub(super) fn server_ms(session: &SessionInfo) -> i64 {
 
 impl Page {
     /// Approximate heap bytes owned by this page (deduplicating spilled `SharedStr` heap IDs).
-    #[cfg(feature = "perf-monitor")]
-    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+    pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self
             .entries
             .capacity()
@@ -156,7 +155,9 @@ impl Page {
         }
     }
 
-    pub(super) fn accepted(&mut self, session: &str, prompt: &str, sent_at: i64, raw: i64) -> bool {
+    /// Records a sent prompt receipt and raises this session's recency floor to `sent_at`.
+    /// Returns `false` when `prompt` was already recorded.
+    pub fn accepted(&mut self, session: &str, prompt: &str, sent_at: i64, raw: i64) -> bool {
         // The enqueue and HTTP receipt can land in either order, even across a list reload.
         if self.receipts.iter().any(|(_, id)| id == prompt) {
             return false;
@@ -211,6 +212,16 @@ impl Page {
             _ => session.active_ms(),
         };
         self.project(session.id.as_str(), snapshot)
+    }
+
+    /// Returns the last clean-reclaim stamp stored on this page without bumping tracked cells.
+    pub fn clean_reclaim(&self) -> Option<CleanReclaimStamp> {
+        self.clean_reclaim.get()
+    }
+
+    /// Updates the clean-reclaim stamp stored on this page without bumping tracked cells.
+    pub fn set_clean_reclaim(&self, stamp: Option<CleanReclaimStamp>) {
+        self.clean_reclaim.set(stamp);
     }
 
     pub(super) fn has_sends_or_receipts(&self) -> bool {
