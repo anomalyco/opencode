@@ -277,6 +277,21 @@ describe("acp prompt turns over the wire", () => {
     })
   })
 
+  test("keeps a slash command's multiline arguments verbatim (#69010)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.commands = [reviewCommand]
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    await acp.prompt(session.sessionId, '/review def greet():\n    return "hello  world"')
+    await acp.prompt(session.sessionId, "/review\n  indented first line")
+
+    expect(acp.server.submissions).toEqual([
+      expect.objectContaining({ kind: "command", name: "review", text: 'def greet():\n    return "hello  world"' }),
+      expect.objectContaining({ kind: "command", name: "review", text: "  indented first line" }),
+    ])
+  })
+
   test("reports a slash command's own failure message (#65715)", async () => {
     await using acp = await startSession({
       fetch: (request) =>
