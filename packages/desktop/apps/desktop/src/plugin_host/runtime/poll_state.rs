@@ -3,9 +3,10 @@
 
 #![forbid(unsafe_code)]
 
+pub use opencode_feature_plugin_dormancy::poll_state::DormantReadiness;
 pub(crate) use opencode_feature_plugin_dormancy::poll_state::{
-    DormantReadiness, DormantWake, PluginPollSlot, PollSnap, check_quiescent,
-    check_zero_vm_quiescent, is_plugins_quiescent, mark_dirty, plugin_quiescent_clean_due, settle,
+    DormantWake, PluginPollSlot, PollSnap, check_quiescent, check_zero_vm_quiescent,
+    is_plugins_quiescent, mark_dirty, plugin_quiescent_clean_due, settle,
 };
 
 pub(crate) use super::dormant::PLUGIN_POLL_STATE;
