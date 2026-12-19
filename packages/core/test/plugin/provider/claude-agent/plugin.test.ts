@@ -4,6 +4,8 @@ import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
+import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
 import type { ClaudeIO } from "@opencode/core/plugin/provider/claude-agent/claude/io"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
 import { RequestKind } from "@opencode/core/plugin/provider/claude-agent/language-model/request-kind"
@@ -711,6 +713,42 @@ describe("ClaudeAgentPlugin session hooks", () => {
       ]
       const context = yield* hooks.trigger("session", "context", event)
       expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
+    }),
+  )
+
+  it.live("shows Claude the direct tool name and a JavaScript example from the Code Mode catalog", () =>
+    Effect.gen(function* () {
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      const tool = { description: "", input: {} }
+      const prompt = Effect.fn(function* (tools: Record<string, typeof tool>, name?: string) {
+        const event = hookEvent(session.id)
+        event.tools = tools
+        const catalog = CodeModeCatalog.build({
+          tools: name
+            ? [{ type: "tool", name, pinned: true, signature: `tools.${name}({ path: string })`, description: "" }]
+            : [],
+        })
+        const text = CodeModeInstructions.render(catalog)
+        event.system = [
+          SystemPart.make("OPENCODE-PROMPT"),
+          { ...SystemPart.make(text), metadata: { experimental: { instructions: [{ key: "core/codemode", text }] } } },
+        ]
+        const context = yield* hooks.trigger("session", "context", event)
+        return context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]
+      })
+      const full = yield* prompt({ execute: tool }, "read")
+      expect(full).toContain('`mcp__opencode__execute` with `{"code":"return await tools.read(')
+      const mixed = yield* prompt({ execute: tool, read: tool }, "cd")
+      expect(mixed).toContain("return search(")
+      expect(mixed).not.toContain("tools.read(")
+      const empty = yield* prompt({ execute: tool })
+      expect(empty).not.toContain("mcp__opencode__execute")
+      const direct = yield* prompt({ read: tool }, "cd")
+      expect(direct).toContain("`mcp__opencode__` prefix")
+      expect(direct).not.toContain("mcp__opencode__execute")
     }),
   )
 
