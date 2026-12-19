@@ -319,8 +319,8 @@ opt-level = 0
 # Default to `opt-level = "s"` instead of blanket `-O3` (matching upstream `anomalyco/rune`) to shrink
 # cold-code bloat, `SharedWS`, page faults, SHA-256 hashing, and `WinVerifyTrust` on the shipped
 # Windows DLL layout (and synchronous first-run Defender scanning on unseen one-file `.exe` builds,
-# `30-36 ms/MiB` per `apps/installer/scripts/package.ps1:132`), while keeping the 9 leaf crates below
-# at `-O3`. `strip = "symbols"` is intentionally omitted: `apps/desktop/scripts/build-app.sh`
+# `30-36 ms/MiB` per `apps/installer/scripts/package.ps1:132`), while keeping the 19 hot leaf/engine
+# crates below at `-O3`. `strip = "symbols"` is intentionally omitted: `apps/desktop/scripts/build-app.sh`
 # extracts `opencode-desktop.dSYM.zip` via `dsymutil` before stripping and exits non-zero if `strip`
 # cannot shrink the binary (and `OPENCODE_RUNE_KEEP_SYMBOLS=1` / PGO training and `package-linux.sh`
 # already manage stripping at package time). No debug info: with it the one LTO module outgrew 28 GB.
@@ -339,11 +339,13 @@ incremental = false
 opt-level = 0
 debug = false
 
-# Keep 9 small, compute-dense inner-loop leaf crates at -O3 (matching upstream `anomalyco/rune`'s 6
-# leaf crates plus `opencode-search`, `project-icon`, and `memchr`) while the rest of the workspace
-# builds at -Os (inherited by `release-quick`, `release-thin`, and `perf`). Larger crates (`rune-text`,
-# `rune-text-raster`, `rune-image`, `rune-render-core`, `rune-runtime-paint`) stay at -Os because
-# per-package overrides take precedence over `scripts/web.ps1`'s `--config profile.release.opt-level="z"`.
+# Keep 19 frame-hot crates at -O3 (upstream `anomalyco/rune`'s 6 leaf crates, `opencode-search`,
+# `project-icon`, `memchr`, plus the 10 `rune-*` engine crates below) while ~390+ remaining app/cold
+# crates build at -Os/-Oz/-O0 (inherited by `release-quick`, `release-thin`, and `perf`). In a 3x
+# interleaved Windows DX12 `--profile perf` A/B (`lto = false`, `cgu = 16`, no PGO), moving the 10
+# engine crates to -Os regressed `sum_cpu` by +28-34% (`paint` +25-46%, `encode` +31-33%, `update`
+# +27-36%), while `opencode-*` `view` did not regress (-11.2%). `scripts/web.ps1` pins the 17 crates
+# other than `rune-paint` and `rune-cpu-boot` back to `"z"` via `--config` so `app_bg.wasm` is unchanged.
 [profile.release.package.rune-cpu-boot]
 opt-level = 3
 [profile.release.package.rune-motion]
@@ -355,6 +357,26 @@ opt-level = 3
 [profile.release.package.rune-shape]
 opt-level = 3
 [profile.release.package.rune-svg]
+opt-level = 3
+[profile.release.package.rune-runtime-paint]
+opt-level = 3
+[profile.release.package.rune-render-core]
+opt-level = 3
+[profile.release.package.rune-gpu]
+opt-level = 3
+[profile.release.package.rune-host]
+opt-level = 3
+[profile.release.package.rune-present]
+opt-level = 3
+[profile.release.package.rune-runtime]
+opt-level = 3
+[profile.release.package.rune-el]
+opt-level = 3
+[profile.release.package.rune-text]
+opt-level = 3
+[profile.release.package.rune-text-raster]
+opt-level = 3
+[profile.release.package.rune-image]
 opt-level = 3
 [profile.release.package.opencode-search]
 opt-level = 3

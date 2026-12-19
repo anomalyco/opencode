@@ -194,9 +194,9 @@ if (-not $NoBuild) {
   if (-not $Dev) {
     # Smallest Wasm bundle: opt-level = "z" + fat LTO + single codegen unit, keeping only hot
     # CPU-first Frame-0 rasterization crates (`zeno`, `rune-paint`, `rune-cpu-boot`) at
-    # opt-level = 3 via Cargo `--config`. Also pin root Cargo.toml's other 7 native
-    # `[profile.release.package.<crate>]` `opt-level = 3` leaf overrides back to `"z"` (named
-    # package overrides in Cargo.toml take precedence over `profile.release.opt-level="z"`).
+    # opt-level = 3 via Cargo `--config`. Also pin root Cargo.toml's other 17 native
+    # `[profile.release.package.<crate>]` `opt-level = 3` leaf/engine overrides back to `"z"`
+    # (named package overrides in Cargo.toml take precedence over `profile.release.opt-level="z"`).
     # Callers may still set CARGO_PROFILE_RELEASE_* env vars to override defaults for faster local
     # iteration.
     $cargoArgs += @(
@@ -208,6 +208,16 @@ if (-not $NoBuild) {
       '--config', 'profile.release.package.rune-layout.opt-level="z"',
       '--config', 'profile.release.package.rune-shape.opt-level="z"',
       '--config', 'profile.release.package.rune-svg.opt-level="z"',
+      '--config', 'profile.release.package.rune-runtime-paint.opt-level="z"',
+      '--config', 'profile.release.package.rune-render-core.opt-level="z"',
+      '--config', 'profile.release.package.rune-gpu.opt-level="z"',
+      '--config', 'profile.release.package.rune-host.opt-level="z"',
+      '--config', 'profile.release.package.rune-present.opt-level="z"',
+      '--config', 'profile.release.package.rune-runtime.opt-level="z"',
+      '--config', 'profile.release.package.rune-el.opt-level="z"',
+      '--config', 'profile.release.package.rune-text.opt-level="z"',
+      '--config', 'profile.release.package.rune-text-raster.opt-level="z"',
+      '--config', 'profile.release.package.rune-image.opt-level="z"',
       '--config', 'profile.release.package.opencode-search.opt-level="z"',
       '--config', 'profile.release.package.project-icon.opt-level="z"',
       '--config', 'profile.release.package.memchr.opt-level="z"'
