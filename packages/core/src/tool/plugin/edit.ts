@@ -206,6 +206,9 @@ const matchView = (source: string, oldString: string, newString: string) => {
 const hintLines = 12
 const hintLineLength = 200
 
+/** A line's content with every whitespace difference ignored, used to find where oldString aligns. */
+const key = (line: string) => normalizeForMatch(line).replace(/\s+/g, " ").trim()
+
 /**
  * A short hint for an oldString miss, so the next attempt can succeed without rereading the file: newString is
  * already there (often an edit that already applied), or the lines closest to oldString, numbered like Read output.
@@ -217,7 +220,6 @@ const missHint = (source: string, oldString: string, newString: string) => {
   const replacement = newString.replaceAll(crlf, "\n")
   if (replacement.trim().length >= 20 && normalizeForMatch(view).includes(normalizeForMatch(replacement)))
     return "newString is already in the file, so this edit may already be applied."
-  const key = (line: string) => normalizeForMatch(line).replace(/\s+/g, " ").trim()
   const distinct = (line: string) => /[\p{L}\p{N}]/u.test(line)
   const lines = view.split("\n")
   const search = oldString.replaceAll(crlf, "\n").split("\n")
@@ -245,7 +247,9 @@ const missHint = (source: string, oldString: string, newString: string) => {
   })
   const from = matched[0]
   const to = Math.min(matched.at(-1)! + 1, from + hintLines)
+  const whitespace = whitespaceHint(search, lines, start, from, to)
   return [
+    ...(whitespace ? [whitespace, ""] : []),
     "The closest lines in the file:",
     ...lines
       .slice(from, to)
@@ -255,6 +259,67 @@ const missHint = (source: string, oldString: string, newString: string) => {
       ),
   ].join("\n")
 }
+
+/**
+ * When oldString differs from the aligned file lines only in whitespace, the echoed lines look exactly like what the
+ * model submitted, so name the difference: a leading-space offset shared by every line, or the first line and column
+ * that differs. Only lines inside the echoed span are named, so the hint still reveals nothing beyond it.
+ */
+const whitespaceHint = (search: string[], lines: string[], start: number, from: number, to: number) => {
+  if (!search.every((line, offset) => start + offset >= 0 && start + offset < lines.length && key(line) === key(lines[start + offset])))
+    return undefined
+  const aligned = search.map((line, offset) => ({
+    index: start + offset,
+    number: start + offset + 1,
+    submitted: normalizeForMatch(line),
+    file: normalizeForMatch(lines[start + offset]),
+  }))
+  const nonEmpty = aligned.filter((pair) => pair.submitted.trim() !== "")
+  const indents = nonEmpty.flatMap((pair) => {
+    const submittedIndent = /^[ \t]*/.exec(pair.submitted)![0]
+    const fileIndent = /^[ \t]*/.exec(pair.file)![0]
+    if (pair.submitted.trim() !== pair.file.trim()) return []
+    if (!/^ *$/.test(submittedIndent) || !/^ *$/.test(fileIndent)) return []
+    return [{ ...pair, submittedIndent, fileIndent, delta: submittedIndent.length - fileIndent.length }]
+  })
+  const uniform =
+    indents.length > 0 && indents.length === nonEmpty.length && indents.every((entry) => entry.delta === indents[0].delta)
+      ? indents[0].delta
+      : undefined
+  if (uniform) {
+    const first = indents[0]
+    const count = Math.abs(uniform)
+    const spaces = `leading space${count === 1 ? "" : "s"}`
+    return `Leading indentation differs on every line: oldString has ${count} ${uniform > 0 ? "extra" : "fewer"} ${spaces} per line (first difference at line ${first.number}, col ${firstDifference(first.submitted, first.file) + 1}: oldString starts with ${describeIndent(first.submittedIndent)}, file starts with ${describeIndent(first.fileIndent)}).`
+  }
+  const shown = aligned.filter((pair) => pair.index >= from && pair.index < to)
+  // Trailing whitespace alone would have matched, so the first line that differs beyond it names the real offset.
+  const tolerant = shown.find((entry) => entry.submitted.trimEnd() !== entry.file.trimEnd())
+  const pair = tolerant ?? shown.find((entry) => entry.submitted !== entry.file)
+  if (!pair) return undefined
+  const submitted = tolerant ? pair.submitted.trimEnd() : pair.submitted
+  const file = tolerant ? pair.file.trimEnd() : pair.file
+  const column = firstDifference(submitted, file) + 1
+  if (pair.submitted.trim() === pair.file.trim())
+    return `Indentation mismatch at line ${pair.number}, col ${column}: oldString starts with ${describeIndent(/^[ \t]*/.exec(submitted)![0])}, file starts with ${describeIndent(/^[ \t]*/.exec(file)![0])}.`
+  return `Whitespace mismatch at line ${pair.number}, col ${column}: oldString has ${characterAt(submitted, column - 1)}, file has ${characterAt(file, column - 1)}.`
+}
+
+/** The 0-based index of the first character two lines disagree on, or the shorter length when one is a prefix. */
+const firstDifference = (submitted: string, file: string) => {
+  let index = 0
+  while (index < submitted.length && index < file.length && submitted[index] === file[index]) index++
+  return index
+}
+
+const describeIndent = (indent: string) => {
+  if (indent === "") return "no indentation"
+  if (/^ +$/.test(indent)) return `${indent.length} space${indent.length === 1 ? "" : "s"}`
+  if (/^\t+$/.test(indent)) return `${indent.length} tab${indent.length === 1 ? "" : "s"}`
+  return JSON.stringify(indent)
+}
+
+const characterAt = (text: string, index: number) => (index < text.length ? JSON.stringify(text[index]) : "end of line")
 
 /** Number of sorted positions strictly before offset. */
 const countBefore = (positions: number[], offset: number) => {

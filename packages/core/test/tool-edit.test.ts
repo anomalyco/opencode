@@ -496,6 +496,127 @@ describe("EditTool", () => {
     }),
   )
 
+  it.live("names leading-whitespace offsets and first-diff positions when oldString differs only in whitespace", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "indent.c")
+      const miss = (oldString: string, newString = "replacement") =>
+        withTool(tmp.path, edit, (registry) => executeTool(registry, call({ path: "indent.c", oldString, newString })))
+      const missed = "Could not find oldString in indent.c. It must match exactly, including whitespace and indentation."
+      const content = [
+        "int compute(int x) {",
+        "  int y = x + 1;",
+        "",
+        "  return y * 2;",
+        "}",
+        "",
+      ].join("\r\n")
+      return Effect.promise(() => fs.writeFile(target, content)).pipe(
+        Effect.andThen(
+          Effect.gen(function* () {
+            // Uniform +1 extra leading space across lines (including blank line inside a CRLF file).
+            expect(yield* miss("   int y = x + 1;\n\n   return y * 2;")).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: [
+                  missed,
+                  "",
+                  "Leading indentation differs on every line: oldString has 1 extra leading space per line (first difference at line 2, col 3: oldString starts with 3 spaces, file starts with 2 spaces).",
+                  "",
+                  "The closest lines in the file:",
+                  "2:   int y = x + 1;",
+                  "3: ",
+                  "4:   return y * 2;",
+                ].join("\n"),
+              },
+            })
+
+            // Uniform -2 fewer leading spaces per line.
+            expect(yield* miss("int y = x + 1;\n\nreturn y * 2;")).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: [
+                  missed,
+                  "",
+                  "Leading indentation differs on every line: oldString has 2 fewer leading spaces per line (first difference at line 2, col 1: oldString starts with no indentation, file starts with 2 spaces).",
+                  "",
+                  "The closest lines in the file:",
+                  "2:   int y = x + 1;",
+                  "3: ",
+                  "4:   return y * 2;",
+                ].join("\n"),
+              },
+            })
+
+            // Tabs vs spaces pure indentation mismatch.
+            expect(yield* miss("\tint y = x + 1;\n\n\treturn y * 2;")).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: [
+                  missed,
+                  "",
+                  "Indentation mismatch at line 2, col 1: oldString starts with 1 tab, file starts with 2 spaces.",
+                  "",
+                  "The closest lines in the file:",
+                  "2:   int y = x + 1;",
+                  "3: ",
+                  "4:   return y * 2;",
+                ].join("\n"),
+              },
+            })
+
+            // Non-uniform leading indentation mismatch across lines.
+            expect(yield* miss("   int y = x + 1;\n\n    return y * 2;")).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: [
+                  missed,
+                  "",
+                  "Indentation mismatch at line 2, col 3: oldString starts with 3 spaces, file starts with 2 spaces.",
+                  "",
+                  "The closest lines in the file:",
+                  "2:   int y = x + 1;",
+                  "3: ",
+                  "4:   return y * 2;",
+                ].join("\n"),
+              },
+            })
+
+            // Internal whitespace mismatch (extra space inside a line).
+            expect(yield* miss("  int  y = x + 1;\n\n  return y * 2;")).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: [
+                  missed,
+                  "",
+                  'Whitespace mismatch at line 2, col 7: oldString has " ", file has "y".',
+                  "",
+                  "The closest lines in the file:",
+                  "2:   int y = x + 1;",
+                  "3: ",
+                  "4:   return y * 2;",
+                ].join("\n"),
+              },
+            })
+
+            // Read-permission gate still suppresses the entire hint including whitespace diagnostics.
+            edit.readAllowed = false
+            expect(yield* miss("   int y = x + 1;\n\n   return y * 2;")).toEqual({
+              status: "error",
+              error: { type: "tool.execution", message: missed },
+            })
+            expect(edit.writes).toEqual([])
+          }),
+        ),
+      )
+    }),
+  )
+
   it.live("returns specific missing file and directory errors", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
