@@ -122,6 +122,16 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .child(text(title).key("title").font(ROW).color(p.text).truncate().grow(1.0).shrink().min_w(0.0))
         .children(busy.then(|| activity_ring(p)))
         .child(text(s.tab_count().to_string()).key("count").font(ROW).color(p.muted));
+    #[cfg(target_os = "macos")]
+    {
+        const SLOP: f32 = 4.0;
+        b = b.click_slop(SLOP).on_drag_any(|d, tx| {
+            if d.phase == rune::Phase::Move && d.dx.abs().max(d.dy.abs()) > SLOP {
+                tx.cancel_pointer();
+                tx.drag_window();
+            }
+        });
+    }
     if open {
         b = b.fill(p.layer2);
     }
