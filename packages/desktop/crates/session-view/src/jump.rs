@@ -327,6 +327,19 @@ impl Ends {
         }
     }
 
+    /// Reopens `id` without taking `&mut self` (avoiding a write bump on `Tracked<Ends>`) when
+    /// `returning` is `Idle` and `id` already has no `follow` or `saved` entry to remove.
+    pub fn try_reopen_at_end(&self, id: &str) -> bool {
+        if self.returning.due().is_some() || self.follow.contains_key(id) || self.saved.contains_key(id) {
+            return false;
+        }
+        self.recall.clear_viewport(id);
+        self.sync_far(id, false);
+        self.held.borrow_mut().remove(id);
+        self.looks.borrow_mut().remove(id);
+        true
+    }
+
     /// Session `id`'s transcript has its coming place's row: put the place back in this commit,
     /// so the frame that first draws its rows draws them there, a virtual row out of the mounted
     /// window included (`Tx::scroll_key_to`).

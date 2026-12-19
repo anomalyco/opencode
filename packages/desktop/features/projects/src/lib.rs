@@ -190,7 +190,7 @@ pub fn touch_project(host: &mut dyn ProjectsHost, id: &str) {
     if let Some(idx) = host.projects().iter().position(|p| p.id == id)
         && host.projects()[idx].active < now
     {
-        host.projects_mut()[idx].active = now;
+        host.set_project_active(idx, now);
     }
     let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
     let reopen_ids: HashSet<String> = host

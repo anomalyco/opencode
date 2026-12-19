@@ -10,7 +10,7 @@ use opencode_kit::client::Request;
 use opencode_kit::model::SessionInfo;
 pub(crate) use opencode_runtime::session_cost::session_info_eq;
 use opencode_runtime::session_cost::{
-    SharedCostBumps, apply_children_listed, apply_usage_updated, family_cost_linear,
+    BumpCounter, SharedCostBumps, apply_children_listed, apply_usage_updated, family_cost_linear,
     find_session_index,
 };
 use rune::Tracked;
@@ -22,6 +22,10 @@ thread_local! {
     /// monotonic `Tracked::id(&sessions)` so cross-window `.cost` and metadata-only updates never
     /// thrash sibling windows' structural or lineage stamps.
     static SHARED_COST_BUMPS: SharedCostBumps = const { SharedCostBumps::new() };
+    /// Shared across every `App` window and parked server half on the UI thread, keyed by
+    /// `Tracked::id(&projects)`, so pure `Project.active` timestamp bumps in `touch_project`
+    /// keep structural project stamps warm while raw `Tracked::version` still wakes recency UIs.
+    static SHARED_PROJECT_ACTIVE_BUMPS: BumpCounter = const { BumpCounter::new() };
 }
 
 /// Zero-sized slot token retained for `PanelsFeature::register`; the live accumulators are
@@ -61,6 +65,26 @@ pub(crate) fn sessions_lineage_version_for(_app: &App, id: u64, ver: u64) -> (u6
 #[inline]
 pub(crate) fn sessions_lineage_version(app: &App) -> (u64, u64) {
     sessions_lineage_version_for(app, Tracked::id(&app.sessions), Tracked::version(&app.sessions))
+}
+
+/// Structural version of a `projects` cell given `(Tracked::id, Tracked::version)`: invariant
+/// across pure `Project.active` writes while advancing on every other write or cell swap.
+/// Consumers that sort or display `Project.active` (e.g. Home / ProjectSwitcher) must keep raw
+/// `Tracked::version`.
+#[inline]
+pub(crate) fn projects_structural_version_cell(id: u64, ver: u64) -> (u64, u64) {
+    SHARED_PROJECT_ACTIVE_BUMPS.with(|bumps| bumps.effective(id, ver))
+}
+
+#[inline]
+pub(crate) fn projects_structural_version(app: &App) -> (u64, u64) {
+    projects_structural_version_cell(Tracked::id(&app.projects), Tracked::version(&app.projects))
+}
+
+/// Records an in-place `app.projects` write that modified only `Project.active`.
+#[inline]
+pub(crate) fn record_project_active_only_bump(id: u64, before: u64, after: u64) {
+    SHARED_PROJECT_ACTIVE_BUMPS.with(|bumps| bumps.record(id, before, after));
 }
 
 /// Lineage + `.cost` version of `app.sessions`: advances whenever lineage or any session's `.cost`

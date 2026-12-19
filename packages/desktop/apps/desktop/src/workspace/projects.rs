@@ -47,6 +47,19 @@ impl ProjectsHost for App {
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
 
+    fn set_project_active(&mut self, idx: usize, now: i64) {
+        if Tracked::untracked(&self.projects).get(idx).is_none_or(|p| p.active == now) {
+            return;
+        }
+        let id = Tracked::id(&self.projects);
+        let before = Tracked::version(&self.projects);
+        if let Some(p) = self.projects.get_mut(idx) {
+            p.active = now;
+        }
+        let after = Tracked::version(&self.projects);
+        crate::session_cost::record_project_active_only_bump(id, before, after);
+    }
+
     fn has_listed_worktrees(&self, project_id: &str) -> bool {
         self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).is_listed(project_id)
     }

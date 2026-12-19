@@ -105,7 +105,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
         starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         menus: (s.kernel.slots.cell_id(&crate::session_menu::MENUS), s.kernel.slots.version(&crate::session_menu::MENUS)),
         checkout: (Tracked::id(s.checkout.tracked()), Tracked::version(s.checkout.tracked())),
-        projects: (Tracked::id(&s.projects), Tracked::version(&s.projects)),
+        projects: crate::session_cost::projects_structural_version(s),
         new_worktree: (s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE), s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE)),
         sandboxes: opencode_kit::model::project_sandboxes_version(),
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
