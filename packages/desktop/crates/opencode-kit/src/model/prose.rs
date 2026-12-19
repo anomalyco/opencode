@@ -16,6 +16,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+pub mod md_scan;
+
 use super::shrink_string_slack;
 use super::tool::{COLD_STR_MIN_BYTES, ColdStr};
 
@@ -237,6 +239,9 @@ struct SettledProse {
     body: ColdStr,
     hash: u64,
     flags: u16,
+    md_wrap_lines: u16,
+    md_nowrap_lines: u16,
+    md_est_kind: u8,
     top_kind: ProseTopKind,
 }
 
@@ -286,9 +291,18 @@ impl ProseText {
         }
         let flags = compute_flags(text);
         let top_kind = classify_top(text);
+        let md_est = md_scan::compute_canonical(text);
         let hash = fnv1a64(text.as_bytes());
         let body = ColdStr::compress_str(text);
-        Self(ProseStorage::Settled(Box::new(SettledProse { body, hash, flags, top_kind })))
+        Self(ProseStorage::Settled(Box::new(SettledProse {
+            body,
+            hash,
+            flags,
+            md_wrap_lines: md_est.wrap_lines,
+            md_nowrap_lines: md_est.nowrap_lines,
+            md_est_kind: md_est.kind,
+            top_kind,
+        })))
     }
 
     /// Transitions a `Live` slot to settled storage in place: empty becomes `Empty`, `< 512 B`
@@ -516,6 +530,23 @@ impl ProseText {
             ProseStorage::Empty => false,
             ProseStorage::Live(s) => s.contains('|'),
             ProseStorage::Settled(sp) => (sp.flags & FLAG_HAS_PIPE) != 0,
+        }
+    }
+
+    /// Returns the precomputed canonical-width lower-bound Markdown line count (`Some(None)` on
+    /// bailout, `None` when unsettled or outside the cached width range) in O(1) without
+    /// decompressing the body.
+    #[inline]
+    pub fn canonical_md_lines(&self, col_w_tenths: usize, wrap_code: bool) -> Option<Option<u16>> {
+        match &self.0 {
+            ProseStorage::Settled(sp) => md_scan::lookup_canonical(
+                sp.md_wrap_lines,
+                sp.md_nowrap_lines,
+                sp.md_est_kind,
+                col_w_tenths,
+                wrap_code,
+            ),
+            ProseStorage::Empty | ProseStorage::Live(_) => None,
         }
     }
 

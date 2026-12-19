@@ -340,6 +340,9 @@ pub(super) fn cached_markdown_estimate(
     col_w_tenths: usize,
     wrap_code: bool,
 ) -> Option<f32> {
+    if let Some(lines) = body.canonical_md_lines(col_w_tenths, wrap_code) {
+        return lines.and_then(|n| finalize_estimate((n as f32) * PROSE_LINE_H));
+    }
     let Some(g) = part_gen else {
         return body.with_str(|s| estimate_markdown(s, col_w_tenths, wrap_code));
     };
