@@ -71,18 +71,19 @@ impl<'a> PinDetails<'a> {
         let shown = Shown::of(&s.settings.new_navigation, crate::servers::registry::visible(s).len());
         let design = Design::of(shown, false, false);
         let wants_hide = recent && has_hide;
-        let (activity, archived) = if design.shows_time() || wants_hide {
+        let facts = if design.shows_time() || wants_hide {
             crate::view::sidebar::sections::session_facts(s, server, id)
         } else {
-            (0, false)
+            None
         };
+        let activity = facts.map_or(0, |(activity, _)| activity);
         Self {
             design,
             age: design.shows_time().then(|| AgeBucket::of(s.now_minute_ms(), activity)),
             project: project.filter(|_| design.shows_project()).unwrap_or(""),
             server: design.shows_server().then(|| crate::servers::registry::label_of(s, server)),
             activity: if wants_hide { activity } else { 0 },
-            hideable: wants_hide && !archived,
+            hideable: wants_hide && facts.is_some_and(|(_, archived)| !archived),
         }
     }
 
