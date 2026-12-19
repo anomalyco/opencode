@@ -1186,6 +1186,35 @@ async fn reports_provider_cost_and_copilot_nano_aiu_billing() {
 }
 
 #[tokio::test]
+async fn reports_the_upstream_charge_of_an_openrouter_byok_reply() {
+    let cost = |billed: Value| async move {
+        let mut usage = json!({ "output_tokens": 2 });
+        usage
+            .as_object_mut()
+            .unwrap()
+            .extend(billed.as_object().unwrap().clone());
+        let (client, _) = client_with_sse(sse_events(&[
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": usage }),
+            json!({ "type": "message_stop" }),
+        ]));
+        let r = client.generate(base_request()).await.unwrap();
+        r.usage.unwrap().cost.map(|c| {
+            assert_eq!(c.source, UsageCostSource::Provider);
+            c.usd
+        })
+    };
+
+    let byok = json!({ "cost": 0.00001, "is_byok": true, "cost_details": { "upstream_inference_cost": 0.000104 } });
+    assert!((cost(byok).await.unwrap() - 0.000114).abs() < 1e-12);
+    let not_byok = json!({ "cost": 0, "is_byok": false, "cost_details": { "upstream_inference_cost": 0.000104 } });
+    assert_eq!(cost(not_byok).await, Some(0.0));
+    let negative =
+        json!({ "cost": 0, "is_byok": true, "cost_details": { "upstream_inference_cost": -1 } });
+    assert_eq!(cost(negative).await, Some(0.0));
+}
+
+#[tokio::test]
 async fn preserves_terminal_state_across_usage_only_deltas_and_requires_message_stop() {
     let body = sse_events(&[
         json!({ "type": "message_start", "message": { "usage": { "input_tokens": 5 } } }),
