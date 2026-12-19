@@ -37,6 +37,24 @@ use crate::table_fmt::{StreamRole, TableCacheKey};
 const MIN_PREFIX_BYTES: usize = 64;
 /// Inline language-tag cap for `StreamSplit`, matching `Cursor::find`'s 8-language checkpoint cap.
 const MAX_SETTLED_LANGS: usize = 8;
+/// Non-zero mask XORed into `StreamSourceKey::source_id` for the settled split prefix so it stays
+/// disjoint from the full stream and tail `source_id` (and preserves distinctness across parts).
+const PREFIX_TAG: u64 = 0xa076_1d64_78bd_642f;
+
+/// Derives a verified `StreamSourceKey` for the settled split prefix `src[..settled_len]`.
+///
+/// While `k.epoch` is unchanged, `src` is a prefix of one append-only stream, so `src[..settled_len]`
+/// is byte-for-byte append-only whenever `settled_len` grows (any shrink hits `ShorterPrefix`).
+#[inline]
+pub(crate) fn prefix_stream_key(
+    stream_key: Option<StreamSourceKey>,
+    src_len: usize,
+    settled_len: usize,
+) -> Option<StreamSourceKey> {
+    stream_key
+        .filter(|k| k.len == src_len && settled_len <= src_len)
+        .map(|k| StreamSourceKey::new(k.source_id ^ PREFIX_TAG, k.epoch, settled_len))
+}
 
 /// Container owning an open fenced code block so closing fences and propagated bottom margins
 /// stay aligned for top-level, list-nested, and blockquote-nested code blocks.
@@ -594,12 +612,13 @@ pub(super) fn try_render_split<S: TimelineHost>(
         h.finish()
     };
 
+    let prefix_sk = prefix_stream_key(stream_key, src.len(), settled.len());
     let prefix_el = with_prefixed_key(row_key, "-md-prefix", |prefix_key| {
         rune::memo(prefix_key, prefix_ver, || {
             let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
             crate::style::markdown_styled_wrap_split::<S>(
                 p, settled, 0.0, false, animate, style.clone(), &[], Rc::clone(&copied), get_msg_rc,
-                make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
+                make_media, tips, prompt, None, wrap, Some(info.settled_hints), prefix_sk,
                 SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset },
             ).key(prefix_key)
         })

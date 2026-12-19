@@ -343,7 +343,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
 pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
     let verified_key = spec
         .stream_key
-        .filter(|k| spec.streaming && !spec.rewritten && k.len == spec.raw_src_len)
+        .filter(|k| (spec.streaming || spec.split) && !spec.rewritten && k.len == spec.raw_src_len)
         .and_then(|k| match spec.edit_state {
             crate::table_fmt::StreamEditState::Identity => Some(
                 rune_kit::markdown::StreamSourceKey::new(k.source_id, k.epoch, spec.md_src_len),
@@ -360,7 +360,7 @@ pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
         });
     let base = verified_key.map_or_else(
         || Markdown::borrowed().streaming(spec.streaming),
-        Markdown::for_stream,
+        |key| Markdown::borrowed().streaming(spec.streaming).stream_key(key),
     );
     let base = if !spec.split && !spec.scope.is_empty() {
         base.key(format!("{}-markdown", spec.scope))
