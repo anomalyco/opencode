@@ -8,8 +8,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::actions::ops;
 use super::{
-    Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of_str, offer_of, offer_query,
-    provider_display_name, speed_for, speed_query,
+    Offer, OfferFilter, PRESET_SLOTS, Payer, Preset, account_name, account_of_str, offer_of,
+    offer_query, payer_of, provider_display_name, speed_for, speed_query,
 };
 use crate::{PickerHost, Pickers, search};
 
@@ -385,6 +385,18 @@ pub(super) fn by_provider<'a>(
     sort_by_provider(pk, valid, items, |m| *m)
 }
 
+/// Non-offer models matched by `"free"`: explicitly zero-priced across all tiers outside
+/// flat-rate plans, or non-paid models whose name or ID contains `"free"`.
+fn is_free_model(pk: &Pickers, model: &Model) -> bool {
+    if model.paid() {
+        return false;
+    }
+    let costs = &pk.catalog.input_costs;
+    let plan = payer_of(model.provider(), integration_of(pk, model), model.free()) == Payer::Plan;
+    (!plan && costs.get(model.key.as_ref()).is_some_and(|&c| c == 0.0))
+        || search::score("free", &[model.name.as_ref(), model.id()]).is_some_and(search::named)
+}
+
 fn offers_list<'a>(pk: &'a Pickers, valid: &[ValidPreset<'a>]) -> Vec<OfferEntry<'a>> {
     let mut out: Vec<OfferEntry<'a>> = by_provider(pk, valid, listed_models(pk))
         .into_iter()
@@ -589,25 +601,45 @@ pub(super) fn entries_inner<'a>(
     if !query.is_empty() {
         let (asked_offer, offer_text) = offer_query(query);
         if let Some(filter) = asked_offer {
+            let match_text = |m: &Model| {
+                if offer_text.is_empty() {
+                    Some(true)
+                } else {
+                    let fields = [m.name.as_ref(), m.id(), m.group.as_ref()];
+                    search::score(&offer_text, &fields).map(search::named)
+                }
+            };
             let offers = offers_list(pk, &valid);
-            let hits: Vec<Row<'_>> = keep_named(
-                offers
-                    .into_iter()
-                    .filter(|e| match filter {
-                        OfferFilter::Free => e.offer.free,
-                        OfferFilter::Discount => e.offer.until.is_some(),
-                        OfferFilter::Any => true,
-                    })
-                    .filter_map(|e| {
-                        let named = offer_text.is_empty()
-                            || search::named(search::score(
-                                &offer_text,
-                                &[e.model.name.as_ref(), e.model.id(), e.model.group.as_ref()],
-                            )?);
-                        Some((catalog_row(e.model, e.speed), named))
-                    })
-                    .collect(),
-            );
+            let mut seen: FxHashSet<&'a str> = FxHashSet::default();
+            let mut raw_hits: Vec<(Row<'a>, bool)> = offers
+                .into_iter()
+                .filter(|e| match filter {
+                    OfferFilter::Free => e.offer.free,
+                    OfferFilter::Discount => e.offer.until.is_some(),
+                    OfferFilter::Any => true,
+                })
+                .filter_map(|e| {
+                    if filter == OfferFilter::Free {
+                        seen.insert(e.model.key.as_ref());
+                    }
+                    match_text(e.model).map(|named| (catalog_row(e.model, e.speed), named))
+                })
+                .collect();
+            if filter == OfferFilter::Free {
+                for model in pk.catalog.models.iter() {
+                    if model.is_speed()
+                        || !(pk.visible(model) || pk.discoverable_in_search(model))
+                        || !is_free_model(pk, model)
+                        || !seen.insert(model.key.as_ref())
+                    {
+                        continue;
+                    }
+                    if let Some(named) = match_text(model) {
+                        raw_hits.push((catalog_row(model, None), named));
+                    }
+                }
+            }
+            let hits: Vec<Row<'_>> = keep_named(raw_hits);
             let count = hits.len();
             let ordered_models = by_provider(pk, &valid, hits.iter().map(|r| r.model).collect());
             let mut sorted_hits = Vec::with_capacity(hits.len());
