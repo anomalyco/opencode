@@ -45,6 +45,7 @@ pub(super) fn connected_bases_version() -> u64 {
 
 use opencode_kit::browser_rpc::{AbortHandle, AttachOutcome, RpcCallError};
 use opencode_kit::client::PluginEndpoint;
+use opencode_kit::model::PluginState;
 use rune::Waker;
 
 use super::WorkerMsg;
@@ -130,6 +131,8 @@ pub(super) fn attach(att: &mut SessionAttachment, attempt: u64, connection_id: S
     }
 }
 
+const BROWSER_PLUGIN_ID: &str = "opencode.browser";
+
 /// Asks the session's Location for its plugins and answers the attach machine with
 /// `WorkerMsg::PluginsListed`: a failed request or task spawn lists none.
 pub(super) fn list_plugins(att: &SessionAttachment, attempt: u64, tx: Sender<WorkerMsg>, wake: Option<Waker>) {
@@ -141,13 +144,24 @@ pub(super) fn list_plugins(att: &SessionAttachment, attempt: u64, tx: Sender<Wor
     let tx_err = tx.clone();
     let wake_err = wake.clone();
     if rune::task::spawn("browser-rpc-plugins", move || {
-        let any = matches!(opencode_kit::async_task::block_on_fast(server.list_plugins(Some(&directory))), Ok(PluginEndpoint::Supported(plugins)) if !plugins.is_empty());
+        let (any, browser_active) =
+            match opencode_kit::async_task::block_on_fast(server.list_plugins(Some(&directory))) {
+                Ok(PluginEndpoint::Supported(plugins)) => (
+                    !plugins.is_empty(),
+                    plugins.iter().any(|p| {
+                        p.id.as_deref() == Some(BROWSER_PLUGIN_ID)
+                            && matches!(p.state, PluginState::Active)
+                    }),
+                ),
+                _ => (false, false),
+            };
         drop(tx.send(WorkerMsg::PluginsListed {
             server_key,
             session_id,
             generation,
             attempt,
             any,
+            browser_active,
         }));
         if let Some(w) = wake {
             w();
@@ -161,6 +175,7 @@ pub(super) fn list_plugins(att: &SessionAttachment, attempt: u64, tx: Sender<Wor
             generation,
             attempt,
             any: false,
+            browser_active: false,
         }));
         if let Some(w) = wake_err {
             w();

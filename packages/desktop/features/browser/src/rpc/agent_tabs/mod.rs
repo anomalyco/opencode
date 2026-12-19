@@ -177,6 +177,7 @@ pub fn note_agent_nav(app: &mut dyn BrowserRpcHost, host_id: u64, before: u64) {
 /// Marks `host_id` as claimed by the person (selected from the side strip or focused directly),
 /// removing it from automatic sub-agent and `close_on_fail` cleanup.
 pub fn on_user_selected_tab(app: &mut dyn BrowserRpcHost, host_id: u64) {
+    super::comes_back::wake_tab_suspended(app, host_id);
     let relevant = {
         let st = app.rpc_untracked();
         st.agent_tabs.is_tracked(host_id)
@@ -194,6 +195,7 @@ pub fn on_user_selected_tab(app: &mut dyn BrowserRpcHost, host_id: u64) {
 
 /// Clears any work-deferred cleanup marker when a sub-agent begins a new execution.
 pub fn on_execution_started(app: &mut dyn BrowserRpcHost, server_key: &ServerKey, sid: &str) {
+    super::comes_back::wake_suspended(app, server_key, sid);
     if !app.rpc_untracked().agent_tabs.has_deferred() {
         return;
     }
