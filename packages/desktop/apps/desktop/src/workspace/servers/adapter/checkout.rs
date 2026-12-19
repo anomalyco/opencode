@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::any::Any;
 use std::rc::Rc;
 
 use opencode_kit::client::Server as ClientServer;
@@ -12,8 +13,9 @@ use opencode_kit::servers::link::Link;
 use rune::{Tracked, Tx};
 
 use super::super::half::{Half, InboxRx};
-use super::super::host::{ParkedSnapCells, Readiness, SessionTabProbe};
+use super::super::host::{ParkedSnapCells, Readiness, SessionTabProbe, SharedServerPeer};
 use super::super::{runtime, snap};
+use super::half_ext::{self, DesktopHalfFields};
 use crate::tick::ParkedReadiness;
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source};
@@ -27,11 +29,39 @@ fn to_readiness(r: ParkedReadiness) -> Readiness {
     }
 }
 
+impl SharedServerPeer for ServerPeer {
+    fn visit_user_message_ids(&self, mut visit: &mut dyn FnMut(&str)) {
+        ServerPeer::visit_user_message_ids(self, &mut visit);
+    }
+}
+
+fn downcast_peer(peer: Rc<dyn SharedServerPeer>) -> Rc<ServerPeer> {
+    let any: Rc<dyn Any> = peer;
+    let Ok(peer) = any.downcast::<ServerPeer>() else {
+        unreachable!("SharedServerPeer was not a desktop ServerPeer");
+    };
+    peer
+}
+
+pub(crate) fn runtime_peer(key: &ServerKey) -> Option<Rc<ServerPeer>> {
+    runtime::peer_host(key).map(downcast_peer)
+}
+
+pub(crate) fn runtime_keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
+    runtime::keep_peer_host(key, Rc::<ServerPeer>::clone(peer));
+}
+
+pub(crate) fn runtime_drop_peer(peer: &Rc<ServerPeer>) {
+    let erased: Rc<dyn SharedServerPeer> = Rc::<ServerPeer>::clone(peer);
+    runtime::drop_peer_host(&erased);
+}
+
 /// Trades places between `half` and `s`'s active per-server fields using `std::mem::swap` so
 /// temporary checkouts preserve `(Tracked::id, Tracked::version)` with zero version bumps.
 pub(super) fn swap_half_fields(s: &mut App, half: &mut Half) {
-    std::mem::swap(&mut half.source, &mut s.source);
-    std::mem::swap(&mut half.media, &mut s.composer_ext.attach.store);
+    let data = half_ext::desktop_mut(half.data.as_mut());
+    std::mem::swap(&mut data.source, &mut s.source);
+    std::mem::swap(&mut data.media, &mut s.composer_ext.attach.store);
     if Tracked::untracked(&s.composer_ext.attach.store)
         .waker
         .is_none()
@@ -40,10 +70,10 @@ pub(super) fn swap_half_fields(s: &mut App, half: &mut Half) {
         s.composer_ext.attach.store.set_waker(wake.clone());
     }
     std::mem::swap(&mut half.inbox, &mut s.inbox);
-    std::mem::swap(&mut half.pages, &mut s.pages);
-    std::mem::swap(&mut half.opening, &mut s.opening);
-    std::mem::swap(&mut half.store, &mut s.store);
-    s.jobs.swap_server(&mut half.jobs);
+    std::mem::swap(&mut data.pages, &mut s.pages);
+    std::mem::swap(&mut data.opening, &mut s.opening);
+    std::mem::swap(&mut data.store, &mut s.store);
+    s.jobs.swap_server(&mut data.jobs);
     std::mem::swap(&mut half.request_reads, &mut s.request_reads);
     std::mem::swap(&mut half.used, &mut s.project_state.used);
     std::mem::swap(&mut half.closed, &mut s.project_state.closed);
@@ -51,7 +81,7 @@ pub(super) fn swap_half_fields(s: &mut App, half: &mut Half) {
     std::mem::swap(&mut half.pickers, &mut s.composer_ext.pickers.catalog);
     s.kernel
         .slots
-        .swap_tracked(&crate::new_worktree::NEW_WORKTREE, &mut half.new_worktree);
+        .swap_tracked(&crate::new_worktree::NEW_WORKTREE, &mut data.new_worktree);
 }
 
 pub(super) fn build_new_half(
@@ -60,7 +90,7 @@ pub(super) fn build_new_half(
     server: ClientServer,
     allow_send: bool,
     is_listed: bool,
-    adopted: Option<Rc<ServerPeer>>,
+    adopted: Option<Rc<dyn SharedServerPeer>>,
 ) -> Half {
     let phase = if is_listed {
         crate::launch::Phase::Waiting {
@@ -74,27 +104,32 @@ pub(super) fn build_new_half(
     crate::tick::ensure_wrapped_inbox_wake(s);
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let store = Tracked::new(Box::new(
-        adopted.map(|p| peer::member(p, wake)).unwrap_or_default(),
+        adopted
+            .map(|p| peer::member(downcast_peer(p), wake))
+            .unwrap_or_default(),
     ));
-    Half {
+    let data = Box::new(DesktopHalfFields {
         source: Tracked::new(Source::Live {
             server,
             requests: None,
             writes: None,
             allow_send,
         }),
-        store,
         media: Tracked::default(),
-        inbox: Tracked::default(),
         pages: Tracked::default(),
         opening: Tracked::default(),
+        store,
         jobs: Default::default(),
+        new_worktree: Tracked::default(),
+    });
+    Half {
+        data,
+        inbox: Tracked::default(),
         request_reads: Tracked::default(),
         used: Tracked::default(),
         closed: Tracked::default(),
         pickers: Tracked::default(),
         branches: Tracked::default(),
-        new_worktree: Tracked::default(),
     }
 }
 
@@ -158,24 +193,25 @@ pub(super) fn parked_half_readiness(
     now_ms: i64,
     now_inst: rune::time::Instant,
 ) -> Readiness {
-    let store = &**Tracked::untracked(&half.store);
+    let data = half_ext::desktop(half.data.as_ref());
+    let store = &**Tracked::untracked(&data.store);
     if peer::has_pending_events(store)
         || Tracked::untracked(&half.inbox)
             .as_ref()
             .is_some_and(InboxRx::has_pending)
-        || Tracked::untracked(&half.opening).is_some()
+        || Tracked::untracked(&data.opening).is_some()
         || crate::incoming::has_backlog(s, key)
     {
         return Readiness::ReadyNow;
     }
-    let source = Tracked::untracked(&half.source);
+    let source = Tracked::untracked(&data.source);
     let server_base = match source {
         Source::Live { server, .. } => Some(server.base.as_str()),
         Source::Fixture => None,
     };
     let (server_data_r, waiting_for_link) =
         store.parked_server_data_readiness(server_base, now, now_ms, now_inst);
-    let mut out = half
+    let mut out = data
         .jobs
         .parked_readiness(now, now_inst)
         .merge(crate::launch::parked_readiness(s, key, now, now_inst))
@@ -214,7 +250,7 @@ pub(super) fn parked_half_readiness(
         unpack_seq: c.unpack_seq,
         turn_or_tool_settled_seq: c.turn_or_tool_settled_seq,
     });
-    out = out.merge(Tracked::untracked(&half.pages).parked_readiness(
+    out = out.merge(Tracked::untracked(&data.pages).parked_readiness(
         parked_fp,
         routed,
         stall_suppressed,
@@ -236,7 +272,7 @@ pub(super) fn parked_half_readiness(
         if snap::is_parked_stale(s, key, &snap_cells) {
             return Readiness::ReadyNow;
         }
-        let source_cell = snap::cell(&half.source);
+        let source_cell = snap::cell(&data.source);
         let rr_cell = snap::cell(&half.request_reads);
         out = out.merge(crate::session_status::parked_readiness(
             s,
@@ -372,13 +408,9 @@ pub(crate) fn all_cache_refs(s: &App) -> Vec<crate::session_pages::CacheRef> {
     s.pages
         .cache_ref()
         .into_iter()
-        .chain(
-            s.checkout
-                .slot
-                .parked
-                .iter()
-                .filter_map(|(_, _, h)| Tracked::untracked(&h.pages).cache_ref()),
-        )
+        .chain(s.checkout.slot.parked.iter().filter_map(|(_, _, h)| {
+            Tracked::untracked(&half_ext::desktop(h.data.as_ref()).pages).cache_ref()
+        }))
         .collect()
 }
 
@@ -393,7 +425,7 @@ pub(crate) fn same_cache_refs(s: &App, refs: &[crate::session_pages::CacheRef]) 
                 .slot
                 .parked
                 .iter()
-                .map(|(_, _, h)| Tracked::untracked(&h.pages)),
+                .map(|(_, _, h)| Tracked::untracked(&half_ext::desktop(h.data.as_ref()).pages)),
         )
         .filter(|p| p.has_pool());
     refs.iter()
@@ -411,13 +443,17 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<ClientServ
     let source = if *key == s.checkout.slot.active {
         &*s.source
     } else {
-        &*s.checkout
-            .slot
-            .parked
-            .iter()
-            .find(|(k, ..)| k == key)?
-            .2
-            .source
+        &*half_ext::desktop(
+            s.checkout
+                .slot
+                .parked
+                .iter()
+                .find(|(k, ..)| k == key)?
+                .2
+                .data
+                .as_ref(),
+        )
+        .source
     };
     match source {
         Source::Live { server, .. } => Some(server.clone()),

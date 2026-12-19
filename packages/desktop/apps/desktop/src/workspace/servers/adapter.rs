@@ -2,15 +2,18 @@
 //! [`ServerEnv`] callbacks and concrete `App` forwarding entrypoints for
 //! `workspace/servers/{mod,health,half,runtime,snap,registry}.rs`.
 //!
-//! Checkout swap/readiness/snapshot helpers live in [`checkout`]; native sidecar probe discovery
-//! and `SidecarHost` live in [`sidecar`].
+//! Checkout swap/readiness/snapshot helpers live in [`checkout`], desktop-typed `Half` fields
+//! and `Checkout` helpers live in [`half_ext`], and native sidecar probe discovery / `SidecarHost`
+//! live in [`sidecar`].
 
 #![forbid(unsafe_code)]
 
 mod checkout;
+mod half_ext;
 #[cfg(not(target_arch = "wasm32"))]
 mod sidecar;
 
+use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -23,9 +26,12 @@ use rune::{Tracked, Tx, Waker};
 use serde_json::Value;
 
 pub use checkout::with_server;
-pub(crate) use checkout::with_server_no_snap;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use checkout::{all_cache_refs, live_server_for_key, same_cache_refs};
+pub(crate) use checkout::{
+    runtime_drop_peer, runtime_keep_peer, runtime_peer, with_server_no_snap,
+};
+pub(crate) use half_ext::{with_parked_browser_rpc_data, with_parked_session_data};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use sidecar::init_sidecar;
 
@@ -34,12 +40,12 @@ use super::half::{Checkout, Half};
 use super::health::{self, HealthWake};
 use super::host::{
     ActiveServerCells, CellVer, OpenTabCheck, Readiness, RouteKind, ServerEnv, ServerRuntimeHost,
-    SessionTabProbe, SharedStampCells, SourceSummary,
+    SessionTabProbe, SharedServerPeer, SharedStampCells, SourceSummary,
 };
 use super::runtime::TurnStamp;
 use super::{machine, registry, runtime, snap};
 use crate::tick::ParkedReadiness;
-use crate::windows::peer::{self, ServerPeer};
+use crate::windows::peer;
 use crate::{App, Route, Source};
 
 pub(super) fn server_env() -> ServerEnv {
@@ -118,7 +124,7 @@ impl ServerRuntimeHost for App {
         server: ClientServer,
         allow_send: bool,
         is_listed: bool,
-        adopted: Option<Rc<ServerPeer>>,
+        adopted: Option<Rc<dyn SharedServerPeer>>,
     ) -> Half {
         checkout::build_new_half(self, key, server, allow_send, is_listed, adopted)
     }
@@ -474,8 +480,44 @@ impl ServerRuntimeHost for App {
         crate::plugin_host::retry_sidecar_plugins_if_failed(self, key);
     }
 
-    fn refit_checkout(&mut self) -> bool {
-        runtime::refit_app(self)
+    fn leave_server_peer(&mut self, key: &ServerKey) {
+        let _ = with_server(self, key, peer::leave_server);
+    }
+
+    fn forget_parked_server(&mut self, key: &ServerKey, old_base: &str) {
+        self.launch.forget(key.as_str());
+        self.services.server_links.forget(key.as_str());
+        App::forget_server_caches(self, key, old_base);
+    }
+
+    fn launch_is_probing(&self, key: &str) -> bool {
+        matches!(
+            self.launch.phase(key),
+            Some(crate::launch::Phase::Probing { .. })
+        )
+    }
+
+    fn peer_reading(&self) -> Box<dyn Any> {
+        Box::new(peer::reading(self))
+    }
+
+    fn peer_leave_and_touch_server(&mut self) {
+        peer::leave_and_touch_server(self);
+    }
+
+    fn peer_keep_reading(&mut self, reading: Box<dyn Any>) {
+        let Ok(reading) = reading.downcast::<peer::Reading>() else {
+            unreachable!("ServerRuntimeHost::peer_keep_reading passed foreign type");
+        };
+        peer::keep_reading(self, *reading);
+    }
+
+    fn clear_launch_shown_read(&mut self) {
+        self.launch.shown_read = None;
+    }
+
+    fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
+        App::forget_server_caches(self, key, old_base);
     }
 
     fn launch_has_waiting_untracked(&self) -> bool {
@@ -625,6 +667,9 @@ pub fn registry_tag_of(s: &App, key: &ServerKey) -> Option<String> {
 pub fn runtime_active(s: &App) -> &ServerKey {
     runtime::active_host(s)
 }
+pub fn runtime_bind(s: &mut App, server: ClientServer) -> ClientServer {
+    runtime::bind_host(s, server)
+}
 pub fn runtime_desired(s: &App) -> ServerKey {
     runtime::desired_host(s)
 }
@@ -633,6 +678,12 @@ pub fn runtime_enter(s: &mut App) {
 }
 pub fn runtime_leave(s: &mut App) {
     runtime::leave_host(s);
+}
+pub fn runtime_leave_all(s: &mut App) {
+    runtime::leave_all_host(s);
+}
+pub fn runtime_moved(s: &mut App, server: &ClientServer) {
+    runtime::moved_host(s, server);
 }
 pub fn runtime_switch(s: &mut App, key: &ServerKey) {
     runtime::switch_host(s, key);
