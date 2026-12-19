@@ -456,11 +456,17 @@ impl SwitcherHost for App {
     }
 
     fn is_session_hidden(&self, server: &ServerKey, id: &str) -> bool {
-        crate::session_menu::preferences::hidden(server, id)
+        use crate::session_menu::preferences as prefs;
+        let _ = self.kernel.slots.get(&crate::session_menu::MENUS);
+        prefs::has_hidden()
+            && (prefs::hidden(server, id)
+                || prefs::hidden_until(server, id)
+                    .is_some_and(|until| until > self.now_minute_ms())
+                || prefs::hidden_at(server, id).is_some())
     }
 
     fn unhide_session(&mut self, server: &ServerKey, id: &str) {
-        crate::session_menu::preferences::update(self, crate::session_menu::preferences::Kind::Hidden, server, id, false);
+        crate::shell::navigation::hide::unhide(self, server, id);
     }
 
     fn session_marks(&self, id: &str) -> SessionMarks {
