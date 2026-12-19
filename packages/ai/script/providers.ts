@@ -109,7 +109,9 @@ export async function check() {
   const snapshot = (await read("../core/src/models-dev/snapshot.txt")) ?? ""
   const named = new Set([...snapshot.matchAll(/"@opencode\/ai(\/[^"]*)?"/g)].map((match) => `.${match[1] ?? ""}`))
   const stale = await Promise.all(
-    [...generated.files].map(async ([name, text]) => ((await read(name)) === text ? [] : [`${name} is out of date`])),
+    [...generated.files].map(async ([name, text]) =>
+      (await read(name))?.replaceAll("\r\n", "\n") === text ? [] : [`${name} is out of date`],
+    ),
   )
   return [
     ...generated.problems,
