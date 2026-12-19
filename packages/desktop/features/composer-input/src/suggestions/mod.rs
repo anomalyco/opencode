@@ -544,9 +544,13 @@ pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
     plain && matches!(ev.key, Key::PageUp | Key::PageDown)
 }
 
-/// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
-/// history list (`history.open`).
-pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn history_key_in(
+    host: &mut dyn SuggestionsHost,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    open: fn(&mut Tx),
+) -> bool {
     let (up, down) = (ev.key == Key::Up, ev.key == Key::Down);
     if !(up || down) || ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || !host.composer().focused || !host.has_composer() {
         return false;
@@ -559,7 +563,7 @@ pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx
         return false;
     }
     if ev.mods.shift {
-        return up && open_history(host, tx);
+        return up && open_history(host, tx, open);
     }
     let browsing = matches!(host.suggest().state, Popover::Browsing { .. });
     if host.suggest().state.is_open() {
@@ -584,24 +588,36 @@ pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx
     stepped
 }
 
+/// ↑ and ↓ recall sent prompts (`history.step`); Shift+↑ on an empty draft opens the
+/// history list (`history.open`).
+#[inline]
+pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    history_key_in(host, ev, tx, |tx: &mut Tx| {
+        tx.read_layout("composer", |host: &mut H, rect, tx| apply_open_history(host, rect, tx));
+    })
+}
+
 /// Shift+↑: the history list over an empty draft, its newest entry previewed.
-fn open_history<H: SuggestionsHost + 'static>(host: &mut H, tx: &mut Tx) -> bool {
+fn open_history(host: &dyn SuggestionsHost, tx: &mut Tx, schedule: fn(&mut Tx)) -> bool {
     if host.suggest().state.is_open() || host.prompts().entries(host.shell_mode()).is_empty() || !host.composer().text.is_empty() {
         return false;
     }
     // Hold the empty editor's height while previewing a prompt. Read it
     // before this key commits so typing and sending need no feedback pass.
-    tx.read_layout("composer", |host: &mut H, rect, tx| {
-        let composer = host.composer();
-        let saved = Saved { entry: Entry::of(composer), caret: composer.focus };
-        let height = rect.map(|r| r[3].round()).filter(|h| h.is_finite() && *h > 0.0);
-        let s = host.suggest_mut();
-        s.search = TextEdit::new("");
-        s.search.focused = true;
-        host.composer_mut().focused = false;
-        suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx);
-    });
+    schedule(tx);
     true
+}
+
+#[inline(never)]
+fn apply_open_history(host: &mut dyn SuggestionsHost, rect: Option<[f32; 4]>, tx: &mut Tx) {
+    let composer = host.composer();
+    let saved = Saved { entry: Entry::of(composer), caret: composer.focus };
+    let height = rect.map(|r| r[3].round()).filter(|h| h.is_finite() && *h > 0.0);
+    let s = host.suggest_mut();
+    s.search = TextEdit::new("");
+    s.search.focused = true;
+    host.composer_mut().focused = false;
+    suggest(host, Event::HistoryOpen { first: "history:0".into(), saved, height }, tx);
 }
 
 /// The + menu's Commands (`commands.open`).

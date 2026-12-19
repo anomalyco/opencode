@@ -3,6 +3,8 @@
 
 mod inner;
 
+use std::borrow::Cow;
+
 use rune::{KeyEvent, LiveRegion, Tx};
 use rune_kit::{ToastEvent, ToastPage, ToastStack, ToastStackState, ToastTimer};
 
@@ -154,34 +156,52 @@ impl<S: ToastHost> inner::ToastOps for S {
     }
 }
 
-/// Toast ids that `event` removes from `stack` without `ToastStack::step` emitting
-/// [`rune_kit::ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
-/// buried toast with the same key (`Shown`).
-fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
+enum RemovalEvent<'a> {
+    Dismissed(Option<u64>),
+    Shown(&'a str),
+    Other,
+}
+
+#[inline(never)]
+fn removed_by_in(
+    entries: &mut dyn Iterator<Item = (u64, &str)>,
+    front_key: Option<&str>,
+    event: RemovalEvent<'_>,
+) -> Vec<u64> {
     match event {
-        ToastEvent::Dismissed { id: Some(id), .. } => stack
-            .entries()
-            .iter()
-            .filter(|e| e.id == *id)
-            .map(|e| e.id)
+        RemovalEvent::Dismissed(Some(id)) => entries
+            .filter(|(eid, _)| *eid == id)
+            .map(|(eid, _)| eid)
             .collect(),
-        ToastEvent::Dismissed { id: None, .. } => stack.entries().iter().map(|e| e.id).collect(),
-        ToastEvent::Shown { key, .. } => {
+        RemovalEvent::Dismissed(None) => entries.map(|(eid, _)| eid).collect(),
+        RemovalEvent::Shown(key) => {
             // A matching front toast updates in place (keeping its id); a buried match is
             // dropped silently when the new entry is pushed.
-            if stack.front().is_some_and(|f| f.key == *key) {
+            if front_key.is_some_and(|f| f == key) {
                 Vec::new()
             } else {
-                stack
-                    .entries()
-                    .iter()
-                    .filter(|e| e.key == *key)
-                    .map(|e| e.id)
+                entries
+                    .filter(|(_, k)| *k == key)
+                    .map(|(eid, _)| eid)
                     .collect()
             }
         }
-        _ => Vec::new(),
+        RemovalEvent::Other => Vec::new(),
     }
+}
+
+/// Toast ids that `event` removes from `stack` without `ToastStack::step` emitting
+/// [`rune_kit::ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
+/// buried toast with the same key (`Shown`).
+#[inline]
+fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
+    let kind = match event {
+        ToastEvent::Dismissed { id, .. } => RemovalEvent::Dismissed(*id),
+        ToastEvent::Shown { key, .. } => RemovalEvent::Shown(key.as_str()),
+        _ => RemovalEvent::Other,
+    };
+    let mut entries = stack.entries().iter().map(|e| (e.id, e.key.as_str()));
+    removed_by_in(&mut entries, stack.front().map(|f| f.key.as_str()), kind)
 }
 
 /// Steps the stack, applies non-close effects, and returns every toast id that left the stack
@@ -212,26 +232,39 @@ pub(super) fn step<S: ToastHost>(
     inner::notify_closed(s, closed);
 }
 
-/// The stack key `show` gives `entry` (`showToast`'s key): its title first, then the rest.
 #[inline(never)]
+fn entry_key_in(
+    title: &str,
+    parts: [Option<&str>; 3],
+    secs: Option<f64>,
+    action: Option<Cow<'_, str>>,
+    buttons: &mut dyn Iterator<Item = (Option<&str>, &str, bool)>,
+) -> String {
+    let buttons: Vec<(&str, &str, bool)> = buttons
+        .map(|(key, label, secondary)| (key.unwrap_or(""), label, secondary))
+        .collect();
+    let parts = parts.map(|p| p.unwrap_or(""));
+    format_entry_key(title, parts, secs, action.as_deref(), &buttons)
+}
+
+/// The stack key `show` gives `entry` (`showToast`'s key): its title first, then the rest.
+#[inline]
 fn entry_key<S: ToastHost>(s: &S, entry: &Entry<S::CustomAction>, secs: Option<f64>) -> String {
     let action = entry.action.as_ref().map(|a| match a {
-        ToastAction::Reveal(label, _) => label.clone(),
-        ToastAction::CopyDetails(_) => "details".to_owned(),
-        ToastAction::Custom(c) => s.custom_action_meta(c).dedup,
+        ToastAction::Reveal(label, _) => Cow::Borrowed(label.as_str()),
+        ToastAction::CopyDetails(_) => Cow::Borrowed("details"),
+        ToastAction::Custom(c) => Cow::Owned(s.custom_action_meta(c).dedup),
     });
-    let buttons: Vec<(&str, &str, bool)> = entry
-        .buttons
-        .iter()
-        .map(|b| (b.key.unwrap_or(""), b.label.as_str(), b.secondary))
-        .collect();
     let parts = [
         entry.description.as_deref(),
         entry.quote.as_deref(),
         entry.next.as_deref(),
-    ]
-    .map(|p| p.unwrap_or(""));
-    format_entry_key(&entry.title, parts, secs, action.as_deref(), &buttons)
+    ];
+    let mut buttons = entry
+        .buttons
+        .iter()
+        .map(|b| (b.key, b.label.as_str(), b.secondary));
+    entry_key_in(&entry.title, parts, secs, action, &mut buttons)
 }
 
 /// Shows `entry` in front, for `secs` or until dismissed; returns its stack id. A copy still in
@@ -276,6 +309,31 @@ pub fn retitle<S: ToastHost>(s: &mut S, id: u64, title: &str, secs: f64) -> bool
     inner::retitle(s, id, title, secs)
 }
 
+#[inline(never)]
+fn prepare_update_in<'a>(
+    s: &dyn inner::ToastOps,
+    title: &str,
+    description: Option<&str>,
+    page: &dyn Fn() -> ToastPage,
+    old: &dyn Fn() -> Option<(&'a str, Option<&'a str>)>,
+    secs: Option<f64>,
+) -> (ToastTimer, Option<String>) {
+    let now = s.clock();
+    // The stack holds every toast's time while spread out or hidden; a new time waits with them.
+    let held = s.stack_state().expanded() || page() == ToastPage::Hidden;
+    let same_words = old() == Some((title, description));
+    prepare_update_meta(title, description, same_words, secs, held, now)
+}
+
+#[inline(never)]
+fn finish_update(s: &mut dyn inner::ToastOps, status: Option<String>) -> bool {
+    // New words only: a bar moving on is no news for the status line.
+    if let Some(status) = status {
+        s.set_status(status);
+    }
+    true
+}
+
 /// Toast `id`, if it still shows, says what `entry` says now, where it stands in the stack and
 /// without a pulse: a progress toast's words, loader, bar and buttons move on in place, and its
 /// time turns to `secs` (`None` stays until dismissed) from now. It keeps its id and handle.
@@ -291,20 +349,17 @@ pub fn update_id<S: ToastHost>(
         return false;
     };
     let key = entry_key(s, &entry, secs);
-    let now = s.clock();
-    // The stack holds every toast's time while spread out or hidden; a new time waits with them.
-    let held = s.toast().stack.stack().expanded() || s.toast().stack.page() == ToastPage::Hidden;
-    let same_words = matches!(
-        &s.toast().stack.entries()[at].options,
-        Shown::Status(old) if old.title == entry.title && old.description == entry.description
-    );
-    let (timer, status) = prepare_update_meta(
+    let s_ref: &S = s;
+    let (timer, status) = prepare_update_in(
+        s_ref,
         &entry.title,
         entry.description.as_deref(),
-        same_words,
+        &|| s_ref.toast().stack.page(),
+        &|| match &s_ref.toast().stack.entries()[at].options {
+            Shown::Status(old) => Some((old.title.as_str(), old.description.as_deref())),
+            Shown::Uploads => None,
+        },
         secs,
-        held,
-        now,
     );
     let e = &mut s.toast_mut().stack.entries_mut()[at];
     if let Shown::Status(old) = &e.options {
@@ -315,11 +370,7 @@ pub fn update_id<S: ToastHost>(
     e.key = key;
     e.timer = timer;
     e.options = Shown::Status(Box::new(entry));
-    // New words only: a bar moving on is no news for the status line.
-    if let Some(status) = status {
-        s.set_status(status);
-    }
-    true
+    finish_update(s, status)
 }
 
 /// Toast `id`, if it still shows, comes to the front and pulses, as a toast shown again in front
