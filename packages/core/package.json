@@ -73,6 +73,12 @@
       "node": "./src/effect/client-tls/client-tls.node.ts",
       "default": "./src/effect/client-tls/client-tls.bun.ts"
     },
+    "#fetch-timeout": {
+      "workerd": "./src/effect/fetch-timeout/fetch-timeout.workerd.ts",
+      "bun": "./src/effect/fetch-timeout/fetch-timeout.bun.ts",
+      "node": "./src/effect/fetch-timeout/fetch-timeout.node.ts",
+      "default": "./src/effect/fetch-timeout/fetch-timeout.bun.ts"
+    },
     "#websocket-constructor": {
       "workerd": "./src/effect/websocket-constructor/websocket-constructor.workerd.ts",
       "bun": "./src/effect/websocket-constructor/websocket-constructor.bun.ts",
