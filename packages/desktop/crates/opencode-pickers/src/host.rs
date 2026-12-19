@@ -546,17 +546,26 @@ pub trait PickerHost: Sized + 'static {
     }
 
     fn close_picker_with(&mut self, reason: menu::CloseReason, tx: &mut Tx) {
+        if self.pickers().is_closed_clean() {
+            self.pickers().clear_items_cache();
+            return;
+        }
         let pk = self.pickers_mut();
-        pk.provider_filter = None;
-        pk.collapsed_providers.clear();
-        pk.collapsed_providers.shrink_to(0);
         pk.clear_items_cache();
-        let eff = menu::step(&mut pk.menu, menu::Event::Close(reason));
-        pk.hover = hover::Hover::fresh();
-        pk.header_menu.close();
-        pk.search.focused = false;
-        pk.search.cancel_composition();
-        pk.search.break_history_group();
+        let eff = {
+            let st = &mut *pk.state;
+            st.provider_filter = None;
+            st.collapsed_providers.clear();
+            st.collapsed_providers.shrink_to(0);
+            let eff = menu::step(&mut st.menu, menu::Event::Close(reason));
+            st.hover = hover::Hover::fresh();
+            st.header_menu.close();
+            eff
+        };
+        let search = &mut *pk.search;
+        search.focused = false;
+        search.cancel_composition();
+        search.break_history_group();
         self.apply_menu_effect(eff, tx);
     }
 

@@ -79,7 +79,8 @@ impl PickerHost for App {
         self.composer_ext.pickers.fallback_model()
     }
     fn picker_subagent(&self) -> Option<(String, Selection)> {
-        self.subagent_page().map(|i| (
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else { return None };
+        self.session_untracked(id).filter(|i| i.parent.is_some()).map(|i| (
             i.id.to_string(),
             Selection {
                 model: i.model.as_deref().cloned().unwrap_or_default(),

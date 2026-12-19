@@ -367,6 +367,21 @@ impl Pickers {
         self.menu.kind()
     }
 
+    /// True when the picker overlay and its transient close-reset fields are already cleared,
+    /// checked untracked so no-op `close_picker` calls (e.g. on tab switch) skip `Tracked` bumps
+    /// and `model_prefs::ensure_loaded`.
+    pub(crate) fn is_closed_clean(&self) -> bool {
+        let st = Tracked::untracked(&self.state);
+        let search = Tracked::untracked(&self.search);
+        matches!(st.menu, menu::State::Closed)
+            && st.provider_filter.is_none()
+            && st.collapsed_providers.is_empty()
+            && st.collapsed_providers.capacity() == 0
+            && !st.header_menu.is_open()
+            && !search.focused
+            && !search.is_composing()
+    }
+
     pub fn load(&mut self, fixture: &Value) {
         {
             let cat = &mut *self.catalog;
