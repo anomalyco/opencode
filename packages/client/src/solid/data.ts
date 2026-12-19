@@ -57,6 +57,11 @@ import {
 import { createStore, produce, reconcile } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { dispatch } from "./events"
+import { createRows } from "./rows"
+import { createStream } from "./stream"
+import * as transcript from "./transcript"
+import { omitFileData } from "./transcript"
 
 export type DataSessionStatus = "idle" | "running"
 /**
@@ -199,14 +204,6 @@ function optimisticFiles(files: SessionPromptInput["files"]) {
     return [item]
   })
   return items?.length ? items : undefined
-}
-
-// Keeps an empty `data:<mime>;base64,` URI so the item still says what it was. It is built from `mime` because any
-// slice of the original URI is a V8 sliced string that keeps the whole payload alive.
-function omitFileData(content: [ToolContent, ...ToolContent[]]): [ToolContent, ...ToolContent[]] {
-  const omit = (item: ToolContent): ToolContent =>
-    item.type === "file" && item.uri.startsWith("data:") ? { ...item, uri: `data:${item.mime};base64,` } : item
-  return [omit(content[0]), ...content.slice(1).map(omit)]
 }
 
 const hasFileData = (part: Extract<SessionMessageInfo, { type: "assistant" }>["content"][number]) =>
@@ -613,15 +610,6 @@ export function createData(config: CreateDataInput) {
     })
   }
 
-  // Text and reasoning parts whose start this client saw. A part already open when its message was
-  // read comes back empty and missed its earlier deltas, so it waits for its ended event's full text.
-  // A part that arrives with text already has its prefix, so later deltas still extend it.
-  const streaming = new Set<string>()
-  const streamKey = (kind: string, data: { assistantMessageID: string; ordinal: number }) =>
-    `${data.assistantMessageID}:${kind}:${data.ordinal}`
-  const clearStreaming = (messageIDs: ReadonlySet<string>) => {
-    for (const key of streaming) if (messageIDs.has(key.slice(0, key.indexOf(":")))) streaming.delete(key)
-  }
   const message = {
     update(sessionID: string, fn: (messages: SessionMessageInfo[], index: Map<string, number>) => void) {
       setStore(
@@ -632,11 +620,7 @@ export function createData(config: CreateDataInput) {
         }),
       )
     },
-    append(messages: SessionMessageInfo[], index: Map<string, number>, item: SessionMessageInfo) {
-      if (index.has(item.id)) return
-      index.set(item.id, messages.length)
-      messages.push(item)
-    },
+    append: transcript.append,
     insert(sessionID: string, item: SessionMessageInfo) {
       message.update(sessionID, (draft, index) => message.append(draft, index, item))
     },
@@ -672,29 +656,20 @@ export function createData(config: CreateDataInput) {
         if (reasoning) fn(reasoning)
       })
     },
-    activeAssistant(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant" && !item.time.completed)
-      return item?.type === "assistant" ? item : undefined
-    },
-    latestAssistant(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant")
-      return item?.type === "assistant" ? item : undefined
-    },
-    shell(messages: SessionMessageInfo[], shellID: string) {
-      const item = messages.findLast((item) => item.type === "shell" && item.shellID === shellID)
-      return item?.type === "shell" ? item : undefined
-    },
-    compaction(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "compaction" && item.status === "running")
-      return item?.type === "compaction" ? item : undefined
-    },
-    reindex(messages: SessionMessageInfo[], index: Map<string, number>, start: number) {
-      for (let position = start; position < messages.length; position++) {
-        const item = messages[position]
-        if (item) index.set(item.id, position)
-      }
-    },
+    activeAssistant: transcript.activeAssistant,
+    latestAssistant: transcript.latestAssistant,
+    shell: transcript.shell,
+    compaction: transcript.compaction,
+    reindex: transcript.reindex,
   }
+
+  const stream = createStream({ message, omitFiles, refreshUsageLimits })
+  const rows = createRows({
+    message,
+    loaded: (sessionID) => store.session.message[sessionID] !== undefined,
+    removePending,
+    observeCompaction: (sessionID, inputID) => compacting.get(sessionID)?.observed.add(inputID),
+  })
 
   function index(sessionID: string) {
     const existing = messageIndex.get(sessionID)
@@ -847,6 +822,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function handleEvent(event: OpenCodeEvent) {
+    if (dispatch(stream.handlers, event) || dispatch(rows, event)) return
     switch (event.type) {
       case "server.connected": {
         const updates = new Map<string, DataSessionStatus | undefined>()
@@ -1117,249 +1093,12 @@ export function createData(config: CreateDataInput) {
           time: { created: event.created },
         })
         return
-      case "session.synthetic":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "synthetic",
-          text: event.data.text,
-          description: event.data.description,
-          metadata: event.data.metadata,
-          time: { created: event.created },
-        })
-        return
-      case "session.shell.started":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "shell",
-          shellID: event.data.shell.id,
-          command: event.data.shell.command,
-          status: event.data.shell.status,
-          exit: event.data.shell.exit,
-          metadata:
-            event.data.shell.metadata.background === true ? { ...event.metadata, background: true } : event.metadata,
-          time: { created: event.created },
-        })
-        return
-      case "session.shell.ended":
-        if (!store.session.message[event.data.sessionID]) return
-        message.update(event.data.sessionID, (draft) => {
-          const match = message.shell(draft, event.data.shell.id)
-          if (!match) return
-          match.status = event.data.shell.status
-          match.exit = event.data.shell.exit
-          match.output = event.data.output
-          match.time.completed = event.created
-        })
-        return
-      case "session.step.started":
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = index.get(event.data.assistantMessageID)
-          const existing = position === undefined ? undefined : draft[position]
-          if (existing?.type === "assistant") {
-            existing.agent = event.data.agent
-            existing.model = event.data.model
-            existing.credentialID = event.data.credentialID
-            existing.retry = undefined
-            existing.error = undefined
-            existing.finish = undefined
-            existing.rawFinish = undefined
-            existing.native = undefined
-            existing.time.created = event.data.started
-            existing.time.firstToken = undefined
-            existing.time.streamed = undefined
-            existing.time.completed = undefined
-            if (event.data.snapshot) existing.snapshot = { ...existing.snapshot, start: event.data.snapshot }
-            return
-          }
-          const currentAssistant = message.activeAssistant(draft)
-          if (currentAssistant) currentAssistant.time.completed = event.created
-          // A failed stream can project retry state onto an assistant that already completed.
-          const latestAssistant = message.latestAssistant(draft)
-          if (latestAssistant) latestAssistant.retry = undefined
-          message.append(draft, index, {
-            id: event.data.assistantMessageID,
-            type: "assistant",
-            agent: event.data.agent,
-            model: event.data.model,
-            credentialID: event.data.credentialID,
-            metadata: event.metadata,
-            content: [],
-            snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,
-            time: { created: event.data.started },
-          })
-        })
-        return
-      case "session.step.streamed":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.streamed = event.created
-        })
-        return
-      case "session.step.first-token":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.firstToken = event.created
-        })
-        return
-      case "session.step.ended": {
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.completed = event.created
-          assistant.finish = event.data.finish
-          assistant.rawFinish = event.data.rawFinish
-          assistant.native = event.data.native
-          assistant.cost = event.data.cost
-          assistant.tokens = event.data.tokens
-          if (event.data.snapshot) assistant.snapshot = { ...assistant.snapshot, end: event.data.snapshot }
-        })
-        return
-      }
-      case "session.step.failed":
-        // A budget refusal means the cached usage limits are out of date, which is what the refusal sends people to.
-        if (
-          event.location &&
-          (event.data.error.type === "provider.budget-limit" || event.data.error.type === "provider.model-budget-limit")
-        )
-          refreshUsageLimits(event.location)
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.completed = event.created
-          assistant.finish = event.data.finish ?? "error"
-          assistant.rawFinish = event.data.rawFinish
-          assistant.native = event.data.native
-          assistant.error = event.data.error
-          assistant.retry = undefined
-          if (event.data.cost !== undefined && event.data.tokens !== undefined) {
-            assistant.cost = event.data.cost
-            assistant.tokens = event.data.tokens
-          }
-        })
-        return
-      case "session.text.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          streaming.add(streamKey("text", event.data))
-          assistant.content.push({ type: "text", text: "" })
-        })
-        return
-      case "session.text.delta":
-        message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
-          if (!streaming.has(streamKey("text", event.data)) && text.text === "") return
-          text.text += event.data.delta
-        })
-        return
-      case "session.text.ended":
-        streaming.delete(streamKey("text", event.data))
-        message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
-          text.text = event.data.text
-        })
-        return
-      case "session.tool.input.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.content.push({
-            type: "tool",
-            id: event.data.id,
-            name: event.data.name,
-            time: { created: event.created },
-            state: { status: "streaming", input: "" },
-          })
-        })
-        return
-      case "session.tool.input.delta":
-        message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
-          if (tool.state.status === "streaming") tool.state.input += event.data.delta
-        })
-        return
-      case "session.tool.input.ended":
-        message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
-          if (tool.state.status === "streaming") tool.state.input = event.data.text
-        })
-        return
-      case "session.tool.called":
-        message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
-          tool.time.ran = event.created
-          tool.executed = event.data.executed
-          tool.native = event.data.native
-          tool.state = { status: "running", input: event.data.input, metadata: {} }
-        })
-        return
-      case "session.tool.progress":
-        message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
-          if (tool.state.status === "running") tool.state.metadata = event.data.metadata
-        })
-        return
-      case "session.tool.success":
-        message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
-          if (tool.state.status !== "running") return
-          tool.state = {
-            status: "completed",
-            input: tool.state.input,
-            metadata: event.data.metadata,
-            content: omitFiles() ? omitFileData(event.data.content) : [...event.data.content],
-          }
-          tool.executed = event.data.executed || tool.executed === true
-          if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
-          tool.time.completed = event.created
-        })
-        return
-      case "session.tool.failed":
-        message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
-          if (tool.state.status !== "streaming" && tool.state.status !== "running") return
-          tool.state = {
-            status: "error",
-            error: event.data.error,
-            input: typeof tool.state.input === "string" ? {} : tool.state.input,
-            metadata: event.data.metadata,
-            content: omitFiles() && event.data.content ? omitFileData(event.data.content) : event.data.content,
-          }
-          tool.executed = event.data.executed || tool.executed === true
-          if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
-          tool.time.completed = event.created
-        })
-        return
-      case "session.reasoning.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          streaming.add(streamKey("reasoning", event.data))
-          assistant.content.push({
-            type: "reasoning",
-            text: "",
-            native: event.data.native,
-            time: { created: event.created },
-          })
-        })
-        return
-      case "session.reasoning.delta":
-        message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
-          if (!streaming.has(streamKey("reasoning", event.data)) && reasoning.text === "") return
-          reasoning.text += event.data.delta
-        })
-        return
-      case "session.reasoning.ended":
-        streaming.delete(streamKey("reasoning", event.data))
-        message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
-          reasoning.text = event.data.text
-          reasoning.time = { created: reasoning.time?.created ?? event.created, completed: event.created }
-          if (event.data.native !== undefined) reasoning.native = event.data.native
-        })
-        return
-      case "session.retry.scheduled":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
-        })
-        return
       case "session.execution.started":
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) return
         result.session.invalidate(event.data.sessionID)
         refresh(() => result.session.sync(event.data.sessionID))
-        return
-      case "session.compaction.started":
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        message.insert(event.data.sessionID, {
-          id: event.data.inputID ?? SessionMessage.ID.fromEvent(event.id),
-          type: "compaction",
-          status: "running",
-          reason: event.data.reason,
-          summary: "",
-          time: { created: event.created },
-        })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "session.execution.succeeded":
       case "session.execution.failed":
@@ -1454,69 +1193,6 @@ export function createData(config: CreateDataInput) {
         })
         sync.invalidate(`session.message:${event.data.sessionID}`)
         refresh(() => result.session.message.sync(event.data.sessionID))
-        return
-      case "session.compaction.delta":
-        if (!store.session.message[event.data.sessionID]) return
-        message.update(event.data.sessionID, (draft) => {
-          const current = message.compaction(draft)
-          if (current?.status === "running") current.summary += event.data.text
-        })
-        return
-      case "session.compaction.ended":
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
-          const current = draft[position]
-          if (current?.type === "compaction") {
-            Object.assign(current, {
-              status: "completed",
-              reason: event.data.reason,
-              model: event.data.model,
-              credentialID: event.data.credentialID,
-              native: event.data.native,
-              summary: event.data.text,
-              cost: event.data.cost,
-              tokens: event.data.tokens,
-            })
-            return
-          }
-          message.append(draft, index, {
-            id: SessionMessage.ID.fromEvent(event.id),
-            type: "compaction",
-            status: "completed",
-            reason: event.data.reason,
-            model: event.data.model,
-            credentialID: event.data.credentialID,
-            native: event.data.native,
-            summary: event.data.text,
-            cost: event.data.cost,
-            tokens: event.data.tokens,
-            time: { created: event.created },
-          })
-        })
-        return
-      case "session.compaction.failed":
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
-          const current = draft[position]
-          const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
-            id: current?.id ?? event.data.inputID ?? SessionMessage.ID.fromEvent(event.id),
-            type: "compaction",
-            status: "failed",
-            reason: event.data.reason,
-            error: event.data.error,
-            metadata: current?.type === "compaction" ? current.metadata : event.metadata,
-            cost: event.data.cost,
-            tokens: event.data.tokens,
-            time: current?.type === "compaction" ? current.time : { created: event.created },
-          }
-          if (current?.type === "compaction") {
-            draft[position] = failed
-            return
-          }
-          message.append(draft, index, failed)
-        })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
@@ -2237,7 +1913,7 @@ export function createData(config: CreateDataInput) {
               anchored.add(sessionID)
               stranded.delete(sessionID)
               // A reload can replace a part whose stream this client was following with the server's empty read.
-              clearStreaming(new Set(messages.map((message) => message.id)))
+              stream.clear(new Set(messages.map((message) => message.id)))
               messageIndex.set(sessionID, new Map(messages.map((message, index) => [message.id, index])))
               setStore("session", "message", sessionID, reconcile(messages))
               // Kept pages keep the cursor to the page before them.
