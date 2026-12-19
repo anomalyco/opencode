@@ -2,12 +2,13 @@ use std::io::{ErrorKind, Write};
 
 use futures_util::{Stream, StreamExt};
 use opencode_api::client::Auth;
+use opencode_api::generated::types::LocationQueryInput;
 use opencode_api::transport::{Request, Reqwest, Transport};
 use opencode_util::{bail, error};
 use serde_json::Value;
 
 use super::Context;
-use super::client::{block_on, connect};
+use super::client::{block_on, connect, wait_for_plugins};
 use crate::args::ApiArgs;
 use crate::output::Exit;
 
@@ -66,13 +67,11 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
         if args.data.is_some() && !headers.iter().any(|(name, _)| name == "content-type") {
             headers.push(("content-type".to_owned(), "application/json".to_owned()));
         }
+        let url = opencode_api::js::join_url(&opencode_api::js::parse_url(&endpoint.url)?, &path)?;
+        let location = directory(&url, &headers).map(|directory| LocationQueryInput { directory: Some(directory) });
+        wait_for_plugins(&server.client, location).await;
         let response = transport
-            .send(Request {
-                method,
-                url: opencode_api::js::join_url(&opencode_api::js::parse_url(&endpoint.url)?, &path)?,
-                headers,
-                body: args.data.clone().map(Into::into),
-            })
+            .send(Request { method, url, headers, body: args.data.clone().map(Into::into) })
             .await
             .map_err(error::Error::msg)?;
         let status = response.status;
@@ -91,6 +90,15 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
         return Ok(());
     }
     Err(Exit(1).into())
+}
+
+/// The directory the request targets, from the query or the header.
+fn directory(url: &url::Url, headers: &[(String, String)]) -> Option<String> {
+    let query = url.query_pairs().find(|(name, _)| name == "location[directory]").map(|(_, value)| value.into_owned());
+    query.filter(|value| !value.is_empty()).or_else(|| {
+        let (_, value) = headers.iter().find(|(name, _)| name == "x-opencode-directory")?;
+        Some(opencode_api::js::decode_component(value).unwrap_or_else(|| value.clone()))
+    })
 }
 
 /// Writes each chunk of `body` as it arrives, so a streamed response such as `/api/event` shows up
@@ -254,6 +262,15 @@ mod tests {
         drop(sender);
         writing.await.unwrap().unwrap();
         assert_eq!(bytes.lock().unwrap().as_slice(), b"data: first\n\ndata: second\n".as_slice());
+    }
+
+    #[test]
+    fn waits_for_the_location_the_request_reads() {
+        let url = |path: &str| opencode_api::js::parse_url(&format!("http://127.0.0.1:4096{path}")).unwrap();
+        let header = pairs(&[("x-opencode-directory", "%2Fheader%20dir")]);
+        assert_eq!(directory(&url("/api/skill?location%5Bdirectory%5D=%2Fquery"), &header).as_deref(), Some("/query"));
+        assert_eq!(directory(&url("/api/skill"), &header).as_deref(), Some("/header dir"));
+        assert_eq!(directory(&url("/api/skill"), &[]), None);
     }
 
     #[test]
