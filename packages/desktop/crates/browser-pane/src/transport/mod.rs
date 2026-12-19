@@ -38,7 +38,7 @@ use crate::protocol::{EngineMsg, HostMsg, PointerBtn};
 
 use answers::{Answers, expects_answer};
 #[cfg(not(target_os = "linux"))]
-use line::{BoundedLine, read_bounded_wire_line};
+use line::{BoundedLine, RxBufShrink, read_bounded_wire_line};
 use paint::{WirePaint, WirePaintBytes, parse_cpu_frame_bytes, push_shared};
 
 #[cfg(unix)]
@@ -686,7 +686,7 @@ pub(crate) fn wire_stream(
         #[cfg(target_os = "linux")]
         let mut frames = crate::dmabuf::Frames::None;
         #[cfg(not(target_os = "linux"))]
-        let (mut raw_buf, mut last_large_at) = (Vec::<u8>::new(), Option::<Instant>::None);
+        let (mut raw_buf, mut rx_shrink) = (Vec::<u8>::new(), RxBufShrink::default());
         loop {
             #[cfg(target_os = "linux")]
             let (line_bytes, line_at) = {
@@ -696,19 +696,12 @@ pub(crate) fn wire_stream(
             };
             #[cfg(not(target_os = "linux"))]
             let line_bytes: &[u8] = {
-                const SHRINK_IDLE: Duration = Duration::from_secs(5);
-                if raw_buf.len() > 64 * 1024 { last_large_at = Some(Instant::now()); }
-                let idle = last_large_at.is_none_or(|t| t.elapsed() >= SHRINK_IDLE);
-                raw_buf.clear();
-                if idle {
-                    if raw_buf.capacity() > 256 * 1024 { raw_buf.shrink_to(64 * 1024); }
-                    last_large_at = None;
-                }
+                rx_shrink.prepare(&mut raw_buf, reader.get_ref());
                 match read_bounded_wire_line(&mut reader, &mut raw_buf) {
                     BoundedLine::Line if !session.is_live() => break,
                     BoundedLine::Line => {}
-                    BoundedLine::Oversized if !session.is_live() => break,
-                    BoundedLine::Oversized => continue,
+                    BoundedLine::Oversized | BoundedLine::Timeout if !session.is_live() => break,
+                    BoundedLine::Oversized | BoundedLine::Timeout => continue,
                     BoundedLine::Eof => break,
                 }
                 raw_buf.as_slice()
