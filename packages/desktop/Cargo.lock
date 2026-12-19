@@ -1479,6 +1479,7 @@ dependencies = [
  "rune-kit-core",
  "rune-knobs",
  "rune-theme-opencode",
+ "rustc-hash",
  "serde_json",
 ]
 
@@ -1533,6 +1534,7 @@ dependencies = [
  "opencode-storage",
  "opencode-ui",
  "rune",
+ "rustc-hash",
  "serde",
  "serde_json",
 ]

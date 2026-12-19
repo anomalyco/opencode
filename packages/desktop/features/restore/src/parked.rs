@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
-use opencode_kit::servers::{ServerKey, TabKey};
+use opencode_kit::servers::ServerKey;
 use opencode_runtime::SavedDraft;
 use opencode_runtime::composer_mode::Mode;
 use rune::{Mark, MarkRange, TextEdit};
@@ -38,10 +38,7 @@ use crate::state::{DraftText, shrink_vec_2x, vec_has_slack};
 use crate::{RestoreHost, RestoreRoute};
 
 pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> ServerKey {
-    if let Some(TabKey::Session { server, .. }) = host.tab_key_by_id(key) {
-        return server;
-    }
-    if let Some(server) = host.tabs().into_iter().find(|t| t.id == key).map(|t| t.server) {
+    if let Some(server) = host.tab_server_by_id(key) {
         return server;
     }
     let is_draft = key.starts_with("draft_");
