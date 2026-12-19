@@ -39,6 +39,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static ZSTD_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static ZSTD_DECOMPRESS_SCRATCH: std::cell::RefCell<Vec<u8>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static PREVIEW_RAW_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -132,6 +134,7 @@ pub fn release_tls_zstd_contexts() {
             })
             .ok();
         release_tls_buf(&ZSTD_OUT_SCRATCH);
+        release_tls_buf(&ZSTD_DECOMPRESS_SCRATCH);
         release_tls_buf(&PREVIEW_RAW_SCRATCH);
     }
 }
@@ -419,8 +422,10 @@ impl ColdStr {
     }
 
     /// Decompresses `bytes` (expecting exactly `raw_len` bytes) into this thread's bounded
-    /// `ZSTD_OUT_SCRATCH` buffer using the cached `ZSTD_DECOMPRESSOR` context, then hands the
-    /// decoded slice to `f` without allocating a per-call decompressor or output `Vec`.
+    /// `ZSTD_DECOMPRESS_SCRATCH` buffer using the cached `ZSTD_DECOMPRESSOR` context, then hands
+    /// the decoded slice to `f` without allocating a per-call decompressor or output `Vec`.
+    /// Isolated from `ZSTD_OUT_SCRATCH` so nested `ColdStr::compress_str` calls inside `f`
+    /// keep their own cached scratch buffer instead of contending and replacing it.
     /// Oversized buffers above [`Self::MAX_TLS_SCRATCH_CAP`] are freed when `f` returns, and
     /// re-entrant borrows fall back to a one-off decompressor/buffer.
     #[cfg(not(target_arch = "wasm32"))]
@@ -429,7 +434,7 @@ impl ColdStr {
         raw_len: usize,
         f: impl FnOnce(&[u8]) -> R,
     ) -> Option<R> {
-        with_tls_scratch(&ZSTD_OUT_SCRATCH, |scratch| {
+        with_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, |scratch| {
             let written = decompress_into_scratch(bytes, raw_len, scratch)?;
             (written == raw_len).then(|| f(&scratch[..written]))
         })

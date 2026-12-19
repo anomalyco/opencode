@@ -114,8 +114,8 @@ pub enum Incoming {
     /// The server's project list (`/api/project`).
     Projects(Vec<model::Project>),
     /// The folder the server was started in, its default location (the reply to
-    /// `Request::DefaultDirectory`).
-    DefaultDirectory(String),
+    /// `Request::DefaultDirectory`, carrying its request sequence number).
+    DefaultDirectory(u64, String),
     /// Resolved UI feature flags for `directory` (the reply to `Request::Flags`).
     /// `req` is the id the request carried.
     Flags { directory: Option<String>, req: u64, outcome: FlagsOutcome },
@@ -180,7 +180,7 @@ impl Incoming {
             Self::Event { ty, data } => {
                 ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
             }
-            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(s) => {
+            Self::Status(s) | Self::LookupMissing(s) | Self::RequestReplied(s) | Self::DefaultDirectory(_, s) => {
                 s.capacity()
             }
             Self::SessionWrite { data, .. } => crate::json::value_heap_bytes_capped(data, 65_536),
@@ -233,8 +233,8 @@ pub enum Request {
     /// The server's project list (`/api/project`).
     Projects,
     /// The server's default location (`GET /api/location` with no directory), replied as
-    /// `Incoming::DefaultDirectory`; a failed read stays quiet.
-    DefaultDirectory,
+    /// `Incoming::DefaultDirectory` with the same sequence number (empty string on failure).
+    DefaultDirectory(u64),
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`), replied as `Incoming::Flags`.
     /// `req` identifies the request, so overlapping fetches for one directory stay apart.

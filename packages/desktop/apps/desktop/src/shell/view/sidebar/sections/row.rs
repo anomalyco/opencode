@@ -263,7 +263,11 @@ fn tab_meta<'a>(
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
     let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
     let wants_act = !draft && !preview_only && !actions.is_empty();
-    let (activity, _) = if design.shows_time() || wants_act { session_facts(s, &t.server, &t.id) } else { (0, false) };
+    let activity = if design.shows_time() || wants_act {
+        session_facts(s, &t.server, &t.id).map_or(0, |(activity, _)| activity)
+    } else {
+        0
+    };
     let line2 = Line2 {
         design,
         project: if design.shows_project() { project_label(face.project, face.dir) } else { "" },
@@ -287,22 +291,55 @@ fn tab_meta<'a>(
     TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut, line2, act }
 }
 
-/// A session tab's last activity (as Recent dates its row) and whether it's archived, read on its
-/// own server without subscribing.
-pub(crate) fn session_facts(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> (i64, bool) {
+fn lookup_facts<'a>(
+    id: &str,
+    sessions: impl Fn(&str) -> Option<&'a opencode_kit::model::SessionInfo>,
+    archived_extra: &[opencode_kit::model::SessionInfo],
+    page: &crate::recent_page::Page,
+) -> Option<(i64, bool)> {
+    let Some(info) = sessions(id) else {
+        return archived_extra.iter().find(|a| a.id.as_str() == id).map(|a| (page.time(a), true));
+    };
+    let mut archived = info.is_archived();
+    let mut cur = info.parent.as_deref();
+    for _ in 0..32 {
+        if archived {
+            break;
+        }
+        let Some(pid) = cur else { break };
+        if let Some(parent) = sessions(pid) {
+            archived = parent.is_archived();
+            cur = parent.parent.as_deref();
+        } else {
+            // Ancestor is archive-only or missing past the loaded window: never hideable.
+            archived = true;
+            break;
+        }
+    }
+    Some((page.time(info), archived))
+}
+
+/// A session tab's last activity (as Recent dates its row) and whether it (or an ancestor) is
+/// archived or missing its ancestor, read on its own server without subscribing across live
+/// `sessions` and `sidebar_inbox.archives` (matching `navigation::source`). Returns `None` when
+/// the session record is absent (e.g. unloaded or evicted past the archived window).
+pub(crate) fn session_facts(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> Option<(i64, bool)> {
+    let archived_extra: &[opencode_kit::model::SessionInfo] =
+        s.sidebar_inbox.state_untracked().archives.get(server).map_or(&[], |a| a.list.as_slice());
     if *server == *s.checkout.active_untracked() {
         let page = rune::Tracked::untracked(&s.recent_page);
-        return s.session_untracked(id).map_or((0, false), |i| (page.time(i), i.is_archived()));
+        return lookup_facts(id, |sid: &str| s.session_untracked(sid), archived_extra, page);
     }
-    s.checkout
+    let found = s
+        .checkout
         .with_parked_nav(server, |link, _, _, _, _| {
             link.with_nav_data(|_, sessions, page, _, _, _, _, _| {
-                sessions.iter().find(|i| i.id.as_str() == id).map(|i| (page.time(i), i.is_archived()))
+                lookup_facts(id, |sid: &str| sessions.iter().find(|i| i.id.as_str() == sid), archived_extra, page)
             })
         })
         .flatten()
-        .flatten()
-        .unwrap_or((0, false))
+        .flatten();
+    found.or_else(|| archived_extra.iter().find(|a| a.id.as_str() == id).map(|a| (a.active_ms(), true)))
 }
 
 /// The muted bell in the slot column, on the first line: `lane` is the slot's height above the

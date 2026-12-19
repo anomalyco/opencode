@@ -243,7 +243,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         }
         None if s.window.is_settings() => { clear_rendered_dock(s); settings_window::shell(s, cx) }
         None if crate::servers::connect_screen::should_show(s) => { clear_rendered_dock(s); crate::servers::connect_screen::view(s, p, cx) }
-        None => shell(s, cx, zoom),
+        None => shell(s, p, cx, zoom),
     };
     inner = inner
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))
@@ -400,8 +400,7 @@ fn clear_rendered_dock(s: &App) {
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
-fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
-    let p = &pal(s.dark(cx));
+fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     cx.time_scale(crate::knobs::time_scale(s));
     let w = sidebar::effective_w(s);
     let sidebar_drag = *s.gestures.sidebar_drag;
@@ -422,17 +421,31 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // at h = 0. `bottom_dock_active` covers open, open/close spring flight, and active resize drag.
     // Keep `narrow` in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
     let bottom_needs_w = bottom_candidate && (crate::panels::view::bottom_dock_active(s) || sidebar::docked_flight(s));
-    let measured_w = if s.side_mounted() || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
-        cx.layout_with("window-main", |r| r[2])
+    let side_mounted = s.side_mounted();
+    // Reuse the cached `window-main` width during a pure chat-divider drag (no sidebar drag,
+    // server cover, or right-edge slot) to avoid registering an unquantized `window-main` layout read.
+    let chat_drag_cached = (side_mounted
+        && !sidebar_dragging
+        && !covered
+        && s.kernel.slots.get(&crate::panels::SIDE).chat_resize.dragging()
+        && !window_slots::has_right_edge(s))
+    .then(|| s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get())
+    .filter(|cached| cached.is_finite() && *cached > 0.0);
+    let measured_w = if let Some(cached) = chat_drag_cached {
+        cached
+    } else if side_mounted || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+        let measured = cx
+            .layout_with("window-main", |r| r[2])
             .or_else(|| cx.layout_with("zoom", |r| r[2]))
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        if measured.is_finite() && measured > 0.0 {
+            s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.set(measured);
+        }
+        measured
     } else {
         0.0
     };
-    if measured_w.is_finite() && measured_w > 0.0 {
-        s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
-    }
-    let win_w = if s.side_mounted() { measured_w } else { 0.0 };
+    let win_w = if side_mounted { measured_w } else { 0.0 };
     let home_needs_panel = s.home_shown();
     let need_panel_sz = home_needs_panel
         || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))

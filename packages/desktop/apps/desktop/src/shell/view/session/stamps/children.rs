@@ -2,15 +2,30 @@
 
 use std::hash::{Hash, Hasher};
 
-use super::tls::{SubagentChildrenEntry, with_subagent_children_cache_mut};
+use rune::Tracked;
+use rustc_hash::FxHasher;
+
+use super::tls::{
+    SubagentChildrenEntry, SubagentChildrenKey, TranscriptRefsKey,
+    with_subagent_children_cache_mut,
+};
 use crate::App;
 
 /// Elapsed-time stamp mode for a visible running subagent tile.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ClockContext {
     visible: bool,
     polled: bool,
     timer: u8,
+}
+
+impl ClockContext {
+    const OFF: Self = Self { visible: false, polled: false, timer: 0 };
+
+    #[inline]
+    fn key(self) -> (bool, bool, u8) {
+        (self.visible, self.polled, self.timer)
+    }
 }
 
 /// Per-child elapsed-time stamp component: hashes `polled_ms` only for `Rolling` (or assistive),
@@ -42,15 +57,17 @@ pub(super) struct ChildActivity {
 }
 
 fn subagent_clock_context_for_tiles(s: &App, shown: &str, tiles: bool) -> ClockContext {
-    let off = ClockContext { visible: false, polled: false, timer: 0 };
-    if !tiles {
-        return off;
+    if !tiles
+        || (Tracked::untracked(&s.running).is_empty()
+            && s.running_jobs_untracked().next().is_none())
+    {
+        return ClockContext::OFF;
     }
     let _paused = rune::tracked::Paused::new();
     if !crate::agent_rows::has_shown_running_subagent_row(s, shown)
         || !crate::agent_rows::has_drawn_running_subagent_row(s, shown)
     {
-        return off;
+        return ClockContext::OFF;
     }
     let timer = session_view::activity::tiles::timer_of(
         rune::Tracked::untracked(&s.diag.knobs).as_ref(),
@@ -63,8 +80,73 @@ fn subagent_clock_context_for_tiles(s: &App, shown: &str, tiles: bool) -> ClockC
 /// Resolves whether `shown` has a drawn running subagent tile and whether it needs 1 Hz
 /// `polled_ms()` invalidation (`Rolling` or assistive) or only width-tier invalidation.
 pub(super) fn subagent_clock_context(s: &App, shown: &str) -> ClockContext {
-    let tiles = rune::Tracked::untracked(&s.settings).timeline_tiles();
+    let tiles = Tracked::untracked(&s.settings).timeline_tiles();
     subagent_clock_context_for_tiles(s, shown, tiles)
+}
+
+#[inline]
+fn activity_key<'a>(
+    s: &'a App,
+    shown: &str,
+    tiles: bool,
+) -> (ClockContext, SubagentChildrenKey, &'a str, &'a str) {
+    let clock = subagent_clock_context_for_tiles(s, shown, tiles);
+    // Replays `s.checkout.state`'s tracked read across O(1) stamp cache hits.
+    let scope = crate::agent_rows::active_server_scope(s);
+    let active = s.checkout.active_untracked().as_str();
+    let tier_gen = if clock.visible && !clock.polled {
+        s.kernel
+            .slots
+            .untracked(&crate::agent_rows::AGENT_ROWS)
+            .live_timer_tier_gen()
+    } else {
+        0
+    };
+    let key = SubagentChildrenKey {
+        sessions_structural: crate::session_cost::sessions_structural_version(s),
+        agent_rows: (
+            s.kernel.slots.cell_id(&crate::agent_rows::AGENT_ROWS),
+            s.kernel.slots.version(&crate::agent_rows::AGENT_ROWS),
+        ),
+        tier_gen,
+        shells: (
+            s.kernel.slots.cell_id(&crate::subagents::SHELLS),
+            s.kernel.slots.version(&crate::subagents::SHELLS),
+        ),
+        running: (Tracked::id(&s.running), Tracked::version(&s.running)),
+        tiles,
+        is_fixture: matches!(Tracked::untracked(&s.source), crate::Source::Fixture),
+        clock: clock.key(),
+    };
+    (clock, key, scope, active)
+}
+
+pub(super) fn refs_activity_key<'a>(
+    s: &'a App,
+    shown: &str,
+) -> (ClockContext, SubagentChildrenKey, &'a str, &'a str) {
+    activity_key(s, shown, Tracked::untracked(&s.settings).timeline_tiles())
+}
+
+pub(super) fn transcript_refs_key(s: &App, activity: SubagentChildrenKey) -> TranscriptRefsKey {
+    let unsynced = !matches!(Tracked::untracked(&s.source), crate::Source::Live { .. })
+        || !Tracked::untracked(&s.stops).active_sync.synced();
+    let has_unsent = Tracked::untracked(&s.unsent).session_ids().next().is_some();
+    TranscriptRefsKey {
+        activity,
+        session_states: (
+            Tracked::id(&s.services.session_states),
+            Tracked::version(&s.services.session_states),
+        ),
+        stops: (Tracked::id(&s.stops), Tracked::version(&s.stops)),
+        inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
+        starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
+        pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
+        source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+        unsent: (Tracked::id(&s.unsent), Tracked::version(&s.unsent)),
+        live_t_ver: (unsynced || has_unsent)
+            .then(|| (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts))),
+    }
 }
 
 /// Session-wide subagent clock stamp for `timeline_fx_stamp`.
@@ -140,8 +222,11 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
                 }
                 indices.shrink_to_fit();
                 if let Some(i) = existing {
-                    entries[i].lineage = lineage;
-                    entries[i].indices = indices;
+                    let e = &mut entries[i];
+                    e.lineage = lineage;
+                    e.indices = indices;
+                    e.cached_key = None;
+                    e.model_less.clear();
                     i
                 } else {
                     if entries.len() >= CAP {
@@ -151,20 +236,48 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
                         lineage,
                         shown: shown.to_owned(),
                         indices,
+                        cached_key: None,
+                        cached_scope: String::new(),
+                        cached_active: String::new(),
+                        cached_t_ver: (0, 0),
+                        model_less: Vec::new(),
+                        cached_stamp: 0,
                     });
                     entries.len() - 1
                 }
             }
         };
-        let kids = &entries[idx].indices;
-        if kids.is_empty() {
+        let entry = &mut entries[idx];
+        if entry.indices.is_empty() {
             return 0;
         }
+        // Keep `s.settings` tracked read on cache hits.
         let tiles = s.settings.timeline_tiles();
-        let clock = subagent_clock_context_for_tiles(s, shown, tiles);
-        let mut h = std::hash::DefaultHasher::new();
-        kids.len().hash(&mut h);
-        for &i in kids {
+        let (clock, key, scope, active) = activity_key(s, shown, tiles);
+        let cur_t_ver = if entry.model_less.is_empty() {
+            (0, 0)
+        } else {
+            (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts))
+        };
+        if entry.cached_key == Some(key)
+            && entry.cached_scope == scope
+            && entry.cached_active == active
+            && (entry.model_less.is_empty()
+                || entry.cached_t_ver == cur_t_ver
+                || entry.model_less.iter().all(|&(i, v)| {
+                    sessions
+                        .get(i)
+                        .is_some_and(|info| s.own_transcript_summary_version(&info.id) == v)
+                }))
+        {
+            entry.cached_t_ver = cur_t_ver;
+            return entry.cached_stamp;
+        }
+        let t_ver = (Tracked::id(&s.transcripts), Tracked::version(&s.transcripts));
+        entry.model_less.clear();
+        let mut h = FxHasher::default();
+        entry.indices.len().hash(&mut h);
+        for &i in &entry.indices {
             if let Some(info) = sessions.get(i) {
                 let act = child_activity(s, &info.id, clock);
                 if tiles {
@@ -172,7 +285,9 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
                     if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
                         (&m.provider, &m.id).hash(&mut h);
                     } else {
-                        s.own_transcript_summary_version(&info.id).hash(&mut h);
+                        let sv = s.own_transcript_summary_version(&info.id);
+                        entry.model_less.push((i, sv));
+                        sv.hash(&mut h);
                     }
                 }
                 let settled_updated =
@@ -193,6 +308,18 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
                     .hash(&mut h);
             }
         }
-        h.finish()
+        let stamp = h.finish();
+        entry.cached_key = Some(key);
+        if entry.cached_scope != scope {
+            entry.cached_scope.clear();
+            entry.cached_scope.push_str(scope);
+        }
+        if entry.cached_active != active {
+            entry.cached_active.clear();
+            entry.cached_active.push_str(active);
+        }
+        entry.cached_t_ver = if entry.model_less.is_empty() { (0, 0) } else { t_ver };
+        entry.cached_stamp = stamp;
+        stamp
     })
 }

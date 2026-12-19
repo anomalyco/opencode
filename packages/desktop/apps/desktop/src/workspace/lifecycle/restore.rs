@@ -650,6 +650,7 @@ impl App {
     }
 
     fn flush_launch_saved(&mut self) {
+        crate::tabs::strip_motion::flush_pending_closes(self);
         crate::launch::save_first_screen(self);
         let (had_side, had_rest) = self.kernel.slots.untracked(&SIDE_PERSIST).cancel_async_writes();
         if had_side { persist::clear_written_window_key(self, "side"); }

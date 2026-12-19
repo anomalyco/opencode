@@ -4,6 +4,28 @@
 use super::view_model::{NavSession, Status};
 use crate::{App, Route};
 
+/// Whether `(server, id)` is currently placed in Recent's Hidden section (`Zone::Hidden`),
+/// including subagents inheriting a hidden ancestor.
+pub(crate) fn is_hidden_pin(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
+    use crate::session_menu::preferences as prefs;
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
+        return false;
+    }
+    let _ = s.kernel.slots.get(&crate::session_menu::MENUS);
+    if !prefs::has_hidden() {
+        return false;
+    }
+    if !s.settings.new_navigation.subagents
+        && !prefs::hidden(server, id)
+        && prefs::hidden_until(server, id).is_none()
+        && prefs::hidden_at(server, id).is_none()
+    {
+        return false;
+    }
+    let (_, view) = super::cached_view(s);
+    view.hidden_pins.iter().any(|(srv, sid)| srv == server && sid.as_str() == id)
+}
+
 /// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer
 /// working. Activity is the session's last idle time, which only advances when an execution
 /// terminates, unlike `time.updated` which also moves on metadata updates such as permission syncs.

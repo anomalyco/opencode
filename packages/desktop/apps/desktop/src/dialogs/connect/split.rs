@@ -659,6 +659,16 @@ pub(crate) fn key_mcp(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+/// Whether `which` is currently open or showing a lazy-loading fallback placeholder.
+pub(crate) fn is_overlay_open(s: &App, which: SplitOverlay) -> bool {
+    let split = s.kernel.slots.get(&CONNECT_SPLIT);
+    if split.slot.value().is_some() {
+        has_direct_open(s, which)
+    } else {
+        split.pending_modal.which() == Some(which) || has_direct_open(s, which)
+    }
+}
+
 /// Renders a Connect or MCP overlay through [`LazyView`], showing a themed `oc-2` modal skeleton
 /// while the `connect` chunk downloads and a reload or retry prompt on failure.
 pub(crate) fn render_overlay(s: &App, p: &Pal, cx: &Cx<App>, which: SplitOverlay) -> Vec<El> {

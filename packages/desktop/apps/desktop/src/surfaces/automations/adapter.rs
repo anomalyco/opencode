@@ -46,6 +46,7 @@ impl AutomationsHost for App {
     }
 
     fn enter_automations_route(&mut self) {
+        crate::start_location::cancel_pending_new_session(self);
         *self.route = Route::Automations;
     }
 

@@ -489,7 +489,7 @@ pub trait PickerHost: Sized + 'static {
         if was_filtered || pk.open() != Some(Kind::Model) || use_presets {
             pk.clear_items_cache();
         }
-        pk.search = TextEdit::new("");
+        *pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
         pk.collapsed_providers.clear();
@@ -528,7 +528,7 @@ pub trait PickerHost: Sized + 'static {
             &mut pk.menu,
             menu::Event::Open { kind: Kind::Model, gesture: menu::Gesture::Keyboard(menu::EntryFocus::First), items: &[] },
         );
-        pk.search = TextEdit::new("");
+        *pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
         pk.collapsed_providers.clear();

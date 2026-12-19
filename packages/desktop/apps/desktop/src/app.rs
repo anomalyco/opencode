@@ -263,6 +263,7 @@ impl App {
 
     /// Drop the opening session and let the shell resolve the next tab.
     pub(crate) fn go_home(&mut self, tx: &mut Tx) {
+        start_location::cancel_pending_new_session(self);
         self.clear_header_launch();
         let arrived = self.route != Route::Home;
         if arrived {
@@ -278,10 +279,9 @@ impl App {
         let mut app = Self::empty();
         *app.window = window;
         let fixture_path = arg("--fixture");
-        let server = launch::initial_server();
         let deferred = fixture_path.is_none() && launch::deferred();
         let want_live = fixture_path.is_none() && !demo::requested() && (deferred || flag("--live") || (!headless()));
-        if want_live && app.load_live(server, false) { return app; }
+        if want_live && app.load_live(launch::initial_server(), false) { return app; }
         #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
         app.load_fixture(&match &fixture_path {
             Some(p) => std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")),
@@ -493,6 +493,9 @@ impl App {
         let allow_send = !flag("--read-only") && attended();
         let init_base = had_first.then(|| server.base.clone());
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        if !is_settings && explicit_session.is_none() && doc.tabs.as_ref().is_some_and(Vec::is_empty) && doc.unread_tabs.is_empty() {
+            self.keep_restored_empty_home();
+        }
         if let Some(base) = init_base {
             let saved = tabs::load_projects_for_key(servers::runtime::active(self), &base);
             self.init_used_projects(projects::ProjectSeed::Live(saved));
@@ -772,7 +775,7 @@ impl App {
         if here.is_none() && scratch {
             return self.start_scratch(start_location::Scratch::New, tx);
         }
-        let dir = start_location::resolve(self, here);
+        let dir = start_location::resolve_for_new_session(self, here, home);
         if home && dir.is_none() { return; }
         self.close_settings();
         self.close_picker(false);

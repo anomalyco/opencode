@@ -102,11 +102,9 @@ fn write_message(w: &mut W, m: &Message) {
 
 fn read_message(r: &mut R<'_>) -> Option<Message> {
     Some(match r.u8()? {
-        // Keep unpacked in-memory turns uncompressed on the UI thread; idle `cold_pack`
-        // re-compresses older turns off-UI once they cool past `UNPACK_GRACE`.
-        0 => Message::User { id: r.s()?, text: ProseText::live(r.s()?) },
-        1 => Message::Assistant(read_assistant_core(r, None, false)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, false)?) },
+        0 => Message::User { id: r.s()?, text: ProseText::settled(r.str_slice()?) },
+        1 => Message::Assistant(read_assistant_core(r, None, true)?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant_core(r, None, true)?) },
         3 => Message::Compaction(read_compaction(r, true)?),
         4 => Message::Notice(read_notice_core(r, true)?),
         _ => return None,

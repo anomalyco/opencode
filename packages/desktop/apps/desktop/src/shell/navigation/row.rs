@@ -23,7 +23,7 @@ mod nesting;
 mod pinned;
 
 pub(crate) use design::{Design, LINE_GAP, Shown, TWO_LINE_H};
-pub(crate) use pinned::PinDetails;
+pub(crate) use pinned::{PinActions, PinDetails, PinTitle};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
 

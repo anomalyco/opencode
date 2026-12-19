@@ -463,6 +463,7 @@ impl ServerRuntimeHost for App {
     }
 
     fn finish_server_switch(&mut self) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::surfaces::split::on_server_switch(self);
         if matches!(
             &*self.source,
