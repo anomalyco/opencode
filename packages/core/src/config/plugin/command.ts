@@ -178,25 +178,21 @@ function evaluateTemplate(
     const args = Command.parseArguments(input)
     const placeholders = template.match(placeholderRegex) ?? []
     const last = Math.max(0, ...placeholders.map((item) => Number(item.slice(1))))
-    const withArguments = template.replaceAll(argumentRegex, (match, index) => {
+    const argument = (match: string, index: string) => {
       if (match === "$ARGUMENTS") return input
       const position = Number(index)
       const argIndex = position - 1
       if (argIndex >= args.length) return ""
       if (position === last) return args.slice(argIndex).join(" ")
       return args[argIndex]
-    })
-    const text =
-      placeholders.length === 0 && !template.includes("$ARGUMENTS") && input.trim()
-        ? `${withArguments}\n\n${input}`.trim()
-        : withArguments.trim()
-    const matches = Array.from(text.matchAll(shellRegex))
-    if (matches.length === 0) return text
-    const shell = yield* services.shell.resolve({ priority: "config" })
+    }
+    // Only the template's own shell blocks run, so a shell block in argument text is never executed.
+    const matches = Array.from(template.matchAll(shellRegex))
+    const shell = matches.length === 0 ? "" : yield* services.shell.resolve({ priority: "config" })
     const outputs = yield* Effect.forEach(
       matches,
       (match) => {
-        const source = match[1] ?? ""
+        const source = (match[1] ?? "").replaceAll(argumentRegex, argument)
         return services.processes
           .run(
             ChildProcess.make(shell, ShellSelect.args(shell, source), {
@@ -215,10 +211,16 @@ function evaluateTemplate(
       { concurrency: 2 },
     )
     const iterator = outputs[Symbol.iterator]()
-    return text.replace(shellRegex, () => iterator.next().value ?? "")
+    const text = template.replace(templateRegex, (match, source: string | undefined, index: string) =>
+      source === undefined ? argument(match, index) : (iterator.next().value ?? ""),
+    )
+    return placeholders.length === 0 && !template.includes("$ARGUMENTS") && input.trim()
+      ? `${text}\n\n${input}`.trim()
+      : text.trim()
   })
 }
 
 const placeholderRegex = /\$([1-9]\d*)/g
 const argumentRegex = /\$(?:ARGUMENTS|([1-9]\d*))/g
 const shellRegex = /!`([^`]+)`/g
+const templateRegex = /!`([^`]+)`|\$(?:ARGUMENTS|([1-9]\d*))/g
