@@ -669,24 +669,49 @@ export const daemonNode = makeGlobalNode({
               })
               .pipe(Effect.map(wrapPipe)),
         })
-        const entry = { runs: placed.runs, recovered: Deferred.makeUnsafe<void>() }
-        places.set(key, entry)
         const outputDir = path.join(global.data, DIRECTORY, location.project.id)
+        const adopt = (pipes: ReadonlyArray<PersistentPty.PipeInfo>) =>
+          placed.adopt(
+            pipes.map((pipe) => ({ pipe, process: wrapPipe(pipe) })),
+            outputDir,
+          )
+        const publishOptions = {
+          location: Location.Ref.make({ directory: location.directory, workspaceID: location.workspaceID }),
+        }
+        // A create request whose reply was lost may still have started the command. The daemon records the client's
+        // ID in the pipe's metadata, so take the command back before reporting one that ran as failed.
+        const create: typeof placed.runs.create = (input) =>
+          placed.runs.create(input).pipe(
+            Effect.catchTag("PersistentPty.RequestError", (error) =>
+              pty.listPipes().pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("failed to list shell commands after a lost create reply", {
+                    error: cause.message,
+                  }).pipe(Effect.as([])),
+                ),
+                Effect.flatMap(adopt),
+                Effect.flatMap(() => {
+                  const recovered = placed.runs.get(input.info.id)
+                  if (!recovered) return Effect.fail(error)
+                  return bus
+                    .publish(Shell.Event.Created, { info: recovered.info }, publishOptions)
+                    .pipe(Effect.as(recovered.info))
+                }),
+              ),
+            ),
+          )
+        const entry = { runs: { ...placed.runs, create }, recovered: Deferred.makeUnsafe<void>() }
+        places.set(key, entry)
         // Uninterruptible: the entry is shared, so a caller's interrupt must not leave it half recovered.
         yield* pty.listPipes().pipe(
           Effect.catch((error) =>
             Effect.logWarning("failed to list shell commands to recover", { error: error.message }).pipe(Effect.as([])),
           ),
-          Effect.flatMap((pipes) =>
-            placed.adopt(
-              pipes.map((pipe) => ({ pipe, process: wrapPipe(pipe) })),
-              outputDir,
-            ),
-          ),
+          Effect.flatMap(adopt),
           Effect.ensuring(Deferred.succeed(entry.recovered, undefined)),
           Effect.uninterruptible,
         )
-        return placed.runs
+        return entry.runs
       })
 
       return Daemon.of({
