@@ -24,48 +24,6 @@ pub(crate) const GAP: f32 = 4.0;
 pub(crate) const FADE: f32 = 16.0;
 const COUNT: TextStyle = TextStyle::new(10.0, 440.0).lh(10.0);
 const COUNT_H: f32 = 14.0;
-const COUNT_OFFSET_CAP: usize = 128;
-
-thread_local! {
-    static COUNT_OFFSETS: opencode_ui::metrics_cache::StampCache<(usize, u32), (f32, f32), COUNT_OFFSET_CAP> =
-        const { opencode_ui::metrics_cache::StampCache::new() };
-}
-
-fn clear_count_offsets_on_rest() {
-    COUNT_OFFSETS.try_with(opencode_ui::metrics_cache::StampCache::clear).ok();
-}
-
-/// Optical `(dx, dy)` shift in points centering `label`'s rendered glyph ink inside its laid-out
-/// text box at the active display scale (matching `session_view::tools::codemode`).
-fn measure_count_offset(label: &str, scale: f32) -> Option<(f32, f32)> {
-    let (w, h) = rune::text::measure(label, &[], COUNT, None);
-    let f = scale / 8.0;
-    let at_scale = TextStyle {
-        size: COUNT.size * f,
-        line_height: COUNT.line_height * f,
-        tracking: COUNT.tracking * f,
-        optical_size: rune::OpticalSize::Fixed(COUNT.size),
-        ..COUNT
-    };
-    let [cx, cy] = rune::text::ink(label, at_scale)
-        .map(|coarse| coarse.centre().map(|v| v / f))
-        .or_else(|| rune::text::ink(label, COUNT).map(|fine| fine.centre()))?;
-    let snap = |v: f32| (v * scale).round() / scale;
-    Some((snap(w / 2.0 - cx), snap(h / 2.0 - cy)))
-}
-
-fn count_offset(count: usize, label: &str) -> (f32, f32) {
-    let scale = opencode_ui::scroller::device_scale().max(1.0);
-    let key = (count, scale.to_bits());
-    COUNT_OFFSETS
-        .try_with(|cache| {
-            cache.get_or_measure(key, clear_count_offsets_on_rest, || {
-                measure_count_offset(label, scale).map(|off| (off, true))
-            })
-        })
-        .unwrap_or_else(|_| measure_count_offset(label, scale))
-        .unwrap_or((0.0, 0.0))
-}
 
 /// Session row font: matches `UI` (`13 pt / 440`), nudging active white text down to `400` in dark
 /// mode to offset linear-light antialias bloom and halation on `#fafafa`.
@@ -191,7 +149,7 @@ pub(crate) fn folded_count(s: &App, p: &Pal, collapsed: bool, count: usize) -> O
 /// them into an oval); wider counts expand into a capsule with symmetric padding.
 pub(crate) fn count_badge(p: &Pal, count: usize) -> El {
     let label = count.to_string();
-    let (dx, dy) = count_offset(count, &label);
+    let (dx, dy) = opencode_ui::keycap::badge_optical_offset(&label, COUNT);
     let pill = if label.len() == 1 {
         row().size(COUNT_H, COUNT_H)
     } else {
