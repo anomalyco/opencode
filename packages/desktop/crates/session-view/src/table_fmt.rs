@@ -486,7 +486,8 @@ fn parse_sep_line(line: &str, base: usize) -> Option<Vec<(usize, usize, bool)>> 
 /// Calls `f(abs_byte_index)` for every single ASCII `' '` inside `cell` that lies in plain text
 /// (skipping backtick code spans, `<...>` HTML tags, Markdown link `](...)` targets, and runs of
 /// multiple spaces).
-fn for_each_plain_space(src: &str, cell: Range<usize>, mut f: impl FnMut(usize)) {
+#[inline(never)]
+fn for_each_plain_space(src: &str, cell: Range<usize>, f: &mut dyn FnMut(usize)) {
     let s = &src[cell.clone()];
     let b = s.as_bytes();
     let mut i = 0;
@@ -559,7 +560,7 @@ fn collect_header_edits(src: &str, cells: &[Range<usize>], edits: &mut Vec<Edit>
         let cell = &src[r.clone()];
         let vis = visible_len(cell);
         if vis > 0 && vis <= 16 && cell.contains(' ') {
-            for_each_plain_space(src, r.clone(), |pos| {
+            for_each_plain_space(src, r.clone(), &mut |pos| {
                 edits.push(Edit { pos, old_len: 1, rep: "\u{00A0}" });
             });
         } else {
@@ -570,7 +571,7 @@ fn collect_header_edits(src: &str, cells: &[Range<usize>], edits: &mut Vec<Edit>
 
 fn collect_unit_edits(src: &str, cell: Range<usize>, edits: &mut Vec<Edit>) {
     let bytes = src.as_bytes();
-    for_each_plain_space(src, cell, |pos| {
+    for_each_plain_space(src, cell, &mut |pos| {
         if pos > 0 && bytes[pos - 1].is_ascii_digit() {
             let rest = &src[pos + 1..];
             if starts_with_unit(rest, &src[..pos]) {

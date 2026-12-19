@@ -412,7 +412,8 @@ fn chord_width_inner<'a>(len: usize, at: &dyn Fn(usize) -> &'a str, size: Size) 
     total + size.gap() * (len - 1) as f32
 }
 
-fn for_each_label_token<'a>(keys: &'a str, mut visit: impl FnMut(&'a str)) {
+#[inline(never)]
+fn for_each_label_token<'a>(keys: &'a str, visit: &mut dyn FnMut(&'a str)) {
     let trimmed = keys.trim();
     if trimmed.is_empty() {
         return;
@@ -463,14 +464,14 @@ fn for_each_label_token<'a>(keys: &'a str, mut visit: impl FnMut(&'a str)) {
 /// into individual keycap tokens so legacy string callers still render Compact Square keycaps.
 pub fn split_label(keys: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for_each_label_token(keys, |tok| out.push(tok.to_owned()));
+    for_each_label_token(keys, &mut |tok| out.push(tok.to_owned()));
     out
 }
 
 /// Renders a pre-formatted shortcut label string (`"⇧⌘P"`, `"Ctrl+Shift+P"`) as keycaps.
 pub fn from_label(p: &Pal, keys: &str, size: Size, tone: Tone) -> El {
     let mut r = Some(row().dir(Direction::Ltr).gap(size.gap()).center_y());
-    for_each_label_token(keys, |tok| {
+    for_each_label_token(keys, &mut |tok| {
         if let Some(cur) = r.take() {
             r = Some(cur.child(cap(p, tok, size, tone)));
         }
