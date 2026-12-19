@@ -33,14 +33,39 @@ const MONO_COUNT: rune::TextStyle = rune::TextStyle::new(11.0, 450.0).mono().lh(
 static NEXT_TREE_HANDLE: AtomicU64 = AtomicU64::new(1);
 
 /// Per-handle filter/closed state for `FileTreeModel.SetFilter` and `FileTreeModel.Close`.
+///
+/// Populated lazily on `SetFilter` or `Close` so ephemeral handles created on each render (such as
+/// `DiffDocument.Tree()` or `Workspace.OpenTree()`) never allocate host state or exhaust the cap.
 #[derive(Default)]
 pub struct TreeHandleState {
     pub owner: String,
     pub vm: Option<u64>,
     pub filter: String,
+    pub closed: bool,
 }
 
 const MAX_LIVE_TREE_HANDLES: usize = 256;
+
+fn caller_owner(ctx: &HostCtx<'_>) -> (String, Option<u64>) {
+    vmx_of(ctx)
+        .map(|vmx| (vmx.half.id.to_string(), (vmx.vm.get() != 0).then(|| vmx.vm.get())))
+        .unwrap_or_default()
+}
+
+fn evict_for_insert(map: &mut FxHashMap<u64, TreeHandleState>, incoming: u64) {
+    if map.contains_key(&incoming) || map.len() < MAX_LIVE_TREE_HANDLES {
+        return;
+    }
+    // Prefer evicting the oldest closed tombstone before an active filtered handle.
+    let victim = map
+        .iter()
+        .filter_map(|(&id, st)| st.closed.then_some(id))
+        .min()
+        .or_else(|| map.keys().copied().min());
+    if let Some(old_id) = victim {
+        map.remove(&old_id);
+    }
+}
 
 pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
     let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
@@ -79,16 +104,6 @@ pub(super) enum TreeKind {
 /// Builds a `FileTreeModel` JS handle for `kind`.
 pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&str>) -> Val {
     let handle_id = NEXT_TREE_HANDLE.fetch_add(1, Ordering::Relaxed);
-    let (owner_id, vm_id) = vmx_of(ctx)
-        .map(|vmx| (vmx.half.id.to_string(), (vmx.vm.get() != 0).then(|| vmx.vm.get())))
-        .unwrap_or_default();
-    let _ok = with_app("FileTreeModel.new", |app| {
-        let mut map = app.kernel.slots.untracked(&PLUGIN_TREE_HANDLES).handles.borrow_mut();
-        if map.len() < MAX_LIVE_TREE_HANDLES {
-            map.insert(handle_id, TreeHandleState { owner: owner_id, vm: vm_id, filter: String::new() });
-        }
-        Ok(())
-    });
     let obj = ctx.new_object(14);
     let hk = ctx.key("handleId");
     ctx.obj_set(obj, hk, Val::from(handle_id as i64));
@@ -219,26 +234,53 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
 
     method(ctx, obj, "SetFilter", move |ctx, args| {
         let query = arg_str(ctx, args, 0).unwrap_or_default();
+        let (owner, vm) = caller_owner(ctx);
         let _ok = with_app("FileTreeModel.SetFilter", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                let slot = s.kernel.slots.get_mut(&PLUGIN_TREE_HANDLES);
-                if let Some(entry) = slot.handles.get_mut().get_mut(&handle_id)
-                    && entry.filter != query
-                {
-                    entry.filter = query;
-                    tx.instant();
-                    crate::plugin_host::bump();
+                let unchanged = s
+                    .kernel
+                    .slots
+                    .try_untracked(&PLUGIN_TREE_HANDLES)
+                    .is_none_or(|slot| {
+                        slot.handles.borrow().get(&handle_id).map_or_else(
+                            || query.is_empty(),
+                            |entry| entry.closed || entry.filter == query,
+                        )
+                    });
+                if unchanged {
+                    return;
                 }
+                let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+                let map = slot.handles.get_mut();
+                if query.is_empty() {
+                    map.remove(&handle_id);
+                } else {
+                    evict_for_insert(map, handle_id);
+                    map.insert(handle_id, TreeHandleState { owner, vm, filter: query, closed: false });
+                }
+                tx.instant();
+                crate::plugin_host::bump();
             }));
             Ok(())
         });
         Ok(Val::UNDEFINED)
     });
-    method(ctx, obj, "Close", move |_, _| {
+    method(ctx, obj, "Close", move |ctx, _| {
+        let (owner, vm) = caller_owner(ctx);
         let _ok = with_app("FileTreeModel.Close", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                let slot = s.kernel.slots.get_mut(&PLUGIN_TREE_HANDLES);
-                slot.handles.get_mut().remove(&handle_id);
+                let already_closed = s
+                    .kernel
+                    .slots
+                    .try_untracked(&PLUGIN_TREE_HANDLES)
+                    .is_none_or(|slot| slot.handles.borrow().get(&handle_id).is_some_and(|e| e.closed));
+                if already_closed {
+                    return;
+                }
+                let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
+                let map = slot.handles.get_mut();
+                evict_for_insert(map, handle_id);
+                map.insert(handle_id, TreeHandleState { owner, vm, filter: String::new(), closed: true });
                 tx.instant();
                 crate::plugin_host::bump();
             }));
@@ -268,14 +310,17 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             .and_then(|d| d.get("handleId").as_i64())
             .and_then(|n| u64::try_from(n).ok());
         let handle_state = handle_id.and_then(|id| {
-            app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES).and_then(|s| s.handles.borrow().get(&id).map(|st| st.filter.clone()))
+            app.kernel
+                .slots
+                .try_get(&PLUGIN_TREE_HANDLES)
+                .and_then(|s| s.handles.borrow().get(&id).map(|st| (st.closed, st.filter.clone())))
         });
-        if handle_id.is_some() && handle_state.is_none() {
+        if matches!(handle_state, Some((true, _))) {
             return Ok(el());
         }
         let filter = match a.string("filter") {
             Some(f) => f.trim().to_owned(),
-            None => handle_state.map_or_else(String::new, |f| f.trim().to_owned()),
+            None => handle_state.map_or_else(String::new, |(_, f)| f.trim().to_owned()),
         };
         if handle_field(a, "tree", "kind").as_deref() == Some("custom-diff") {
             let owner = cx::rendering().unwrap_or_default();
