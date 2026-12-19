@@ -2,7 +2,7 @@
 
 **TypeScript.** `prompt-history.jsonl` and `frecency.jsonl` are written without a lock
 (`packages/tui/src/util/persistence.ts:12-20`); a trimmed history save overwrites the file from the list in memory
-(`history.tsx:121-143`), so it drops every line another client appended since the load. Since #70886 the stash
+(`history.tsx:327-350`), so it drops every line another client appended since the load. Since #70886 the stash
 takes the same `<state>/locks` lock as Rust and makes every change against the file (`packages/tui/src/prompt/stash.tsx`),
 but a TUI from before it still appends, pops and removes without the lock.
 
