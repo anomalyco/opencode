@@ -12,6 +12,7 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::session_menu::{Spot, Target, preferences};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use crate::shell::navigation::pin_drag::{self, PinDrag};
+use crate::shell::navigation::row::PinDetails;
 use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
@@ -331,6 +332,10 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let (drag_offset, drag_lifted) = if editing_field.is_none() { ctx.drag.state_for(&r.server, &r.session_id) } else { (0.0, false) };
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
+    let details = PinDetails::of(s, &r.server, &r.session_id, d.project.map(|pr| pr.name.as_str()));
+    // The project's tile leads the row unless its name is shown, as on every other row; a
+    // shortcut hint still takes the tile's place.
+    let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
     let build_row = |editing: Option<El>| {
         let not_editing = editing.is_none();
         let show_draft = has_draft && not_editing;
@@ -360,11 +365,9 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .focus_selected(d.active)
             .controls(if panel_controls { "panel-body" } else { "" })
             .w_full()
-            .h(28.0)
             .pl(8.0)
             .pr(4.0)
             .gap(8.0)
-            .center_y()
             .radius(6.0)
             .focus_inset(p)
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
@@ -387,22 +390,16 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
                 }
                 open_pin_menu(s, &pin_ctx, true, press, tx);
             })
-            .child(el().size(16.0, 16.0).center().child(avatar))
-            .child(title_el);
+            .children(leads.then(|| el().size(16.0, 16.0).center().child(avatar)));
         if d.muted || show_draft {
             item = item.description(super::pins::row_description(d.status, d.muted, show_draft));
         }
-        if show_draft {
-            item = item.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let draft = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        let item = details.lay_out(p, item, title_el, draft, mark, highlighted);
+        match drag_uid {
+            Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted),
+            None => item,
         }
-        if let Some(m) = mark {
-            // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
-            item = item.child(el().key("status").size(20.0, 20.0).center().child(m));
-        }
-        if let Some(uid) = drag_uid {
-            item = pin_drag::attach_area(item, uid, drag_offset, drag_lifted);
-        }
-        item
     };
     if let Some(field) = editing_field {
         return with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -429,6 +426,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             ctx.show_hints,
         ),
         (d.title.as_str(), project_key, drag_offset.to_bits(), drag_lifted),
+        (&details, leads),
     )
         .hash(&mut h);
     with_stack_key_parts(&["pin-", r.server.as_str(), "\0", r.session_id.as_str()], |k| {
@@ -528,14 +526,9 @@ fn group_marker(p: &Pal, color: PinColor, hidden: Option<HiddenMark>, vertical: 
     marker
 }
 
-fn group_has_hidden_draft(s: &App, g: &PinGroup, open: bool) -> bool {
-    !open && g.sessions.iter().any(|r| !pins::is_current(s, r) && super::pins::session_has_draft(s, &r.server, &r.session_id, false))
-}
-
 fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let hidden = pins::hidden_mark(s, g);
-    let hidden_draft = group_has_hidden_draft(s, g, open);
     let menu_open = with_prefixed_key("pin-group-menu-", &g.id, |menu_key| s.popup.open_at(menu_key));
     let hidden_tag = hidden.map(|m| match m {
         HiddenMark::Attention => 1u8,
@@ -545,7 +538,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.scale_bits, ctx.locale_id, ctx.rtl, ctx.hover_none),
-        (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, hidden_draft, menu_open),
+        (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, menu_open),
     )
         .hash(&mut h);
     let header_row = with_prefixed_key("pin-group-row-", &g.id, |hdr_key| {
@@ -555,7 +548,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
             let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
             let menu_key = format!("pin-group-menu-{}", g.id);
             let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
-            let mut trigger = with_prefixed_key("pin-group-trigger-", &g.id, |k| row().key(k))
+            let trigger = with_prefixed_key("pin-group-trigger-", &g.id, |k| row().key(k))
                 .role("button")
                 .label(g.name.clone())
                 .expanded(open)
@@ -584,11 +577,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
                 .child(el().key("hover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(p.hover).group_opacity(0.0, 1.0).a11y_hidden())
                 .child(marker)
                 .child(label_el)
-                .children(hidden_draft.then(|| super::pins::draft_mark(p)))
                 .child(with_prefixed_key("pin-group-trigger-", &g.id, |k| group_chevron(p, open, k)));
-            if hidden_draft {
-                trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-            }
             let dots = super::super::home::projects::icon_button(p, menu_key.as_str(), t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
                 .menu_button(menu_key.as_str(), move |s: &mut App, tx: &mut Tx| {
                     open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
@@ -615,14 +604,13 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
 fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hints: bool) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let hidden_draft = group_has_hidden_draft(s, g, open);
     let marker = group_marker(p, g.color, pins::hidden_mark(s, g), false, rtl);
     let (_, _, outline) = group_colors(g.color, p.dark);
     let toggle_id = g.id.clone();
     let ctx_id = g.id.clone();
     let ctx_key = format!("pin-group-h-{}", g.id);
     let menu_open = s.popup.open_at(&ctx_key);
-    let mut trigger = with_prefixed_key("pin-group-h-trigger-", &g.id, |k| row().key(k))
+    let trigger = with_prefixed_key("pin-group-h-trigger-", &g.id, |k| row().key(k))
         .role("button")
         .label(g.name.clone())
         .expanded(open)
@@ -638,15 +626,9 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
         })
         // Top tabs open it under the group's start (official's hidden `Menu.Trigger`, `bottom-start`).
         .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_id, ctx_key.clone().into(), rune::Align::Start, tx))
-        .child(marker)
-        .children(hidden_draft.then(|| super::pins::corner_draft_badge(p).pin(None, None, Some(1.0), Some(1.0))));
-    if hidden_draft {
-        trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-    }
+        .child(marker);
     let trigger = if menu_open {
         trigger.fill(p.pressed)
-    } else if hidden_draft {
-        trigger.help(g.name.clone()).help_row(t!("rune.sidebar.unsentDraft"))
     } else {
         trigger.help(g.name.clone())
     };
