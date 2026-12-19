@@ -688,10 +688,7 @@ fn norm_dir(dir: &str) -> String {
     while out.ends_with('/') && !is_root(&out) {
         out.pop();
     }
-    if is_win(&out) {
-        out.make_ascii_lowercase();
-    }
-    out
+    if is_win(&out) { fold_win(out) } else { out }
 }
 
 fn norm_rel(rel: &str, fold: bool) -> String {
@@ -705,10 +702,7 @@ fn norm_rel(rel: &str, fold: bool) -> String {
     while out.ends_with('/') && !is_root(&out) {
         out.pop();
     }
-    if fold || is_win(&out) {
-        out.make_ascii_lowercase();
-    }
-    out
+    if fold || is_win(&out) { fold_win(out) } else { out }
 }
 
 fn is_root(s: &str) -> bool {
@@ -764,9 +758,22 @@ fn is_prefix(prefix: &str, target: &str) -> bool {
     strip_prefix(target, prefix).is_some()
 }
 
+fn fold_win(mut s: String) -> String {
+    if s.is_ascii() {
+        s.make_ascii_lowercase();
+        s
+    } else {
+        s.to_lowercase()
+    }
+}
+
 fn fold_for<'a>(path: &'a str, reference: &str) -> Cow<'a, str> {
-    if is_win(reference) && path.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(path.to_ascii_lowercase())
+    if is_win(reference) && path.bytes().any(|b| !b.is_ascii() || b.is_ascii_uppercase()) {
+        Cow::Owned(if path.is_ascii() {
+            path.to_ascii_lowercase()
+        } else {
+            path.to_lowercase()
+        })
     } else {
         Cow::Borrowed(path)
     }

@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 pub use opencode_search::path_index::{LivePaths, PackedPaths, PathIndex};
 use rune::Waker;
 
-pub(crate) use batch::{apply_dir_batch, prepare_root_load};
+pub(crate) use batch::{apply_dir_batch, on_location_event, prepare_root_load};
 use crate::{FilesPane, SessionFiles, TreeLoadEvent, TreeRefresh};
 
 /// Shared empty set so [`SessionFiles::default`] does zero heap allocation for path sets.
