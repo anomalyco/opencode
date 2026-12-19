@@ -13,6 +13,18 @@ Sends a message and prints the reply without opening the interactive interface.
 $ opencode run "Explain this repository"
 ```
 
+You can pipe a prompt to `opencode run`. If you also pass a message, OpenCode appends the piped text after a newline.
+
+```bash
+$ git diff --staged | opencode run "Review these staged changes"
+```
+
+A script can pass its own input to `opencode run` by accident. In a POSIX shell, redirect stdin from `/dev/null` to send only the message argument.
+
+```bash
+$ opencode run "Explain this repository" < /dev/null
+```
+
 ### CI
 
 In CI, pass a provider API key as a secret and use standalone mode so the private server receives it. For example, this GitHub Actions job reviews the checked-out repository:
