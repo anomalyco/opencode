@@ -19,6 +19,7 @@ pub use cache::running_subagents;
 pub use marks::SubagentFailures;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Edge, Effect, El, KeyEvent, Reveal, SpringPair, Transition, Tx, col, el, row, text};
@@ -66,6 +67,9 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn shells(&self) -> &Shells;
     /// Background shells state (tracked write — callers only invoke when mutating).
     fn shells_mut(&mut self) -> &mut Shells;
+
+    /// Invalidate session lists and resolve missing owners after a change to working jobs.
+    fn working_jobs_changed(&mut self);
 
     /// Metadata for session `id`, if loaded.
     fn session_info(&self, id: &str) -> Option<&SessionInfo>;
@@ -209,6 +213,17 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     /// stay isolated across server switches.
     fn server_scope(&self) -> &str {
         ""
+    }
+
+    /// Whether two [`Self::server_scope`] values identify the same server (alias-aware when a host
+    /// maps multiple keys onto one shared peer). Empty fixture scopes match only each other.
+    fn same_server_scope(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    /// Whether the active route belongs to the currently checked-out server.
+    fn active_route_matches_server(&self) -> bool {
+        true
     }
 
     /// Dedicated whole-second clock for the open activity panel's elapsed labels. Kept outside
@@ -367,17 +382,20 @@ pub fn counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
         .unwrap_or_else(|| live_counts(host, id))
 }
 
-/// The session's counts as the shells, scripts and subagents stand right now.
+/// The session's counts as the shells, background jobs (scripts and media generations) and
+/// subagents stand right now.
 pub(crate) fn live_counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, usize) {
-    let subs = running_subagents(host, id);
+    let subs = cache::running_subagents_rc(host, id);
     let scr = jobs::scripts(host, id);
+    let media = jobs::media(host, id);
     let sh = shells::running_for(host, id);
+    let same_panel = host.same_server_scope(&host.shells().activity.panel_scope, host.server_scope());
     let (extra_scr, extra_sh) = match &host.shells().activity.panel {
-        activity::Panel::Script { script, .. } if script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
-        activity::Panel::Shell { shell, .. } if shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
+        activity::Panel::Script { script, .. } if same_panel && script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
+        activity::Panel::Shell { shell, .. } if same_panel && shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
         _ => (0, 0),
     };
-    (subs.len(), scr.len() + extra_scr, sh.len() + extra_sh)
+    (subs.len(), scr.len() + media.len() + extra_scr, sh.len() + extra_sh)
 }
 
 /// "2 subagents · 1 script · 1 shell" over the composer while anything below the session or one
@@ -471,7 +489,7 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     let sw_quiet = host.software_decorative_reduced();
     let reduced = host.reduced_motion() || sw_quiet;
     let seen = host.shells().capsule_seen(id);
-    let summary = activity::summary(subs, scr, sh);
+    let summary = activity::summary(subs, scr, jobs::media_count(&jobs::media(host, id)), sh);
     // Leading glyph sits 8 in and 6 from the words, which keep their own 8 apart
     // (`composer-lane.css:62-66`, `session-activity-summary`'s `gap-2`).
     let chip_key = format!("activity-chip-{id}");
@@ -491,7 +509,7 @@ fn build_capsule_shell(host: &dyn SubagentsHost, p: &Pal, id: &str, subs: usize,
     }
     let active: Vec<(&str, &str, usize)> = [
         ("count", summary.subagents.as_str(), subs),
-        ("scripts", summary.scripts.as_str(), scr),
+        ("scripts", summary.jobs.as_str(), scr),
         ("shells", summary.shells.as_str(), sh),
     ]
     .into_iter()
@@ -569,7 +587,7 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     let layout = prepare_panel_layout(host, id)?;
     let clock = panel_clock(host);
     let mut list = col().key("activity-list").w_full().padding(PANEL_PAD);
-    for it in &layout.items {
+    for it in layout.items.iter() {
         let (parent, child, title, agent) = (id.to_owned(), it.session.clone(), it.label.clone(), it.agent.clone());
         let (visible, hover, stop_key) = (child.clone(), child.clone(), child.clone());
         let name = subagent_name(it);
@@ -586,11 +604,14 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
                 .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| shells_view::stop_on_delete(s, &stop_key, activity::Kind::Subagent, ev, tx)),
         );
     }
-    if !layout.items.is_empty() && (!layout.scripts.is_empty() || !layout.shell_items.is_empty()) {
+    if !layout.items.is_empty() && (!layout.scripts.is_empty() || !layout.media.is_empty() || !layout.shell_items.is_empty()) {
         list = list.child(el().key("activity-sep").w_full().py(4.0).child(session_view::popover::divider(p, "rule")));
     }
     for sc in &layout.scripts {
         list = list.child(shells_view::script_row(host, p, sc, layout.time_w));
+    }
+    for m in &layout.media {
+        list = list.child(shells_view::media_row(host, p, m, layout.time_w));
     }
     for sh in &layout.shell_items {
         list = list.child(shells_view::row_of(host, p, sh, layout.time_w));
@@ -604,8 +625,9 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
 }
 
 struct PanelLayout {
-    items: Vec<Running>,
+    items: Rc<[Running]>,
     scripts: Vec<jobs::Script>,
+    media: Vec<jobs::Media>,
     shell_items: Vec<Shell>,
     time_w: f32,
     width: f32,
@@ -613,11 +635,17 @@ struct PanelLayout {
     label: String,
 }
 
+/// Keep the same width from list to detail, leaving Rune's 8pt popover margin on both sides.
+pub(crate) fn panel_width() -> f32 {
+    rune::memo::window_width().map_or(PANEL_W, |w| (w - 16.0).clamp(0.0, PANEL_W))
+}
+
 fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayout> {
-    let items = running_subagents(host, id);
+    let items = cache::running_subagents_rc(host, id);
     let scripts = jobs::scripts(host, id);
+    let media = jobs::media(host, id);
     let shell_items: Vec<Shell> = shells::running_for(host, id).into_iter().cloned().collect();
-    if items.is_empty() && scripts.is_empty() && shell_items.is_empty() {
+    if items.is_empty() && scripts.is_empty() && media.is_empty() && shell_items.is_empty() {
         return None;
     }
     let clock = panel_clock(host);
@@ -633,19 +661,21 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     let label_w = items.iter().map(task_w).fold(0.0, f32::max);
     let commands = scripts.iter().map(|sc| sc.label.as_str()).chain(shell_items.iter().map(|sh| sh.command.as_str()));
     let command_w = commands.map(|c| width(&rune::text::collapse_whitespace(c), shells_view::COMMAND)).fold(0.0, f32::max);
-    let span = label_w.max(command_w);
-    let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(shell_items.iter().map(|sh| sh.started));
+    // A media row's file name, then its model and progress 6 after it.
+    let media_w = |m: &jobs::Media| width(&m.file, shells_view::COMMAND) + shells_view::media_detail(m).map_or(0.0, |d| 6.0 + width(&d, UI));
+    let span = label_w.max(command_w).max(media.iter().map(media_w).fold(0.0, f32::max));
+    let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(media.iter().map(|m| m.started)).chain(shell_items.iter().map(|sh| sh.started));
     let time_w = starts.map(|started| shells_view::time_w((started > 0).then(|| clock - started))).fold(0.0, f32::max);
     // Panel inset 4 + hairline 0.5, row inset 4, then the mark, the task (or command) and the
     // shared trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
     let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't jump.
-    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
-    let n = items.len() + scripts.len() + shell_items.len();
-    let sep_h = if !items.is_empty() && (!scripts.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
+    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil().min(panel_width()) } else { panel_width() };
+    let n = items.len() + scripts.len() + media.len() + shell_items.len();
+    let sep_h = if !items.is_empty() && (!scripts.is_empty() || !media.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
     let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
-    let label = activity::summary(items.len(), scripts.len(), shell_items.len()).label;
-    Some(PanelLayout { items, scripts, shell_items, time_w, width, h, label })
+    let label = activity::summary(items.len(), scripts.len() + media.len(), jobs::media_count(&media), shell_items.len()).label;
+    Some(PanelLayout { items, scripts, media, shell_items, time_w, width, h, label })
 }
 
 /// The agent's name in its column: none for the default `general` agent (`events::agent_name`).

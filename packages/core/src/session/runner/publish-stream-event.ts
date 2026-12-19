@@ -73,7 +73,8 @@ const INPUT_FAILURES = {
 export interface StepRecord {
   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
   readonly outputStarted: boolean
-  readonly reasoningOnly: boolean
+  /** The model produced non-whitespace text or at least one tool call in this step. */
+  readonly hasVisibleOutput: boolean
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -132,6 +133,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let stepStarted = false
   let providerFailed = false
   let outputStarted = false
+  let hasText = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -211,11 +213,14 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (delta) current.pending += value
       if (native !== undefined) current.native = { ...current.native, ...native }
       if (current.pending && !current.timer) {
+        // Publish the leading chunk now, then batch the chunks that follow.
+        yield* publishDelta(id)
         // Own the trailing flush in the provider fiber, even if no more chunks arrive.
         current.timer = yield* Effect.gen(function* () {
+          yield* Effect.sleep(deltaBatchInterval)
           while (current.pending) {
-            yield* Effect.sleep(deltaBatchInterval)
             yield* publishDelta(id)
+            yield* Effect.sleep(deltaBatchInterval)
           }
         }).pipe(
           Effect.ensuring(
@@ -255,7 +260,6 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     return { start, append, end, flush, publishPending, has: (id: string) => chunks.has(id) }
   }
 
-  const content = { text: false, reasoning: false }
   const contentFragments = (
     name: "text" | "reasoning",
     events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning,
@@ -265,7 +269,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       name,
       (_id, value, ordinal, native) =>
         Effect.gen(function* () {
-          if (value.trim()) content[name] = true
+          // The final text can replace streamed deltas, even with an empty string.
+          if (name === "text" && value.trim() !== "") hasText = true
           yield* bus.publish(events.Ended, {
             sessionID: input.sessionID,
             assistantMessageID: yield* currentAssistantMessageID(),
@@ -644,9 +649,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,
-      // Some providers report reasoning only in usage, without streaming a reasoning block.
-      reasoningOnly:
-        !content.text && tools.size === 0 && (content.reasoning || (stepSettlement?.usage?.reasoningTokens ?? 0) > 0),
+      hasVisibleOutput: hasText || tools.size > 0,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,

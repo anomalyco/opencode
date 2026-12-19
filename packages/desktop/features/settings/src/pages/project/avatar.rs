@@ -2,8 +2,10 @@
 
 use opencode_i18n::t;
 use opencode_kit::model::Project;
+use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -69,10 +71,12 @@ pub(super) fn view(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
     tile(p, name.chars().next().map(String::from).as_deref().unwrap_or(""), variant(&x.icon.color), 32.0, 16.0)
 }
 
-fn drop_icon_files(s: &mut dyn SettingsHost, files: &[std::path::PathBuf], tx: &mut Tx) {
+fn drop_icon_files(s: &mut dyn SettingsHost, files: &[std::path::PathBuf], _tx: &mut Tx) {
     let Some(path) = files.first() else { return };
     let Some(id) = active_project_id(s) else { return };
-    read_icon(s, &id, path, tx);
+    let server = s.active_server_key();
+    let color = project_by_id(s, &id).map(|p| p.icon.color.clone()).unwrap_or_default();
+    read_icon(s, server, &id, &color, path);
 }
 
 pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
@@ -104,10 +108,12 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
         .hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.instant();
+            let server = s.active_server_key();
+            let color = project_by_id(s, &id).map(|p| p.icon.color.clone()).unwrap_or_default();
             if custom {
-                set_icon(s, &id, None, tx);
+                set_icon(s, server, &id, &color, None);
             } else {
-                choose_icon::<H>(&id, tx);
+                choose_icon::<H>(server, &id, color.into(), tx);
             }
         })
         .on_drop_files(|s: &mut H, files: &[std::path::PathBuf], tx: &mut Tx| drop_icon_files(s, files, tx))
@@ -118,9 +124,10 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
 
 fn pick_color(s: &mut dyn SettingsHost, id: &str, color_idx: usize, selected: bool, tx: &mut Tx) {
     tx.instant();
+    let server = s.active_server_key();
     let Some(x) = project_by_id(s, id).cloned() else { return };
     let color = if selected { "" } else { COLORS[color_idx] };
-    patch(s, &x.id, Field::Icon, icon_patch(color, &x.icon.override_url), tx);
+    patch(s, server, &x.id, Field::Icon, icon_patch(color, &x.icon.override_url));
 }
 
 pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
@@ -129,8 +136,7 @@ pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
         let selected = i == chosen;
         let id = x.id.clone();
         let ring = |c: Color| [rune::Shadow { spread: 2.0, color: p.layer1, ..Default::default() }, rune::Shadow { spread: 4.0, color: c, ..Default::default() }];
-        let swatch = el()
-            .key(format!("settings-project-color-{name}"))
+        let swatch = with_prefixed_key("settings-project-color-", name, |k| el().key(k))
             .role("button")
             .label(t!("dialog.project.edit.color.select", color = color_name(name)))
             .expanded(selected)
@@ -156,16 +162,23 @@ pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
     })
 }
 
-fn choose_icon<H: SettingsHost + 'static>(id: &str, tx: &mut Tx) {
+fn choose_icon<H: SettingsHost + 'static>(server: ServerKey, id: &str, color: String, tx: &mut Tx) {
     let id = id.to_owned();
     let options = rune::FileDialogOptions { title: t!("dialog.project.edit.icon.alt").into(), ..Default::default() }
         .filter(t!("rune.dialog.images"), &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
-    tx.open_file(options, move |s: &mut H, result, tx: &mut Tx| {
-        if let Ok(Some(path)) = result { read_icon(s, &id, &path, tx); }
+    tx.open_file(options, move |s: &mut H, result, _tx: &mut Tx| {
+        if let Ok(Some(path)) = result { read_icon(s, server.clone(), &id, &color, &path); }
     });
 }
 
-fn read_icon(s: &mut dyn SettingsHost, id: &str, path: &std::path::Path, tx: &mut Tx) {
+fn mark_icon_failed(s: &mut dyn SettingsHost, server: &ServerKey, id: &str) {
+    let st = &s.settings_pages().project;
+    if st.server.as_ref() == Some(server) && st.project_id == id && !st.failed.contains(&Field::Icon) {
+        s.settings_pages_mut().project.failed.push(Field::Icon);
+    }
+}
+
+fn read_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str, path: &std::path::Path) {
     let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("png") => Some("image/png"),
         Some("jpg" | "jpeg") => Some("image/jpeg"),
@@ -176,14 +189,13 @@ fn read_icon(s: &mut dyn SettingsHost, id: &str, path: &std::path::Path, tx: &mu
         Some("ico") => Some("image/x-icon"),
         _ => None,
     };
-    let Some(mime) = mime else { s.settings_pages_mut().project.failed.push(Field::Icon); return };
-    let Ok(bytes) = std::fs::read(path) else { s.settings_pages_mut().project.failed.push(Field::Icon); return };
-    set_icon(s, id, Some(format!("data:{mime};base64,{}", encode_base64(&bytes))), tx);
+    let Some(mime) = mime else { mark_icon_failed(s, &server, id); return };
+    let Ok(bytes) = std::fs::read(path) else { mark_icon_failed(s, &server, id); return };
+    set_icon(s, server, id, color, Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
 }
 
-fn set_icon(s: &mut dyn SettingsHost, id: &str, url: Option<String>, tx: &mut Tx) {
-    let color = project_by_id(s, id).map(|p| p.icon.color.clone()).unwrap_or_default();
-    patch(s, id, Field::Icon, icon_patch(&color, url.as_deref().unwrap_or("")), tx);
+fn set_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str, url: Option<String>) {
+    patch(s, server, id, Field::Icon, icon_patch(color, url.as_deref().unwrap_or("")));
 }
 
 /// Standard RFC 4648 base64 encoder with `=` padding.

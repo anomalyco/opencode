@@ -232,7 +232,7 @@ pub(super) enum Forward {
     Gate { gate: std::sync::mpsc::SyncSender<bool>, handoff: u32 },
     /// It goes to `writer` once the row is durable (a page has one thread: the lane can't wait).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    After { writer: rune::task::Queue<Write>, write: Box<Write>, handoff: u32 },
+    After { writer: opencode_kit::async_task::AsyncQueue<Write>, write: Box<Write>, handoff: u32 },
 }
 
 impl Forward {

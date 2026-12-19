@@ -94,6 +94,9 @@ pub enum HostMsg {
     },
     Stop { tab_id: u64 },
     SetZoom { tab_id: u64, factor: f64 },
+    /// Mutes or unmutes the page's sound output; the page keeps playing. Kept across navigations,
+    /// not across a new browser, so the app sends it again when `TabSnapshot::muted` differs.
+    SetAudioMuted { tab_id: u64, muted: bool },
     /// Pages draw in the app's scheme (their `prefers-color-scheme`, scrollbars, blank page), as
     /// Desktop's follow `nativeTheme.themeSource`. An engine from before it ignores the line.
     SetColorScheme { dark: bool },

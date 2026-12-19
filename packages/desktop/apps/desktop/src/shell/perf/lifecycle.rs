@@ -147,6 +147,29 @@ pub fn apply_control(app: &mut App, control: Control, tx: &mut Tx) {
     if changed { tx.instant(); }
 }
 
+/// Read-only O(1) check that [`poll`] is a no-op with no wake mutation at `clock`.
+#[inline]
+pub(crate) fn can_fast_exit(app: &App, clock: f64) -> bool {
+    let Some(slot) = perf_slot(app) else { return true };
+    if slot.native_export.has_result() {
+        return false;
+    }
+    let state_visible = slot.state.is_visible();
+    if slot.mode == PanelMode::Closed && !state_visible {
+        return slot.wake_slot.get() == super::WakeSlot::Synced;
+    }
+    if slot.mode == PanelMode::Seeded {
+        return true;
+    }
+    let displayed = slot.mode == PanelMode::Open
+        && app.fixture_run.stage.is_none()
+        && crate::plugin_host::services::app_meta::window_visible(app);
+    if !displayed && !state_visible {
+        return slot.wake_slot.get() == super::WakeSlot::Synced;
+    }
+    displayed && state_visible && panel::can_fast_exit(slot, clock)
+}
+
 /// Per-window poll called from `tick::poll`.
 ///
 /// Closed fast path: zero `SamplingLease`s, zero timers, zero wakes, zero mutex locks, zero clock

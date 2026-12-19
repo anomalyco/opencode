@@ -13,7 +13,7 @@ use super::summary::{
     truncate_line,
 };
 use crate::model::parse::lenient::{
-    Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, map_visitor,
+    Atom, KeyStr, drain_map, drain_seq, hash64_str, lenient_arms, map_visitor,
 };
 
 const GENERIC_LABELS: [&str; 6] = ["description", "query", "url", "path", "pattern", "name"];
@@ -274,7 +274,7 @@ pub(crate) fn scan_input_json(tool_name: &str, raw: &str) -> InputScanResult {
     {
         scan.f.custom = Some(custom_summary(&obj));
     }
-    scan.input_hash = hash64(raw);
+    scan.input_hash = hash64_str(raw);
     scan.finish()
 }
 
@@ -292,7 +292,20 @@ map_visitor!('de, InnerQuickInput<'de>, InnerQuickInput::default(), |map| {
     Ok(out)
 });
 
-pub(crate) struct ToolCallsScan(pub(crate) Option<ExecuteSummary>);
+#[derive(serde::Deserialize)]
+struct AppMetadata<'a> {
+    #[serde(borrow, rename = "mcpApp")]
+    app: Option<&'a RawValue>,
+}
+
+fn has_app(raw: &str) -> bool {
+    // In RFC 8259 JSON, only `\uXXXX` escapes can spell the ASCII letters of `"mcpApp"`.
+    (raw.contains("mcpApp") || raw.contains("\\u"))
+        && serde_json::from_str::<AppMetadata<'_>>(raw)
+            .is_ok_and(|meta| meta.app.is_some_and(|app| app.get().starts_with('{')))
+}
+
+pub(crate) struct ToolCallsScan(pub(crate) Option<ExecuteSummary>, pub(crate) bool);
 
 pub(crate) struct ToolCallsScanSeed<'a> {
     pub(crate) raw_src: &'a str,
@@ -311,10 +324,10 @@ impl<'de> de::DeserializeSeed<'de> for ToolCallsScanSeed<'_> {
             spliced_members: &'a mut Vec<(usize, usize)>,
         }
         impl<'de> Visitor<'de> for V<'_> {
-            lenient_arms!(ToolCallsScan, ToolCallsScan(None));
+            lenient_arms!(ToolCallsScan, ToolCallsScan(None, false));
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 drain_map(map)?;
-                Ok(ToolCallsScan(None))
+                Ok(ToolCallsScan(None, false))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut builder = ExecuteSummaryBuilder::new();
@@ -336,7 +349,8 @@ impl<'de> de::DeserializeSeed<'de> for ToolCallsScanSeed<'_> {
                 if self.splice_dead && builder.collapsed.is_none() {
                     self.spliced_members.extend(deferred_meta_ranges);
                 }
-                Ok(ToolCallsScan(Some(builder.finish())))
+                let app = builder.mcp_app;
+                Ok(ToolCallsScan(Some(builder.finish()), app))
             }
         }
         d.deserialize_any(V {
@@ -412,8 +426,10 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                         "metadata" => {
                             let rv = map.next_value::<&'de RawValue>()?;
                             let raw = rv.get();
-                            let range = self
-                                .splice_dead
+                            // App views also consume raw metadata beyond the flattening threshold.
+                            let app = has_app(raw);
+                            self.builder.mcp_app |= app;
+                            let range = (self.splice_dead && !app)
                                 .then(|| super::wire_scan::find_member_range(self.raw_src, raw))
                                 .flatten();
                             if keep_raw {

@@ -11,22 +11,24 @@ use std::time::Duration;
 use opencode_plugin_runtime::bindings::{TypedCompleter, services::{http as http_binding, server as server_binding}};
 use opencode_plugin_spec as spec;
 
-use super::{Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_str, arg_val, async_method, spec_half};
-use crate::App;
-use crate::plugin_host::cx;
-use crate::plugin_host::plugin::{Half, Kind};
-use crate::plugin_host::vm::Vmx;
+use opencode_plugin_runtime::js::{Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_str, arg_val, async_method, encode_uri};
+
+pub use super::fs_net_adapter::build_http as build;
+pub(super) use super::fs_net_adapter::{attach_server_asyncs, pair_spec, rpc_spec};
+use super::fs_net_adapter::{fs_net_env, with_host, with_host_opt};
+use super::fs_net_host::{Caller, RequireCap};
 use response::dispatch_server_response;
 
-pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    http_binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(http::HttpHost))
+pub(super) fn build_http_host(ctx: &mut HostCtx<'_>, half: spec::Half, obj: Val) -> JsResult<()> {
+    http_binding::register(ctx, obj, half, Rc::new(http::HttpHost))
 }
 
 /// The apps that open a path, where the server the window works against shares this
 /// machine's files (`session.server.local`); none on another machine's.
 pub(super) fn open_in_apps() -> JsResult<Vec<spec::OpenInApp>> {
-    super::with_app("Workspace.OpenInApps", |app| {
-        Ok(crate::open_in::apps_for_plugin(app)
+    with_host("Workspace.OpenInApps", |host| {
+        Ok(host
+            .open_in_apps()
             .into_iter()
             .map(|(id, name)| spec::OpenInApp { id: id.to_owned(), name: name.to_owned() })
             .collect())
@@ -35,18 +37,18 @@ pub(super) fn open_in_apps() -> JsResult<Vec<spec::OpenInApp>> {
 
 /// `Workspace.Relative(path, directory)` with OS-level `verify_within_root` confinement.
 pub(super) fn relative_path(path: String, directory: String) -> JsResult<Option<String>> {
-    let Some(rel) = crate::tool_open::relative(&path, &directory) else {
+    let Some(rel) = (fs_net_env().relative_path)(&path, &directory) else {
         return Ok(None);
     };
     // On local live servers, require OS-level `verify_within_root` as final authority
     // (blocking symlink/junction escapes, non-fixed drives, and path differentials).
-    let verified = super::with_app("Workspace.Relative", |app| {
+    let verified = with_host("Workspace.Relative", |host| {
         #[cfg(not(target_arch = "wasm32"))]
-        if app.can_reveal_outside() && app.live() {
+        if host.can_reveal_outside() && host.live() {
             let abs = opencode_kit::path::absolute(&directory, &rel);
             return Ok(browser_policy::verify_within_root(&abs, &directory, false).is_some());
         }
-        let _ = app;
+        let _ = host;
         Ok(true)
     })?;
     Ok(verified.then_some(rel))
@@ -54,16 +56,15 @@ pub(super) fn relative_path(path: String, directory: String) -> JsResult<Option<
 
 /// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
 /// normalization and unknown-method fallback to `POST`).
-pub(super) fn attach_server_asyncs(
+pub(super) fn attach_server_asyncs_host(
     ctx: &mut HostCtx<'_>,
-    vmx: &Rc<Vmx>,
     obj: Val,
+    app_half: bool,
+    is_builtin_goal: bool,
+    require_cap: RequireCap,
 ) -> JsResult<()> {
-    let half = vmx.half.clone();
-    let app_half = half.kind == Kind::App;
-    let is_builtin_goal = !app_half && half.is_builtin("goal");
     async_method(ctx, obj, server_binding::KEY_REQUEST_ASYNC.as_str(), move |ctx, args, done| {
-        request(ctx, args, done, &half, app_half, is_builtin_goal)
+        request(ctx, args, done, &require_cap, app_half, is_builtin_goal)
     })
 }
 
@@ -95,8 +96,7 @@ fn decode_server_opts(
         None
     } else {
         Some(
-            Data::from_val(ctx, options)
-                .decode()
+            opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, options))
                 .map_err(|e| JsError::runtime(format!("ServerRequestOptions: {e}")))?,
         )
     };
@@ -107,7 +107,7 @@ fn dispatch_server(
     app_half: bool,
     explicit_server: Option<String>,
     path: String,
-    work: impl FnOnce(&opencode_kit::client::Server, String) + Send + 'static,
+    work: impl FnOnce(opencode_kit::client::Server, String) -> opencode_kit::async_task::BoxFuture<'static, ()> + Send + 'static,
     on_unavailable: impl FnOnce(String),
 ) -> JsResult<()> {
     let path = if explicit_server.is_none() && app_half && !path.starts_with("local:") {
@@ -117,38 +117,38 @@ fn dispatch_server(
     };
     let mut work = Some(work);
     let mut on_unavailable = Some(on_unavailable);
-    cx::with_app(|app| {
+    with_host_opt(|host| {
         let (Some(work), Some(on_unavailable)) = (work.take(), on_unavailable.take()) else {
             return;
         };
         if let Some(target) = explicit_server {
-            let key = super::session::resolve_server_key(&target);
             let stripped = path.strip_prefix("local:").map(str::to_owned);
             let clean = stripped.unwrap_or(path);
-            match super::session::live_server(app, &key) {
-                Some(srv) => crate::plugin_host::tasks::run(move || work(&srv, clean)),
+            match host.live_server_for_target(&target) {
+                Some(srv) => opencode_plugin_runtime::tasks::run_async(async move { work(srv, clean).await }),
                 None => on_unavailable(format!("Server {target:?} is not connected")),
             }
             return;
         }
         let local = path.starts_with("local:");
-        if !app.live() && (!local || crate::servers::runtime::own_server().is_none()) {
+        let own_server = fs_net_env().own_server;
+        if !host.live() && (!local || own_server().is_none()) {
             let error = if local { "This app has no local server" } else { "This window has no server" };
             on_unavailable(error.into());
             return;
         }
-        let own = crate::servers::runtime::own_server();
+        let own = own_server();
         let stripped = path.strip_prefix("local:").map(str::to_owned);
         match (stripped, own) {
             (Some(local), Some(own)) => {
-                crate::plugin_host::tasks::run(move || work(&own, local));
+                opencode_plugin_runtime::tasks::run_async(async move { work(own, local).await });
             }
             (local, _) => {
                 let is_local = local.is_some();
                 let path = local.unwrap_or(path);
-                match app.live_server_cloned() {
+                match host.live_server_cloned() {
                     Some(srv) => {
-                        crate::plugin_host::tasks::run(move || work(&srv, path));
+                        opencode_plugin_runtime::tasks::run_async(async move { work(srv, path).await });
                     }
                     None => {
                         let error = if is_local {
@@ -171,13 +171,13 @@ fn request(
     ctx: &mut HostCtx<'_>,
     args: DirectArgs<'_>,
     done: Completer,
-    half: &Half,
+    require_cap: &RequireCap,
     app_half: bool,
     is_builtin_goal: bool,
 ) -> JsResult<()> {
     let method = arg_str(ctx, args, 0)?;
     if !matches!(method.trim().to_ascii_uppercase().as_str(), "GET" | "HEAD") {
-        half.require(spec::Capability::ServerWrite, "Server.RequestAsync")?;
+        require_cap(spec::Capability::ServerWrite, "Server.RequestAsync")?;
     }
     let path = arg_str(ctx, args, 1)?;
     let body_val = arg_val(args, 2);
@@ -192,13 +192,13 @@ fn request(
 }
 
 /// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.
-pub(super) fn pair_spec(
-    half: &Half,
+pub(super) fn pair_spec_host(
+    caller: Caller<'_>,
     options: Option<spec::ServerRequestOptions>,
     done: TypedCompleter<Option<spec::PairingCode>>,
     app_half: bool,
 ) -> JsResult<()> {
-    half.require(spec::Capability::ServerWrite, "Server.PairAsync")?;
+    caller.require(spec::Capability::ServerWrite, "Server.PairAsync")?;
     let (explicit_server, params) = server_opts_from_spec(options);
     let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
     let done_err = done.clone();
@@ -206,7 +206,7 @@ pub(super) fn pair_spec(
         app_half,
         explicit_server,
         "/api/pair".to_owned(),
-        move |srv, clean| {
+        move |srv, clean| Box::pin(async move {
             let res = srv
                 .plugin_request(
                     "POST",
@@ -216,6 +216,7 @@ pub(super) fn pair_spec(
                     &params.headers,
                     params.timeout,
                 )
+                .await
                 .ok()
                 .filter(|(status, _, _)| (200..300).contains(status))
                 .and_then(|(_, json, _)| json)
@@ -233,7 +234,7 @@ pub(super) fn pair_spec(
             if let Some(d) = done.lock().ok().and_then(|mut g| g.take()) {
                 d.resolve(res);
             }
-        },
+        }),
         move |_| {
             if let Some(d) = done_err.lock().ok().and_then(|mut g| g.take()) {
                 d.resolve(None);
@@ -250,9 +251,10 @@ fn valid_rpc_segment(seg: &str) -> bool {
 }
 
 /// `Server.RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
-pub(super) fn rpc_spec(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rpc_spec_host(
     ctx: &mut HostCtx<'_>,
-    half: &Half,
+    caller: Caller<'_>,
     rpc_id: String,
     method: String,
     input: Option<Val>,
@@ -260,7 +262,9 @@ pub(super) fn rpc_spec(
     done: TypedCompleter<spec::ServerResponse>,
     app_half: bool,
 ) -> JsResult<()> {
-    half.require(spec::Capability::ServerWrite, "Server.RpcAsync")?;
+    if !caller.allows(spec::Capability::ServerRpc) && !caller.allows(spec::Capability::ServerWrite) {
+        caller.require(spec::Capability::ServerRpc, "Server.RpcAsync")?;
+    }
     let (rpc_id, method) = (rpc_id.trim(), method.trim());
     if !valid_rpc_segment(rpc_id) || !valid_rpc_segment(method) {
         done.resolve(spec::ServerResponse {
@@ -279,11 +283,7 @@ pub(super) fn rpc_spec(
         None => serde_json::json!({}),
         Some(v) => serde_json::json!({ "input": Data::from_val(ctx, v).to_json() }),
     });
-    let path = format!(
-        "/api/rpc/{}/{}",
-        super::session::encode_uri(rpc_id),
-        super::session::encode_uri(method),
-    );
+    let path = format!("/api/rpc/{}/{}", encode_uri(rpc_id), encode_uri(method));
     dispatch_server_response(
         app_half,
         false,
@@ -301,7 +301,7 @@ pub(super) fn save_download_spec(
     content: String,
     done: TypedCompleter<spec::SaveResult>,
 ) {
-    let persists = cx::with_app(App::persists).unwrap_or(false);
+    let persists = with_host_opt(|host| host.persists()).unwrap_or(false);
     let saved = if persists {
         opencode_kit::client::save_download(&name, &content)
     } else {

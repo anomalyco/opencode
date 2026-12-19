@@ -130,7 +130,9 @@ pub struct OverlayRegistration<S> {
     pub after_key: Vec<&'static str>,
     pub on_dismiss: Option<OverlayDismissFn<S>>,
     pub on_key: Option<OverlayKeyFn<S>>,
+    pub is_open: Option<EscapePredicateFn<S>>,
     pub render: Option<OverlayRenderFn<S>>,
+    pub(super) dismiss_only: bool,
 }
 
 impl<S> Clone for OverlayRegistration<S> {
@@ -143,7 +145,9 @@ impl<S> Clone for OverlayRegistration<S> {
             after_key: self.after_key.clone(),
             on_dismiss: self.on_dismiss,
             on_key: self.on_key,
+            is_open: self.is_open,
             render: self.render,
+            dismiss_only: self.dismiss_only,
         }
     }
 }
@@ -160,7 +164,9 @@ impl<S> OverlayRegistration<S> {
             after_key: Vec::new(),
             on_dismiss: None,
             on_key: None,
+            is_open: None,
             render: None,
+            dismiss_only: false,
         }
     }
 
@@ -181,7 +187,9 @@ impl<S> OverlayRegistration<S> {
             after_key: Vec::new(),
             on_dismiss,
             on_key,
+            is_open: None,
             render: Some(render),
+            dismiss_only: false,
         }
     }
 
@@ -189,6 +197,17 @@ impl<S> OverlayRegistration<S> {
     pub fn with_render(mut self, layer: OverlayLayer, render: OverlayRenderFn<S>) -> Self {
         self.layer = Some(layer);
         self.render = Some(render);
+        self
+    }
+
+    /// Attaches an optional fast-path predicate checked before [`Self::render`] runs.
+    ///
+    /// When `is_open(state)` returns `false`, [`OverlayDispatcher::render_layer`] and
+    /// [`OverlayDispatcher::render_all`] skip invoking `render` so closed overlays avoid per-frame
+    /// palette or layout lookups. Leave unset when `render` must always run (for example, to
+    /// perform closed-state cleanup).
+    pub fn with_is_open(mut self, is_open: EscapePredicateFn<S>) -> Self {
+        self.is_open = Some(is_open);
         self
     }
 
@@ -236,6 +255,7 @@ impl<S> OverlayRegistration<S> {
 pub(super) struct RenderedEntry<S> {
     pub(super) id: &'static str,
     pub(super) layer: &'static str,
+    pub(super) is_open: Option<EscapePredicateFn<S>>,
     pub(super) render: OverlayRenderFn<S>,
 }
 
@@ -385,8 +405,19 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Registers a full overlay descriptor. Duplicate IDs panic on [`Self::resolve`].
-    pub fn register_overlay(&mut self, reg: OverlayRegistration<S>) {
+    pub fn register_overlay(&mut self, mut reg: OverlayRegistration<S>) {
+        reg.dismiss_only = false;
         let table = self.table_mut();
+        if let Some(existing) = table
+            .pending_overlays
+            .iter_mut()
+            .find(|entry| entry.id == reg.id && entry.dismiss_only)
+        {
+            reg.on_dismiss = existing.on_dismiss.or(reg.on_dismiss);
+            *existing = reg;
+            table.resolved = false;
+            return;
+        }
         table.pending_overlays.push(reg);
         table.resolved = false;
     }
@@ -406,7 +437,9 @@ impl<S> OverlayDispatcher<S> {
             table.resolved = false;
             return;
         }
-        table.pending_overlays.push(OverlayRegistration::new(id).with_dismiss(on_dismiss));
+        let mut reg = OverlayRegistration::new(id).with_dismiss(on_dismiss);
+        reg.dismiss_only = true;
+        table.pending_overlays.push(reg);
         table.resolved = false;
     }
 
@@ -505,6 +538,9 @@ impl<S> OverlayDispatcher<S> {
         };
         let mut out = Vec::new();
         for entry in &table.rendered[range] {
+            if entry.is_open.is_some_and(|open| !open(state)) {
+                continue;
+            }
             out.extend((entry.render)(state, cx));
         }
         out
@@ -522,6 +558,9 @@ impl<S> OverlayDispatcher<S> {
         );
         let mut out = Vec::new();
         for entry in &table.rendered {
+            if entry.is_open.is_some_and(|open| !open(state)) {
+                continue;
+            }
             out.extend((entry.render)(state, cx));
         }
         out
@@ -547,7 +586,7 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Applies overlay dismissal effects to `state` and `tx`: restores recorded focus via
-    /// `tx.focus(...)` and invokes any registered dismiss callback. Returns `true` if any
+    /// `tx.return_focus(...)` and invokes any registered dismiss callback. Returns `true` if any
     /// dismissal effect was processed.
     pub fn apply_effects(&self, effects: &[OverlayEffect], state: &mut S, tx: &mut rune::Tx) -> bool {
         let mut dismissed = false;
@@ -555,7 +594,7 @@ impl<S> OverlayDispatcher<S> {
             if let OverlayEffect::Dismissed { id, restore_focus } = effect {
                 dismissed = true;
                 if let Some(focus) = restore_focus {
-                    tx.focus(focus.clone(), tx.focus_visible());
+                    tx.return_focus(focus.clone(), tx.focus_visible());
                 }
                 self.dispatch(id, state, tx);
             }

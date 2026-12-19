@@ -26,6 +26,9 @@ impl App {
         ) {
             return false;
         }
+        if let Source::Live { server, .. } = rune::Tracked::untracked(&self.source) {
+            server.invalidate_inflight_gets();
+        }
         let mut changed = false;
         let loc = data["eventLocation"]["directory"].as_str();
         let server = crate::servers::runtime::active(self).clone();
@@ -60,7 +63,7 @@ impl App {
                 }
             }
             if ty == "agent.updated" {
-                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             }
         }
         if matches!(ty, "credential.updated" | "credential.switched" | "integration.updated") {
@@ -75,31 +78,32 @@ impl App {
             ) {
                 changed = true;
             }
-            crate::settings::pages::go_usage::invalidate(self, &server);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::GoUsage(&server));
         }
         if ty == "command.updated" {
             // Refresh composer slash commands on both location-scoped and locationless deferred
             // plugin registrations (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, loc);
+            crate::automations::source::invalidate_commands(self, &server, loc, false);
             changed = true;
         }
         if ty == "skill.updated" {
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
-            crate::settings::pages::extensions::on_skill_updated(self);
-            crate::settings::pages::project_extensions::on_updated(self, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SkillUpdated(loc));
             changed = true;
         }
         if ty == "reference.updated" {
             // `packages/client/src/solid/data.ts:1569-1571`
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             changed = true;
         }
         if ty == "config.updated" {
-            crate::settings::pages::extensions::on_config_updated(self);
-            crate::settings::pages::project_extensions::on_updated(self, loc);
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::ConfigUpdated(loc));
+            crate::automations::source::invalidate_commands(self, &server, None, true);
         }
         if ty == "env_secret.updated" {
-            crate::settings::pages::secrets::on_updated(self);
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::SecretsUpdated);
             changed = true;
         }
         if matches!(ty, "config.updated" | "shell-select.updated") {

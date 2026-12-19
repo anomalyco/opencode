@@ -131,10 +131,8 @@ impl RawPreparedTool {
 impl Drop for RawPreparedTool {
     fn drop(&mut self) {
         if let Some(ev) = self.0.take()
-            && ev
-                .raw_data
-                .as_ref()
-                .is_some_and(|r| r.len() >= LARGE_RAW_META_DROP_BYTES)
+            && (ev.raw_data.as_ref().is_some_and(|r| r.len() >= LARGE_RAW_META_DROP_BYTES)
+                || ev.payload.as_ref().is_some_and(|p| p.heap_bytes() >= LARGE_RAW_META_DROP_BYTES))
         {
             opencode_ui::drop_off_ui(ev);
         }
@@ -157,7 +155,6 @@ struct ToolWantsKey {
     settings_pages_ver: u64,
     home_state_ver: u64,
     servers_ver: u64,
-    project_navigation: bool,
 }
 
 /// Per-window cached flags for whether a running/dormant plugin or fixture recorder wants full
@@ -181,6 +178,31 @@ impl EventDataWants {
         part_lifecycle_data: true,
         usage_data: true,
     };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(crate) const fn raw_stream_mask(self) -> u8 {
+        use opencode_kit::client::SseStreamFilter;
+        (if self.tool_progress_meta { SseStreamFilter::TOOL_PROGRESS_META } else { 0 })
+            | (if self.tool_event_data { SseStreamFilter::TOOL_EVENT_DATA } else { 0 })
+            | (if self.part_lifecycle_data { SseStreamFilter::PART_LIFECYCLE_DATA } else { 0 })
+    }
+}
+
+/// Server-checkout-independent plugin listener stamp for propagating `SseStreamFilter` raw-data
+/// wants to parked servers only when plugins or the desired server change.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PluginWantsStamp(ToolWantsKey);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PluginWantsStamp {
+    #[inline]
+    pub(crate) fn capture(app: &App) -> Self {
+        let mut key = ToolWantsKey::capture(app);
+        key.source_id = 0;
+        Self(key)
+    }
 }
 
 /// Per-window O(1) cache for [`EventDataWants`] so `peer::heard` and `apply_shared` read cached
@@ -216,7 +238,6 @@ impl ToolWantsKey {
                 settings_pages_ver: 0,
                 home_state_ver: 0,
                 servers_ver: 0,
-                project_navigation: false,
             };
         }
         let running_events_len = rune::Tracked::untracked(&app.plugins)
@@ -237,7 +258,6 @@ impl ToolWantsKey {
             settings_pages_ver: app.kernel.slots.version(&crate::settings::SETTINGS_PAGES),
             home_state_ver: app.kernel.slots.version(&crate::projects::HOME_STATE),
             servers_ver: crate::servers::runtime::version(),
-            project_navigation: app.project_navigation(),
         }
     }
 }
@@ -502,7 +522,7 @@ impl App {
         assistant_message_id: String,
         id: String,
         location: Option<EventLocation>,
-        raw_metadata: Arc<str>,
+        raw_metadata: Option<Arc<str>>,
         mut prepared: Option<Arc<PreparedToolProgress>>,
         keep_meta: bool,
     ) -> Heard {
@@ -520,7 +540,7 @@ impl App {
                         &session_id,
                         &assistant_message_id,
                         &id,
-                        &raw_metadata,
+                        raw_metadata.as_deref(),
                         &mut prepared,
                     );
                     (dirty, dirty.is_some())
@@ -528,7 +548,8 @@ impl App {
             )
             .unwrap_or((false, false));
         if let Some(leftover) = prepared
-            && raw_metadata.len() >= LARGE_RAW_META_DROP_BYTES
+            && (raw_metadata.as_ref().is_some_and(|r| r.len() >= LARGE_RAW_META_DROP_BYTES)
+                || leftover.heap_bytes() >= LARGE_RAW_META_DROP_BYTES)
         {
             opencode_ui::drop_off_ui(leftover);
         }
@@ -537,18 +558,20 @@ impl App {
             child_summary,
             ..Done::default()
         };
-        let raw_progress = if keep_meta {
-            Some(Box::new(RawToolProgress {
+        let raw_progress = match (keep_meta, raw_metadata) {
+            (true, Some(raw_metadata)) => Some(Box::new(RawToolProgress {
                 assistant_message_id,
                 id,
                 location,
                 raw_metadata: Some(raw_metadata),
-            }))
-        } else {
-            if raw_metadata.len() >= LARGE_RAW_META_DROP_BYTES {
-                opencode_ui::drop_off_ui(raw_metadata);
+            })),
+            (_, Some(raw_metadata)) => {
+                if raw_metadata.len() >= LARGE_RAW_META_DROP_BYTES {
+                    opencode_ui::drop_off_ui(raw_metadata);
+                }
+                None
             }
-            None
+            (_, None) => None,
         };
         Heard::Event(StreamEvent {
             ty: Cow::Borrowed("session.tool.progress"),
@@ -580,7 +603,7 @@ impl App {
         let ty = ev.event_type();
         let now = *self.now_ms;
         let is_running = rune::Tracked::untracked(&self.running).contains(&ev.session_id);
-        let (transcript, child_summary) = self
+        let (transcript, child_summary, missed_payload) = self
             .transcript_edits
             .edit_event(
                 &mut self.transcripts,
@@ -588,18 +611,24 @@ impl App {
                 ty,
                 &Value::Null,
                 is_running,
-                |t| {
-                    let dirty = t.apply_tool_event_prepared(
-                        &ev.session_id,
-                        &ev.assistant_message_id,
-                        &ev.id,
-                        &ev.payload,
-                        now,
-                    );
-                    (dirty, dirty.is_some())
+                |t| match &ev.payload {
+                    Some(payload) => {
+                        let dirty = t.apply_tool_event_prepared(
+                            &ev.session_id,
+                            &ev.assistant_message_id,
+                            &ev.id,
+                            payload,
+                            now,
+                        );
+                        (dirty, (dirty.is_some(), false))
+                    }
+                    None => (None, (false, true)),
                 },
             )
-            .unwrap_or((false, false));
+            .map_or((false, false, false), |((applied, missed), cs)| (applied, cs, missed));
+        if missed_payload && !self.pages.is_fetching_newest(&ev.session_id) {
+            self.reload_session(&ev.session_id);
+        }
         let done = Done {
             transcript,
             child_summary,
@@ -610,10 +639,8 @@ impl App {
         let prepared_tool = if keep_tool_event_data {
             Some(Box::new(RawPreparedTool::new(ev)))
         } else {
-            if ev
-                .raw_data
-                .as_ref()
-                .is_some_and(|r| r.len() >= LARGE_RAW_META_DROP_BYTES)
+            if ev.raw_data.as_ref().is_some_and(|r| r.len() >= LARGE_RAW_META_DROP_BYTES)
+                || ev.payload.as_ref().is_some_and(|p| p.heap_bytes() >= LARGE_RAW_META_DROP_BYTES)
             {
                 opencode_ui::drop_off_ui(ev);
             }

@@ -1,0 +1,352 @@
+//! UI for the model preset control and popover menu
+//! (`packages/app/src/providers/models/preset-menu.tsx` and `preset-menu.css`, `opencode#69456`).
+
+mod rows;
+mod sections;
+
+use opencode_kit::model::{Model, effort_label};
+use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::popover as pop;
+use opencode_ui::style::UI;
+use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
+
+use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model, current_preset, entries};
+use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, speed_name};
+use crate::{Kind, PickerHost, menu};
+
+const MENU_W: f32 = 415.0;
+const LIST_MAX_H: f32 = 358.0;
+
+const BUTTON: TextStyle = UI.lh(20.0);
+pub(super) const HEADING: TextStyle = TextStyle::new(11.5, 510.0).lh(14.0).tracking(0.01).features("\"tnum\"");
+pub(super) const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+pub(super) const SMALL_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
+pub(super) const ROW_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
+
+fn effort_ink(p: &Pal) -> Color {
+    if p.dark && !p.forced && !p.readable { p.muted.mix(p.faint, 0.25) } else { p.muted }
+}
+
+pub(super) fn mod_label() -> &'static str {
+    if KeyPlatform::current() == KeyPlatform::Mac { "⌘" } else { "Ctrl" }
+}
+
+pub(super) fn alt_label() -> &'static str {
+    if KeyPlatform::current() == KeyPlatform::Mac { "⌥" } else { "Alt" }
+}
+
+pub(super) fn keys_label(parts: &[&str]) -> String {
+    if KeyPlatform::current() == KeyPlatform::Mac {
+        parts.concat()
+    } else {
+        parts.join("+")
+    }
+}
+
+fn maker_icon(p: &Pal, pk: &crate::Pickers, model: &Model) -> El {
+    let fam = pk.catalog.models.family(&model.key);
+    // Claude Agent lists Claude Code's own ids, an alias ("fable") or a full id
+    // ("claude-fable-5"), and gives no family but Haiku's (`claude-agent/provider.ts`). So only
+    // its full ids named their maker and its aliases fell back to the provider's mark: Fable 5.2
+    // wore Claude's logo beside a Fable 5 wearing Anthropic's. Every model it serves is
+    // Anthropic's. Desktop's `makerOf` has the same gap, which is plainly a bug: the icon is the
+    // maker's "so a model looks the same whichever provider serves it".
+    let glyph = maker_of(model.id(), fam)
+        .or_else(|| (model.provider() == "claude-agent").then_some("anthropic"))
+        .and_then(|maker| opencode_ui::provider_mark::icon_for(maker, None, None))
+        .unwrap_or_else(|| opencode_ui::provider_mark::mark(&model.key));
+    el().key("preset-icon")
+        .size(14.0, 14.0)
+        .center()
+        .child(icon(glyph, 14.0).color(p.icon_muted))
+}
+
+const SPEED_SIZE: f32 = 11.0;
+const BOLT_OFFSET: f32 = 8.0;
+
+// The composer, picker rows, tuning button and price menu all use this same mark.
+pub(super) fn speed_icon(p: &Pal, bolts: u8) -> El {
+    let bolt = || icon(&BOLT, SPEED_SIZE).color(p.text);
+    match bolts {
+        0 => icon(&CLOCK, SPEED_SIZE).color(p.text),
+        1 => bolt(),
+        _ => row()
+            .key("speed-bolts")
+            .center_y()
+            .child(bolt())
+            .child(bolt().ml(BOLT_OFFSET - SPEED_SIZE)),
+    }
+}
+
+fn speed_mark(p: &Pal, speed: &str, offered: &[Speed]) -> El {
+    let title = speed_name(Some(speed));
+    row()
+        .key("speed-mark")
+        .center_y()
+        .help(title.clone())
+        .help_above()
+        .label(title)
+        .child(speed_icon(p, bolts_of(speed, offered)))
+}
+
+// Match the serving provider, since the same Claude model can also come from Console or Go.
+fn trigger_account(model: &Model) -> Option<&'static str> {
+    (model.provider() == "claude-agent").then_some("Claude Agent")
+}
+
+/// Composer trigger for the model preset menu (`ModelPresetControl`).
+pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
+    let open = s.pickers().open() == Some(Kind::Model);
+    let sel = s.selection().model;
+    let pk = s.pickers();
+    let item = current_model(s).filter(|_| pk.is_model_available(&sel));
+    let cur = item.and_then(|_| current_preset(s));
+    let name = pk.model_name(&sel);
+    let mut current = name.trim().to_owned();
+    let mut words = row().key("preset-trigger-words").shrink().min_w(0.0).gap(6.0).center_y();
+    words = words.child(text(name).key("model-name").font(BUTTON).color(p.text).shrink().truncate_fade());
+    if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
+        let label = effort_label(variant);
+        crate::view::push_label_part(&mut current, &label);
+        words = words.child(text(label).key("preset-variant").font(BUTTON).color(effort_ink(p)));
+    }
+    if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+        let offered = pk.speeds_for(&item.key);
+        crate::view::push_label_part(&mut current, &speed_name(Some(sp)));
+        words = words.child(speed_mark(p, sp, &offered));
+    }
+    // Fold the account with the chevron before the model name has to truncate.
+    if chevron && let Some(account) = item.and_then(trigger_account) {
+        crate::view::push_label_part(&mut current, account);
+        words = words
+            .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
+            .child(text(account).key("preset-account").font(BUTTON).color(p.faint).shrink().truncate_fade());
+    }
+    let button = crate::chrome::ghost_with(p, Kind::Model.key(), words, chevron, open);
+    let mut button = crate::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
+        .has_popup(if s.picker_uses_drawer(Kind::Model) {
+            rune::HasPopup::Dialog
+        } else {
+            rune::HasPopup::Menu
+        })
+        .expanded(open)
+        .motion(Spring::NONE)
+        .preserve_focus_on_press(true);
+    if open {
+        button = button.fill(p.pressed).hover(Color::TRANSPARENT);
+    } else if !opencode_ui::style::narrow() {
+        button = button
+            .help(Kind::Model.choose_label())
+            .help_above()
+            .help_keys(opencode_ui::keymap::Bind::Model.keycaps());
+    }
+    button.on_press(|s: &mut S, tx: &mut Tx| {
+        let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
+        let gesture = if pointer {
+            menu::Gesture::Pointer
+        } else {
+            menu::Gesture::Keyboard(menu::EntryFocus::First)
+        };
+        s.open_picker_with(Kind::Model, gesture, tx);
+        tx.instant();
+    })
+}
+
+/// Measured `[no_chevron, chevron]` width of the preset trigger for narrow toolbar folding.
+pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [f32; 2] {
+    let sel = s.selection().model;
+    let pk = s.pickers();
+    let item = current_model(s).filter(|_| pk.is_model_available(&sel));
+    let cur = item.and_then(|_| current_preset(s));
+    let name = pk.model_name(&sel);
+    let mut w = measure(&name);
+    if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
+        w += 6.0 + measure(&effort_label(variant));
+    }
+    if let (Some(item), Some(speed)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+        w += 6.0 + SPEED_SIZE;
+        if bolts_of(speed, &pk.speeds_for(&item.key)) > 1 {
+            w += BOLT_OFFSET;
+        }
+    }
+    let full = item.and_then(trigger_account).map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
+    [w, full]
+}
+
+/// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.
+pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
+    let scrim = pop::scrim_with::<S>("picker-presets-dismiss", |s: &S| s.knobs(), |s: &mut S, tx| {
+        s.close_picker_with(menu::CloseReason::Outside, tx);
+    })
+    .press_on_down()
+    .press_focuses_below();
+
+    let [win_w, win_h] = rune::memo::layout_size("zoom").unwrap_or([1200.0, 800.0]);
+    let menu_w = MENU_W.min((win_w - 16.0).max(280.0));
+    let scroll_max_h = LIST_MAX_H.min(win_h * 0.5).max(120.0);
+
+    let sel = s.selection();
+    let inputs = (
+        std::any::TypeId::of::<S>(),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
+        (
+            opencode_ui::style::hover_none(),
+            opencode_ui::style::touch_controls(),
+            opencode_ui::scroller::device_scale().to_bits(),
+            KeyPlatform::current(),
+        ),
+        (menu_w.to_bits(), scroll_max_h.to_bits()),
+        (&sel.agent, &sel.model, sel.effort as u8),
+        s.picker_number_hints(),
+    );
+    let mut open_submenu: Option<(Row<'_>, Vec<Speed>)> = None;
+    // Memoize the clipped interior (leaving the outer `"model-presets"` surface and
+    // `place_pinned` anchor outside so `tune` layout lookups keep finding `"model-presets"`).
+    let inner = rune::region_with("model-presets-surface", inputs, || {
+        let pk = s.pickers();
+        let query = pk.search.text.trim();
+        let entry_list = entries(s);
+        let active = active_row_in(&entry_list, &pk.preset_menu.active);
+        let current = current_preset(s);
+        let active_speeds: Vec<Speed> = active
+            .map(|r| pk.speeds_for(&r.model.key))
+            .unwrap_or_default();
+
+        // Keep text input focused while assistive tech follows the selected speed option.
+        let active_desc = match pk.preset_menu.speed_menu {
+            SpeedMenu::Open(index) if !active_speeds.is_empty() => super::ordered_speeds(&active_speeds)
+                .get(index)
+                .map(|speed| super::tune::option_key(speed.as_deref())),
+            _ => active.map(|r| format!("model-presets-row-{}", r.id)),
+        };
+        let search_bar = search_header::<S>(s, p, active_desc.unwrap_or_default());
+        let list_body = sections::list_section::<S>(s, p, query, &entry_list, active, current.as_ref(), scroll_max_h);
+        let tune = active
+            .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
+            .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds, menu_w));
+        if pk.preset_menu.speed_menu.is_open()
+            && let Some(row) = active
+            && !active_speeds.is_empty()
+        {
+            open_submenu = Some((row.clone(), active_speeds));
+        }
+
+        // The clip goes on a child: on the surface it would clip its own elevation shadows and ring.
+        col()
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .clip_rounded(8.0)
+            .child(search_bar)
+            .child(list_body)
+            .children(tune)
+    });
+
+    let surface = col()
+        .key("model-presets")
+        .role("menu")
+        .label_static(opencode_i18n::t!("model.presets.label"))
+        .w(menu_w)
+        .radius(8.0)
+        .fill(p.layer1)
+        .elevate(p.floating)
+        .transition(Transition::none())
+        .motion(Spring::NONE)
+        .instant_changes()
+        .preserve_focus_on_press(true)
+        .on_press(|_: &mut S| {})
+        .child(inner);
+
+    // One side for as long as it is open. Official's is Kobalte's `placement="top-start"` with
+    // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
+    // the short Favorites list fits above the composer and a search's longer one doesn't, so
+    // the menu jumped over its trigger between two keystrokes.
+    let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
+    let mut out = vec![scrim, anchored];
+
+    if let SpeedMenu::Open(sel_idx) = s.pickers().preset_menu.speed_menu {
+        let resolved = open_submenu.or_else(|| {
+            let entry_list = entries(s);
+            let pk = s.pickers();
+            let row = active_row_in(&entry_list, &pk.preset_menu.active)?.clone();
+            let speeds = pk.speeds_for(&row.model.key);
+            Some((row, speeds))
+        });
+        if let Some((row, active_speeds)) = resolved
+            && !active_speeds.is_empty()
+        {
+            out.push(super::tune::speed_submenu::<S>(s, p, &row, &active_speeds, sel_idx, menu_w, win_w));
+        }
+    }
+    out
+}
+
+fn search_header<S: PickerHost>(s: &S, p: &Pal, active_desc: String) -> El {
+    let placeholder = opencode_i18n::t!("dialog.model.search.placeholder");
+    let field = pop::search_field(p, "model-presets-search", &s.pickers().search, placeholder)
+        .label_static(placeholder)
+        .active_descendant(active_desc)
+        .pl(10.0)
+        .on_edit(|s: &mut S| &mut s.pickers_mut().search)
+        .on_input_change(|s: &mut S, tx: &mut Tx| {
+            let pm = &mut *s.pickers_mut().preset_menu;
+            pm.drag.cancel();
+            pm.active.clear();
+            pm.speed_menu.step(SpeedEvent::Close);
+            tx.scroll_to_y("model-presets-scroll", 0.0);
+        })
+        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
+
+    let clear = (!s.pickers().search.text.is_empty()).then(|| {
+        pop::search_button::<S>(
+            p, "model-presets-clear", &rune_theme_opencode::icons::CLOSE,
+            opencode_i18n::t!("common.clear"),
+            |s, tx| super::keys::clear_search(s.pickers_mut(), tx),
+        )
+        .tab_index(-1)
+        .preserve_focus_on_press(true)
+    });
+
+    let input = row()
+        .key("model-presets-field")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(32.0)
+        .pr(4.0)
+        .radius(6.0)
+        .fill(p.layer2)
+        .box_shadow(Pal::ring_in(p.border_muted))
+        .center_y()
+        .preserve_focus_on_press(true)
+        .child(field)
+        .children(clear);
+    row().w_full().pt(7.0).px(7.0).center_y().child(input)
+}
+
+/// A heading's key, by what it says (a list never says one thing twice), so it is the same
+/// element when rows come and go above it and the list can be held by it (`Tx::keep_on_screen`).
+pub(super) fn heading_key(label: &str) -> String {
+    format!("preset-heading-{label}")
+}
+
+/// An offer as plain text in the theme's accent, beside the effort it shares a line with: a filled
+/// pill read as a button, and its fixed green ignored the theme.
+pub(super) fn offer_tag(p: &Pal, label: String) -> El {
+    text(label).key("preset-offer").font(ROW_TEXT).color(p.accent)
+}
+
+/// A free model's name without the "Free" its offer tag already says ("Flint 1.1 Free" beside
+/// "Free" read "free free"). A name that is only the word keeps it.
+pub(super) fn offer_name<'a>(name: &'a str, offer: Option<&Offer>) -> &'a str {
+    if !offer.is_some_and(|o| o.free) {
+        return name;
+    }
+    let trimmed = name.trim_end();
+    [" Free", "-Free", "(Free)"]
+        .iter()
+        .find_map(|suffix| crate::order::strip_ascii_suffix_ci(trimmed, suffix))
+        .map(|stem| stem.trim_end_matches([' ', '-']))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(name)
+}

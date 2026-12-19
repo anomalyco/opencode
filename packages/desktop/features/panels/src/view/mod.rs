@@ -16,13 +16,13 @@ use crate::resize::{DragAxis, DragDirection, ResizeEvent, StepOutcome, split_dra
 use crate::state::{SPLIT_MIN_H, press_side_toggle, session_side_mut, side_open};
 use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, session_row_available, side_slot_width, side_width, split_ratio};
 
-pub use crate::dock::{bottom_dock, bottom_reserve_height};
+pub use crate::dock::{bottom_dock, bottom_dock_active, bottom_reserve_height};
 pub use crate::menus::context_menus;
 pub use region::{header_slot_width, side_region, story_card};
 pub use strip::TAB_UI;
 
 pub(crate) use pane::{pane_box, pane_shows_new_tab_view};
-pub(crate) use region::{side_needs_bucket_commits, visible_side_panes};
+pub(crate) use region::{SLOT_EPS, apply_slot_height, side_needs_bucket_commits, visible_side_panes};
 pub(crate) use strip::safe_id;
 
 /// Shared panel spring matching `view/sidebar.rs::SIDEBAR_SPRING` and `panel-motion.ts`.
@@ -83,11 +83,16 @@ fn side_toggle_shown(host: &dyn PanelsHost) -> bool {
 /// the chat header (`opencode#65213`, `UP-131`). Returns `false` when the open `Side` pane is a
 /// chromeless sole-tab compact strip so the chat header reserves `header-side-slot` beside the
 /// sliding toggle.
-pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+/// Like [`toggle_in_strip`], ignoring `side_open(host)` so retained closed side bodies hash and
+/// render the same toggle-slot flag they use when open without duplicating the condition.
+pub(super) fn toggle_in_strip_when_open(host: &dyn PanelsHost) -> bool {
     side_toggle_shown(host)
-        && side_open(host)
         && !crate::width::side_bar_hidden(host)
         && session_row_available(host, host.side().laid_w.get()) > 0.0
+}
+
+pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
+    side_open(host) && toggle_in_strip_when_open(host)
 }
 
 fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
@@ -106,10 +111,12 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     } else {
         0.0
     };
+    let sw = opencode_ui::style::settled_software();
+    let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
     let mut toggle = el()
         .key("side-toggle")
         .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
-        .motion(SIDE_SPRING)
+        .motion(if sw { Spring::NONE } else { SIDE_SPRING })
         .help(opencode_i18n::t!("command.review.toggle"))
         .help_keys(Bind::SideToggle.keycaps())
         .size(28.0, 28.0)
@@ -144,7 +151,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                     .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 1.0 } else { 0.0 })
-                    .opacity_motion(SIDE_SPRING),
+                    .opacity_motion(icon_fade),
             )
             .child(
                 icon(&LAYOUT_RIGHT, 16.0)
@@ -152,7 +159,7 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
                     .mirror_in_rtl()
                     .absolute(6.0, 6.0)
                     .opacity(if open { 0.0 } else { 1.0 })
-                    .opacity_motion(SIDE_SPRING),
+                    .opacity_motion(icon_fade),
             ),
     )
 }
@@ -167,9 +174,13 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
     }
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
+    let side_flying = side.is_side_flying();
+    if side_flying {
+        rune::Tracked::token(&side.live_size.side_motion.settled).record();
+    }
     // Hold only the estimates during live layout. Mounted text wraps at the real
     // width; removing the marker on release or landing refreshes cold row heights.
-    let estimate = if resizing_w || host.sidebar_flying() {
+    let estimate = if resizing_w || host.sidebar_flying() || side_flying {
         let key = "timeline-estimate-width";
         rune::memo::layout_with(key, |r| r[2])
             .or_else(|| rune::memo::layout_with("timeline", |r| r[2]))

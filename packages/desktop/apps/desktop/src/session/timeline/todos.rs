@@ -16,6 +16,14 @@ use crate::{App, Route};
 pub(crate) static TODO_TICKS: Slot<Ticks> = Slot::new();
 
 impl TodosHost for App {
+    fn server_scope(&self) -> &str {
+        crate::agent_rows::active_server_scope(self)
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        crate::agent_rows::route_matches_active_server(self)
+    }
+
     fn is_session_running(&self, id: &str) -> bool {
         self.running.contains(id)
     }
@@ -135,6 +143,7 @@ impl Feature<App> for TimelineExtrasFeature {
                     {
                         let dismiss = rune::el()
                             .key("todo-dismiss")
+                            .a11y_hidden()
                             .absolute(0.0, 0.0)
                             .w_full()
                             .h_full()
@@ -170,13 +179,13 @@ impl Feature<App> for TimelineExtrasFeature {
             EscapeLayer::<App>::new(
                 "escape.permission",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| s.permission_asked().is_some(),
+                crate::escape::permission_waiting,
                 |s, ev, tx| {
-                    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+                    if !crate::keys::is_bare_escape(ev, tx) {
                         return;
                     }
-                    if let Some(p) = s.permission_asked() {
-                        session_view::dock::permission::decide(s, p.id(), "reject", tx);
+                    if let Some(id) = session_view::dock::permission::rendered_id(s) {
+                        session_view::dock::permission::decide(s, &id, "reject", tx);
                     }
                 },
             )

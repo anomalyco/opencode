@@ -6,6 +6,7 @@
 
 use rune::{El, Icon, Shadow, TextStyle, Tx, col, el, icon, row, text};
 use crate::palette::Pal;
+use crate::virtual_key::format_index_key;
 
 use super::keys::key;
 use super::menu::{Entry, Menu, row_key};
@@ -144,8 +145,10 @@ fn item(p: &Pal, key: &str, title: &str, keycaps: &[String], enabled: bool, lit:
 
 /// A group's title.
 fn heading(p: &Pal, n: usize, title: &str) -> El {
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"popup-heading-", n, &mut key_buf);
     row()
-        .key(format!("popup-heading-{n}"))
+        .key(key)
         .h(ROW_H)
         .px(ROW_X)
         .center_y()
@@ -154,5 +157,7 @@ fn heading(p: &Pal, n: usize, title: &str) -> El {
 
 /// A one-pixel rule across the whole surface, 4 pt above and below.
 fn rule(p: &Pal, n: usize, hair: f32) -> El {
-    col().key(format!("popup-sep-{n}")).h(1.0).my(PAD).mx(-PAD).child(el().w_full().h(hair).fill(p.border_muted))
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"popup-sep-", n, &mut key_buf);
+    col().key(key).h(1.0).my(PAD).mx(-PAD).child(el().w_full().h(hair).fill(p.border_muted))
 }

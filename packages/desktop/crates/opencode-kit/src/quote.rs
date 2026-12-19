@@ -3,9 +3,10 @@
 //! file. Each is lines in the prompt's `text` and an entry in `metadata.comments`; a file
 //! comment also attaches its lines as a file.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 /// One comment a prompt carries (Desktop's `PromptComment`: quote, file line comment, or note).
@@ -208,6 +209,27 @@ pub enum CommentOrigin {
     File,
 }
 
+/// Which side of a diff a file comment's line refers to (`"deletions"` / `"additions"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiffSide {
+    #[serde(rename = "deletions")]
+    Deletions,
+    #[serde(rename = "additions")]
+    Additions,
+}
+
+impl DiffSide {
+    pub(crate) fn from_wire(s: &str) -> Option<Self> {
+        match s { "deletions" => Some(Self::Deletions), "additions" => Some(Self::Additions), _ => None }
+    }
+    const fn as_wire(self) -> &'static str {
+        match self { Self::Deletions => "deletions", Self::Additions => "additions" }
+    }
+    const fn label(self) -> &'static str {
+        match self { Self::Deletions => "old version", Self::Additions => "new version" }
+    }
+}
+
 /// A comment on lines of a file (Desktop's `PromptFileComment`, `comment-note.ts:8-15`): `path`
 /// as the workspace names it, its 1-based lines, the comment, and the first two of the lines
 /// (`previewSelectedLines`). `id` is the line comment it came from, which the composer's card
@@ -216,6 +238,10 @@ pub enum CommentOrigin {
 pub struct FileComment {
     pub path: String,
     pub lines: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<DiffSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_side: Option<DiffSide>,
     pub comment: String,
     pub preview: Option<String>,
     pub origin: Option<CommentOrigin>,
@@ -224,6 +250,11 @@ pub struct FileComment {
 }
 
 impl FileComment {
+    /// Whether either end of the comment refers to the diff's removed (`deletions`) side.
+    pub fn touches_deletions(&self) -> bool {
+        self.side == Some(DiffSide::Deletions) || self.end_side == Some(DiffSide::Deletions)
+    }
+
     /// `formatCommentNote`: the lines in order, or "this file".
     pub fn prompt_text(&self) -> String {
         let mut out = String::new();
@@ -235,15 +266,21 @@ impl FileComment {
         use std::fmt::Write as _;
 
         let comment = self.comment.trim();
-        out.reserve(76 + self.path.len() + comment.len());
+        out.reserve(108 + self.path.len() + comment.len());
         out.push_str("The user made the following comment regarding ");
-        match self.lines.map(|(a, b)| (a.min(b), a.max(b))) {
+        match self.lines {
             None => out.push_str("this file"),
-            Some((a, b)) if a == b => {
-                write!(out, "line {a}").ok();
-            }
             Some((a, b)) => {
-                write!(out, "lines {a} through {b}").ok();
+                let (a, b, sa, sb) = if a <= b { (a, b, self.side, self.end_side) } else { (b, a, self.end_side, self.side) };
+                match (sa, sb) {
+                    (Some(s1), Some(s2)) if s1 != s2 => {
+                        write!(out, "line {a} ({}) through line {b} ({})", s1.label(), s2.label()).ok();
+                    }
+                    _ => {
+                        if a == b { write!(out, "line {a}").ok(); } else { write!(out, "lines {a} through {b}").ok(); }
+                        if let Some(s) = sa.or(sb) { write!(out, " ({})", s.label()).ok(); }
+                    }
+                }
             }
         }
         out.push_str(" of ");
@@ -258,11 +295,14 @@ impl FileComment {
         let mut m = serde_json::Map::with_capacity(5);
         m.insert("path".into(), self.path.as_str().into());
         if let Some((a, b)) = self.lines {
-            let mut sel = serde_json::Map::with_capacity(4);
+            let cap = 4 + usize::from(self.side.is_some()) + usize::from(self.end_side.is_some());
+            let mut sel = serde_json::Map::with_capacity(cap);
             sel.insert("startLine".into(), a.into());
             sel.insert("endLine".into(), b.into());
             sel.insert("startChar".into(), 0u32.into());
             sel.insert("endChar".into(), 0u32.into());
+            if let Some(s) = self.side { sel.insert("side".into(), s.as_wire().into()); }
+            if let Some(s) = self.end_side { sel.insert("endSide".into(), s.as_wire().into()); }
             m.insert("selection".into(), Value::Object(sel));
         }
         m.insert("comment".into(), self.comment.trim().into());
@@ -287,12 +327,14 @@ impl FileComment {
         let comment = v["comment"].as_str()?.to_owned();
         let line = |k: &str| v["selection"][k].as_u64().and_then(|n| u32::try_from(n).ok());
         let lines = line("startLine").zip(line("endLine"));
+        let side = |k: &str| lines.and_then(|_| v["selection"][k].as_str()).and_then(DiffSide::from_wire);
+        let (side, end_side) = (side("side"), side("endSide"));
         let origin = match v["origin"].as_str() {
             Some("review") => Some(CommentOrigin::Review),
             Some("file") => Some(CommentOrigin::File),
             _ => None,
         };
-        Some(FileComment { path, lines, comment, preview: v["preview"].as_str().map(str::to_owned), origin, id: None })
+        Some(FileComment { path, lines, side, end_side, comment, preview: v["preview"].as_str().map(str::to_owned), origin, id: None })
     }
 
     /// The card's `:3` or `:3-5` (`CommentCard`).
@@ -599,20 +641,18 @@ pub fn parse_metadata(metadata: &Value) -> Option<(String, Vec<PromptComment>)> 
     Some((display.to_owned(), comments.iter().filter_map(PromptComment::parse).collect()))
 }
 
-static QUOTE_STORE: OnceLock<Mutex<HashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[PromptComment]>>>> = OnceLock::new();
+static QUOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_COMMENTS: OnceLock<Arc<[PromptComment]>> = OnceLock::new();
 
 /// User messages' comments, by message id, kept beside `Message::User` like its files.
-fn store() -> &'static Mutex<HashMap<String, Arc<[PromptComment]>>> {
-    QUOTE_STORE.get_or_init(Default::default)
-}
+fn store() -> &'static RwLock<FxHashMap<String, Arc<[PromptComment]>>> { QUOTE_STORE.get_or_init(Default::default) }
 
-pub(crate) fn has_entries() -> bool {
-    QUOTE_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-}
+pub(crate) fn has_entries() -> bool { QUOTE_COUNT.load(Ordering::Acquire) > 0 }
 
 pub(crate) fn estimated_bytes() -> usize {
     let Some(lock) = QUOTE_STORE.get() else { return 0 };
-    let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = lock.read().unwrap_or_else(PoisonError::into_inner);
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<String>() + size_of::<Arc<[PromptComment]>>() + 1);
@@ -655,24 +695,39 @@ pub(crate) fn estimated_bytes() -> usize {
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
 pub(crate) fn retain_user_comments(keep: &dyn Fn(&str) -> bool) {
-    store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
+    if QUOTE_COUNT.load(Ordering::Acquire) == 0 { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
+    store.retain(|id, _| keep(id));
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
 }
 
 /// The comments on user message `id` (empty when it has none).
 pub fn user_comments(id: &str) -> Arc<[PromptComment]> {
-    store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    let empty = || Arc::clone(EMPTY_COMMENTS.get_or_init(|| Arc::from([])));
+    if QUOTE_COUNT.load(Ordering::Acquire) == 0 { return empty(); }
+    store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty)
 }
 
 /// Records the comments on user message `id`, as a local echo of a sent prompt has them.
 pub fn set_user_comments(id: &str, comments: Vec<PromptComment>) {
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    if comments.is_empty() && QUOTE_COUNT.load(Ordering::Acquire) == 0 { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).map_or(comments.is_empty(), |old| old.as_ref() == comments.as_slice()) { return; }
+    if comments.is_empty() { store.remove(id); } else { store.insert(id.to_owned(), comments.into()); }
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
     crate::model::extras_changed();
-    if comments.is_empty() {
-        store.remove(id);
-    } else {
-        store.insert(id.to_owned(), comments.into());
-    }
+}
+
+/// Seeds comments for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_comments(id: &str, comments: Vec<PromptComment>) {
+    if comments.is_empty() { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), comments.into());
+    QUOTE_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    crate::model::extras_changed();
 }
 
 /// Raw fields streamed from one `metadata.comments[]` JSON object without building a `Value` DOM.
@@ -693,6 +748,8 @@ pub(crate) struct WireCommentFields {
     pub(crate) path: Option<String>,
     pub(crate) preview: Option<String>,
     pub(crate) lines: Option<(u32, u32)>,
+    pub(crate) side: Option<DiffSide>,
+    pub(crate) end_side: Option<DiffSide>,
 }
 
 impl PromptComment {
@@ -725,6 +782,8 @@ impl PromptComment {
                 Some(PromptComment::File(FileComment {
                     path: f.path?,
                     lines: f.lines,
+                    side: f.lines.and(f.side),
+                    end_side: f.lines.and(f.end_side),
                     comment: f.comment?,
                     preview: f.preview,
                     origin,

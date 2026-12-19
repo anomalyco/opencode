@@ -9,20 +9,22 @@
 //! `image/gif`, Windows Qt `"image/png"`, or packed Windows `CF_DIBV5` / `CF_DIB` screenshots that
 //! fail `arboard` + `image` 0.25.10 decoding; `#2502`).
 
-use rune::{ClipboardContent, Key, KeyEvent, Tx};
+use rune::{ClipboardContent, Key, KeyEvent, KeyPlatform, Tx};
 use session_view::composer::ComposerHost;
 use session_view::composer::attachments::{self, FallbackText};
 
 use crate::App;
 
 /// Whether `ev` is a primary paste shortcut: `⌘V` on macOS, `Ctrl+V` or `Shift+Insert` elsewhere.
-pub(crate) fn is_paste_key(ev: &KeyEvent) -> bool {
+pub(crate) fn is_paste_key(ev: &KeyEvent, tx: &Tx) -> bool {
+    let mac = tx.key_platform() == KeyPlatform::Mac;
     let m = ev.mods;
-    let primary_v = ev.is_command('v')
-        && !m.alt
-        && !m.shift
-        && if cfg!(target_os = "macos") { !m.ctrl } else { !m.logo };
-    let shift_insert = !cfg!(target_os = "macos")
+    let primary = if mac { m.cmd || m.logo } else { m.ctrl || m.cmd };
+    let other = if mac { m.ctrl } else { m.logo };
+    let v_key = ev.is_command('v')
+        || (primary && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("v")));
+    let primary_v = v_key && !m.alt && !m.shift && !other;
+    let shift_insert = !mac
         && ev.key == Key::Insert
         && m.shift
         && !m.ctrl
@@ -49,7 +51,7 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
         || s.kernel.slots.get(&crate::find::FIND).is_open()
         || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()
         || s.kernel.slots.get(&crate::quote::QUOTE).comment.key().is_some()
-        || s.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).active_card.is_some()
+        || s.active_line_comment_card_key().is_some()
         || !matches!(s.plugins.overlay, crate::plugin_host::Overlay::Closed)
         || crate::plugin_host::services::ui::any_dialog_open(s)
         || (s.narrow()
@@ -64,12 +66,21 @@ pub(crate) fn restore_focus_on_window_return(s: &mut App, tx: &mut Tx) {
     tx.focus("prompt", false);
 }
 
+fn is_document_reading_key(key: &str) -> bool {
+    key == "timeline" || key == "html-document" || key.starts_with("mdf-") || key.starts_with("mdv-")
+}
+
+fn reading_surface_focused(tx: &Tx) -> bool {
+    tx.focused().is_some_and(|k| is_document_reading_key(k) || k == "rows" || k.starts_with("scroll-"))
+        || tx.focused_path().is_some_and(|p| p.split('/').any(is_document_reading_key))
+}
+
 /// Runs last in `keys::on_key`; true when the key went to the composer.
 pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.takes_stray_keys() {
         return false;
     }
-    if is_paste_key(ev) {
+    if is_paste_key(ev, tx) {
         s.focus_for_stray_key(tx);
         request_paste(s, false, tx);
         return true;
@@ -80,6 +91,19 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if text.is_empty() || text == " " || text.chars().any(char::is_control) {
+        return false;
+    }
+    // While native assistive technology reads a document or caret-browsing surface, keep printable
+    // keys (such as NVDA quick-nav letters/digits) there instead of stealing focus to the
+    // composer, while preserving `/` for slash-command entry. Gate off `wasm32`, where Rune
+    // always reports `assistive_technology() == true` (and browser screen readers intercept
+    // browse-mode quick-nav keys before they reach the page), so Web users can still type to
+    // compose after clicking a reply.
+    if cfg!(not(target_arch = "wasm32"))
+        && text != "/"
+        && tx.assistive_technology()
+        && reading_surface_focused(tx)
+    {
         return false;
     }
     s.focus_for_stray_key(tx);
@@ -100,8 +124,49 @@ pub(crate) fn request_paste_menu(s: &App, tx: &mut Tx) {
     request_paste(s, false, tx);
 }
 
+fn paste_target(s: &App) -> Option<String> {
+    let (server, id) = match &*s.route {
+        crate::Route::Session { server, id } => (server.as_str(), id.as_str()),
+        crate::Route::Draft(id) => {
+            let server = s.tab(id).map_or_else(|| crate::servers::runtime::active(s), |t| &t.server);
+            (server.as_str(), id.as_str())
+        }
+        crate::Route::Home | crate::Route::Automations => return None,
+    };
+    Some(format!("{}:{server}:{id}", server.len()))
+}
+
+/// Whether a modal, full-page screen, overlay, browser prompt, or narrow non-conversation view
+/// hides or blocks the composer. Intentionally allows the composer's own `SUGGEST` popover so
+/// async pastes while typing a mention or slash command still land.
+fn modal_or_narrow_blocks_composer(s: &App) -> bool {
+    if s.window.is_settings()
+        || s.settings_open()
+        || crate::servers::connect_screen::should_show(s)
+        || !s.kernel.overlays.is_empty()
+        || s.plugins.overlay.is_open()
+        || crate::plugin_host::services::ui::any_dialog_open(s)
+        || crate::background_notice::is_open(s)
+        || (s.narrow()
+            && (s.layout.narrow.tabs.is_open()
+                || s.layout.narrow.more.is_open()
+                || s.narrow_view() != crate::narrow::CONVERSATION))
+    {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.kernel
+        .slots
+        .try_untracked(&crate::surfaces::browser::prompts::BROWSER_PROMPTS)
+        .is_some_and(|p| p.dialog_target.is_some() || p.auth_target.is_some())
+    {
+        return true;
+    }
+    false
+}
+
 fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
-    let draft = crate::restore::draft_key(&s.route);
+    let draft = paste_target(s);
     tx.read_clipboard(move |s: &mut App, content, tx| {
         paste(s, content, draft, require_focused, tx);
     });
@@ -109,12 +174,11 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 
 /// Whether the composer targeted by `draft` is still mounted and eligible to receive an async paste.
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
-    s.has_composer()
-        && !s.settings_open()
-        && !crate::location_missing::replaces_composer(s)
-        && !crate::plugin_host::services::ui::any_dialog_open(s)
-        && crate::restore::draft_key(&s.route) == *draft
+    s.composer_mounted()
+        && !modal_or_narrow_blocks_composer(s)
         && (!require_focused || s.composer.focused)
+        && !s.other_editor_active()
+        && paste_target(s) == *draft
 }
 
 /// The composer's own paste: files and media attach, text lands at the caret.
@@ -278,15 +342,17 @@ impl App {
             || self.search.focused
             || crate::plugin_host::field_focused(self)
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+            || self.kernel.slots.get(&crate::tabs::sections::SECTIONS).naming.editing().is_some()
+            || self.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
+            || crate::files::split::ready_module(self).is_some_and(|m| (m.find_focused)(self))
     }
 
     /// An explicit mic click and the original editor's pending words only need
     /// the composer to be visible. Focus flags may still describe the previous frame.
     pub(crate) fn composer_uncovered(&self) -> bool {
         let menus = self.kernel.slots.get(&crate::session_menu::MENUS);
-        self.has_composer()
-            && !crate::location_missing::replaces_composer(self)
-            && !self.settings_open()
+        self.composer_mounted()
+            && !modal_or_narrow_blocks_composer(self)
             && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::fork::FORK).is_open()
@@ -302,7 +368,7 @@ impl App {
             && self.kernel.slots.get(&crate::mcp::MCP).open.is_none()
             && !self.plugins.dialog_open()
             && !self.timeline_fx.diagram.is_open()
-            && !self.kernel.slots.get(&crate::files::FILES).has_fullscreen_video()
+            && !crate::files::split::ready_module(self).is_some_and(|m| (m.has_fullscreen_video)(self))
             && !crate::deep_links::asking(self)
             && !self.question_shown()
             && !self.dock_shown()
@@ -311,7 +377,7 @@ impl App {
     /// Whether the active route renders the composer instead of a server/session cover panel or
     /// subagent status bar.
     pub(crate) fn composer_mounted(&self) -> bool {
-        if !self.has_composer() {
+        if !self.has_composer() || crate::location_missing::replaces_composer(self) {
             return false;
         }
         match &*self.route {

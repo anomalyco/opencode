@@ -4,7 +4,15 @@
 //! - `plugins/types/ui.d.ts` and `plugins/types/plugin.d.ts` (path-mapped module stubs)
 //! - `plugins/tsconfig.json` (`allowJs` editor configuration)
 
-use super::model::{Contract, HALVES, Member, MemberKind, TypeDef, TypeKind, context_type};
+mod extras;
+
+use self::extras::{
+    emit_builtin_icons, emit_menu_item_spec, emit_slot_props_map, emit_slot_spec,
+    pascal_first, ts_contribution_line, ts_member_override, ts_record_field_override,
+    ts_record_generics, write_ui_namespace,
+};
+pub use self::extras::{plugin_stub, tsconfig, ui_stub};
+use super::model::{Contract, Gate, HALVES, Member, MemberKind, TypeDef, TypeKind, context_type};
 use super::sig::{self, parse_sig, split_top, unwrap_parens};
 use super::{GENERATED, Out};
 
@@ -50,12 +58,30 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     for t in &c.types {
         match t.kind {
             TypeKind::Alias => {
-                jsdoc(&mut o, 0, &t.doc, None, None);
-                o.line(&format!("type {} = {};", t.name, sig::ts_type(t.ty.as_deref().unwrap_or("any"))));
+                if t.name == "IconName" {
+                    emit_builtin_icons(&mut o);
+                    jsdoc(&mut o, 0, &t.doc, None, None);
+                    o.line("type IconName = BuiltinIconName | `file:${string}` | `${string}:${string}` | (string & {});");
+                } else {
+                    jsdoc(&mut o, 0, &t.doc, None, None);
+                    o.line(&format!("type {} = {};", t.name, sig::ts_type(t.ty.as_deref().unwrap_or("any"))));
+                }
                 o.blank();
             }
-            TypeKind::Record => record(&mut o, c, t),
-            TypeKind::Object => object(&mut o, &t.name, t.generics.as_deref(), &t.doc, &t.members)?,
+            TypeKind::Record => {
+                if t.name == "MenuItemSpec" {
+                    emit_menu_item_spec(&mut o, c, t);
+                } else if t.name == "SlotSpec" {
+                    emit_slot_props_map(&mut o, c);
+                    emit_slot_spec(&mut o, c, t);
+                } else {
+                    record(&mut o, c, t);
+                }
+            }
+            TypeKind::Object => {
+                let generics = if t.name == "Live" { Some("T = any") } else { t.generics.as_deref() };
+                object(&mut o, &t.name, generics, &t.doc, Gate::default(), &t.members)?;
+            }
             TypeKind::Tokens | TypeKind::Opaque => {}
         }
     }
@@ -64,7 +90,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     for s in &c.services {
         let halves_note = if s.halves.len() == 2 { "Both halves".to_owned() } else { format!("The {} half only", s.halves.join(", ")) };
         let service_doc = format!("{} {halves_note}: `ctx.GetService(\"{}\")`.", s.doc, s.name);
-        object(&mut o, &s.type_name(), None, &service_doc, &s.members)?;
+        object(&mut o, &s.type_name(), None, &service_doc, s.gate(), &s.members)?;
     }
 
     o.section("Plugin contexts");
@@ -85,7 +111,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
         }
     }
     for m in &c.ui_extras {
-        member(&mut o, m, false)?;
+        member(&mut o, "UiLibrary", m, false)?;
     }
     jsdoc(&mut o, 1, "JSX element factory (`__rune_jsx`): creates a UI node or invokes a function component.", None, None);
     o.line("    h: typeof __rune_jsx;");
@@ -97,7 +123,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     jsdoc(&mut o, 0, "`require(\"@opencode/plugin\")`: defines a plugin's halves.", None, None);
     o.line("interface PluginLibrary {");
     for m in &c.plugin_module {
-        member(&mut o, m, false)?;
+        member(&mut o, "PluginLibrary", m, false)?;
     }
     o.line("}");
     o.blank();
@@ -121,7 +147,7 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
                     o.line("    readonly signal: AbortSignal;");
                 }
                 for m in &g.members {
-                    member(&mut o, m, false)?;
+                    member(&mut o, &lib_name, m, false)?;
                 }
                 o.line("}");
                 o.blank();
@@ -286,28 +312,27 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
 fn record(o: &mut Out, c: &Contract, t: &TypeDef) {
     let official = t.official.as_ref().map(|n| format!(" Desktop's plugin API calls it `{n}`.")).unwrap_or_default();
     jsdoc(o, 0, &format!("{}{official}", t.doc), None, None);
-    o.line(&format!("interface {} {{", t.name));
+    let type_params = ts_record_generics(&t.name);
+    o.line(&format!("interface {}{type_params} {{", t.name));
     for f in c.fields_of(t) {
         jsdoc(o, 1, &f.doc, f.since.as_deref(), f.deprecated.as_deref());
         let (inner, opt) = sig::strip_optional(&f.ty);
         let q = if opt { "?" } else { "" };
-        let ty = if t.name == "ServerSourceSpec" && f.name == "connect" {
-            "(id: string) => boolean | Promise<boolean>".to_owned()
-        } else {
-            sig::ts_type(inner)
-        };
+        let ty = ts_record_field_override(&t.name, &f.name)
+            .map(str::to_owned)
+            .unwrap_or_else(|| sig::ts_type(inner));
         o.line(&format!("    {}{q}: {ty};", f.name));
     }
     o.line("}");
     o.blank();
 }
 
-fn object(o: &mut Out, name: &str, generics: Option<&str>, docs: &str, members: &[Member]) -> Result<(), String> {
+fn object(o: &mut Out, name: &str, generics: Option<&str>, docs: &str, gate: Gate<'_>, members: &[Member]) -> Result<(), String> {
     let type_params = sig::ts_generics(generics, false);
-    jsdoc(o, 0, docs, None, None);
+    jsdoc_gated(o, 0, docs, None, None, gate);
     o.line(&format!("interface {name}{type_params} {{"));
     for m in members {
-        member(o, m, false)?;
+        member(o, name, m, false)?;
     }
     o.line("}");
     o.blank();
@@ -323,16 +348,16 @@ fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
     jsdoc(o, 0, &format!("Lazy host services available in the {half} half (`const {{ Server, I18n }} = ctx.services`).{note}"), None, None);
     o.line(&format!("interface {services_type} {{"));
     for s in c.services_for(half) {
-        jsdoc(o, 1, &s.doc, s.since.as_deref(), None);
+        jsdoc_gated(o, 1, &s.doc, s.since.as_deref(), None, s.gate());
         o.line(&format!("    readonly {}: {};", s.name, s.type_name()));
     }
     o.line("}");
     o.blank();
     let members: Vec<&Member> = c.context.members.iter().filter(|m| m.halves.is_empty() || m.halves.iter().any(|h| h == half)).collect();
     jsdoc(o, 0, &format!("{} The {half} half's: see `plugin.define{}`.", c.context.doc, if half == "app" { "App" } else { "Window" }), None, None);
-    o.line(&format!("interface {name} {{"));
+    o.line(&format!("interface {name}<TOptions = Record<string, unknown>> {{"));
     for m in members {
-        member(o, m, m.name == "CreateSignal")?;
+        member(o, "context", m, m.name == "CreateSignal")?;
     }
     jsdoc(o, 1, &format!("Lazy host services map: destructure services (`const {{ Server, I18n }} = ctx.services`) without eagerly initializing unused ones.{note}"), None, None);
     o.line(&format!("    readonly services: {services_type};"));
@@ -341,8 +366,8 @@ fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
         o.line(&format!("    GetService(name: \"{}\"): {};", s.name, s.type_name()));
     }
     for k in c.contributions_for(half) {
-        jsdoc(o, 1, &k.doc, k.since.as_deref(), None);
-        o.line(&format!("    {}(spec: {}): {};", k.method, k.spec, k.returns()));
+        jsdoc_gated(o, 1, &k.doc, k.since.as_deref(), None, k.gate());
+        o.line(&format!("    {}", ts_contribution_line(&k.method, &k.spec, k.returns())));
     }
     for e in c.events.iter().filter(|e| e.halves.iter().any(|h| h == half)) {
         jsdoc(o, 1, &e.doc, None, None);
@@ -353,9 +378,13 @@ fn context(o: &mut Out, c: &Contract, half: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn member(o: &mut Out, m: &Member, default_any_pack: bool) -> Result<(), String> {
+fn member(o: &mut Out, owner: &str, m: &Member, default_any_pack: bool) -> Result<(), String> {
     let docs = if m.yields { format!("{} Async: returns a Promise (call with `await` from an async handler, task or signal callback).", m.doc) } else { m.doc.clone() };
-    jsdoc(o, 1, &docs, m.since.as_deref(), m.deprecated.as_deref());
+    jsdoc_gated(o, 1, &docs, m.since.as_deref(), m.deprecated.as_deref(), m.gate());
+    if let Some(custom) = ts_member_override(owner, &m.name) {
+        o.line(&format!("    {custom}"));
+        return Ok(());
+    }
     let type_params = sig::ts_generics(m.generics.as_deref(), default_any_pack);
     let line = match m.kind {
         MemberKind::Field => {
@@ -375,11 +404,15 @@ fn member(o: &mut Out, m: &Member, default_any_pack: bool) -> Result<(), String>
     Ok(())
 }
 
-fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated: Option<&str>) {
+pub(super) fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated: Option<&str>) {
+    jsdoc_gated(o, indent, text, since, deprecated, Gate::default());
+}
+
+fn jsdoc_gated(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated: Option<&str>, gate: Gate<'_>) {
     let pad = "    ".repeat(indent);
     let safe = text.replace("*/", "*\\/");
     let lines: Vec<&str> = safe.lines().collect();
-    if lines.len() <= 1 && since.is_none() && deprecated.is_none() {
+    if lines.len() <= 1 && since.is_none() && deprecated.is_none() && gate.is_empty() {
         let body = lines.first().copied().unwrap_or("");
         o.line(&format!("{pad}/** {body} */"));
         return;
@@ -388,6 +421,18 @@ fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated
     for l in lines {
         o.line(&format!("{pad} * {l}"));
     }
+    if let Some(cap) = gate.capability {
+        o.line(&format!("{pad} * @capability {cap}"));
+    }
+    if let Some(tier) = gate.tier {
+        o.line(&format!("{pad} * @tier {tier}"));
+    }
+    if !gate.channels.is_empty() {
+        o.line(&format!("{pad} * @channel {}", gate.channels.join(", ")));
+    }
+    if !gate.platforms.is_empty() {
+        o.line(&format!("{pad} * @platform {}", gate.platforms.join(", ")));
+    }
     if let Some(v) = since {
         o.line(&format!("{pad} * @since {v}"));
     }
@@ -395,88 +440,4 @@ fn jsdoc(o: &mut Out, indent: usize, text: &str, since: Option<&str>, deprecated
         o.line(&format!("{pad} * @deprecated {}", reason.replace("*/", "*\\/")));
     }
     o.line(&format!("{pad} */"));
-}
-
-fn pascal_first(s: &str) -> String {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) => c.to_ascii_uppercase().to_string() + chars.as_str(),
-        None => String::new(),
-    }
-}
-
-fn write_ui_namespace(o: &mut Out, c: &Contract, indent: usize, declare_kw: bool) {
-    let pad = "    ".repeat(indent);
-    let inner = "    ".repeat(indent + 1);
-    let prefix = if declare_kw { "declare " } else { "" };
-    o.line(&format!("{pad}{prefix}namespace ui {{"));
-    o.line(&format!("{inner}type Token = SemanticToken;"));
-    o.line(&format!("{inner}type Color = SemanticToken | HexColor;"));
-    for name in c.types.iter().map(|t| &t.name).chain(c.enums.iter().map(|e| &e.name)) {
-        if let Some(short) = name.strip_prefix("Ui").filter(|s| !s.is_empty()) {
-            o.line(&format!("{inner}type {short} = {name};"));
-        }
-    }
-    o.line(&format!("{pad}}}"));
-}
-
-/// `plugins/types/ui.d.ts`: re-exports the `Ui*` types without their prefix (`ui.Node`).
-pub fn ui_stub(c: &Contract) -> String {
-    let mut o = stub_head("@opencode/ui");
-    write_ui_namespace(&mut o, c, 0, true);
-    o.blank();
-    o.line("declare const ui: UiLibrary;");
-    o.line("export = ui;");
-    o.finish()
-}
-
-/// `plugins/types/plugin.d.ts`.
-pub fn plugin_stub() -> String {
-    let mut o = stub_head("@opencode/plugin");
-    o.line("declare const plugin: PluginLibrary;");
-    o.line("export = plugin;");
-    o.finish()
-}
-
-fn stub_head(module: &str) -> Out {
-    let mut o = Out::default();
-    o.line(&format!("// {GENERATED}"));
-    o.line(&format!("// The host provides `{module}`; this file gives TypeScript and VS Code its types."));
-    o.line("// Contract types are ambient globals (see ../opencode.d.ts).");
-    o.blank();
-    o
-}
-
-/// `plugins/tsconfig.json`: VS Code / `tsc` configuration for authoring JavaScript plugins.
-pub fn tsconfig() -> String {
-    r#"{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "Preserve",
-    "moduleResolution": "Bundler",
-    "jsx": "react",
-    "jsxFactory": "__rune_jsx",
-    "jsxFragmentFactory": "__rune_frag",
-    "allowJs": true,
-    "checkJs": false,
-    "noEmit": true,
-    "strict": false,
-    "lib": ["ES2022"],
-    "types": []
-  },
-  "include": [
-    "opencode.d.ts",
-    "types/**/*.d.ts",
-    "*/*.js",
-    "*/*/*.js",
-    "*/*.jsx",
-    "*/*/*.jsx",
-    "*/*.ts",
-    "*/*/*.ts",
-    "*/*.tsx",
-    "*/*/*.tsx"
-  ]
-}
-"#
-    .to_owned()
 }

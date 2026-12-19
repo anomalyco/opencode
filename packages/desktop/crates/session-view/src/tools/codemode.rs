@@ -9,6 +9,7 @@
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
 use opencode_kit::model::ToolStatus;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
@@ -27,66 +28,6 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
     .lh(11.0)
     .features("\"tnum\", \"lnum\"");
 
-/// Optical `(dx, dy)` shift in points centering `label`'s rendered glyph ink inside its laid-out
-/// text box at the active display scale (matching `opencode_ui::keycap::optical_offset`), so
-/// `×N` mono glyphs (`×` flush-left, digit right side-bearing) sit dead-center inside the pill.
-fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
-    let (w, h) = rune::text::measure(label, &[], style, None);
-    let scale = crate::scroller::device_scale().max(1.0);
-    let f = scale / 8.0;
-    let optical_size = match style.optical_size {
-        rune::OpticalSize::Auto => rune::OpticalSize::Fixed(style.size),
-        other => other,
-    };
-    let at_scale = TextStyle {
-        size: style.size * f,
-        line_height: style.line_height * f,
-        tracking: style.tracking * f,
-        optical_size,
-        ..style
-    };
-    let Some([cx, cy]) = rune::text::ink(label, at_scale)
-        .map(|coarse| coarse.centre().map(|v| v / f))
-        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))
-    else {
-        return (0.0, 0.0);
-    };
-    let snap = |v: f32| (v * scale).round() / scale;
-    (snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy))
-}
-
-type BadgeOffsetCache = (
-    u64,
-    rustc_hash::FxHashMap<(u64, u32, &'static str), (f32, f32)>,
-);
-
-fn cached_badge_offset(n: u64, label: &str) -> (f32, f32) {
-    thread_local! {
-        static OFFSETS: std::cell::RefCell<BadgeOffsetCache> =
-            std::cell::RefCell::new((0, rustc_hash::FxHashMap::default()));
-    }
-    let epoch = rune::text::font_epoch();
-    let key = (
-        n,
-        crate::scroller::device_scale().max(1.0).to_bits(),
-        opencode_i18n::locale().id(),
-    );
-    OFFSETS.with_borrow_mut(|(cached_epoch, map)| {
-        if *cached_epoch != epoch {
-            map.clear();
-            *cached_epoch = epoch;
-        } else if let Some(&off) = map.get(&key) {
-            return off;
-        }
-        if map.len() >= 64 {
-            map.clear();
-        }
-        let off = badge_optical_offset(label, BADGE_FONT);
-        map.insert(key, off);
-        off
-    })
-}
-
 /// The repeat badge and its 6 pt gap, when present.
 pub(super) fn repeat_width(count: Option<u64>) -> f32 {
     count.filter(|&n| n > 1).map_or(0.0, |n| {
@@ -100,7 +41,7 @@ pub(super) fn repeat_width(count: Option<u64>) -> f32 {
 pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
     let n = count.filter(|&n| n > 1)?;
     let label = opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string());
-    let (dx, dy) = cached_badge_offset(n, &label);
+    let (dx, dy) = opencode_ui::keycap::badge_optical_offset(&label, BADGE_FONT);
     Some(
         micro_badge(
             p,
@@ -120,7 +61,7 @@ pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
 
 /// Collapsed activity summary server chip: borderless whisper-tint `20 pt` pill in proportional
 /// `13/20` `UI` font (keeping `g/p/y` descenders clear across fractional scales, matching
-/// `pickers/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
+/// `opencode-pickers/src/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
     micro_badge(
         p,
@@ -250,7 +191,7 @@ fn script_summary_from(
 /// evaluated directly from [`opencode_kit::model::ToolSummary`] without materializing `input`.
 /// Returns `None` when there are no args (never expands), `Some(INFINITY)` when args always
 /// expand (> 3 entries or long/multiline/nested values), or the exact overflow threshold.
-fn mcp_min_width(
+pub(crate) fn mcp_min_width(
     sum: &opencode_kit::model::ToolSummary,
     tool_name: &str,
     repeat: Option<u64>,
@@ -596,8 +537,7 @@ fn codemode_search_row_wrap(
     if let Some(b) = repeat {
         left = left.child(b);
     }
-    let mut r = row()
-        .key(format!("tool-{id}"))
+    let mut r = with_prefixed_key("tool-", id, |k| row().key(k))
         .w_full()
         .min_h(28.0)
         .gap(6.0)

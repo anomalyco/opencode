@@ -8,15 +8,18 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 getrandom = "0.4"
+memchr = "2"
 net-trust = { path = "../net-trust" }
 rune-core.workspace = true
 rune-text.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
+twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
 serde = { version = "1", features = ["derive", "rc"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 polling.workspace = true
+rune-deflate = { workspace = true, features = ["std"] }
 socket2 = "0.6"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
 ureq.workspace = true
@@ -26,10 +29,10 @@ zstd = { version = "0.13", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
-# In a browser the connection is the page's own: credentials-omitted fetch for requests
+# In a browser the connection is the page's own: same-origin-credentials fetch for requests
 # (ureq-web) and a streamed fetch for the event stream.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+rune-deflate = { workspace = true, default-features = false }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
 ureq-web = { path = "../ureq-web" }

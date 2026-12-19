@@ -58,6 +58,7 @@ pub(crate) fn docked_flight(s: &App) -> bool {
         || !s.shows_sidebar()
         || s.switching_layout()
         || *s.appearance_state.reduced_motion
+        || opencode_ui::style::settled_software()
         || matches!(*s.gestures.sidebar_drag, Resize::Dragging(_))
     {
         return false;
@@ -113,7 +114,7 @@ pub(super) fn width(s: &App, node: El, w: f32, open: bool) -> El {
         };
     }
 
-    let node = node.live_width(lv.aside_w.smooth_with(SIDEBAR_SPRING).rest_within(0.01));
+    let node = node.live_width(lv.aside_w.smooth_with(SIDEBAR_SPRING).rest_within(0.25));
     let to = Pose::new(w, open);
     if let Phase::Arming = lv.dock.phase.get() {
         Pose::new(w, !open).snap(lv);

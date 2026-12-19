@@ -65,7 +65,7 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
 
 fn menu_button_inner<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     let pressed = anchor.clone();
-    menu_button_drag::<S>(el, pressed).on_press(move |s: &mut S, tx: &mut Tx| {
+    menu_button_drag::<S>(el.has_popup(rune::HasPopup::Menu), pressed).on_press(move |s: &mut S, tx: &mut Tx| {
         if !tx.by_keys() && s.popup().open_at(&anchor) {
             super::dismiss(s, tx);
         } else {

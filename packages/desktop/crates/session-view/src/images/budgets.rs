@@ -1,6 +1,7 @@
 //! Prefetch helpers and `MediaStore` lifecycle / budget-trimming entrypoints.
 
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 
 use opencode_kit::model::{Attachment, Message};
 use rune::ImageCache;
@@ -112,11 +113,11 @@ impl MediaStore {
 
     /// Dehydrates departing-tab pixels and trims `MdStore` on tab switch while pinning `pinned` +
     /// incoming tab entries.
-    pub fn trim_on_tab_switch(
+    pub fn trim_on_tab_switch<S1: BuildHasher, S2: BuildHasher>(
         &self,
         pinned: &[Attachment],
-        ref_hashes: Option<&HashSet<String>>,
-        inline_keys: Option<&HashSet<(usize, usize)>>,
+        ref_hashes: Option<&HashSet<String, S1>>,
+        inline_keys: Option<&HashSet<(usize, usize), S2>>,
     ) {
         let viewing = self.viewing_pin();
         let pin = viewing.set(pinned, ref_hashes, inline_keys);
@@ -124,7 +125,7 @@ impl MediaStore {
     }
 
     /// Quiet 5-minute maintenance: trim cold pixels, off-tab refs and native offscreen Markdown sources.
-    pub fn trim_maintenance(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>) {
+    pub fn trim_maintenance<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>) {
         self.slot.trim_maintenance(&self.media, self.viewing_pin(), pinned, active_ref_hashes);
     }
 
@@ -135,7 +136,7 @@ impl MediaStore {
     /// (`RefSlot::Decoded -> Held`), retains compressed `ref_bytes` only for the active session
     /// up to `1 MiB`, and releases evicted buffers synchronously.
     #[cfg(target_arch = "wasm32")]
-    pub fn rest_hidden(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>, keep_active_bytes: bool) {
+    pub fn rest_hidden<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>, keep_active_bytes: bool) {
         self.slot.rest_hidden(&self.media, self.viewing_pin(), pinned, active_ref_hashes, keep_active_bytes);
     }
 

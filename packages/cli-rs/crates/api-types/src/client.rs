@@ -819,11 +819,17 @@ pub fn experimental_generate_transcription(
     call.object();
     call.field("model", &input.model);
     call.field("audio", &input.audio);
+    if let Some(value) = &input.images {
+        call.field("images", value);
+    }
     if let Some(value) = &input.language {
         call.field("language", value);
     }
     if let Some(value) = &input.prompt {
         call.field("prompt", value);
+    }
+    if let Some(value) = &input.timestamps {
+        call.field("timestamps", value);
     }
     call
 }
@@ -2058,6 +2064,9 @@ pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<Experimen
 pub fn experimental_job_cancel(input: &ExperimentalJobCancelInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401]);
     call.path = format!("/api/experimental/job/{}/cancel", call.param(&input.id));
+    if let Some(value) = &input.quiet {
+        call.query("quiet", value);
+    }
     call
 }
 
@@ -3013,8 +3022,10 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(experimental_generate_transcription(&ExperimentalGenerateTranscriptionInput {
                 model: field(input, "model")?,
                 audio: field(input, "audio")?,
+                images: field(input, "images")?,
                 language: field(input, "language")?,
                 prompt: field(input, "prompt")?,
+                timestamps: field(input, "timestamps")?,
             })
             .cast())
         })()),
@@ -3643,9 +3654,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "experimental.job.cancel" => {
-            Some((|| Ok(experimental_job_cancel(&ExperimentalJobCancelInput { id: field(input, "id")? }).cast()))())
-        }
+        "experimental.job.cancel" => Some((|| {
+            Ok(experimental_job_cancel(&ExperimentalJobCancelInput {
+                id: field(input, "id")?,
+                quiet: field(input, "quiet")?,
+            })
+            .cast())
+        })()),
         "experimental.machine.list" => Some((|| Ok(experimental_machine_list().cast()))()),
         "experimental.machine.add" => Some((|| {
             Ok(experimental_machine_add(&ExperimentalMachineAddInput {

@@ -41,6 +41,7 @@ impl Anchor {
 
 /// Pipeline state owned by an open Find session; dropped structurally when Find closes.
 pub struct OpenFind {
+    pub source_id: u64,
     pub session: String,
     pub active: usize,
     /// The open session's transcript as last checked, and its shape.
@@ -57,8 +58,9 @@ pub struct OpenFind {
 }
 
 impl OpenFind {
-    pub(crate) fn new(session: String) -> Self {
+    pub(crate) fn new(source_id: u64, session: String) -> Self {
         Self {
+            source_id,
             session,
             active: 0,
             checked: None,
@@ -90,7 +92,7 @@ pub enum State {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event<'a> {
     /// `open`: Find opens on `session`, or focuses and selects its query when it is open.
-    Open { session: &'a str },
+    Open { source_id: u64, session: &'a str },
     Close,
     /// `query.changed`: typed/refined query (`empty` clears without scrolling).
     QueryChanged { empty: bool },
@@ -101,7 +103,7 @@ pub enum Event<'a> {
     /// Explicitly commits match `index` from the match preview UI (`defer` waits for reindex).
     JumpTo { index: usize, count: usize, defer: bool },
     /// `session.changed`: another session's timeline shows; Find stays open on its matches.
-    SessionChanged { session: &'a str },
+    SessionChanged { source_id: u64, session: &'a str },
     /// `matches.synced`: the matches changed; `kept` is where the lit one is among them now.
     MatchesSynced { kept: Option<usize> },
     StartProbe { preselect: usize },
@@ -114,8 +116,16 @@ pub enum Event<'a> {
     Left,
 }
 
-/// Superseded match results to drop off-thread via [`crate::retire`].
-pub struct RetiredAnswer(#[allow(dead_code)] Answer);
+#[allow(dead_code)]
+struct RetiredPipeline {
+    copying: Copying,
+    source: Option<Arc<Source>>,
+    index: Option<Arc<Index>>,
+    answer: Answer,
+}
+
+/// Superseded session pipeline data to drop off-thread via [`crate::retire`].
+pub struct RetiredAnswer(#[allow(dead_code)] Box<RetiredPipeline>);
 
 pub enum Effect {
     FocusInput,
@@ -126,7 +136,7 @@ pub enum Effect {
     RequestPoll,
     /// Cancel workers, clear input, and drop the closed pipeline off-thread.
     Release(Box<OpenFind>),
-    /// Drop superseded session match results off-thread.
+    /// Drop superseded session pipeline data off-thread.
     RetireAnswer(RetiredAnswer),
     /// Run a timer wake/cancel effect emitted by the match preview state machine.
     Preview(PreviewEffect),
@@ -145,16 +155,50 @@ fn push_preview(open: &mut OpenFind, event: PreviewEvent, effects: &mut Effects<
     }
 }
 
+fn reset_for_session(open: &mut OpenFind, source_id: u64, next: &str, effects: &mut Effects<Effect>) {
+    if (open.source_id, open.session.as_str()) == (source_id, next) {
+        return;
+    }
+    open.source_id = source_id;
+    next.clone_into(&mut open.session);
+    open.active = 0;
+    open.checked = None;
+    open.anchor = Anchor::Settled;
+    open.indexing = Indexing::Idle;
+    open.matching = Matching::Idle;
+    push_preview(open, PreviewEvent::Close, effects);
+    let copying = std::mem::take(&mut open.copying);
+    let source = std::mem::take(&mut open.source);
+    let index = std::mem::take(&mut open.index);
+    let answer = std::mem::take(&mut open.answer);
+    if !matches!(copying, Copying::Idle)
+        || source.is_some()
+        || index.is_some()
+        || !matches!(answer, Answer::None)
+    {
+        effects.push(Effect::RetireAnswer(RetiredAnswer(Box::new(RetiredPipeline {
+            copying,
+            source,
+            index,
+            answer,
+        }))));
+    }
+}
+
 /// `transitionTimelineSearch`.
 pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
     match (&mut *state, event) {
-        (State::Closed, Event::Open { session }) => {
-            *state = State::Open(Box::new(OpenFind::new(session.to_owned())));
+        (State::Closed, Event::Open { source_id, session }) => {
+            *state = State::Open(Box::new(OpenFind::new(source_id, session.to_owned())));
             Effects::one(Effect::FocusInput)
         }
         (State::Closed, _) => Effects::none(),
-        // Already open: focus and select its query again.
-        (State::Open(_), Event::Open { .. }) => Effects::one(Effect::FocusInput),
+        // Already open: focus and select its query again, dropping stale state if the session changed.
+        (State::Open(open), Event::Open { source_id, session }) => {
+            let mut effects = Effects::one(Effect::FocusInput);
+            reset_for_session(open, source_id, session, &mut effects);
+            effects
+        }
         (State::Open(_), Event::Close) => {
             let State::Open(mut open) = std::mem::replace(state, State::Closed) else { unreachable!() };
             let mut effects = Effects::none();
@@ -225,21 +269,9 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             }
             effects
         }
-        (State::Open(open), Event::SessionChanged { session: next }) => {
+        (State::Open(open), Event::SessionChanged { source_id, session: next }) => {
             let mut effects = Effects::none();
-            if open.session != next {
-                next.clone_into(&mut open.session);
-                open.active = 0;
-                open.checked = None;
-                open.copying = Copying::Idle;
-                open.anchor = Anchor::Settled;
-                open.matching = Matching::Idle;
-                push_preview(open, PreviewEvent::Close, &mut effects);
-                let old = std::mem::take(&mut open.answer);
-                if !matches!(old, Answer::None) {
-                    effects.push(Effect::RetireAnswer(RetiredAnswer(old)));
-                }
-            }
+            reset_for_session(open, source_id, next, &mut effects);
             effects
         }
         // The lit match keeps its place by identity, so a list that shrinks and grows again

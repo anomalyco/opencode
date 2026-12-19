@@ -15,7 +15,7 @@ use rune::{AnimExt as _, Spring, Tx};
 use crate::App;
 use crate::archive_trail::TabWas;
 use crate::pickers::PickerHost as _;
-use crate::tabs::{ClosedGroup, ClosedTab, Tab};
+use crate::tabs::{ClosedTab, Tab};
 
 #[derive(Clone)]
 struct PendingClose {
@@ -60,13 +60,8 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
     if closing_uid(s, uid) {
         return;
     }
-    let was_coming = {
-        let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
-        let before = pending.coming.len();
-        pending.coming.retain(|u| u != uid);
-        pending.coming.len() < before
-    };
-    if was_coming {
+    if s.kernel.slots.untracked(&STRIP_MOTION).coming.iter().any(|u| u == uid) {
+        s.kernel.slots.get_mut(&STRIP_MOTION).coming.retain(|u| u != uid);
         s.close_tab(uid, tx);
         return;
     }
@@ -75,7 +70,7 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
             Some(next) => s.select_tab(&next, tx),
             None => {
                 s.close_picker(false);
-                s.go_home(tx);
+                s.open_home(tx);
                 tx.blur();
             }
         }
@@ -154,9 +149,6 @@ pub(crate) fn restore(s: &mut App, server: &ServerKey, id: &str, was: TabWas, tx
         }
         return;
     }
-    if was == TabWas::Shown && s.tab_layout() == crate::layout_state::TabLayout::Inbox {
-        return open_page(s, server, id, tx);
-    }
     match s.put_back_closed(server, id) {
         Some(uid) => {
             if s.animate_sidebar_tabs() {
@@ -216,10 +208,36 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let Pending { close, coming, .. } = std::mem::take(s.kernel.slots.get_mut(&STRIP_MOTION));
-    let mut moved = coming.iter().any(|uid| !close.iter().any(|c| c.uid == *uid));
-    let mut settled = false;
-    let mut saw_archive_close = false;
-    let mut saw_user_close = false;
+    let drain = apply_pending_closes(s, close, &coming, tx);
+    if drain.moved && !drain.settled {
+        if *s.appearance_state.reduced_motion {
+            tx.instant();
+        } else {
+            tx.animated();
+            if coming.is_empty() && drain.saw_archive_close && !drain.saw_user_close {
+                tx.motion_curve(rune::tok::motion::GLIDE.delay(FADE_FIRST));
+            } else {
+                tx.motion_curve(TAB_GLIDE);
+            }
+        }
+    }
+    true
+}
+
+struct CloseDrain {
+    moved: bool,
+    settled: bool,
+    saw_archive_close: bool,
+    saw_user_close: bool,
+}
+
+fn apply_pending_closes(s: &mut App, close: Vec<PendingClose>, coming: &[String], tx: &mut Tx) -> CloseDrain {
+    let mut drain = CloseDrain {
+        moved: coming.iter().any(|uid| !close.iter().any(|c| c.uid == *uid)),
+        settled: false,
+        saw_archive_close: false,
+        saw_user_close: false,
+    };
     // Tabs behind the page first, so a shown one's successor is none of them.
     let current = s.current_tab();
     let (shown, behind): (Vec<PendingClose>, Vec<PendingClose>) =
@@ -235,32 +253,39 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
             if kept {
                 continue;
             }
-            saw_archive_close = true;
+            drain.saw_archive_close = true;
         } else {
             // Re-focused meanwhile during the 50 ms settle window: keep the tab open.
             if was_shown {
                 continue;
             }
-            saw_user_close = true;
+            drain.saw_user_close = true;
         }
         // Shown again meanwhile, it closes as a tab does: its page changes and lands at once.
-        settled |= was_shown;
-        moved |= !was_shown && !coming.contains(&entry.uid);
+        drain.settled |= was_shown;
+        drain.moved |= !was_shown && !coming.contains(&entry.uid);
         s.close_tab(&entry.uid, tx);
     }
-    if moved && !settled {
-        if *s.appearance_state.reduced_motion {
-            tx.instant();
+    drain
+}
+
+/// Synchronously finishes any tab closes waiting out the 50 ms page-settle window before
+/// persisting restore state on close or quit, so an immediate exit does not resurrect them.
+pub(crate) fn flush_pending_closes(s: &mut App) {
+    if s.kernel.slots.try_untracked(&STRIP_MOTION).is_none_or(|p| p.close.is_empty()) {
+        return;
+    }
+    let _ = s.show_draft();
+    let close = std::mem::take(&mut s.kernel.slots.get_mut(&STRIP_MOTION).close);
+    let mut tx = Tx::default();
+    let drain = apply_pending_closes(s, close, &[], &mut tx);
+    if (drain.saw_archive_close || drain.saw_user_close) && s.tabs.is_empty() {
+        if !s.settings_open() && *s.route != crate::Route::Automations {
+            s.open_home(&mut tx);
         } else {
-            tx.animated();
-            if coming.is_empty() && saw_archive_close && !saw_user_close {
-                tx.motion_curve(rune::tok::motion::GLIDE.delay(FADE_FIRST));
-            } else {
-                tx.motion_curve(TAB_GLIDE);
-            }
+            *s.gestures.home_open = true;
         }
     }
-    true
 }
 
 impl App {
@@ -289,75 +314,24 @@ impl App {
         }
     }
 
-    /// Captures a tab's active sidebar section or manual tab group before it closes, matching
-    /// `App::nav_surface` precedence (`TabGroups` over `Sections`).
-    pub(crate) fn closed_tab_group(&self, tab: &Tab) -> Option<ClosedGroup> {
-        use crate::tabs::actions::NavSurface;
-        match self.nav_surface() {
-            NavSurface::TabGroups => crate::tabs::groups::closed_membership(self, tab),
-            NavSurface::Sections | NavSurface::ConsolidatedSections => {
-                crate::tabs::sections::closed_membership(self, &tab.uid())
-            }
-            _ => None,
-        }
-    }
-
-    /// Updates enabled sidebar sections / manual tab groups immediately after `tab` is removed;
-    /// allocates nothing and dirties neither slot when both experiments are off.
-    pub(crate) fn notify_tab_closed_groups(&mut self, tab: &Tab) {
-        if self.settings.sidebar_sections() {
-            crate::tabs::sections::on_tab_closed(self, tab);
-        }
-        if self.settings.tab_groups() {
-            crate::tabs::groups::on_tab_closed(self, tab);
-        }
-    }
-
-    /// Insertion index in `self.tabs` when reopening `entry` onto the active grouping surface.
+    /// Insertion index in `self.tabs` when reopening `entry`: among its section's open tabs.
     pub(crate) fn reopen_insert_index(&self, entry: &ClosedTab, append: bool) -> usize {
-        use crate::tabs::actions::NavSurface;
         if append {
             return self.tabs.len();
         }
-        match (self.nav_surface(), &entry.group) {
-            (NavSurface::TabGroups, Some(ClosedGroup::ManualGroup { id, member_index, .. })) => {
-                crate::tabs::groups::reopen_tab_index(self, id, *member_index, entry.index)
-            }
-            (
-                NavSurface::Sections | NavSurface::ConsolidatedSections,
-                Some(ClosedGroup::Section { id, member_index, .. }),
-            ) => crate::tabs::sections::reopen_tab_index(self, id, *member_index, entry.index),
-            _ => entry.index.min(self.tabs.len()),
+        match &entry.group {
+            Some(g) => crate::tabs::sections::reopen_tab_index(self, &g.id, g.member_index, entry.index),
+            None => entry.index.min(self.tabs.len()),
         }
     }
 
-    /// Restores a reopened tab's sidebar section or manual tab group membership when that grouping
-    /// surface is currently active.
-    pub(crate) fn restore_closed_tab_group(&mut self, tab: &Tab, group: Option<&ClosedGroup>, activate: bool) {
-        use crate::tabs::actions::NavSurface;
-        match (self.nav_surface(), group) {
-            (NavSurface::TabGroups, Some(ClosedGroup::ManualGroup { id, name, color, member_index })) => {
-                crate::tabs::groups::restore_closed(self, tab, id, name, color, *member_index, activate);
-            }
-            (
-                NavSurface::Sections | NavSurface::ConsolidatedSections,
-                Some(ClosedGroup::Section { id, name, member_index, collapsed }),
-            ) => {
-                crate::tabs::sections::restore_closed(self, &tab.uid(), id, name, *member_index, *collapsed, activate);
-            }
-            _ => {}
-        }
-    }
-
-    /// The tab to show when `uid` closes: the next in its group or section, else the next
-    /// shown one after it, else before it. Never one waiting to close.
+    /// The tab to show when `uid` closes: the next in its section, else the next shown one after
+    /// it, else before it. Never one waiting to close.
     pub(crate) fn next_tab_after_closing(&self, uid: &str) -> Option<String> {
         let i = self.tab_at(uid)?;
-        crate::tabs::groups::next_visible_after_closing(self, uid)
-            .or_else(|| crate::tabs::sections::next_visible_after_closing(self, uid))
-            .or_else(|| {
-                let shown = |t: &&Tab| self.tab_visible(t) && !closing(self, t);
-                self.tabs[i + 1..].iter().find(shown).or_else(|| self.tabs[..i].iter().rev().find(shown)).map(Tab::uid)
-            })
+        crate::tabs::sections::next_visible_after_closing(self, uid).or_else(|| {
+            let shown = |t: &&Tab| self.tab_visible(t) && !closing(self, t);
+            self.tabs[i + 1..].iter().find(shown).or_else(|| self.tabs[..i].iter().rev().find(shown)).map(Tab::uid)
+        })
     }
 }

@@ -1,17 +1,20 @@
 ---
 title: Recherche web dans la Console
-description: Recherche web hébergée pour OpenCode via Console.
+description: Recherche web hébergée pour OpenCode et votre propre code via Console.
 ---
 
-La Console propose une recherche web hébergée aux utilisateurs d’OpenCode connectés à leur espace de travail. Il suffit qu’un propriétaire ou un administrateur l’active pour tous les membres. Ceux-ci n’ont pas besoin d’une clé distincte pour le fournisseur de recherche.
+La Console propose une recherche web hébergée, **OpenCode Web Search**, aux utilisateurs d’OpenCode connectés et à votre propre code via [HTTP](#http-api). Les membres n’ont pas besoin d’une clé distincte pour le fournisseur de recherche.
 
-Chaque recherche réussie coûte **0,01 $**. Ce montant est déduit du solde de l’espace de travail et imputé au plafond de dépenses du membre.
+Chaque recherche réussie coûte **0,01 $**. Ce montant est déduit du solde de l’espace de travail et imputé aux plafonds de dépenses.
 
 ## Activation
 
+OpenCode Web Search est activé par défaut. Un espace de travail qui a ou a déjà eu un abonnement [Go](/console/go) démarre au contraire avec la recherche désactivée.
+
+Les propriétaires et administrateurs d’espace de travail peuvent l’activer ou la désactiver à tout moment :
+
 1. Connectez-vous à la [Console](https://opencode.ai/console) en tant que propriétaire ou administrateur d’espace de travail.
-2. Ouvrez **Integrations** et cliquez sur **Set up** sur **Hosted Web Search**.
-3. Cliquez sur **Enable**.
+2. Ouvrez **Settings › Workspace** et activez ou désactivez **OpenCode Web Search** sous **General**.
 
 Chaque membre connecte ensuite OpenCode à l’espace de travail avec `/connect`.
 
@@ -33,12 +36,142 @@ Le fournisseur de recherche hébergée interroge le web public et renvoie jusqu�
 
 Consultez le [guide de recherche web](/websearch) pour configurer les autorisations ou désactiver l’outil.
 
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` exécute une recherche depuis votre propre code, avec le même fournisseur, le même prix et les mêmes limites qu’OpenCode.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+L’API se limite à la recherche. Aucun point de terminaison ne permet de récupérer une page : téléchargez vous-même l’`url` d’un résultat si vous avez besoin de plus que les passages renvoyés.
+
+### Authentification
+
+Envoyez une [clé d’API personnelle](/console/api#personal-api-keys) ou une [clé de compte de service](/console/api#service-accounts) comme token Bearer. Les recherches sont facturées à l’espace de travail dans lequel la clé a été créée et comptent dans le [budget](/console/budgets) du membre ou du compte de service au nom duquel elle agit.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+La clé doit disposer de **Models › Request**. Les clés **Models only** ou **Full access** en disposent. Une clé **Read only** ne peut pas effectuer de recherche et renvoie `403`. Une clé **Custom** nécessite :
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### Requête
+
+Envoyez un corps JSON contenant la requête.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| Champ        | Obligatoire | Valeur                                                             |
+| ------------ | ----------- | ------------------------------------------------------------------ |
+| `query`      | Oui         | De 1 à 500 caractères, sans espace au début ni à la fin.           |
+| `providerID` | Non         | `opencode`, le seul fournisseur. Toute autre valeur renvoie `400`. |
+
+- Des champs supplémentaires, un corps de plus de 4 Ko ou une requête qui enfreint ces règles renvoient `400`.
+- Les requêtes passent par une recherche web publique : n’y mettez ni secrets ni code privé.
+
+### Réponse
+
+Une recherche réussie renvoie `200` avec jusqu’à huit résultats. La liste peut être vide.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| Champ                      | Signification                                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `providerID`               | Toujours `opencode`.                                                                                          |
+| `results[].url`            | L’URL HTTPS de la page.                                                                                       |
+| `results[].title`          | Le titre de la page. Peut être absent.                                                                        |
+| `results[].content`        | Les passages de la page qui correspondent le mieux à la requête, jusqu’à 16 000 caractères. Peut être absent. |
+| `results[].time.published` | La date de publication de la page, en millisecondes depuis l’epoch Unix. Absent si elle est inconnue.         |
+
+### Vérifier la disponibilité
+
+`GET https://opencode.ai/console/api/websearch/provider` liste le fournisseur sans lancer de recherche ni rien facturer. Il renvoie `404` lorsque la recherche web est désactivée pour l’espace de travail. Une clé **Read only** peut l’appeler.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### L’utiliser comme outil
+
+Pour doter n’importe quel modèle de la recherche web, définissez un outil de fonction classique nommé `web_search` qui accepte un paramètre `query`. Lorsque le modèle l’appelle, envoyez la requête à ce point de terminaison et renvoyez les résultats comme résultat de l’outil.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### Limites
+
+- Chaque espace de travail peut effectuer jusqu’à 5 recherches par seconde, partagées entre tous ses membres et toutes ses clés.
+- Au-delà de cette limite, ou lorsque le service est surchargé, une recherche renvoie `429` avec un en-tête `Retry-After` exprimé en secondes.
+- La Console ne relance jamais une recherche à votre place. Chaque requête que vous relancez constitue une nouvelle recherche.
+
+### Erreurs
+
+| Statut | Signification                                                                                                                                                                                                                  |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400`  | Le corps n’est pas valide. Consultez [Requête](#request).                                                                                                                                                                      |
+| `401`  | Aucun identifiant, ou une clé expirée ou révoquée.                                                                                                                                                                             |
+| `402`  | L’espace de travail ne peut pas payer la recherche. Il peut manquer de fonds ou de crédit, avoir dépassé un budget ou avoir une facture impayée. La réponse ne précise pas la cause : vérifiez la facturation dans la Console. |
+| `403`  | La clé ne dispose pas de **Models › Request**.                                                                                                                                                                                 |
+| `404`  | La recherche web est désactivée pour l’espace de travail, ou une règle de l’espace de travail ne l’autorise pas pour le membre ou le compte de service associé à la clé.                                                       |
+| `429`  | Limite de débit dépassée. Réessayez après le nombre de secondes indiqué dans l’en-tête `Retry-After`.                                                                                                                          |
+| `451`  | La recherche web n’est pas disponible dans votre région.                                                                                                                                                                       |
+| `503`  | Le fournisseur de recherche est temporairement indisponible. Réessayez plus tard, après le nombre de secondes indiqué par l’en-tête `Retry-After` s’il est présent.                                                            |
+
 ## Facturation
 
-La Console facture **0,01 $** lorsqu’une recherche renvoie un ensemble de résultats valide. Elle ne facture ni les recherches qui échouent ni celles qui sont bloquées par la limite de débit.
+La Console facture **0,01 $** lorsqu’une recherche renvoie un ensemble de résultats valide. Elle ne facture ni les recherches qui échouent ni celles qui sont bloquées par la limite de débit. En HTTP, seule une réponse `200` est facturée, et chaque nouvelle tentative que vous envoyez est facturée comme une nouvelle recherche.
 
-La recherche web apparaît séparément de l’utilisation des modèles dans **Activity › Usage**, **Activity › Overview**, l’activité des membres, les factures et les exports CSV. Les politiques de budget sur toutes les dépenses applicables incluent les frais de recherche web.
+Ouvrez **Usage › My usage** (ou **Usage** s’il apparaît seul) pour voir les frais de recherche web séparément de l’utilisation des modèles. Les budgets sur toutes les dépenses incluent la recherche web. L’[API d’export de l’utilisation](/console/api/usage-export) n’inclut que l’utilisation des modèles.
 
 ## Confidentialité
 
-La recherche web hébergée ne conserve aucune donnée. Console et son fournisseur de recherche hébergé traitent chaque requête et ses résultats sans en conserver le contenu.
+La recherche web hébergée ne conserve aucune donnée. La Console et son fournisseur de recherche hébergé traitent chaque requête et ses résultats sans en conserver le contenu.

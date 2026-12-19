@@ -29,7 +29,18 @@ static WRAP_ICON: Icon = Icon {
     body: r#"<path d="M2.5 4.5H13.5M2.5 8.5H11C12.38 8.5 13.5 9.62 13.5 11C13.5 12.38 12.38 13.5 11 13.5H8.5M10 11.75L8.25 13.5L10 15.25M2.5 12.5H6" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+fn session_matches(host: &dyn FilesHost, ws: &SessionFiles, sid: &str) -> bool {
+    crate::ops::script_binding_matches(ws, host.live_server().map(|s| s.base.as_str()), host.session_directory(sid))
+}
+
+fn host_session_matches(host: &dyn FilesHost, sid: &str) -> bool {
+    host.files_untracked().sessions.get(sid).is_some_and(|w| session_matches(host, w, sid))
+}
+
 fn toggle_file_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    if !host_session_matches(host, sid) {
+        return;
+    }
     tx.instant();
     if let Some(d) = host
         .files_mut()
@@ -42,7 +53,15 @@ fn toggle_file_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx
     }
 }
 
+/// Whether `path` shows as rendered Markdown or HTML, the previews capped at [`markdown::READ_W`].
+fn widenable(ws: &SessionFiles, path: &str, rendered: bool) -> bool {
+    rendered && (markdown::is_markdown(path) || ws.html.contains_key(path))
+}
+
 fn toggle_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    if !host_session_matches(host, sid) {
+        return;
+    }
     tx.instant();
     let wrap = host
         .files()
@@ -67,6 +86,11 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
 ) -> El {
     let Some(path) = active_path.filter(|_| !placeholder) else {
         return files_placeholder(p);
+    };
+    let ws = if session_matches(s, ws, session_id) {
+        ws
+    } else {
+        s.files_untracked().empty_session()
     };
     let doc = ws.docs.get(path);
     if let Some(d) = doc
@@ -133,6 +157,18 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
             label,
             label,
             at(markdown::toggle_rendered),
+        ));
+    }
+    if widenable(ws, path, rendered) {
+        let lbl = opencode_i18n::t!("rune.files.fullWidth");
+        actions.push(tool::<H>(
+            p,
+            "files-width-btn",
+            &markdown::FULL_WIDTH_ICON,
+            s.files().read_width == markdown::ReadWidth::Full,
+            lbl,
+            lbl,
+            |s: &mut H, tx: &mut Tx| markdown::toggle_read_width(s, tx),
         ));
     }
     if lines {
@@ -220,6 +256,11 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
     route: Route,
 ) -> El {
+    let ws = if session_matches(s, ws, session_id) {
+        ws
+    } else {
+        s.files_untracked().empty_session()
+    };
     code_area_inner(
         s,
         p,
@@ -241,6 +282,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
                     source,
                     open,
                     meta,
+                    widenable(ws, path, rendered).then_some(s.files().read_width),
                 )
             },
             find_bar: &|edit, total, active, spellcheck| {
@@ -256,7 +298,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
                 find_bar(p, edit, total, active, spellcheck, bar)
             },
             html: &|page, pose_layer, find| {
-                html::view::<H>(session_id, path, p, page, pose_layer, find.painter(p))
+                html::view::<H>(session_id, path, p, page, s.files().read_width, pose_layer, find.painter(p))
             },
             table: &|table, doc_rev, find_stamp, painter| {
                 table_view::view::<H>(
@@ -314,33 +356,41 @@ fn doc_ref<'a>(host: &'a dyn FilesHost, sid: &str, path: &str) -> &'a CodeDocSta
     files
         .sessions
         .get(sid)
+        .filter(|w| session_matches(host, w, sid))
         .and_then(|w| w.docs.get(path))
         .unwrap_or(&files.empty_doc)
 }
 
 fn doc_mut<'a>(host: &'a mut dyn FilesHost, sid: &str, path: &str) -> &'a mut CodeDocState {
+    let matched = host_session_matches(host, sid);
     let FilesPane {
         sessions,
         empty_doc,
         ..
     } = host.files_mut();
-    sessions
-        .get_mut(sid)
-        .and_then(|w| w.docs.get_mut(path))
-        .unwrap_or(empty_doc)
+    if matched {
+        sessions
+            .get_mut(sid)
+            .and_then(|w| w.docs.get_mut(path))
+            .unwrap_or(empty_doc)
+    } else {
+        empty_doc
+    }
 }
 
 /// The find field of file `at` (`<session>\n<path>`).
 fn file_find_input_dyn<'a>(host: &'a mut dyn FilesHost, at: &str) -> &'a mut TextEdit {
     let (sid, path) = at.split_once('\n').unwrap_or_default();
+    let matched = host_session_matches(host, sid);
     let FilesPane {
         sessions,
         empty_doc,
         ..
     } = host.files_mut();
-    match sessions.get_mut(sid).and_then(|w| w.docs.get_mut(path)) {
-        Some(doc) => &mut doc.find_input,
-        None => &mut empty_doc.find_input,
+    if matched && let Some(doc) = sessions.get_mut(sid).and_then(|w| w.docs.get_mut(path)) {
+        &mut doc.find_input
+    } else {
+        &mut empty_doc.find_input
     }
 }
 
@@ -349,8 +399,11 @@ fn file_find_input<'a, H: FilesHost>(s: &'a mut H, at: &str) -> &'a mut TextEdit
 }
 
 fn on_find_changed(host: &mut dyn FilesHost, at: &str, tx: &mut Tx) {
-    tx.instant();
     let (sid, path) = at.split_once('\n').unwrap_or_default();
+    if !host_session_matches(host, sid) {
+        return;
+    }
+    tx.instant();
     if let Some(w) = host.files_mut().sessions.get_mut(sid)
         && w.shown_html(path).is_none()
         && w.shown_table(path).is_none()
@@ -368,6 +421,9 @@ fn find_changed<H: FilesHost>(s: &mut H, at: &str, tx: &mut Tx) {
 
 fn on_find_step(host: &mut dyn FilesHost, at: &str, forward: bool, tx: &mut Tx) {
     let (sid, path) = at.split_once('\n').unwrap_or_default();
+    if !host_session_matches(host, sid) {
+        return;
+    }
     markdown::file_find_step(host, sid, path, forward, tx);
 }
 
@@ -376,8 +432,11 @@ fn find_step<H: FilesHost>(s: &mut H, at: &str, forward: bool, tx: &mut Tx) {
 }
 
 fn on_find_close(host: &mut dyn FilesHost, at: &str, tx: &mut Tx) {
-    tx.instant();
     let (sid, path) = at.split_once('\n').unwrap_or_default();
+    if !host_session_matches(host, sid) {
+        return;
+    }
+    tx.instant();
     if let Some(d) = host
         .files_mut()
         .sessions

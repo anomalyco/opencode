@@ -18,6 +18,7 @@
 #![recursion_limit = "256"]
 
 pub mod address;
+pub mod audio;
 #[cfg(feature = "engine")]
 mod background;
 #[cfg(feature = "engine")]
@@ -58,6 +59,8 @@ mod scroll_cursor;
 #[cfg(feature = "engine")]
 mod sidecar;
 mod site_zoom;
+#[cfg(all(feature = "engine", target_os = "linux"))]
+mod socket_dir;
 #[cfg(feature = "engine")]
 mod source;
 mod surface;
@@ -71,6 +74,7 @@ mod unpack;
 
 pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
+pub use keys::{PageReload, set_page_reload_resolver, set_page_zoom_resolver};
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{
     ExtensionLifecycleEvent, ExtensionOpenRequest, FILTER_READY_DEADLINE, FilterGateState,

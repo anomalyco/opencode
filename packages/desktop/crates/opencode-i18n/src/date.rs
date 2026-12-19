@@ -84,9 +84,10 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
     let text = |key| I18N.text_in(locale, key);
     let (pattern, months, periods) = style_keys(style);
     let (year, month, day) = calendar_date(locale, at);
-    let digits = |s: String| digits(locale, s);
-    let mut out = String::new();
+    let digit_table = locale_digits(locale);
+    let table = digit_table.as_ref();
     let mut rest = text(pattern);
+    let mut out = String::with_capacity(rest.len());
     while let Some(open) = rest.find("{{") {
         out.push_str(&rest[..open]);
         let Some(close) = rest[open..].find("}}") else { break };
@@ -96,20 +97,20 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
         match token {
             "month" => out.push_str(months.map_or("", |k| nth(text(k), month))),
             "dayPeriod" => out.push_str(periods.map_or("", |k| nth(text(k), at.hour + 1))),
-            "zone" => out.push_str(&zone_in(locale, at.offset)),
-            "y" => out.push_str(&digits(year.to_string())),
-            "d" => out.push_str(&digits(day.to_string())),
-            "dd" => out.push_str(&digits(format!("{day:02}"))),
-            "m" => out.push_str(&digits(at.minute.to_string())),
-            "mm" => out.push_str(&digits(format!("{:02}", at.minute))),
-            "h" => out.push_str(&digits(twelve.to_string())),
-            "hh" => out.push_str(&digits(format!("{twelve:02}"))),
-            "K" => out.push_str(&digits((at.hour % 12).to_string())),
-            "KK" => out.push_str(&digits(format!("{:02}", at.hour % 12))),
-            "H" => out.push_str(&digits(at.hour.to_string())),
-            "HH" => out.push_str(&digits(format!("{:02}", at.hour))),
-            "k" => out.push_str(&digits(if at.hour == 0 { 24 } else { at.hour }.to_string())),
-            "kk" => out.push_str(&digits(format!("{:02}", if at.hour == 0 { 24 } else { at.hour }))),
+            "zone" => out.push_str(&zone_in(locale, at.offset, table)),
+            "y" => push_i32(&mut out, year, table),
+            "d" => push_u32(&mut out, day, 1, table),
+            "dd" => push_u32(&mut out, day, 2, table),
+            "m" => push_u32(&mut out, at.minute, 1, table),
+            "mm" => push_u32(&mut out, at.minute, 2, table),
+            "h" => push_u32(&mut out, twelve, 1, table),
+            "hh" => push_u32(&mut out, twelve, 2, table),
+            "K" => push_u32(&mut out, at.hour % 12, 1, table),
+            "KK" => push_u32(&mut out, at.hour % 12, 2, table),
+            "H" => push_u32(&mut out, at.hour, 1, table),
+            "HH" => push_u32(&mut out, at.hour, 2, table),
+            "k" => push_u32(&mut out, if at.hour == 0 { 24 } else { at.hour }, 1, table),
+            "kk" => push_u32(&mut out, if at.hour == 0 { 24 } else { at.hour }, 2, table),
             _ => {}
         }
     }
@@ -201,47 +202,91 @@ fn nth(list: &'static str, n: u32) -> &'static str {
     list.split('|').nth(n.saturating_sub(1) as usize).unwrap_or("")
 }
 
-/// `text` with its ASCII digits in the locale's own (`۱۴۰۵`, `১২`).
-fn digits(locale: usize, text: String) -> String {
+/// The locale's ten decimal digits (`0`–`9`), or `None` when it uses ASCII Latin digits.
+fn locale_digits(locale: usize) -> Option<[char; 10]> {
     let raw = I18N.text_in(locale, key!("intl.date.digits"));
-    // Latin digits (most locales) keep `text` before any scan.
+    // Latin digits (most locales) stay ASCII without scanning the table.
     if raw.starts_with('0') {
-        return text;
+        return None;
     }
     // Exactly ten digits, on the stack.
     let mut chars = raw.chars();
     let mut local = ['0'; 10];
     for slot in &mut local {
-        let Some(c) = chars.next() else {
-            return text;
-        };
-        *slot = c;
+        *slot = chars.next()?;
     }
-    if chars.next().is_some() {
-        return text;
+    chars.next().is_none().then_some(local)
+}
+
+/// Appends `value` in base 10 to `out`, keeping a leading ASCII `'-'` for negative values.
+fn push_i32(out: &mut String, value: i32, table: Option<&[char; 10]>) {
+    if value < 0 {
+        out.push('-');
     }
-    text.chars().map(|c| c.to_digit(10).map_or(c, |d| local[d as usize])).collect()
+    push_u32(out, value.unsigned_abs(), 1, table);
+}
+
+/// Appends `value` in base 10 to `out`, zero-padded to at least `width` digits, using `table`
+/// when the locale does not use ASCII digits.
+fn push_u32(out: &mut String, mut value: u32, width: usize, table: Option<&[char; 10]>) {
+    // `u32::MAX` is 10 decimal digits (`4_294_967_295`).
+    let mut buf = [b'0'; 10];
+    let mut start = buf.len();
+    loop {
+        start -= 1;
+        buf[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let slice_start = start.min(buf.len().saturating_sub(width));
+    let extra = width.saturating_sub(buf.len());
+    if let Some(local) = table {
+        for _ in 0..extra {
+            out.push(local[0]);
+        }
+        for &byte in &buf[slice_start..] {
+            out.push(local[usize::from(byte - b'0')]);
+        }
+        return;
+    }
+    if extra > 0 {
+        out.reserve(width);
+        for _ in 0..extra {
+            out.push('0');
+        }
+    }
+    if let Ok(ascii) = std::str::from_utf8(&buf[slice_start..]) {
+        out.push_str(ascii);
+    }
 }
 
 /// The `shortOffset` zone: `GMT+0`, `GMT-7`, `GMT+5:30`.
 pub fn zone(offset: i32) -> String {
-    zone_in(I18N.locale(), offset)
+    let locale = I18N.locale();
+    if offset == 0 {
+        return I18N.text_in(locale, key!("intl.date.zone.utc")).to_owned();
+    }
+    let table = locale_digits(locale);
+    zone_in(locale, offset, table.as_ref())
 }
 
 /// `zone` in the locale at index `locale`.
-fn zone_in(locale: usize, offset: i32) -> String {
+fn zone_in(locale: usize, offset: i32, table: Option<&[char; 10]>) -> String {
     let text = |key| I18N.text_in(locale, key);
     if offset == 0 {
         return text(key!("intl.date.zone.utc")).to_owned();
     }
     let sign = text(if offset < 0 { key!("intl.date.zone.minus") } else { key!("intl.date.zone.plus") });
     let (hours, minutes) = (offset.unsigned_abs() / 3600, offset.unsigned_abs() % 3600 / 60);
-    let amount = if minutes == 0 {
-        hours.to_string()
-    } else {
-        format!("{hours}{}{minutes:02}", text(key!("intl.date.zone.separator")))
-    };
-    let offset = format!("{sign}{}", digits(locale, amount));
+    let mut offset = String::with_capacity(sign.len() + 12);
+    offset.push_str(sign);
+    push_u32(&mut offset, hours, 1, table);
+    if minutes != 0 {
+        offset.push_str(text(key!("intl.date.zone.separator")));
+        push_u32(&mut offset, minutes, 2, table);
+    }
     crate::render(text(key!("intl.date.zone")), &[("offset", &offset as &dyn std::fmt::Display)])
 }
 

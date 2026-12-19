@@ -12,8 +12,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{
-    EventLocation, Incoming, PreparedToolEvent, StreamDelta, StreamPartLifecycle, StreamStep,
-    StreamUsageUpdated,
+    EventLocation, Incoming, PreparedToolEvent, SseStreamFilter, StreamDelta, StreamPartLifecycle,
+    StreamStep, StreamUsageUpdated,
 };
 use crate::model::{
     PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress, TextPhase,
@@ -25,7 +25,7 @@ mod dial;
 mod framing;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use dial::{ConnectedSse, dial_sse};
+pub(super) use dial::{ConnectedSse, ContentEncoding, dial_sse};
 use framing::{
     BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedPartLifecycle, BorrowedStepStreamed,
     BorrowedToolEvent, BorrowedToolProgress, BorrowedUsageUpdated, DeltaKind, ToolEventKind,
@@ -46,7 +46,7 @@ pub(super) const LINE_SHRINK_FLOOR: usize = 8 * 1024;
 /// `session.tool.called` / `success` / `failed` frames that omit `"name"` (named earlier by
 /// `session.tool.input.started`) know the exact tool name for `wire_scan` / `calls_scan` without
 /// cross-session `call_id` collisions on multiplexed server streams.
-const MAX_TOOL_NAME_CACHE: usize = 64;
+const MAX_TOOL_NAME_CACHE: usize = 512;
 
 #[derive(Default)]
 struct ToolNameCache {
@@ -247,6 +247,7 @@ impl FrameAccumulator {
     pub(super) fn step_borrowed<R>(
         &mut self,
         line: &str,
+        filter: Option<&SseStreamFilter>,
         on_frame: impl FnOnce(ParsedFrame<'_>) -> Result<R, WireError>,
     ) -> Result<Option<R>, WireError> {
         if line.is_empty() {
@@ -255,7 +256,7 @@ impl FrameAccumulator {
                 self.state = prev;
                 return Ok(None);
             };
-            let outcome = match parse_payload_borrowed(&data, &mut self.tool_names) {
+            let outcome = match parse_payload_borrowed(&data, &mut self.tool_names, filter) {
                 Ok(Some(frame)) => on_frame(frame).map(Some),
                 Ok(None) => Ok(None),
                 Err(err) => Err(err),
@@ -317,22 +318,34 @@ fn invalid_json_err(err: serde_json::Error) -> WireError {
     WireError::new("GET", "/api/event", WireKind::Dropped(format!("invalid JSON in event stream: {err}")))
 }
 
-fn prepare_tool_progress(tp: BorrowedToolProgress<'_>, tool_names: &ToolNameCache) -> Incoming {
+fn prepare_tool_progress(
+    tp: BorrowedToolProgress<'_>,
+    tool_names: &ToolNameCache,
+    filter: Option<&SseStreamFilter>,
+) -> Option<Incoming> {
+    let wants_meta = filter.is_none_or(SseStreamFilter::wants_tool_progress_meta);
+    let watched = filter.is_none_or(|f| f.is_watched(&tp.session_id));
+    if !watched && !wants_meta {
+        return None;
+    }
     let clean = crate::json::sanitize_str(tp.raw_metadata);
-    let raw_metadata: Arc<str> = Arc::from(clean.as_ref());
-    let known = tool_names.get(&tp.session_id, &tp.assistant_message_id, &tp.id);
-    let prepared = raw_metadata
-        .trim_start()
-        .starts_with('{')
-        .then(|| Arc::new(PreparedToolProgress::build(known, &raw_metadata)));
-    Incoming::ToolProgress {
+    let is_obj = clean.trim_start().starts_with('{');
+    let known = watched
+        .then(|| tool_names.get(&tp.session_id, &tp.assistant_message_id, &tp.id))
+        .flatten();
+    let keep_raw = wants_meta || !watched || !is_obj || known.is_none();
+    let raw_metadata: Option<Arc<str>> = keep_raw.then(|| Arc::from(clean.as_ref()));
+    let prepared = (watched && is_obj).then(|| {
+        Arc::new(PreparedToolProgress::build_shared(known, &clean, raw_metadata.as_ref()))
+    });
+    Some(Incoming::ToolProgress {
         session_id: tp.session_id.into_owned(),
         assistant_message_id: tp.assistant_message_id.into_owned(),
         id: tp.id.into_owned(),
         location: tp.location.map(owned_location),
         raw_metadata,
         prepared,
-    }
+    })
 }
 
 #[derive(Default)]
@@ -353,18 +366,28 @@ crate::json::lenient::map_visitor!('de, WireNativePhase, WireNativePhase(None), 
     Ok(WireNativePhase(phase))
 });
 
-fn prepare_part_lifecycle(lc: BorrowedPartLifecycle<'_>) -> Incoming {
-    let (text_phase, raw_native) = match lc.raw_native {
-        Some(raw) => {
+fn prepare_part_lifecycle(
+    lc: BorrowedPartLifecycle<'_>,
+    filter: Option<&SseStreamFilter>,
+) -> Incoming {
+    let wants_data = filter.is_none_or(SseStreamFilter::wants_part_lifecycle_data);
+    let watched = filter.is_none_or(|f| f.is_watched(&lc.session_id));
+    let (text_phase, raw_native, native_omitted) = match lc.raw_native {
+        Some(raw) if wants_data || (watched && lc.kind.is_text()) => {
             let clean = crate::json::sanitize_str(raw);
-            let phase = lc
-                .kind
-                .is_text()
+            let phase = (watched && lc.kind.is_text())
                 .then(|| serde_json::from_str::<WireNativePhase>(&clean).ok().and_then(|p| p.0))
                 .flatten();
-            (phase, Some(Arc::from(clean.as_ref())))
+            let raw_native = wants_data.then(|| Arc::from(clean.as_ref()));
+            (phase, raw_native, !wants_data)
         }
-        None => (None, None),
+        Some(_) => (None, None, true),
+        None => (None, None, false),
+    };
+    let (text, text_omitted) = if watched || wants_data {
+        (lc.text.map(Cow::into_owned), false)
+    } else {
+        (None, lc.text.is_some())
     };
     Incoming::PartLifecycle(StreamPartLifecycle {
         kind: lc.kind,
@@ -372,7 +395,9 @@ fn prepare_part_lifecycle(lc: BorrowedPartLifecycle<'_>) -> Incoming {
         assistant_message_id: lc.assistant_message_id.into_owned(),
         ordinal: lc.ordinal,
         part_id: lc.part_id.map(Cow::into_owned),
-        text: lc.text.map(Cow::into_owned),
+        text,
+        text_omitted,
+        native_omitted,
         text_phase,
         raw_native,
         location: lc.location.map(owned_location),
@@ -390,56 +415,209 @@ fn prepare_usage_updated(u: BorrowedUsageUpdated<'_>) -> Incoming {
     })
 }
 
-fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache) -> Incoming {
-    let wire_name = te.name.as_deref().map(Box::<str>::from);
-    let payload = match te.kind {
-        ToolEventKind::InputStarted => {
-            let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
-                tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
-                Some(n)
-            } else {
-                tool_names.get(&te.session_id, &te.assistant_message_id, &te.id)
-            };
-            PreparedToolPayload::InputStarted(PreparedToolCalled::build(
-                wire_name,
-                known,
-                te.raw_input,
-            ))
+/// Read-only tool names mirroring `files::watch::READ_ONLY_TOOLS`; any other explicit tool name on
+/// `session.tool.success` already triggers file-mutation invalidation without scanning `metadata`.
+/// Keep in sync with `packages/desktop/features/files/src/watch.rs` (`READ_ONLY_TOOLS`).
+const READ_ONLY_TOOLS: [&str; 10] = [
+    "read",
+    "glob",
+    "grep",
+    "list",
+    "ls",
+    "webfetch",
+    "websearch",
+    "todoread",
+    "skill",
+    "question",
+];
+
+fn wire_name_may_mutate(name: Option<&str>) -> bool {
+    name.is_some_and(|n| !READ_ONLY_TOOLS.iter().any(|t| n.eq_ignore_ascii_case(t)))
+}
+
+#[derive(Default)]
+struct WireMutatesMeta(bool);
+
+crate::json::lenient::map_visitor!('de, WireMutatesMeta, WireMutatesMeta(false), |map| {
+    let mut found = false;
+    while let Some(k) = map.next_key::<crate::json::lenient::KeyStr<'de>>()? {
+        if !found && &*k == "filediff" {
+            let rv = map.next_value::<&'de serde_json::value::RawValue>()?;
+            found = rv.get().trim_start().starts_with('{');
+        } else if !found && &*k == "files" {
+            let rv = map.next_value::<&'de serde_json::value::RawValue>()?;
+            found = rv.get().trim_start().starts_with('[');
+        } else {
+            map.next_value::<serde::de::IgnoredAny>()?;
         }
-        ToolEventKind::Called => {
-            let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
-                tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
-                Some(n)
-            } else {
-                tool_names.get(&te.session_id, &te.assistant_message_id, &te.id)
-            };
-            PreparedToolPayload::Called(PreparedToolCalled::build(wire_name, known, te.raw_input))
-        }
-        ToolEventKind::Success | ToolEventKind::Failed => {
-            let cached = tool_names.take(&te.session_id, &te.assistant_message_id, &te.id);
-            let known = te
-                .name
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or(cached.as_deref());
-            PreparedToolPayload::Finished(PreparedToolFinish::build(
-                te.kind == ToolEventKind::Success,
-                wire_name,
-                known,
-                te.raw_metadata,
-                te.raw_content,
-                te.raw_error,
-            ))
-        }
+    }
+    Ok(WireMutatesMeta(found))
+});
+
+fn has_file_mutation_meta(raw_meta: &str) -> bool {
+    if !raw_meta.contains("\"filediff\"")
+        && !raw_meta.contains("\"files\"")
+        && !raw_meta.contains("\\u")
+    {
+        return false;
+    }
+    let clean = crate::json::sanitize_str(raw_meta);
+    serde_json::from_str::<WireMutatesMeta>(&clean).is_ok_and(|m| m.0)
+}
+
+/// Extracts the single scalar field read by `agent_rows::step_of` for a `session.tool.called`
+/// frame on an unwatched session, draining all other keys via `IgnoredAny` with zero `ColdStr`
+/// copy or compression.
+/// Keep in sync with `packages/desktop/features/timeline-extras/src/agent_rows/mod.rs` (`step_of`).
+fn scan_header_input(
+    wire_name: Option<&str>,
+    raw_input: Option<&str>,
+) -> Option<(&'static str, Box<str>)> {
+    let raw = raw_input?;
+    let (primary, secondary): (&'static str, Option<&'static str>) = match wire_name? {
+        "shell" | "bash" => ("description", Some("command")),
+        "read" | "write" | "edit" => ("filePath", Some("path")),
+        "grep" | "glob" => ("pattern", None),
+        "task" | "subagent" => ("description", None),
+        "webfetch" => ("url", None),
+        "skill" => ("name", None),
+        _ => return None,
     };
-    let clean_raw = crate::json::sanitize_str(te.raw_data);
+    if !raw.contains(primary)
+        && !secondary.is_some_and(|s| raw.contains(s))
+        && !raw.contains("\\u")
+    {
+        return None;
+    }
+    struct HeaderVisitor {
+        primary: &'static str,
+        secondary: Option<&'static str>,
+    }
+    impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
+        type Value = Option<(&'static str, Box<str>)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a tool input object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut first: Option<Box<str>> = None;
+            let mut second: Option<Box<str>> = None;
+            while let Some(k) = map.next_key::<crate::json::lenient::KeyStr<'de>>()? {
+                if &*k == self.primary {
+                    first = map
+                        .next_value::<crate::json::lenient::Atom<'de>>()?
+                        .into_boxed_str();
+                } else if self.secondary.is_some_and(|s| &*k == s) {
+                    second = map
+                        .next_value::<crate::json::lenient::Atom<'de>>()?
+                        .into_boxed_str();
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            if let Some(v) = first {
+                Ok(Some((self.primary, v)))
+            } else if let (Some(sk), Some(v)) = (self.secondary, second) {
+                Ok(Some((sk, v)))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+    let clean = crate::json::sanitize_str(raw);
+    let mut de = serde_json::Deserializer::from_str(&clean);
+    serde::de::Deserializer::deserialize_map(&mut de, HeaderVisitor { primary, secondary })
+        .ok()
+        .flatten()
+}
+
+fn prepare_tool_event(
+    te: BorrowedToolEvent<'_>,
+    tool_names: &mut ToolNameCache,
+    filter: Option<&SseStreamFilter>,
+) -> Incoming {
+    let wants_data = filter.is_none_or(SseStreamFilter::wants_tool_event_data);
+    let watched = filter.is_none_or(|f| f.is_watched(&te.session_id));
+    let wire_name = te.name.as_deref().map(Box::<str>::from);
+    let raw_data = wants_data.then(|| {
+        let clean_raw = crate::json::sanitize_str(te.raw_data);
+        Arc::from(clean_raw.as_ref())
+    });
+    let (payload, mutates_files_meta, header_input) = if watched {
+        let built = match te.kind {
+            ToolEventKind::InputStarted => {
+                let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
+                    tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
+                    Some(n)
+                } else {
+                    tool_names.get(&te.session_id, &te.assistant_message_id, &te.id)
+                };
+                PreparedToolPayload::InputStarted(PreparedToolCalled::build(
+                    wire_name.clone(),
+                    known,
+                    te.raw_input,
+                ))
+            }
+            ToolEventKind::Called => {
+                let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
+                    tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
+                    Some(n)
+                } else {
+                    tool_names.get(&te.session_id, &te.assistant_message_id, &te.id)
+                };
+                PreparedToolPayload::Called(PreparedToolCalled::build(
+                    wire_name.clone(),
+                    known,
+                    te.raw_input,
+                ))
+            }
+            ToolEventKind::Success | ToolEventKind::Failed => {
+                let cached = tool_names.take(&te.session_id, &te.assistant_message_id, &te.id);
+                let known = te
+                    .name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or(cached.as_deref());
+                PreparedToolPayload::Finished(PreparedToolFinish::build(
+                    te.kind == ToolEventKind::Success,
+                    wire_name.clone(),
+                    known,
+                    te.raw_metadata,
+                    te.raw_content,
+                    te.raw_error,
+                ))
+            }
+        };
+        let mutates =
+            matches!(&built, PreparedToolPayload::Finished(f) if f.ok && f.mutates_files_meta);
+        (Some(built), mutates, None)
+    } else {
+        if matches!(te.kind, ToolEventKind::Success | ToolEventKind::Failed) {
+            tool_names.remove(&te.session_id, &te.assistant_message_id, &te.id);
+        }
+        let header_input = if te.kind == ToolEventKind::Called {
+            scan_header_input(wire_name.as_deref(), te.raw_input)
+        } else {
+            None
+        };
+        let mutates = te.kind == ToolEventKind::Success
+            && !wire_name_may_mutate(wire_name.as_deref())
+            && te.raw_metadata.is_some_and(has_file_mutation_meta);
+        (None, mutates, header_input)
+    };
     Incoming::ToolEvent(Arc::new(PreparedToolEvent {
+        kind: te.kind,
         session_id: te.session_id.into_owned(),
         assistant_message_id: te.assistant_message_id.into_owned(),
         id: te.id.into_owned(),
+        wire_name,
+        mutates_files_meta,
+        header_input,
         location: te.location.map(owned_location),
         hub_at_us: None,
-        raw_data: Some(Arc::from(clean_raw.as_ref())),
+        raw_data,
         payload,
     }))
 }
@@ -453,6 +631,7 @@ fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache)
 fn parse_payload_borrowed<'a>(
     payload: &'a str,
     tool_names: &mut ToolNameCache,
+    filter: Option<&SseStreamFilter>,
 ) -> Result<Option<ParsedFrame<'a>>, WireError> {
     if let Some(borrowed) = try_parse_borrowed(payload) {
         return Ok(match borrowed {
@@ -460,16 +639,16 @@ fn parse_payload_borrowed<'a>(
             BorrowedEvent::Delta(delta) => Some(ParsedFrame::Delta(delta)),
             BorrowedEvent::StepStreamed(step) => Some(ParsedFrame::StepStreamed(step)),
             BorrowedEvent::PartLifecycle(lc) => {
-                Some(ParsedFrame::Other(prepare_part_lifecycle(lc)))
+                Some(ParsedFrame::Other(prepare_part_lifecycle(lc, filter)))
             }
             BorrowedEvent::UsageUpdated(usage) => {
                 Some(ParsedFrame::Other(prepare_usage_updated(usage)))
             }
             BorrowedEvent::ToolProgress(tp) => {
-                Some(ParsedFrame::Other(prepare_tool_progress(tp, tool_names)))
+                prepare_tool_progress(tp, tool_names, filter).map(ParsedFrame::Other)
             }
             BorrowedEvent::ToolEvent(te) => {
-                Some(ParsedFrame::Other(prepare_tool_event(te, tool_names)))
+                Some(ParsedFrame::Other(prepare_tool_event(te, tool_names, filter)))
             }
         });
     }
@@ -482,7 +661,8 @@ fn parse_payload_borrowed<'a>(
                     data["assistantMessageID"].as_str(),
                     data["id"].as_str(),
                     data["name"].as_str(),
-                ) {
+                ) && filter.is_none_or(|f| f.is_watched(sid))
+                {
                     tool_names.insert(sid, mid, id, name);
                 }
             }

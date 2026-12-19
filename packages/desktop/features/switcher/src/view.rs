@@ -6,6 +6,7 @@ use opencode_i18n::t;
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL, touch_controls};
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 use opencode_ui::widgets::DialogSize;
 use rune::{Cx, Direction, El, Span, TextStyle, Tx, col, el, row, text};
 
@@ -41,7 +42,7 @@ fn entry_height(stacked: bool) -> f32 {
 }
 
 /// `e`'s row height: with its line of context, stacked, or one line.
-fn height(s: &dyn SwitcherHost, e: &Entry, sq: Option<&SnippetQuery>, fulltext: &[FullTextRow]) -> f32 {
+fn height(s: &dyn SwitcherHost, e: &Entry, sq: Option<&SnippetQuery<'_>>, fulltext: &[FullTextRow]) -> f32 {
     if snippet(e, sq, fulltext).is_some() { SNIPPET_H.max(entry_height(false)) } else { entry_height(stacked(s, e)) }
 }
 
@@ -87,7 +88,14 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     }
     let placeholder = dialog_placeholder(host);
     // The highlighted row is the field's active descendant (`SearchList`'s `aria-activedescendant`).
-    let input = dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder).label(placeholder);
+    let input =
+        dlg::compact_search_field(&host.switcher().search, p, "switcher-input", placeholder)
+            .label(placeholder)
+            .role("combobox")
+            .has_popup(rune::HasPopup::Listbox)
+            .auto_complete(rune::AutoComplete::List)
+            .expanded(true)
+            .controls("switcher-scroll");
     let input = match lit_key.as_deref() {
         Some(k) => input.active_descendant(format!("sw-{k}")),
         None => input,
@@ -120,16 +128,15 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
         }
         sec_rows_h = (sec_rows_h - dlg::COMPACT_ROW_GAP).max(0.0);
         if let Some(region) = host.switcher().section_regions.get(sec_idx) {
-            let rows_host = col()
-                .key(format!("sw-rows-region-{group}"))
+            let rows_host = with_prefixed_key("sw-rows-region-", group, |k| col().key(k))
                 .w(rows_w)
                 .h(sec_rows_h)
                 .retained(region, move |s: &H, cx: &mut Cx<H>| {
-                    s.with_retained_palette(cx, |pal| build_section_rows(s, pal, group, w, max_h))
+                    s.with_retained_palette(cx, |pal| build_section_rows(s, pal, group, sec_top, w, max_h))
                 });
             section = section.child(rows_host);
         } else {
-            section = section.child(build_section_rows(s, p, group, w, max_h));
+            section = section.child(build_section_rows(s, p, group, sec_top, w, max_h));
         }
         content_h = sec_top + sec_rows_h + if last { 0.0 } else { SECTION_PB };
         results = results.child(section);
@@ -145,71 +152,64 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
         .bar(opencode_ui::scroller::Bar::MenuScroll)
         .build::<H>(p, scroll_box(host, scroll_h, placeholder), results);
     let card = dlg::CompactCard { dialog: "switcher", label: placeholder, search: "switcher-search", divider: "switcher-divider" };
-    dlg::compact_dialog_card(p, card, [w, header + scroll_h], search, None, scroll).modal(true, |s: &mut H| crate::close(s, true))
+    dlg::compact_dialog_card(p, card, [w, header + scroll_h], search, None, scroll).modal_tx(true, |s: &mut H, tx: &mut Tx| crate::close_with_tx(s, true, tx))
 }
 
 /// Isolated [`rune::RetainedRegion`] builder for one section's rows (`sw-rows-{group}`), keeping
 /// sticky section headings, the search input, scroller, and modal outside the retained subtree.
-fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &'static str, w: f32, max_h: f32) -> El {
+/// `sec_top` is precomputed in [`dialog`] so building a section never re-measures earlier ones.
+fn build_section_rows<H: SwitcherHost + 'static>(
+    s: &H,
+    p: &Pal,
+    target_group: &'static str,
+    sec_top: f32,
+    w: f32,
+    max_h: f32,
+) -> El {
     let host: &dyn SwitcherHost = s;
-    let q = host.switcher().query();
     let rows = entries_cached(host);
+    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
+    let mut out = with_prefixed_key("sw-rows-", target_group, |k| col().key(k)).w_full().gap(dlg::COMPACT_ROW_GAP);
+    let Some(i) = rows.iter().position(|e| e.group == target_group) else {
+        host.switcher().band.built(&window);
+        return out;
+    };
+    let end = rows[i..].iter().position(|e| e.group != target_group).map_or(rows.len(), |n| i + n);
+    let q = host.switcher().query();
     let lit_key = active(host, &rows);
     let fulltext = crate::fulltext_rows_cached(host, q);
     let sq = SnippetQuery::new(q, &fulltext);
-    let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
-    let mode = host.switcher().mode;
-    let mut out = col().key(format!("sw-rows-{target_group}")).w_full().gap(dlg::COMPACT_ROW_GAP);
-    let mut content_h = 0.0_f32;
-    let mut i = 0;
-    while i < rows.len() {
-        let group = rows[i].group;
-        let end = rows[i..].iter().position(|e| e.group != group).map_or(rows.len(), |n| i + n);
-        let last = end == rows.len();
-        let bare = i == 0 && last && matches!(mode, SwitcherMode::Commands | SwitcherMode::Sessions | SwitcherMode::Archived);
-        let mut top = content_h + if bare { 4.0 } else { dlg::COMPACT_SECTION_H + dlg::COMPACT_ROW_GAP };
-        if group == target_group {
-            let size = end - i;
-            let mut layout: Vec<(f32, bool, bool)> = Vec::with_capacity(size);
-            let mut visible_sessions: Vec<&str> = Vec::new();
-            let mut scan_top = top;
-            for e in &rows[i..end] {
-                let h = height(host, e, sq.as_ref(), &fulltext);
-                let lit = lit_key.as_deref() == Some(e.key.as_str());
-                let visible = lit || (scan_top < window.end && scan_top + h > window.start);
-                if visible
-                    && let Action::Session(id) | Action::RemoteSession { id, .. } = &e.action
-                {
-                    visible_sessions.push(id.as_str());
-                }
-                layout.push((h, lit, visible));
-                scan_top += h + dlg::COMPACT_ROW_GAP;
-            }
-            let _marks_guard = (!visible_sessions.is_empty())
-                .then(|| crate::begin_marks_cache(host, &visible_sessions));
-            let mut skipped = (0usize, 0.0_f32);
-            for (n, (e, &(h, lit, visible))) in rows[i..end].iter().zip(&layout).enumerate() {
-                if visible {
-                    if skipped.0 > 0 {
-                        out = out.child(gap_for(group, n, skipped));
-                        skipped = (0, 0.0);
-                    }
-                    out = out.child(memo_row(s, p, e, lit, q, sq.as_ref(), w, (n + 1, size), &fulltext));
-                } else {
-                    skipped = (skipped.0 + 1, skipped.1 + h);
-                }
-            }
+    let size = end - i;
+    let mut layout: Vec<(f32, bool, bool)> = Vec::with_capacity(size);
+    let mut visible_sessions: Vec<&str> = Vec::new();
+    let mut scan_top = sec_top;
+    for e in &rows[i..end] {
+        let h = height(host, e, sq.as_ref(), &fulltext);
+        let lit = lit_key.as_deref() == Some(e.key.as_str());
+        let visible = lit || (scan_top < window.end && scan_top + h > window.start);
+        if visible
+            && let Action::Session(id) = &e.action
+        {
+            visible_sessions.push(id.as_str());
+        }
+        layout.push((h, lit, visible));
+        scan_top += h + dlg::COMPACT_ROW_GAP;
+    }
+    let _marks_guard = (!visible_sessions.is_empty()).then(|| crate::begin_marks_cache(host, &visible_sessions));
+    let mut skipped = (0usize, 0.0_f32);
+    for (n, (e, &(h, lit, visible))) in rows[i..end].iter().zip(&layout).enumerate() {
+        if visible {
             if skipped.0 > 0 {
-                out = out.child(gap_for(group, size, skipped));
+                out = out.child(gap_for(target_group, n, skipped));
+                skipped = (0, 0.0);
             }
-            host.switcher().band.built(&window);
-            return out;
+            out = out.child(memo_row(s, p, e, lit, q, sq.as_ref(), w, (n + 1, size), &fulltext));
+        } else {
+            skipped = (skipped.0 + 1, skipped.1 + h);
         }
-        for e in &rows[i..end] {
-            top += height(host, e, sq.as_ref(), &fulltext) + dlg::COMPACT_ROW_GAP;
-        }
-        content_h = top - dlg::COMPACT_ROW_GAP + if last { 0.0 } else { SECTION_PB };
-        i = end;
+    }
+    if skipped.0 > 0 {
+        out = out.child(gap_for(target_group, size, skipped));
     }
     host.switcher().band.built(&window);
     out
@@ -229,8 +229,7 @@ fn dialog_placeholder(s: &dyn SwitcherHost) -> &'static str {
 fn section_shell(p: &Pal, group: &'static str, bare: bool, last: bool) -> El {
     // Space inside the section, so the next header meets this one and pushes it up. For a
     // reader the section is a group named by its header, and the header only a picture.
-    col()
-        .key(format!("sw-section-{group}"))
+    with_prefixed_key("sw-section-", group, |k| col().key(k))
         .w_full()
         .pt(if bare { 4.0 } else { 0.0 })
         .gap(dlg::COMPACT_ROW_GAP)
@@ -291,5 +290,9 @@ fn scroll_box(s: &dyn SwitcherHost, scroll_h: f32, label: &'static str) -> El {
 
 /// `count` rows left unbuilt before row `n` of `group`, as tall as they and the gaps between them.
 fn gap_for(group: &str, n: usize, (count, h): (usize, f32)) -> El {
-    el().key(format!("sw-gap-{group}-{n}")).w_full().h(h + (count - 1) as f32 * dlg::COMPACT_ROW_GAP).a11y_hidden()
+    let mut n_buf = [0u8; 20];
+    with_stack_key_parts(&["sw-gap-", group, "-", format_u64(n as u64, &mut n_buf)], |k| el().key(k))
+        .w_full()
+        .h(h + (count - 1) as f32 * dlg::COMPACT_ROW_GAP)
+        .a11y_hidden()
 }

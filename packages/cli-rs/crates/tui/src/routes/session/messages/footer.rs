@@ -4,7 +4,7 @@ use opencode_api::generated::{
     ModelRef, SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantFinish,
 };
 use opencode_store::{MessageKey, Transcript};
-use opencode_tui_ui::locale::{duration, titlecase};
+use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent, titlecase};
 
 use super::errors::StepError;
 use super::list::{Context, Switch};
@@ -107,6 +107,7 @@ struct Step {
     tools: Vec<(String, String)>,
     new_tokens: f64,
     cached: f64,
+    cache_hit: String,
     total: f64,
     reuse_drop: Option<f64>,
 }
@@ -200,6 +201,8 @@ impl TurnUsage {
                     },
                     new_tokens: total - tokens.cache.read,
                     cached: tokens.cache.read,
+                    cache_hit: cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
+                        .map_or_else(|| "—".to_owned(), format_percent),
                     total,
                     reuse_drop,
                 })
@@ -222,11 +225,15 @@ impl UsageInner {
         let latest = steps.last();
         let drops = steps.iter().filter(|step| step.reuse_drop.is_some()).count();
         // Keep the token label and counts plain to match the rendered spans.
+        let latest_hit = latest
+            .map(|step| step.cache_hit.as_str())
+            .filter(|hit| !hit.is_empty() && *hit != "—")
+            .map_or_else(String::new, |hit| format!(" ({hit})"));
         let mut spans = vec![
             Span::raw(if self.expanded.get() { "- " } else { "+ " }),
             Span::raw("Tokens"),
             Span::raw(format!(
-                ": {} {} · latest: {} new · {} cached · {} total",
+                ": {} {} · latest: {} new · {} cached{latest_hit} · {} total",
                 steps.len(),
                 if steps.len() == 1 { "step" } else { "steps" },
                 locale(latest.map_or(0.0, |step| step.new_tokens)),
@@ -254,19 +261,22 @@ impl UsageInner {
             width("Step", &|step| step.finish.clone()),
             width("New", &|step| locale(step.new_tokens)),
             width("Cached", &|step| locale(step.cached)),
+            width("Hit", &|step| step.cache_hit.clone()),
             width("Total", &|step| locale(step.total)),
         );
         let row = |app: &App| View::new(app).column().padding_edge(Edge::Left, 2);
         let header = format!(
-            "{:<step$}{:>new$}  {:>cached$}  {:>total$}",
+            "{:<step$}{:>new$}  {:>cached$}  {:>hit$}  {:>total$}",
             "Step",
             "New",
             "Cached",
+            "Hit",
             "Total",
             step = columns.0 + 2,
             new = columns.1,
             cached = columns.2,
-            total = columns.3,
+            hit = columns.3,
+            total = columns.4,
         );
         self.table.add(&row(&self.app).child(&Text::new(&self.app, header).fg(theme.text.muted).italic()));
         for step in steps.iter() {
@@ -282,11 +292,13 @@ impl UsageInner {
                     ),
                     Span::styled(
                         format!(
-                            "  {:>cached$}  {:>total$}",
+                            "  {:>cached$}  {:>hit$}  {:>total$}",
                             locale(step.cached),
+                            step.cache_hit,
                             locale(step.total),
                             cached = columns.2,
-                            total = columns.3,
+                            hit = columns.3,
+                            total = columns.4,
                         ),
                         Style::new().fg(fg),
                     ),

@@ -6,6 +6,7 @@
 //! and OpenCode Zen/Go Chat routes.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -641,7 +642,11 @@ fn lower_messages(
         .require_assistant_after_tool
         .unwrap_or(is_mistral);
 
+    let native_mid_turn_system = request.model.capabilities().system_updates == Some(true);
+
     let mut pending_attachments: Vec<Value> = Vec::new();
+    let mut pending_tool_calls: HashSet<String> = HashSet::new();
+    let mut pending_system_updates: Vec<Value> = Vec::new();
     let bridge_tools = |msgs: &mut Vec<Value>| {
         if require_assistant_after_tool
             && msgs
@@ -661,13 +666,63 @@ fn lower_messages(
         let parts = std::mem::take(pending);
         msgs.push(json!({ "role": "user", "content": parts }));
     };
+    let flush_system_updates =
+        |msgs: &mut Vec<Value>, attachments: &mut Vec<Value>, sys_updates: &mut Vec<Value>| {
+            if sys_updates.is_empty() {
+                return;
+            }
+            flush_attachments(msgs, attachments);
+            bridge_tools(msgs);
+            msgs.append(sys_updates);
+        };
 
     for message in &request.messages {
+        if !matches!(message, Message::Tool(_) | Message::System(_)) {
+            pending_tool_calls.clear();
+            flush_system_updates(
+                &mut out,
+                &mut pending_attachments,
+                &mut pending_system_updates,
+            );
+        }
         if matches!(message, Message::User(_)) {
             bridge_tools(&mut out);
         }
         match message {
             Message::System(sys) => {
+                if native_mid_turn_system {
+                    let has_cache = sys.content.iter().any(|p| p.cache.is_some());
+                    let lowered = if has_cache && cache_budget.is_some() {
+                        let parts: Vec<Value> = sys
+                            .content
+                            .iter()
+                            .map(|p| {
+                                let mut obj = Map::new();
+                                obj.insert("type".into(), Value::String("text".into()));
+                                obj.insert("text".into(), Value::String(p.text.clone()));
+                                if let Some(cc) = cache_budget
+                                    .as_deref_mut()
+                                    .and_then(|b| b.take(p.cache.as_ref()))
+                                {
+                                    obj.insert("cache_control".into(), cc);
+                                }
+                                Value::Object(obj)
+                            })
+                            .collect();
+                        json!({ "role": "system", "content": parts })
+                    } else {
+                        let text = join_text(sys.content.iter().map(|p| p.text.as_str()));
+                        json!({ "role": "system", "content": text })
+                    };
+                    if !pending_tool_calls.is_empty() {
+                        pending_system_updates.push(lowered);
+                    } else {
+                        flush_attachments(&mut out, &mut pending_attachments);
+                        bridge_tools(&mut out);
+                        out.push(lowered);
+                    }
+                    continue;
+                }
                 let part = wrapped_system_update(sys);
                 let cache_ctrl = cache_budget
                     .as_deref_mut()
@@ -804,6 +859,7 @@ fn lower_messages(
                         }
                         AssistantContentPart::Reasoning(r) => reasoning_parts.push(r),
                         AssistantContentPart::ToolCall(call) => {
+                            pending_tool_calls.insert(call.id.clone());
                             tool_calls.push(lower_tool_call(
                                 call,
                                 metadata_key,
@@ -918,6 +974,7 @@ fn lower_messages(
             }
             Message::Tool(tool_msg) => {
                 for part in &tool_msg.content {
+                    pending_tool_calls.remove(&part.id);
                     lower_tool_result(
                         part,
                         &normalize_id,
@@ -927,9 +984,21 @@ fn lower_messages(
                         hooks,
                     )?;
                 }
+                if pending_tool_calls.is_empty() {
+                    flush_system_updates(
+                        &mut out,
+                        &mut pending_attachments,
+                        &mut pending_system_updates,
+                    );
+                }
             }
         }
     }
+    flush_system_updates(
+        &mut out,
+        &mut pending_attachments,
+        &mut pending_system_updates,
+    );
     flush_attachments(&mut out, &mut pending_attachments);
     Ok(out)
 }
@@ -1024,7 +1093,15 @@ fn lower_tool_result(
                         {
                             let mut mp = MediaPart::new(asset);
                             mp.filename = filename.clone();
-                            attachments.push(lower_media_part(&mp, hooks)?);
+                            let lowered = lower_media_part(&mp, hooks)?;
+                            // Image, video, and audio parts have no wire filename field, so label
+                            // hoisted attachments with their name; PDFs already carry file.filename.
+                            if let Some(name) = filename.as_deref().filter(|n| !n.is_empty())
+                                && lowered.get("type").and_then(Value::as_str) != Some("file")
+                            {
+                                attachments.push(json!({ "type": "text", "text": name }));
+                            }
+                            attachments.push(lowered);
                         }
                     }
                 }

@@ -207,27 +207,24 @@ export default Plugin.define({
 })
 ```
 
-Et [GUI-plugin](/build/plugins/gui) læser klienten for desktopappens egen server fra `ctx.client`:
+Et [GUI-plugin](/build/plugins/gui) kalder RPC'en via dens id gennem tjenesten `Server`. Kaldet kræver kapabiliteten `server-write`:
 
-```tsx title="src/gui.tsx"
-import { Command, Plugin } from "@opencode/plugin/gui"
-import { Acme } from "opencode-acme-plugin/rpc"
+```js title="gui/init.js"
+const plugin = require("@opencode/plugin")
 
-export default Plugin.define({
-  setup(ctx) {
-    ctx.add(Command, {
-      id: "search",
-      title: "Search Acme",
-      run: async () => {
-        const result = await ctx.client.rpc(Acme).search({ query: "hello" })
-        console.log(result)
-      },
-    })
-  },
+module.exports = plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+
+  ctx.AddCommand({
+    id: "search",
+    title: "Search Acme",
+    run: async () => {
+      const res = await Server.RpcAsync("acme", "search", { query: "hello" })
+      if (res.ok) console.log(res.json)
+    },
+  })
 })
 ```
-
-Læs `ctx.client` der, hvor du kalder den: den ændres, efter serveren genstarter. Mens serveren er utilgængelig, afvises hvert kald.
 
 ### Abonnér
 

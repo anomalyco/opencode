@@ -12,13 +12,15 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::ErrorKind;
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::TcpStream;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use rune_core::time::Instant;
 
@@ -37,14 +39,13 @@ use tungstenite::WebSocket;
 use tungstenite::stream::MaybeTlsStream;
 
 use crate::connection::{Connection, Effect, Event, Failure, Size, Sizing};
-use crate::core::VtCore;
+use crate::VtCore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::inbox::{SocketWait, WatchedSocket};
-use crate::pty::{
-    COALESCE_BUDGET, COALESCE_MAX_BYTES, DirtyKind, Screen, SessionStatus, SharedState,
-    TerminalConfig, WorkerCmd, apply_worker_cmd, build_core,
-};
-use crate::types::{MouseInput, MouseKind, VtEvent};
+use crate::pty::{Screen, SessionStatus, SharedState, TerminalConfig, WorkerCmd, build_core};
+use crate::types::MouseInput;
+
+mod step;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
@@ -72,6 +73,36 @@ pub const DISCONNECTED: &str = "Terminal disconnected";
 pub const CONNECTION_FAILED: &str = "Terminal connection failed";
 pub const OUTDATED: &str = "This server is too old for terminals; update OpenCode on it";
 
+/// Caps on unencoded input held until `replay_complete` when `head == 0` skips the checkpoint.
+const MAX_DEFERRED_INPUT_BYTES: usize = 64 * 1024;
+const MAX_DEFERRED_INPUT_ITEMS: usize = 256;
+
+/// Bounded FIFO queue of unencoded input held until replay restores terminal modes (`?2004`).
+#[derive(Default)]
+struct DeferredInput {
+    items: VecDeque<WorkerCmd>,
+    bytes: usize,
+}
+
+impl DeferredInput {
+    fn push(&mut self, cmd: WorkerCmd) {
+        let (len, allow_empty) = match &cmd {
+            WorkerCmd::WriteRaw(data) => (data.len(), false),
+            WorkerCmd::Paste(text) => (text.len(), false),
+            WorkerCmd::Key(key) => (key.text.as_ref().map_or(0, String::len), true),
+            _ => return,
+        };
+        if (len == 0 && !allow_empty)
+            || self.items.len() >= MAX_DEFERRED_INPUT_ITEMS
+            || self.bytes.saturating_add(len) > MAX_DEFERRED_INPUT_BYTES
+        {
+            return;
+        }
+        self.bytes += len;
+        self.items.push_back(cmd);
+    }
+}
+
 /// The emulator's grid: the server's canonical size, at the pane's cell size.
 struct Grid {
     cell_px: (u32, u32),
@@ -90,7 +121,7 @@ enum Flow {
     /// Sleep up to this duration for socket, command, or deadline wake.
     Wait(Option<std::time::Duration>),
     /// The worker ends with this status (`None`: a shutdown, nothing to say).
-    End(Option<SessionStatus>),
+    End(Option<(SessionStatus, bool)>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -106,7 +137,7 @@ pub(crate) fn run_persistent_worker(
     waker: Waker,
 ) {
     let id = attachment_id();
-    let (snapshot, url) = match fetch(&server, &pty_id, &id, observer) {
+    let (snapshot, url) = match opencode_kit::async_task::block_on_fast(fetch(&server, &pty_id, &id, observer)) {
         Ok(start) => start,
         Err(status) => return finish(&shared, &waker, status),
     };
@@ -121,7 +152,7 @@ pub(crate) fn run_persistent_worker(
     let Ok(mut ws) = wait.watch(ws) else {
         return finish(&shared, &waker, failed(Failure::Failed));
     };
-    finish(&shared, &waker, SessionStatus::Connected);
+    finish(&shared, &waker, (SessionStatus::Connected, false));
     let end = loop {
         // Asleep in the kernel until the socket has data (or room, while a frame waits to go
         // out), a command or a read of the snapshot wakes it, or a deadline passes.
@@ -242,10 +273,10 @@ fn connect(url: &str) -> tungstenite::Result<Socket> {
 
 /// The server's snapshot of the terminal and the address to attach at (a one-use ticket in it),
 /// or how the attachment ends before it starts.
-fn fetch(server: &Server, pty_id: &str, id: &str, observer: bool) -> Result<(PersistentPtySnapshot, String), SessionStatus> {
-    let snapshot = server.terminal_snapshot(pty_id).map_err(|e| gone(&e))?;
+async fn fetch(server: &Server, pty_id: &str, id: &str, observer: bool) -> Result<(PersistentPtySnapshot, String), (SessionStatus, bool)> {
+    let snapshot = server.terminal_snapshot(pty_id).await.map_err(|e| gone(&e))?;
     let from = if replays_all(&snapshot) { 0 } else { snapshot.info.tail };
-    let url = server.terminal_connect_url(pty_id, from, id, observer).map_err(|e| gone(&e))?;
+    let url = server.terminal_connect_url(pty_id, from, id, observer).await.map_err(|e| gone(&e))?;
     Ok((snapshot, url))
 }
 
@@ -297,6 +328,8 @@ trait Link {
     fn flush(&mut self) -> Result<(), WsError>;
 }
 
+const _: Option<&dyn Link> = None;
+
 #[cfg(not(target_arch = "wasm32"))]
 fn map_ws_err(err: tungstenite::Error) -> WsError {
     match err {
@@ -341,6 +374,8 @@ struct Worker<'a> {
     paced_move: Option<MouseInput>,
     /// Earliest instant the next mouse motion report may be encoded and sent.
     next_move_at: Option<Instant>,
+    /// Unencoded input held until `replay_complete` when `head == 0` skips the checkpoint.
+    deferred: Option<DeferredInput>,
 }
 
 impl<'a> Worker<'a> {
@@ -352,11 +387,14 @@ impl<'a> Worker<'a> {
         let mut grid = Grid { cell_px: (config.cell_w_px.max(1), config.cell_h_px.max(1)), size: (config.cols.max(1), config.rows.max(1)) };
         grid.resize(&mut screen.core, snapshot.info.size);
         screen.core.feed(DEFAULT_CURSOR);
-        if !replays_all(snapshot) {
+        let replays = replays_all(snapshot);
+        if !replays {
             screen.core.feed(&snapshot.checkpoint);
         }
         let _ = screen.core.take_pty_writes();
         screen.changed(shared, waker);
+        #[cfg(target_arch = "wasm32")]
+        if screen.core.failed_error().is_some() { return None; }
         Some(Self {
             conn: Connection::new(),
             sizing: Sizing::Unmeasured,
@@ -370,11 +408,14 @@ impl<'a> Worker<'a> {
             unflushed: false,
             paced_move: None,
             next_move_at: None,
+            deferred: replays.then(DeferredInput::default),
         })
     }
 
     /// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
+    #[cfg(not(target_arch = "wasm32"))]
     fn errored(&mut self) {
+        self.deferred = None;
         for effect in self.conn.step(Event::SocketErrored) {
             if let Effect::Fail(failure) = effect {
                 return finish(self.shared, self.waker, failed(failure));
@@ -421,202 +462,8 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Takes every command, then the socket's output up to the coalescing budget.
-    fn step(&mut self, cmd_rx: &Receiver<WorkerCmd>, ws: &mut impl Link) -> Flow {
-        let mut dirty = DirtyKind::None;
-        let mut events = Vec::new();
-        let mut input_buf = Vec::new();
-        let mut show = Vec::new();
-        let now = Instant::now();
-        let mut pending: Option<WorkerCmd> = None;
-        let flush_input = |buf: &mut Vec<u8>, events: &mut Vec<Event>| {
-            if !buf.is_empty() {
-                events.push(Event::Input(std::mem::take(buf)));
-            }
-        };
-        loop {
-            let next_cmd = match pending.take() {
-                Some(cmd) => Ok(cmd),
-                None => cmd_rx.try_recv(),
-            };
-            match next_cmd {
-                Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return Flow::End(None),
-                Ok(WorkerCmd::MouseMove(seq)) => {
-                    if let Some(mouse) = self.shared.take_pending_mouse_move(seq) {
-                        self.handle_mouse_move(mouse, now, &mut input_buf);
-                    }
-                }
-                Ok(WorkerCmd::Mouse(mouse)) if mouse.kind == MouseKind::Move => {
-                    self.handle_mouse_move(mouse, now, &mut input_buf);
-                }
-                Ok(cmd) => {
-                    self.flush_paced_move(now, &mut input_buf);
-                    match cmd {
-                        WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px } => {
-                            flush_input(&mut input_buf, &mut events);
-                            events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
-                            let mut drained = false;
-                            loop {
-                                match cmd_rx.try_recv() {
-                                    Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
-                                        return Flow::End(None);
-                                    }
-                                    Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
-                                        cell_w_px = cw;
-                                        cell_h_px = ch;
-                                        events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
-                                    }
-                                    Ok(other) => {
-                                        pending = Some(other);
-                                        break;
-                                    }
-                                    Err(TryRecvError::Empty) => {
-                                        drained = true;
-                                        break;
-                                    }
-                                }
-                            }
-                            self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
-                            let size = self.grid.size;
-                            self.grid.resize(&mut self.screen.core, size);
-                            dirty.mark_immediate();
-                            if drained {
-                                break;
-                            }
-                        }
-                        WorkerCmd::SetTheme(theme) => {
-                            self.screen.core.set_theme(theme);
-                            let _ = self.screen.core.take_pty_writes();
-                            dirty.mark_immediate();
-                        }
-                        WorkerCmd::Interact => {
-                            flush_input(&mut input_buf, &mut events);
-                            self.screen.note_user_input(now);
-                            events.push(Event::Interacted);
-                        }
-                        WorkerCmd::Break if self.console => {
-                            self.screen.note_user_input(now);
-                            input_buf.extend_from_slice(CTRL_BREAK);
-                        }
-                        WorkerCmd::Show(reply) => show.push(reply),
-                        other => {
-                            if !apply_worker_cmd(other, &mut self.screen, self.shared, &mut input_buf, &mut dirty) {
-                                return Flow::End(None);
-                            }
-                        }
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-            }
-        }
-        if self.paced_move.is_some() && self.next_move_at.is_none_or(|due| now >= due) {
-            self.flush_paced_move(now, &mut input_buf);
-        }
-        flush_input(&mut input_buf, &mut events);
-        events.extend(self.sizing.due(now).map(Event::SizeChanged));
-        for event in events {
-            let effects = self.conn.step(event);
-            if let Some(flow) = self.carry_out(effects, ws) {
-                return flow;
-            }
-        }
-
-        let burst = Instant::now();
-        let mut fed = 0usize;
-        let mut more = false;
-        loop {
-            if fed >= COALESCE_MAX_BYTES || burst.elapsed() >= COALESCE_BUDGET {
-                more = true;
-                break;
-            }
-            let event = match ws.read() {
-                Ok(WsMsg::Binary(bytes)) if self.conn.accepts_output() => {
-                    fed += bytes.len();
-                    self.screen.feed(&bytes, self.shared, self.waker);
-                    let _ = self.screen.core.take_pty_writes();
-                    dirty.mark_output();
-                    continue;
-                }
-                Ok(WsMsg::Binary(_)) => continue,
-                Ok(WsMsg::Text(text)) => {
-                    let Ok(msg) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-                    if msg["type"].as_str() == Some("title_changed") {
-                        let title = msg["title"].as_str().unwrap_or_default().to_owned();
-                        self.shared.events.lock().push(VtEvent::TitleChanged(title));
-                        dirty.mark_immediate();
-                        continue;
-                    }
-                    // The title the shell set before this attached (a fresh cmd names itself at
-                    // once) comes only with the attach: Desktop reads it from the list it loads
-                    // after every create (`machine.ts` `create.succeeded` → `refresh`).
-                    if msg["type"].as_str() == Some("attached")
-                        && let Some(title) = msg["info"]["title"].as_str().filter(|t| !t.is_empty())
-                    {
-                        self.shared.events.lock().push(VtEvent::TitleChanged(title.to_owned()));
-                    }
-                    let Some(event) = message(&msg, self.id) else { continue };
-                    event
-                }
-                // The server closes with 4404 when the terminal is gone: it exited.
-                Ok(WsMsg::Close(Some(4404))) => Event::Exited { code: None },
-                Ok(WsMsg::Close(_)) => Event::SocketClosed,
-                #[cfg(not(target_arch = "wasm32"))]
-                Ok(WsMsg::Ignored) => continue,
-                Err(WsError::WouldBlock) => break,
-                #[cfg(not(target_arch = "wasm32"))]
-                Err(WsError::Interrupted) => continue,
-                // A dropped connection (the server went away) is a close, as Chromium reports it:
-                // Desktop says "Terminal disconnected".
-                Err(WsError::Closed) => Event::SocketClosed,
-            };
-            let ended = matches!(event, Event::Exited { .. } | Event::SocketClosed);
-            let effects = self.conn.step(event);
-            dirty.mark_immediate();
-            if let Some(flow) = self.carry_out(effects, ws) {
-                return flow;
-            }
-            if let (true, Connection::Exited { code }) = (ended, &self.conn) {
-                let code = *code;
-                self.screen.last(self.shared, self.waker);
-                return Flow::End(Some(SessionStatus::Exited { code }));
-            }
-        }
-
-        if self.unflushed {
-            self.unflushed = match ws.flush() {
-                Ok(()) => false,
-                Err(WsError::WouldBlock) => true,
-                Err(_) => return Flow::End(Some(failed(Failure::Disconnected))),
-            };
-        }
-
-        match dirty {
-            DirtyKind::Immediate => self.screen.changed(self.shared, self.waker),
-            DirtyKind::Output => self.screen.changed_output(self.shared, self.waker),
-            DirtyKind::None => self.screen.woke(self.shared, self.waker),
-        }
-        for reply in show {
-            self.screen.show(self.shared, self.waker, reply);
-        }
-        let timeout = if more {
-            Some(std::time::Duration::ZERO)
-        } else {
-            self.screen.tick_idle(self.shared);
-            [
-                self.screen.deadline(),
-                self.sizing.deadline(),
-                self.paced_move.as_ref().and(self.next_move_at),
-            ]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|at| at.saturating_duration_since(Instant::now()))
-        };
-        Flow::Wait(timeout)
-    }
-
     /// Carries out the connection's effects; returns how a failure ends the worker.
-    fn carry_out(&mut self, effects: Effects<Effect>, ws: &mut impl Link) -> Option<Flow> {
+    fn carry_out(&mut self, effects: Effects<Effect>, ws: &mut dyn Link) -> Option<Flow> {
         for effect in effects {
             match effect {
                 Effect::Resize { size, checkpoint, reset } => {
@@ -625,7 +472,7 @@ impl<'a> Worker<'a> {
                     if reset {
                         core.feed(b"\x1bc");
                         core.feed(DEFAULT_CURSOR);
-                        core.mouse.reset();
+                        core.reset_mouse();
                     }
                     if let Some(checkpoint) = checkpoint {
                         core.feed(&checkpoint);
@@ -637,11 +484,13 @@ impl<'a> Worker<'a> {
                     // Queued in the socket; it goes out once there's room.
                     Err(WsError::WouldBlock) => self.unflushed = true,
                     Err(_) => {
+                        self.deferred = None;
                         self.screen.last(self.shared, self.waker);
                         return Some(Flow::End(Some(failed(Failure::Disconnected))));
                     }
                 },
                 Effect::Fail(failure) => {
+                    self.deferred = None;
                     self.screen.last(self.shared, self.waker);
                     return Some(Flow::End(Some(failed(failure))));
                 }
@@ -679,15 +528,13 @@ fn message(msg: &Value, id: &str) -> Option<Event> {
     })
 }
 
-fn failed(failure: Failure) -> SessionStatus {
-    SessionStatus::Failed(
-        match failure {
-            Failure::Disconnected => DISCONNECTED,
-            Failure::Failed => CONNECTION_FAILED,
-            Failure::Outdated => OUTDATED,
-        }
-        .into(),
-    )
+fn failed(failure: Failure) -> (SessionStatus, bool) {
+    let msg = match failure {
+        Failure::Disconnected => DISCONNECTED,
+        Failure::Failed => CONNECTION_FAILED,
+        Failure::Outdated => OUTDATED,
+    };
+    (SessionStatus::Failed(msg.into()), failure.is_retryable())
 }
 
 /// A frame for the server: the pane's size alone takes control; with `data`, it types.
@@ -707,15 +554,15 @@ fn size_of(v: &Value) -> Option<Size> {
     Some((dim("cols")?, dim("rows")?))
 }
 
-fn gone(err: &opencode_kit::wire_error::WireError) -> SessionStatus {
+fn gone(err: &opencode_kit::wire_error::WireError) -> (SessionStatus, bool) {
     if err.status() == Some(404) {
-        SessionStatus::Exited { code: None }
+        (SessionStatus::Exited { code: None }, false)
     } else {
         failed(Failure::Failed)
     }
 }
 
-fn finish(shared: &SharedState, waker: &Waker, status: SessionStatus) {
-    shared.set_status(status);
+fn finish(shared: &SharedState, waker: &Waker, (status, retryable): (SessionStatus, bool)) {
+    shared.set_status_with_retryable(status, retryable);
     waker();
 }

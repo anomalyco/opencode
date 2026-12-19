@@ -3,6 +3,7 @@
 //! `theme-picker.tsx`, `theme-picker.css`, `opencode#67752`).
 
 use opencode_i18n::t;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover;
@@ -30,30 +31,30 @@ pub const INPUT_KEY: &str = "settings-theme-picker-input";
 const TRIGGER_TEXT: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const OPTION_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 
+fn theme_matches(theme: &themes::Info, query_lower: &str) -> bool {
+    query_lower.is_empty()
+        || contains_fold(&theme.name, query_lower)
+        || contains_fold(&theme.id, query_lower)
+}
+
+fn theme_matches_query(query: &str, id: &str) -> bool {
+    let trimmed = lower_query(query.trim());
+    themes::all()
+        .iter()
+        .any(|t| t.id == id && theme_matches(t, &trimmed))
+}
+
 /// Theme ids filtered by case-insensitive substring match on name or id.
 fn filtered_theme_ids(query: &str) -> Vec<String> {
-    let trimmed = query.trim().to_lowercase();
+    let trimmed = lower_query(query.trim());
     let list = themes::all();
     if trimmed.is_empty() {
         return list.iter().map(|t| t.id.clone()).collect();
     }
     list.iter()
-        .filter(|t| contains_fold(&t.name, &trimmed) || contains_fold(&t.id, &trimmed))
+        .filter(|t| theme_matches(t, &trimmed))
         .map(|t| t.id.clone())
         .collect()
-}
-
-/// `hay.to_lowercase().contains(needle_lower)` for an already-lowercased, non-empty
-/// `needle_lower`: a zero-alloc ASCII byte scan when both are ASCII, the Unicode lowercase otherwise.
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return hay
-            .as_bytes()
-            .windows(nb.len())
-            .any(|w| w.eq_ignore_ascii_case(nb));
-    }
-    hay.to_lowercase().contains(needle_lower)
 }
 
 fn option_key(id: &str) -> String {
@@ -70,6 +71,7 @@ pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
             Effect::FocusTrigger => tx.focus(TRIGGER_KEY, true),
             Effect::ScrollIntoView(id) => tx.scroll_into_view(option_key(&id)),
             Effect::OverlayOpened => {
+                host.refresh_custom_themes();
                 host.on_overlay_opened(OVERLAY_ID, Some(TRIGGER_KEY.to_owned()))
             }
             Effect::OverlayClosed => host.on_overlay_closed(OVERLAY_ID),
@@ -88,18 +90,22 @@ pub fn dispose(host: &mut dyn SettingsHost) {
 
 /// Advances hover warmup / settle timers so live theme previews apply smoothly.
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
+    let due = match &host.settings_pages().theme_picker {
+        State::Open { preview, .. } => preview.next_due(),
+        State::Closed => None,
+    };
+    let Some(due) = due else {
+        return false;
+    };
+    if now + 1e-6 < due {
+        tx.wake_at(due);
+        return false;
+    }
     let before = host
         .settings_pages()
         .theme_picker
         .preview_id()
         .map(str::to_owned);
-    let has_timer = match &host.settings_pages().theme_picker {
-        State::Open { preview, .. } => preview.next_due().is_some(),
-        State::Closed => false,
-    };
-    if !has_timer {
-        return false;
-    }
     dispatch(host, Event::Tick { now }, tx);
     let after = host
         .settings_pages()
@@ -122,23 +128,22 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     else {
         return false;
     };
-    let q = query.text.clone();
-    let active = active_id.clone();
     let no_mod = !(ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd);
     let nav = match &ev.key {
         Key::Down if no_mod => Some(NavDir::Next),
         Key::Up if no_mod => Some(NavDir::Prev),
-        Key::Home if no_mod && q.is_empty() => Some(NavDir::First),
-        Key::End if no_mod && q.is_empty() => Some(NavDir::Last),
+        Key::Home if no_mod && query.text.is_empty() => Some(NavDir::First),
+        Key::End if no_mod && query.text.is_empty() => Some(NavDir::Last),
         _ => None,
     };
     if let Some(direction) = nav {
+        let filtered_ids = filtered_theme_ids(&query.text);
         tx.instant();
         dispatch(
             host,
             Event::KeyboardNav {
                 direction,
-                filtered_ids: filtered_theme_ids(&q),
+                filtered_ids,
             },
             tx,
         );
@@ -146,10 +151,11 @@ pub fn key(host: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Enter if no_mod => {
-            let flat = filtered_theme_ids(&q);
-            if !active.is_empty() && flat.iter().any(|x| x == &active) {
+            let commit = (!active_id.is_empty() && theme_matches_query(&query.text, active_id))
+                .then(|| active_id.clone());
+            if let Some(id) = commit {
                 tx.instant();
-                dispatch(host, Event::Committed { id: active }, tx);
+                dispatch(host, Event::Committed { id }, tx);
             }
             true
         }
@@ -173,8 +179,10 @@ fn trigger_shell(p: &Pal, open: bool, committed_id: &str, committed_name: &str) 
     let swatch = theme_swatch::resolve(committed_id, p.dark, p);
     row()
         .key(TRIGGER_KEY)
-        .role("button")
+        .role("combobox")
         .label_static(t!("settings.general.row.theme.title"))
+        .a11y_value(committed_name)
+        .has_popup(rune::HasPopup::Listbox)
         .expanded(open)
         .h(28.0)
         .pl(8.0)
@@ -263,17 +271,28 @@ fn popover_portals_inner(
     let themes_all = themes::all();
     let committed_id = themes_all
         .get(themes::index(&s.settings().theme))
-        .map_or(themes::DEFAULT, |t| t.id.as_str())
-        .to_owned();
-    let filtered = filtered_theme_ids(&query.text);
+        .map_or(themes::DEFAULT, |t| t.id.as_str());
+    let trimmed = lower_query(query.text.trim());
+    let filtered: Vec<_> = if trimmed.is_empty() {
+        themes_all.iter().collect()
+    } else {
+        themes_all
+            .iter()
+            .filter(|t| theme_matches(t, &trimmed))
+            .collect()
+    };
     let has_query = !query.text.is_empty();
 
-    let input = (hooks.wire_input)(popover::search_field(
+    let mut input = popover::search_field(
         p,
         INPUT_KEY,
         query,
         t!("settings.appearance.theme.search"),
-    ));
+    );
+    if !active_id.is_empty() && filtered.iter().any(|t| t.id.as_str() == active_id.as_str()) {
+        input = input.active_descendant(option_key(active_id));
+    }
+    let input = (hooks.wire_input)(input);
 
     let clear = has_query.then(|| {
         (hooks.wire_clear)(
@@ -317,19 +336,17 @@ fn popover_portals_inner(
             .child(text(t!("palette.empty")).font(OPTION_TEXT).color(p.faint))
     } else {
         let mut list = col().w_full().padding(4.0);
-        for id in &filtered {
-            let name = themes_all
-                .iter()
-                .find(|t| &t.id == id)
-                .map_or_else(|| id.clone(), |t| t.name.clone());
-            let selected = *id == committed_id;
-            let active = *id == *active_id;
+        for theme in &filtered {
+            let id = theme.id.as_str();
+            let selected = id == committed_id;
+            let active = id == active_id.as_str();
             let swatch = theme_swatch::resolve(id, p.dark, p);
             let opt = (hooks.wire_option)(
                 row()
                     .key(option_key(id))
                     .role("option")
-                    .label(name.clone())
+                    .label(theme.name.clone())
+                    .checked(selected)
                     .w_full()
                     .h(28.0)
                     .px(8.0)
@@ -338,7 +355,7 @@ fn popover_portals_inner(
                     .justify_between()
                     .radius(4.0)
                     .fill(if active { p.hover } else { Color::TRANSPARENT }),
-                id.clone(),
+                theme.id.clone(),
             )
             .child(
                 row()
@@ -348,7 +365,12 @@ fn popover_portals_inner(
                     .center_y()
                     .gap(10.0)
                     .child(theme_swatch::view(p, swatch))
-                    .child(text(name).font(OPTION_TEXT).color(p.text).truncate()),
+                    .child(
+                        text(theme.name.clone())
+                            .font(OPTION_TEXT)
+                            .color(p.text)
+                            .truncate(),
+                    ),
             )
             .child(
                 el().size(16.0, 16.0)
@@ -402,17 +424,11 @@ fn popover_portals<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<(El, El)
             .on_edit_opt(|s: &mut H| s.settings_pages_mut().theme_picker.query_mut())
             .on_input_change(|s: &mut H, tx: &mut Tx| {
                 tx.instant();
-                let q = match &s.settings_pages().theme_picker {
-                    State::Open { query, .. } => query.text.clone(),
+                let filtered_ids = match &s.settings_pages().theme_picker {
+                    State::Open { query, .. } => filtered_theme_ids(&query.text),
                     State::Closed => return,
                 };
-                dispatch(
-                    s,
-                    Event::QueryChanged {
-                        filtered_ids: filtered_theme_ids(&q),
-                    },
-                    tx,
-                );
+                dispatch(s, Event::QueryChanged { filtered_ids }, tx);
             })
             .on_input_key(|s: &mut H, ev, tx: &mut Tx| key(s, ev, tx))
     };

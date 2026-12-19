@@ -12,6 +12,7 @@ use opencode_code_view::{DiffDocState, EDGE_FADE, LINE_H};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{INSTANT, UI_MED, UI_SMALL};
+use opencode_ui::virtual_key::{with_prefixed_key, with_sanitized_key};
 use rune::{Color, El, GrowthSpec, SelectedText, SelectionChange, Tx, col, el, row, text};
 use rune_kit::diff::Side;
 
@@ -552,8 +553,7 @@ pub(super) fn prepare_unwrapped_list(id: &str, sr: &SessionReview) -> (String, b
 
 #[inline(never)]
 pub(super) fn unwrapped_item_frame(path: &str, trig: El, open_children: Option<(El, El)>) -> El {
-    let item = col()
-        .key(format!("narrow-review-item-{path}"))
+    let item = with_prefixed_key("narrow-review-item-", path, |k| col().key(k))
         .w_full()
         .child(trig);
     match open_children {
@@ -585,6 +585,7 @@ pub(super) fn unwrapped_rows_base() -> El {
         .label_static(opencode_i18n::t!("rune.diff.label"))
 }
 
+
 #[inline(never)]
 pub(super) fn wrap_unwrapped_content(path: &str, wrap: bool, rows: El) -> El {
     if wrap {
@@ -592,14 +593,11 @@ pub(super) fn wrap_unwrapped_content(path: &str, wrap: bool, rows: El) -> El {
     } else {
         // Horizontal-only viewport (`ScrollAxes::X`): vertical touch/trackpad gestures pass
         // straight through to the outer `narrow-review-scroll` without trapping.
-        el().key(format!(
-            "narrow-review-diff-x-{}",
-            path.replace(['/', '\\', ':'], "_")
-        ))
-        .w_full()
-        .scroll_x()
-        .scroll_edge_fade(EDGE_FADE)
-        .child(rows)
+        with_sanitized_key("narrow-review-diff-x-", path, |k| el().key(k))
+            .w_full()
+            .scroll_x()
+            .scroll_edge_fade(EDGE_FADE)
+            .child(rows)
     }
 }
 

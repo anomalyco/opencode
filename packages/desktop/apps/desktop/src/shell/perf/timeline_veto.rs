@@ -409,6 +409,9 @@ fn blocker_mask(t: ScrollProbe, pose: PoseDelta, pose_declined: bool) -> u16 {
     for (fact, bit) in FACT_BLOCKERS {
         let certified = (fact == ScrollFacts::STICK_BOTTOM
             && t.facts.has(ScrollFacts::CERTIFIED_STICK_BOTTOM))
+            || (fact == ScrollFacts::FADE && t.facts.has(ScrollFacts::CERTIFIED_FADE))
+            || (fact == ScrollFacts::STICKY_HEADER
+                && t.facts.has(ScrollFacts::CERTIFIED_STICKY_HEADER))
             || (fact == ScrollFacts::ROWS_OBSERVER
                 && t.facts.has(ScrollFacts::CERTIFIED_ROWS_OBSERVER));
         if !certified && t.facts.0 & fact != 0 {

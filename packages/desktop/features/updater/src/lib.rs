@@ -51,14 +51,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{
-    Polled, Updater, arm_relaunch_on_quit, finish_quit, handoff_quit, installs_on_quit,
-    is_suppressed, poll, poll_owed, set_auto_check, set_install_on_quit, shared_enabled,
-    start_decision, start_if_packaged, supports_install_on_quit,
+    Polled, Updater, arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, handoff_quit,
+    installs_on_quit, is_suppressed, poll, poll_owed, set_auto_check, set_install_on_quit,
+    shared_enabled, start_decision, start_if_packaged, supports_install_on_quit,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use requests::{check_with, forget_check, install_with, state_view, with_shared_snapshot};
 #[cfg(not(target_arch = "wasm32"))]
-pub use state::StateView;
+pub use state::{DiagnosticSnapshot, StateView};
+#[cfg(not(target_arch = "wasm32"))]
+pub use store::{
+    FailedApplySummary, InstalledReleaseSummary, StoreDiagnostic, read_store_diagnostic_with,
+};
 
 /// The `error` an `UpdaterState` in phase `disabled` carries when isolated (`RUNE_DIRS_ROOT`).
 pub const ISOLATED: &str = "isolated";

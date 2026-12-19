@@ -272,6 +272,18 @@ fn display_scale(frame: Option<&Frame>) -> Option<f32> {
 #[cfg(not(target_arch = "wasm32"))]
 static REST: std::sync::Mutex<Vec<(String, Option<Frame>)>> = std::sync::Mutex::new(Vec::new());
 
+/// Deferred launch window ids still waiting in [`REST`], in launch order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn rest_ids() -> Vec<String> {
+    REST.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// Removes and returns all deferred launch window ids waiting in [`REST`], in launch order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn take_rest() -> Vec<String> {
+    std::mem::take(&mut *REST.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(id, _)| id).collect()
+}
+
 /// Opens the launch's next saved window after the first, once the loop has waited for input
 /// (`input.ready`): one per turn. Rune builds every window it is given at launch, and draws each
 /// one's first frame, before the first of them takes a key (two saved windows: input 65-76 ms
@@ -281,7 +293,10 @@ static REST: std::sync::Mutex<Vec<(String, Option<Frame>)>> = std::sync::Mutex::
 /// the next turn.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
-    let next = {
+    if rune::quitting() {
+        return None;
+    }
+    let (id, frame) = {
         let mut rest = REST.lock().unwrap_or_else(|e| e.into_inner());
         if rest.is_empty() {
             return None;
@@ -289,10 +304,13 @@ pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
         if !rune::marks::marks().iter().any(|(name, _)| *name == "input.ready") {
             return Some(std::time::Duration::from_millis(2));
         }
-        rest.remove(0)
+        let next = rest.remove(0);
+        super::note_opening(&next.0);
+        next
     };
     rune::marks::mark("window.rest.open");
-    let _ = rune::open_window(window(Window::new(next.0, false), next.1));
+    let handle = rune::open_window(window(Window::new(id.clone(), false), frame));
+    super::attach_opening_handle(&id, handle);
     (!REST.lock().unwrap_or_else(|e| e.into_inner()).is_empty()).then_some(std::time::Duration::ZERO)
 }
 
@@ -451,8 +469,9 @@ pub fn launch() {
             };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
-            let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
+            let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
+            super::note_opening(&ids[0]);
             vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
         },
     );
@@ -486,12 +505,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     if !s.persists() || s.window.id.is_empty() {
         return false;
     }
-    let existing = super::OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .find(|w| w.id == super::SETTINGS_WINDOW_ID && w.life.is_settings())
-            .map(|w| (w.handle.clone(), w.app.clone()))
-    });
+    let existing = super::settings_window();
     if let Some((handle, app)) = existing {
         app.update(move |win, tx| {
             win.navigate_settings_window(page, server, tx);
@@ -501,8 +515,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     }
     let frame = {
         let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        store::load_frame(super::SETTINGS_WINDOW_ID)
-            .and_then(|f| if displays.is_empty() { Some(f) } else { super::placement::fit(f, &displays) })
+        store::load_frame_for(super::SETTINGS_WINDOW_ID, &displays)
             .or_else(|| super::placement::settings_default(&displays))
     };
     open(s, Window::settings(page, server), frame, false).is_some()
@@ -516,13 +529,17 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
         return None;
     }
     // A torn-out tab's window joins the saved list only if it stays (`life`).
-    if w.life.saved() {
-        let mut ids = super::saved_ids();
-        ids.push(w.id.clone());
-        store::save_ids(&ids);
+    let saved_id = w.life.saved().then(|| w.id.clone());
+    if let Some(id) = saved_id.as_deref() {
+        super::note_opening(id);
+        store::save_ids(&super::saved_ids());
     }
     let spec = window(w, frame);
-    Some(rune::open_window(if inactive { spec.inactive() } else { spec }))
+    let handle = rune::open_window(if inactive { spec.inactive() } else { spec });
+    if let Some(id) = saved_id.as_deref() {
+        super::attach_opening_handle(id, handle.clone());
+    }
+    Some(handle)
 }
 
 /// Window `w`'s spec: the app, at `frame` when it has one.
@@ -536,6 +553,7 @@ fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
 fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
+    let wayland = super::placement::is_wayland_displays(&DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()));
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
@@ -550,6 +568,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     let mut app_spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
     if is_settings {
         app_spec.size = (980.0, 720.0);
+    }
+    #[cfg(target_os = "linux")]
+    if wayland && let Some(f) = frame.as_ref() {
+        super::placement::apply_wayland_opening_size(f, &mut w.scale, &mut app_spec.size);
     }
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
@@ -593,7 +615,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             ready.update_if(move |s, tx| {
                 // Hydrate deferred launch stores and stash background boot previews while the
                 // boot packet is still alive, then join storage stage B off the UI thread.
-                s.hydrate_deferred_launch(tx);
+                s.hydrate_deferred_launch();
                 crate::storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -633,9 +655,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             motion_log.frame(rt);
             crate::shell::perf::on_frame_drawn(rt);
             crate::diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
-        // Back on screen (the Dock icon, the Window menu): no longer the hidden last window.
+        // Back on screen via the Dock, system tray, or another activation.
         .on_focus(|s, focused, tx| {
             if !focused {
                 crate::popup::dismiss_rune_fallback(s, tx);
@@ -647,25 +670,16 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             super::set_focused(&s.window.id, focused);
             if focused {
                 if was_hidden {
-                    if crate::plugin_host::services::app_meta::step_visibility(
-                        s,
-                        crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(false),
-                    ) {
-                        crate::plugin_host::bump();
-                    }
-                    crate::plugin_host::aux_windows::show_all(s);
-                    crate::incoming::on_hidden(s, false, Some(tx));
+                    s.on_window_shown(Some(tx));
                 }
                 s.taskbar_focused();
                 crate::notifications::seen_routed(s);
             }
             crate::incoming::on_focus(s, focused, tx);
         })
-        // On non-macOS, closing the last window quits the app: hold the first quit once to tell
-        // the user that the background service keeps running (`opencode#66499`).
         .on_close_request(|s, tx| {
             #[cfg(not(target_arch = "wasm32"))]
-            if !s.window.is_settings() && !cfg!(target_os = "macos") && !s.other_windows() && crate::background_notice::holds_quit(s, tx) {
+            if !s.window.is_settings() && !cfg!(target_os = "macos") && !s.other_windows() && s.defer_last_close(tx) {
                 return rune::CloseResponse::Defer;
             }
             rune::CloseResponse::Close
@@ -768,10 +782,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     if is_settings {
         spec.options.min_size = Some((420.0, 360.0));
     }
-    if let Some(f) = frame {
-        spec.options.position = f.x.zip(f.y);
-        spec.options.physical_size = Some((f.width, f.height));
-        spec = spec.maximized(f.maximized).full_screen(f.full_screen);
+    spec = super::placement::apply_frame(spec, frame, wayland);
+    #[cfg(target_os = "linux")]
+    if wayland {
+        spec = spec.on_window_geometry(App::on_window_geometry);
     }
     spec.on_created(move |native| register(&id, native, handle, life))
 }

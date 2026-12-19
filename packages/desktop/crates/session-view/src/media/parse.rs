@@ -5,8 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use opencode_kit::machine_path::is_machine_path;
-use opencode_kit::path::{basename, infer_home};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use opencode_kit::path::{
+    INLINE_AUDIO_EXTENSIONS, INLINE_IMAGE_EXTENSIONS, INLINE_VIDEO_EXTENSIONS, basename,
+    infer_home, mentions_inline_media,
+};
+use rune_markdown::{Event, Options, Parser, ReferenceDefinitions, Tag, TagEnd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaTag {
@@ -15,13 +18,10 @@ pub enum MediaTag {
     Audio,
 }
 
-const IMAGE_EXTS: [&str; 9] = ["png", "jpeg", "jpg", "gif", "webp", "svg", "avif", "bmp", "ico"];
-const VIDEO_EXTS: [&str; 5] = ["mp4", "m4v", "mov", "webm", "ogv"];
-const AUDIO_EXTS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
-
 /// True when `path` ends with a supported raster/SVG image extension (including bare suffixes).
 pub(crate) fn has_image_suffix(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, e)| IMAGE_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(e)))
+    path.rsplit_once('.')
+        .is_some_and(|(_, e)| INLINE_IMAGE_EXTENSIONS.iter().any(|&x| x.eq_ignore_ascii_case(e)))
 }
 
 fn file_extension_str(path: &str) -> Option<&str> {
@@ -41,11 +41,11 @@ pub fn file_extension(path: &str) -> Option<String> {
 /// The media kind a file named in inline code represents, chosen by its extension.
 pub fn inline_media_tag(path: &str) -> Option<MediaTag> {
     let ext = file_extension_str(path)?;
-    if IMAGE_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
+    if INLINE_IMAGE_EXTENSIONS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
         Some(MediaTag::Image)
-    } else if VIDEO_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
+    } else if INLINE_VIDEO_EXTENSIONS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
         Some(MediaTag::Video)
-    } else if AUDIO_EXTS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
+    } else if INLINE_AUDIO_EXTENSIONS.iter().any(|&x| x.eq_ignore_ascii_case(ext)) {
         Some(MediaTag::Audio)
     } else {
         None
@@ -74,15 +74,18 @@ pub fn inline_code_reads_as_path(text: &str) -> bool {
     text.contains(['.', '/', '\\']) && text.chars().any(|c| c.is_ascii_alphabetic())
 }
 
+fn is_media_mention(code: &str) -> bool {
+    let text = code.trim();
+    !text.starts_with('@')
+        && !text.starts_with('-')
+        && inline_code_reads_as_path(text)
+        && inline_media_tag(text).is_some()
+}
+
 /// The path a piece of inline code names when it reads as a media file, with forward slashes.
 /// `@shot.png` is a mention and `-o.mp4` is a flag, not paths.
 pub fn media_mention_path(code: &str) -> Option<String> {
-    let text = code.trim();
-    if text.starts_with('@') || text.starts_with('-') || !inline_code_reads_as_path(text) {
-        return None;
-    }
-    inline_media_tag(text)?;
-    Some(text.replace('\\', "/"))
+    is_media_mention(code).then(|| code.trim().replace('\\', "/"))
 }
 
 fn is_rooted_or_home(path: &str) -> bool {
@@ -150,51 +153,79 @@ pub fn media_folders(codes: &[(&str, Option<&str>)]) -> HashMap<String, String> 
     folders
 }
 
-pub(crate) fn md_options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+/// Matches `rune-kit-core`'s `markdown::parser::PARSER_MAX_BLOCK_DEPTH` so media discovery agrees
+/// with the renderer on deeply nested lists and blockquotes.
+const PARSER_MAX_BLOCK_DEPTH: usize = 1024;
+
+fn md_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::TABLES_INTERRUPT_PARAGRAPH
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
 }
 
-/// Collects non-fenced, non-link inline code spans from Markdown in document order.
-fn inline_code_spans(markdown: &str) -> Vec<String> {
-    if !markdown.contains('`') {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
+#[inline]
+pub(crate) fn markdown_parser(src: &str) -> Parser<'_> {
+    Parser::new_ext_with_max_block_depth(src, md_options(), PARSER_MAX_BLOCK_DEPTH)
+}
+
+/// Visits non-fenced, non-link inline code spans from Markdown in document order, stopping early
+/// when `visit` returns `true`, and returns whether any call returned `true`.
+fn any_inline_code_span(markdown: &str, mut visit: impl FnMut(&str) -> bool) -> bool {
     let (mut link_depth, mut code_block_depth) = (0usize, 0usize);
-    for event in Parser::new_ext(markdown, md_options()) {
+    for event in markdown_parser(markdown) {
         match event {
             Event::Start(Tag::Link { .. }) => link_depth += 1,
             Event::Start(Tag::CodeBlock(_)) => code_block_depth += 1,
             Event::End(TagEnd::Link) => link_depth = link_depth.saturating_sub(1),
             Event::End(TagEnd::CodeBlock) => code_block_depth = code_block_depth.saturating_sub(1),
-            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => out.push(text.into_string()),
+            Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
+                if visit(&text) {
+                    return true;
+                }
+            }
             _ => {}
         }
     }
-    out
+    false
+}
+
+/// Whether `markdown` names at least one supported media file in a non-fenced, non-link inline
+/// code span, matching `!media_mentions(markdown).is_empty()` without collecting paths.
+pub fn has_media_mentions(markdown: &str) -> bool {
+    mentions_inline_media(markdown) && any_inline_code_span(markdown, is_media_mention)
 }
 
 /// All media files a Markdown source names in inline code, each once, in order.
 pub fn media_mentions(markdown: &str) -> Vec<String> {
+    if !mentions_inline_media(markdown) {
+        return Vec::new();
+    }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for code in inline_code_spans(markdown) {
-        if let Some(path) = media_mention_path(&code)
+    any_inline_code_span(markdown, |code| {
+        if let Some(path) = media_mention_path(code)
             && seen.insert(path.clone())
         {
             out.push(path);
         }
-    }
+        false
+    });
     out
 }
 
 /// Folder hints for each relative media mention in `markdown`.
 pub fn media_mention_folders(markdown: &str) -> HashMap<String, String> {
-    let spans = inline_code_spans(markdown);
-    let pairs: Vec<(&str, Option<String>)> = spans
-        .iter()
-        .map(|text| (text.as_str(), media_mention_path(text)))
-        .collect();
+    if !mentions_inline_media(markdown) {
+        return HashMap::new();
+    }
+    let mut spans = Vec::new();
+    any_inline_code_span(markdown, |code| {
+        spans.push(code.to_owned());
+        false
+    });
+    let pairs: Vec<(&str, Option<String>)> =
+        spans.iter().map(|text| (text.as_str(), media_mention_path(text))).collect();
     let refs: Vec<(&str, Option<&str>)> = pairs.iter().map(|(t, m)| (*t, m.as_deref())).collect();
     media_folders(&refs)
 }
@@ -289,7 +320,7 @@ pub(crate) fn reply_groups(
     skip: &[String],
     indexed: Option<&[super::index::ReplyAsset]>,
 ) -> (Vec<LineGroup>, HashMap<String, String>) {
-    if indexed.map_or_else(|| !markdown.contains('`'), |rows| rows.is_empty()) {
+    if indexed.map_or_else(|| !mentions_inline_media(markdown), |rows| rows.is_empty()) {
         return (Vec::new(), HashMap::new());
     }
     // Collect explicit Markdown image sources first so mentions never duplicate them.
@@ -319,7 +350,7 @@ pub(crate) fn reply_groups(
     let mut block_stack: Vec<ActiveBlock> = Vec::new();
     let mut raw_blocks: Vec<(usize, Vec<String>)> = Vec::new();
 
-    for (event, range) in Parser::new_ext(markdown, md_options()).into_offset_iter() {
+    for (event, range) in markdown_parser(markdown).into_offset_iter() {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Image { dest_url, .. } => {
@@ -474,14 +505,14 @@ pub(crate) fn middle_truncate(path: &str, max_chars: usize) -> String {
     out
 }
 
-pub(crate) fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
+pub(crate) fn format_reference_defs(defs: &ReferenceDefinitions<'_>) -> String {
     let mut out = String::new();
     for (label, def) in defs.iter() {
         if def.dest.contains(['<', '>']) {
             continue;
         }
         out.push_str("\n\n[");
-        out.push_str(label.as_ref());
+        out.push_str(label.as_str());
         out.push_str("]: <");
         for piece in def.dest.split(['\r', '\n']) {
             out.push_str(piece);
@@ -510,7 +541,7 @@ pub(crate) fn format_reference_defs(defs: &pulldown_cmark::RefDefs) -> String {
 
 /// Formats Markdown reference definitions so split slices keep link targets intact.
 pub fn reference_definitions(src: &str) -> String {
-    format_reference_defs(Parser::new_ext(src, md_options()).reference_definitions())
+    format_reference_defs(markdown_parser(src).reference_definitions())
 }
 
 /// Whether `slice` produces visible Markdown when rendered with `ref_defs`.
@@ -522,11 +553,12 @@ pub fn has_visible_markdown(slice: &str, ref_defs: &str) -> bool {
         return true;
     }
     let full = format!("{slice}{ref_defs}");
-    Parser::new_ext(&full, md_options()).next().is_some()
+    markdown_parser(&full).next().is_some()
 }
 
 /// The host to ask a favicon for: a public name, not GitHub's (it keeps its mark), nor a
 /// reserved, local, credentialed, or private one (`publicFaviconHost`, `privateFaviconSuffix`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn favicon_host(url: &str) -> Option<String> {
     if !browser_policy::is_public_http_url(url) {
         return None;
@@ -551,6 +583,7 @@ pub(crate) fn favicon_host(url: &str) -> Option<String> {
     public.then(|| authority.to_ascii_lowercase())
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn percent_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }

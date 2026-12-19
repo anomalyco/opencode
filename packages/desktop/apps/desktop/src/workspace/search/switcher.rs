@@ -1,15 +1,15 @@
 //! Desktop host adapter for `opencode-feature-switcher` (`features/switcher`).
 
+mod remote_seeds;
+
 pub use opencode_feature_switcher::*;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
-use opencode_kit::client::Server;
-use opencode_kit::model::{Project, SessionInfo, SharedStr};
+use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{El, KeyEvent, Tracked, Tx, Waker};
 use session_view::palette::Pal;
@@ -20,7 +20,6 @@ use crate::{App, Route};
 
 pub(crate) static SWITCHER: Slot<Switcher> = Slot::new();
 static PALETTE_COMMANDS_CACHE: Slot<PaletteCommandsCache> = Slot::new();
-static REMOTE_SEEDS_CACHE: Slot<RemoteSeedsCache> = Slot::new();
 
 /// Exact O(1) stamp covering every host state input read by [`App::palette_commands`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,22 +51,6 @@ struct PaletteCommandStamp {
 #[derive(Default)]
 struct PaletteCommandsCache {
     entry: RefCell<Option<(PaletteCommandStamp, Arc<[PaletteCommand]>)>>,
-}
-
-struct CachedRemoteSeed {
-    home_stamp: u64,
-    base: String,
-    known: Arc<[SessionInfo]>,
-    indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
-    projects: Arc<[Project]>,
-    used_stamp: Option<u64>,
-    used: Arc<[Project]>,
-    other: Arc<[Project]>,
-}
-
-#[derive(Default)]
-struct RemoteSeedsCache {
-    entries: RefCell<HashMap<ServerKey, CachedRemoteSeed>>,
 }
 
 #[inline]
@@ -174,34 +157,6 @@ fn build_palette_commands(app: &App) -> Arc<[PaletteCommand]> {
     )
 }
 
-fn parked_live_server(s: &mut App, key: &ServerKey) -> Option<Server> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::servers::runtime::live_server_for_key(s, key)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        crate::servers::runtime::with_server_no_snap(s, key, |s| match &*s.source {
-            crate::Source::Live { server, .. } => Some(server.clone()),
-            crate::Source::Fixture => None,
-        })
-        .flatten()
-    }
-}
-
-fn empty_projects_arc() -> Arc<[Project]> {
-    Arc::from([])
-}
-
-fn read_parked_used_projects(s: &mut App, key: &ServerKey) -> (Arc<[Project]>, Arc<[Project]>) {
-    crate::servers::runtime::with_server_no_snap(s, key, |s| {
-        let used: Arc<[Project]> = Arc::from(s.used_projects().into_iter().cloned().collect::<Vec<_>>());
-        let other: Arc<[Project]> = Arc::from(s.other_projects().into_iter().cloned().collect::<Vec<_>>());
-        (used, other)
-    })
-    .unwrap_or_else(|| (empty_projects_arc(), empty_projects_arc()))
-}
-
 /// Whether any session-search surface in this window is open or active (untracked read for quiet
 /// periodic memory maintenance; mirrors `search_index::is_wanted`).
 pub(crate) fn is_search_open(s: &App) -> bool {
@@ -215,6 +170,13 @@ pub(crate) fn is_search_open(s: &App) -> bool {
         search.focused || !search.text.is_empty()
     };
     palette || home
+}
+
+fn open_restored_here(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
+    let active = crate::servers::runtime::active(s);
+    let uid = (*active == *server && (s.session(id).is_some() || s.inbox_archived().iter().any(|a| a.id == id)))
+        .then(|| crate::tabs::session_uid(active, id));
+    s.open_inbox_session(uid.as_deref().unwrap_or(id), tx);
 }
 
 impl SwitcherPalette for App {
@@ -277,6 +239,10 @@ impl SwitcherHost for App {
         crate::windows::peer::waker(self)
     }
 
+    fn foreground_server(&self) -> ServerKey {
+        if self.live() { crate::servers::runtime::desired(self) } else { crate::servers::runtime::active(self).clone() }
+    }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
     fn server_label(&self, key: &ServerKey) -> String {
         crate::servers::registry::label_of(self, key)
     }
@@ -301,112 +267,27 @@ impl SwitcherHost for App {
             .collect()
     }
 
-    fn shared_remote_server_seeds(&mut self, _archived: bool, include_used_projects: bool) -> Vec<SharedRemoteSeed> {
-        let visible = crate::servers::registry::visible(self);
-        let active = crate::servers::runtime::active(self).clone();
-        let usable: Vec<ServerKey> = visible.iter().map(|e| e.key()).collect();
-        let count = usable.len();
-        if let Some(cache) = self.kernel.slots.try_untracked(&REMOTE_SEEDS_CACHE) {
-            cache.entries.borrow_mut().retain(|k, _| usable.contains(k));
-        }
-        let checkout_home_stamp = include_used_projects.then(|| self.checkout.home_data_stamp());
-        let mut out = Vec::new();
-        for key in usable.into_iter().filter(|k| *k != active) {
-            let Some(conn) = parked_live_server(self, &key) else {
-                continue;
-            };
-            let Some(home_stamp) = self.checkout.with_parked_nav(&key, |link, _, _, _, _| link.home_data_stamp()) else {
-                continue;
-            };
-            let tag = (count >= 2 && !crate::servers::runtime::is_local_sidecar(&key))
-                .then(|| crate::servers::registry::label_of(self, &key));
-            let cached_hit = self.kernel.slots.try_untracked(&REMOTE_SEEDS_CACHE).and_then(|cache| {
-                let map = cache.entries.borrow();
-                let entry = map.get(&key)?;
-                if entry.home_stamp != home_stamp || entry.base != conn.base {
-                    return None;
-                }
-                let used_other = if !include_used_projects {
-                    Some((empty_projects_arc(), empty_projects_arc()))
-                } else if entry.used_stamp == checkout_home_stamp {
-                    Some((Arc::clone(&entry.used), Arc::clone(&entry.other)))
-                } else {
-                    None
-                };
-                Some((Arc::clone(&entry.known), Arc::clone(&entry.indexed), Arc::clone(&entry.projects), used_other))
-            });
-            let (known, indexed, projects, used, other) = if let Some((known, indexed, projects, used_other)) = cached_hit {
-                match used_other {
-                    Some((used, other)) => (known, indexed, projects, used, other),
-                    None => {
-                        let (used, other) = read_parked_used_projects(self, &key);
-                        if let Some(cache) = self.kernel.slots.try_untracked(&REMOTE_SEEDS_CACHE)
-                            && let Some(entry) = cache.entries.borrow_mut().get_mut(&key)
-                        {
-                            entry.used_stamp = checkout_home_stamp;
-                            entry.used = Arc::clone(&used);
-                            entry.other = Arc::clone(&other);
-                        }
-                        (known, indexed, projects, used, other)
-                    }
-                }
-            } else {
-                let Some((known, indexed, projects)) = self
-                    .checkout
-                    .with_parked_nav(&key, |link, _, _, _, _| {
-                        link.with_nav_data(|projects, sessions, recent_page, _, _, _, _, _| {
-                            let known: Arc<[SessionInfo]> = Arc::from(
-                                sessions.iter().filter(|i| i.parent.is_none()).cloned().collect::<Vec<_>>(),
-                            );
-                            let indexed: Arc<HashMap<SharedStr, (i64, i64)>> = Arc::new(
-                                known
-                                    .iter()
-                                    .map(|i| (i.id.clone(), (recent_page.active_ms(i), i.idle.unwrap_or(0))))
-                                    .collect(),
-                            );
-                            let projects: Arc<[Project]> = Arc::from(projects.to_vec());
-                            (known, indexed, projects)
-                        })
-                    })
-                    .flatten()
-                else {
-                    continue;
-                };
-                let (used, other) = if include_used_projects {
-                    read_parked_used_projects(self, &key)
-                } else {
-                    (empty_projects_arc(), empty_projects_arc())
-                };
-                if let Some(cache) = self.kernel.slots.try_untracked(&REMOTE_SEEDS_CACHE) {
-                    cache.entries.borrow_mut().insert(
-                        key.clone(),
-                        CachedRemoteSeed {
-                            home_stamp,
-                            base: conn.base.clone(),
-                            known: Arc::clone(&known),
-                            indexed: Arc::clone(&indexed),
-                            projects: Arc::clone(&projects),
-                            used_stamp: checkout_home_stamp,
-                            used: Arc::clone(&used),
-                            other: Arc::clone(&other),
-                        },
-                    );
-                }
-                (known, indexed, projects, used, other)
-            };
-            out.push(SharedRemoteSeed { server: key, tag, conn, known, indexed, projects, used, other });
-        }
-        out
+    fn shared_remote_server_seeds(&mut self, archived: bool, include_used_projects: bool) -> Vec<SharedRemoteSeed> {
+        remote_seeds::collect(self, archived, include_used_projects, None)
+    }
+
+    fn recent_remote_server_seeds(&mut self, archived: bool, include_used_projects: bool, limit: usize) -> Vec<SharedRemoteSeed> {
+        remote_seeds::collect(self, archived, include_used_projects, Some(limit))
     }
 
     fn unarchive_session(&mut self, id: String) -> bool {
         self.write(opencode_kit::client::Write::Unarchive(id))
     }
 
+    fn unarchive_session_on(&mut self, server: &ServerKey, id: String) -> bool {
+        crate::servers::runtime::with_server(self, server, |s| s.write(opencode_kit::client::Write::Unarchive(id))).unwrap_or(false)
+    }
+
     fn unarchive_row(&mut self, server: &ServerKey, id: &str) -> bool {
-        // A session the window never listed (the server found it, or another server's list has
-        // it) is listed first, archived, so its move has somewhere to come back to.
-        let seed = self.switcher().known_session(server, id).cloned();
+        // A session the window never listed (from `server`'s snapshot, or `loaded` only when
+        // `server` is the foreground peer) is listed first so its move can roll back.
+        let active_server = self.foreground_server();
+        let seed = self.switcher().known_session(&active_server, server, id, crate::servers::runtime::same_peer_key).cloned();
         crate::servers::runtime::with_server(self, server, |s| {
             if s.session(id).is_none()
                 && !s.inbox_archived().iter().any(|a| a.id == id)
@@ -471,7 +352,7 @@ impl SwitcherHost for App {
 
     fn reveal_setting(&mut self, id: &str, tx: &mut Tx) {
         if let Some(e) = crate::settings::search::find_by_id(self, id) {
-            crate::settings::search::reveal(self, &e, tx);
+            crate::settings::reveal_setting(self, e, tx);
         }
     }
 
@@ -481,7 +362,7 @@ impl SwitcherHost for App {
     }
 
     fn local_workspace_files(&self, session_id: &str, query: &str, limit: usize) -> Vec<String> {
-        self.kernel.slots.get(&crate::files::FILES).sessions.get(session_id).map(|w| w.local_files(query, limit)).unwrap_or_default()
+        crate::files::split::ready_module(self).map_or_else(Vec::new, |m| (m.local_workspace_files)(self, session_id, query, limit))
     }
 
     fn fixture_find(&self) -> Option<(Vec<String>, Option<f64>)> {
@@ -512,10 +393,11 @@ impl SwitcherHost for App {
         self.indexing_history(crate::fulltext::Surface::Palette)
     }
 
-    fn before_switcher_open(&mut self) -> bool {
-        // Wake only dormant plugins whose `enabled`/`hidden` callbacks are not evaluated natively.
-        crate::plugin_host::dormant::wake_kind(self, "commands", &["enabled", "hidden"]);
-        let restore = self.composer.focused || self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).restore_composer();
+    fn before_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
+        // Queue dormant plugins whose `enabled`/`hidden` callbacks are not evaluated natively so
+        // opening the palette never starts a plugin VM synchronously inside `input.on_key`.
+        crate::plugin_host::dormant::want_kind(self, "commands", &["enabled", "hidden"]);
+        let restore = merge_restore_origin(self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).restore_origin(), self.composer.focused, return_focus);
         self.close_picker(false);
         self.close_project_switcher(false);
         if self.project_state.home_menu_open {
@@ -562,17 +444,44 @@ impl SwitcherHost for App {
         ProjectSwitcherHost::auto_focus_composer(self, tx);
     }
 
+    fn open_restored_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        if *server == crate::servers::runtime::desired(self) && *server == *crate::servers::runtime::active(self) {
+            return open_restored_here(self, server, id, tx);
+        }
+        let (server, id) = (server.clone(), id.to_owned());
+        self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+            crate::servers::runtime::switch(s, &server);
+            open_restored_here(s, &server, &id, tx);
+        }));
+    }
+
     fn is_session_hidden(&self, server: &ServerKey, id: &str) -> bool {
-        crate::session_menu::preferences::hidden(server, id)
+        use crate::session_menu::preferences as prefs;
+        let _ = self.kernel.slots.get(&crate::session_menu::MENUS);
+        prefs::has_hidden()
+            && (prefs::hidden(server, id)
+                || prefs::hidden_until(server, id)
+                    .is_some_and(|until| until > self.now_minute_ms())
+                || prefs::hidden_at(server, id).is_some())
     }
 
     fn unhide_session(&mut self, server: &ServerKey, id: &str) {
-        crate::session_menu::preferences::update(self, crate::session_menu::preferences::Kind::Hidden, server, id, false);
+        crate::shell::navigation::hide::unhide(self, server, id);
     }
 
     fn session_marks(&self, id: &str) -> SessionMarks {
         let m = self.marks(id);
         SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
+    }
+
+    fn remote_session_marks(&self, server: &ServerKey, id: &str, remote: Option<&SessionInfo>) -> SessionMarks {
+        let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+        let busy = self.checkout.snap_busy(server, id)
+            || self.checkout.snap(server, id) == Some(crate::TabStatus::Busy)
+            || self.working_jobs_on(server).any(|job| {
+                job.session_id == id || crate::session_state::tab_root_of(self, server, &job.session_id) == id
+            });
+        SessionMarks { attention: false, busy, unread: remote.is_some_and(SessionInfo::unread) }
     }
 
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
@@ -711,7 +620,7 @@ impl Feature<App> for SwitcherFeature {
                 .with_key(|s, ev, tx| s.switcher_key(ev, tx))
                 .with_dismiss(|s, tx| {
                     tx.instant();
-                    close(s, true);
+                    close_with_tx(s, true, tx);
                 }),
         );
         builder.register_overlay(
@@ -731,7 +640,7 @@ impl Feature<App> for SwitcherFeature {
                 .after_key(OVERLAY_ID)
                 .with_dismiss(|s, tx| {
                     tx.instant();
-                    project::close(s, true);
+                    project::close_with_tx(s, true, tx);
                 }),
         );
         builder.add_setup("switcher.waker", |s, w| {
@@ -741,7 +650,7 @@ impl Feature<App> for SwitcherFeature {
         builder.add_rest("switcher.rest_search", |s, _| s.rest_session_search());
         builder.register_slot(&SWITCHER);
         builder.register_slot(&PALETTE_COMMANDS_CACHE);
-        builder.register_slot(&REMOTE_SEEDS_CACHE);
+        builder.register_slot(&remote_seeds::REMOTE_SEEDS_CACHE);
         builder.register_slot(&crate::project_switcher::PROJECT_SWITCHER);
         // Precaution: reads listed server projects/worktrees; `projects.home` can open a project dir.
         builder

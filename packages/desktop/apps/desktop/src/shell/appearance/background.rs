@@ -8,20 +8,27 @@
 //! moves each job once and ignores repeats. A steer's move drops its errors; ⌃B and the "Move
 //! to background" hint beside Working report theirs.
 
+#![forbid(unsafe_code)]
+
 use std::collections::HashSet;
 
 use rune::{El, KeyEvent, Tx, row, text};
 
-use opencode_kit::client::Write;
 use opencode_kit::model::{Assistant, Part, ToolStatus};
+use opencode_ui::keymap::{Bind, overrides as keymap_overrides};
+use opencode_ui::palette::Pal;
+use opencode_ui::style::UI_MED;
 
-use crate::palette::Pal;
-use crate::view::UI_MED;
-use crate::{App, Route, Source};
+pub use super::adapter::{
+    background_admitted as admitted, background_blocking as blocking,
+    background_has_due_timer as has_due_timer, background_hint as hint,
+    background_hint_version as hint_version, background_key as key, background_poll as poll,
+};
+use super::host::AppearanceHost;
 
 /// The hint's accessible label: "Press ⌃B to move running work to the background".
 pub fn hint_label() -> String {
-    opencode_i18n::t!("session.background.moveInline", keybind = crate::keymap::Bind::Background.label())
+    opencode_i18n::t!("session.background.moveInline", keybind = Bind::Background.label())
 }
 const HINT_H: f32 = 24.0;
 /// How long the latest blocking call runs before the hint shows, counted from when the call
@@ -139,31 +146,28 @@ fn step(state: &Hint, active: Option<&str>, latest: Option<Blocking<'_>>, now: i
     (changed.then_some(next), HintEffects { changed, wake_ms, opacity })
 }
 
-pub fn has_due_timer(s: &App, now_ms: i64) -> bool {
-    rune::Tracked::untracked(&s.appearance_state.background).hint.deadline().is_some_and(|at| at <= now_ms)
+pub(super) fn has_due_timer_host(host: &dyn AppearanceHost, now_ms: i64) -> bool {
+    host.background_untracked().hint.deadline().is_some_and(|at| at <= now_ms)
 }
 
 /// After the frame's events: moves the hint's machine on for the open session. True when the
 /// hint's visibility changed.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let active = match &*s.route {
-        Route::Session { id, .. } => Some(id.as_str()),
-        _ => None,
-    };
-    let latest = active.and_then(|id| last_blocking(s, id));
-    let previous = &rune::Tracked::untracked(&s.appearance_state.background).hint;
-    let (next, fx) = step(previous, active, latest, *s.now_ms);
+pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
+    let active = host.active_session_route();
+    let latest = active.and_then(|id| last_blocking(host, id));
+    let previous = &host.background_untracked().hint;
+    let (next, fx) = step(previous, active, latest, host.now_ms());
     if let Some(ms) = fx.wake_ms {
         tx.wake_after_key(HINT_WAKE, std::time::Duration::from_millis(ms.max(0) as u64));
     } else if previous.deadline().is_some() {
         tx.cancel_wake(HINT_WAKE);
     }
     if let Some((to, other)) = fx.opacity {
-        let opacity = &s.appearance_state.background.opacity;
-        let _ = if other || *s.appearance_state.reduced_motion { opacity.snap(to) } else { opacity.set(to) };
+        let opacity = &host.background().opacity;
+        let _ = if other || host.reduced_motion() { opacity.snap(to) } else { opacity.set(to) };
     }
     if let Some(hint) = next {
-        s.appearance_state.background.hint = hint;
+        host.background_mut().hint = hint;
     }
     fx.changed
 }
@@ -172,17 +176,17 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// (`metadata.background == true`) of its latest unfinished reply, by part id
 /// (`requests/background.ts`'s `blocking`, anomalyco/opencode#63391, #64790). Subagents always
 /// run in the background, and a subagent's own session has no blocking moves.
-pub fn blocking(s: &App, session: &str) -> Vec<String> {
-    let Some((_, reply)) = blocking_step(s, session) else { return Vec::new() };
+pub(super) fn blocking_host(host: &dyn AppearanceHost, session: &str) -> Vec<String> {
+    let Some((_, reply)) = blocking_step(host, session) else { return Vec::new() };
     reply.parts.iter().filter_map(blocking_part).map(|(id, _)| id.to_owned()).collect()
 }
 
-fn blocking_step<'a>(s: &'a App, session: &str) -> Option<(&'a str, &'a Assistant)> {
-    if s.root_of(session) != session || !s.session_executing(session) {
+fn blocking_step<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<(&'a str, &'a Assistant)> {
+    if !host.is_root_session(session) || !host.session_executing(session) {
         return None;
     }
-    let t = rune::Tracked::untracked(&s.transcripts).get(session)?;
-    let revert = session_view::TimelineHost::session_revert(s, session);
+    let t = host.transcript_untracked(session)?;
+    let revert = host.session_revert(session);
     session_view::run_state::current_step(t, revert).filter(|(_, a)| a.retry().is_none())
 }
 
@@ -193,64 +197,58 @@ fn blocking_part(p: &Part) -> Option<(&str, Option<i64>)> {
         .then(|| (&*t.id, t.payload.summary().ran()))
 }
 
-fn last_blocking<'a>(s: &'a App, session: &str) -> Option<Blocking<'a>> {
-    let (turn, reply) = blocking_step(s, session)?;
+fn last_blocking<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<Blocking<'a>> {
+    let (turn, reply) = blocking_step(host, session)?;
     let (part, started) = reply.parts.iter().rev().find_map(blocking_part)?;
     Some(Blocking { turn, part, started })
 }
 
-impl App {
-    /// Steer `id` went to `session` while it worked: once the server admits it, it moves the
-    /// blocking work. The fixture admits at once.
-    pub fn steered(&mut self, session: &str, id: &str) {
-        match *self.source {
-            Source::Fixture => {
-                self.move_blocking(session, true);
-            }
-            Source::Live { .. } => {
-                self.appearance_state.background.awaiting.insert((session.to_owned(), id.to_owned()));
-            }
-        }
+/// Steer `id` went to `session` while it worked: once the server admits it, it moves the
+/// blocking work. The fixture admits at once.
+pub(super) fn steered_host(host: &mut dyn AppearanceHost, session: &str, id: &str) {
+    if host.is_fixture() {
+        move_blocking(host, session, true);
+    } else {
+        host.background_mut().awaiting.insert((session.to_owned(), id.to_owned()));
     }
+}
 
-    pub fn steer_reverted(&mut self, session: &str, id: &str) {
-        self.appearance_state.background.awaiting.remove(&(session.to_owned(), id.to_owned()));
-    }
+pub(super) fn steer_reverted_host(host: &mut dyn AppearanceHost, session: &str, id: &str) {
+    host.background_mut().awaiting.remove(&(session.to_owned(), id.to_owned()));
+}
 
-    /// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
-    pub fn move_to_background(&mut self, tx: &mut Tx) -> bool {
-        let Route::Session { id, .. } = (*self.route).clone() else { return false };
-        if !self.move_blocking(&id, false) { return false; }
-        tx.instant();
+/// ⌃B and the hint: moves the open session's blocking work, reporting a failure.
+pub(super) fn move_to_background_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
+    let Some(id) = host.active_session_route().map(str::to_owned) else { return false };
+    if !move_blocking(host, &id, false) { return false; }
+    tx.instant();
+    true
+}
+
+fn move_blocking(host: &mut dyn AppearanceHost, session: &str, quiet: bool) -> bool {
+    let parts = blocking_host(host, session);
+    if parts.is_empty() { return false; }
+    if host.is_fixture() {
+        host.dispatch_background_fixture(session, &parts);
         true
-    }
-
-    fn move_blocking(&mut self, session: &str, quiet: bool) -> bool {
-        let parts = blocking(self, session);
-        if parts.is_empty() { return false; }
-        match *self.source {
-            Source::Fixture => {
-                self.fixture_background(session, &parts);
-                true
-            }
-            Source::Live { .. } => self.write(Write::Background { session: session.to_owned(), quiet }),
-        }
+    } else {
+        host.dispatch_background_live(session.to_owned(), quiet)
     }
 }
 
 /// `session.inbox.*`: the server admitted a steer this app sent (`enqueued`, or a queued prompt
 /// turned into a steer), so its move runs now.
-pub fn admitted(s: &mut App, ty: &str, data: &serde_json::Value, sid: &str) {
+pub(super) fn admitted_host(host: &mut dyn AppearanceHost, ty: &str, data: &serde_json::Value, sid: &str) {
     let Some(id) = data["inboxID"].as_str() else { return };
     let key = (sid.to_owned(), id.to_owned());
     match ty {
         "session.inbox.enqueued" | "session.inbox.delivery.changed" if data["delivery"].as_str() != Some("queue") && data["item"]["delivery"].as_str() != Some("queue") => {
-            if s.appearance_state.background.awaiting.remove(&key) {
-                s.move_blocking(sid, true);
+            if host.background_mut().awaiting.remove(&key) {
+                move_blocking(host, sid, true);
             }
         }
         "session.inbox.delivered" | "session.inbox.cancelled" => {
-            s.appearance_state.background.awaiting.remove(&key);
+            host.background_mut().awaiting.remove(&key);
         }
         _ => {}
     }
@@ -258,28 +256,28 @@ pub fn admitted(s: &mut App, ty: &str, data: &serde_json::Value, sid: &str) {
 
 /// ⌃B, Desktop's `session.background` keybind, while the open session has blocking work. With
 /// none it passes on, so a text field's ⌃B still moves the caret back.
-pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    crate::keymap::Bind::Background.matches_tx(ev, tx) && s.move_to_background(tx)
+pub(super) fn key_host(host: &mut dyn AppearanceHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    Bind::Background.matches_tx(ev, tx) && move_to_background_host(host, tx)
 }
 
 /// Poll owns the turn throughout the fade, including after the step disappears.
-fn hint_mounted<'a>(s: &'a App, session: &str) -> Option<&'a str> {
-    let call = s.appearance_state.background.hint.call()?;
+fn hint_mounted<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<&'a str> {
+    let call = host.background().hint.call()?;
     (call.session == session).then_some(call.turn.as_str())
 }
 
-pub fn hint_version<'a>(s: &'a App, session: &str) -> Option<(&'a str, u64)> {
+pub(super) fn hint_version_host<'a>(host: &'a dyn AppearanceHost, session: &str) -> Option<(&'a str, u64)> {
     use std::hash::{Hash, Hasher};
-    let turn = hint_mounted(s, session)?;
+    let turn = hint_mounted(host, session)?;
     let mut h = std::hash::DefaultHasher::new();
-    (matches!(s.appearance_state.background.hint, Hint::Shown(_)), crate::keymap::overrides::version()).hash(&mut h);
+    (matches!(host.background().hint, Hint::Shown(_)), keymap_overrides::version()).hash(&mut h);
     Some((turn, h.finish().max(1)))
 }
 
-pub fn hint(s: &App, p: &Pal, session: &str, turn: &str) -> Option<El> {
-    let bg = &s.appearance_state.background;
-    if hint_mounted(s, session)? != turn { return None; }
-    let hint = row()
+fn hint_shell(host: &dyn AppearanceHost, p: &Pal, session: &str, turn: &str) -> Option<(El, bool)> {
+    let bg = host.background();
+    if hint_mounted(host, session)? != turn { return None; }
+    let el = row()
         .key("background-hint")
         .role("button")
         .label(hint_label())
@@ -291,11 +289,24 @@ pub fn hint(s: &App, p: &Pal, session: &str, turn: &str) -> Option<El> {
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .live_opacity(bg.opacity.smooth_with(rune::Curve::tween(FADE_IN, rune::Easing::EASE_OUT)).rest_with(rune::Curve::tween(FADE_OUT, rune::Easing::EASE_IN)))
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.move_to_background(tx);
-        })
+        .live_opacity(bg.opacity.smooth_with(rune::Curve::tween(FADE_IN, rune::Easing::EASE_OUT)).rest_with(rune::Curve::tween(FADE_OUT, rune::Easing::EASE_IN)));
+    Some((el, matches!(bg.hint, Hint::Shown(_))))
+}
+
+fn hint_finish(el: El, p: &Pal, shown: bool) -> El {
+    let hint = el
         .child(text(opencode_i18n::t!("session.background.moveRunning")).font(UI_MED).color(p.faint))
-        .child(opencode_ui::keycap::chord(p, crate::keymap::Bind::Background.keycaps(), opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row));
-    Some(if matches!(bg.hint, Hint::Shown(_)) { hint } else { hint.inert().a11y_hidden() })
+        .child(opencode_ui::keycap::chord(p, Bind::Background.keycaps(), opencode_ui::keycap::Size::Sm, opencode_ui::keycap::Tone::Row));
+    if shown { hint } else { hint.inert().a11y_hidden() }
+}
+
+pub(super) fn hint_host<H: AppearanceHost + 'static>(host: &H, p: &Pal, session: &str, turn: &str) -> Option<El> {
+    let (el, shown) = hint_shell(host, p, session, turn)?;
+    Some(hint_finish(
+        el.on_press(|s: &mut H, tx: &mut Tx| {
+            move_to_background_host(s, tx);
+        }),
+        p,
+        shown,
+    ))
 }

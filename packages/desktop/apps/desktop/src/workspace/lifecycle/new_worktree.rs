@@ -3,16 +3,65 @@
 
 pub use opencode_feature_workspace_tools::new_worktree::*;
 
+use std::cell::Cell;
+
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Prompt, Request, Write};
 use opencode_kit::model::Project;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, Tracked, Tx};
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
 use crate::{App, Route, Source};
 
 pub(crate) static NEW_WORKTREE: Slot<NewWorktree> = Slot::new();
+
+/// Exact untracked input stamp gating `App::ensure_draft_worktrees` while a draft tab is active.
+/// Includes `project_git` because `project_git(pid)` reads an out-of-band scoped store updated by
+/// `parse_project` and `commit_projects` across windows, and `sandboxes` because `has_worktree_at`
+/// queries `project_has_sandbox`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DraftWorktreeStamp {
+    route: u64,
+    source: (u64, u64),
+    server_links: u64,
+    tabs: u64,
+    default_dir: u64,
+    checkout: (u64, u64),
+    project_state: u64,
+    projects: (u64, u64),
+    project_git: u64,
+    new_worktree: (u64, u64),
+    sandboxes: u64,
+}
+
+#[derive(Default)]
+struct DraftWorktreeStampCell(Cell<Option<DraftWorktreeStamp>>);
+
+static DRAFT_WORKTREE_STAMP: Slot<DraftWorktreeStampCell> = Slot::new();
+
+fn draft_worktree_stamp(s: &App) -> DraftWorktreeStamp {
+    let slots = &s.kernel.slots;
+    DraftWorktreeStamp {
+        route: Tracked::version(&s.route),
+        source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+        server_links: Tracked::version(&s.services.server_links),
+        tabs: Tracked::version(&s.tabs),
+        default_dir: Tracked::version(&s.default_dir),
+        checkout: (Tracked::id(s.checkout.tracked()), s.checkout.version()),
+        project_state: s.project_state.state_version(),
+        projects: (Tracked::id(&s.projects), Tracked::version(&s.projects)),
+        project_git: opencode_kit::model::project_git_version(),
+        new_worktree: (slots.cell_id(&NEW_WORKTREE), slots.version(&NEW_WORKTREE)),
+        sandboxes: opencode_kit::model::project_sandboxes_version(),
+    }
+}
+
+fn record_draft_worktree_stamp(s: &App, stamp: DraftWorktreeStamp) {
+    if let Some(cell) = s.kernel.slots.try_untracked(&DRAFT_WORKTREE_STAMP) {
+        cell.0.set(Some(stamp));
+    }
+}
 
 impl NewWorktreeHost for App {
     fn new_worktree(&self) -> &NewWorktree {
@@ -60,6 +109,11 @@ impl NewWorktreeHost for App {
 
     fn checkout_branch(&self, dir: &str) -> Option<&str> {
         self.sidebar_inbox.branches.get(crate::servers::runtime::active(self), dir)
+    }
+
+    fn enqueue_branch_dir(&mut self, directory: String) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.sidebar_inbox.branches.enqueue(&server, [directory]);
     }
 
     fn settings_open(&self) -> bool {
@@ -124,6 +178,15 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::draft_creates(self)
     }
 
+    /// The checkout whose branch a new worktree starts from, or the draft folder otherwise.
+    pub(crate) fn draft_branch_dir(&self) -> &str {
+        if self.draft_creates() {
+            opencode_feature_workspace_tools::new_worktree::source_dir(self)
+        } else {
+            self.draft_dir()
+        }
+    }
+
     pub(crate) fn draft_base(&self) -> Option<&str> {
         opencode_feature_workspace_tools::new_worktree::draft_base(self)
     }
@@ -137,7 +200,8 @@ impl App {
     }
 
     pub(crate) fn draft_location_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        opencode_feature_workspace_tools::new_worktree::draft_location_key(self, ev, tx)
+        !crate::keys::is_bare_escape(ev, tx)
+            && opencode_feature_workspace_tools::new_worktree::draft_location_key(self, ev, tx)
     }
 
     pub(crate) fn note_existing_worktree(&mut self, project: &str, dir: String) {
@@ -150,6 +214,13 @@ impl App {
 
     pub(crate) fn apply_default_destination(&mut self) {
         opencode_feature_workspace_tools::new_worktree::apply_default_destination(self);
+        if self.draft_creates() {
+            let branch_dir = self.draft_branch_dir().to_owned();
+            if branch_dir != self.draft_dir() {
+                let server = crate::servers::runtime::active(self).clone();
+                self.sidebar_inbox.branches.enqueue(&server, [branch_dir]);
+            }
+        }
     }
 
     pub(crate) fn forget_new_worktree(&mut self) {
@@ -176,8 +247,10 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::list_worktrees(self, project);
     }
 
-    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) {
+    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) -> bool {
+        let pid = project.clone();
         opencode_feature_workspace_tools::new_worktree::worktrees_listed(self, project, directories, managed);
+        crate::projects::home::note_worktrees_listed(self, &pid, true)
     }
 
     /// The worktrees OpenCode made for `project` (Settings > Worktrees).
@@ -214,21 +287,24 @@ impl App {
         if !first && !(force && !known) {
             return;
         }
-        self.job(move |srv| {
+        self.job_async(move |srv| async move {
             let body = serde_json::json!({ "projectID": pid });
-            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).is_ok() {
+            let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).await.is_ok() {
                 srv.get_json_with(
                     &format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)),
                     |bytes| opencode_kit::project::parse_worktrees_pair_bytes(bytes, &root),
                 )
+                .await
                 .ok()
             } else {
                 None
             };
-            Box::new(move |s: &mut App, _tx: &mut Tx| {
+            Box::new(move |s: &mut App, tx: &mut Tx| {
                 if let Some((directories, managed)) = listed {
                     crate::servers::runtime::with_server(s, &key, |s| {
-                        s.worktrees_listed(pid, directories, managed);
+                        if s.worktrees_listed(pid, directories, managed) {
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
                     });
                 }
             }) as crate::jobs::Apply
@@ -251,40 +327,65 @@ impl App {
     /// an unlisted external worktree, and lists that single project's worktrees without querying all
     /// `N` Git projects on the FIFO fetch thread.
     fn ensure_draft_worktrees(&mut self) {
-        if !matches!(*self.route, Route::Draft(_)) || !self.live() || self.fixture_run.stage.is_some() || crate::reconnect::down(self) {
+        if !matches!(*Tracked::untracked(&self.route), Route::Draft(_))
+            || !matches!(*Tracked::untracked(&self.source), Source::Live { .. })
+            || self.fixture_run.stage.is_some()
+        {
+            return;
+        }
+        let stamp = draft_worktree_stamp(self);
+        if self
+            .kernel
+            .slots
+            .try_untracked(&DRAFT_WORKTREE_STAMP)
+            .is_some_and(|cell| cell.0.get() == Some(stamp))
+        {
+            return;
+        }
+        if crate::reconnect::down(self) {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         let raw_dir = self.draft_dir();
         let dir = opencode_kit::path::trim(raw_dir.trim());
         if dir.is_empty() {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         let srv_key = crate::servers::runtime::active(self);
         // Write::OpenProject already resolves this directory and returns the project list.
         if self.project_state.state_untracked().registering(srv_key, dir) {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         if let Some(pid) = self
             .projects
             .iter()
-            .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir) || self.has_worktree_at(p, dir))
+            .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir))
+            .or_else(|| self.projects.iter().find(|p| self.has_worktree_at(p, dir)))
             .map(|p| p.id.as_str())
         {
             if pid == "global" || self.new_worktree().is_listed(pid) || !opencode_kit::model::project_git(pid) {
+                record_draft_worktree_stamp(self, stamp);
                 return;
             }
             self.ensure_project_worktrees(&pid.to_owned());
+            let next = draft_worktree_stamp(self);
+            record_draft_worktree_stamp(self, next);
             return;
         }
         if self.kernel.slots.untracked(&NEW_WORKTREE).has_refreshed(srv_key.as_str(), dir) {
+            record_draft_worktree_stamp(self, stamp);
             return;
         }
         let key = srv_key.clone();
         let dir_owned = raw_dir.trim().to_owned();
         let dir_key = dir.to_owned();
         self.new_worktree_mut().mark_refreshed(key.as_str(), &dir_key);
-        self.job(move |srv| {
-            let resolved = srv.resolve_location(&dir_owned).ok();
+        let next = draft_worktree_stamp(self);
+        record_draft_worktree_stamp(self, next);
+        self.job_async(move |srv| async move {
+            let resolved = srv.resolve_location(&dir_owned).await.ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some(loc) = resolved else { return };
                 crate::servers::runtime::with_server(s, &key, |s| {
@@ -335,7 +436,7 @@ impl App {
     }
 }
 
-pub fn trigger(s: &App, p: &Pal, current: &str) -> El {
+pub fn trigger(s: &App, p: &Pal, current: TriggerBranch<'_>) -> El {
     opencode_feature_workspace_tools::new_worktree::trigger::<App>(s, p, current)
 }
 
@@ -371,6 +472,7 @@ impl Feature<App> for WorkspaceToolsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder
             .register_slot(&NEW_WORKTREE)
+            .register_slot(&DRAFT_WORKTREE_STAMP)
             .register_slot(&crate::start_location::SERVER_DIRECTORIES)
             .register_slot(&crate::fulltext::FULLTEXT)
             .register_slot(&crate::home_search::HOME_SEARCH)

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode_code_view::prepared::{Prepared, Prior};
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
@@ -106,6 +107,8 @@ pub(crate) enum Body {
     Image { len: usize, image: Option<rune::Image> },
     /// A PDF document's size and bounded bytes (`None` when larger than `pdf::MAX_PDF_BYTES`).
     Pdf { len: usize, data: Option<Arc<[u8]>> },
+    /// The requested path resolved to a directory rather than a file.
+    Directory,
     Missing,
     Failed(opencode_kit::wire_error::WireError),
 }
@@ -147,14 +150,15 @@ impl Body {
                 Body::Pdf { len, data }
             }
             FilePayload::PdfTooLarge(len) => Body::Pdf { len, data: None },
+            FilePayload::Directory => Body::Directory,
             FilePayload::Missing => Body::Missing,
             FilePayload::Failed(e) => Body::Failed(e),
         }
     }
 
-    /// The file's own content (text, binary or a picture), not a missing file or a failure.
+    /// The file's own content (text, binary or a picture), not a directory, missing file or a failure.
     pub(crate) fn content(&self) -> bool {
-        !matches!(self, Body::Missing | Body::Failed(_))
+        !matches!(self, Body::Directory | Body::Missing | Body::Failed(_))
     }
 }
 
@@ -311,7 +315,7 @@ impl Reads {
         let key = (sid.to_owned(), path.to_owned());
         let (server, directory, sid, path) = (server.clone(), directory.to_owned(), sid.to_owned(), path.to_owned());
         let (sender, waker) = (self.sender.clone(), self.waker.clone());
-        let spawned = rune::task::spawn("file-read", move || {
+        let spawned = spawn_async("file-read", async move {
             let started = Instant::now();
             let guard = ReadGuard { sender, waker, sid, path, attempt, started, done: false };
             let payload = {
@@ -319,12 +323,12 @@ impl Reads {
                 if let Some(local_path) = local_pdf {
                     super::pdf::read_verified_local(&local_path)
                 } else {
-                    fetch_live_file_payload(&server, &directory, &guard.path)
+                    fetch_live_file_payload(&server, &directory, &guard.path).await
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
                     let _ = local_pdf;
-                    fetch_live_file_payload(&server, &directory, &guard.path)
+                    fetch_live_file_payload(&server, &directory, &guard.path).await
                 }
             };
             let fetched = Instant::now();
@@ -332,7 +336,7 @@ impl Reads {
             guard.finish(body, [started, fetched, Instant::now()]);
         });
         if let Err(e) = spawned {
-            eprintln!("file read didn't start: {e}");
+            opencode_kernel::diag_eprintln!("file read didn't start: {e}");
             self.states.remove(&key);
         }
     }

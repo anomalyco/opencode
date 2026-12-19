@@ -16,6 +16,7 @@ pub(crate) use slot::TabBreaks;
 
 use super::*;
 use crate::session_menu::{Spot, Target};
+use opencode_ui::virtual_key::with_prefixed_key;
 
 /// The matched-flight prefix every tab shares across layouts.
 pub(crate) const MATCHED: &str = "shell-tab";
@@ -26,14 +27,8 @@ pub(crate) const ACTIVE: &str = "shell-active";
 /// element across a layout switch. A card on the Working shelf has its own, so a prompt that moves
 /// the card between the list and the shelf doesn't fly it across the sidebar: it leaves one and
 /// enters the other in place, on [`place_change`]. The tab takes its card's.
-pub(crate) fn active_flight(id: &str, on_shelf: bool) -> String {
-    if on_shelf { format!("{ACTIVE}-shelf-{id}") } else { format!("{ACTIVE}-{id}") }
-}
-
-/// How an Inbox card enters and leaves the list or the Working shelf (`view::inbox`): it shrinks
-/// out of one and grows into the other, each where it stands, as its row closes and opens.
-pub(crate) fn place_change(reduced_motion: bool) -> rune::Transition {
-    if reduced_motion { rune::Transition::none() } else { rune::Transition::scale(0.9) }
+pub(crate) fn active_flight(id: &str) -> String {
+    format!("{ACTIVE}-{id}")
 }
 
 /// A draft tab's pencil, drawn inline in `DraftTabItem` (not the catalog's `edit`).
@@ -43,8 +38,7 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
     body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
 };
 
-
-/// What Consolidated's Group tabs and Customize add to a strip (`TabStripSection`,
+/// What breaks and labels add to a strip (`TabStripSection`,
 /// `tab-strip.tsx:642-658`, `tabLabel`, `tab-strip.tsx:1027`): what stands between its tabs,
 /// which of them a header names, and optional faint trailing labels on vertical tabs.
 #[derive(Default)]
@@ -58,14 +52,6 @@ pub(crate) struct Sections {
     /// Vertical only: optional faint trailing label per tab (e.g. its server name in Customize,
     /// `packages/app/src/shell/titlebar/tab-strip.tsx:1027`).
     pub labels: Vec<Option<String>>,
-}
-
-impl Sections {
-    /// Appends a break before tab `before` and records its boundary/length metadata so per-tab
-    /// `slot::item` memoization remains valid while group breaks are present.
-    pub(crate) fn push_break(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        self.breaks.push(key, before, el, length);
-    }
 }
 
 /// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
@@ -165,7 +151,6 @@ pub(super) struct StripCtx<'a> {
     pub switching: bool,
     pub spring: Option<Spring>,
     pub routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
-    pub routed_on_shelf: bool,
     pub show_hints: bool,
     pub sel_on: bool,
     pub sel_mod: bool,
@@ -173,6 +158,8 @@ pub(super) struct StripCtx<'a> {
     pub can_tear: bool,
     pub touch_controls: bool,
     pub hover_none: bool,
+    /// Which browser pages you hear (`App::browser_heard_stamp`): a session's tab shows a speaker.
+    pub heard: u64,
 }
 
 /// The strip keyed `key`, running `orientation`. A horizontal one shares `viewport` points
@@ -183,7 +170,7 @@ pub(crate) fn tab_strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation
     tab_strip_filtered(s, p, key, orientation, viewport, trailing, &all, Sections::default())
 }
 
-/// [`tab_strip`] over a subset of tab indices (e.g. unpinned top tabs under Consolidated), keeping
+/// [`tab_strip`] over a subset of tab indices (e.g. unpinned top tabs under Tabs), keeping
 /// `strip_laid_out` tracking intact for tear-out positioning and cross-window drops.
 pub(crate) fn tab_strip_filtered(
     s: &App,
@@ -198,20 +185,6 @@ pub(crate) fn tab_strip_filtered(
     strip(s, p, key, orientation, viewport, trailing, indices, false, sections, true)
 }
 
-/// A side strip of only the tabs at `indices` (in `s.tabs`), as the Customize sidebar's sections
-/// draw theirs (`verticalTabStrip(…, grouped)`, `sidebar-customized.tsx`). A drag reorders them
-/// among themselves; `hide_avatars` drops their project avatars under a project's header.
-pub(crate) fn section_strip(s: &App, p: &Pal, key: &str, indices: &[usize], hide_avatars: bool) -> El {
-    strip(s, p, key, TabOrientation::Vertical, None, None, indices, hide_avatars, Sections::default(), false)
-}
-
-/// The side strip of Consolidated's tabs under Group tabs
-/// (`shell/titlebar/auto-tab-sections.tsx:197-204`, anomalyco/opencode#66350): every group's
-/// shown tabs in one list, each group's header before its first tab (`tab-strip.tsx:1052-1073`).
-pub(crate) fn grouped_strip(s: &App, p: &Pal, key: &str, indices: &[usize], sections: Sections) -> El {
-    strip(s, p, key, TabOrientation::Vertical, None, None, indices, false, sections, false)
-}
-
 /// Precomputed per-tab display face, status, menu target, and routing flags shared between
 /// `strip_memo_ver` and `slot::item` so a memo miss never double-computes `face` or `status`.
 pub(super) struct TabMeta<'a> {
@@ -223,7 +196,6 @@ pub(super) struct TabMeta<'a> {
     pub marked: bool,
     pub menu_open: bool,
     pub routed: bool,
-    pub on_shelf: bool,
 }
 
 fn compute_tab_meta<'a>(
@@ -237,7 +209,8 @@ fn compute_tab_meta<'a>(
     let draft = t.is_draft();
     let face = tab_face(s, t);
     let tgt = target(s, t);
-    let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
+    let multi = ctx.sel_on
+        && with_prefixed_key("tab:", uid, |sel_key| super::sidebar::selection::is_selected(s, sel_key));
     let menu_open = ctx.menu_on == Some(&tgt);
     let marked = menu_open || multi;
     let mark = match marks_snap {
@@ -250,8 +223,7 @@ fn compute_tab_meta<'a>(
     let has_draft = !draft && super::sidebar::pins::session_has_draft(s, &t.server, &t.id, is_active);
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
-    let on_shelf = routed && ctx.routed_on_shelf;
-    TabMeta { face, target: tgt, mark, muted, has_draft, marked, menu_open, routed, on_shelf }
+    TabMeta { face, target: tgt, mark, muted, has_draft, marked, menu_open, routed }
 }
 
 /// Checks whether a cross-window drag is hovering over `tab_drag` without cloning an idle
@@ -315,6 +287,7 @@ fn strip_memo_ver(
         (ctx.active_index, ctx.switching, ctx.spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         (ctx.show_hints, ctx.sel_on, ctx.sel_mod, sel_active, hide_avatars),
         (ctx.can_tear, ctx.touch_controls, ctx.hover_none, ctx.width_lock_bits, previewed, sidebar_w_bits),
+        ctx.heard,
     )
         .hash(&mut h);
     for (idx, ((&tab_i, t), m)) in indices.iter().zip(tabs.iter()).zip(metas.iter()).enumerate() {
@@ -335,7 +308,7 @@ fn strip_memo_ver(
             m.face.title.as_ref(),
             m.face.dir,
             project_key,
-            (m.mark, m.muted, m.has_draft, m.marked, m.menu_open, m.routed, m.routed.then_some(m.on_shelf)),
+            (m.mark, m.muted, m.has_draft, m.marked, m.menu_open, m.routed),
         )
             .hash(&mut h);
     }
@@ -396,17 +369,6 @@ fn strip(
         Route::Session { id: r, server } => Some((server, s.root_of(r))),
         _ => None,
     };
-    let routed_tab_present = routed_session.is_some_and(|(srv, root)| {
-        active_index
-            .and_then(|pos| indices.get(pos).and_then(|&ti| tabs_ref.get(ti)))
-            .is_some_and(|t| !t.is_draft() && t.server == *srv && t.id.as_str() == root)
-            || indices
-                .iter()
-                .filter_map(|&i| tabs_ref.get(i))
-                .any(|t| !t.is_draft() && t.server == *srv && t.id.as_str() == root)
-    });
-    let routed_on_shelf = routed_tab_present
-        && routed_session.is_some_and(|(srv, root)| s.inbox_on_shelf(srv, root));
     let tab_drag = &*s.gestures.tab_drag;
     let incoming_active = tab_drag_incoming_active(s, tab_drag);
     let drag_moving = matches!(
@@ -450,7 +412,7 @@ fn strip(
     });
     let gate = can_memo_strip.then(|| {
         cache::gate_key(
-            s, tabs_ver, menu_owner_idx, routed_on_shelf, settings_open, vertical, track_layout,
+            s, tabs_ver, menu_owner_idx, settings_open, vertical, track_layout,
             viewport_bits, has_trailing, keymap_ver, width_lock_bits, sidebar_w_bits, pal_key,
             icons_ver, scale_bits, locale_id, active_index, switching, spring, show_hints, sel_on,
             sel_mod, sel_active, hide_avatars, can_tear, touch_controls, hover_none,
@@ -482,8 +444,8 @@ fn strip(
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
         // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
         // invalidates when Rune's `tab_strip` switches motion springs between `REFLOW` and `SNAP`.
-        drag_active: drag_moving, drag_pressed, switching, spring, routed_session, routed_on_shelf, show_hints,
-        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none,
+        drag_active: drag_moving, drag_pressed, switching, spring, routed_session, show_hints,
+        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none, heard: s.browser_heard_stamp(),
     };
     let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {
         cache::subscribe_hit(s, tabs_len);
@@ -527,11 +489,13 @@ fn strip(
                         on || (renaming_any && menus.renames(&target(s, t))) || previewed == Some(uid)
                     }
                 };
-                TabSlot { id: uid.into(), pinned: false, two_line: false, keep }
+                TabSlot::new(uid).keep(keep)
             })
             .collect();
         let order: std::rc::Rc<[usize]> = indices.into();
         let order_for_tabs = std::rc::Rc::clone(&order);
+        let break_plan = break_plan.map(std::rc::Rc::new);
+        let break_plan_for_tabs = break_plan.as_ref().map(std::rc::Rc::clone);
         let bare = sections.bare;
         let labels = sections.labels;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
@@ -563,7 +527,7 @@ fn strip(
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
-                    break_plan.as_ref().map(|bp| bp.for_tab(index)),
+                    break_plan_for_tabs.as_deref().map(|bp| bp.for_tab(index)),
                     ctx,
                 )
             })
@@ -603,7 +567,19 @@ fn strip(
                 s.preview_hover(id, inside, tx);
             })
             .on_reorder(move |s: &mut App, r, _| {
-                s.reorder_visible_tabs(&order, r.from, r.to);
+                if r.from >= order.len() || r.to >= order.len() || r.from == r.to {
+                    return;
+                }
+                if let Some(bp) = break_plan.as_deref() {
+                    let lane = bp.for_tab(r.from);
+                    let (lo, hi) = (lane.lane_start.min(order.len()), lane.lane_end.min(order.len()));
+                    if !(lo..hi).contains(&r.from) || !(lo..hi).contains(&r.to) {
+                        return;
+                    }
+                    s.reorder_visible_tabs(&order[lo..hi], r.from - lo, r.to - lo);
+                } else {
+                    s.reorder_visible_tabs(&order, r.from, r.to);
+                }
             });
         if !sel_mod {
             strip = strip.drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag);
@@ -643,15 +619,6 @@ fn strip(
         Some(ver) => rune::memo(key, ver, build),
         None => build(),
     }
-}
-
-/// A draft tab's 16×16 leading face (`DraftTabItem` in `tab-nav.tsx`, #63089): the pencil icon at
-/// rest, snapping immediately to the `1..=9` shortcut keycap while Mod is held.
-pub(crate) fn draft_avatar(p: &Pal, active: bool, shortcut: usize, show_hints: bool) -> El {
-    if show_hints {
-        return crate::icons::shortcut_badge(p, shortcut);
-    }
-    icon(&DRAFT_PENCIL, 16.0).key("tab-icon-face").color(if active { p.icon } else { p.icon_muted })
 }
 
 /// What a tab's menu and rename act on: its session (or draft) on its own server, whichever one
@@ -695,9 +662,26 @@ pub(super) struct TabFace<'a> {
     pub project: Option<&'a model::Project>,
 }
 
+fn active_project<'a>(
+    s: &'a App,
+    info: Option<&model::SessionInfo>,
+    dir: &str,
+) -> Option<&'a model::Project> {
+    info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir))
+}
+
+/// A draft has no session yet, so its project is its folder's. `projects` lists the active
+/// server's only, so a draft on another server has none.
+fn draft_project<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+    if t.server != *s.checkout.active_untracked() {
+        return None;
+    }
+    s.project_at(&t.directory)
+}
+
 fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
-        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: None };
+        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: draft_project(s, t) };
     }
     if t.server != *s.checkout.active_untracked() {
         let known = s.checkout.known(&t.server, &t.id);
@@ -710,13 +694,27 @@ fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     }
     let info = s.session_untracked(&t.id);
     let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
-    let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir));
+    let project = active_project(s, info, dir);
     TabFace {
         title: tab_title_cow(info.map_or(t.title.as_str(), |i| &*i.title)),
         session_title: info.map(|i| &*i.title),
         dir,
         project,
     }
+}
+
+/// Borrowed project of `t`, matching [`face`]'s `.project` and tracked reads without formatting or
+/// allocating its title (or calling `checkout.known` on parked servers).
+pub(crate) fn project_of<'a>(s: &'a App, t: &crate::tabs::Tab) -> Option<&'a model::Project> {
+    if t.is_draft() {
+        return draft_project(s, t);
+    }
+    if t.server != *s.checkout.active_untracked() {
+        return s.checkout.project(&t.server, &t.id);
+    }
+    let info = s.session_untracked(&t.id);
+    let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
+    active_project(s, info, dir)
 }
 
 /// What a tab shows of its session, read on the tab's own server: live on the server the window

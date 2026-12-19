@@ -41,7 +41,9 @@ pub use projection::{
     Projection, TurnMeta, is_climbing as projection_climbing, poll as projection_poll, rows,
     wanted as projection_wanted,
 };
-pub(crate) use row_height::{math_version_tracked, note_math_changed};
+pub(crate) use row_height::{
+    held_width, hold_layout_rects, keep_layout_rect, math_version_tracked, note_math_changed,
+};
 pub use spec::*;
 pub use tail::*;
 pub use tls::tls_cache_bytes;
@@ -54,6 +56,26 @@ thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> = std::cell::RefCell::new(lru::SessionLru::new());
+}
+
+/// Updates visible-row recall state and requests a commit on sticky-clamp flips or when a
+/// *running* subagent row enters the viewport (even if a completed subagent row was already in
+/// view), refreshing cached drawn state and re-arming any disarmed timer for overscan rows.
+fn handle_visible_rows<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    marks: &crate::recall::Marks,
+    specs: &std::rc::Rc<Projection>,
+    shown: std::ops::Range<usize>,
+) -> bool {
+    let check_subagent = s.timeline_tiles() && s.has_running_subagent(session);
+    let had_running = check_subagent
+        && s.drawn_running_subagent(session, false).unwrap_or_else(|| marks.has_drawn_subagent_row());
+    chrome::update_visible_rows(marks, specs, shown);
+    let sticky = marks.sync_clamped_sticky_for_commit();
+    let now_running = check_subagent
+        && s.drawn_running_subagent(session, !had_running).unwrap_or_else(|| marks.has_drawn_subagent_row());
+    sticky || (!had_running && now_running)
 }
 
 /// Whether `session`'s transcript is already fully projected (no unprojected tail slicing pending).
@@ -188,7 +210,7 @@ pub(crate) fn entries_in<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if user_shells.echoes(n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -208,7 +230,7 @@ pub(crate) fn entries_for<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -251,6 +273,10 @@ const TAIL: f32 = 92.0;
 /// Paired with a `0.25` vp refill edge, `0.75` vp per side doubles uninterrupted `PoseOnly`
 /// scroll travel (`0.25` -> `0.50` vp) while keeping per-refill Markdown shaping tightly bounded.
 pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
+/// Row-count ceiling for keeping all virtualized timeline rows mounted for native assistive clients.
+const NATIVE_AT_MOUNT_CAP: usize = 200;
+/// Overscan multiplier (matches Rune's `MAX_OVERSCAN`) for larger native assistive timelines.
+const NATIVE_AT_OVERSCAN: f32 = 8.0;
 
 /// Shared environment captured once behind `Rc` by `timeline()`'s virtual-list closures
 /// (`on_visible_rows`, row keys, row builder, known heights, and unmeasured estimates) so every
@@ -264,8 +290,47 @@ struct TimelineVirtualEnv {
     row_ctx: stamp_cache::TimelineRowCtx,
     pal: Pal,
     sticky: f32,
-    layout: u64,
+    layout: row_height::LayoutInfo,
     est: Option<(f32, Option<Box<str>>)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_transcript_row<S: TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    i: usize,
+    r: &RowSpec,
+    specs: &Projection,
+    marks: &crate::recall::Marks,
+    pal: &Pal,
+    focus_key: &str,
+    layout: row_height::LayoutInfo,
+    row_ctx: &stamp_cache::TimelineRowCtx,
+) -> El {
+    let highlighted = row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
+    chrome::build_virtual_row_in_transcript(
+        r,
+        i,
+        specs,
+        marks,
+        pal,
+        focus_key,
+        highlighted,
+        &chrome::VirtualRowHooks {
+            find_row_version: &|_| r.host_version(s, &t.session),
+            stamp_lookup: &|find_ver| stamp_cache::lookup(s, t, r, specs, row_ctx, find_ver),
+            hold_math: &|| {
+                if let Some(m) = s.math_client() {
+                    m.hold();
+                }
+            },
+            build_unmemoized: &|| {
+                r.build_unmemoized(s, pal, t, specs, row_ctx.fade, row_ctx.latest_copy)
+            },
+            shape: &|| row_height::shape(s, t, r, layout),
+            build_with: &|shell, write| r.build_with(s, pal, t, specs, row_ctx, shell, write),
+        },
+    )
 }
 
 /// The timeline, running down to the composer under the pills' `lane` (`jump::over`): at its end
@@ -328,17 +393,23 @@ fn timeline_inner<S: TimelineHost>(
         chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
     }
     let eager = EAGER_ROWS.get();
+    let assistive = s.assistive();
+    // Keep keep-mounted disabled on `wasm32`, where `assistive_technology()` is always true.
+    let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
     marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
+    let _ = marks.take_clamped_dirty();
+    let sticky_fade = top > 0.0 && header.is_none() && marks.has_clamped_sticky();
     chrome::record_scroll_facts(
         &marks,
         chrome::ScrollFactsInput {
             sticky,
             top,
             has_inline_header: header.is_some(),
+            sticky_fade,
             t_eager: t.map(|_| eager),
             nested,
             more_above,
@@ -350,8 +421,10 @@ fn timeline_inner<S: TimelineHost>(
     let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
     let select_key = std::rc::Rc::clone(&scroll_key);
+    let session_title = assistive.then(|| s.session_title(id)).flatten();
+    let busy = assistive && s.run_state(id).is_running();
     let mut stack = marks.stack(
-        chrome::timeline_stack_base(fade_floor)
+        chrome::timeline_stack_base(p, fade_floor, assistive, session_title.as_deref(), busy)
             .on_selection_change(
                 move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| {
                     on_selection_change(s, &select_key, change, tx)
@@ -363,14 +436,17 @@ fn timeline_inner<S: TimelineHost>(
             .growth(growth_spec),
     );
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
-    // Eager construction is the benchmark and regression-test reference.
+    // Eager construction is the benchmark/test reference.
     if eager && let Some(t) = t {
         let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
-        let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
+        let (vis_marks, vis_keys, vis_id) = (
+            std::rc::Rc::clone(&marks),
+            std::rc::Rc::clone(&specs),
+            std::rc::Rc::clone(&session_id),
+        );
         stack = stack
-            .on_visible_rows(move |_: &mut S, shown| {
-                chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
-                false
+            .on_visible_rows(move |s: &mut S, shown| {
+                handle_visible_rows(s, &vis_id, &vis_marks, &vis_keys, shown)
             })
             .virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
@@ -388,18 +464,19 @@ fn timeline_inner<S: TimelineHost>(
         let layout = layout_info.hash;
         let row_ctx =
             stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, word_fade, latest_copy);
-        let est = layout_info
-            .col_w
-            .map(|col_w| (col_w, row_height::settling_row(s, id)));
-        let settling_est = est.as_ref().and_then(|(_, sr)| sr.as_deref());
         let n = specs.len();
+        let has_stable = n > 0 && specs.stable_rows > 0;
+        let est = has_stable
+            .then(|| layout_info.col_w.map(|col_w| (col_w, row_height::settling_row(s, id))))
+            .flatten();
+        let settling_est = est.as_ref().and_then(|(_, sr)| sr.as_deref());
         let version = specs.generation;
-        let has_version = s.transcript_version(id).is_some();
+        let has_version = has_stable && s.transcript_version(id).is_some();
         let heights_ver =
             has_version.then(|| row_height::heights_version(s, id, &specs, &marks, layout));
-        let estimates_ver =
-            has_version.then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
+        let estimates_ver = (has_version && has_est)
+            .then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let env = std::rc::Rc::new(TimelineVirtualEnv {
             id: std::rc::Rc::clone(&session_id),
             focus_key: std::rc::Rc::clone(&scroll_key),
@@ -408,19 +485,17 @@ fn timeline_inner<S: TimelineHost>(
             row_ctx,
             pal: *p,
             sticky,
-            layout,
+            layout: layout_info,
             est,
         });
-        let (env_vis, env_key, env_row, env_h) = (
-            std::rc::Rc::clone(&env),
+        let (env_vis, env_key, env_row) = (
             std::rc::Rc::clone(&env),
             std::rc::Rc::clone(&env),
             std::rc::Rc::clone(&env),
         );
         stack = stack
-            .on_visible_rows(move |_: &mut S, shown| {
-                chrome::update_visible_rows(&env_vis.marks, &env_vis.specs, shown);
-                false
+            .on_visible_rows(move |s: &mut S, shown| {
+                handle_visible_rows(s, &env_vis.id, &env_vis.marks, &env_vis.specs, shown)
             })
             .virtual_rows_key_with(
                 n,
@@ -453,54 +528,17 @@ fn timeline_inner<S: TimelineHost>(
                     let highlighted =
                         env_row.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
                     s.with_transcript(&env_row.id, |t| {
-                        chrome::build_virtual_row_in_transcript(
-                            r,
+                        build_transcript_row(
+                            s,
+                            t,
                             i,
+                            r,
                             &env_row.specs,
                             &env_row.marks,
                             &env_row.pal,
                             &env_row.focus_key,
-                            highlighted,
-                            &chrome::VirtualRowHooks {
-                                find_row_version: &|k| s.find_row_version(k),
-                                stamp_lookup: &|find_ver| {
-                                    stamp_cache::lookup(
-                                        s,
-                                        t,
-                                        r,
-                                        &env_row.specs,
-                                        &env_row.row_ctx,
-                                        find_ver,
-                                    )
-                                },
-                                hold_math: &|| {
-                                    if let Some(m) = s.math_client() {
-                                        m.hold();
-                                    }
-                                },
-                                build_unmemoized: &|| {
-                                    r.build_unmemoized(
-                                        s,
-                                        &env_row.pal,
-                                        t,
-                                        &env_row.specs,
-                                        env_row.row_ctx.fade,
-                                        env_row.row_ctx.latest_copy,
-                                    )
-                                },
-                                shape: &|| row_height::shape(s, t, r, env_row.layout),
-                                build_with: &|shell, write| {
-                                    r.build_with(
-                                        s,
-                                        &env_row.pal,
-                                        t,
-                                        &env_row.specs,
-                                        &env_row.row_ctx,
-                                        shell,
-                                        write,
-                                    )
-                                },
-                            },
+                            env_row.layout,
+                            &env_row.row_ctx,
                         )
                     })
                     .unwrap_or_else(|| {
@@ -516,8 +554,21 @@ fn timeline_inner<S: TimelineHost>(
             )
             .virtual_rows_version(version)
             .virtual_rows_append_only()
-            .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
-            .virtual_row_heights(move |s: &S, i| {
+            .virtual_overscan(
+                if native_assistive { NATIVE_AT_OVERSCAN } else { BOTTOM_OVERSCAN },
+                0.25,
+            )
+            // Keep overscan explicit so `pinned_rows()` stays 0, and stop after the visible
+            // viewport + guard so tab switches schedule zero unsolicited `VIRTUAL_FILL` frames.
+            .virtual_fill(if native_assistive {
+                rune::VirtualFill::Budgeted
+            } else {
+                rune::VirtualFill::Lazy
+            })
+            .virtual_keep_mounted_up_to(if native_assistive { NATIVE_AT_MOUNT_CAP } else { 0 });
+        if has_stable {
+            let env_h = std::rc::Rc::clone(&env);
+            stack = stack.virtual_row_heights(move |s: &S, i| {
                 if i >= env_h.specs.stable_rows {
                     return None;
                 }
@@ -536,32 +587,33 @@ fn timeline_inner<S: TimelineHost>(
                 })
                 .flatten()
             });
-        if let Some(hv) = heights_ver {
-            stack = stack.virtual_row_heights_version(hv);
-        }
-        if has_est {
-            stack = stack.virtual_row_estimates(move |s: &S, i| {
-                let (col_w, settling_row) = env.est.as_ref()?;
-                if i >= env.specs.stable_rows {
-                    return None;
+            if let Some(hv) = heights_ver {
+                stack = stack.virtual_row_heights_version(hv);
+            }
+            if has_est {
+                stack = stack.virtual_row_estimates(move |s: &S, i| {
+                    let (col_w, settling_row) = env.est.as_ref()?;
+                    if i >= env.specs.stable_rows {
+                        return None;
+                    }
+                    let r = env.specs.get(i)?;
+                    let _paused = rune::tracked::Paused::new();
+                    s.with_transcript(&env.id, |t| {
+                        row_height::estimate(
+                            s,
+                            t,
+                            r,
+                            *col_w,
+                            env.row_ctx.fold_user,
+                            env.row_ctx.wrap_code,
+                            settling_row.as_deref(),
+                        )
+                    })
+                    .flatten()
+                });
+                if let Some(ev) = estimates_ver {
+                    stack = stack.virtual_row_estimates_version(ev);
                 }
-                let r = env.specs.get(i)?;
-                let _paused = rune::tracked::Paused::new();
-                s.with_transcript(&env.id, |t| {
-                    row_height::estimate(
-                        s,
-                        t,
-                        r,
-                        *col_w,
-                        env.row_ctx.fold_user,
-                        env.row_ctx.wrap_code,
-                        settling_row.as_deref(),
-                    )
-                })
-                .flatten()
-            });
-            if let Some(ev) = estimates_ver {
-                stack = stack.virtual_row_estimates_version(ev);
             }
         }
     }
@@ -594,7 +646,7 @@ fn timeline_inner<S: TimelineHost>(
         }
     }
     let near_id = session_id;
-    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
+    chrome::timeline_viewport_shell(&marks, scroll_key, top, header, sticky_fade, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {
             s.on_timeline_near_top(&near_id, near)

@@ -261,9 +261,10 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
     let section = if top_offset != 0.0 {
         section.mt(top_offset)
     } else {
-        // Keep the open thought's bottom overhang trim inside `body_slot` so the row's external
-        // bottom overhang stays constant `TRIGGER_INSET` across Open, Shutting, and Shut.
-        section.pb((TRIGGER_INSET - crate::timeline::rhythm::prose_insets().1).max(0.0))
+        // Keep `TRIGGER_INSET` inside `body_slot`: `reasoning_body` trims the trailing line's
+        // own bottom half-leading via `.mb(-trim)`, so the row's external bottom overhang stays
+        // constant `TRIGGER_INSET` across Open (streaming and settled), Shutting, and Shut.
+        section.pb(TRIGGER_INSET)
     };
     let section = if closing {
         section
@@ -271,6 +272,52 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
         section.transition(fade_in).enter_in_instant()
     };
     crate::disclosure::body_slot(section, closing)
+}
+
+#[inline(never)]
+pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
+    mut md: Markdown,
+    code_links: Option<&CodeLinks>,
+    code_key: Option<u64>,
+    tips: Rc<[(String, String)]>,
+) -> Markdown {
+    use crate::user_parts::{session_of_link, session_of_raw_link};
+    if let Some(ver) = S::reply_link_help_version() {
+        md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
+    }
+    // A verified inline-code path shows its resolved target when workspace suffix search
+    // redirected a bare/partial name (or when shadowed by an external path), and `None` when
+    // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
+    // NEVER suppress their hover URL.
+    if code_links.is_none() && tips.is_empty() {
+        md.link_help(|url| {
+            if session_of_raw_link(url).is_some()
+                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+            {
+                None
+            } else {
+                S::reply_link_help(url)
+            }
+        })
+    } else {
+        let code_help = code_links.map(Rc::clone);
+        md.link_help(move |url| {
+            if let Some(code) = url.strip_prefix(CODE_LINK)
+                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
+            {
+                return tip.clone();
+            }
+            if session_of_raw_link(url).is_some()
+                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+            {
+                return None;
+            }
+            tips.iter()
+                .find(|(l, _)| l == url)
+                .map(|(_, t)| t.clone())
+                .or_else(|| S::reply_link_help(url))
+        })
+    }
 }
 
 #[inline(never)]
@@ -335,6 +382,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
     pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     pub(super) edit_state: crate::table_fmt::StreamEditState,
     pub(super) split: bool,
+    pub(super) windowed: bool,
     pub(super) scope: &'a str,
 }
 
@@ -342,7 +390,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
 pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
     let verified_key = spec
         .stream_key
-        .filter(|k| spec.streaming && !spec.rewritten && k.len == spec.raw_src_len)
+        .filter(|k| (spec.streaming || spec.split) && !spec.rewritten && k.len == spec.raw_src_len)
         .and_then(|k| match spec.edit_state {
             crate::table_fmt::StreamEditState::Identity => Some(
                 rune_kit::markdown::StreamSourceKey::new(k.source_id, k.epoch, spec.md_src_len),
@@ -359,14 +407,14 @@ pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
         });
     let base = verified_key.map_or_else(
         || Markdown::borrowed().streaming(spec.streaming),
-        Markdown::for_stream,
+        |key| Markdown::borrowed().streaming(spec.streaming).stream_key(key),
     );
     let base = if !spec.split && !spec.scope.is_empty() {
         base.key(format!("{}-markdown", spec.scope))
     } else {
         base
     };
-    base.streaming_motion(spec.animate)
+    base.streaming_motion(spec.animate).windowed(spec.windowed)
 }
 
 #[inline(never)]
@@ -392,4 +440,120 @@ pub(super) fn finish_markdown_el(
     }
     md.build_str(&crate::palette::kit(p), md_src)
         .selection_group(false)
+}
+
+fn find_frontmatter_close(mut cursor: &str) -> Option<&str> {
+    while !cursor.is_empty() {
+        let (raw, after) = cursor.split_once('\n').unwrap_or((cursor, ""));
+        let trimmed = raw.strip_suffix('\r').unwrap_or(raw).trim_end_matches([' ', '\t']);
+        if trimmed == "---" || trimmed == "..." {
+            return Some(after);
+        }
+        cursor = after;
+    }
+    None
+}
+
+enum Frontmatter<'a> {
+    Done(&'a str),
+    Unclosed(&'a str),
+}
+
+fn split_yaml_frontmatter(src: &str) -> Frontmatter<'_> {
+    let body = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let Some((first_raw, rest)) = body.split_once('\n') else {
+        return Frontmatter::Done(body);
+    };
+    let first = first_raw.strip_suffix('\r').unwrap_or(first_raw).trim_end_matches([' ', '\t']);
+    if first != "---" {
+        return Frontmatter::Done(body);
+    }
+    match find_frontmatter_close(rest) {
+        Some(after) => Frontmatter::Done(after),
+        // No closing delimiter: scan as normal Markdown rather than swallowing the reply.
+        None => Frontmatter::Unclosed(body),
+    }
+}
+
+fn has_heading_hint(src: &str) -> bool {
+    src.as_bytes().iter().any(|&b| matches!(b, b'#' | b'=' | b'-'))
+}
+
+fn min_heading_level_blocks(blocks: &[rune_kit::markdown::Block]) -> u8 {
+    use rune_kit::markdown::Block;
+    let mut min_level = u8::MAX;
+    let mut stack = vec![blocks];
+    while let Some(slice) = stack.pop() {
+        for block in slice {
+            match block {
+                Block::Heading(level, _) => {
+                    min_level = min_level.min(*level);
+                    if min_level <= 1 {
+                        return 1;
+                    }
+                }
+                Block::Quote(inner) => stack.push(inner),
+                Block::List { items, .. } => {
+                    for item in items {
+                        stack.push(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    min_level
+}
+
+fn offset_for_min_level(min_level: u8) -> u8 {
+    if min_level == u8::MAX { 0 } else { 3u8.saturating_sub(min_level) }
+}
+
+fn min_heading_level_cached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_cached_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+fn min_heading_level_uncached(src: &str) -> u8 {
+    if !has_heading_hint(src) {
+        return u8::MAX;
+    }
+    let blocks = rune_kit::markdown::parse_with(src, super::REPLY_DIALECT);
+    min_heading_level_blocks(&blocks)
+}
+
+/// Returns the `Markdown::heading_level_offset` (`0..=2`) that maps the shallowest heading
+/// emitted by `rune_kit::markdown` (backed by `rune_markdown`) in `src` to `h3` (under the
+/// session `h1` and turn `h2`), avoiding `h2 -> h4` skips when a reply starts at `##`.
+/// Uses the shared parse cache for settled replies and parses ephemeral streaming buffers uncached.
+pub(crate) fn reply_heading_offset(src: &str, streaming: bool) -> u8 {
+    let (Frontmatter::Done(body) | Frontmatter::Unclosed(body)) = split_yaml_frontmatter(src);
+    let min_level = if streaming {
+        min_heading_level_uncached(body)
+    } else {
+        min_heading_level_cached(body)
+    };
+    offset_for_min_level(min_level)
+}
+
+/// Like [`reply_heading_offset`] for a split streaming reply (`settled` + `tail`), reading the
+/// settled prefix from `rune_kit::markdown`'s shared parse cache and parsing only the active
+/// trailing block uncached (skipping `tail` when `settled` already contains an `h1`). Also
+/// handles YAML frontmatter opened in `settled` and closed inside `tail`.
+pub(crate) fn reply_heading_offset_split(settled: &str, tail: &str) -> u8 {
+    let (settled_body, tail_body) = match split_yaml_frontmatter(settled) {
+        Frontmatter::Done(body) => (body, tail),
+        Frontmatter::Unclosed(body) => match find_frontmatter_close(tail) {
+            Some(after) => ("", after),
+            None => (body, tail),
+        },
+    };
+    let settled_min = min_heading_level_cached(settled_body);
+    if settled_min == 1 {
+        return 2;
+    }
+    offset_for_min_level(settled_min.min(min_heading_level_uncached(tail_body)))
 }

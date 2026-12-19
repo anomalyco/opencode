@@ -1,5 +1,6 @@
 //! Sidecar connection and multi-tab state, including the Rune frame handle for each tab.
 
+mod audio;
 mod bytes;
 mod ids;
 mod input;
@@ -104,6 +105,7 @@ pub struct BrowserTab {
     pub title: String,
     pub loading: bool,
     pub audible: bool,
+    pub audio: crate::audio::TabAudio,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub zoom: f64,
@@ -265,6 +267,7 @@ pub use residency::RestoredTab;
 
 pub struct BrowserHost {
     pub(crate) tabs: Vec<BrowserTab>,
+    pub(crate) tabs_seq: u64,
     pub(crate) focused_tab: Option<u64>,
     pub(crate) visible_tabs: Vec<u64>,
     pub(crate) unthrottled_tabs: HashSet<u64>,
@@ -291,6 +294,7 @@ pub struct BrowserHost {
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
     shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
+    pub(crate) sequence_pending: std::sync::atomic::AtomicBool,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) profile_dir: Option<PathBuf>,
@@ -333,6 +337,7 @@ pub struct BrowserHost {
     pub(crate) remote_proxies: HashMap<String, RemoteProxyConfig>,
     pub(crate) site_permissions: crate::prompts::SitePermissions,
     pub(crate) site_zoom: SiteZoom,
+    pub(crate) audio_prefs: crate::audio::AudioPrefs,
     pub(crate) keep_engine: bool,
     /// The scheme pages draw in: 0 not given yet, 1 light, 2 dark.
     color_scheme: std::sync::atomic::AtomicU8,
@@ -392,6 +397,7 @@ impl BrowserHost {
         let shared_probe = shared_engine.probe();
         Self {
             tabs: Vec::new(),
+            tabs_seq: 0,
             focused_tab: None,
             visible_tabs: Vec::new(),
             unthrottled_tabs: HashSet::new(),
@@ -411,6 +417,7 @@ impl BrowserHost {
             waker: None,
             message_waker: None,
             shell_shortcut: None,
+            sequence_pending: std::sync::atomic::AtomicBool::new(false),
             socket_override: None,
             profile_dir: None,
             caps: EngineCaps::Unknown,
@@ -440,6 +447,7 @@ impl BrowserHost {
             remote_proxies: HashMap::new(),
             site_permissions: crate::prompts::SitePermissions::default(),
             site_zoom: SiteZoom::default(),
+            audio_prefs: Default::default(),
             keep_engine: false,
             color_scheme: std::sync::atomic::AtomicU8::new(0),
             render_tier: std::sync::atomic::AtomicU8::new(0),
@@ -585,10 +593,6 @@ impl BrowserHost {
     /// Whether the connected engine serves isolated `oc-preview://` tabs.
     pub fn engine_preview(&self) -> bool {
         self.caps.preview()
-    }
-
-    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
-        self.shell_shortcut = Some(check);
     }
 
     /// Whether this build has any way to run an engine: a download source, a trust rule for an
@@ -750,11 +754,11 @@ impl BrowserHost {
         self.shared_probe.load().connected
     }
 
+    // Sender caching is intentionally omitted: `run_client_forwarder` only exits on `Shutdown` or
+    // when every `client_tx` drops, so a cached clone would pin it after background disconnects.
     pub(crate) fn send(&self, msg: HostMsg) {
-        let guard = self.lock_shared();
-        if let Some(tx) = guard.outbox() {
-            tx.send(msg).ok();
-        }
+        if !self.is_connected() && matches!(msg, HostMsg::MouseMove { leave: false, .. } | HostMsg::Wheel { .. }) { return; }
+        if let Some(tx) = self.lock_shared().outbox() { tx.send(msg).ok(); }
     }
 }
 
@@ -789,8 +793,6 @@ impl BrowserHost {
 
     /// No engine to respawn without the `engine` feature.
     pub fn recover_transient_fault(&mut self) -> bool { false }
-
     pub(crate) fn ensure_connected(&mut self) {}
-
     pub fn prepare(&mut self, _hold: std::time::Duration) {}
 }

@@ -22,13 +22,14 @@ mod reasoning;
 mod wrap;
 
 pub(crate) use self::reasoning::{
-    TRIGGER_INSET, ThoughtStreamMeta, reasoning_in_row, thought_height_hint,
+    THOUGHT, TRIGGER_INSET, ThoughtStreamMeta, reasoning_in_row, thought_font, thought_height_hint,
 };
 pub use self::reasoning::{ThoughtPart, reasoning, reasoning_at};
 
 pub use self::wrap::CodeWrap;
 pub(crate) use self::wrap::{
-    may_have_mermaid_diagram, strip_fence_container as wrap_strip_fence_container,
+    CodeSourceRef, may_have_mermaid_diagram, strip_fence_container as wrap_strip_fence_container,
+    with_code_source,
 };
 pub use opencode_ui::style::*;
 
@@ -47,20 +48,20 @@ pub(crate) fn streaming_motion<S: TimelineHost>(s: &S) -> bool {
 /// `chips` are the tooltips of the session chips in `src` (`session_chips::tips`), by link.
 /// `code_links` is the inline code naming files the host found (`TimelineHost::code_links`).
 #[allow(clippy::too_many_arguments)]
-pub fn markdown_styled<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub fn markdown_styled<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Vec<String>,
     media: Option<MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
     code_links: Option<CodeLinks>,
 ) -> El {
-    markdown_styled_wrap::<S, H>(
+    markdown_styled_wrap::<S>(
         p,
         src,
         fade,
@@ -104,16 +105,18 @@ fn shared_tips(chips: &[(String, String)]) -> Rc<[(String, String)]> {
 }
 
 /// Bundled shared Markdown chrome parameters threaded through [`configure_markdown`].
-pub(crate) struct MarkdownExtras<H> {
+pub(crate) struct MarkdownExtras<'a> {
     pub style: MarkdownStyle,
-    pub highlights: Vec<H>,
+    pub highlights: &'a [(&'a [Range<usize>], rune_kit::Highlight)],
     pub copied: Rc<[String]>,
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
+    pub may_have_links: bool,
     pub has_fence: bool,
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
     pub link_opts: MarkdownLinkOpts,
+    pub selectable: bool,
 }
 
 fn code_links_key(links: Option<&HashMap<String, Option<String>>>) -> Option<u64> {
@@ -143,12 +146,12 @@ fn unverified_code_link(url: &str, links: Option<&HashMap<String, Option<String>
 /// Wires shared timeline Markdown chrome (selection, wide scrolling, code/diagram cards,
 /// per-block wrap overrides, session chips, verified inline-code file links, tooltips, and
 /// primary/secondary link handlers) onto `md`.
-pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub(crate) fn configure_markdown<S: TimelineHost>(
     p: &Pal,
     md: Markdown,
-    extras: MarkdownExtras<H>,
+    extras: MarkdownExtras<'_>,
 ) -> Markdown {
-    configure_markdown_offset::<S, H>(p, md, extras, 0)
+    configure_markdown_offset::<S>(p, md, extras, 0)
 }
 
 #[inline(never)]
@@ -159,25 +162,20 @@ fn apply_markdown_core(
     copied: &[String],
     wrap_scope: &Rc<str>,
     overflow_frame: Option<&str>,
-    wrap_meta: (bool, usize),
+    wrap_meta: (bool, usize, Option<u64>),
+    selectable: bool,
 ) -> Markdown {
-    let (wrap_default, code_index_offset) = wrap_meta;
+    let (wrap_default, code_index_offset, source_key) = wrap_meta;
     md.autolink_code(true)
         .style(style)
-        .selectable(true)
+        .selectable(selectable)
         .scroll_wide(true)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`)
         // so long URLs wrap inside the column while `scroll_wide(true)` keeps code and tables scrolling.
         .wrap_anywhere(true)
         .wrap_code(wrap_default)
         .code_frame_key((
-            (
-                pal.theme,
-                pal.generation,
-                pal.dark,
-                pal.forced,
-                pal.readable,
-            ),
+            (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
             opencode_ui::readability::stamp(),
             opencode_i18n::locale().id(),
             copied,
@@ -186,13 +184,14 @@ fn apply_markdown_core(
             overflow_frame,
             crate::scroller::device_scale().to_bits(),
             code_index_offset,
+            source_key,
         ))
 }
 
-fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+fn configure_markdown_offset<S: TimelineHost>(
     p: &Pal,
     md: Markdown,
-    extras: MarkdownExtras<H>,
+    extras: MarkdownExtras<'_>,
     code_index_offset: usize,
 ) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
@@ -202,10 +201,12 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         copied,
         tips,
         has_session_refs,
+        may_have_links,
         has_fence,
         code_links,
         code_wrap,
         link_opts,
+        selectable,
     } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
     let pal = *p;
@@ -216,6 +217,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         scope: wrap_scope,
         overrides: wrap_overrides,
         overflow_frame,
+        source: code_source,
     } = code_wrap;
     let MarkdownLinkOpts {
         check_can_open_session,
@@ -223,6 +225,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         session: msg_session,
         message,
     } = link_opts;
+    let source_key = code_source.as_ref().map(wrap::CodeSourceRef::frame_key);
     let mut md = apply_markdown_core(
         &pal,
         md,
@@ -230,30 +233,39 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         &copied,
         &wrap_scope,
         overflow_frame.as_deref(),
-        (wrap_default, code_index_offset),
-    )
-    .highlights(highlights)
-    .code_frame({
-        let wrap_scope = Rc::clone(&wrap_scope);
-        move |card, c| {
-            wrap::code_card::<S>(
-                &pal,
-                card,
-                c,
-                &copied,
-                wrap_default,
-                &wrap_scope,
-                overflow_frame.as_deref(),
-                code_index_offset,
-            )
-        }
-    })
-    .on_link_key((check_can_open_session, instant_external, code_key));
+        (wrap_default, code_index_offset, source_key),
+        selectable,
+    );
+    // Callers pass a fresh Markdown; skip when empty to avoid work on the common path.
+    if !highlights.is_empty() {
+        md = md.highlights(highlights.iter().cloned());
+    }
+    md = md
+        .code_frame({
+            let wrap_scope = Rc::clone(&wrap_scope);
+            move |card, c| {
+                wrap::code_card::<S>(
+                    &pal,
+                    card,
+                    c,
+                    &copied,
+                    wrap_default,
+                    &wrap_scope,
+                    overflow_frame.as_deref(),
+                    code_index_offset,
+                    code_source.as_ref(),
+                )
+            }
+        })
+        .on_link_key((check_can_open_session, instant_external, code_key));
     md = if code_links.is_none() && !check_can_open_session && !instant_external {
         md.on_link_tx(
             |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
                 Some(_) if tx.button() == rune::PointerButton::Middle => {}
-                Some(id) => s.open_session(id, tx),
+                Some(id) => {
+                    crate::session_chips::preview::dismiss(s, tx);
+                    s.open_session(id, tx);
+                }
                 None if session_of_raw_link(url).is_some() || url.starts_with(CODE_LINK) => {}
                 None => s.open_link(url, tx),
             },
@@ -266,7 +278,8 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
                 // window-open handler refuses its own pages).
                 Some(_) if tx.button() == rune::PointerButton::Middle => {}
                 Some(id) if !check_can_open_session || s.can_open_session() => {
-                    s.open_session(id, tx)
+                    crate::session_chips::preview::dismiss(s, tx);
+                    s.open_session(id, tx);
                 }
                 Some(_) => {}
                 None if session_of_raw_link(url).is_some() => {}
@@ -296,38 +309,9 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
                 crate::diagram::shown_id(),
             ));
     }
-    if let Some(ver) = S::reply_link_help_version() {
-        md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
+    if may_have_links || code_links.is_some() || !tips.is_empty() {
+        md = outline::apply_markdown_link_help::<S>(md, code_links.as_ref(), code_key, tips);
     }
-    // A verified inline-code path shows its resolved target when workspace suffix search
-    // redirected a bare/partial name (or when shadowed by an external path), and `None` when
-    // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
-    // NEVER suppress their hover URL.
-    md = if code_links.is_none() && tips.is_empty() {
-        md.link_help(|url| {
-            if session_of_raw_link(url).is_some() {
-                None
-            } else {
-                S::reply_link_help(url)
-            }
-        })
-    } else {
-        let code_help = code_links.as_ref().map(Rc::clone);
-        md.link_help(move |url| {
-            if let Some(code) = url.strip_prefix(CODE_LINK)
-                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
-            {
-                return tip.clone();
-            }
-            if session_of_raw_link(url).is_some() {
-                return None;
-            }
-            tips.iter()
-                .find(|(l, _)| l == url)
-                .map(|(_, t)| t.clone())
-                .or_else(|| S::reply_link_help(url))
-        })
-    };
     md = outline::apply_markdown_overrides(
         md,
         wrap_overrides,
@@ -341,6 +325,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
     md = if code_links.is_none() && message.is_none() {
         md.on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| {
             if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+                crate::session_chips::preview::dismiss(s, tx);
                 s.session_chip_menu(id, press, tx);
             } else if !url.starts_with(CODE_LINK) {
                 let _ = s.reply_link_menu(url, press, tx);
@@ -350,6 +335,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         let code_menu = code_links.as_ref().map(Rc::clone);
         md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
             if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+                crate::session_chips::preview::dismiss(s, tx);
                 s.session_chip_menu(id, press, tx);
             } else if (unverified_code_link(url, code_menu.as_deref())
                 || !s.reply_link_menu(url, press, tx))
@@ -366,6 +352,11 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
             }
         })
     };
+    if S::HAS_CHIP_PREVIEW && has_session_refs {
+        md = md.on_link_hover_key(()).on_link_hover(|s: &mut S, url, rect, tx| {
+            crate::session_chips::preview::on_link_hover(s, url, rect, tx);
+        });
+    }
     outline::apply_markdown_code_links(md, p, code_links)
 }
 
@@ -382,13 +373,13 @@ pub(crate) struct MarkdownHints {
 
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
 #[allow(clippy::too_many_arguments)]
-pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub fn markdown_styled_wrap<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Vec<String>,
     media: Option<MdMedia>,
     chips: &[(String, String)],
@@ -401,7 +392,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     } else {
         Rc::from(copied)
     };
-    markdown_styled_wrap_scanned::<S, H>(
+    markdown_styled_wrap_scanned::<S>(
         p,
         src,
         fade,
@@ -418,14 +409,19 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
         code_wrap,
         None,
         None,
+        0,
     )
 }
+
+pub(crate) use self::outline::{reply_heading_offset, reply_heading_offset_split};
 
 /// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
 #[derive(Clone, Copy)]
 pub(crate) struct SplitMarkdownOpts {
     pub(crate) table_key: Option<crate::table_fmt::TableCacheKey>,
     pub(crate) code_index_offset: usize,
+    pub(crate) heading_level_offset: u8,
+    pub(crate) windowed: bool,
 }
 
 #[inline]
@@ -436,18 +432,37 @@ fn mix_table_fmt_epoch(raw_epoch: u64, edit_epoch: u64) -> u64 {
     if mixed == raw_epoch { mixed ^ 1 } else { mixed }
 }
 
+/// Drops empty/inverted spans and sorts/merges overlapping or adjacent ranges, matching
+/// `rune_kit`'s private `normalize_ranges` so zero-width edits (such as colon insertions in
+/// `table_fmt.rs`) remain inside merged adjacent ranges when remapping.
+fn normalize_highlight_ranges(ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = ranges.iter().filter(|r| r.start < r.end).cloned().collect();
+    if out.len() <= 1 || out.windows(2).all(|w| w[0].end < w[1].start) {
+        return out;
+    }
+    out.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(out.len());
+    for r in out {
+        if let Some(prev) = merged.last_mut()
+            && prev.end >= r.start
+        {
+            prev.end = prev.end.max(r.end);
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn markdown_styled_wrap_scanned<
-    S: TimelineHost,
-    H: rune_kit::markdown::HighlightItem,
->(
+pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     animate: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Rc<[String]>,
     make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
@@ -457,11 +472,12 @@ pub(crate) fn markdown_styled_wrap_scanned<
     code_wrap: CodeWrap,
     hints: Option<MarkdownHints>,
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    heading_level_offset: u8,
 ) -> El {
     let table_key = stream_key.map(|k| {
         crate::table_fmt::TableCacheKey::new(k.source_id, crate::table_fmt::StreamRole::Full)
     });
-    markdown_styled_wrap_split::<S, H>(
+    markdown_styled_wrap_split::<S>(
         p,
         src,
         fade,
@@ -481,19 +497,21 @@ pub(crate) fn markdown_styled_wrap_scanned<
         SplitMarkdownOpts {
             table_key,
             code_index_offset: 0,
+            heading_level_offset,
+            windowed: false,
         },
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
     p: &Pal,
     src: &str,
     fade: f32,
     streaming: bool,
     animate: bool,
     style: MarkdownStyle,
-    highlights: Vec<H>,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
     copied: Rc<[String]>,
     make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
@@ -519,23 +537,35 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
         let md_src = enhanced.text;
         let has_session_refs = !chips.is_empty()
             || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
-        let remapped_highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)> = highlights
-            .into_iter()
-            .map(|h| {
-                let (ranges, hl) = h.into_ranges();
-                (
-                    if enhanced.is_edited() {
-                        ranges
+        let remapped_ranges: Vec<Vec<Range<usize>>> =
+            if !highlights.is_empty() && enhanced.is_edited() {
+                highlights
+                    .iter()
+                    .map(|(rs, _)| {
+                        normalize_highlight_ranges(rs)
                             .into_iter()
                             .map(|r| enhanced.remap_range(r))
                             .collect()
-                    } else {
-                        ranges
-                    },
-                    hl,
-                )
-            })
-            .collect();
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let remapped_highlights: Vec<(&[Range<usize>], rune_kit::Highlight)> =
+            if remapped_ranges.is_empty() {
+                Vec::new()
+            } else {
+                remapped_ranges
+                    .iter()
+                    .zip(highlights)
+                    .map(|(rs, (_, hl))| (rs.as_slice(), hl.clone()))
+                    .collect()
+            };
+        let highlights = if remapped_highlights.is_empty() {
+            highlights
+        } else {
+            remapped_highlights.as_slice()
+        };
         let (has_img, has_link) = hints.map_or((true, true), |h| (h.has_img, h.has_link));
         let media = if has_img || has_link {
             make_media()
@@ -562,12 +592,11 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
             || md_src.contains("```") || md_src.contains("~~~"),
             |h| h.has_fence,
         ) && wrap::may_have_mermaid_diagram(md_src);
-        let split = split_opts.table_key.is_some_and(|key| {
-            matches!(
-                key.role,
-                crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail
-            )
-        });
+        let role = split_opts.table_key.map(|key| key.role);
+        let split = matches!(
+            role,
+            Some(crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail)
+        );
         let base = outline::build_markdown_base(outline::MarkdownBaseSpec {
             raw_src_len: raw_src.len(),
             md_src_len: md_src.len(),
@@ -577,21 +606,25 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
             stream_key,
             edit_state: enhanced.stream_edit_state(),
             split,
+            windowed: split_opts.windowed,
             scope: &code_wrap.scope,
         });
-        let md = configure_markdown_offset::<S, _>(
+        let code_ok = streaming && rewritten.is_none() && !enhanced.is_edited();
+        let md = configure_markdown_offset::<S>(
             p,
-            base,
+            base.heading_level_offset(split_opts.heading_level_offset),
             MarkdownExtras {
                 style,
-                highlights: remapped_highlights,
+                highlights,
                 copied,
                 tips: shared_tips(chips),
                 has_session_refs,
+                may_have_links: may_have_any_link || has_session_refs,
                 has_fence,
                 code_links,
-                code_wrap,
+                code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
                 link_opts,
+                selectable: true,
             },
             split_opts.code_index_offset,
         );
@@ -607,6 +640,64 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
     } else {
         crate::table_fmt::with_enhanced_tables(raw_src, streaming, table_key, build)
     }
+}
+
+/// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid
+/// diagrams, and optional `on_link` interception before the host's default link handler.
+#[allow(clippy::too_many_arguments)]
+pub fn markdown_plugin<S: TimelineHost>(
+    p: &Pal,
+    src: &str,
+    streaming: bool,
+    style: MarkdownStyle,
+    highlights: &[(&[Range<usize>], rune_kit::Highlight)],
+    selectable: bool,
+    has_on_link: bool,
+    on_link: Option<Rc<dyn Fn(&mut S, &str, &mut Tx)>>,
+) -> El {
+    let code_wrap = CodeWrap::default();
+    let has_fence = (src.contains("```") || src.contains("~~~")) && wrap::may_have_mermaid_diagram(src);
+    let base = outline::build_markdown_base(outline::MarkdownBaseSpec {
+        raw_src_len: src.len(),
+        md_src_len: src.len(),
+        streaming,
+        animate: false,
+        rewritten: false,
+        stream_key: None,
+        edit_state: crate::table_fmt::StreamEditState::Identity,
+        split: false,
+        windowed: false,
+        scope: &code_wrap.scope,
+    });
+    let mut md = configure_markdown_offset::<S>(
+        p,
+        base,
+        MarkdownExtras {
+            style,
+            highlights,
+            copied: crate::copied::empty(),
+            tips: empty_tips(),
+            has_session_refs: false,
+            may_have_links: true,
+            has_fence,
+            code_links: None,
+            code_wrap,
+            link_opts: MarkdownLinkOpts {
+                check_can_open_session: false,
+                instant_external: false,
+                session: None,
+                message: None,
+            },
+            selectable,
+        },
+        0,
+    );
+    if let Some(cb) = on_link {
+        md = md
+            .on_link_key((has_on_link, selectable))
+            .on_link_tx(move |s: &mut S, url: &str, tx: &mut Tx| cb(s, url, tx));
+    }
+    outline::finish_markdown_el(p, md, src, false, 0.0, None, None)
 }
 
 /// `markdown_view` with its body text in `color`, its diagrams at most `width` points wide.
@@ -649,13 +740,13 @@ pub fn markdown_with_highlights<S: TimelineHost>(
     tentative: Option<rune::Direction>,
     code_links: Option<CodeLinks>,
 ) -> El {
-    markdown_styled::<S, _>(
+    markdown_styled::<S>(
         p,
         src,
         fade,
         streaming,
         markdown_style(p, color, width),
-        highlights,
+        &highlights,
         copied,
         media,
         chips,

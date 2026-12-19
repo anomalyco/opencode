@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::servers::ServerKey;
 use opencode_plugin_runtime::bindings::{Encoded, services::timeline as binding};
 use opencode_plugin_spec as spec;
 pub use opencode_plugin_spec::TurnSummary;
@@ -19,6 +20,7 @@ use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
 use crate::App;
 use crate::plugin_host::cx::{self, Dep, Request};
 use crate::plugin_host::vm::Vmx;
+use crate::servers::runtime::same_peer_key;
 
 /// Duration of the subtle row pulse highlight after `Timeline.ScrollToMessage({ highlight: true })`.
 const PULSE_SECS: f64 = 1.5;
@@ -29,6 +31,7 @@ const SEEK_TIMEOUT_SECS: f64 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeekQuery {
+    pub server: ServerKey,
     pub session: String,
     pub message_id: String,
     pub highlight: bool,
@@ -36,8 +39,14 @@ pub struct SeekQuery {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowTarget {
+    pub server: ServerKey,
     pub session: String,
     pub row_key: String,
+}
+
+fn current_server_session(app: &App, server: &ServerKey, session: &str) -> bool {
+    same_peer_key(crate::servers::runtime::active(app), server)
+        && matches!(&*app.route, crate::Route::Session { server: rsrv, id } if id == session && same_peer_key(rsrv, server))
 }
 
 /// Explicit state machine for programmatic timeline scroll-to-message navigation.
@@ -182,22 +191,23 @@ impl binding::Service for TimelineHost {
             return Ok(false);
         }
         with_app("Timeline.ScrollToMessage", |app| {
-            let target_sid = if session_id.is_empty() {
-                let Some(active) = app.active_session_id() else {
+            let (server, target_sid) = if session_id.is_empty() {
+                let crate::Route::Session { server, id } = &*app.route else {
                     return Ok(false);
                 };
-                active.to_owned()
+                (server.clone(), id.clone())
+            } else if let crate::Route::Session { server, id } = &*app.route
+                && id == &session_id
+            {
+                (server.clone(), session_id)
+            } else if app.session(&session_id).is_some() {
+                (crate::servers::runtime::active(app).clone(), session_id)
             } else {
-                if app.active_session_id() != Some(session_id.as_str())
-                    && app.session(&session_id).is_none()
-                {
-                    return Ok(false);
-                }
-                session_id
+                return Ok(false);
             };
             cx::ask(
                 &self.plugin,
-                Request::ScrollToMessage { session_id: target_sid, message_id, highlight },
+                Request::ScrollToMessage { server, session_id: target_sid, message_id, highlight },
             );
             Ok(true)
         })
@@ -334,8 +344,8 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
         (1u8, prompt).hash(&mut h);
         return h.finish();
     }
-    if let Some((row_key, _)) = app.timeline_fx.ends.recall.place(sid) {
-        (2u8, &row_key).hash(&mut h);
+    app.timeline_fx.ends.recall.with_place_key(sid, |row_key| {
+        (2u8, row_key).hash(&mut h);
         // Non-user row keys resolve via projected transcript rows in `active_message`; capture
         // this session's structural summary version (invariant across open-step text/reasoning
         // streaming deltas and other sessions' edits), revert, and queued steers for pending-footer.
@@ -350,7 +360,7 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
                 (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
             }
         }
-    }
+    });
     h.finish()
 }
 
@@ -488,6 +498,25 @@ fn apply_effect(effect: Option<TimelineNavEffect>, tx: &mut Tx) {
 }
 
 fn step_nav(app: &mut App, event: TimelineNavEvent) -> Option<TimelineNavEffect> {
+    let mutates = match (&event, &app.kernel.slots.untracked(&TIMELINE_NAV).state) {
+        (TimelineNavEvent::AdvancePage { .. }, state) => {
+            matches!(state, TimelineNavState::Paging { .. })
+        }
+        (TimelineNavEvent::Tick { now }, TimelineNavState::Pulsing { until, .. }) => {
+            *now + 1e-3 >= *until
+        }
+        (
+            TimelineNavEvent::Tick { now },
+            TimelineNavState::Opening { deadline, .. } | TimelineNavState::Paging { deadline, .. },
+        ) => *now + 1e-3 >= *deadline,
+        (TimelineNavEvent::Clear, TimelineNavState::Idle) | (TimelineNavEvent::Tick { .. }, _) => {
+            false
+        }
+        _ => true,
+    };
+    if !mutates {
+        return None;
+    }
     step(&mut app.kernel.slots.get_mut(&TIMELINE_NAV).state, event)
 }
 
@@ -496,7 +525,10 @@ fn step_nav_tx(app: &mut App, event: TimelineNavEvent, tx: &mut Tx) {
 }
 
 fn clear_nav(app: &mut App) -> bool {
-    let _ = step_nav(app, TimelineNavEvent::Clear);
+    if matches!(app.kernel.slots.untracked(&TIMELINE_NAV).state, TimelineNavState::Idle) {
+        return false;
+    }
+    let _ = step(&mut app.kernel.slots.get_mut(&TIMELINE_NAV).state, TimelineNavEvent::Clear);
     true
 }
 
@@ -512,27 +544,33 @@ fn pulse_or_clear(app: &mut App, target: RowTarget, highlight: bool, tx: &mut Tx
 /// Executes `Timeline.ScrollToMessage` (switching to `session_id` when known and not active).
 pub fn scroll_to_message(
     app: &mut App,
+    server: ServerKey,
     session_id: String,
     message_id: String,
     highlight: bool,
     tx: &mut Tx,
 ) {
+    if !same_peer_key(crate::servers::runtime::active(app), &server)
+        || matches!(&*app.route, crate::Route::Session { server: rsrv, .. } if !same_peer_key(rsrv, &server))
+    {
+        return;
+    }
     let sid = if session_id.is_empty() {
-        let Some(active) = app.active_session_id().map(str::to_owned) else { return };
-        active
+        let crate::Route::Session { id, .. } = &*app.route else { return };
+        id.clone()
     } else {
         session_id
     };
-    if app.active_session_id() != Some(sid.as_str()) {
+    if !current_server_session(app, &server, &sid) {
         if app.session(&sid).is_none() {
             return;
         }
         app.open(&sid, tx);
-        let target = SeekQuery { session: sid, message_id, highlight };
+        let target = SeekQuery { server, session: sid, message_id, highlight };
         step_nav_tx(app, TimelineNavEvent::BeginOpening { target, now: tx.clock() }, tx);
         return;
     }
-    seek_in_active_session(app, SeekQuery { session: sid, message_id, highlight }, tx);
+    seek_in_active_session(app, SeekQuery { server, session: sid, message_id, highlight }, tx);
 }
 
 fn seek_in_active_session(app: &mut App, target: SeekQuery, tx: &mut Tx) {
@@ -555,7 +593,7 @@ fn scroll_loaded(app: &mut App, target: &SeekQuery, tx: &mut Tx) -> bool {
         return false;
     };
     tx.instant();
-    let row = RowTarget { session: target.session.clone(), row_key };
+    let row = RowTarget { server: target.server.clone(), session: target.session.clone(), row_key };
     if is_user && crate::message_nav::jump_to(app, &target.session, &target.message_id, tx) {
         pulse_or_clear(app, row, target.highlight, tx);
         return true;
@@ -569,8 +607,14 @@ fn scroll_loaded(app: &mut App, target: &SeekQuery, tx: &mut Tx) -> bool {
 
 /// Returns the currently pulse-highlighted timeline row key for `session`, if any.
 pub fn highlighted_row<'a>(app: &'a App, session: &str) -> Option<&'a str> {
+    let server = match &*app.route {
+        crate::Route::Session { server, id } if id == session => server,
+        _ => crate::servers::runtime::active(app),
+    };
     match &app.kernel.slots.get(&TIMELINE_NAV).state {
-        TimelineNavState::Pulsing { target, .. } if target.session == session => {
+        TimelineNavState::Pulsing { target, .. }
+            if target.session == session && same_peer_key(&target.server, server) =>
+        {
             Some(target.row_key.as_str())
         }
         _ => None,
@@ -623,6 +667,15 @@ pub(crate) fn render_anchor_state(app: &App) -> (u64, bool) {
     (anchor, slot.last_render_anchor.get() == anchor)
 }
 
+/// Like [`render_anchor_state`], reusing a caller-computed [`active_anchor_stamp`].
+pub(crate) fn render_anchor_state_with(app: &App, active_anchor: u64) -> (u64, bool) {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else { return (0, true); };
+    if !has_render_reader(app) {
+        return (0, true);
+    }
+    (active_anchor, slot.last_render_anchor.get() == active_anchor)
+}
+
 /// Advances opening/paging/placing seeks, expires pulse highlights, and wakes render-only
 /// `Timeline.ActiveMessage()` readers when the visible anchor moves. Zero-cost when idle.
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
@@ -642,7 +695,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     match current {
         TimelineNavState::Idle => changed,
         TimelineNavState::Placing { target, highlight } => {
-            if app.active_session_id() != Some(target.session.as_str()) {
+            if !current_server_session(app, &target.server, &target.session) {
                 return clear_nav(app);
             }
             let top = if app.narrow() {
@@ -654,7 +707,10 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             pulse_or_clear(app, target, highlight, tx);
             true
         }
-        TimelineNavState::Pulsing { until, .. } => {
+        TimelineNavState::Pulsing { target, until } => {
+            if !same_peer_key(crate::servers::runtime::active(app), &target.server) {
+                return clear_nav(app);
+            }
             if tx.clock() + 1e-3 >= until {
                 let _ = step_nav(app, TimelineNavEvent::Tick { now: tx.clock() });
                 true
@@ -667,7 +723,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 let _ = step_nav(app, TimelineNavEvent::Tick { now: tx.clock() });
                 return true;
             }
-            if app.active_session_id() == Some(target.session.as_str())
+            if !same_peer_key(crate::servers::runtime::active(app), &target.server)
+                && !matches!(&*app.route, crate::Route::Session { server, id } if id == &target.session && same_peer_key(server, &target.server))
+            {
+                return clear_nav(app);
+            }
+            if current_server_session(app, &target.server, &target.session)
                 && app.transcripts.contains_key(&target.session)
             {
                 seek_in_active_session(app, target, tx);
@@ -677,7 +738,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             changed
         }
         TimelineNavState::Paging { target, pages_loaded, first_msg_id, deadline } => {
-            if app.active_session_id() != Some(target.session.as_str())
+            if !current_server_session(app, &target.server, &target.session)
                 || !app.live()
                 || tx.clock() + 1e-3 >= deadline
             {

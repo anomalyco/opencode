@@ -8,7 +8,7 @@
 //!   total), rejecting symlinks and non-regular files, opening handles with `O_NOFOLLOW` +
 //!   `(dev, ino)` verification on Unix and bounded `Read::take`, and failing closed if any worker
 //!   thread fails to join.
-//! - Hashes files in parallel with hardware-accelerated `sha2::Sha256`.
+//! - Hashes files in parallel with SHA-256.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -16,7 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine as _;
+#[cfg(use_rune_sha)]
+use rune_sha::Sha256;
 use serde_json::Value;
+// `apps/browser-engine` includes this file via `#[path]` without `rune-sha`.
+#[cfg(not(use_rune_sha))]
 use sha2::{Digest, Sha256};
 
 use super::manifest::{constant_time_eq, derive_id_from_key_b64, is_valid_ext_id};
@@ -229,7 +233,7 @@ pub fn verify_extension_dir_bytes(
         .then_some(manifest_bytes)
 }
 
-/// Computes `(digest_hex, root_manifest_bytes)` using parallel hardware-accelerated SHA-256.
+/// Computes `(digest_hex, root_manifest_bytes)` using parallel SHA-256.
 /// Fails closed if any entry is a symlink/non-regular file, exceeds caps, changes mid-read, or
 /// if any worker thread panics.
 pub fn extension_tree_digest_and_manifest(root: &Path) -> Option<(String, Option<Vec<u8>>)> {

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
 use rune::Tx;
 use rune::machine::{Attempt, Effects};
@@ -222,40 +223,60 @@ pub(super) fn fail_prepared_upload(host: &mut dyn AttachmentsHost, attempt: Atte
     upload_effects(host, effects, Some(done), &mut tx);
 }
 
-pub(super) fn execute_upload(
+#[allow(clippy::too_many_arguments)]
+async fn send_body(
     server: &Server,
+    tag: &str,
     directory: &str,
-    prepared: PreparedUpload,
-    out: &std::sync::mpsc::Sender<Copied>,
-    wake: &Option<rune::Waker>,
-) {
-    let PreparedUpload { attempt, name, mime, size, source, stop, tag } = prepared;
-    let woke = || {
-        if let Some(w) = wake {
-            w();
-        }
-    };
+    name: &str,
+    attempt: Attempt,
+    stop: &AtomicBool,
+    out: std::sync::mpsc::Sender<Copied>,
+    wake: Option<rune::Waker>,
+    body: &mut (dyn std::io::Read + Send),
+    total: u64,
+) -> Result<String, UploadError> {
     // The body's progress reaches the window about as often as an XHR's does (every 50 ms
     // while it moves), and once all of it has gone.
     let mut last: Option<rune::time::Instant> = None;
-    let mut send_with = |body: &mut dyn std::io::Read, total: u64| {
-        let mut sent = |n: u64| {
-            if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= total {
-                last = Some(rune::time::Instant::now());
-                out.send(Copied::Progress(attempt, n, total)).ok();
-                woke();
+    let mut sent = move |n: u64| {
+        if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= total {
+            last = Some(rune::time::Instant::now());
+            out.send(Copied::Progress(attempt, n, total)).ok();
+            if let Some(w) = &wake {
+                w();
             }
-            !stop.load(Ordering::Relaxed)
-        };
-        server.upload_tagged(&tag, directory, &name, body, total, &mut sent)
+        }
+        !stop.load(Ordering::Relaxed)
+    };
+    server.upload_tagged(tag, directory, name, body, total, &mut sent).await
+}
+
+pub(super) async fn execute_upload(
+    server: &Server,
+    directory: &str,
+    prepared: PreparedUpload,
+    out: std::sync::mpsc::Sender<Copied>,
+    wake: Option<rune::Waker>,
+) {
+    let PreparedUpload { attempt, name, mime, size, source, stop, tag } = prepared;
+    let woke = || {
+        if let Some(w) = &wake {
+            w();
+        }
     };
     let mut final_mime = mime;
     let copied = match &*source {
-        UploadSource::File(path) => std::fs::File::open(path)
-            .map_err(|e| UploadError::failed(format!("{name}: {e}")))
-            .and_then(|mut file| send_with(&mut file, size)),
-        UploadSource::Clipboard(bytes) => send_with(&mut bytes.as_slice(), size),
-        UploadSource::Inline(bytes) => send_with(&mut bytes.as_ref(), size),
+        UploadSource::File(path) => match std::fs::File::open(path) {
+            Ok(mut file) => send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut file, size).await,
+            Err(e) => Err(UploadError::failed(format!("{name}: {e}"))),
+        },
+        UploadSource::Clipboard(bytes) => {
+            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut bytes.as_slice(), size).await
+        }
+        UploadSource::Inline(bytes) => {
+            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut bytes.as_ref(), size).await
+        }
         UploadSource::Handle { handle, known_mime } => {
             if stop.load(Ordering::Relaxed) {
                 Err(UploadError::Aborted)
@@ -263,7 +284,8 @@ pub(super) fn execute_upload(
                 let head_mime = match known_mime {
                     Some(_) => Ok(None),
                     None => handle
-                        .read_range_bytes(0, 4096)
+                        .read_range(0, 4096)
+                        .await
                         .map(|head_bytes| Some(mime_for(Path::new(&name), &head_bytes).to_owned()))
                         .map_err(|e| UploadError::failed(format!("{name}: {e}"))),
                 };
@@ -275,17 +297,34 @@ pub(super) fn execute_upload(
                         if stop.load(Ordering::Relaxed) {
                             Err(UploadError::Aborted)
                         } else {
-                            handle
-                                .reader()
-                                .map_err(|e| UploadError::failed(format!("{name}: {e}")))
-                                .and_then(|mut reader| send_with(&mut reader, known_size))
+                            #[cfg(not(target_arch = "wasm32"))]
+                            match handle.reader() {
+                                Ok(mut reader) => {
+                                    send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut reader, known_size).await
+                                }
+                                Err(e) => Err(UploadError::failed(format!("{name}: {e}"))),
+                            }
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                let _ = known_size;
+                                match handle.read().await {
+                                    Ok(_) if stop.load(Ordering::Relaxed) => Err(UploadError::Aborted),
+                                    Ok(bytes) => {
+                                        let actual_size = bytes.len() as u64;
+                                        let mut cursor = std::io::Cursor::new(bytes);
+                                        send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut cursor, actual_size).await
+                                    }
+                                    Err(e) => Err(UploadError::failed(format!("{name}: {e}"))),
+                                }
+                            }
                         }
                     }
                     Err(err) => Err(err),
                 }
             } else {
                 match handle
-                    .read_bytes()
+                    .read()
+                    .await
                     .map_err(|e| UploadError::failed(format!("{name}: {e}")))
                 {
                     Ok(bytes) => {
@@ -301,7 +340,7 @@ pub(super) fn execute_upload(
                                 out.send(Copied::Progress(attempt, 0, actual_size)).ok();
                                 woke();
                             }
-                            send_with(&mut bytes.as_slice(), actual_size)
+                            send_body(server, &tag, directory, &name, attempt, &stop, out.clone(), wake.clone(), &mut bytes.as_slice(), actual_size).await
                         }
                     }
                     Err(err) => Err(err),
@@ -337,8 +376,8 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
         let a = host.attach_ref();
         (a.runner.uploads_tx.clone(), a.store.waker.clone())
     };
-    let spawned = rune::task::spawn("attachment-upload", move || {
-        execute_upload(&server, &directory, prepared, &out, &wake);
+    let spawned = spawn_async("attachment-upload", async move {
+        execute_upload(&server, &directory, prepared, out, wake).await;
     });
     if let Err(err) = spawned {
         fail_prepared_upload(host, attempt, format!("{spawn_name}: {err}"));
@@ -439,9 +478,20 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
                 let event = uploads::Event::Progress { attempt, loaded, total, now };
                 let (effects, step_changed) = {
                     let a = host.attach_mut();
-                    let before = a.uploads.clone();
+                    // `uploads::progress` can mutate `size`/`loaded` while returning `Effects::none()`
+                    // when an already-`Sent` zero-size upload reports its final byte count, so
+                    // compare the single matching entry's mutable fields instead of cloning all.
+                    let before = a.uploads.list().iter().enumerate().find_map(|(i, u)| {
+                        (u.attempt == attempt).then_some((i, u.size, u.loaded, u.transfer))
+                    });
                     let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
-                    (effects, *a.uploads != before)
+                    let step_changed = before.is_some_and(|(i, size, loaded, transfer)| {
+                        a.uploads
+                            .list()
+                            .get(i)
+                            .is_some_and(|u| (u.size, u.loaded, u.transfer) != (size, loaded, transfer))
+                    });
+                    (effects, step_changed)
                 };
                 changed |= step_changed;
                 upload_effects(host, effects, None, tx);
@@ -474,24 +524,47 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     changed
 }
 
+fn take_same_draft(
+    host: &dyn AttachmentsHost,
+    attempt: Attempt,
+    run: Option<&UploadRun>,
+    aborted_same_draft: &mut Vec<(Attempt, bool)>,
+) -> bool {
+    if let Some(r) = run {
+        host.active_server() == r.server && host.draft_key() == r.draft
+    } else {
+        aborted_same_draft
+            .iter()
+            .position(|&(a, _)| a == attempt)
+            .is_some_and(|i| aborted_same_draft.swap_remove(i).1)
+    }
+}
+
 fn upload_effects(
     host: &mut dyn AttachmentsHost,
     effects: Effects<uploads::Effect>,
     mut done: Option<Result<PathAttachment, Option<Failed>>>,
     tx: &mut Tx,
 ) {
+    // Timeouts emit Abort right before Reject for the same attempt; remember whether each
+    // aborted run belonged to the active draft so Reject does not lose its scope once removed.
+    let mut aborted_same_draft: Vec<(Attempt, bool)> = Vec::new();
     for effect in effects {
         match effect {
             uploads::Effect::Run(_) => {}
             uploads::Effect::WakeAt(due) => tx.wake_at(due),
             uploads::Effect::Abort(attempt) => {
-                if let Some(run) = host.attach_mut().runner.runs.remove(&attempt) {
+                let run = host.attach_mut().runner.runs.remove(&attempt);
+                if let Some(run) = run {
+                    let same_draft = host.active_server() == run.server && host.draft_key() == run.draft;
+                    aborted_same_draft.push((attempt, same_draft));
                     run.stop.store(true, Ordering::Relaxed);
                     opencode_kit::client::Server::abort_upload(&run.tag);
                 }
             }
             uploads::Effect::Resolve(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
+                let same_draft = take_same_draft(host, attempt, run.as_ref(), &mut aborted_same_draft);
                 if let (Some(run), Some(Ok(r))) = (run, done.take()) {
                     if let UploadSource::Inline(bytes) = &*run.source {
                         // A switch back, removal or tab change wins over the outstanding copy.
@@ -506,11 +579,14 @@ fn upload_effects(
                 }
                 // The upload card gives way to the landed chip: only this commit, not the
                 // 20 Hz progress ticks above, needs the composer's grow and the lane's lift.
-                tx.animated();
-                tx.follow_edge();
+                if same_draft {
+                    tx.animated();
+                    tx.follow_edge();
+                }
             }
             uploads::Effect::Reject(attempt, why) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
+                let same_draft = take_same_draft(host, attempt, run.as_ref(), &mut aborted_same_draft);
                 let failed = match done.take() {
                     Some(Err(Some(f))) => Some(f),
                     _ => None,
@@ -529,7 +605,9 @@ fn upload_effects(
                 // Desktop's `onUploadError` toast: no action, gone after the region's 5 s.
                 host.toast_say(opencode_i18n::t!("prompt.toast.uploadFailed.title").into(), line);
                 tx.animated();
-                tx.follow_edge();
+                if same_draft {
+                    tx.follow_edge();
+                }
             }
         }
     }

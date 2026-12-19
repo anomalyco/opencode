@@ -5,10 +5,10 @@ pub use opencode_feature_composer_input::dropzone::*;
 
 use std::path::{Path, PathBuf};
 
+use opencode_pickers::PickerHost as _;
 use rune::{El, Tx};
 use session_view::composer::ComposerHost as _;
 use session_view::palette::Pal;
-use session_view::pickers::PickerHost as _;
 
 use crate::{App, Route};
 
@@ -64,20 +64,50 @@ fn tree_drag(s: &App, paths: &[PathBuf]) -> bool {
     paths.len() == 1 && s.kernel.slots.untracked(&crate::open_in::OPEN_IN).is_dragged_path(&paths[0])
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn screen(el: El, covered: bool) -> El {
+    // Rune delivers browser `File` drops through `on_drop_file_handles` and does not evaluate
+    // `accepts_drag` for opaque web drags, so check `!covered && accepts_drop(s)` in
+    // `drop_feedback` (for browser `dropEffect` and drop-time refusal), `on_drop_hover` (overlay
+    // visibility), and `drop_handles` (defense-in-depth).
+    el.on_drop_file_handles(move |s: &mut App, handles, tx| drop_handles(s, handles, tx, covered))
+        .drop_feedback(move |s: &App, _| {
+            if !covered && accepts_drop(s) {
+                rune::DropFeedback::copy()
+            } else {
+                rune::DropFeedback::none()
+            }
+        })
+        .on_drop_hover(move |s: &mut App, over, tx| {
+            let over = over && !covered && accepts_drop(s);
+            hover(s, over, tx);
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn drop_handles(s: &mut App, handles: &[rune::FileHandle], tx: &mut Tx, covered: bool) {
+    if covered || !accepts_drop(s) {
+        return;
+    }
+    opencode_feature_composer_input::dropzone::drop(s, &[], tx);
+    if !handles.is_empty() {
+        tx.follow_edge();
+        crate::attachments::attach_handles(s, handles.to_vec());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn screen(el: El, covered: bool) -> El {
     el.on_drop_files(drop)
         .accepts_files(|path| !session_view::images::drag::is_own(path))
-        .accepts_drag(move |s: &App, _paths| {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                // Captures open even without a composer. A tree drag of a .runecap
-                // stays a mention and doesn't fall back to the diagnostic viewer.
-                if crate::diag_viewer::is_single_external_runecap_for(s, _paths) {
-                    return true;
-                }
-                if tree_drag(s, _paths) {
-                    return false;
-                }
+        .accepts_drag(move |s: &App, paths| {
+            // Captures open even without a composer. A tree drag of a .runecap
+            // stays a mention and doesn't fall back to the diagnostic viewer.
+            if crate::diag_viewer::is_single_external_runecap_for(s, paths) {
+                return true;
+            }
+            if tree_drag(s, paths) {
+                return false;
             }
             !covered && accepts_drop(s)
         })

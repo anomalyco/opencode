@@ -852,7 +852,7 @@ fn form_steps_open_a_link_take_an_own_answer_and_a_multiselect() {
 }
 
 #[test]
-fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
+fn a_google_ai_plan_sign_in_selects_helium_at_high_instead_of_the_picker() {
     let with_variants = |id: &str, name: &str| {
         let mut model = support::model("google-ai-plan", id, name);
         model["variants"] = json!([{ "id": "low" }, { "id": "high" }]);
@@ -889,7 +889,8 @@ fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
                 DIRECTORY,
                 json!([
                     with_variants("gemini-4-neon", "Gemini 4 Neon"),
-                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                    with_variants("gemini-helium", "Gemini Helium")
                 ]),
             ),
         ),
@@ -912,8 +913,8 @@ fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
     h.wait_for("Submit");
     h.app.type_text("key");
     h.app.press("return");
-    h.wait("Hydrogen is selected", || {
-        local.current().is_some_and(|model| model.model_id == "gemini-4-hydrogen") && local.dialogs.is_empty()
+    h.wait("Helium is selected", || {
+        local.current().is_some_and(|model| model.model_id == "gemini-helium") && local.dialogs.is_empty()
     });
     assert_eq!(local.variant().as_deref(), Some("high"));
     assert!(!h.app.text().contains("Search models"), "{}", h.app.text());

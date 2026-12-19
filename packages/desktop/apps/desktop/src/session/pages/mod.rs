@@ -197,7 +197,7 @@ impl State {
             out = out.merge(ParkedReadiness::from_instant_due(due, now_inst));
         }
         if let Some(pfp) = fp {
-            out = out.merge(self.cold_pack.borrow().parked_readiness(pfp, now_inst));
+            out = out.merge(cold_pack::parked_readiness(&self.cold_pack.borrow(), pfp, now_inst));
         }
         out
     }
@@ -236,6 +236,13 @@ impl State {
 
     /// Whether `id`'s transcript has a gap under its boot preview still to read.
     pub(crate) fn gap(&self, id: &str) -> bool { self.gaps.contains_key(id) }
+    /// Whether a load still due for `id` (its first history, a gap, a bridge) will settle the
+    /// window when it lands.
+    pub(crate) fn awaiting_settle(&self, id: &str) -> bool {
+        self.bridges.contains_key(id)
+            || self.gaps.contains_key(id)
+            || matches!(self.histories.get(self.server(), id), Some(History::Expanding { .. } | History::Filling { .. }))
+    }
     /// Whether `id`'s first read is done: its latest page and the history behind it landed.
     pub(crate) fn first_read_done(&self, id: &str) -> bool {
         matches!(self.histories.get(self.server(), id), Some(History::Idle { .. } | History::Loading { .. } | History::Failed { .. } | History::Exhausted))
@@ -393,7 +400,7 @@ use shared::SharedQueue;
 type Shared = Arc<SharedQueue>;
 type DeliveredPage = ((u64, DeliveredOutcome), Option<shared::PageFlight>);
 type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
-pub(crate) type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
+pub(crate) type Fetch = Arc<dyn Fn(&str, FetchOpts) -> opencode_kit::async_task::BoxFuture<'static, Result<WireMessagePage, opencode_kit::wire_error::WireError>> + Send + Sync>;
 pub(crate) type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
 pub(crate) type PageResult = (u64, PageOutcome);
 
@@ -434,7 +441,7 @@ impl Pages {
     }
 
     /// In-process delivery for deterministic stories/tests; no server or worker is started.
-    #[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
+    #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), feature = "frame-profile"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
         let (_unused, results) = channel();
         let (send, fixture_results) = channel();
         let mut q = Queue::default();
@@ -553,7 +560,8 @@ impl Pages {
                 cb_job.flight = Some(shared.begin_flight());
                 Box::new(move |answer, ended| {
                     if let Some(value) = answer { cb_job.preloaded = Some((value, asked, ended)); }
-                    let _ = worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job);
+                    #[cfg(not(target_arch = "wasm32"))] let _ = opencode_kit::async_task::block_on_fast(worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job));
+                    #[cfg(target_arch = "wasm32")] let _ = opencode_kit::async_task::spawn_async("session-pages", async move { let _ = worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job).await; });
                 })
             }) {
                 early::Claim::Ready { value, asked, ended } => {
@@ -594,16 +602,7 @@ impl Pages {
         drop(guard);
         self.pool.notify();
         #[cfg(target_arch = "wasm32")]
-        if let Some((fetch, out, wake, images)) = self.io.clone() {
-            let shared = self.shared.clone();
-            rune::task::spawn("session-pages", move || {
-                for foreground in [true, false] {
-                    while let Some(job) = worker::take_now(&shared, foreground) {
-                        if !worker::read(&shared, &fetch, &out, &wake, &images, foreground, job) { return; }
-                    }
-                }
-            }).ok();
-        }
+        if let Some(io) = &self.io { worker::pump_web(&self.shared, io); }
     }
 }
 
@@ -645,7 +644,7 @@ impl crate::App {
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
         let had_gap = !page.history && !stale_cache && self.transcript_edits.has_unhealed_gap(id);
-        let (first, delivered) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
+        let (first, delivered, prepended) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
             // Fast path: adopt worker-prepared `Transcript` directly into an empty hot transcript
             // with zero `Vec<Message>` clone, zero `shrink_to_fit`, and zero UI-thread index rebuild.
             if !page.history && !t.has_cold() && t.messages.is_empty() && matches!(owned, Some(OwnedMessages::Prepared(_))) {
@@ -657,7 +656,7 @@ impl crate::App {
                 } else {
                     match stream_gap { Some(gapped) => t.merge_caught_prepared(prepared, gapped), None => t.adopt_prepared(prepared) }
                 };
-                return ((dirty != usize::MAX).then_some(dirty), (first, delivered));
+                return ((dirty != usize::MAX).then_some(dirty), (first, delivered, 0usize));
             }
             let mut messages = owned.take().map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
             let island = if page.history { gaps.get(id.as_str()).cloned() } else { None };
@@ -698,6 +697,7 @@ impl crate::App {
             if cold && !page.history && added == raw_len && page.cursor.is_some() && let Some(last) = t.messages.last() {
                 gaps.insert(id.clone(), last.id().to_owned());
             }
+            let mut prepended = 0usize;
             let dirty = if page.history {
                 let prev_len = t.messages.len();
                 let mut cold_prepended = false;
@@ -718,7 +718,7 @@ impl crate::App {
                         if t.has_cold() {
                             if t.prepend_cold_messages(&messages) { cold_prepended = true; }
                             else if t.merge_from(messages) != usize::MAX { unpacked_cold = true; }
-                        } else { t.prepend_hot_messages(messages); }
+                        } else { let n = t.prepend_hot_messages(messages); if prev_len > 0 { prepended = n; } }
                     }
                     None => {}
                 }
@@ -747,9 +747,11 @@ impl crate::App {
             };
             let lifted_any = !lifted.is_empty();
             if lifted_any { t.messages.extend(lifted); t.bump_structural_rev(); }
-            let dirty = if echo_dropped || lifted_any { 0 } else { dirty };
-            ((dirty != usize::MAX).then_some(dirty), (first, delivered))
+            let pure = if first || echo_dropped || lifted_any { 0 } else { prepended };
+            let dirty = if pure > 0 { None } else if echo_dropped || lifted_any { Some(0) } else { (dirty != usize::MAX).then_some(dirty) };
+            (dirty, (first, delivered, pure))
         });
+        if !first && prepended > 0 { self.transcript_edits.record_prepend(id, prepended); }
         if first && !page.history {
             let srv = self.pages.server().to_owned();
             self.pages.histories.forget(&srv, id);

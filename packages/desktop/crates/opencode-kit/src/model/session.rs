@@ -40,7 +40,7 @@ impl SessionOutcome {
     }
 }
 
-/// Staged revert, fork source, and non-standard outcome strings boxed out of [`SessionCold`] (`8 B` when `None`).
+/// Staged revert, workspace, fork source, and non-standard outcome strings boxed out of [`SessionCold`] (`8 B` when `None`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionRare {
     /// The message a staged revert rewinds to (`revert.messageID`): it and everything after it is hidden.
@@ -49,18 +49,20 @@ pub struct SessionRare {
     pub custom_outcome: Option<Box<str>>,
     /// Source session ID for a forked root session (`fork.sessionID`), kept distinct from subagent `parent`.
     pub fork_source: OptParentId,
+    /// Remote placement, even when the server itself runs locally.
+    pub workspace_id: Option<Box<str>>,
 }
 
 impl SessionRare {
     pub const fn is_empty(&self) -> bool {
-        self.revert.is_none() && self.custom_outcome.is_none() && self.fork_source.is_none()
+        self.revert.is_none() && self.custom_outcome.is_none() && self.fork_source.is_none() && self.workspace_id.is_none()
     }
 
     pub fn pack(revert: Option<Box<str>>, custom_outcome: Option<Box<str>>, fork_source: OptParentId) -> Option<Box<Self>> {
         if revert.is_none() && custom_outcome.is_none() && fork_source.is_none() {
             None
         } else {
-            Some(Box::new(Self { revert, custom_outcome, fork_source }))
+            Some(Box::new(Self { revert, custom_outcome, fork_source, workspace_id: None }))
         }
     }
 }
@@ -148,18 +150,18 @@ impl Clone for SessionInfo {
 // + 20 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser`) = 140 B -> 144 B inline
 // with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
 // 6 B `OptTimestamp` avoids growing inline size to 152 B).
-// `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, or `fork_source`
+// `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, `workspace_id`, or `fork_source`
 // (+8 B per forked session via interned `OptParentId`; 0 B on ordinary and archived sessions).
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<SessionRare>() == 40);
+    assert!(size_of::<SessionRare>() == 56);
     assert!(size_of::<SessionCold>() == 16);
     assert!(size_of::<SessionInfo>() == 144);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
-    assert!(size_of::<SessionRare>() == 20);
+    assert!(size_of::<SessionRare>() == 28);
     assert!(size_of::<SessionCold>() == 12);
     assert!(size_of::<SessionInfo>() <= 112);
 };
@@ -203,13 +205,10 @@ impl SessionInfo {
         self.project.starts_with("scratch-") || (self.project.is_empty() && crate::path::is_scratch(&self.directory))
     }
 
-    /// When it was last active: `time.updated`, else `time.created` (`updated ?? created`).
+    /// When it was last active: `time.idle`, else `time.created` if it never ran. Recency and
+    /// sidebar activity use this so metadata updates to `time.updated` do not reorder or age rows.
     pub fn active_ms(&self) -> i64 {
-        if self.updated > 0 {
-            self.updated
-        } else {
-            self.created
-        }
+        self.idle.get().unwrap_or(self.created)
     }
 
     pub fn unread(&self) -> bool {
@@ -293,6 +292,14 @@ impl SessionInfo {
         let (outcome, custom) = SessionOutcome::parse(value);
         self.outcome = outcome;
         self.update_rare(custom, |r| &mut r.custom_outcome);
+    }
+
+    pub fn workspace_id(&self) -> Option<&str> {
+        self.cold()?.rare.as_ref()?.workspace_id.as_deref()
+    }
+
+    pub fn set_workspace_id(&mut self, id: Option<Box<str>>) {
+        self.update_rare(id, |r| &mut r.workspace_id);
     }
 
     pub fn set_revert(&mut self, value: Option<String>) {

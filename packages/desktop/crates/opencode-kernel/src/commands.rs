@@ -93,6 +93,20 @@ fn always_enabled<S>(_: &S) -> bool {
     true
 }
 
+const fn canonical_slash(name: &'static str) -> Option<&'static str> {
+    let mut bytes = name.as_bytes();
+    while let [b'/', rest @ ..] = bytes {
+        bytes = rest;
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(stripped) => Some(stripped),
+        Err(_) => None,
+    }
+}
+
 impl<S> CommandEntry<S> {
     /// Creates an enabled command with a localized or static title and explicit palette `order`.
     pub fn new(
@@ -150,9 +164,9 @@ impl<S> CommandEntry<S> {
         self
     }
 
-    /// Attaches a composer `/slash` trigger name (without a leading `/`).
+    /// Attaches a composer `/slash` trigger name (stripping any leading `/`).
     pub const fn slash(mut self, name: &'static str) -> Self {
-        self.slash = Some(name);
+        self.slash = canonical_slash(name);
         self
     }
 
@@ -267,7 +281,8 @@ impl<S> CommandRegistry<S> {
 
     /// Registers a command in ascending [`CommandEntry::order`] (ties preserve registration
     /// order), replacing any existing entry with the same `id`.
-    pub fn register(&mut self, entry: CommandEntry<S>) {
+    pub fn register(&mut self, mut entry: CommandEntry<S>) {
+        entry.slash = entry.slash.and_then(canonical_slash);
         let parsed = entry.parsed_keybind();
         if let Some(&old_idx) = self.by_id.get(entry.id) {
             self.entries.remove(old_idx);
@@ -296,7 +311,10 @@ impl<S> CommandRegistry<S> {
 
     /// Looks up a command by its slash trigger (accepts `"foo"` or `"/foo"`).
     pub fn by_slash(&self, slash: &str) -> Option<&CommandEntry<S>> {
-        let key = slash.strip_prefix('/').unwrap_or(slash);
+        let key = slash.trim_start_matches('/');
+        if key.is_empty() {
+            return None;
+        }
         let &idx = self.by_slash.get(key)?;
         self.entries.get(idx)
     }
@@ -326,6 +344,12 @@ impl<S> CommandRegistry<S> {
             .iter()
             .zip(self.keybinds.iter())
             .map(|(entry, kb)| (entry, kb.as_ref().and_then(|k| k.chords().first().copied())))
+    }
+
+    /// Iterates registered commands in ascending [`CommandEntry::order`] together with their full
+    /// cached default [`rune::Keybind`] (preserving all comma-separated alternatives).
+    pub fn iter_with_keybinds(&self) -> impl Iterator<Item = (&CommandEntry<S>, Option<&rune::Keybind>)> {
+        self.entries.iter().zip(self.keybinds.iter()).map(|(entry, kb)| (entry, kb.as_ref()))
     }
 
     /// Finds the first command associated with host keymap `bind_id`, returning it when enabled.
@@ -389,8 +413,8 @@ impl<S> CommandRegistry<S> {
         self.by_slash.clear();
         for (idx, entry) in self.entries.iter().enumerate() {
             self.by_id.insert(entry.id, idx);
-            if let Some(slash) = entry.slash {
-                self.by_slash.insert(slash, idx);
+            if let Some(key) = entry.slash.map(|s| s.trim_start_matches('/')).filter(|s| !s.is_empty()) {
+                self.by_slash.insert(key, idx);
             }
         }
     }

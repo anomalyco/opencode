@@ -5,7 +5,7 @@
 //! streaming borrow `&str` directly with zero extra heap indirection. On settle
 //! (`Parts::shrink_settled`, wire-loaded completed turns, or settled user turns), bodies
 //! `>= 512 B` transition to `Settled`: precomputing `(flags, content_hash)` and compressing via
-//! [`super::tool::ColdStr`] (`zstd -1` on native, fast deflate on `wasm32`, `Incompressible` on
+//! [`super::tool::ColdStr`] (`zstd --fast=1` on native, fast deflate on `wasm32`, `Incompressible` on
 //! misses). Unmounted scans, `transcript_refs_stamp`, structural hashes, and memory breakdowns
 //! read precomputed length/flags/hash in O(1) with zero bytes decompressed.
 
@@ -16,20 +16,26 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
+pub mod md_scan;
+
 use super::shrink_string_slack;
 use super::tool::{COLD_STR_MIN_BYTES, ColdStr};
 
 /// Minimum UTF-8 byte length before boxing/compressing a settled prose body.
 const PROSE_COMPRESS_MIN_BYTES: usize = COLD_STR_MIN_BYTES;
 
-const FLAG_BLANK: u8 = 1 << 0;
-const FLAG_HAS_FENCE: u8 = 1 << 1;
-const FLAG_HAS_TICK: u8 = 1 << 2;
-const FLAG_MAY_HAVE_MERMAID: u8 = 1 << 3;
-const FLAG_MAY_HAVE_MATH: u8 = 1 << 4;
-const FLAG_MAY_HAVE_SESSION_ID: u8 = 1 << 5;
-const FLAG_HAS_IMAGE: u8 = 1 << 6;
-const FLAG_HAS_URL: u8 = 1 << 7;
+const FLAG_BLANK: u16 = 1 << 0;
+const FLAG_HAS_FENCE: u16 = 1 << 1;
+const FLAG_HAS_TICK: u16 = 1 << 2;
+const FLAG_MAY_HAVE_MERMAID: u16 = 1 << 3;
+const FLAG_MAY_HAVE_MATH: u16 = 1 << 4;
+const FLAG_MAY_HAVE_SESSION_ID: u16 = 1 << 5;
+const FLAG_HAS_IMAGE: u16 = 1 << 6;
+const FLAG_HAS_URL: u16 = 1 << 7;
+const FLAG_HAS_WWW: u16 = 1 << 8;
+const FLAG_MAY_HAVE_VIDEO_LINK: u16 = 1 << 9;
+const FLAG_MAY_HAVE_INLINE_MEDIA: u16 = 1 << 10;
+const FLAG_HAS_PIPE: u16 = 1 << 11;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -46,59 +52,150 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 #[inline]
 fn has_fence_marker(s: &str) -> bool {
-    s.contains("```") || s.contains("~~~")
+    let bytes = s.as_bytes();
+    memchr::memmem::find(bytes, b"```").is_some() || memchr::memmem::find(bytes, b"~~~").is_some()
 }
 
 #[inline]
 fn has_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
+    let Some(&first) = needle_lower.first() else {
+        return true;
+    };
+    let upper = first.to_ascii_uppercase();
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr2(first, upper, &haystack[pos..]) {
+        let i = pos + off;
+        if haystack.get(i..i + needle_lower.len()).is_some_and(|w| w.eq_ignore_ascii_case(needle_lower)) {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
+}
+
+#[inline]
+fn has_math_backslash(bytes: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'\\', &bytes[pos..]) {
+        let i = pos + off;
+        if bytes.get(i + 1).is_some_and(|&b| b == b'(' || b == b'[') {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
+}
+
+fn scan_fence_info_kind(bytes: &[u8], start: usize, marker: &[u8; 3], flags: &mut u16) {
+    const ALL: u16 = FLAG_HAS_FENCE | FLAG_MAY_HAVE_MERMAID | FLAG_MAY_HAVE_MATH;
+    let mut pos = start;
+    while (*flags & ALL) != ALL && pos < bytes.len() {
+        let Some(off) = memchr::memmem::find(&bytes[pos..], marker) else {
+            break;
+        };
+        *flags |= FLAG_HAS_FENCE;
+        let info_start = pos + off + 3;
+        let line_end = memchr::memchr(b'\n', &bytes[info_start..])
+            .map_or(bytes.len(), |nl| info_start + nl);
+        let info = &bytes[info_start..line_end];
+        let has_escape = memchr::memchr2(b'&', b'\\', info).is_some();
+        if (*flags & FLAG_MAY_HAVE_MERMAID) == 0 && (has_escape || has_ascii_ci(info, b"mermaid")) {
+            *flags |= FLAG_MAY_HAVE_MERMAID;
+        }
+        if (*flags & FLAG_MAY_HAVE_MATH) == 0
+            && (has_escape || has_ascii_ci(info, b"math") || has_ascii_ci(info, b"latex"))
+        {
+            *flags |= FLAG_MAY_HAVE_MATH;
+        }
+        pos = line_end.saturating_add(1);
+    }
+}
+
+#[inline]
+fn scan_fence_info_flags(bytes: &[u8], first_tick: Option<usize>) -> u16 {
+    let mut flags = 0u16;
+    if let Some(ft) = first_tick {
+        scan_fence_info_kind(bytes, ft, b"```", &mut flags);
+    }
+    if (flags & (FLAG_HAS_FENCE | FLAG_MAY_HAVE_MERMAID | FLAG_MAY_HAVE_MATH))
+        != (FLAG_HAS_FENCE | FLAG_MAY_HAVE_MERMAID | FLAG_MAY_HAVE_MATH)
+    {
+        scan_fence_info_kind(bytes, 0, b"~~~", &mut flags);
+    }
+    flags
+}
+
+#[inline]
+fn has_video_link_marker(bytes: &[u8], first_lbracket: usize) -> bool {
+    let tail = &bytes[first_lbracket..];
+    memchr::memmem::find(tail, b"](").is_some()
+        || memchr::memmem::find(tail, b"]:").is_some()
+        || memchr::memchr(b'<', bytes).is_some_and(|lt| {
+            let after = &bytes[lt + 1..];
+            memchr::memchr(b':', after).is_some() && memchr::memchr(b'>', after).is_some()
+        })
 }
 
 #[inline]
 fn may_have_mermaid_str(s: &str) -> bool {
-    has_fence_marker(s) && has_ascii_ci(s.as_bytes(), b"mermaid")
+    let bytes = s.as_bytes();
+    (scan_fence_info_flags(bytes, memchr::memchr(b'`', bytes)) & FLAG_MAY_HAVE_MERMAID) != 0
 }
 
 #[inline]
 fn may_have_math_str(s: &str) -> bool {
-    s.contains('$')
-        || s.contains("\\(")
-        || s.contains("\\[")
-        || (has_fence_marker(s)
-            && (has_ascii_ci(s.as_bytes(), b"math") || has_ascii_ci(s.as_bytes(), b"latex")))
+    let bytes = s.as_bytes();
+    memchr::memchr(b'$', bytes).is_some()
+        || has_math_backslash(bytes)
+        || (scan_fence_info_flags(bytes, memchr::memchr(b'`', bytes)) & FLAG_MAY_HAVE_MATH) != 0
 }
 
-fn compute_flags(s: &str) -> u8 {
-    let mut flags = 0u8;
+#[inline]
+fn may_have_video_link_str(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    memchr::memchr(b'[', bytes).is_some_and(|lb| {
+        has_video_link_marker(bytes, lb) && crate::path::mentions_video(s)
+    })
+}
+
+fn compute_flags(s: &str) -> u16 {
+    let bytes = s.as_bytes();
+    let mut flags = 0u16;
     if s.trim().is_empty() {
         flags |= FLAG_BLANK;
     }
-    let has_fence = has_fence_marker(s);
-    if has_fence {
-        flags |= FLAG_HAS_FENCE;
-        if has_ascii_ci(s.as_bytes(), b"mermaid") {
-            flags |= FLAG_MAY_HAVE_MERMAID;
+    let first_tick = memchr::memchr(b'`', bytes);
+    flags |= scan_fence_info_flags(bytes, first_tick);
+    if let Some(ft) = first_tick {
+        flags |= FLAG_HAS_TICK;
+        if crate::path::mentions_inline_media(&s[ft..]) {
+            flags |= FLAG_MAY_HAVE_INLINE_MEDIA;
         }
     }
-    if s.contains('`') {
-        flags |= FLAG_HAS_TICK;
-    }
-    if s.contains('$')
-        || s.contains("\\(")
-        || s.contains("\\[")
-        || (has_fence
-            && (has_ascii_ci(s.as_bytes(), b"math") || has_ascii_ci(s.as_bytes(), b"latex")))
+    if (flags & FLAG_MAY_HAVE_MATH) == 0
+        && (memchr::memchr(b'$', bytes).is_some() || has_math_backslash(bytes))
     {
         flags |= FLAG_MAY_HAVE_MATH;
     }
-    if s.contains("ses_") {
+    if memchr::memmem::find(bytes, b"ses_").is_some() {
         flags |= FLAG_MAY_HAVE_SESSION_ID;
     }
-    if s.contains("![") {
-        flags |= FLAG_HAS_IMAGE;
+    if let Some(lb) = memchr::memchr(b'[', bytes) {
+        if (lb > 0 && bytes[lb - 1] == b'!') || memchr::memmem::find(&bytes[lb..], b"![").is_some() {
+            flags |= FLAG_HAS_IMAGE;
+        }
+        if has_video_link_marker(bytes, lb) && crate::path::mentions_video(s) {
+            flags |= FLAG_MAY_HAVE_VIDEO_LINK;
+        }
     }
-    if s.contains("://") {
+    if memchr::memmem::find(bytes, b"://").is_some() {
         flags |= FLAG_HAS_URL;
+    }
+    if memchr::memmem::find(bytes, b"www.").is_some() {
+        flags |= FLAG_HAS_WWW;
+    }
+    if memchr::memchr(b'|', bytes).is_some() {
+        flags |= FLAG_HAS_PIPE;
     }
     flags
 }
@@ -141,7 +238,10 @@ fn classify_top(s: &str) -> ProseTopKind {
 struct SettledProse {
     body: ColdStr,
     hash: u64,
-    flags: u8,
+    flags: u16,
+    md_wrap_lines: u16,
+    md_nowrap_lines: u16,
+    md_est_kind: u8,
     top_kind: ProseTopKind,
 }
 
@@ -191,9 +291,18 @@ impl ProseText {
         }
         let flags = compute_flags(text);
         let top_kind = classify_top(text);
+        let md_est = md_scan::compute_canonical(text);
         let hash = fnv1a64(text.as_bytes());
         let body = ColdStr::compress_str(text);
-        Self(ProseStorage::Settled(Box::new(SettledProse { body, hash, flags, top_kind })))
+        Self(ProseStorage::Settled(Box::new(SettledProse {
+            body,
+            hash,
+            flags,
+            md_wrap_lines: md_est.wrap_lines,
+            md_nowrap_lines: md_est.nowrap_lines,
+            md_est_kind: md_est.kind,
+            top_kind,
+        })))
     }
 
     /// Transitions a `Live` slot to settled storage in place: empty becomes `Empty`, `< 512 B`
@@ -382,6 +491,65 @@ impl ProseText {
         }
     }
 
+    /// Whether the text contains `www.` (`O(1)` when settled, zero decompression).
+    #[inline]
+    pub fn may_have_www(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => s.contains("www."),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_HAS_WWW) != 0,
+        }
+    }
+
+    /// Whether the text may contain a Markdown link to a video file (`O(1)` when settled, zero
+    /// decompression).
+    #[inline]
+    pub fn may_have_video_link(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => may_have_video_link_str(s),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_MAY_HAVE_VIDEO_LINK) != 0,
+        }
+    }
+
+    /// Whether the text may contain an inline-code media mention (`O(1)` when settled, zero
+    /// decompression).
+    #[inline]
+    pub fn may_have_inline_media(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => crate::path::mentions_inline_media(s),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_MAY_HAVE_INLINE_MEDIA) != 0,
+        }
+    }
+
+    /// Whether the text contains `|` (`O(1)` when settled, zero decompression).
+    #[inline]
+    pub fn may_have_pipe(&self) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => false,
+            ProseStorage::Live(s) => s.contains('|'),
+            ProseStorage::Settled(sp) => (sp.flags & FLAG_HAS_PIPE) != 0,
+        }
+    }
+
+    /// Returns the precomputed canonical-width lower-bound Markdown line count (`Some(None)` on
+    /// bailout, `None` when unsettled or outside the cached width range) in O(1) without
+    /// decompressing the body.
+    #[inline]
+    pub fn canonical_md_lines(&self, col_w_tenths: usize, wrap_code: bool) -> Option<Option<u16>> {
+        match &self.0 {
+            ProseStorage::Settled(sp) => md_scan::lookup_canonical(
+                sp.md_wrap_lines,
+                sp.md_nowrap_lines,
+                sp.md_est_kind,
+                col_w_tenths,
+                wrap_code,
+            ),
+            ProseStorage::Empty | ProseStorage::Live(_) => None,
+        }
+    }
+
     /// Precomputed first-line Markdown kind (`O(1)` when settled, zero decompression).
     #[inline]
     pub fn top_kind(&self) -> ProseTopKind {
@@ -419,6 +587,22 @@ impl ProseText {
             ProseStorage::Empty => Cow::Borrowed(""),
             ProseStorage::Live(s) => Cow::Borrowed(s.as_str()),
             ProseStorage::Settled(sp) => sp.body.as_cow(),
+        }
+    }
+
+    /// Appends the uncompressed UTF-8 bytes of `self` directly into `dst`, delegating settled
+    /// bodies to [`ColdStr::write_into_vec`] so native zstd payloads skip an intermediate `String`
+    /// allocation. Returns `false` (leaving `dst` unchanged) when decompression or UTF-8 validation
+    /// fails, matching [`Self::as_cow`]'s `""` fallback.
+    #[inline]
+    pub(crate) fn write_into_vec(&self, dst: &mut Vec<u8>) -> bool {
+        match &self.0 {
+            ProseStorage::Empty => true,
+            ProseStorage::Live(s) => {
+                dst.extend_from_slice(s.as_bytes());
+                true
+            }
+            ProseStorage::Settled(sp) => sp.body.write_into_vec(dst),
         }
     }
 

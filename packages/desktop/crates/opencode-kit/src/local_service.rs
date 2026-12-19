@@ -5,7 +5,8 @@
 //! and `<home>` = `USERPROFILE` on Windows; `service-local.json` there for Desktop's local channel
 //! (`OPENCODE_DESKTOP_SERVER_CHANNEL=local`). The CLI's own config (`hostname`, `port`,
 //! `password` in `OPENCODE_CONFIG_DIR`, else `<config>/opencode/service.json`) comes after, for a
-//! service that hasn't registered.
+//! service that hasn't registered. Packages can set `OPENCODE_RUNE_SERVICE_FILE` at build time to
+//! match a bundled CLI that uses a different filename for both registration and config.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -59,17 +60,28 @@ pub fn parse_service_json(text: &str) -> Option<LocalService> {
     Some(LocalService { base: format!("http://{host}:{port}"), port, password })
 }
 
+const SERVICE_FILE: &str = match option_env!("OPENCODE_RUNE_SERVICE_FILE") {
+    Some(name) => name,
+    None => "service.json",
+};
+
+/// The registration written by the bundled CLI, unless Desktop explicitly uses the local channel.
+pub fn registration_filename(var: impl Fn(&str) -> Option<OsString>) -> &'static str {
+    if var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|c| c == "local") {
+        return "service-local.json";
+    }
+    SERVICE_FILE
+}
+
 /// The files to try, in order, from an environment lookup (see the module docs).
 fn candidate_paths(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = rune_core::dirs::home_from(&var);
     let xdg = |k: &str, fallback: &[&str]| set(k).or_else(|| Some(fallback.iter().fold(home.clone()?, |p, part| p.join(part))));
-    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|c| c == "local");
-    let registration = if local { "service-local.json" } else { "service.json" };
     [
-        xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join("opencode").join(registration)),
-        set("OPENCODE_CONFIG_DIR").map(|d| d.join("service.json")),
-        xdg("XDG_CONFIG_HOME", &[".config"]).map(|d| d.join("opencode").join("service.json")),
+        xdg("XDG_STATE_HOME", &[".local", "state"]).map(|d| d.join("opencode").join(registration_filename(&var))),
+        set("OPENCODE_CONFIG_DIR").map(|d| d.join(SERVICE_FILE)),
+        xdg("XDG_CONFIG_HOME", &[".config"]).map(|d| d.join("opencode").join(SERVICE_FILE)),
     ]
     .into_iter()
     .flatten()
@@ -138,8 +150,7 @@ fn page_password(base: &str) -> Option<String> {
 /// (`packages/client/src/service-probe.ts:39-90`).
 #[cfg(not(target_arch = "wasm32"))]
 fn answers(server: &Server) -> bool {
-    server
-        .get_json("/api/info", None, std::time::Duration::from_millis(500))
+    crate::async_task::block_on_fast(server.get_json("/api/info", None, std::time::Duration::from_millis(500)))
         .ok()
         .is_some_and(|(v, _)| crate::servers::probe::ServerInfo::from_json(&v).is_some())
 }

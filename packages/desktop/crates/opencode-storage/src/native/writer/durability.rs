@@ -112,6 +112,27 @@ impl WalFile {
     }
 
     fn close(&mut self) { *self = Self::UnopenedWith(self.pragma()); }
+    pub(super) fn reset(&mut self) { *self = Self::Unopened; }
+
+    /// Switches SQLite to `target` only when the connection is not already confirmed in it.
+    /// Updates cached [`PragmaMode`] strictly after `execute_batch` returns `Ok(())`, and marks
+    /// `Unknown` on any `Err`.
+    pub(super) fn ensure_pragma(&mut self, conn: &Connection, target: PragmaMode) -> rusqlite::Result<()> {
+        let Some(sql) = target.sql() else { return Ok(()) };
+        if self.pragma() == target {
+            return Ok(());
+        }
+        match conn.execute_batch(sql) {
+            Ok(()) => {
+                self.set_pragma(target);
+                Ok(())
+            }
+            Err(e) => {
+                self.set_pragma(PragmaMode::Unknown);
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Whether the dirty WAL holds any `synchronous = OFF` commits waiting for a sync or checkpoint.
@@ -385,57 +406,40 @@ impl Writer {
         self.wal_unsynced_inner(boot);
     }
 
-    fn wal_unsynced_inner(&mut self, boot: bool) {
+    /// Records an unsynced commit without invalidating cached [`PragmaMode`] (caller tracked it via [`WalFile::ensure_pragma`]).
+    pub(super) fn wal_unsynced_inner(&mut self, boot: bool) {
         self.pending_handoff = None;
         let wal_bytes = self.wal_file.len(&self.conn);
         self.tracer.note_wal(wal_bytes);
         self.wal_event(WalEvent::UnsyncedCommitted { boot, now: Instant::now(), wal_bytes });
     }
 
-    /// Switches SQLite to `target` only when the connection is not already confirmed in it.
-    /// Updates cached [`PragmaMode`] strictly after `execute_batch` returns `Ok(())`, and marks
-    /// `Unknown` on any `Err`.
     fn ensure_pragma(&mut self, target: PragmaMode) -> rusqlite::Result<()> {
-        let Some(sql) = target.sql() else { return Ok(()) };
-        if self.wal_file.pragma() == target {
-            return Ok(());
-        }
-        match self.conn.execute_batch(sql) {
-            Ok(()) => {
-                self.wal_file.set_pragma(target);
-                Ok(())
-            }
-            Err(e) => {
-                self.wal_file.set_pragma(PragmaMode::Unknown);
-                Err(e)
-            }
-        }
+        self.wal_file.ensure_pragma(&self.conn, target)
     }
 
     /// A Tier 0 write: committed and synced (`synchronous = FULL`) before it returns.
-    pub(super) fn durable<T>(&mut self, boot: bool, f: impl FnOnce(&Connection, i64) -> rusqlite::Result<T>) -> Result<T, StorageError> {
+    pub(super) fn durable<T>(&mut self, boot: bool, mut f: impl FnMut(&Connection, i64) -> rusqlite::Result<T>) -> Result<T, StorageError> {
         let now = (self.clock)();
-        let changes_before = self.conn.total_changes();
-        let unstamp = boot && self.stamp == Stamp::Carried;
-        let result = self.ensure_pragma(PragmaMode::Durable).and_then(|()| {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-            if unstamp {
-                boot_record::unstamp(&tx)?;
-            }
+        let result = self.with_io_recovery(|w| {
+            let changes_before = w.conn.total_changes();
+            let unstamp = boot && w.stamp == Stamp::Carried;
+            w.ensure_pragma(PragmaMode::Durable)?;
+            let tx = Transaction::new_unchecked(&w.conn, TransactionBehavior::Immediate)?;
+            if unstamp { boot_record::unstamp(&tx)?; }
             let out = f(&tx, now)?;
             tx.commit()?;
-            Ok(out)
+            Ok((out, w.conn.total_changes() != changes_before, unstamp))
         });
         note(&result);
         match result {
-            Ok(out) => {
+            Ok((out, wrote, unstamp)) => {
                 if unstamp {
                     self.stamp = Stamp::Moved;
                 }
                 // SQLite's `sqlite3PagerCommitPhaseOne` returns early without writing WAL frames
                 // or calling `xSync` when a transaction modifies zero rows; do not clear
                 // `WalSync::Unsynced` for a no-op commit that never synced `-wal`.
-                let wrote = self.conn.total_changes() != changes_before;
                 stats::record_durable_tx(wrote);
                 if wrote {
                     self.pending_handoff = None;
@@ -454,19 +458,19 @@ impl Writer {
 
     /// An immediate unsynced transaction (survives process kill in OS WAL page cache; synced by
     /// the periodic `SyncWal` or quit checkpoint). Used for idempotent post-ACK `outbox.delete`.
-    pub(super) fn unsynced_write<T>(&mut self, f: impl FnOnce(&Connection, i64) -> rusqlite::Result<T>) -> Result<T, StorageError> {
+    pub(super) fn unsynced_write<T>(&mut self, mut f: impl FnMut(&Connection, i64) -> rusqlite::Result<T>) -> Result<T, StorageError> {
         let now = (self.clock)();
-        let changes_before = self.conn.total_changes();
-        let result = self.ensure_pragma(PragmaMode::Unsynced).and_then(|()| {
-            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let result = self.with_io_recovery(|w| {
+            let changes_before = w.conn.total_changes();
+            w.ensure_pragma(PragmaMode::Unsynced)?;
+            let tx = Transaction::new_unchecked(&w.conn, TransactionBehavior::Immediate)?;
             let out = f(&tx, now)?;
             tx.commit()?;
-            Ok(out)
+            Ok((out, w.conn.total_changes() != changes_before))
         });
         note(&result);
         match result {
-            Ok(out) => {
-                let wrote = self.conn.total_changes() != changes_before;
+            Ok((out, wrote)) => {
                 stats::record_tx(wrote);
                 if wrote {
                     self.wal_unsynced_inner(false);
@@ -509,11 +513,7 @@ impl Writer {
         batches.extend(step_buffer(&mut self.seq, &mut self.windows, WriteBehindEvent::FlushRequested, WINDOWS_MS, "windows", &mut self.timers).into_iter().map(|(a, m)| Batch::Windows(a, m)));
         batches.extend(step_buffer(&mut self.seq, &mut self.previews, WriteBehindEvent::FlushRequested, PREVIEWS_MS, "previews", &mut self.timers).into_iter().map(|(a, m)| Batch::Previews(a, m)));
         batches.extend(step_buffer(&mut self.seq, &mut self.caches, WriteBehindEvent::FlushRequested, CACHES_MS, "caches", &mut self.timers).into_iter().map(|(a, m)| Batch::Caches(a, m)));
-        let had_batches = !batches.is_empty();
         self.commit(batches);
-        if had_batches {
-            self.wal_file.set_pragma(PragmaMode::Unknown);
-        }
         // At quit / session-end / update-restart, complete the checkpoint (or fallback WAL sync)
         // before returning FlushReport so callers and `close()`'s `journal::finish` never observe
         // a clean/checkpointed answer while frames are still unsynced in the WAL.
@@ -592,11 +592,7 @@ impl Writer {
         // No sync at all, not even the WAL header's after a checkpoint (1,400 µs at NORMAL
         // against 145-165 µs, `proof\storage-2\first-commit.txt`): the frames are the operating
         // system's once written; the next checkpoint (at NORMAL) syncs them (`commit`).
-        let had_batches = !batches.is_empty();
         let committed = self.commit(batches);
-        if had_batches {
-            self.wal_file.set_pragma(PragmaMode::Unknown);
-        }
         let _ = self.ensure_pragma(PragmaMode::Synced);
         if !deferred_docs.is_empty() && !wb::is_closed(&self.docs) {
             for (key, value) in deferred_docs {

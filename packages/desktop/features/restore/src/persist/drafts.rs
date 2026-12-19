@@ -2,12 +2,24 @@
 
 use std::collections::HashMap;
 
-use opencode_kit::servers::TabKey;
+use opencode_kit::servers::{ServerKey, TabKey};
 use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
 use crate::state::{ActiveDraftKey, Digest, digest_str};
-use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
+use crate::{Restore, RestoreHost, doc, draft_doc, parked, undo};
+
+fn shown_other_owner<'a>(
+    host: &dyn RestoreHost,
+    r: &'a Restore,
+    shown_server: &ServerKey,
+    key: &str,
+) -> Option<&'a ServerKey> {
+    if key.starts_with("draft_") {
+        return None;
+    }
+    r.draft_owner(key).filter(|owner| !host.same_peer_key(owner, shown_server))
+}
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
     let r = host.restore();
@@ -36,30 +48,70 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
     }
     let shown = r.shown.as_deref();
     let active_server = host.active_server();
-    let mut covered: Vec<(opencode_kit::servers::ServerKey, String)> = Vec::new();
+    let shown_server = r.shown_server().unwrap_or(&active_server);
+    let mut covered: Vec<(ServerKey, String)> = Vec::new();
     let mut out: HashMap<String, String> = modes
         .into_iter()
-        .filter(|(k, _)| shown != Some(k.as_str()))
         .filter_map(|(k, mode)| {
+            let is_shown = shown == Some(k.as_str());
+            let explicit_other = if is_shown {
+                // Keep a same-ID parked record when `RESTORE` records a different owning server.
+                Some(shown_other_owner(host, r, shown_server, &k)?.clone())
+            } else {
+                None
+            };
             let text = r.drafts.get(&k).map_or(std::borrow::Cow::Borrowed(""), crate::DraftText::as_cow);
-            let owner = parked::owner_server_for_draft(host, &k);
-            covered.push((owner.clone(), k.clone()));
+            let owner = if let Some(other) = explicit_other {
+                other
+            } else if !k.starts_with("draft_")
+                && let Some(recorded) = r.draft_owner(&k)
+            {
+                recorded.clone()
+            } else {
+                parked::owner_server_for_draft(host, &k)
+            };
             let merged = parked::merged_inactive_parked(host, &owner, &k);
             let parts = merged.as_ref().or_else(|| r.parked.get(&k)).map(draft_doc::Parts::of);
-            let v = draft_doc::encode(
-                &text,
-                mode == Mode::Shell,
-                parts,
-                &r.blobs,
-                r.blobs.pending_for(&k),
-                r.blobs.unhydrated_for(&k),
-            )?;
+            // When `is_shown`, `r.blobs` belongs to the live shown server; the other server's
+            // parked stubs already reside in `r.parked` as `ParkedFile::Dehydrated`.
+            let (pending, unhydrated) = if is_shown {
+                (None, None)
+            } else {
+                (r.blobs.pending_for(&k), r.blobs.unhydrated_for(&k))
+            };
+            let v = draft_doc::encode(&text, mode == Mode::Shell, parts, &r.blobs, pending, unhydrated)?;
+            covered.push((owner.clone(), k.clone()));
             Some((tab_key_for_server(owner, &k).encode(), v))
         })
         .collect();
+    let mut queued = Vec::new();
+    host.parked_queue_drafts(&mut queued);
+    for (server, k, text, mode, mut parked) in queued {
+        if (shown == Some(k.as_str()) && host.same_peer_key(&server, shown_server))
+            || covered.iter().any(|(cs, ck)| host.same_peer_key(cs, &server) && *ck == k)
+        {
+            continue;
+        }
+        if let Some(extra) = parked::parked_attachments_only(host.window_id(), &server, &k) {
+            parked.paths.extend(extra.paths);
+            parked.files.extend(extra.files);
+        }
+        if let Some(v) = draft_doc::encode(
+            &text,
+            mode == Mode::Shell,
+            Some(draft_doc::Parts::of(&parked)),
+            &r.blobs,
+            None,
+            None,
+        ) {
+            let encoded = tab_key_for_server(server.clone(), &k).encode();
+            covered.push((server, k));
+            out.entry(encoded).or_insert(v);
+        }
+    }
     for (server, k) in parked::parked_attachment_keys(host.window_id()) {
-        if (shown == Some(k.as_str()) && server == active_server)
-            || covered.iter().any(|(cs, ck)| *cs == server && *ck == k)
+        if (shown == Some(k.as_str()) && host.same_peer_key(&server, shown_server))
+            || covered.iter().any(|(cs, ck)| host.same_peer_key(cs, &server) && *ck == k)
         {
             continue;
         }
@@ -71,7 +123,7 @@ pub(super) fn drafts_now(host: &dyn RestoreHost) -> HashMap<String, String> {
         }
     }
     if let Some(k) = shown && let Some(v) = encode_shown_draft(host, k) {
-        out.insert(tab_key_for_server(active_server, k).encode(), v);
+        out.insert(tab_key_for_server(shown_server.clone(), k).encode(), v);
     }
     out
 }
@@ -96,13 +148,9 @@ pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
 
 /// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
 pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
-    if let Some(tab_key) = host.tab_key_by_id(key) { return tab_key; }
+    if let Some(tk) = host.tab_key_by_id(key) { return tk; }
     if key.starts_with("draft_") { return TabKey::draft(key); }
-    let server = match host.route() {
-        RestoreRoute::Session { server, id } if id == key => server,
-        _ => host.current_server(),
-    };
-    TabKey::session(server, key)
+    TabKey::session(parked::owner_server_for_draft(host, key), key)
 }
 
 fn tab_key_for_server(server: opencode_kit::servers::ServerKey, key: &str) -> TabKey {
@@ -269,7 +317,13 @@ pub fn prepare_shown_draft_for_handoff(host: &dyn RestoreHost) -> Option<(String
 }
 
 pub(super) fn sync_all_drafts_stamped(host: &mut dyn RestoreHost, force: bool) {
-    let stamp = drafts_stamp(host);
+    let bypass_stamp = host.has_parked_queue_drafts() || {
+        let r = host.restore();
+        let active = host.active_server();
+        let shown_server = r.shown_server().unwrap_or(&active);
+        r.shown.as_deref().is_some_and(|k| shown_other_owner(host, r, shown_server, k).is_some())
+    };
+    let stamp = (!bypass_stamp).then(|| drafts_stamp(host)).flatten();
     if force || stamp.is_none() || host.restore().drafts_stamp.get() != stamp {
         sync_all_drafts(host);
         host.restore().drafts_stamp.set(stamp);

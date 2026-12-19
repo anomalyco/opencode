@@ -4,7 +4,7 @@ use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col};
 
 use super::RowShell;
-use super::super::group_hash::{self, RowMemoContext};
+use super::super::group_hash::RowMemoContext;
 use super::super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK,
     FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
@@ -25,7 +25,7 @@ pub(in crate::timeline) fn scan_may_have_ui(scan: TextScan, streaming: bool, bod
 impl RowSpec {
     /// Only the text immediately above the live status lane can use its gap.
     /// An intervening tool can leave this as the last text in the transcript.
-    fn stream_room(&self, proj: &Projection) -> f32 {
+    pub(super) fn stream_room(&self, proj: &Projection) -> f32 {
         // Pending prompts and a turn diff can sit below the status lane.
         for i in (1..proj.len()).rev() {
             match proj.get(i).map(|r| &r.content) {
@@ -91,21 +91,15 @@ impl RowSpec {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = super::stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
         let facts = reply_facts(shown_body, stream_key.map(|k| k.epoch));
-        let media_skip = if !streaming && s.transcript_media() && (body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK)) || s.reply_index(&t.session).is_some_and(|i| i.contains(message)))
+        let media_skip = if !streaming && s.transcript_media() && ((body_scan.is_none_or(|sc| sc.has(FLAG_TICK)) && opencode_kit::path::mentions_inline_media(shown_body)) || s.reply_index(&t.session).is_some_and(|i| i.contains(message)))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
         let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key, resolved_chips);
         // A late delimiter (or EOF) can replace prefix + tail with one document.
         // Keep its parent stable and retire the old blocks in the same paint.
-        let (mut md_key_buf, mut md_key_owned) = ([0u8; 160], String::new());
-        let md_key = super::super::stream_prefix::stack_suffixed_key(
-            &mut md_key_buf,
-            &mut md_key_owned,
-            &self.key,
-            "-markdown",
-        );
-        let md_el = md_el.key(md_key).child_exit(rune::Transition::none());
+        let md_el = opencode_ui::virtual_key::with_prefixed_key(&self.key, "-markdown", |k| md_el.key(k))
+            .child_exit(rune::Transition::none());
         let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());
@@ -154,7 +148,7 @@ impl RowSpec {
         let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
         let streaming = live || paced.is_some() || claiming;
         let proof = t.text_append_proof(message, part);
-        let (shown_len, body_scan, paced_slice) = if let Some(n) = paced {
+        let (shown_len, body_scan, paced_slice, cached_full) = if let Some(n) = paced {
             let full = body.as_cow();
             let cut = if full.is_char_boundary(n) { n } else { full.len() };
             let scan = if cut < body.len() {
@@ -163,20 +157,20 @@ impl RowSpec {
             } else {
                 text_scan(a.part_gen(part), proof, &full, live)
             };
-            (cut, scan, (cut < body.len()).then_some(cut))
+            (cut, scan, (cut < body.len()).then_some(cut), Some(full))
         } else {
-            (body.len(), text_scan_prose(a.part_gen(part), proof, body, live), None)
+            (body.len(), text_scan_prose(a.part_gen(part), proof, body, live), None, None)
         };
         let ui_on = (body_scan.has(FLAG_UI)
             || (streaming
                 && body_scan.has(FLAG_FENCE)
                 && body.with_str(|b| scan_may_have_ui(body_scan, true, paced_slice.map_or(b, |n| &b[..n])))))
             && s.code_block_lang("ui");
-        let dw = if ui_on { crate::genui::width(s).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
+        let dw = if ui_on { crate::genui::width_for(s, Some(&t.session)).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width_for(s, Some(&t.session)).to_bits() } else { 0 };
         let line = (ctx.experiments_ver, paced);
         let has_fence = body_scan.has(FLAG_FENCE);
         let copied = has_fence.then(|| crate::copied::stamp(s));
-        let wrap = has_fence.then(|| (ctx.wrap_code, group_hash::code_wrap_stamp(s.code_wrap_overrides(), &self.key)));
+        let wrap = has_fence.then(|| (ctx.wrap_code, s.code_wrap_row_info(&self.key).0));
         let has_math = body_scan.has(FLAG_MATH);
         super::hold_math_if(s, has_math);
         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
@@ -199,22 +193,27 @@ impl RowSpec {
         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
         let videos = (!streaming && body_scan.has(FLAG_VIDEO))
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
-        let inline_media = (!streaming && s.transcript_media() && (body_scan.has(FLAG_TICK) || s.reply_index(&t.session).is_some_and(|i| i.contains(t.messages[message].id()))))
+        let inline_media = (!streaming && s.transcript_media() && (body.may_have_inline_media() || s.reply_index(&t.session).is_some_and(|i| i.contains(t.messages[message].id()))))
             .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, ui_on, claiming, footer],
+            [live, ui_on, claiming, footer, ctx.assistive && cfg!(not(target_arch = "wasm32"))],
             [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
-            body_scan.has(FLAG_FENCE).then(|| (body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))), body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))),
+            has_fence.then(|| {
+                let hidden = s.diagrams().is_open()
+                    .then(|| body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))))
+                    .flatten();
+                (hidden, body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))
+            }),
             line,
             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
         if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
             let turn_end = stamp_cache::turn_dep_end(t, message);
-            let dep_end = if turn_end != usize::MAX || (s.transcript_media() && body_scan.has(FLAG_TICK)) {
+            let dep_end = if turn_end != usize::MAX || inline_media.is_some() {
                 turn_end
             } else {
                 message + 1
@@ -222,7 +221,7 @@ impl RowSpec {
             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, has_math, has_math, None, Box::new([]));
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
-            let full = body.as_cow();
+            let full = cached_full.unwrap_or_else(|| body.as_cow());
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             if has_math {
                 rune_kit::math::collect(&self.key, || {

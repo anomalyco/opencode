@@ -1,14 +1,15 @@
 //! JSON persistence (`ui.json`) and the zero-allocation change stamp for `SideState`.
 
-use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
+use rustc_hash::FxHasher;
 use serde_json::{Value, json};
 
 use crate::{SESSION_PANES, SessionPane};
-use crate::state::{SessionSideState, SideState, Visibility};
+use crate::state::{SessionSideState, SideMenu, SideState, Visibility};
 use crate::tabs::{ClosedSideTab, SessionTabState, SessionTabs, session_tab_pane};
+use crate::width::CompactDrag;
 
 const LEGACY_PERF_KEY: &str = "perf:main";
 
@@ -116,7 +117,7 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
     panes.len().hash(h);
     let (mut panes_sum_a, mut panes_sum_b, mut panes_xor) = (0u64, 0u64, 0u64);
     for (pk, pane) in panes {
-        let mut ph = DefaultHasher::new();
+        let mut ph = FxHasher::default();
         pk.hash(&mut ph);
         pane.name().hash(&mut ph);
         let a = ph.finish();
@@ -156,7 +157,23 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
 #[derive(Clone, Debug)]
 pub struct SideSnapshot {
     pub shared_open: Option<bool>,
+    default_session_width: Option<f32>,
     pub sessions: Vec<(String, SessionSideState)>,
+}
+
+fn side_json(shared_open: Option<bool>, default_width: Option<f32>, sessions: serde_json::Map<String, Value>) -> Value {
+    let mut side = json!({ "sessions": sessions });
+    if let Some(open) = shared_open {
+        side["sharedOpen"] = json!(open);
+    }
+    if let Some(width) = default_width {
+        side["defaultSessionWidth"] = json!(width);
+    }
+    side
+}
+
+fn default_width(v: &Value) -> Option<f32> {
+    v["defaultSessionWidth"].as_f64().map(|w| w as f32).filter(|w| w.is_finite() && *w > 0.0)
 }
 
 impl SideSnapshot {
@@ -167,10 +184,7 @@ impl SideSnapshot {
             .iter()
             .map(|(k, v)| (k.clone(), v.to_json()))
             .collect();
-        match self.shared_open {
-            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
-            None => json!({ "sessions": sessions }),
-        }
+        side_json(self.shared_open, self.default_session_width, sessions)
     }
 
     /// Serializes this snapshot directly to compact JSON text (for off-UI persistence workers).
@@ -180,15 +194,15 @@ impl SideSnapshot {
 }
 
 fn finish_side_stamp(
-    shared_open: Option<bool>,
+    layout: (Option<bool>, Option<u32>),
     count: usize,
     sum_a: u64,
     sum_b: u64,
     xor_a: u64,
     xor_b: u64,
 ) -> (u64, u64) {
-    let mut out = DefaultHasher::new();
-    shared_open.hash(&mut out);
+    let mut out = FxHasher::default();
+    layout.hash(&mut out);
     count.hash(&mut out);
     sum_a.hash(&mut out);
     sum_b.hash(&mut out);
@@ -202,7 +216,7 @@ fn finish_side_stamp(
 
 impl SideState {
     /// Zero-allocation, order-independent 128-bit stamp over every persisted field of the sessions
-    /// matched by `keep` plus `shared_open`. Matches the logical output of
+    /// matched by `keep` plus the shared open state and default chat width. Matches the logical output of
     /// [`SideState::to_json_where`] so callers can skip building large `side.rest` JSON trees.
     pub fn stamp_hash_where(&self, keep: impl Fn(&str) -> bool) -> (u64, u64) {
         let mut count = 0usize;
@@ -212,7 +226,7 @@ impl SideState {
                 continue;
             }
             count += 1;
-            let mut eh = DefaultHasher::new();
+            let mut eh = FxHasher::default();
             hash_session_side_entry(k, st, &mut eh);
             let a = eh.finish();
             1u8.hash(&mut eh);
@@ -222,10 +236,10 @@ impl SideState {
             xor_a ^= a;
             xor_b ^= b;
         }
-        finish_side_stamp(self.shared_open, count, sum_a, sum_b, xor_a, xor_b)
+        finish_side_stamp((self.shared_open, self.default_session_width.map(f32::to_bits)), count, sum_a, sum_b, xor_a, xor_b)
     }
 
-    /// Zero-allocation, order-independent 128-bit stamp over `shared_open` and the persisted
+    /// Zero-allocation, order-independent 128-bit stamp over the window settings and persisted
     /// fields of `keys` present in `self.sessions`, matching [`Self::stamp_hash_where`].
     pub fn stamp_hash_keys(&self, keys: &[&str]) -> (u64, u64) {
         let mut count = 0usize;
@@ -235,7 +249,7 @@ impl SideState {
                 continue;
             };
             count += 1;
-            let mut eh = DefaultHasher::new();
+            let mut eh = FxHasher::default();
             hash_session_side_entry(k, st, &mut eh);
             let a = eh.finish();
             1u8.hash(&mut eh);
@@ -245,7 +259,7 @@ impl SideState {
             xor_a ^= a;
             xor_b ^= b;
         }
-        finish_side_stamp(self.shared_open, count, sum_a, sum_b, xor_a, xor_b)
+        finish_side_stamp((self.shared_open, self.default_session_width.map(f32::to_bits)), count, sum_a, sum_b, xor_a, xor_b)
     }
 
     /// Number of session entries in `self.sessions` matching `keep`.
@@ -302,7 +316,7 @@ impl SideState {
             .iter()
             .filter_map(|&k| self.sessions.get(k).map(|v| (k.to_owned(), v.clone())))
             .collect();
-        SideSnapshot { shared_open: self.shared_open, sessions }
+        SideSnapshot { shared_open: self.shared_open, default_session_width: self.default_session_width, sessions }
     }
 
     /// Builds canonical JSON only for the pre-sorted session keys in `keys`.
@@ -311,10 +325,7 @@ impl SideState {
             .iter()
             .filter_map(|&k| self.sessions.get(k).map(|v| (k.to_owned(), v.to_json())))
             .collect();
-        match self.shared_open {
-            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
-            None => json!({ "sessions": sessions }),
-        }
+        side_json(self.shared_open, self.default_session_width, sessions)
     }
 
     pub fn to_json(&self) -> Value {
@@ -330,15 +341,13 @@ impl SideState {
             .into_iter()
             .filter_map(|k| self.sessions.get(k).map(|v| (k.clone(), v.to_json())))
             .collect();
-        match self.shared_open {
-            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
-            None => json!({ "sessions": sessions }),
-        }
+        side_json(self.shared_open, self.default_session_width, sessions)
     }
 
     /// Takes the sessions `v` holds that aren't here yet (the window's `side.rest`, read after
     /// the first frame): what the first frame drew stays as it is.
     pub fn restore_rest(&mut self, v: &Value) {
+        self.default_session_width = self.default_session_width.or_else(|| default_width(v));
         if self.shared_open.is_none() {
             self.shared_open = v["sharedOpen"].as_bool();
         }
@@ -348,6 +357,7 @@ impl SideState {
     }
 
     pub fn restore_json(&mut self, v: &Value) {
+        self.default_session_width = default_width(v);
         self.shared_open = v["sharedOpen"].as_bool();
         if let Some(obj) = v["sessions"].as_object() {
             let map: HashMap<String, SessionSideState> = obj
@@ -358,49 +368,170 @@ impl SideState {
         }
     }
 
+    fn resolved_matches_session(&self, session_id: &str) -> bool {
+        self.resolved
+            .borrow()
+            .as_ref()
+            .and_then(|(_, _, r)| r.as_ref())
+            .is_some_and(|r| r.session_id == session_id)
+    }
+
+    /// Returns whether any transient tab reference (`adding.over`, `compact`, or `SideMenu::Tab`)
+    /// belonging to `session_id` satisfies `f`.
+    pub(crate) fn any_transient_session_tab_key(
+        &self,
+        session_id: &str,
+        mut f: impl FnMut(&str) -> bool,
+    ) -> bool {
+        if self.adding.iter().any(|entry| {
+            entry.session_id == session_id && entry.over.as_deref().is_some_and(&mut f)
+        }) {
+            return true;
+        }
+        if self.compact.active.iter().any(|(sid, key)| sid == session_id && f(key)) {
+            return true;
+        }
+        if [&self.compact.bottom_drag, &self.compact.chat_drag].into_iter().any(|drag| match drag {
+            CompactDrag::Armed { session_id: sid, panel_key }
+            | CompactDrag::Promoted { session_id: sid, panel_key }
+                if sid.as_str() == session_id =>
+            {
+                f(panel_key)
+            }
+            _ => false,
+        }) {
+            return true;
+        }
+        matches!(
+            &self.menu,
+            SideMenu::Tab { key, .. } if self.resolved_matches_session(session_id) && f(key)
+        )
+    }
+
     /// Atomically rekeys all `old_key -> new_key` mappings in one simultaneous pass across
-    /// `all`, `active`, `selected`, `panes`, and `preview` in `session_id` so chained or swapped
-    /// restored browser tab IDs can never clobber each other.
+    /// `all`, `active`, `selected`, `panes`, `preview`, and transient tab references in
+    /// `session_id` so chained, swapped, or colliding restored tab IDs never clobber each other.
     pub fn rekey_session_tabs(&mut self, session_id: &str, map: &HashMap<String, String>) -> bool {
         if map.is_empty() {
             return false;
         }
-        let Some(st) = self.sessions.get_mut(session_id) else {
-            return false;
-        };
+        self.rekey_session_tabs_with(session_id, |key| map.get(key).cloned())
+    }
+
+    /// Atomically rekeys every key in `session_id` mapped by `map_key` in one simultaneous pass
+    /// across `all`, `active`, `selected`, `panes`, `preview`, and transient tab references
+    /// (`adding.over`, `compact`, `SideMenu::Tab`), deduplicating `all` in first-seen order,
+    /// rebuilding `panes` from surviving mapped entries, and pruning `selected` entries that no
+    /// longer live in `all` or no longer belong to their pane.
+    pub(crate) fn rekey_session_tabs_with(
+        &mut self,
+        session_id: &str,
+        map_key: impl Fn(&str) -> Option<String>,
+    ) -> bool {
         let mut changed = false;
-        let tabs = &mut st.tab_state.tabs;
-        for k in tabs.all.iter_mut().chain(tabs.active.iter_mut()).chain(tabs.selected.values_mut()) {
-            if let Some(next) = map.get(k.as_str())
-                && next.as_str() != k.as_str()
+        if let Some(st) = self.sessions.get_mut(session_id) {
             {
-                *k = next.clone();
-                changed = true;
+                let tabs = &mut st.tab_state.tabs;
+                let pre_panes: Vec<SessionPane> =
+                    tabs.all.iter().map(|k| session_tab_pane(tabs, k)).collect();
+                let mut seen: HashSet<String> = HashSet::with_capacity(tabs.all.len());
+                let mut next_all: Vec<String> = Vec::with_capacity(tabs.all.len());
+                let mut next_panes: HashMap<String, SessionPane> = HashMap::new();
+                for (old_key, pane) in std::mem::take(&mut tabs.all).into_iter().zip(pre_panes) {
+                    let new_key = match map_key(old_key.as_str()) {
+                        Some(next) if next.as_str() != old_key.as_str() => {
+                            changed = true;
+                            next
+                        }
+                        _ => old_key,
+                    };
+                    if seen.insert(new_key.clone()) {
+                        if pane != SessionPane::Side {
+                            next_panes.insert(new_key.clone(), pane);
+                        }
+                        next_all.push(new_key);
+                    } else {
+                        changed = true;
+                    }
+                }
+                tabs.all = next_all;
+                for k in tabs.active.iter_mut().chain(tabs.selected.values_mut()) {
+                    changed |= rekey_key_with(k, &map_key);
+                }
+                if tabs.panes != next_panes {
+                    tabs.panes = next_panes;
+                    changed = true;
+                }
+                let stale_panes: Vec<SessionPane> = tabs
+                    .selected
+                    .iter()
+                    .filter_map(|(&pane, sel_key)| {
+                        (!seen.contains(sel_key.as_str())
+                            || session_tab_pane(tabs, sel_key) != pane)
+                            .then_some(pane)
+                    })
+                    .collect();
+                for pane in stale_panes {
+                    tabs.selected.remove(&pane);
+                    changed = true;
+                }
+            }
+            if let Some(preview) = &mut st.tab_state.preview {
+                changed |= rekey_key_with(preview, &map_key);
             }
         }
-        if tabs.panes.keys().any(|k| map.get(k.as_str()).is_some_and(|n| n.as_str() != k.as_str())) {
-            tabs.panes = std::mem::take(&mut tabs.panes)
+        for entry in &mut self.adding {
+            if entry.session_id == session_id
+                && let Some(over) = &mut entry.over
+            {
+                changed |= rekey_key_with(over, &map_key);
+            }
+        }
+        if self.compact.active.iter().any(|(sid, key)| {
+            sid == session_id
+                && map_key(key.as_str()).is_some_and(|next| next.as_str() != key.as_str())
+        }) {
+            self.compact.active = std::mem::take(&mut self.compact.active)
                 .into_iter()
-                .map(|(k, pane)| match map.get(k.as_str()) {
-                    Some(next) if next.as_str() != k.as_str() => {
-                        changed = true;
-                        (next.clone(), pane)
+                .map(|(sid, mut key)| {
+                    if sid == session_id {
+                        changed |= rekey_key_with(&mut key, &map_key);
                     }
-                    _ => (k, pane),
+                    (sid, key)
                 })
                 .collect();
         }
-        if let Some(preview) = &mut st.tab_state.preview
-            && let Some(next) = map.get(preview.as_str())
-            && next.as_str() != preview.as_str()
-        {
-            *preview = next.clone();
-            changed = true;
+        for drag in [&mut self.compact.bottom_drag, &mut self.compact.chat_drag] {
+            match drag {
+                CompactDrag::Armed { session_id: sid, panel_key }
+                | CompactDrag::Promoted { session_id: sid, panel_key }
+                    if sid.as_str() == session_id =>
+                {
+                    changed |= rekey_key_with(panel_key, &map_key);
+                }
+                _ => {}
+            }
+        }
+        let resolved_matches = matches!(&self.menu, SideMenu::Tab { .. })
+            && self.resolved_matches_session(session_id);
+        if resolved_matches && let SideMenu::Tab { key, .. } = &mut self.menu {
+            changed |= rekey_key_with(key, &map_key);
         }
         if changed {
             self.resolved.borrow_mut().take();
             self.tabs_stamp.set(None);
         }
         changed
+    }
+}
+
+fn rekey_key_with(key: &mut String, map_key: &impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(next) = map_key(key.as_str())
+        && next.as_str() != key.as_str()
+    {
+        *key = next;
+        true
+    } else {
+        false
     }
 }

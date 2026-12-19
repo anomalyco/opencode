@@ -5,7 +5,8 @@
 - `↓` on an empty prompt, or a click on the footer's counts, opens the composer drawer under the transcript in place of
   the prompt (`packages/tui/src/routes/session/composer/`): Subagents, Shell, Scripts and Terminals tabs, `←`/`→`
   between them, `ctrl+a` for the inactive subagents, and `ctrl+d` interrupts a subagent, kills a shell or cancels a
-  script at once. `↓` opens the first busy tab.
+  script at once; positive-cost Subagents rows show `$X.XX` (or `$X.XX · Running`) on the right. `↓` opens the first
+  busy tab.
 - A subagent's session shows the drawer in place of a prompt; `esc` goes to the parent.
 - The prompt footer lists every kind of live work after its key: `↓ 2 scripts · 1 subagent · 1 shell`.
 - A subagent's permission prompt offers `Allow once`, `Always allow` and `Reject`, and a parent shows only its own and
@@ -21,7 +22,7 @@
   `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, wrapping. Bare `↓` always opens Subagents; the pill and
   `<leader>down` open their own tab. Subagents lists the whole family as one tree (`subagents/tree.rs`): what works or
   asks first, `space` folds a branch, typing filters, `ctrl+f` lists the failed rows and `ctrl+a` every row (the same
-  key again goes back). `ctrl+d` arms the selected row and says what else works below it; a second `ctrl+d` stops it
+  key again goes back). Positive-cost session rows show `$X.XX · ` (muted, or the focused foreground) before the row's status or clock badge, omitted when zero or while armed. `ctrl+d` arms the selected row and says what else works below it; a second `ctrl+d` stops it
   and everything below, deepest first. A shell is killed and a script cancelled on the first `ctrl+d`. `esc` clears a
   filter, then closes. The footer band reads `key label`: `ctrl+f failed  ctrl+a all` on the left, the selected row's
   `space fold  ctrl+d stop` on the right. A short list keeps room for six rows on a terminal of 20 rows or more. The

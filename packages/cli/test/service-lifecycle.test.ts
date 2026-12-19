@@ -102,7 +102,7 @@ serviceTest(
     )
     expect(conflict).toContain(
       `Managed service port ${home.port} on 127.0.0.1 is already in use by ${
-        process.platform !== "win32" && Bun.which("lsof") ? `PID ${process.pid} (` : "another process"
+        process.platform === "win32" || Bun.which("lsof") ? `PID ${process.pid} (` : "another process"
       }`,
     )
     expect(conflict).toContain("opencode service set port <port>")

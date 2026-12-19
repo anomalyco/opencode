@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use office_protocol::cjk::{BASE_URL, FILES, VERSION};
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 enum Pack {
     Unknown,
@@ -111,7 +111,7 @@ pub fn poll() -> bool {
                 true
             }
             Ok(Err(e)) => {
-                eprintln!("office: the CJK faces could not be installed: {e}");
+                opencode_kernel::diag_eprintln!("office: the CJK faces could not be installed: {e}");
                 *pack = Pack::Failed;
                 false
             }
@@ -128,6 +128,7 @@ pub fn poll() -> bool {
     arrived
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let agent = net_trust::build_agent(
         net_trust::with_external_buffers(net_trust::agent_config())
@@ -135,5 +136,10 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
             .build(),
     );
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
-    resp.body_mut().with_config().limit(16 << 20).read_to_vec().map_err(|e| e.to_string())
+    net_trust::read_body_bytes_limited(resp.body_mut(), 16 << 20).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fetch(_url: &str) -> Result<Vec<u8>, String> {
+    Err("Office CJK fonts are not supported on wasm32".to_owned())
 }

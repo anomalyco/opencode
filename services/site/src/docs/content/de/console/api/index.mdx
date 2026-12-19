@@ -21,8 +21,9 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 | [Batches](/console/api/batches)                         | `https://opencode.ai/inference/v1/batches`                                                                                     |
 | [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
 | [Anbieter](/console/api/providers)                      | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Websuche](/console/websearch#http-api)                 | `https://opencode.ai/console/api/websearch`                                                                                    |
 | [Nutzungsexport](/console/api/usage-export)             | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
-| [Budget-Policies](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [Budget-Policies](/console/api/budget-policies)         | `https://opencode.ai/console/api/v2/budget-policies`                                                                           |
 | [Verwaltung](/console/api/management)                   | `https://opencode.ai/console/api/v2/...`                                                                                       |
 
 ## Entdeckung
@@ -32,7 +33,7 @@ Drei öffentliche URLs beschreiben die API, und keine braucht einen Schlüssel:
 | URL                                               | Was sie zurückgibt                                                                                                                                |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `https://opencode.ai/console/api/v2`              | Ein JSON-Index jedes Endpunkts, den ein Schlüssel erreichen kann, mit seinem `access` und `conditional_access` sowie den `links` des Deployments. |
-| `https://opencode.ai/console/api/v2/llms.txt`     | Die Agentenreferenz als Markdown, auch unter `https://opencode.ai/console/llms.txt` bereitgestellt.                                                |
+| `https://opencode.ai/console/api/v2/llms.txt`     | Die Agentenreferenz als Markdown, auch unter `https://opencode.ai/console/llms.txt` bereitgestellt.                                               |
 | `https://opencode.ai/console/api/v2/openapi.json` | Das OpenAPI-3.1-Dokument.                                                                                                                         |
 
 Der Index und das OpenAPI-Dokument nennen, was ein Schlüssel für jeden Vorgang besitzen muss, als `access` im Index und
@@ -50,6 +51,7 @@ Dokumente decken die Console API unter `/console/api/v1` und `/console/api/v2` a
 
 Sowohl Workspace-Mitglieder als auch Service-Konten können API-Schlüssel haben. Sende einen Schlüssel als
 Bearer-Token.
+
 ```text
 Authorization: Bearer oc_sk_...
 ```
@@ -57,7 +59,7 @@ Authorization: Bearer oc_sk_...
 |                         | Persönlicher API-Schlüssel                                  | Schlüssel eines Service-Kontos                                            |
 | ----------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------- |
 | Erstellt von            | Jedes Mitglied, für sich selbst                             | Owner und Admins                                                          |
-| Erstellt unter          | **Account › Personal API keys**                             | **Settings › Service accounts**                                           |
+| Erstellt unter          | **API keys** im Kontomenü                                   | **API › Service accounts**                                                |
 | Handelt als             | Das Mitglied, das ihn erstellt hat                          | Das Service-Konto                                                         |
 | Nutzung angerechnet auf | Das [Budget](/console/budgets#member-budgets) des Mitglieds | Das [Budget](/console/budgets#service-account-budgets) des Service-Kontos |
 | Am besten für           | Deine eigenen Skripte und [Harnesses](/console/harnesses)   | CI, gemeinsam genutzte Maschinen und Integrationen                        |
@@ -65,18 +67,18 @@ Authorization: Bearer oc_sk_...
 - Jeder Schlüssel gilt in einem Workspace, der bei der Erstellung gewählt wird. Ein Workspace-Header ist nicht nötig.
 - Der vollständige Schlüssel wird nur einmal angezeigt, direkt nach der Erstellung. Danach zeigt die Console nur sein
   Präfix.
-- **Expiration** ist optional: **Never**, **1 day**, **7 days**, **30 days** oder **Custom** (1 bis 365 Tage). Ein
-  abgelaufener Schlüssel kann nicht erneuert werden, erstelle daher einen neuen.
+- Wähle unter **Expiration** **Never**, 1, 7, 30 oder 90 Tage oder **Custom** (1 bis 365 Tage). Owner und Admins können
+  diese Auswahl für neue Schlüssel unter **Settings › Security › Maximum key lifetime** einschränken.
 
 ## Persönliche API-Schlüssel
 
 Ein persönlicher Schlüssel handelt als du. Deine Rolle, deine [Budgets](/console/budgets#member-budgets) und
 Modellregeln gelten für ihn.
 
-1. Öffne **Account** über das Kontomenü und finde **Personal API keys**.
-2. Klicke auf **Add API key**.
-3. Wähle den **Workspace**, einen **Key name** und optional eine **Expiration**. Owner und Admins wählen außerdem
-   **Permissions**.
+1. Wähle deinen Workspace in der [Console](https://opencode.ai/console) aus und dann **API keys** im Kontomenü. Owner
+   und Admins können auch **API › API keys** in der Seitenleiste öffnen.
+2. Klicke auf **Create API key** und gib einen Namen ein. Wenn du **For** siehst, lass **Me** ausgewählt.
+3. Klicke bei Bedarf auf **Change**, um Ablauf oder Berechtigungen anzupassen.
 4. Klicke auf **Create** und kopiere den Schlüssel.
 
 ```text
@@ -93,17 +95,17 @@ Ein Service-Konto ist ein nicht-menschliches Mitglied des Workspace mit eigenen 
 eigenem [Budget](/console/budgets#service-account-budgets). Nutze eines für Automatisierung, damit die Nutzung nicht an
 eine Person gebunden ist. Owner und Admins verwalten sie.
 
-1. Öffne **Settings › Service accounts** und klicke auf **Add Service Account**, dann benenne es, zum Beispiel
-   `CI Pipeline`.
-2. Öffne das Service-Konto und klicke auf **Add API Key**.
-3. Wähle einen **Key name**, optional eine **Expiration** und **Permissions**, dann klicke auf **Create**.
+1. Öffne **API › Service accounts** und klicke auf **New service account**.
+2. Benenne es, zum Beispiel `CI Pipeline`, und wähle **API key** als Anmeldemethode.
+3. Prüfe Ablauf und [Berechtigungen](#permissions), dann klicke auf **Create**.
 4. Kopiere den Schlüssel.
+
 ```bash
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-Owner und Admins können einen Schlüssel eines Service-Kontos später über **Edit…** im Aktionsmenü des Schlüssels
-umbenennen oder seine Berechtigungen ändern.
+Um einen weiteren Schlüssel hinzuzufügen, öffne das Service-Konto und klicke unter **Sign-in** auf **Add key**. Um einen
+Schlüssel umzubenennen oder seine Berechtigungen zu ändern, öffne das Aktionsmenü des Schlüssels und wähle **Edit…**.
 
 ## Berechtigungen
 
@@ -138,10 +140,10 @@ und eine **Write**-Stufe **Read** einschließt.
 | Ressource                   | Stufen              |
 | --------------------------- | ------------------- |
 | **Usage**                   | **Read**            |
-| **Budgets**                 | **Read**, **Write** |
+| **Spend limits**            | **Read**, **Write** |
 | **Email threads**           | **Write**           |
 | **Members and invitations** | **Read**, **Write** |
-| **Member tags**             | **Write**           |
+| **Member groups**           | **Write**           |
 | **Member roles**            | **Write**           |
 | **Providers**               | **Read**, **Write** |
 | **Billing**                 | **Read**, **Write** |
@@ -153,15 +155,16 @@ und eine **Write**-Stufe **Read** einschließt.
 Die Laufzeitzeilen (**MCP servers**, **Skills and Instructions**, **Artifacts** und **Agents**) und **Email threads**
 (nur Schlüssel von Service-Konten) erscheinen nur, wenn der Workspace diese Funktionen aktiviert.
 
-**Members and invitations**, **Member tags** und **Member roles** sind die Verwaltungsschreibvorgänge. Nur ein
+**Members and invitations**, **Member groups** und **Member roles** sind die Verwaltungsschreibvorgänge. Nur ein
 **Custom**-Schlüssel kann diese Schreibstufe umfassen: **Full access** lässt sie aus, und keine andere
-Berechtigung schließt sie ein. **Member tags** und **Member roles** stehen getrennt von **Members and invitations**, ein Schlüssel,
+Berechtigung schließt sie ein. **Member groups** und **Member roles** stehen getrennt von **Members and invitations**, ein Schlüssel,
 der Personen mit Tags versehen kann, kann sie daher ohne diese Zeile nicht einladen oder entfernen. **Member roles**
-kann **Member** oder **Admin** vergeben, nie **Owner**. In der People-UI erscheinen Mitglieder-Tags als **groups**.
+kann **Member** oder **Admin** vergeben, nie **Owner**. In der Console erscheinen Mitglieder-Tags unter **Team › Groups**.
 
 **Models › Read** listet Modelle auf, und **Models › Request** ruft sie zusätzlich über die APIs
-[Inference](/console/api/inference) und [Anbieter](/console/api/providers) auf. Ein Schlüssel, der nur Modelle aufruft,
-braucht zum Beispiel:
+[Inference](/console/api/inference) und [Anbieter](/console/api/providers) auf und führt
+[Websuchen](/console/websearch#http-api) aus. Ein Schlüssel, der nur Modelle aufruft, braucht zum Beispiel:
+
 ```text
 Permissions: Models only
 ```
@@ -203,11 +206,11 @@ Anfragen außerhalb der Berechtigungen eines Schlüssels geben HTTP `403` zurüc
 
 ## Widerruf
 
-| Schlüssel                      | Wer ihn widerrufen kann     | Wo                                                                                     |
-| ------------------------------ | --------------------------- | -------------------------------------------------------------------------------------- |
-| Persönlicher API-Schlüssel     | Das Mitglied, dem er gehört | **Account › Personal API keys**, dann **Revoke**                                       |
-| Persönlicher API-Schlüssel     | Owner und Admins            | Die Seite des Mitglieds unter **Settings › Members**, unter **API Keys**               |
-| Schlüssel eines Service-Kontos | Owner und Admins            | Die Seite des Service-Kontos unter **Settings › Service accounts**, unter **API Keys** |
+| Schlüssel                      | Wer ihn widerrufen kann     | Wo                                                                       |
+| ------------------------------ | --------------------------- | ------------------------------------------------------------------------ |
+| Persönlicher API-Schlüssel     | Das Mitglied, dem er gehört | **Account › Personal API keys**, dann **Revoke**                         |
+| Persönlicher API-Schlüssel     | Owner und Admins            | **API › API keys** oder die Seite des Mitglieds unter **Team › Members** |
+| Schlüssel eines Service-Kontos | Owner und Admins            | **API › API keys** oder **Sign-in** auf der Seite des Service-Kontos     |
 
 Schlüssel werden außerdem automatisch widerrufen:
 

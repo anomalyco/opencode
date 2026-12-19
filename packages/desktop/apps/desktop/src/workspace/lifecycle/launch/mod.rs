@@ -288,9 +288,9 @@ pub(crate) fn save_first_screen(s: &mut App) {
     saved_gutters::save(s);
 }
 
-/// A story's window whose server didn't answer; `checking` while a Retry the person pressed is
-/// on its way (its answer never comes).
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+/// A story or `--scene no-server` window whose server didn't answer; `checking` while a Retry
+/// the person pressed is on its way (its answer never comes).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn story_offline(s: &mut App, checking: bool) {
     let Some(server) = window_server(s) else { return };
     let phase = if checking {
@@ -414,7 +414,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
-    s.hydrate_deferred_launch(tx);
+    s.hydrate_deferred_launch();
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);

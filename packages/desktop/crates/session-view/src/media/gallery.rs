@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use opencode_kit::path::basename;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{Color, El, Image, SurfaceFit, TextStyle, Tx, col, el, row, text};
 
 use super::bento::{Frame, Options as BentoOptions, layout_media_bento, media_bento_fits};
@@ -14,7 +15,7 @@ use super::parse::{
     MediaTag, reply_groups, has_visible_markdown, inline_media_tag, reference_definitions,
     split_ranges,
 };
-use super::turn::TurnMediaFiles;
+use super::turn::{Origin, TurnMediaFiles};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::images::markdown::MdStore;
@@ -70,7 +71,7 @@ pub(crate) fn resolve_media_image(
     MediaImageState::Missing
 }
 
-const MORE_FONT: TextStyle = TextStyle::new(24.0, 500.0).lh(28.0);
+const MORE_FONT: TextStyle = TextStyle::new(16.0, 500.0).lh(20.0);
 const TILE_RADIUS: f32 = 4.0;
 const GALLERY_GAP: f32 = 12.0;
 
@@ -256,7 +257,8 @@ fn image_tile_face(p: &Pal, i: usize, frame: &Frame, image: &Image, aspect: f32,
     };
     // Leaf `radius(TILE_RADIUS)` rounds both the tile fill and `pixels_fit`
     // image quad directly in the shader without ancestor `clip_rounded`.
-    el().key(format!("img-{i}"))
+    let mut key_buf = [0u8; 32];
+    el().key(format_index_key(b"img-", i, &mut key_buf))
         .absolute(frame.x, frame.y)
         .size(frame.width, frame.height)
         .radius(TILE_RADIUS)
@@ -271,7 +273,8 @@ fn image_tile_face(p: &Pal, i: usize, frame: &Frame, image: &Image, aspect: f32,
 
 #[inline(never)]
 fn video_tile_wrap(i: usize, frame: &Frame, tile: El) -> El {
-    el().key(format!("vid-{i}"))
+    let mut key_buf = [0u8; 32];
+    el().key(format_index_key(b"vid-", i, &mut key_buf))
         .absolute(frame.x, frame.y)
         .size(frame.width, frame.height)
         .radius(TILE_RADIUS)
@@ -282,12 +285,16 @@ fn video_tile_wrap(i: usize, frame: &Frame, tile: El) -> El {
 #[inline(never)]
 fn more_badge_face(p: &Pal, last: &Frame, hidden_count: usize) -> El {
     let more_label = opencode_i18n::t!("ui.markdownMedia.more", count = hidden_count);
+    // Leave the last preview clickable, including its center play button for video.
+    let width = (44.0 + 10.0 * hidden_count.ilog10() as f32).min(last.width);
+    let height = 32.0_f32.min(last.height);
+    let inset = 8.0_f32.min(last.width - width).min(last.height - height);
     el().key("more")
-        .absolute(last.x, last.y)
-        .size(last.width, last.height)
-        .radius(TILE_RADIUS)
-        .fill(Color::BLACK.alpha(0.60))
-        .hover(Color::BLACK.alpha(0.50))
+        .absolute(last.x + last.width - width - inset, last.y + last.height - height - inset)
+        .size(width, height)
+        .radius(height / 2.0)
+        .fill(Color::BLACK.alpha(0.76))
+        .hover(Color::BLACK.alpha(0.90))
         .hover_motion(INSTANT, INSTANT)
         .center()
         .role("button")
@@ -311,7 +318,7 @@ fn compute_bento(
     let shown_count = if expanded {
         visuals.len()
     } else {
-        cfg.limit.map_or(visuals.len(), |l| visuals.len().min(l))
+        visuals.len().min(cfg.limit)
     };
     let hidden_count = visuals.len().saturating_sub(shown_count);
     let ratios: Vec<f32> = visuals[..shown_count]
@@ -373,7 +380,7 @@ fn render_gallery_inner(
     let fold_key = build_fold_key(scope, paths, mentioned);
     let folded = show_toggle && store.media_ui.is_folded(&fold_key);
     let expanded = store.media_ui.is_expanded(&fold_key);
-    let mut out = col().key(gallery_key.to_owned()).w_full().gap(6.0);
+    let mut out = col().key(gallery_key).w_full().gap(6.0);
 
     if show_toggle {
         let toggle_btn = (hooks.wire_toggle)(
@@ -491,7 +498,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
     cfg: &Config,
     width: f32,
     show_toggle: bool,
-    message: Option<&str>,
+    origin: Origin<&str>,
 ) -> Option<El> {
     if paths.is_empty() || !(width > 0.0) {
         return None;
@@ -536,6 +543,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
             directory: dir.clone(),
             src: resolved_src.clone(),
         };
+        let message = if let Origin::Reply(id) = origin { id } else { None };
         let tile = menu::on_image::<S>(draggable::<S>(tile, dragged.clone()), dragged, message);
         let open_id = id.clone();
         tile.matched(id)
@@ -570,7 +578,15 @@ pub(crate) fn render_gallery<S: TimelineHost>(
             )
         };
     let wire_more = |btn: El, fk: String| {
+        let session = session.to_owned();
+        let origin = origin.owned();
         btn.on_press(move |s: &mut S, tx: &mut Tx| {
+            if s.reply_index(&session).is_some()
+                && let Some(ids) = s.with_transcript(&session, |t| origin.messages(t)).flatten()
+                && s.open_turn_media(&session, &ids, tx)
+            {
+                return;
+            }
             s.media_store_mut().media_ui.expand(&fk);
             if s.smooth_timeline() && !s.reduced_motion() {
                 tx.animated();
@@ -647,12 +663,9 @@ fn reply_markdown_inner(
             all_paths.extend_from_slice(&g.paths);
             all_mentioned.extend_from_slice(&g.mentioned);
         }
-        let gallery = render_gal(
-            &format!("{row_key}-media-end"),
-            &all_paths,
-            &all_mentioned,
-            &folders,
-        )?;
+        let gallery = with_prefixed_key(row_key, "-media-end", |gkey| {
+            render_gal(gkey, &all_paths, &all_mentioned, &folders)
+        })?;
         return Some(
             col()
                 .w_full()
@@ -666,13 +679,12 @@ fn reply_markdown_inner(
     let parts = split_ranges(src.len(), &groups);
     let mut rendered_galleries: Vec<Option<El>> = Vec::with_capacity(groups.len());
     let mut any_gallery = false;
+    let mut key_buf = [0u8; 32];
     for (idx, g) in groups.iter().enumerate() {
-        let gal = render_gal(
-            &format!("{row_key}-media-{idx}"),
-            &g.paths,
-            &g.mentioned,
-            &folders,
-        );
+        let suffix = format_index_key(b"-media-", idx, &mut key_buf);
+        let gal = with_prefixed_key(row_key, &suffix, |gkey| {
+            render_gal(gkey, &g.paths, &g.mentioned, &folders)
+        });
         any_gallery |= gal.is_some();
         rendered_galleries.push(gal);
     }
@@ -683,8 +695,8 @@ fn reply_markdown_inner(
     let mut out = col().w_full().gap(8.0);
     for (range, maybe_group) in parts {
         if has_visible_markdown(&src[range.clone()], &ref_defs) {
-            let start = range.start;
-            out.push_child(render_slice(range, &ref_defs).key(format!("md-{start}")));
+            let key = format_index_key(b"md-", range.start, &mut key_buf);
+            out.push_child(render_slice(range, &ref_defs).key(key));
         }
         if let Some(idx) = maybe_group
             && let Some(gal) = rendered_galleries[idx].take()
@@ -717,7 +729,7 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
     let render_gal =
         |gkey: &str, paths: &[String], mentioned: &[String], folders: &HashMap<String, String>| {
             render_gallery(
-                s, p, session, gkey, row_key, paths, mentioned, folders, cfg, width, true, message,
+                s, p, session, gkey, row_key, paths, mentioned, folders, cfg, width, true, Origin::Reply(message),
             )
         };
     reply_markdown_inner(row_key, src, cfg, skip, indexed, &render_gal, &render_slice)
@@ -734,21 +746,23 @@ pub(crate) fn turn_gallery<S: TimelineHost>(
     width: f32,
 ) -> Option<El> {
     let cfg = &Config { lookup: s.reply_index(session).is_none() && cfg.lookup, ..*cfg };
-    let scope = format!("turn:{}", media.id);
-    let gkey = format!("turn-media-{}", media.id);
-    render_gallery(
-        s,
-        p,
-        session,
-        &gkey,
-        &scope,
-        &media.paths,
-        &media.paths,
-        &media.folders,
-        cfg,
-        width,
-        false,
-        None,
-    )
+    with_prefixed_key("turn:", &media.id, |scope| {
+        with_prefixed_key("turn-media-", &media.id, |gkey| {
+            render_gallery(
+                s,
+                p,
+                session,
+                gkey,
+                scope,
+                &media.paths,
+                &media.paths,
+                &media.folders,
+                cfg,
+                width,
+                false,
+                Origin::Turn(&media.id),
+            )
+        })
+    })
     .map(|el| el.mt(4.0).mb(12.0))
 }

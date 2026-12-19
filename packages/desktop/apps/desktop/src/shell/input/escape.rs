@@ -12,6 +12,14 @@ use rune::{KeyEvent, Tx};
 
 use crate::App;
 
+/// Whether the session's permission dock currently renders an active request waiting on `Escape`.
+///
+/// Shared by `escape.permission` and `key_sequence::terminal_key` so both use the exact same
+/// visibility predicate.
+pub(crate) fn permission_waiting(s: &App) -> bool {
+    session_view::dock::permission::rendered_id(s).is_some()
+}
+
 /// The suggestions popup sits above the inline secret field; both belong
 /// only to the visible prompt, never to a question covering it.
 pub(crate) fn secret(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -38,6 +46,7 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if dispatcher.handle_escape(s, ev, tx) {
         return true;
     }
+    if crate::files::split::cancel_on_escape(s) || crate::terminal::split::cancel_on_escape(s) { return true; }
     if secret(s, ev, tx) { return true; }
     #[cfg(not(target_arch = "wasm32"))]
     if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift) {

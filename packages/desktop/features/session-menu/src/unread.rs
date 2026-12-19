@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::servers::ServerKey;
 
 use crate::host::SessionMenuHost;
@@ -117,7 +118,7 @@ thread_local! {
 
 fn read_marks(host: &dyn SessionMenuHost) -> Marks {
     host.storage_read_json(NAMESPACE, KEY)
-        .and_then(|v| serde_json::from_value(v).ok())
+        .and_then(|v| Marks::deserialize(&v).ok())
         .unwrap_or_default()
 }
 

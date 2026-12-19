@@ -11,6 +11,7 @@ use rune_kit::diff::{FileDiff, LineKind, Side, parse};
 use serde_json::Value;
 
 use opencode_kit::model::ToolStatus;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::App;
 use crate::palette::Pal;
@@ -189,7 +190,7 @@ fn patch_text_anchor(text: &str, path: &str) -> Option<Anchor> {
 
 /// The step's "open in sidebar" button, beside its row while hovered, when the step has somewhere
 /// to open: a press on the row itself folds the step open inline, as Desktop's does. An edit,
-/// write or patch shows in a card of file rows, which take none, as Desktop's don't.
+/// write or patch shows in a card whose individual files have their own actions.
 pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call) -> Option<El> {
     let (id, name, status) = (call.id, call.name, call.status);
     if name != "read" || *status != ToolStatus::Completed {
@@ -206,8 +207,7 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
     let t = Target::File { path, lines };
     let step = id.to_owned();
     let ink = if s.tool_step_showing(id) { p.text } else { p.icon_muted };
-    Some(rune::row()
-        .key(format!("open-{id}"))
+    Some(with_prefixed_key("open-", id, |k| rune::row().key(k))
         .role("button")
         .label(format!("{} {}", crate::turns::tool_title(name), t.path()))
         .help(t.tooltip())
@@ -233,6 +233,151 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
                 s.open_tool_step(&step, t.clone(), tx);
             }
         }))
+}
+
+/// After `cd`, a tool can report `foo.ts` for an edit to `subdir/foo.ts`. The
+/// step's snapshot still names worktree paths (packages/core/src/session/runner/step.ts).
+/// Only use a unique match on a whole path segment, never a filename substring.
+fn snapshot_path<'a>(s: &'a App, session: &str, call: &str, rel: &str) -> Option<&'a str> {
+    use opencode_kit::model::{Message, Part};
+    let transcript = rune::Tracked::untracked(&s.transcripts).get(session)?;
+    let step = transcript.messages.iter().rev().find_map(|msg| {
+        let a = match msg {
+            Message::Assistant(a) => a,
+            Message::Note { step, .. } => step.as_ref(),
+            _ => return None,
+        };
+        // Script rows use `change_id(msg, script, index)` in session-view/tools/script.rs.
+        let script = call.strip_prefix(a.id.as_str()).and_then(|id| id.strip_prefix('-'));
+        a.parts.iter().any(|part| {
+            let Part::Tool(tool) = part else { return false };
+            call == tool.id.as_ref() || script.is_some_and(|id| {
+                id.strip_prefix(&*tool.id).is_some_and(|tail| tail.starts_with("-file-"))
+            })
+        }).then_some(a)
+    })?;
+    let mut matches = step.changed().iter().filter(|file| {
+        file.strip_suffix(rel).is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first.as_str())
+}
+
+/// Resolve on menu open: a session can move while its old timeline rows are cached.
+/// Snapshot.diff uses Git paths relative to the active worktree (packages/core/src/snapshot.ts).
+fn destination(s: &App, session: &str, file: &session_view::ChangedFile) -> Option<String> {
+    use opencode_kit::{machine_path, path};
+    use session_view::ChangedFile;
+    let info = s.session_untracked(session)?;
+    let dir = info.directory.as_str();
+    let from_worktree = |raw: &str| {
+        let root = crate::review::ReviewHost::session_project_root(s, session)?;
+        Some(path::absolute(&root, &relative(raw, &root)?))
+    };
+    let absolute = match file {
+        ChangedFile::Edit { path: raw, call } => {
+            if let Some(key) = machine_path::canonical(raw) {
+                return Some(key);
+            }
+            let rel = relative(raw, dir)?;
+            if !path::is_absolute(raw) && let Some(snapshot) = snapshot_path(s, session, call, &rel) {
+                from_worktree(snapshot)?
+            } else {
+                path::absolute(dir, &rel)
+            }
+        }
+        ChangedFile::Turn(raw) => from_worktree(raw)?,
+    };
+    if dir.is_empty() {
+        return None;
+    }
+    if let Some(id) = info.workspace_id() {
+        return machine_path::canonical(&format!("{id}:{absolute}"));
+    }
+    Some(path::strip_dir(&absolute, dir).map(str::to_owned).unwrap_or(absolute))
+}
+
+/// The file row has its own disclosure. Its sibling menu opens the current workspace file,
+/// including when the displayed patch is historical. Keep resolution and disk I/O off render.
+pub fn file_actions(s: &App, p: &Pal, session: &str, file: session_view::ChangedFile, row: &str) -> Option<El> {
+    use crate::popup::{self, Item, Menu};
+    use opencode_i18n::t;
+    use opencode_ui::focus::FocusExt;
+    use rune_theme_opencode::icons as ic;
+
+    let info = s.session_untracked(session)?;
+    // Workspace-qualified paths use the machine file viewer. A server without
+    // that route cannot open them; never substitute a local file of the same name.
+    if info.workspace_id().is_some() && !crate::session::meta::flags::flag(s, session, "machines") {
+        return None;
+    }
+    let path = match &file {
+        session_view::ChangedFile::Edit { path, .. } if !crate::files::data::is_machine_file(path) => {
+            relative(path, &info.directory)?;
+            path
+        }
+        session_view::ChangedFile::Edit { path, .. } | session_view::ChangedFile::Turn(path) => path,
+    };
+    let session = session.to_owned();
+    let anchor = format!("file-actions-{session}-{row}");
+    let title = t!("plugin.file.view.actions");
+    // Match the model picker's more button and packages/ui/src/icons/catalog.ts (outline-dots).
+    let button = rune::el()
+        .key(anchor.clone())
+        .role("button")
+        .label(format!("{title}: {path}"))
+        .help(title)
+        .focusable(true)
+        .focus_default(p)
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .center()
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(rune::icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted));
+    Some(popup::menu_button(button, anchor.clone(), move |s: &mut App, tx| {
+        let Some(path) = destination(s, &session, &file) else { return };
+        let mut menu = Menu::new(title).min_width(176.0)
+            .item(Item::new("open", t!("ui.sessionReview.openFile")).icon(&ic::OPEN_FILE));
+        if can_reveal(s, &session, &path) {
+            let manager = crate::open_in::finder_label(s);
+            menu = menu.item(Item::new("reveal", t!("plugin.file.view.reveal", app = manager)));
+        }
+        let Some(info) = s.session_untracked(&session) else { return };
+        let directory = info.directory.share();
+        let workspace = info.workspace_id().map(str::to_owned);
+        let session = session.clone();
+        popup::open_drawn(s, menu, anchor.clone(), tx, move |s, pick, tx| {
+            let Some(pick) = pick else { return };
+            // Don't use an open menu after a move, including a change to a remote
+            // workspace with the same directory name.
+            let Some(info) = s.session_untracked(&session) else { return };
+            if info.directory != directory || info.workspace_id() != workspace.as_deref() {
+                return;
+            }
+            match pick {
+                "open" => {
+                    // Machine files are not watched. Refresh an existing tab just as an
+                    // agent preview would, without requesting a first read twice.
+                    let reload = crate::files::data::is_machine_file(&path)
+                        && crate::files::split::ready_module(s).is_some_and(|m| (m.prepare_preview_reload)(s, &session, &path));
+                    s.open_workspace_file_viewer(&session, &path, false, None, true, tx);
+                    if reload {
+                        crate::files::split::read_file(s, &session, &path, true);
+                    }
+                }
+                "reveal" if can_reveal(s, &session, &path) => s.open_in_at(crate::open_in::FINDER, &path),
+                _ => {}
+            }
+        });
+    }))
+}
+
+fn can_reveal(s: &App, session: &str, path: &str) -> bool {
+    s.active_session_id() == Some(session)
+        && s.can_open_in()
+        && !crate::files::data::is_virtual(path)
+        && !crate::files::reply::is_remote_session(s, Some(session))
 }
 
 impl App {
@@ -291,7 +436,9 @@ impl App {
             }
         };
         // Focus stays in the timeline, as a link's click leaves it.
-        self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        if self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|s| s.focus.is_focused()) {
+            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        }
         *self.workspace_panes.tool_open = Some(Opened { session: sid, step: step.to_owned(), tab, before });
         // Once more over the whole open: a closed side region flies open on `SIDE_SPRING` even
         // after a second tab or a scroll to a line asked for `tx.instant()`; an open one switches
@@ -302,23 +449,12 @@ impl App {
     /// Opens Changes at `path`'s change, or Files at its line when Changes doesn't list it.
     /// Returns the tab it opened.
     fn open_change(&mut self, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> String {
-        self.show_pane_tab(tx, |s| s.show_side_tab(sid, REVIEW_KEY, None));
-        self.ensure_session_review(sid);
-        let Some(sr) = self.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) else { return REVIEW_KEY.to_owned() };
-        if sr.defer_focus(path, anchor, None) {
-            return REVIEW_KEY.to_owned();
-        }
-        if self.focus_review_change(sid, path, anchor, tx) {
-            return REVIEW_KEY.to_owned();
-        }
-        let line = anchor.and_then(|a| a.near).map(|n| (n, n));
-        self.open_workspace_file_at(path, false, line, tx);
-        crate::files::data::file_tab_key(path)
+        crate::files::split::open_change(self, sid, path, anchor, tx)
     }
 
     /// Scrolls Changes to `path` and selects its change; false when Changes doesn't list it.
     pub fn focus_review_change(&mut self, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> bool {
-        crate::review::focus_change(self, sid, path, anchor, tx)
+        crate::files::split::ready_module(self).is_some_and(|m| (m.focus_review_change)(self, sid, path, anchor, tx))
     }
 
     /// A tool step's view is open in the side region (the escape stack's `ToolStep` layer).
@@ -329,6 +465,8 @@ impl App {
     /// Esc while a step's view shows: puts the side region back. True when it did.
     pub fn dismiss_tool_step(&mut self, tx: &mut Tx) -> bool {
         let Some(o) = self.workspace_panes.tool_open.take().filter(|o| self.showing(o)) else { return false };
+        crate::files::split::cancel_review_opens(self);
+        if o.tab.starts_with("file:") { crate::files::split::cancel_file_opens(self, None); }
         tx.keep_on_screen(format!("tool-{}", o.step));
         // Back to the tab it showed: a tab switch, at once (`select_side_tab`); or shut, as the
         // region's toggle does: on `SIDE_SPRING`.
@@ -337,7 +475,20 @@ impl App {
         } else {
             self.session_side_mut(&o.session).visibility.step(false);
         }
-        self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        if self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|s| s.focus.is_focused()) {
+            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        }
         true
     }
+}
+
+pub(crate) fn open_change_impl(s: &mut App, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> String {
+    s.show_pane_tab(tx, |s| s.show_side_tab(sid, REVIEW_KEY, None));
+    s.ensure_session_review(sid);
+    let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) else { return REVIEW_KEY.to_owned() };
+    if sr.defer_focus(path, anchor, None) { return REVIEW_KEY.to_owned(); }
+    if crate::review::focus_change(s, sid, path, anchor, tx) { return REVIEW_KEY.to_owned(); }
+    let line = anchor.and_then(|a| a.near).map(|n| (n, n));
+    s.open_workspace_file_at(path, false, line, tx);
+    crate::files::data::file_tab_key(path)
 }

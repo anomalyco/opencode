@@ -20,12 +20,14 @@ struct SpecSigHost<'a> {
     is_turn_text_settling: &'a dyn Fn(&str) -> bool,
     line_hold: &'a dyn Fn() -> &'a Hold,
     expanded: &'a dyn Fn() -> &'a Disclosures,
+    session_dir: &'a dyn Fn() -> Option<&'a str>,
     user_blocked: &'a dyn Fn(&str) -> bool,
     user_status_version: &'a dyn Fn(&str) -> u64,
+    prompt_footer: &'a dyn Fn(&str) -> u64,
     user_mentions_hash: &'a dyn Fn(&str, &ProseText) -> u64,
     subagent_stamp: &'a dyn Fn(&Step<'_>) -> (SubagentRowStamp, bool),
     group_header_stamp: &'a dyn Fn(&str, bool) -> (u64, u64),
-    exact_col_w: &'a dyn Fn() -> Option<u32>,
+    files_col_bucket: &'a dyn Fn() -> Option<u32>,
     working_sealed_footer: &'a dyn Fn(&str) -> bool,
     now_minute_ms: &'a dyn Fn() -> i64,
     model_name: &'a dyn Fn(&ModelRef) -> String,
@@ -122,6 +124,24 @@ pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
     h.finish().max(1)
 }
 
+#[inline]
+fn msg_id(id: &str, i: usize) -> Result<&str, usize> {
+    if id.is_empty() { Err(i) } else { Ok(id) }
+}
+
+#[inline]
+fn msg_key(t: &Transcript, i: usize) -> Option<Result<&str, usize>> {
+    Some(msg_id(t.messages.get(i)?.id(), i))
+}
+
+#[inline]
+fn opt_msg_key(t: &Transcript, i: Option<u32>) -> Option<Option<Result<&str, usize>>> {
+    match i {
+        Some(idx) => Some(Some(msg_key(t, idx as usize)?)),
+        None => Some(None),
+    }
+}
+
 fn hash_notice_spec(
     t: &Transcript,
     host: &SpecSigHost<'_>,
@@ -135,6 +155,9 @@ fn hash_notice_spec(
     if (host.expanded)().get_prefixed("ev-", &n.id).is_some() {
         return None;
     }
+    let msg_k = msg_id(&n.id, message as usize);
+    let along_k = opt_msg_key(t, alongside)?;
+    let from_k = opt_msg_key(t, from)?;
     match &n.kind {
         NoticeKind::Finished(_)
         | NoticeKind::Job {
@@ -173,24 +196,15 @@ fn hash_notice_spec(
                 };
                 ((host.model_name)(m), speed)
             });
-            (
-                TAG_NOTICE,
-                message,
-                alongside,
-                from,
-                run,
-                pt.to_bits(),
-                model_key,
-            )
-                .hash(h);
+            (TAG_NOTICE, msg_k, along_k, from_k, run, pt.to_bits(), model_key).hash(h);
         }
-        NoticeKind::Idle
+        NoticeKind::Idle(_)
         | NoticeKind::Moved { .. }
         | NoticeKind::Instructions { .. }
         | NoticeKind::Restart
         | NoticeKind::Job { script: None, .. }
         | NoticeKind::Text(_) => {
-            (TAG_NOTICE, message, alongside, from, run, pt.to_bits()).hash(h);
+            (TAG_NOTICE, msg_k, along_k, from_k, run, pt.to_bits()).hash(h);
         }
     }
     Some(())
@@ -203,7 +217,121 @@ fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
 
 #[inline]
 fn disc_shutting(expanded: &Disclosures, key: &str) -> bool {
-    matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+    expanded.has_timed() && matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+}
+
+/// Formats `"-{n}"` into `buf` (at most 21 ASCII bytes for 64-bit `usize::MAX`).
+#[inline]
+fn fmt_dash_usize(mut n: usize, buf: &mut [u8; 24]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    i -= 1;
+    buf[i] = b'-';
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
+#[inline]
+fn step_has_diag(st: &Step<'_>) -> bool {
+    st.tool_ref().is_some_and(|tp| !tp.summary().diagnostics().is_empty())
+}
+
+fn script_output_split(
+    steps: &[Step<'_>], script: Option<&Step<'_>>, expanded: &Disclosures,
+) -> (bool, Option<usize>) {
+    let Some(Step::Tool { id, name: "execute", status, payload, .. }) = script else { return (false, None) };
+    let call = crate::tools::Call::from_payload(id, "execute", status, payload);
+    let after = crate::tools::has_script_output(&call).then(|| {
+        steps.iter().take_while(|st| matches!(st, Step::Change { script: sc, .. } if *sc == *id))
+            .count().checked_sub(1)
+    }).flatten();
+    let open = after.is_some()
+        && expanded.get_parts("tool:", id, "/output")
+            .is_some_and(|d| d.open() || matches!(d, Disclosure::Shutting { .. }));
+    (open, after)
+}
+
+/// Whether any rendered file accordion, attached script output, or diagnostic in a `Calls::Files`
+/// row is effectively open or visible, matching `tools/files.rs`'s `default_open` + override rules.
+pub(in super::super) fn files_steps_wrap(
+    steps: &[Step<'_>], script: Option<&Step<'_>>, expanded: &Disclosures,
+    default_open: bool, session_dir: Option<&str>,
+) -> bool {
+    if steps.iter().any(step_has_diag) { return true; }
+    let touched = !expanded.none_touched();
+    if !default_open && !touched { return false; }
+    let split_after = if touched {
+        let (out_open, after) = script_output_split(steps, script, expanded);
+        if out_open { return true; }
+        after
+    } else { None };
+    let (mut key_buf, mut seen, mut i) = (String::new(), Vec::new(), 0);
+    while i < steps.len() {
+        let is_change = matches!(steps[i], Step::Change { .. });
+        let n = steps[i..].iter().take_while(|st| matches!(st, Step::Change { .. }) == is_change).count();
+        if is_change {
+            if !touched { return true; }
+            seen.clear();
+            for (off, st) in steps[i..i + n].iter().enumerate() {
+                if let Step::Change { msg, script: sc, index, file, .. } = st {
+                    let path: &str = &file.file;
+                    let patchless_del = !file.is_card()
+                        && file.status == Some(opencode_kit::model::FileChangeStatus::Deleted);
+                    if patchless_del || !seen.contains(&path) {
+                        if !patchless_del { seen.push(path); }
+                        let shown = crate::tools::relative(path, session_dir);
+                        let key = crate::tools::write_script_file_disclosure_key(&mut key_buf, msg, sc, *index, shown);
+                        if disc_open(expanded, key, default_open) { return true; }
+                    }
+                }
+                if split_after == Some(i + off) { seen.clear(); }
+            }
+        } else if let Some(first_id) = steps[i..i + n].iter().find_map(|st| st.tool_ref().map(|t| t.id)) {
+            for st in &steps[i..i + n] {
+                let Some(tp) = st.tool_ref() else { continue };
+                let sum = tp.summary();
+                let mut check = |path: &str| {
+                    if !touched { return default_open; }
+                    let shown = crate::tools::relative(path, session_dir);
+                    let key = crate::tools::write_file_disclosure_key(&mut key_buf, first_id, shown);
+                    disc_open(expanded, key, default_open)
+                };
+                if sum.files_len().is_some_and(|len| len > 0) {
+                    if sum.files().iter().any(|f| f.patch_card && check(&f.file)) { return true; }
+                } else if sum.input.input_draws_card && let Some(path) = sum.input.path()
+                    && ((tp.name == "write" && sum.input.write_lines().is_some())
+                        || matches!(tp.name, "edit" | "multiedit"))
+                    && check(path)
+                { return true; }
+            }
+        }
+        i += n;
+    }
+    false
+}
+
+fn files_wrap_sensitive(
+    t: &Transcript, start: usize, script_loc: Option<crate::turns::Loc>,
+    group: &[crate::turns::Loc], ctx: &TimelineRowCtx, host: &SpecSigHost<'_>,
+) -> Option<bool> {
+    let default_open = ctx.detail.expanded(crate::detail::Category::Edit);
+    let expanded = (host.expanded)();
+    let eff = script_loc.filter(|_| ctx.script_diffs && !ctx.flatten_cm);
+    let hi = eff.map_or(0, |sl| sl.entry).max(group.last()?.entry);
+    let slice = t.messages.get(start..(start + hi as usize + 1).min(t.messages.len()))?;
+    if !default_open && expanded.none_touched() {
+        return group.iter().try_fold(false, |acc, l| Some(acc || step_has_diag(&l.step(slice, ctx.script_diffs)?)));
+    }
+    let script = match eff { Some(sl) => Some(sl.step(slice, ctx.script_diffs)?), None => None };
+    let steps = group_hash::steps_from_locs(group, slice, ctx.script_diffs)?;
+    let session_dir = (!expanded.none_touched()).then(|| (host.session_dir)()).flatten();
+    Some(files_steps_wrap(&steps, script.as_ref(), expanded, default_open, session_dir))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -249,7 +377,7 @@ fn spec_sig_inner(
             }
             (
                 TAG_TURN_TEXT,
-                *message,
+                msg_id(&a.id, *message),
                 *part,
                 pt.to_bits(),
                 part_gen,
@@ -289,11 +417,12 @@ fn spec_sig_inner(
                     || crate::user_markdown::scan_prose(text).has_newline());
             (
                 TAG_USER,
-                *message,
+                msg_id(id, *message),
                 *above,
                 *below,
                 top.to_bits(),
                 (host.user_status_version)(id),
+                (host.prompt_footer)(id),
                 p_state,
                 quotes,
                 (p_state.is_some() || quotes != 0 || may_fold).then_some(ctx.springing),
@@ -311,13 +440,17 @@ fn spec_sig_inner(
             if turn_live && (row.live || row.shimmers) {
                 return None;
             }
+            let start_key = msg_key(t, *start)?;
             match &row.kind {
                 TurnRowKind::Group {
                     after_changes,
                     group,
                     ..
-                } if !group.is_empty() && !(ctx.tiles() && r.disclosure().contains(":events:")) => {
+                } if !group.is_empty() => {
                     let disc = r.disclosure();
+                    if ctx.tiles() && disc.contains(":events:") {
+                        return None;
+                    }
                     let expanded = (host.expanded)();
                     if expanded.is_settling_tail(&disc) {
                         return None;
@@ -332,7 +465,7 @@ fn spec_sig_inner(
                     let hdr_stamp = (host.group_header_stamp)(&disc, open || shutting);
                     (
                         TAG_GROUP,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *after_changes,
                         group.digest,
@@ -358,13 +491,17 @@ fn spec_sig_inner(
                         else {
                             return None;
                         };
-                        let rkey = format!("r-{msg}-{index}");
-                        let o = disc_open(expanded, &rkey, default_open);
-                        (o, !o && disc_shutting(expanded, &rkey))
+                        let mut idx_buf = [0u8; 24];
+                        let idx_s = fmt_dash_usize(index, &mut idx_buf);
+                        match expanded.get_parts("r-", msg, idx_s) {
+                            None => (default_open, false),
+                            Some(Disclosure::Shutting { .. }) => (false, true),
+                            Some(d) => (d.is_open(), false),
+                        }
                     };
                     (
                         TAG_THOUGHT,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *thinking,
                         group.as_ref(),
@@ -379,11 +516,13 @@ fn spec_sig_inner(
                     script_loc,
                     group,
                 } if !group.is_empty() => {
-                    let files_geom = (*kind == crate::turns::Calls::Files)
-                        .then(|| ((host.exact_col_w)(), rune::text::font_epoch()));
+                    let files_geom = (*kind == crate::turns::Calls::Files).then(|| {
+                        let w = files_wrap_sensitive(t, *start, *script_loc, group.as_ref(), ctx, host).unwrap_or(true);
+                        (w.then(|| (host.files_col_bucket)()).flatten(), rune::text::font_epoch())
+                    });
                     (
                         TAG_CALLS,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *kind,
                         *after_changes,
@@ -405,7 +544,7 @@ fn spec_sig_inner(
                     let open_shutting = expanded.open_and_shutting_prefixed("question-", id, true);
                     (
                         TAG_QUESTION,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *loc,
                         open_shutting,
@@ -420,7 +559,7 @@ fn spec_sig_inner(
                     let shutting = !open && disc_shutting(expanded, &r.key);
                     (
                         TAG_EVENTS,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         group.as_ref(),
                         [open, shutting],
@@ -437,7 +576,7 @@ fn spec_sig_inner(
                     }
                     (
                         TAG_SUBAGENT,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *loc,
                         row.block,
@@ -455,6 +594,9 @@ fn spec_sig_inner(
             sources,
             extra,
         } => {
+            if ctx.assistive {
+                return None;
+            }
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
             if reply.is_some_and(|i| {
                 (host.line_hold)().is_draining(&t.session, t.messages[i as usize].id())
@@ -464,10 +606,12 @@ fn spec_sig_inner(
             if (host.working_sealed_footer)(&r.key) {
                 return None;
             }
+            let reply_key = opt_msg_key(t, *reply)?;
+            let anchor_key = msg_key(t, *anchor as usize)?;
             (
                 TAG_TURN_FOOTER,
-                *reply,
-                *anchor,
+                reply_key,
+                anchor_key,
                 *interrupted,
                 *sources,
                 keep_copy,
@@ -525,8 +669,10 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             },
             line_hold: &|| s.line_hold(),
             expanded: &|| s.expanded(),
+            session_dir: &|| s.session_directory(&t.session),
             user_blocked: &|id| s.user_glow_at(id).is_some() || s.user_menu_open_on(id),
             user_status_version: &|id| s.user_status_version(id),
+            prompt_footer: &|id| super::super::parts::footer_stamp(s, t, id),
             user_mentions_hash: &|id, text| user_mentions_hash(s, id, text),
             subagent_stamp: &|step| {
                 let sub = group_hash::subagent_row_stamp(s, &t.session, step);
@@ -539,7 +685,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                     .marks(&t.session)
                     .group_header_stamp(disc, mounted)
             },
-            exact_col_w: &|| super::super::row_height::exact_col_w(s),
+            files_col_bucket: &|| super::super::row_height::files_col_bucket(s),
             working_sealed_footer: &|key| {
                 s.working_state().sealed_footer(&t.session, key).is_some()
             },

@@ -1,4 +1,4 @@
-//! The composer's agent, model and effort live in `session_view::pickers`, shared with other Rune apps.
+//! The composer's agent, model and effort live in `opencode_pickers`, shared with other Rune apps.
 //! This module is the app's side: where picks are kept, what the open session runs with, the
 //! project picker, and the server's word on a switch.
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use crate::send_failed::State;
 use crate::{App, Route};
 use opencode_kit::model::ModelRef;
 
-pub use session_view::pickers::*;
+pub use opencode_pickers::*;
 
 /// Background staleness threshold for refreshing provider/model catalogs on picker open or when
 /// viewing a synced session whose model is absent from the currently loaded catalog.
@@ -24,6 +24,15 @@ const CATALOG_STALE_REFRESH: std::time::Duration = std::time::Duration::from_sec
 const PICKER_MISSING_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl PickerHost for App {
+    fn knobs(&self) -> &rune_knobs::Knobs {
+        &self.diag.knobs
+    }
+    fn composer_edit_mut(&mut self) -> &mut rune::TextEdit {
+        &mut self.composer
+    }
+    fn picker_docked_actions(&self) -> bool {
+        <Self as session_view::composer::ComposerHost>::composer_docked_actions(self)
+    }
     fn pickers(&self) -> &Pickers {
         &self.composer_ext.pickers
     }
@@ -70,7 +79,8 @@ impl PickerHost for App {
         self.composer_ext.pickers.fallback_model()
     }
     fn picker_subagent(&self) -> Option<(String, Selection)> {
-        self.subagent_page().map(|i| (
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else { return None };
+        self.session_untracked(id).filter(|i| i.parent.is_some()).map(|i| (
             i.id.to_string(),
             Selection {
                 model: i.model.as_deref().cloned().unwrap_or_default(),
@@ -104,20 +114,19 @@ impl PickerHost for App {
             && (session_view::style::narrow() || (kind == Kind::Agent && self.web_touch_composer()))
     }
     fn picker_model_presets(&self) -> bool {
-        self.settings.model_presets()
-            && !self.narrow()
+        // Narrow windows use the drawer. Empty and free-only catalogs keep the connection flow.
+        !self.narrow()
             && !self.composer_ext.pickers.catalog.models.is_empty()
             && self.composer_ext.pickers.has_paid_provider()
     }
-    fn picker_presets_single_list(&self) -> bool {
-        self.settings.model_presets_list()
+    fn picker_number_hints(&self) -> bool {
+        crate::tab_hints::picker_numbers(self)
     }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
     }
     fn picker_model_opening(&mut self, tx: &mut Tx) {
         crate::model_prefs::ensure_loaded(self);
-        crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir().to_owned()).filter(|d| !d.is_empty()),
@@ -136,6 +145,7 @@ impl PickerHost for App {
         if !self.live() {
             return;
         }
+        crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         // A valid list can still be incomplete while a provider starts or after upstream catalog
         // additions in a long-running desktop session. Route all picker-open refreshes (including
         // missing Integrations) through `picker_reads` so in-flight and failure cooldowns apply
@@ -186,7 +196,7 @@ impl PickerHost for App {
         rune::Tracked::untracked(&self.plugins).model_budget_left(key)
     }
     fn picker_workspace_header(&self) -> Option<WorkspaceHeaderInfo> {
-        let group = session_view::pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
+        let group = opencode_pickers::workspace::console_provider_group(&self.composer_ext.pickers)?;
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session_untracked(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
@@ -238,7 +248,7 @@ impl PickerHost for App {
         }
     }
     fn picker_open_unpaid(&mut self, tx: &mut Tx) -> bool {
-        crate::connect::unpaid::open(self, tx);
+        crate::connect::open_unpaid(self, tx);
         true
     }
     fn picker_projects(&self) -> Vec<Item> {
@@ -261,6 +271,68 @@ impl PickerHost for App {
     }
     fn picker_project_lead(&self, p: &Pal, key: &str, label: &str) -> Option<El> {
         Some(crate::icons::badge(self, p, self.project(key), label))
+    }
+}
+
+impl App {
+    /// Resolves the active composer selection `(agent, provider, id, variant)` matching
+    /// [`PickerHost::selection`] and its `Tracked` reads without cloning owned selection `String`s
+    /// (zero-allocation for `"{provider}:{id}"` keys `<= 128` bytes; longer keys fall back to a
+    /// heap `String` inside `opencode_pickers`).
+    pub(crate) fn with_selection<R>(&self, f: impl FnOnce(&str, &str, &str, &str) -> R) -> R {
+        let pk = self.pickers();
+        let scope = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } | Route::Draft(id) => id.as_str(),
+            _ => DRAFT,
+        };
+        if let Some(pick) = pk.selections.get(scope) {
+            let variant = pk.resolve_variant_ref(
+                &pick.agent,
+                &pick.model.provider,
+                &pick.model.id,
+                &pick.model.variant,
+                pick.effort,
+                || self.picker_uses_presets(),
+            );
+            return f(&pick.agent, &pick.model.provider, &pick.model.id, variant);
+        }
+        let running = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } => self.session_untracked(id),
+            _ => None,
+        };
+        let running_agent = running.map_or("", |i| i.agent.as_str());
+        let agent = pk.effective_agent(running_agent, self.picker_agent_enabled());
+        if let Some(model) = running.and_then(|i| i.model.as_deref()).filter(|m| !m.id.is_empty()) {
+            let variant = pk.resolve_variant_ref(
+                agent,
+                &model.provider,
+                &model.id,
+                &model.variant,
+                Effort::Chosen,
+                || self.picker_uses_presets(),
+            );
+            return f(agent, &model.provider, &model.id, variant);
+        }
+        let (provider, id, raw_variant) = pk
+            .catalog
+            .agent_models
+            .get(agent)
+            .filter(|m| !pk.models_loaded() || pk.is_model_available(m))
+            .map(|m| {
+                let (p, i) = pk.remembered_speed_parts(&m.provider, &m.id);
+                (p, i, m.variant.as_str())
+            })
+            .or_else(|| pk.fallback_model_ref())
+            .unwrap_or(("", "", ""));
+        let variant = pk.resolve_variant_ref(
+            agent,
+            provider,
+            id,
+            raw_variant,
+            Effort::Inherited,
+            || self.picker_uses_presets(),
+        );
+        f(agent, provider, id, variant)
     }
 }
 
@@ -433,25 +505,45 @@ impl App {
         self.refresh_catalog_if_model_unavailable(&sid);
     }
 
+    /// Resolves and tracks the in-flight [`CommitTarget`] for a matching held selection on
+    /// `scope`, returning the held edit so callers can cancel or settle it later.
+    pub(crate) fn track_pick_commit(
+        &mut self,
+        scope: &str,
+        agent: Option<&str>,
+        model: Option<&ModelRef>,
+    ) -> Option<Arc<Selection>> {
+        let held = self.composer_ext.pickers.selections.submitted(scope, agent, model)?;
+        let resolved = self.composer_ext.pickers.resolve_selection((*held).clone());
+        let agent_enabled = self.picker_agent_enabled() || self.subagent_page().is_some();
+        let target_agent = match agent.filter(|a| !a.is_empty()) {
+            Some(a) => a.to_owned(),
+            None => self.composer_ext.pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),
+        };
+        let mut target_model = model.filter(|m| !m.id.is_empty()).cloned().unwrap_or(resolved.model);
+        target_model.variant = normalized_variant(&target_model.variant).to_owned();
+        self.composer_ext.pickers.selections.track_commit(
+            scope,
+            CommitTarget { agent: target_agent, model: target_model },
+        );
+        Some(held)
+    }
+
     /// Notes the pick prompt `id` goes out with. A queued prompt is left out: it only records a
     /// choice, without switching the running session, so its pick stays held.
     pub(crate) fn note_pick(&mut self, id: &str, prompt: &Prompt) {
         let scope = self.picker_scope();
-        let pick = self.composer_ext.pickers.selections.submitted(&scope, prompt.agent.as_deref(), prompt.model.as_ref());
-        if let Some(held) = &pick
-            && prompt.delivery != Some(opencode_kit::model::Delivery::Queue)
+        let pick = if prompt.delivery != Some(opencode_kit::model::Delivery::Queue)
             && matches!(*self.route, Route::Session { .. })
         {
-            let resolved = self.composer_ext.pickers.resolve_selection((**held).clone());
-            let agent_enabled = self.picker_agent_enabled() || self.subagent_page().is_some();
-            let agent = match prompt.agent.as_deref().filter(|a| !a.is_empty()) {
-                Some(a) => a.to_owned(),
-                None => self.composer_ext.pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),
-            };
-            let mut model = prompt.model.clone().filter(|m| !m.id.is_empty()).unwrap_or(resolved.model);
-            model.variant = normalized_variant(&model.variant).to_owned();
-            self.composer_ext.pickers.selections.track_commit(&scope, CommitTarget { agent, model });
-        }
+            self.track_pick_commit(&scope, prompt.agent.as_deref(), prompt.model.as_ref())
+        } else {
+            self.composer_ext.pickers.selections.submitted(
+                &scope,
+                prompt.agent.as_deref(),
+                prompt.model.as_ref(),
+            )
+        };
         self.kernel.slots.get_or_default(&SENT_PICKS).record(id, &scope, pick);
         self.note_switched(&scope, prompt);
     }
@@ -467,6 +559,15 @@ impl App {
         {
             self.composer_ext.pickers.note_switched(session, model.clone());
         }
+    }
+
+    /// True while any prompt sent from this window is still awaiting pick-echo settlement.
+    #[inline]
+    pub(crate) fn has_sent_picks(&self) -> bool {
+        self.kernel
+            .slots
+            .try_untracked(&SENT_PICKS)
+            .is_some_and(|p| !p.0.is_empty())
     }
 
     /// The server has a prompt this window sent with a pick: the session runs with that edit, so

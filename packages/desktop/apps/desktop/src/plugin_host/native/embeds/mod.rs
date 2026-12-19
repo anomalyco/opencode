@@ -7,12 +7,16 @@
 //! reload, or window close.
 //!
 //! On `wasm32`, no CEF sidecar runs in a browser, so this module exposes zero-sized no-op stubs
-//! and omits `bridge`, `create`, `machine`, `poll`, `service`, and `view`.
+//! and omits `adapter`, `bridge`, `create`, `host`, `machine`, `poll`, `service`, and `view`.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod adapter;
 #[cfg(not(target_arch = "wasm32"))]
 mod bridge;
 #[cfg(not(target_arch = "wasm32"))]
 mod create;
+#[cfg(not(target_arch = "wasm32"))]
+mod host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod machine;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,20 +39,22 @@ use std::rc::Rc;
 use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_plugin_runtime::js::{Data, HostCtx, JsError, JsResult};
+use opencode_plugin_runtime::js::Data;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use adapter::{apply_action, take_messages};
+#[cfg(not(target_arch = "wasm32"))]
+use host::{EmbedsHost, TabNav};
+#[cfg(not(target_arch = "wasm32"))]
 pub use machine::{
     EMBEDS, EmbedDocMeta, EmbedEffect, EmbedEntry, EmbedEvent, EmbedPhase, EmbedTarget, HtmlInjection,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use machine::{PendingEmbedCdp, PendingEmbedCdpKind, validate_embed_url};
-#[cfg(not(target_arch = "wasm32"))]
-pub use bridge::take_messages;
 #[cfg(not(target_arch = "wasm32"))]
 pub use poll::{
     active_mounted_tab_ids, changes, close_all, engine_version, has_any, is_embed_tab,
@@ -58,10 +64,6 @@ pub use poll::{
 pub use service::build;
 #[cfg(not(target_arch = "wasm32"))]
 pub use view::view;
-#[cfg(not(target_arch = "wasm32"))]
-use super::vmx_of;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::App;
 
 #[cfg(not(target_arch = "wasm32"))]
 const EVAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -83,7 +85,7 @@ pub struct EmbedSurfaceGuard {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl EmbedSurfaceGuard {
-    pub fn finish(mut self, app: &App, plugin_id: Rc<str>, surface: &str, executed: bool) {
+    fn finish_host(mut self, host: &dyn EmbedsHost, plugin_id: Rc<str>, surface: &str, executed: bool) {
         let prev = self.prev.take().flatten();
         let buffered = RENDERING_EMBEDS.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), prev));
         if !executed {
@@ -91,7 +93,7 @@ impl EmbedSurfaceGuard {
         }
         let tabs = buffered.unwrap_or_default();
         let key = (plugin_id, surface.to_owned());
-        let mut map = app.kernel.slots.get(&EMBEDS).surface_embeds.borrow_mut();
+        let mut map = host.embeds().surface_embeds.borrow_mut();
         let changed = if tabs.is_empty() {
             map.remove(&key).is_some()
         } else if map.get(&key) != Some(&tabs) {
@@ -101,8 +103,8 @@ impl EmbedSurfaceGuard {
             false
         };
         drop(map);
-        if changed && let Some(w) = rune::Tracked::untracked(&app.waker).as_ref() {
-            w();
+        if changed {
+            host.wake_untracked();
         }
     }
 }
@@ -148,25 +150,16 @@ pub enum EmbedAction {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn caller_identity(ctx: &HostCtx<'_>) -> JsResult<(String, Option<u64>)> {
-    let vmx = vmx_of(ctx).ok_or_else(|| JsError::runtime("the plugin host isn't set up"))?;
-    let vm = vmx.vm.get();
-    Ok((vmx.half.id.to_string(), (vm != 0).then_some(vm)))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn defer_to_owner(app: &App, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    if let Some(parent) = crate::plugin_host::aux_windows::parent_app(app) {
-        parent.update(move |s: &mut App, tx: &mut Tx| f(s, tx));
-    } else {
-        app.later(Box::new(f));
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn step_embed(app: &mut App, plugin: &str, id: &str, event: EmbedEvent, remove_after: bool, tx: &mut Tx) {
+fn step_embed(
+    host: &mut dyn EmbedsHost,
+    plugin: &str,
+    id: &str,
+    event: EmbedEvent,
+    remove_after: bool,
+    tx: &mut Tx,
+) {
     let effects = {
-        let embeds = app.kernel.slots.get_mut(&EMBEDS);
+        let embeds = host.embeds_mut();
         let Some(entry) = embeds.get_owned_mut(plugin, id) else {
             return;
         };
@@ -176,19 +169,18 @@ fn step_embed(app: &mut App, plugin: &str, id: &str, event: EmbedEvent, remove_a
         }
         eff
     };
-    run_effects(app, id, effects, tx);
+    run_effects(host, id, effects, tx);
     if remove_after {
-        app.kernel.slots.get_mut(&EMBEDS).entries.remove(id);
+        host.embeds_mut().entries.remove(id);
     }
 }
 
-/// Applies a queued `EmbedAction` from plugin `plugin` onto `app` (strictly plugin-scoped).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &mut Tx) {
+fn apply_action_on(host: &mut dyn EmbedsHost, plugin: &Rc<str>, action: EmbedAction, tx: &mut Tx) {
     match action {
         EmbedAction::InsertCss { id, key, css } => {
             let ready_tab = {
-                let embeds = app.kernel.slots.get_mut(&EMBEDS);
+                let embeds = host.embeds_mut();
                 let Some(entry) = embeds.get_owned_mut(plugin, &id) else { return };
                 let used: usize = entry.injected_css.iter().filter(|(k, _)| **k != key).map(|(_, v)| v.len()).sum();
                 if (entry.injected_css.len() >= bridge::MAX_CSS_PER_EMBED && !entry.injected_css.contains_key(&key))
@@ -200,23 +192,23 @@ pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &m
                 matches!(entry.phase, EmbedPhase::Ready { .. }).then(|| entry.phase.tab_id()).flatten()
             };
             if let Some(tab_id) = ready_tab {
-                bridge::dispatch_insert_css(app, tab_id, &key, &css);
+                bridge::dispatch_insert_css(host, tab_id, &key, &css);
             }
         }
         EmbedAction::RemoveCss { id, key } => {
             let tab_id = {
-                let embeds = app.kernel.slots.get_mut(&EMBEDS);
+                let embeds = host.embeds_mut();
                 let Some(entry) = embeds.get_owned_mut(plugin, &id) else { return };
                 entry.injected_css.remove(&key);
                 entry.phase.tab_id()
             };
             if let Some(tab_id) = tab_id {
-                bridge::dispatch_remove_css(app, tab_id, &key);
+                bridge::dispatch_remove_css(host, tab_id, &key);
             }
         }
         EmbedAction::PostMessage { id, payload_json } => {
             let ready_tab = {
-                let embeds = app.kernel.slots.get_mut(&EMBEDS);
+                let embeds = host.embeds_mut();
                 let Some(entry) = embeds.get_owned_mut(plugin, &id) else { return };
                 if matches!(entry.phase, EmbedPhase::Ready { .. }) {
                     entry.phase.tab_id()
@@ -229,7 +221,7 @@ pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &m
                 }
             };
             if let Some(tab_id) = ready_tab {
-                bridge::dispatch_post_message(app, tab_id, &payload_json);
+                bridge::dispatch_post_message(host, tab_id, &payload_json);
             }
         }
         EmbedAction::Navigate { id, url } => {
@@ -237,50 +229,47 @@ pub fn apply_action(app: &mut App, plugin: &Rc<str>, action: EmbedAction, tx: &m
                 Ok(target) => EmbedEvent::Navigate(Box::new(target)),
                 Err(error) => EmbedEvent::NavigateRefused { url, error },
             };
-            step_embed(app, plugin, &id, event, false, tx);
+            step_embed(host, plugin, &id, event, false, tx);
         }
-        EmbedAction::Reload { id } => step_embed(app, plugin, &id, EmbedEvent::Reload, false, tx),
-        EmbedAction::Back { id } => step_embed(app, plugin, &id, EmbedEvent::Back, false, tx),
-        EmbedAction::Forward { id } => step_embed(app, plugin, &id, EmbedEvent::Forward, false, tx),
-        EmbedAction::Close { id } => step_embed(app, plugin, &id, EmbedEvent::Close, true, tx),
+        EmbedAction::Reload { id } => step_embed(host, plugin, &id, EmbedEvent::Reload, false, tx),
+        EmbedAction::Back { id } => step_embed(host, plugin, &id, EmbedEvent::Back, false, tx),
+        EmbedAction::Forward { id } => step_embed(host, plugin, &id, EmbedEvent::Forward, false, tx),
+        EmbedAction::Close { id } => step_embed(host, plugin, &id, EmbedEvent::Close, true, tx),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn apply_tab_nav(app: &mut App, effect: EmbedEffect) {
-    match effect {
-        EmbedEffect::ReloadTab(id) => app.workspace_panes.browser.host.reload(id),
-        EmbedEffect::BackTab(id) => app.workspace_panes.browser.host.back(id),
-        EmbedEffect::ForwardTab(id) => app.workspace_panes.browser.host.forward(id),
-        _ => {}
-    }
+fn apply_tab_nav(host: &mut dyn EmbedsHost, effect: EmbedEffect) {
+    let (id, nav) = match effect {
+        EmbedEffect::ReloadTab(id) => (id, TabNav::Reload),
+        EmbedEffect::BackTab(id) => (id, TabNav::Back),
+        EmbedEffect::ForwardTab(id) => (id, TabNav::Forward),
+        _ => return,
+    };
+    host.navigate_history(id, nav);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn run_effects(app: &mut App, embed_id: &str, effects: Vec<EmbedEffect>, tx: &mut Tx) {
+fn run_effects(host: &mut dyn EmbedsHost, embed_id: &str, effects: Vec<EmbedEffect>, tx: &mut Tx) {
     let mut changed = false;
     for effect in effects {
         match effect {
             EmbedEffect::NavigateTab { tab_id, url } => {
-                cancel_html_inject_for_tab(app, tab_id);
-                if app.use_mock_browser() {
-                    app.workspace_panes.browser.host.set_mock_page(tab_id, &url, "");
-                    if let Some(entry) = app.kernel.slots.get_mut(&EMBEDS).entries.get_mut(embed_id)
-                        && entry.phase.pending_html().is_some()
-                    {
-                        let _ = machine::step(&mut entry.phase, EmbedEvent::HtmlInjected);
-                        changed = true;
-                    }
-                } else {
-                    app.workspace_panes.browser.host.navigate_with_policy(tab_id, &url, false);
+                cancel_html_inject_for_tab(host, tab_id);
+                if host.navigate_tab(tab_id, &url)
+                    && let Some(entry) = host.embeds_mut().entries.get_mut(embed_id)
+                    && entry.phase.pending_html().is_some()
+                {
+                    let _ = machine::step(&mut entry.phase, EmbedEvent::HtmlInjected);
+                    changed = true;
                 }
             }
             eff @ (EmbedEffect::ReloadTab(_) | EmbedEffect::BackTab(_) | EmbedEffect::ForwardTab(_)) => {
-                apply_tab_nav(app, eff);
+                apply_tab_nav(host, eff);
             }
             EmbedEffect::CloseTab(tab_id) => {
-                cancel_pending_for_tab(app, tab_id, "Embed closed");
-                let embeds = app.kernel.slots.get_mut(&EMBEDS);
+                cancel_pending_for_tab(host, tab_id, "Embed closed");
+                let embeds = host.embeds_mut();
                 embeds.tab_to_embed.remove(&tab_id);
                 if embeds.focused_embed_tab == Some(tab_id) {
                     embeds.focused_embed_tab = None;
@@ -289,23 +278,21 @@ pub(super) fn run_effects(app: &mut App, embed_id: &str, effects: Vec<EmbedEffec
                     ids.retain(|&x| x != tab_id);
                     !ids.is_empty()
                 });
-                if app.workspace_panes.browser.host.tab(tab_id).is_some() {
-                    app.workspace_panes.browser.host.close_tab(tab_id);
-                }
-                app.sync_visible_browser_tabs();
+                host.close_tab(tab_id);
+                host.sync_visible_browser_tabs();
             }
             EmbedEffect::EmitChanged => changed = true,
         }
     }
     if changed {
         tx.instant();
-        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+        host.bump_panels_scope();
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn dispatch_html_injection(app: &mut App, embed_id: &str, tab_id: u64, html: &str) -> bool {
-    if !app.workspace_panes.browser.host.has_live_sidecar() {
+fn dispatch_html_injection(host: &mut dyn EmbedsHost, embed_id: &str, tab_id: u64, html: &str) -> bool {
+    if !host.has_live_sidecar() {
         return false;
     }
     let Ok(encoded) = serde_json::to_string(html) else {
@@ -313,9 +300,9 @@ pub(super) fn dispatch_html_injection(app: &mut App, embed_id: &str, tab_id: u64
     };
     let expr = format!("document.open();document.write({encoded});document.close();true");
     let params = serde_json::json!({ "expression": expr, "returnByValue": true });
-    match app.workspace_panes.browser.host.send_cdp(tab_id, "Runtime.evaluate".to_owned(), params, None) {
+    match host.send_cdp(tab_id, "Runtime.evaluate", params) {
         Ok(req_id) => {
-            let embeds = app.kernel.slots.get_mut(&EMBEDS);
+            let embeds = host.embeds_mut();
             if let Some(entry) = embeds.entries.get_mut(embed_id) {
                 let _ = machine::step(&mut entry.phase, EmbedEvent::HtmlInjectionDispatched);
             }
@@ -331,7 +318,7 @@ pub(super) fn dispatch_html_injection(app: &mut App, embed_id: &str, tab_id: u64
             true
         }
         Err(err) => {
-            let embeds = app.kernel.slots.get_mut(&EMBEDS);
+            let embeds = host.embeds_mut();
             embeds.entries.get_mut(embed_id).is_some_and(|entry| {
                 machine::step(&mut entry.phase, EmbedEvent::HtmlInjectFailed(err))
                     .iter()
@@ -342,15 +329,15 @@ pub(super) fn dispatch_html_injection(app: &mut App, embed_id: &str, tab_id: u64
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn cancel_html_inject_for_tab(app: &mut App, tab_id: u64) {
-    app.kernel.slots.get_mut(&EMBEDS).pending_cdp.retain(|_, p| {
+fn cancel_html_inject_for_tab(host: &mut dyn EmbedsHost, tab_id: u64) {
+    host.embeds_mut().pending_cdp.retain(|_, p| {
         !(p.tab_id == tab_id && matches!(p.kind, PendingEmbedCdpKind::HtmlInject))
     });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn cancel_pending_for_tab(app: &mut App, tab_id: u64, reason: &str) {
-    let embeds = app.kernel.slots.get_mut(&EMBEDS);
+fn cancel_pending_for_tab(host: &mut dyn EmbedsHost, tab_id: u64, reason: &str) {
+    let embeds = host.embeds_mut();
     let ids: Vec<u64> = embeds
         .pending_cdp
         .iter()
@@ -371,6 +358,6 @@ pub(super) fn cancel_pending_for_tab(app: &mut App, tab_id: u64, reason: &str) {
         }
     }
     if cancelled_capture {
-        app.sync_visible_browser_tabs();
+        host.sync_visible_browser_tabs();
     }
 }

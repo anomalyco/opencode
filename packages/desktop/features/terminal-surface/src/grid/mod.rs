@@ -14,6 +14,7 @@ mod shell;
 use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Cursor, Cx, El, PointerButton, el, row};
 use terminal::TerminalSnapshot;
 
@@ -31,7 +32,7 @@ pub use self::rows::{clear_idle_rows, trim_hidden_rows};
 pub(crate) use self::rows::{
     estimated_bytes as grid_rows_estimated_bytes, evict_expired_rows, evict_tab_rows,
     evict_tab_rows_if_hidden, has_cached_rows, is_tab_active_in_grid, is_tab_narrow_shown,
-    mark_tab_narrow_shown, scan_hidden_rows,
+    mark_tab_narrow_shown, only_cached_tab_is_shown, scan_hidden_rows,
 };
 use self::shell::{
     MarksIslandCfg, PaneLayout, PaneState, ScreenIslandCfg, ScrollbarIslandCfg,
@@ -227,7 +228,7 @@ fn populate_screen_layer(
                     } else {
                         p.accent.alpha(0.28)
                     };
-                    el().key(format!("terminal-find-hit-{i}"))
+                    with_u64_key("terminal-find-hit-", i as u64, |k| el().key(k))
                         .absolute(x, y)
                         .size(w, cfg.cell_h)
                         .fill(fill)
@@ -306,6 +307,8 @@ fn prepare_viewport(
         tab_id: tab.id.clone(),
         cell_w: layout.cell_w,
         cell_h: layout.cell_h,
+        cw_px: layout.cw_px,
+        ch_px: layout.ch_px,
         cols_cap: snap.cols.max(1),
         rows_cap: snap.rows.max(1),
         reports: snap.mouse_tracking,
@@ -353,8 +356,7 @@ fn prepare_viewport(
             let x = (f32::from(left) * layout.cell_w).min((clip_w - 90.0).max(0.0));
             (x, y)
         });
-    let canvas_base = el()
-        .key(format!("terminal-canvas-{}", tab.id))
+    let canvas_base = with_prefixed_key("terminal-canvas-", &tab.id, |k| el().key(k))
         .w(clip_w)
         .h(avail_h)
         .clip_soft(0.0);

@@ -72,17 +72,27 @@ fn step(state: &mut State, event: Event) -> Effect {
 }
 
 pub fn dispatch(host: &mut dyn LineCommentsHost, event: Event, tx: &mut Tx) -> bool {
-    // Polls without a deadline leave the tracked store untouched.
-    if let Event::Tick(now) = event
-        && !matches!(&host.line_comments().selection, State::Settling { due, .. } if now >= *due)
-    {
-        return false;
-    }
+    // Polls without a deadline leave the tracked store untouched unless a foreign-server offer must clear.
+    let event = if let Event::Tick(now) = event {
+        match &host.line_comments_untracked().selection {
+            State::Settling { offer, .. } | State::Shown(offer)
+                if !host.spot_on_active_server(&offer.spot) =>
+            {
+                Event::Clear
+            }
+            State::Settling { due, .. } if now >= *due => Event::Tick(now),
+            _ => return false,
+        }
+    } else {
+        event
+    };
     match step(&mut host.line_comments_mut().selection, event) {
         Effect::Wait(due) => tx.wake_at(due),
         Effect::Open(offer) => {
-            tx.clear_text_selection();
-            super::line_comment(host, &offer.spot, machine::Event::DraftOpened(offer.range), tx);
+            if host.spot_on_active_server(&offer.spot) {
+                tx.clear_text_selection();
+                super::line_comment(host, &offer.spot, machine::Event::DraftOpened(offer.range), tx);
+            }
         }
         Effect::Redraw => (),
         Effect::None => return false,
@@ -161,6 +171,9 @@ fn toolbar_shell(p: &Pal, button: El) -> El {
 
 pub fn toolbar<H: LineCommentsHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El> {
     let State::Shown(offer) = &s.line_comments().selection else { return None };
+    if !s.spot_on_active_server(&offer.spot) {
+        return None;
+    }
     let rects = cx.selection_rects();
     let viewer = cx.window_layout(&offer.viewer)?;
     let zoomed = cx.layout_with("zoomed", |r| [r[0], r[1]])?;

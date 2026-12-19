@@ -31,8 +31,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_ALWAYS, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_ALWAYS,
-    WriteFile,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_APPEND_DATA,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileAttributesW, GetFileInformationByHandle, INVALID_FILE_ATTRIBUTES, OPEN_ALWAYS,
+    SetEndOfFile, WriteFile,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{RtlCaptureStackBackTrace, RtlPcToFileHeader};
@@ -107,6 +110,8 @@ static SCRATCH: Shared =
     Shared(UnsafeCell::new(Scratch { text: [0; TEXT], frames: [core::ptr::null_mut(); FRAMES], name: [0; NAME_WORDS] }));
 /// One writer at a time holds the scratch (`take`).
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// Serializes concurrent `last-fault.txt` opens/writes so `WROTE` and truncate/append never race.
+static FILE_BUSY: AtomicBool = AtomicBool::new(false);
 /// The unhandled exception's record is written: the process ends on it and nothing follows.
 static DONE: AtomicBool = AtomicBool::new(false);
 /// First-chance records so far (`OPENCODE_RUNE_FAULT_FIRST_CHANCE=1`), of at most `FIRST_CHANCE_MOST`.
@@ -114,6 +119,30 @@ static FIRST_CHANCE: AtomicU32 = AtomicU32::new(0);
 const FIRST_CHANCE_MOST: u32 = 8;
 /// This process has written the file once: what it writes later is added to it.
 static WROTE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn has_written() -> bool {
+    WROTE.load(Ordering::Acquire)
+}
+
+struct FlagGuard(&'static AtomicBool);
+
+impl FlagGuard {
+    fn acquire(flag: &'static AtomicBool) -> Option<Self> {
+        for _ in 0..50_000 {
+            if flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                return Some(Self(flag));
+            }
+            core::hint::spin_loop();
+        }
+        None
+    }
+}
+
+impl Drop for FlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 /// `last-fault.txt` in the log folder, and that folder with the folders above it (outermost
 /// first), as NUL-terminated UTF-16, made when the hooks are armed.
 static PATHS: OnceLock<(Vec<u16>, Vec<Vec<u16>>)> = OnceLock::new();
@@ -226,13 +255,12 @@ fn place(out: &mut Out<'_>, name: &mut [u64; NAME_WORDS], pc: *const c_void) {
 
 /// The scratch for this thread, or false when another writer has not let go of it in time.
 fn take() -> bool {
-    for _ in 0..50_000 {
-        if BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            return true;
-        }
-        core::hint::spin_loop();
+    if let Some(guard) = FlagGuard::acquire(&BUSY) {
+        core::mem::forget(guard);
+        true
+    } else {
+        false
     }
-    false
 }
 
 /// Writes where the exception of `record` (an `EXCEPTION_RECORD`) happened: once a process, by
@@ -288,7 +316,15 @@ unsafe fn describe(record: *const c_void, first_chance: bool) {
     let mut out = Out { buf: &mut text[..], len: 0 };
     out.str("opencode-rune ");
     out.str(crate::updater::build_version());
-    out.str(if first_chance { ": first chance: exception 0x" } else { ": fatal exception 0x" });
+    out.str(": ");
+    let mut iso = [0u8; 20];
+    let iso_len = super::fault_log::format_utc_iso(super::os::now_unix_ms(), &mut iso);
+    if iso_len > 0 {
+        out.str("at=");
+        out.bytes(&iso[..iso_len]);
+        out.str(" ");
+    }
+    out.str(if first_chance { "first chance: exception 0x" } else { "fatal exception 0x" });
     out.hex(u64::from(record.code), 8);
     // An access violation or an in-page error says what it did to which address.
     if matches!(record.code, 0xC000_0005 | 0xC000_0006) && record.parameters >= 2 {
@@ -329,43 +365,125 @@ unsafe fn describe(record: *const c_void, first_chance: bool) {
     emit(&text[..len]);
 }
 
+/// Writes `header` followed by up to `SHOWN` RVA stack frames to `<logs>/last-fault.txt`.
+///
+/// Used by panics and `SIGABRT`; releases `BUSY` afterward so a follow-on `SIGABRT` or SEH
+/// exception during unwind can still capture its own stack. Falls back to `write_file(header)`
+/// when `BUSY` is contended so the header line is never dropped.
+pub(super) fn write_stack_record(header: &[u8]) {
+    if DONE.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(_guard) = FlagGuard::acquire(&BUSY) else {
+        write_file(header);
+        return;
+    };
+    if DONE.load(Ordering::Acquire) {
+        return;
+    }
+    // SAFETY: `_guard` holds `BUSY`, giving this thread exclusive access to `SCRATCH`.
+    let Scratch { text, frames, name } = unsafe { &mut *SCRATCH.0.get() };
+    let mut out = Out { buf: &mut text[..], len: 0 };
+    out.bytes(header);
+    if out.len == 0 || out.buf[out.len - 1] != b'\n' {
+        out.bytes(b"\n");
+    }
+    // Skip frame 0 (`write_stack_record`); keep `skip + capture < 63` per `FRAMES`.
+    // SAFETY: `frames` is writable for `FRAMES - 1` pointers; the hash is not asked for.
+    let captured = usize::from(unsafe {
+        RtlCaptureStackBackTrace(
+            1,
+            (FRAMES - 1) as u32,
+            frames.as_mut_ptr(),
+            core::ptr::null_mut(),
+        )
+    });
+    for (i, &frame) in frames.iter().take(captured.min(FRAMES - 1).min(SHOWN)).enumerate() {
+        out.str(if i < 10 { "opencode-rune:   #0" } else { "opencode-rune:   #" });
+        out.dec(i as u64);
+        out.str(" ");
+        place(&mut out, name, frame);
+        out.str("\n");
+    }
+    let len = out.len;
+    write_file(&text[..len]);
+}
+
 /// To `<logs>/last-fault.txt` (replacing an older process's; added to this process's own).
 pub(super) fn write_file(text: &[u8]) {
+    let Some(_guard) = FlagGuard::acquire(&FILE_BUSY) else { return };
+    let Some((file, folders)) = PATHS.get() else { return };
+    let is_blocked_path = || {
+        // SAFETY: `file` is a NUL-terminated UTF-16 path that lives as long as the process.
+        let attrs = unsafe { GetFileAttributesW(file.as_ptr()) };
+        attrs != INVALID_FILE_ATTRIBUTES
+            && (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0
+    };
+    if is_blocked_path() {
+        return;
+    }
+    let fresh = !WROTE.load(Ordering::Acquire);
+    let open = || {
+        // SAFETY: `file` is a NUL-terminated UTF-16 path that lives as long as the process.
+        // `FILE_FLAG_OPEN_REPARSE_POINT` prevents following symlinks; `OPEN_ALWAYS` avoids
+        // truncating before `GetFileInformationByHandle` verifies the opened handle.
+        unsafe {
+            CreateFileW(
+                file.as_ptr(),
+                if fresh { GENERIC_WRITE | FILE_READ_ATTRIBUTES } else { FILE_APPEND_DATA | FILE_READ_ATTRIBUTES },
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                core::ptr::null(),
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                core::ptr::null_mut(),
+            )
+        }
+    };
+    let mut handle = open();
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        // The log folder is not there yet: it is made, with what is missing above it (a
+        // folder that exists answers with an error, which is ignored).
+        for folder in folders {
+            // SAFETY: `folder` is a NUL-terminated UTF-16 path that lives as long as the process.
+            unsafe { CreateDirectoryW(folder.as_ptr(), core::ptr::null()) };
+        }
+        if is_blocked_path() {
+            return;
+        }
+        handle = open();
+    }
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return;
+    }
+    // SAFETY: `BY_HANDLE_FILE_INFORMATION` is zero-initialisable POD; `handle` was opened above
+    // with `FILE_READ_ATTRIBUTES` and `FILE_FLAG_OPEN_REPARSE_POINT`.
+    let (info_ok, attrs) = unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = core::mem::zeroed();
+        let ok = GetFileInformationByHandle(handle, &raw mut info) != 0;
+        (ok, info.dwFileAttributes)
+    };
+    if !info_ok || (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 {
+        // SAFETY: `handle` is valid and closed once here without writing.
+        unsafe { CloseHandle(handle) };
+        return;
+    }
+    if fresh {
+        // SAFETY: `handle` was just opened at offset 0 with `GENERIC_WRITE` and verified above.
+        let truncated = unsafe { SetEndOfFile(handle) } != 0;
+        if !truncated {
+            // SAFETY: `handle` is valid and closed once here without latching `WROTE`.
+            unsafe { CloseHandle(handle) };
+            return;
+        }
+        WROTE.store(true, Ordering::Release);
+    }
     let mut written = 0u32;
-    if let Some((file, folders)) = PATHS.get() {
-        let fresh = !WROTE.swap(true, Ordering::AcqRel);
-        let open = || {
-            // SAFETY: `file` is a NUL-terminated UTF-16 path that lives as long as the process.
-            unsafe {
-                CreateFileW(
-                    file.as_ptr(),
-                    if fresh { GENERIC_WRITE } else { FILE_APPEND_DATA },
-                    FILE_SHARE_READ,
-                    core::ptr::null(),
-                    if fresh { CREATE_ALWAYS } else { OPEN_ALWAYS },
-                    FILE_ATTRIBUTE_NORMAL,
-                    core::ptr::null_mut(),
-                )
-            }
-        };
-        let mut handle = open();
-        if handle == INVALID_HANDLE_VALUE {
-            // The log folder is not there yet: it is made, with what is missing above it (a
-            // folder that exists answers with an error, which is ignored).
-            for folder in folders {
-                // SAFETY: `folder` is a NUL-terminated UTF-16 path that lives as long as the process.
-                unsafe { CreateDirectoryW(folder.as_ptr(), core::ptr::null()) };
-            }
-            handle = open();
-        }
-        if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
-            // SAFETY: `handle` is the file just opened for writing; `text` is readable for its
-            // length; the handle is closed once.
-            unsafe {
-                WriteFile(handle, text.as_ptr(), text.len() as u32, &raw mut written, core::ptr::null_mut());
-                CloseHandle(handle);
-            }
-        }
+    let to_write = text.len().min(u32::MAX as usize) as u32;
+    // SAFETY: `handle` is the verified regular file opened for writing; `text` is readable for
+    // `to_write` bytes; the handle is closed once.
+    unsafe {
+        WriteFile(handle, text.as_ptr(), to_write, &raw mut written, core::ptr::null_mut());
+        CloseHandle(handle);
     }
 }
 

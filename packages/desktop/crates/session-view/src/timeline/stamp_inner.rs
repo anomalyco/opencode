@@ -1,14 +1,15 @@
 //! Non-generic context builders, dynamic hashers, and settled-row cache mechanics
 //! outlined from [`super`].
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, Transcript};
 
 use super::super::group_hash::plan::Dependencies;
 use super::super::group_hash::{BaseStamp, LookStamp};
-use super::super::lru::{OwnedSessionKey, SessionKey, sync_opt_str};
+use super::super::lru::{OwnedSessionKey, SessionKey, prepend_matches, sync_opt_str};
+use super::super::{RowContent, RowSpec, TurnRowKind};
 use super::{
     CACHE, CacheHit, CacheWrite, CachedRow, RowDiscCheck, SessionRowCache, TAG_TURN_TAIL,
     TableKnobs, TimelineRowCtx, hash_content_ver,
@@ -174,7 +175,7 @@ pub(super) fn build_row_ctx(
 }
 
 pub(super) struct DynamicHashInputs<'a> {
-    pub(super) code_wrap_overrides: Option<&'a HashMap<String, bool>>,
+    pub(super) code_wrap_stamp: u64,
     pub(super) copied_stamp: u64,
     pub(super) diagram_open_id: Option<u64>,
     pub(super) media_store: &'a crate::images::MediaStore,
@@ -187,17 +188,7 @@ pub(super) struct DynamicHashInputs<'a> {
 #[inline(never)]
 pub(super) fn hash_dynamic(inp: DynamicHashInputs<'_>) -> u64 {
     let mut h = DefaultHasher::new();
-    if let Some(map) = inp.code_wrap_overrides.filter(|m| !m.is_empty()) {
-        let mut sum = 0u64;
-        for pair in map {
-            let mut one = DefaultHasher::new();
-            pair.hash(&mut one);
-            sum = sum.wrapping_add(one.finish());
-        }
-        (map.len(), sum).hash(&mut h);
-    } else {
-        0usize.hash(&mut h);
-    }
+    inp.code_wrap_stamp.hash(&mut h);
     inp.copied_stamp.hash(&mut h);
     (
         crate::diagram::shown_id(),
@@ -233,7 +224,7 @@ pub(super) fn sync_session_cache(
     t: &Transcript,
     version: u64,
     ctx_hash: u64,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     if entry.ctx_hash != ctx_hash {
         entry.reset(version, ctx_hash, t);
@@ -242,15 +233,58 @@ pub(super) fn sync_session_cache(
     if entry.version == version && entry.same_shape(t) {
         return;
     }
-    match changed_from(entry.version) {
-        Some(usize::MAX) => {
+    match change_since(entry.version) {
+        Some((0, usize::MAX)) => {
             if entry.same_shape(t) {
                 entry.version = version;
             } else {
                 entry.reset(version, ctx_hash, t);
             }
         }
-        Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
+        Some((by, dirty))
+            if prepend_matches(
+                t,
+                entry.len,
+                entry.first_id.as_deref(),
+                entry.last_id.as_deref(),
+                by,
+                dirty,
+            ) =>
+        {
+            // When the prior prefix started mid-turn (no leading `User`), turn-scoped backward
+            // scans (footer/sources/media) in that orphan leading turn now reach into `0..by`.
+            let seam_end = if matches!(t.messages.get(by), Some(Message::User { .. })) {
+                0
+            } else {
+                t.messages[by..]
+                    .iter()
+                    .position(|m| matches!(m, Message::User { .. }))
+                    .map_or(usize::MAX, |n| by + n + 1)
+            };
+            if seam_end == usize::MAX {
+                entry.reset(version, ctx_hash, t);
+                return;
+            }
+            entry.rows.retain_and_shrink(|_, r| {
+                if r.dep_end == 0 {
+                    return true;
+                }
+                let shifted = r.dep_end.saturating_add(by);
+                if shifted > seam_end && shifted <= dirty {
+                    r.dep_end = shifted;
+                    true
+                } else {
+                    false
+                }
+            });
+            entry.version = version;
+            entry.len = t.messages.len();
+            sync_opt_str(&mut entry.first_id, t.messages.first().map(Message::id));
+            sync_opt_str(&mut entry.last_id, t.messages.last().map(Message::id));
+        }
+        Some((0, at))
+            if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) =>
+        {
             entry.rows.retain_and_shrink(|_, r| r.dep_end <= at);
             entry.version = version;
             entry.len = t.messages.len();
@@ -268,7 +302,7 @@ pub(super) struct LookupHost<'a> {
     pub(super) sig: u64,
     pub(super) find_ver: u64,
     pub(super) expanded: &'a crate::disclosure::Disclosures,
-    pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
+    pub(super) change_since: &'a dyn Fn(u64) -> Option<(usize, usize)>,
     pub(super) shell_ver: &'a dyn Fn() -> u64,
     pub(super) script_file_ver: &'a dyn Fn() -> u64,
     pub(super) group_stamp: &'a dyn Fn(&Dependencies) -> u64,
@@ -284,7 +318,7 @@ pub(super) fn lookup_cached(
     let lookup_key = (host.source_id, t.session.as_str());
     CACHE.with_borrow_mut(|cache| {
         let entry = cache.get_mut(&lookup_key as &dyn SessionKey)?;
-        sync_session_cache(entry, t, host.version, host.ctx_hash, host.changed_from);
+        sync_session_cache(entry, t, host.version, host.ctx_hash, host.change_since);
         let row = entry.rows.get_mut(row_key)?;
         if row.spec_sig != host.sig || row.find_ver != host.find_ver {
             return None;
@@ -331,6 +365,140 @@ pub(super) fn lookup_cached(
     })
 }
 
+pub(super) struct StoreHost<'a> {
+    pub(super) source_id: u64,
+    pub(super) version: Option<u64>,
+    pub(super) expanded: &'a crate::disclosure::Disclosures,
+    pub(super) sig: &'a dyn Fn() -> Option<u64>,
+    pub(super) action_stamp: &'a dyn Fn(&[Box<str>]) -> u64,
+    pub(super) change_since: &'a dyn Fn(u64) -> Option<(usize, usize)>,
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_with_files(
+    host: &StoreHost<'_>,
+    t: &Transcript,
+    r: &RowSpec,
+    ctx_hash: u64,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    hold_math: bool,
+    collect_math: bool,
+    shell_ver: Option<u64>,
+    script_file_ver: Option<u64>,
+    action_ids: Box<[Box<str>]>,
+) {
+    let disc_check = if matches!(&r.content, RowContent::Turn { detail, .. } if matches!(detail.kind, TurnRowKind::Calls { .. }))
+    {
+        RowDiscCheck::Calls(super::super::group_hash::ids_disclosure_stamp(
+            host.expanded,
+            &t.session,
+            None,
+            &action_ids,
+            &[],
+        ))
+    } else {
+        RowDiscCheck::None
+    };
+    insert(
+        host,
+        t,
+        &r.key,
+        ctx_hash,
+        write,
+        ver_hash,
+        dep_end,
+        hold_math,
+        collect_math,
+        shell_ver,
+        script_file_ver,
+        action_ids,
+        disc_check,
+    );
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_group(
+    host: &StoreHost<'_>,
+    t: &Transcript,
+    row_key: &str,
+    ctx_hash: u64,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    body: Option<(Rc<Dependencies>, u64)>,
+) {
+    let math = body.as_ref().is_some_and(|(d, _)| d.math);
+    let check = body.map_or(RowDiscCheck::None, |(deps, stamp)| {
+        RowDiscCheck::Group(deps, stamp)
+    });
+    insert(
+        host,
+        t,
+        row_key,
+        ctx_hash,
+        write,
+        ver_hash,
+        dep_end,
+        math,
+        false,
+        None,
+        None,
+        Box::new([]),
+        check,
+    );
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    host: &StoreHost<'_>,
+    t: &Transcript,
+    row_key: &str,
+    ctx_hash: u64,
+    write: CacheWrite,
+    ver_hash: u64,
+    dep_end: usize,
+    hold_math: bool,
+    collect_math: bool,
+    shell_ver: Option<u64>,
+    script_file_ver: Option<u64>,
+    action_ids: Box<[Box<str>]>,
+    disc_check: RowDiscCheck,
+) {
+    let Some(version) = host.version else {
+        return;
+    };
+    let Some(sig) = (host.sig)() else {
+        return;
+    };
+    let action_stamp = (host.action_stamp)(&action_ids);
+    insert_cached(
+        t,
+        InsertParams {
+            source_id: host.source_id,
+            version,
+            ctx_hash,
+            row_key: row_key.to_owned(),
+            write,
+            ver_hash,
+            dep_end,
+            sig,
+            action_stamp,
+            hold_math,
+            collect_math,
+            shell_ver,
+            script_file_ver,
+            action_ids,
+            disc_check,
+        },
+        host.change_since,
+    );
+}
+
 pub(super) struct InsertParams {
     pub(super) source_id: u64,
     pub(super) version: u64,
@@ -353,7 +521,7 @@ pub(super) struct InsertParams {
 pub(super) fn insert_cached(
     t: &Transcript,
     params: InsertParams,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     let lookup_key = (params.source_id, t.session.as_str());
     let cached = CachedRow {
@@ -373,7 +541,7 @@ pub(super) fn insert_cached(
     super::super::lru::ensure_rest_hook();
     CACHE.with_borrow_mut(|cache| {
         if let Some(entry) = cache.get_mut(&lookup_key as &dyn SessionKey) {
-            sync_session_cache(entry, t, params.version, params.ctx_hash, changed_from);
+            sync_session_cache(entry, t, params.version, params.ctx_hash, change_since);
             entry.rows.insert_or_evict(params.row_key, cached);
             return;
         }

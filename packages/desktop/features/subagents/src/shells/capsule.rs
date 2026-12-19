@@ -19,6 +19,15 @@ pub const CAPSULE_IDLE_HOLD_SECS: f64 = 0.35;
 /// once instead of starting a hold.
 const STOP_SETTLE_SECS: f64 = 1.0;
 
+/// Outcome of [`super::poll`], distinguishing pure settled-capsule ticks (zero `SHELLS` writes
+/// outside [`steady`] and no activity or activity-clock change) from full-rebuild changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PollChange {
+    None,
+    CapsuleOnly,
+    Full,
+}
+
 /// Replaceable host-clock wake slot for the active session's earliest held capsule drop.
 const CAPSULE_HOLD_WAKE_KEY: WakeKey = WakeKey::new(0x6361_7073_686f_6c64);
 

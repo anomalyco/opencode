@@ -41,6 +41,10 @@ impl ForkHost for App {
         self.transcripts.get(session)
     }
 
+    fn transcript_summary_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(session))
+    }
+
     fn insert_transcript(&mut self, session: String, transcript: Transcript) {
         self.transcript_edits.edit_or_insert(&mut self.transcripts, &session, |t, _| {
             *t = transcript;
@@ -61,8 +65,7 @@ impl ForkHost for App {
     }
 
     fn resolve_skill_id(&self, name_or_id: &str) -> Option<&str> {
-        let server = crate::servers::runtime::active(self);
-        self.kernel.slots.get(&crate::mentions::MENTIONS).skills(server).iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str())
+        crate::mentions::resolve_skill_id(self, name_or_id)
     }
 
     fn is_simulated(&self) -> bool {

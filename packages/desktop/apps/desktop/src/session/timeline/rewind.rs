@@ -4,6 +4,7 @@ pub use opencode_feature_history::rewind::*;
 
 use opencode_kit::client::Write;
 use opencode_kit::model::{Inbox, SessionInfo, Transcript};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::Menu;
 use rune::Tx;
@@ -13,6 +14,10 @@ use crate::{App, Source};
 pub(crate) static REWIND: opencode_kernel::Slot<RewindState> = opencode_kernel::Slot::new();
 
 impl RewindHost for App {
+    fn assistive(&self) -> bool {
+        crate::speech::listening(self)
+    }
+
     fn rewind(&self) -> &RewindState {
         self.kernel.slots.get(&REWIND)
     }
@@ -38,8 +43,21 @@ impl RewindHost for App {
         self.transcripts.get(session)
     }
 
-    fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript> {
-        self.transcripts.get_mut(session)
+    fn truncate_transcript(&mut self, session: &str, keep: usize) {
+        if rune::Tracked::untracked(&self.transcripts)
+            .get(session)
+            .is_none_or(|t| keep >= t.messages.len())
+        {
+            return;
+        }
+        self.transcript_edits.edit(&mut self.transcripts, session, |t| {
+            t.messages.truncate(keep);
+            t.bump_structural_rev();
+            // Match `session.revert.committed` (`transcript.rs`) and `bridge.rs` with `Some(0)`
+            // so monotonic per-session caches (such as `stamps.rs`) cannot retain stale tail data
+            // when a truncate and append land before the next read; sibling sessions stay warm.
+            (Some(0), ())
+        });
     }
 
     fn inbox(&self, session: &str) -> Option<&Inbox> {
@@ -54,62 +72,13 @@ impl RewindHost for App {
         crate::servers::runtime::active(self).as_str()
     }
 
-    fn clear_draft_revision(&self, session: &str) -> Option<u64> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        if !matches!(&*self.route, crate::Route::Session { id, server } if id == session && server.as_str() == self.rewind_server())
-            || !self.composer_holds(session)
-            || self.active_queue_edit_stash(session).is_some()
-            || self.composer.is_composing()
-            || self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
-            || crate::dictation::is_active(self)
-        {
-            return None;
-        }
-        // The editor, attach queue and quote slot also hold focus, sent echoes
-        // and hover state. Only the payload belongs to this Stop.
-        let draft = self.capture_draft(session);
-        let mut h = DefaultHasher::new();
-        (rune::Tracked::id(&self.composer), &draft.entry.text, &draft.entry.pills, &draft.context).hash(&mut h);
-        for file in &draft.files {
-            (&file.name, &file.mime, &file.media, &file.bytes).hash(&mut h);
-        }
-        for (slot, file) in &draft.dehydrated {
-            (slot, &file.blob_id, &file.name, &file.mime, file.size).hash(&mut h);
-        }
-        for path in &draft.paths {
-            path.json().hash(&mut h);
-        }
-        for quote in &draft.quotes {
-            quote.json().hash(&mut h);
-        }
-        let uploads = &self.composer_ext.attach.uploads;
-        for upload in uploads.list() {
-            (&upload.id, upload.attempt.0, &upload.name, &upload.mime, upload.size).hash(&mut h);
-        }
-        let secrets = crate::session::composer::secrets::hash_payload(self, &mut h);
-        // Reject occupied drafts outright, independently of hash equality.
-        if !uploads.is_empty() || secrets || !draft.is_empty() || !draft.entry.text.is_empty() || !draft.entry.pills.is_empty() {
-            return None;
-        }
-        Some(h.finish())
+    fn with_rewind_server(&mut self, server: &str, f: &mut dyn FnMut(&mut dyn RewindHost)) -> bool {
+        let key = ServerKey::new(server);
+        crate::servers::runtime::with_server(self, &key, |s| f(s)).is_some()
     }
 
-    fn remember_prompt(&mut self, session: &str, draft: SavedDraft) {
-        // Up-arrow history stores only words and pills. Keep media and annotations
-        // in a separate parked draft as well, without selecting or reusing a tab.
-        if !draft.files.is_empty() || !draft.dehydrated.is_empty() || !draft.paths.is_empty()
-            || !draft.context.is_empty() || !draft.quotes.is_empty()
-        {
-            let id = crate::tabs::draft_id();
-            let server = crate::servers::runtime::active(self).clone();
-            let dir = self.session(session).map(|i| i.directory.clone()).unwrap_or_else(|| (*self.default_dir).clone());
-            self.tabs.push(crate::tabs::Tab::draft(id.clone(), dir).on(server));
-            self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).add(draft.entry.clone(), false);
-            App::apply_draft(self, &id, draft);
-            self.save_tabs();
-        } else {
-            self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).add(draft.entry, false);
-        }
+    fn owns_draft(&self, session: &str) -> bool {
+        self.owns_session_draft(session)
     }
 
     fn capture_draft(&self, session: &str) -> SavedDraft {
@@ -117,6 +86,9 @@ impl RewindHost for App {
     }
 
     fn apply_draft(&mut self, session: &str, draft: SavedDraft) {
+        if !self.owns_session_draft(session) {
+            return;
+        }
         // Leave any open queue edit first so `Queue` doesn't stay `Editing` over the rewound
         // prompt (which would also make `capture_draft` read `edit.stash` on rollback), without
         // letting a stashed shell mode undo `exit_shell`.
@@ -129,7 +101,7 @@ impl RewindHost for App {
         {
             edit.stash.shell = false;
         }
-        self.leave_session_queue_edit(session);
+        self.leave_session_queue_edit_local(session);
         App::apply_draft(self, session, draft);
     }
 
@@ -142,8 +114,7 @@ impl RewindHost for App {
     }
 
     fn resolve_skill_id(&self, name_or_id: &str) -> Option<&str> {
-        let server = crate::servers::runtime::active(self);
-        self.kernel.slots.get(&crate::mentions::MENTIONS).skills(server).iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str())
+        crate::mentions::resolve_skill_id(self, name_or_id)
     }
 
     fn stop_running_family(&mut self, session: &str) -> Vec<String> {
@@ -194,8 +165,13 @@ impl RewindHost for App {
     }
 
     fn dismiss_rewound_toast(&mut self, session: &str) {
+        let server = self.rewind_server();
         if let Some(e) = self.toast.current()
-            && matches!(&e.action, Some(crate::status_toast::ToastAction::Custom(crate::status_toast::DesktopToastAction::UndoRewind(u))) if u.session == session)
+            && matches!(
+                &e.action,
+                Some(crate::status_toast::ToastAction::Custom(crate::status_toast::DesktopToastAction::UndoRewind(u)))
+                    if u.server == server && u.session == session
+            )
         {
             crate::status_toast::dismiss(self);
         }
@@ -246,8 +222,45 @@ impl RewindHost for App {
 }
 
 impl App {
+    /// Whether `session`'s window-wide composer or parked draft slot belongs to the currently
+    /// checked-out server, so same-ID sessions on another server cannot read or overwrite it.
+    fn owns_session_draft(&self, session: &str) -> bool {
+        use crate::servers::runtime::same_peer_key;
+        if session.starts_with("draft_") {
+            return true;
+        }
+        let active = crate::servers::runtime::active(self);
+        let r = self.kernel.slots.get(&crate::restore::RESTORE);
+        if self.composer_holds(session) {
+            let shown_server = if r.shown.is_some() { r.shown_server() } else { None };
+            return match shown_server {
+                Some(sv) => same_peer_key(sv, active),
+                None => matches!(
+                    &*self.route,
+                    crate::Route::Session { server, id } if id == session && same_peer_key(server, active)
+                ),
+            };
+        }
+        match r.draft_owner(session) {
+            Some(owner) => same_peer_key(owner, active),
+            None => {
+                !r.drafts.contains_key(session)
+                    && !r.parked.get(session).is_some_and(|p| !p.is_empty())
+                    && !r.has_any_draft_blobs(session)
+                    && !self.tabs.iter().any(|t| !t.is_draft() && t.id == session && !same_peer_key(&t.server, active))
+                    && !matches!(
+                        &*self.route,
+                        crate::Route::Session { server, id } if id == session && !same_peer_key(server, active)
+                    )
+            }
+        }
+    }
+
     /// Captures `session`'s current composer draft, attachments and quotes.
     pub fn capture_draft(&self, session: &str) -> SavedDraft {
+        if !self.owns_session_draft(session) {
+            return SavedDraft::default();
+        }
         if let Some((stash, context, _)) = self.active_queue_edit_stash(session) {
             let dehydrated = self.kernel.slots.get(&crate::restore::RESTORE).draft_stub_files(session);
             return SavedDraft {
@@ -294,6 +307,9 @@ impl App {
 
     /// Replaces `session`'s composer draft, attachments and quotes (now if open, or for when it opens).
     pub fn apply_draft(&mut self, session: &str, draft: SavedDraft) {
+        if !self.owns_session_draft(session) {
+            return;
+        }
         if self.composer_holds(session) {
             return self.write_composer_draft(session, draft);
         }
@@ -307,6 +323,13 @@ impl App {
             draft.context,
             draft.quotes,
         );
+        if !session.starts_with("draft_") {
+            let server = crate::servers::runtime::active(self).clone();
+            let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
+            if r.draft_owner(session).is_none() {
+                r.set_draft_owner(session.to_owned(), server);
+            }
+        }
         self.park_draft(session.to_owned(), draft.entry.text, parked);
     }
 

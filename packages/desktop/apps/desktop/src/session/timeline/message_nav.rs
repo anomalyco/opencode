@@ -40,11 +40,22 @@ impl MessageNavHost for App {
     }
 
     fn is_session_open(&self, session: &str) -> bool {
-        *self.route == Route::here(session.to_owned())
+        let Route::Session { server, id } = rune::Tracked::untracked(&self.route) else {
+            return false;
+        };
+        if id.as_str() != session {
+            return false;
+        }
+        !matches!(rune::Tracked::untracked(&self.source), Source::Live { .. })
+            || crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
     }
 
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         self.transcripts.get(session)
+    }
+
+    fn transcript_summary_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(session))
     }
 
     fn timeline_rows(&self, session: &str) -> Option<Rc<Projection>> {
@@ -87,8 +98,8 @@ impl MessageNavHost for App {
         let expected_server = request.server.clone();
         let expected_base = server.base.clone();
         let deliver = self.deliverer();
-        rune::task::spawn("jump-history", move || {
-            let reply = jump::fetch_history(&server, &request);
+        opencode_kit::async_task::spawn_async("jump-history", async move {
+            let reply = jump::fetch_history(&server, &request).await;
             deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let same_source = matches!(&*s.source, Source::Live { server, .. } if server.base == expected_base);
                 if same_source && *crate::servers::runtime::active(s) == expected_server {
@@ -100,7 +111,8 @@ impl MessageNavHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn is_narrow(&self) -> bool {

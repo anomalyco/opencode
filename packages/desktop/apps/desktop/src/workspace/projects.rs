@@ -22,9 +22,9 @@ impl ProjectsHost for App {
         REMOTE_PICKER => get: remote_picker, mut: remote_picker_mut -> remote_picker::Picker;
     }
     crate::kernel::delegate_app_host_methods!(
-        projects, projects_mut, project, list_worktrees,
+        projects, projects_mut, project,
         sessions, sessions_mut_opt, session, session_active_ms,
-        is_home_route, settings_open, project_navigation,
+        is_home_route, settings_open,
         active_server, live_server_ref, server_health,
         can_write, is_stage, switch_server, write_server,
         storage_read_write_json, toast_fail, toast_say,
@@ -46,6 +46,33 @@ impl ProjectsHost for App {
         fn server_label(&self, conn: &ServerConn) -> String = label;
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
+
+    fn set_project_active(&mut self, idx: usize, now: i64) {
+        if Tracked::untracked(&self.projects).get(idx).is_none_or(|p| p.active == now) {
+            return;
+        }
+        let id = Tracked::id(&self.projects);
+        let before = Tracked::version(&self.projects);
+        if let Some(p) = self.projects.get_mut(idx) {
+            p.active = now;
+        }
+        let after = Tracked::version(&self.projects);
+        crate::session_cost::record_project_active_only_bump(id, before, after);
+    }
+
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
+        self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).is_listed(project_id)
+    }
+
+    fn list_worktrees(&mut self, project_id: &str) -> bool {
+        let Some(root) = self.project(project_id).map(|p| p.directory.clone()) else { return false };
+        match &*self.source {
+            Source::Live { requests: Some(r), .. } => {
+                r.send(Request::Worktrees { project: project_id.to_owned(), root }).is_ok()
+            }
+            _ => false,
+        }
+    }
 
     fn ensure_transcript(&mut self, session_id: &str) {
         if self.live() || Tracked::untracked(&self.transcripts).contains_key(session_id) {
@@ -80,10 +107,6 @@ impl ProjectsHost for App {
             Route::Home | Route::Automations => None,
         };
         tab.map(crate::tabs::Tab::summary)
-    }
-
-    fn restore_project_tab_uid(&self) -> Option<String> {
-        self.restore_project_tab().map(crate::tabs::Tab::uid)
     }
 
     fn home_dir(&self) -> &str {
@@ -225,7 +248,7 @@ impl ProjectsHost for App {
     }
 
     fn restore_composer_focus(&mut self) {
-        if self.has_composer() && self.fixture_run.stage.is_none() {
+        if self.has_composer() && !crate::location_missing::replaces_composer(self) && self.fixture_run.stage.is_none() {
             self.composer.focused = true;
         }
     }
@@ -275,7 +298,10 @@ impl ProjectsHost for App {
             } else if switching {
                 self.save_tabs();
             }
-            if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+            if self.fixture_run.stage.is_none()
+                && !crate::location_missing::replaces_composer(self)
+                && crate::auto_focus_composer(tx)
+            {
                 self.composer.focused = true;
             }
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
@@ -302,18 +328,22 @@ impl ProjectsHost for App {
         }
     }
 
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
+
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
-            ProjectsJob::ImportSession { attempt, payload } => {
-                self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload);
+            ProjectsJob::ImportSession { attempt, payload, token } => {
+                self.job_async(move |srv| async move {
+                    let reply = execute_import(&srv, attempt, payload, token).await;
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }
             ProjectsJob::Remote { server, request } => {
                 let deliver = self.deliverer();
-                crate::plugin_host::tasks::run_foreground(move || {
-                    let reply = execute_remote(&server, request);
+                crate::plugin_host::tasks::run_foreground_async(async move {
+                    let reply = execute_remote(&server, request).await;
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
                 });
             }
@@ -329,8 +359,8 @@ impl ProjectsHost for App {
 }
 
 impl App {
-    pub(crate) fn init_used_projects(&mut self, saved: Option<Vec<String>>) {
-        init_used_projects(self, saved);
+    pub(crate) fn init_used_projects(&mut self, seed: ProjectSeed) {
+        init_used_projects(self, seed);
     }
 
     pub(crate) fn touch_project(&mut self, id: &str) {
@@ -396,7 +426,7 @@ impl App {
             crate::servers::runtime::switch(self, server);
         }
         tx.instant();
-        crate::settings::open_settings_on_server_tx(
+        crate::settings::open_settings_on_server(
             self,
             server.clone(),
             crate::settings::pages::Page::Project(dir, crate::settings::pages::project::Tab::General),
@@ -472,12 +502,6 @@ impl App {
                 self.open_settings_page(crate::settings::pages::Page::Project(target, tab), tx);
             }
         }
-    }
-
-    /// Consolidated navigation under side tabs: the sidebar already lists sessions, so Home drops
-    /// its projects column and picks the project from the search field (`route.tsx`'s `projectScope`).
-    pub(crate) fn home_project_scope(&self) -> bool {
-        self.settings.navigation_prototype() && self.tab_layout() == crate::layout_state::TabLayout::Vertical
     }
 
     pub fn home_selected(&self) -> Option<&Project> {

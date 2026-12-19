@@ -22,8 +22,12 @@ fn focus_composer(s: &mut App, tx: &mut Tx) {
         return;
     }
     s.search.focused = false;
-    s.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-    s.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+    if s.kernel.slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.input.focused) {
+        s.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+    }
+    if s.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| side.focus.is_focused()) {
+        s.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+    }
     super::super::super::blur_fields(s);
     s.composer.focused = true;
     tx.focus("prompt", tx.focus_visible());
@@ -270,7 +274,13 @@ impl binding::Service for ComposerServiceHost {
     ) -> JsResult<()> {
         let kind = opts.and_then(|o| o.kind).unwrap_or(spec::GhostTextKind::Suggestion);
         let text = text.filter(|s| !s.trim().is_empty());
-        cx::ask(&self.vmx.half.id, Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind });
+        let Some(route_key) = cx::with_app(composer_state::current_route_key) else {
+            return Ok(());
+        };
+        cx::ask(
+            &self.vmx.half.id,
+            Request::ComposerGhostText { vm: self.vmx.vm.get(), text, kind, route_key },
+        );
         Ok(())
     }
 
@@ -392,6 +402,71 @@ impl binding::Service for ComposerServiceHost {
     fn send_attachment(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
         self.vmx.half.require(spec::Capability::ServerWrite, "Composer.SendAttachment")?;
         self.mutate_attachment("Composer.SendAttachment", id, true, crate::quote::QuoteHost::can_send_comment, |id| Request::ComposerSendAttachment { id })
+    }
+
+    fn is_empty(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        cx::read(Dep::ComposerEmpty);
+        with_app("Composer.IsEmpty", |app| Ok(app.composer_draft_is_empty()))
+    }
+
+    fn agent(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        cx::read(Dep::ComposerAgent);
+        with_app("Composer.Agent", |app| {
+            use crate::pickers::PickerHost as _;
+            let a = app.selection().agent;
+            Ok((!a.is_empty()).then_some(a))
+        })
+    }
+
+    fn set_agent(&self, _ctx: &mut HostCtx<'_>, agent: String) -> JsResult<bool> {
+        let exists = with_app("Composer.SetAgent", |app| {
+            Ok(app.composer_ext.pickers.catalog.agents.iter().any(|a| a == &agent))
+        })?;
+        if !exists {
+            return Ok(false);
+        }
+        composer_later("Composer.SetAgent", move |s, tx| {
+            use crate::pickers::PickerHost as _;
+            tx.instant();
+            let scope = s.picker_scope();
+            let mut selection = s.selection();
+            selection.agent = agent;
+            commit_picker(s, scope, selection);
+        })?;
+        Ok(true)
+    }
+
+    fn selection(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<spec::EditorSelection>> {
+        cx::read(Dep::ComposerSelection);
+        with_app("Composer.Selection", |app| {
+            let (s, e) = app.composer.range();
+            let start = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, s) as i64;
+            let stop = crate::plugin_host::editors::utf8_to_utf16(&app.composer.text, e) as i64;
+            Ok(spec::EditorSelection { start, stop }.into())
+        })
+    }
+
+    fn set_selection(&self, _ctx: &mut HostCtx<'_>, anchor: i64, focus: i64) -> JsResult<bool> {
+        let a = usize::try_from(anchor.max(0)).unwrap_or(usize::MAX);
+        let b = usize::try_from(focus.max(0)).unwrap_or(usize::MAX);
+        composer_later("Composer.SetSelection", move |s, tx| {
+            let ba = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, a);
+            let bb = crate::plugin_host::editors::utf16_to_utf8(&s.composer.text, b);
+            if s.composer.anchor != ba || s.composer.focus != bb {
+                s.composer.set_selection(ba, bb);
+                tx.instant();
+                crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
+            }
+        })?;
+        Ok(true)
+    }
+
+    fn reveal_caret(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
+        composer_later("Composer.RevealCaret", |s, tx| {
+            focus_composer(s, tx);
+            tx.focus("prompt", false);
+            tx.scroll_into_view("prompt");
+        })
     }
 }
 

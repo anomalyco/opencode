@@ -696,6 +696,7 @@ mod win {
         };
 
         if restore_pid.is_some() {
+            restore_std(false);
             // SAFETY: detaches from our terminal console, which remains alive via `restore_pid`.
             unsafe { FreeConsole() };
         }
@@ -708,8 +709,7 @@ mod win {
                 let mut guard = CtrlBreakGuard::arm();
                 send_ctrl_break_in_current_console(pid, true, &mut guard)
             };
-            // SAFETY: detaches only from the sidecar console we just attached to, after
-            // `CtrlBreakGuard` drained (if group 0 was used) and removed its control handler.
+            // SAFETY: detaches from the sidecar console after `CtrlBreakGuard` drained and unregistered.
             unsafe { FreeConsole() };
             sent
         } else {

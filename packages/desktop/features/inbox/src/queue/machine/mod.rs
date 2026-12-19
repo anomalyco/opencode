@@ -176,7 +176,13 @@ impl Queue {
     /// The strip's rows (`selectQueueRows`): the queued prompts, less those a change took out,
     /// with edits in flight showing their words, pending, and a reorder's rows where they were
     /// dropped.
+    #[inline]
     pub fn rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
+        self.rows_dyn(items, &label)
+    }
+
+    #[inline(never)]
+    fn rows_dyn(&self, items: &[&InboxItem], label: &dyn Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let operations: Vec<&Operation> = self.operations().collect();
         let has_active = self.active().is_some();
         let requeueing = self.requeueing();
@@ -224,7 +230,13 @@ impl Queue {
 
     /// The server's queued rows filtered only by `gone` (`queuedPromptRows(items, [], gone)`),
     /// used when activating a queued `First` operation against freshly synced server rows.
+    #[inline]
     pub fn base_rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
+        self.base_rows_dyn(items, &label)
+    }
+
+    #[inline(never)]
+    fn base_rows_dyn(&self, items: &[&InboxItem], label: &dyn Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let requeueing = self.requeueing();
         items
             .iter()

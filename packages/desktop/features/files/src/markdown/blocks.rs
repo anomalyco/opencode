@@ -175,24 +175,84 @@ fn list_can_interrupt_para(rest: &str) -> bool {
     matches!(tail.first(), Some(b' ' | b'\t')) && tail.iter().any(|&b| b != b' ' && b != b'\t')
 }
 
-fn is_table_delimiter(rest: &str) -> bool {
-    if !rest.contains('-') || !rest.contains('|') {
-        return false;
+/// Matches `rune-markdown/src/blocks/table.rs`'s `MAX_TABLE_COLUMNS`, single-backslash pipe
+/// escape rule, and `parse_delimiter_row` / `split_table_row_counted` column counts (`1..=1024`).
+const MAX_TABLE_COLUMNS: usize = 1024;
+
+fn count_table_cols(rest: &str, require_pipe: bool, delimiter_only: bool) -> Option<u16> {
+    let bytes = rest.as_bytes();
+    if require_pipe
+        && !bytes
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b == b'|' && (i == 0 || bytes[i - 1] != b'\\'))
+    {
+        return None;
     }
-    let trimmed = rest.trim_matches(|c: char| c == ' ' || c == '\t');
-    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    let mut cols = 0usize;
-    for cell in inner.split('|') {
-        let c = cell.trim_matches(|ch: char| ch == ' ' || ch == '\t');
-        let c = c.strip_prefix(':').unwrap_or(c);
-        let c = c.strip_suffix(':').unwrap_or(c);
-        if c.is_empty() || !c.bytes().all(|b| b == b'-') {
+    if delimiter_only && (!bytes.contains(&b'|') || !bytes.contains(&b'-')) {
+        return None;
+    }
+    let trim = |mut a: usize, mut b: usize| {
+        while a < b && matches!(bytes[a], b' ' | b'\t') {
+            a += 1;
+        }
+        while b > a && matches!(bytes[b - 1], b' ' | b'\t') {
+            b -= 1;
+        }
+        (a, b)
+    };
+    let (mut s, mut e) = trim(0, bytes.len());
+    if s < e && bytes[s] == b'|' {
+        s += 1;
+    }
+    if e > s && bytes[e - 1] == b'|' && !(e - 1 > s && bytes[e - 2] == b'\\') {
+        e -= 1;
+    }
+    let is_delim_cell = |a: usize, b: usize| {
+        let (cs, ce) = trim(a, b);
+        if cs >= ce {
             return false;
         }
-        cols += 1;
+        let sl = &bytes[cs..ce];
+        let left = usize::from(sl[0] == b':');
+        let right = usize::from(sl.len() > 1 && sl[sl.len() - 1] == b':');
+        left < sl.len() - right && sl[left..sl.len() - right].iter().all(|&b| b == b'-')
+    };
+    let mut cols = 1usize;
+    let mut cell_start = s;
+    for i in s..e {
+        if bytes[i] == b'|' {
+            if i > s && bytes[i - 1] == b'\\' {
+                if delimiter_only {
+                    return None;
+                }
+                continue;
+            }
+            if cols >= MAX_TABLE_COLUMNS || (delimiter_only && !is_delim_cell(cell_start, i)) {
+                return None;
+            }
+            cols += 1;
+            cell_start = i + 1;
+        }
     }
-    cols >= 1
+    if delimiter_only && !is_delim_cell(cell_start, e) {
+        return None;
+    }
+    u16::try_from(cols).ok()
+}
+
+fn starts_table(src: &str, lines: &[LineMeta], i: usize, require_pipe: bool) -> bool {
+    if lines[i].indent >= 4
+        || i + 1 >= lines.len()
+        || lines[i + 1].is_blank()
+        || lines[i + 1].indent >= 4
+    {
+        return false;
+    }
+    let header = &src[lines[i].first_non_ws..lines[i].trimmed_end];
+    let delim = &src[lines[i + 1].first_non_ws..lines[i + 1].trimmed_end];
+    count_table_cols(delim, false, true)
+        .is_some_and(|cols| count_table_cols(header, require_pipe, false) == Some(cols))
 }
 
 pub(super) fn candidate_spans(src: &str, lines: &[LineMeta]) -> Vec<Range<usize>> {
@@ -278,12 +338,7 @@ pub(super) fn candidate_spans(src: &str, lines: &[LineMeta]) -> Vec<Range<usize>
             continue;
         }
 
-        if rest.contains('|')
-            && i + 1 < lines.len()
-            && !lines[i + 1].is_blank()
-            && lines[i + 1].indent < 4
-            && is_table_delimiter(&src[lines[i + 1].first_non_ws..lines[i + 1].trimmed_end])
-        {
+        if starts_table(src, lines, i, false) {
             i += 2;
             while i < lines.len() && !lines[i].is_blank() {
                 let l = &lines[i];
@@ -311,11 +366,15 @@ pub(super) fn candidate_spans(src: &str, lines: &[LineMeta]) -> Vec<Range<usize>
                     i += 1;
                     break;
                 }
+                // Do not split before a non-interrupting list marker (e.g. `2. a | b`, `01. a | b`,
+                // or empty `1.`/`-`): parsed standalone at line 334 and in `index.rs:463`, it would
+                // become a list instead of a paragraph-interrupting table header.
                 if is_atx_heading(r)
                     || fence_open(r).is_some()
                     || r.starts_with('>')
                     || is_thematic_break(r)
                     || list_can_interrupt_para(r)
+                    || (list_marker(r, l.indent).is_none() && starts_table(src, lines, i, true))
                 {
                     break;
                 }

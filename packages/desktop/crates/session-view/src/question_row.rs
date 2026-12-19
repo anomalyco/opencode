@@ -5,6 +5,7 @@
 //! another way, the error. While the dock asks, nothing: the dock is the question.
 
 use opencode_kit::model::{ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, col, row, text};
 use serde_json::Value;
 
@@ -117,8 +118,7 @@ fn answered<S: TimelineHost>(s: &S, p: &Pal, key: &str, payload: &ToolPayload) -
     let mut c = col().key(key.to_owned()).w_full().child(trigger);
     if let (true, Some(answers)) = (open || shutting, answers) {
         let items = questions.iter().zip(answers).enumerate().map(|(i, (q, a))| {
-            col()
-                .key(format!("qa-{i}"))
+            with_u64_key("qa-", i as u64, |k| col().key(k))
                 .w_full()
                 .gap(2.0)
                 .child(readable(p, text(q.clone()).key("q").dir(rune::Direction::Auto).font(UI.lh(20.0)).color(p.muted).wrap().w_full()))

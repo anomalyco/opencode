@@ -66,6 +66,10 @@ fn dismiss_more<H: NarrowHost + 'static>(s: &mut H, tx: &mut Tx) {
     dismiss_more_dyn(s, tx);
 }
 
+fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, _: f32) -> El {
+    crate::session::more(s, p)
+}
+
 /// Both drawers, over the whole window (`Drawer.Portal`), while the window is narrow.
 pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     if !crate::narrow(s) {
@@ -79,14 +83,14 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
         (
             crate::tabs::SHEET,
             tabs_presence,
-            crate::tabs::drawer::<H> as fn(&H, &Pal) -> El,
+            crate::tabs::drawer_for_height::<H> as fn(&H, &Pal, f32) -> El,
             dismiss_tabs::<H> as fn(&mut H, &mut Tx),
             dismiss_tabs_dyn as fn(&mut dyn NarrowHost, &mut Tx),
         ),
         (
             crate::session::MORE_SHEET,
             more_presence,
-            crate::session::more::<H> as fn(&H, &Pal) -> El,
+            more_for_height::<H> as fn(&H, &Pal, f32) -> El,
             dismiss_more::<H> as fn(&mut H, &mut Tx),
             dismiss_more_dyn as fn(&mut dyn NarrowHost, &mut Tx),
         ),
@@ -107,7 +111,7 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
                 drag_sheet(s, key, d, travel, dismiss_dyn, tx);
             });
         }
-        out.extend(opencode_ui::sheet::draggable_sheet(p, key, leaving, travel, win_h, content(s, p), dismiss_h, dy, handle));
+        out.extend(opencode_ui::sheet::draggable_sheet(p, key, leaving, travel, win_h, content(s, p, win_h), dismiss_h, dy, handle));
     }
     out
 }

@@ -1,7 +1,11 @@
+use std::collections::HashSet;
+
 use opencode_kit::model::SessionInfo;
 use opencode_search::SearchArena;
+use opencode_search::case_fold::LowerQuery;
+use rustc_hash::FxHashMap;
 
-use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, contains_fold, project_label};
+use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, project_label};
 use crate::search_index::{self, Scope};
 use crate::{SwitcherHost, SwitcherMode, is_automation, title_of};
 
@@ -32,15 +36,44 @@ pub fn parse_session_id(text: &str) -> Option<&str> {
     None
 }
 
+/// Per-id entries from `Switcher::loaded` keeping only the strictly increasing `updated`
+/// prefix-maxima in original slice order. Any later duplicate with `updated <= prev.updated`
+/// can never win `sw.loaded.iter().find(|x| x.id == s.id && x.updated >= s.updated)`, so
+/// `partition_point` reproduces that scan exactly without allocating in the unique-id case.
+enum LoadedSlot<'a> {
+    One(&'a SessionInfo),
+    Many(Vec<&'a SessionInfo>),
+}
+
+impl<'a> LoadedSlot<'a> {
+    fn push(&mut self, s: &'a SessionInfo) {
+        match self {
+            Self::One(first) if s.updated > first.updated => {
+                let prev = *first;
+                *self = Self::Many(vec![prev, s]);
+            }
+            Self::Many(list) if list.last().is_none_or(|last| s.updated > last.updated) => list.push(s),
+            Self::One(_) | Self::Many(_) => {}
+        }
+    }
+
+    fn first_at_least(&self, updated: i64) -> Option<&'a SessionInfo> {
+        match self {
+            Self::One(first) => (first.updated >= updated).then_some(*first),
+            Self::Many(list) => list.get(list.partition_point(|x| x.updated < updated)).copied(),
+        }
+    }
+}
+
 /// The palette's sessions for `q`: the loaded roots from the shared index
 /// (`search_index`), and the sessions the server found that aren't loaded, in one
 /// order (score, then newest); a session in both shows its newer copy. `listed`: which of them,
 /// archived or not.
 pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
-    let limit = if q.trim().is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
+    let trimmed = q.trim();
+    let limit = if trimmed.is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
     let sw = host.switcher();
     let fulltext = crate::fulltext_rows_cached(host, q);
-    let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::new();
     let titles = sw.mode == SwitcherMode::All;
     let scope = match listed {
         _ if titles => Scope::CommandTitles,
@@ -48,26 +81,38 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         Listed::Archived => Scope::Palette { archived: true },
         Listed::Both => Scope::Sessions,
     };
-    for (score, updated, id) in search_index::find_sessions(host, scope, q, limit) {
-        let Some(s) = search_index::search_session(host, &id) else { continue };
-        let s = sw.loaded.iter().find(|x| x.id == s.id && x.updated >= s.updated).unwrap_or(s);
+    let cached_hits = search_index::find_sessions_cached(host, scope, q, limit);
+    let loaded_cap = if !cached_hits.is_empty() { sw.loaded.len() } else { 0 };
+    let mut loaded_by_id: FxHashMap<&str, LoadedSlot<'_>> =
+        FxHashMap::with_capacity_and_hasher(loaded_cap, Default::default());
+    if loaded_cap > 0 {
+        for s in &sw.loaded {
+            loaded_by_id.entry(s.id.as_str()).and_modify(|slot| slot.push(s)).or_insert(LoadedSlot::One(s));
+        }
+    }
+    let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::with_capacity(cached_hits.len());
+    let mut hit_ids: HashSet<&str> = HashSet::with_capacity(cached_hits.len());
+    for (score, updated, id) in cached_hits.iter() {
+        let Some(s) = search_index::search_session(host, id) else { continue };
+        let s = loaded_by_id.get(s.id.as_str()).and_then(|slot| slot.first_at_least(s.updated)).unwrap_or(s);
         // The newer copy may be listed otherwise now (unarchived from its row, or archived).
         if !titles && !listed.has(s.is_archived()) {
             continue;
         }
-        hits.push((score, updated, s));
+        hit_ids.insert(s.id.as_str());
+        hits.push((*score, *updated, s));
     }
-    let needle = q.trim().to_lowercase();
-    let exact_id = crate::parse_session_id(q);
     // Match loaded and host-known sessions by session ID (including exact archived or subagent IDs,
     // `shell/commands/palette.ts:345,412-416`, `opencode#67779`).
-    if !needle.is_empty() {
+    if !trimmed.is_empty() {
+        let query = LowerQuery::new(trimmed);
+        let exact_id = crate::parse_session_id(q);
         for s in sw.loaded.iter().chain(host.sessions().iter()) {
             let exact = exact_id == Some(s.id.as_str());
-            if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && contains_fold(&s.id, &needle))) {
+            if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && query.matches(&s.id))) {
                 continue;
             }
-            if !hits.iter().any(|(_, _, h)| h.id == s.id) {
+            if hit_ids.insert(s.id.as_str()) {
                 let score = if exact { i32::MAX } else { 0 };
                 hits.push((score, host.session_active_ms(s), s));
             }
@@ -77,10 +122,10 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let found: Vec<&SessionInfo> = sw
         .loaded
         .iter()
-        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hits.iter().any(|(_, _, h)| h.id == s.id))
+        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hit_ids.contains(s.id.as_str()))
         .collect();
     if !found.is_empty() {
-        if needle.is_empty() {
+        if trimmed.is_empty() {
             hits.extend(found.iter().filter(|s| !is_automation(&s.title)).map(|s| (0, host.session_active_ms(s), *s)));
         } else {
             let mut arena = SearchArena::default();
@@ -100,13 +145,19 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         }
         hits.truncate(limit);
         hits.sort_unstable_by(cmp);
+        // Refresh `hit_ids` to include appended `found` rows and exclude any dropped by `truncate`.
+        if !fulltext.is_empty() {
+            hit_ids.clear();
+            hit_ids.extend(hits.iter().map(|(_, _, s)| s.id.as_str()));
+        }
     }
     // Then the sessions only their messages match (full text), in its order; each row shows
     // its line of context.
     for r in fulltext.iter() {
-        if !hits.iter().any(|(_, _, s)| s.id == r.session)
+        if !hit_ids.contains(r.session.as_str())
             && let Some(s) = search_index::search_session(host, &r.session).or(r.fallback.as_ref())
         {
+            hit_ids.insert(s.id.as_str());
             hits.push((0, host.session_active_ms(s), s));
         }
     }

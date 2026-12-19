@@ -4,7 +4,7 @@
 #   1. Strict downward crate dependency layers (resolved transitively via `cargo metadata`, normal + build; zero cycles)
 #   2. Zero cross-feature crate dependencies under features/* (resolved transitively; decouple via opencode-kernel / JS plugins)
 #   2b. Core-crate downward isolation (resolved transitively; temporary exceptions in scripts/arch-check-exceptions.txt)
-#   3. Core crates (opencode-kernel, opencode-platform, opencode-runtime, opencode-search, opencode-ui) forbid unsafe_code
+#   3. Core crates (opencode-kernel, opencode-pickers, opencode-platform, opencode-runtime, opencode-search, opencode-ui) forbid unsafe_code
 #   4. apps/desktop/src/ root stays clean (<= 10 top-level .rs files; domains live in subfolders)
 #   5. struct App effective field-count ratchet (counts through shell/app_state.rs and any Tracked wrappers; ceilings only go down)
 #   6. apps/web depends directly on opencode-desktop (normal dep) and never duplicates features/* deps (resolved via `cargo metadata`)

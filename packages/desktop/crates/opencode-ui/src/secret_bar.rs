@@ -11,6 +11,7 @@ use rune_theme_opencode::icons as ic;
 use crate::focus::FocusExt;
 use crate::palette::{Pal, kit};
 use crate::popup::{self, Menu, MenuButton as _, PopupHost};
+use crate::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use crate::widgets;
 
 const NAME_INPUT: TextStyle = TextStyle::new(12.0, 530.0).mono().lh(16.0);
@@ -196,8 +197,7 @@ impl BarState {
 
 #[inline(never)]
 fn icon_btn_shell(p: &Pal, key_prefix: &str, suffix: &str, glyph: &'static rune::Icon) -> El {
-    row()
-        .key(format!("{key_prefix}-{suffix}"))
+    with_stack_key_parts(&[key_prefix, "-", suffix], |k| row().key(k))
         .role("button")
         .size(24.0, 24.0)
         .center()
@@ -243,8 +243,7 @@ fn scope_btn_shell(
         t!("settings.secrets.scope.globalDescription")
     };
     let disabled = rotate || bar.busy;
-    let b = row()
-        .key(format!("{key_prefix}-scope"))
+    let b = with_prefixed_key(key_prefix, "-scope", |k| row().key(k))
         .role("button")
         .label(label.to_owned())
         .help(tip.to_owned())
@@ -314,19 +313,14 @@ fn finish_bar(p: &Pal, key_prefix: &str, bar: &BarState, submit_live: bool, part
     } else {
         p.border
     };
-    let name_el = parts
-        .name_el
-        .key(format!("{key_prefix}-name"))
+    let name_el = with_prefixed_key(key_prefix, "-name", |k| parts.name_el.key(k))
         .shrink()
         .min_w(110.0);
-    let value_el = parts
-        .value_el
-        .key(format!("{key_prefix}-value"))
+    let value_el = with_prefixed_key(key_prefix, "-value", |k| parts.value_el.key(k))
         .grow(1.0)
         .shrink()
         .min_w(0.0);
-    let value_wrap = row()
-        .key(format!("{key_prefix}-value-wrap"))
+    let value_wrap = with_prefixed_key(key_prefix, "-value-wrap", |k| row().key(k))
         .grow(1.0)
         .shrink()
         .min_w(100.0)
@@ -335,12 +329,11 @@ fn finish_bar(p: &Pal, key_prefix: &str, bar: &BarState, submit_live: bool, part
         .child(value_el)
         .child(parts.eye);
     let submit_btn = widgets::not_allowed(
-        parts.submit_btn.key(format!("{key_prefix}-submit")),
+        with_prefixed_key(key_prefix, "-submit", |k| parts.submit_btn.key(k)),
         !submit_live,
     );
     let divider = el().w(1.0).h(16.0).fill(p.border);
-    let bar_row = row()
-        .key(format!("{key_prefix}-row"))
+    let bar_row = with_prefixed_key(key_prefix, "-row", |k| row().key(k))
         .w_full()
         .min_h(36.0)
         .pl(10.0)
@@ -360,15 +353,13 @@ fn finish_bar(p: &Pal, key_prefix: &str, bar: &BarState, submit_live: bool, part
         .child(submit_btn)
         .child(parts.close_btn);
 
-    let mut out = col()
-        .key(format!("{key_prefix}-bar"))
+    let mut out = with_prefixed_key(key_prefix, "-bar", |k| col().key(k))
         .w_full()
         .gap(6.0)
         .child(bar_row);
     if let Some(msg) = &bar.error {
         out = out.child(
-            text(msg.clone())
-                .key(format!("{key_prefix}-error"))
+            with_prefixed_key(key_prefix, "-error", |k| text(msg.clone()).key(k))
                 .role("alert")
                 .font(ERROR_TEXT)
                 .color(p.danger)
@@ -455,7 +446,13 @@ pub fn view<H: PopupHost + 'static>(
     if !bar.revealed {
         value_input = value_input.secure();
     }
-    let value_el = value_input.build(&k);
+    if let Some(msg) = &bar.error {
+        value_input = value_input.description(msg.as_str());
+    }
+    let mut value_el = value_input.build(&k);
+    if has_error {
+        value_el = value_el.described_by(format!("{key_prefix}-error"));
+    }
 
     let eye = eye_btn_shell(p, key_prefix, bar.revealed).on_press(move |s: &mut H, tx: &mut Tx| {
         tx.instant();

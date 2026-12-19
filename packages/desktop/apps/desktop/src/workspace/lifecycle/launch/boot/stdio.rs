@@ -69,10 +69,12 @@ macro_rules! print {
     };
 }
 
-/// Windows: clears inherited stdout/stderr handles to `NULL` on updater/relaunch handoffs so an
-/// inherited pipe that breaks when the parent exits never panics any crate, and on interactive
-/// launches validates stdout/stderr handles (clearing invalid or unwritable ones to `NULL` so
-/// Rust `std` treats writes as `is_ebadf`) before optionally attaching to a parent console.
+/// Windows: clears inherited standard handles to `NULL` on updater/relaunch handoffs so an
+/// inherited pipe that breaks when the parent exits never lingers or panics, and on interactive
+/// launches validates stdin/stdout/stderr (clearing invalid or unwritable ones to `NULL` so Rust
+/// `std` treats writes as `is_ebadf`) before attaching to a parent console when either output
+/// stream is `NULL` (restoring any caller-supplied redirected handles overwritten by
+/// `AttachConsole`).
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 pub fn sanitize_and_attach_console() {
@@ -84,7 +86,7 @@ pub fn sanitize_and_attach_console() {
     };
     use windows_sys::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE,
-        STD_OUTPUT_HANDLE, SetStdHandle, WriteConsoleW,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle, WriteConsoleW,
     };
 
     fn zero_byte_write_ok(handle: HANDLE) -> bool {
@@ -149,19 +151,35 @@ pub fn sanitize_and_attach_console() {
         }
     }
 
-    fn sanitize_std_handles() {
-        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            // SAFETY: reads this process's own standard handle table.
-            let handle = unsafe { GetStdHandle(which) };
-            if handle.is_null() {
-                continue;
-            }
-            if handle == INVALID_HANDLE_VALUE || !handle_is_usable(handle) {
-                // SAFETY: replaces an invalid or unwritable standard handle with NULL so Rust
-                // `std` treats writes across every crate as `is_ebadf` rather than panicking.
-                unsafe { SetStdHandle(which, std::ptr::null_mut()) };
-            }
+    fn input_handle_is_valid(handle: HANDLE) -> bool {
+        // SAFETY: clears thread-local last error so `FILE_TYPE_UNKNOWN` with `NO_ERROR` is
+        // distinguished from an invalid handle without probing writes on an input stream.
+        let kind = unsafe {
+            SetLastError(NO_ERROR);
+            GetFileType(handle)
+        };
+        // SAFETY: reads the error code set by `GetFileType` on this thread.
+        kind != FILE_TYPE_UNKNOWN || unsafe { GetLastError() == NO_ERROR }
+    }
+
+    fn sanitize_slot(which: u32) -> HANDLE {
+        // SAFETY: reads this process's own standard handle table.
+        let handle = unsafe { GetStdHandle(which) };
+        if handle.is_null() {
+            return handle;
         }
+        let ok = if which == STD_INPUT_HANDLE {
+            handle != INVALID_HANDLE_VALUE && input_handle_is_valid(handle)
+        } else {
+            handle != INVALID_HANDLE_VALUE && handle_is_usable(handle)
+        };
+        if !ok {
+            // SAFETY: replaces an invalid or unwritable standard handle with NULL so Rust
+            // `std` treats writes across every crate as `is_ebadf` rather than panicking.
+            unsafe { SetStdHandle(which, std::ptr::null_mut()) };
+            return std::ptr::null_mut();
+        }
+        handle
     }
 
     let relaunched = [
@@ -176,23 +194,32 @@ pub fn sanitize_and_attach_console() {
     .into_iter()
     .any(|name| std::env::var_os(name).is_some());
     if relaunched {
-        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-            // SAFETY: unconditionally detaches inherited stdout/stderr on updater and relaunch
-            // handoffs so a parent pipe that closes later never triggers a stdio panic.
+        for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: unconditionally detaches inherited stdin/stdout/stderr on updater and
+            // relaunch handoffs so a parent pipe that closes later never lingers or panics.
             unsafe { SetStdHandle(which, std::ptr::null_mut()) };
         }
         return;
     }
 
-    sanitize_std_handles();
+    let prev = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| (which, sanitize_slot(which)));
+    let need_console = prev[1].1.is_null() || prev[2].1.is_null();
 
-    // SAFETY: checks whether stderr is null and attaches to a parent terminal console if present;
-    // fails harmlessly when launched without a parent console.
-    let attached = unsafe {
-        GetStdHandle(STD_ERROR_HANDLE).is_null() && AttachConsole(ATTACH_PARENT_PROCESS) != 0
-    };
-    if attached {
-        sanitize_std_handles();
+    // SAFETY: attaches to a parent terminal console when either output stream is missing
+    // (`Stdio::null()` opens `\\.\NUL`, which is non-null and stays detached); fails harmlessly
+    // when launched without a parent console.
+    if need_console && unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 } {
+        // `AttachConsole` overwrites all three PEB standard-handle slots on Windows; restore any
+        // caller-supplied redirected handle and validate only the newly populated console slot(s).
+        for (which, handle) in prev {
+            if !handle.is_null() {
+                // SAFETY: `handle` was a valid, caller-supplied handle in this process before
+                // `AttachConsole`; restoring it avoids clobbering redirected stdin/stdout/stderr.
+                unsafe { SetStdHandle(which, handle) };
+            } else {
+                sanitize_slot(which);
+            }
+        }
     }
 }
 

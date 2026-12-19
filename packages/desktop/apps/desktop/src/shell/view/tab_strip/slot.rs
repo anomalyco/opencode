@@ -14,6 +14,7 @@ use super::{DRAFT_PENCIL, StripCtx, TabMeta, active_flight};
 use crate::App;
 use crate::palette::Pal;
 use crate::session_menu::Target;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use super::super::{GLIDE, UI_MED, sidebar};
 
 /// Break elements standing between tabs (`TabStrip::breaks`), paired with their
@@ -37,14 +38,6 @@ impl TabBreaks {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
-    }
-
-    pub(super) fn push(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        let length = length.max(0.0);
-        self.items.push(TabBreak::new(key, before, el, length));
-        if let Some(meta) = &mut self.meta {
-            meta.push((before, length.to_bits()));
-        }
     }
 
     pub(super) fn take_meta(&mut self) -> Option<Vec<(usize, u32)>> {
@@ -159,7 +152,6 @@ fn attach_tab_label(
     let marks_pad = sidebar::pins::slot_marks_pad(muted, has_draft);
     let end: f32 = marks_pad + if touch && has_status { 40.0 } else { 24.0 };
     let hidden = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
-    let wrap_key = format!("tab-lbl-{strip_key}-{id}");
     let wrap_ver = {
         let mut h = DefaultHasher::new();
         (
@@ -173,52 +165,54 @@ fn attach_tab_label(
             .hash(&mut h);
         h.finish()
     };
-    let wrap = rune::memo(wrap_key.as_str(), wrap_ver, || {
-        let overlay = if active_pill {
-            Some(p.pressed)
-        } else if marked {
-            Some(p.hover)
-        } else {
-            None
-        };
-        let mut chip = row()
-            .key("tab-label")
-            .h(20.0)
-            .max_w(max_w)
-            .pl(6.0)
-            .pr(4.0)
-            .center_y()
-            .fill(p.bg_deep)
-            .a11y_hidden();
-        chip = match overlay {
-            Some(over) => chip.child(
-                el().key("ground")
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .fill(over),
-            ),
-            None => chip.child(hidden(
-                el().key("ground-hover")
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .fill(p.hover)
-                    .group_opacity(0.0, 1.0),
-            )),
-        };
-        chip = chip.child(
-            text(label)
-                .key("tab-label-text")
-                .font(TAB_LABEL_FONT)
-                .color(p.faint)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .dir(rune::Direction::Auto),
-        );
-        row()
-            .key(wrap_key.clone())
-            .pin(None, Some(0.0), Some(end), Some(0.0))
-            .center_y()
-            .a11y_hidden()
-            .child(chip)
+    let wrap = with_stack_key_parts(&["tab-lbl-", strip_key, "-", id], |wrap_key| {
+        rune::memo(wrap_key, wrap_ver, || {
+            let overlay = if active_pill {
+                Some(p.pressed)
+            } else if marked {
+                Some(p.hover)
+            } else {
+                None
+            };
+            let mut chip = row()
+                .key("tab-label")
+                .h(20.0)
+                .max_w(max_w)
+                .pl(6.0)
+                .pr(4.0)
+                .center_y()
+                .fill(p.bg_deep)
+                .a11y_hidden();
+            chip = match overlay {
+                Some(over) => chip.child(
+                    el().key("ground")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .fill(over),
+                ),
+                None => chip.child(hidden(
+                    el().key("ground-hover")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .fill(p.hover)
+                        .group_opacity(0.0, 1.0),
+                )),
+            };
+            chip = chip.child(
+                text(label)
+                    .key("tab-label-text")
+                    .font(TAB_LABEL_FONT)
+                    .color(p.faint)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate()
+                    .dir(rune::Direction::Auto),
+            );
+            row()
+                .key(wrap_key)
+                .pin(None, Some(0.0), Some(end), Some(0.0))
+                .center_y()
+                .a11y_hidden()
+                .child(chip)
+        })
     });
     let mut slot = slot.child(wrap);
     // Idle unhovered tabs lay out their title all the way to the pill's right padding; mask the
@@ -381,6 +375,7 @@ pub(super) fn item<'a>(
     let muted = meta.muted;
     let display_mark = if muted { None } else { mark };
     let is_active = ctx.active_index == Some(index);
+    let panel_controls = is_active && !ctx.vertical && !s.settings_open() && !s.narrow();
     let prev_is_active = !ctx.vertical && index > 0 && ctx.active_index == Some(index - 1);
     let is_adjacent_to_active = !ctx.vertical
         && ctx.active_index.is_some_and(|a| index == a + 1 || a == index + 1);
@@ -405,7 +400,8 @@ pub(super) fn item<'a>(
     });
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = meta.routed;
-    let flight = active.then(|| active_flight(&uid, meta.on_shelf));
+    let flight = active.then(|| active_flight(&uid));
+    let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let has_draft = meta.has_draft && !editing;
     let slot_pal = *p;
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when non-empty
@@ -417,9 +413,41 @@ pub(super) fn item<'a>(
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
         (
-            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, has_draft, unread),
-            (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref()),
-            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
+            (
+                uid.as_str(),
+                t.server.as_str(),
+                is_active,
+                panel_controls,
+                is_adjacent_to_active,
+                prev_is_active,
+                mark,
+                display_mark,
+                muted,
+                has_draft,
+                unread,
+            ),
+            (
+                face.title.as_ref(),
+                drag_active,
+                ctx.drag_pressed,
+                marked,
+                active,
+                flight.as_deref(),
+                heard,
+            ),
+            (
+                strip_key,
+                ctx.vertical,
+                index,
+                tab_index,
+                ctx.count,
+                ctx.viewport_bits,
+                ctx.width_lock_bits,
+                ctx.nav_ids_ver,
+                ctx.order_ver,
+                prev_id,
+                slot_breaks,
+            ),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
             (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
             (switching, spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
@@ -429,12 +457,7 @@ pub(super) fn item<'a>(
             .hash(&mut h);
         h.finish()
     });
-    let av_key_opt = (!draft || (show_hints && shortcut.is_some())).then(|| format!("tab-av-{strip_key}-{uid}"));
-    let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
-    if !ctx.vertical && has_draft {
-        item = item.help_detail(opencode_i18n::t!("rune.sidebar.unsentDraft"));
-    }
-    item = if let Some(av_key) = av_key_opt {
+    let av = (!draft || (show_hints && shortcut.is_some())).then(|| {
         let av_ver = (
             ctx.pal_key,
             ctx.icons_ver,
@@ -442,24 +465,41 @@ pub(super) fn item<'a>(
             (draft, hide_avatar, draft && is_active, shortcut, show_hints),
             project_key,
             fallback_name,
+            heard,
         );
-        let av = rune::memo(av_key.as_str(), av_ver, || {
-            let built = match (draft, hide_avatar) {
-                (true, _) if show_hints => crate::icons::shortcut_badge(p, shortcut.unwrap_or(1)),
-                (true, _) => icon(&DRAFT_PENCIL, 16.0).color(if is_active { p.icon } else { p.icon_muted }),
-                // Its slot stays, empty (`[data-avatar="hidden"]`'s `visibility: hidden`, `tab-nav.css:466`),
-                // unless Mod is held on a `1..=9` tab so its shortcut keycap appears in place.
-                (false, true) if !(show_hints && shortcut.is_some()) => el().size(16.0, 16.0),
-                (false, _) => {
-                    let name = face.project.map_or_else(|| opencode_kit::path::basename(face.dir), |pr| pr.name.as_str());
-                    crate::icons::tab_badge(s, p, face.project, name, shortcut, show_hints)
+        with_stack_key_parts(&["tab-av-", strip_key, "-", uid.as_str()], |av_key| {
+            rune::memo(av_key, av_ver, || {
+                let built = match (draft, hide_avatar) {
+                    (true, _) if show_hints => crate::icons::shortcut_badge(p, shortcut.unwrap_or(1)),
+                    (true, _) => icon(&DRAFT_PENCIL, 16.0).color(if is_active { p.icon } else { p.icon_muted }),
+                    // Its slot stays, empty (`[data-avatar="hidden"]`'s `visibility: hidden`, `tab-nav.css:466`),
+                    // unless Mod is held on a `1..=9` tab so its shortcut keycap appears in place.
+                    (false, true) if !(show_hints && shortcut.is_some()) => el().size(16.0, 16.0),
+                    (false, _) => {
+                        let name = face.project.map_or_else(|| opencode_kit::path::basename(face.dir), |pr| pr.name.as_str());
+                        crate::icons::tab_badge(s, p, face.project, name, shortcut, show_hints)
+                    }
+                };
+                // While you hear one of its pages, the speaker takes the avatar's 16 pt place inside
+                // the pill, where the strip already lays the title out around it.
+                match heard {
+                    Some(id) => sidebar::pins::speaker_mark(p, id).key(av_key),
+                    None => built.key(av_key),
                 }
-            };
-            built.key(av_key.clone())
-        });
-        item.avatar(av)
-    } else {
-        item.icon(&DRAFT_PENCIL)
+            })
+        })
+    });
+    let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
+    let close_title = face.title.trim();
+    if !close_title.is_empty() {
+        item = item.close_label(format!("{} {close_title}", opencode_i18n::t!("common.closeTab")));
+    }
+    if !ctx.vertical && has_draft {
+        item = item.help_detail(opencode_i18n::t!("rune.sidebar.unsentDraft"));
+    }
+    item = match av {
+        Some(av) => item.avatar(av),
+        None => item.icon(&DRAFT_PENCIL),
     };
     if let Some(field) = editing_field {
         item = item.editor(field);
@@ -467,37 +507,40 @@ pub(super) fn item<'a>(
     let (count, vertical, hover_none) = (ctx.count, ctx.vertical, ctx.hover_none);
     item.decorate(move |slot, density| {
         if let Some(ver) = slot_ver {
-            let slot_key = format!("t-{}", nav_ids[index]);
+            let slot_nav_ids = Rc::clone(&nav_ids);
             // Pre-apply `aria_tab` attributes inside the memo so `built.root` matches the
             // trailing `rune_headless::tab_strip::aria_tab` pass in `tab::build` and preserves
             // Rune's `same_root_el` flattened-node reuse across unchanged tabs.
-            rune::memo(slot_key.as_str(), (ver, density), move || {
-                decorate_slot(
-                    slot,
-                    density,
-                    vertical,
-                    hover_none,
-                    slot_pal,
-                    mark,
-                    display_mark,
-                    muted,
-                    has_draft,
-                    marked,
-                    label_overlay,
-                    nav_ids,
-                    index,
-                    switching,
-                    flight,
-                    spring,
-                    sel_mod,
-                    sel_on,
-                    sel_key,
-                    target,
-                )
-                .position_in_set(index + 1, count)
-                .focusable(true)
-                .focus_selected(is_active)
-                .role("tab")
+            with_prefixed_key("t-", &nav_ids[index], |slot_key| {
+                rune::memo(slot_key, (ver, density), move || {
+                    decorate_slot(
+                        slot,
+                        density,
+                        vertical,
+                        hover_none,
+                        slot_pal,
+                        mark,
+                        display_mark,
+                        muted,
+                        has_draft,
+                        marked,
+                        label_overlay,
+                        slot_nav_ids,
+                        index,
+                        switching,
+                        flight,
+                        spring,
+                        sel_mod,
+                        sel_on,
+                        sel_key,
+                        target,
+                    )
+                    .position_in_set(index + 1, count)
+                    .focusable(true)
+                    .focus_selected(is_active)
+                    .role("tab")
+                    .controls(if panel_controls { "panel-body" } else { "" })
+                })
             })
         } else {
             decorate_slot(
@@ -522,6 +565,7 @@ pub(super) fn item<'a>(
                 sel_key,
                 target,
             )
+            .controls(if panel_controls { "panel-body" } else { "" })
         }
     })
 }
