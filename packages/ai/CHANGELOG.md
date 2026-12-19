@@ -57,6 +57,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 ### Fixed
 
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
+- **Node HTTP transport:** classify undici header and body timeouts as `Timeout` instead of `Network`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.

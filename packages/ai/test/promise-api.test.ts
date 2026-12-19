@@ -240,6 +240,14 @@ describe("custom providers from the Promise entry", () => {
     await expect(ai.text({ model: reset, prompt: "hi" })).rejects.toMatchObject({
       reason: { _tag: "Network", code: "ECONNRESET", operation: "request" },
     })
+    const stalled = custom(async function* () {
+      yield StreamEvent.textDelta({ id: "partial", text: "partial" })
+      const cause = Object.assign(new Error("Body Timeout Error"), { code: "UND_ERR_BODY_TIMEOUT" })
+      throw new TypeError("terminated", { cause })
+    })
+    await expect(ai.text({ model: stalled, prompt: "hi" })).rejects.toMatchObject({
+      reason: { _tag: "Timeout", operation: "read", message: "UND_ERR_BODY_TIMEOUT: Body Timeout Error" },
+    })
     // oxlint-disable-next-line require-yield
     const throwing = custom(async function* () {
       throw new Error("boom")

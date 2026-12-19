@@ -138,6 +138,9 @@ const nativeTransportFailure = (error: unknown) => {
 const transportDetail = (failure: { readonly message: string; readonly code?: string | undefined }) =>
   failure.code && !failure.message.includes(failure.code) ? `${failure.code}: ${failure.message}` : failure.message
 
+const isNativeHttpTimeout = (code: string | undefined) =>
+  code === "UND_ERR_BODY_TIMEOUT" || code === "UND_ERR_HEADERS_TIMEOUT"
+
 // What runtimes give a network failure: the system error codes of Node, undici and Bun, and undici's messages for a
 // request that couldn't be sent or a connection that ended. A thrown error tells nothing else about where it came from.
 const NETWORK_CODES = new Set([
@@ -156,7 +159,7 @@ const NETWORK_CODES = new Set([
 ])
 const NETWORK_MESSAGES = new Set(["fetch failed", "failed to fetch", "terminated", "other side closed"])
 
-/** A thrown runtime network failure, such as `ECONNRESET`, as the executor reports one: a `Network` failure. */
+/** Classify a thrown runtime transport failure when there is no HTTP response context. */
 export const networkError = (error: unknown, operation: HttpOperation) => {
   // The deepest one in the chain names the failure most precisely.
   const native = failureChain(error).findLast(
@@ -165,6 +168,10 @@ export const networkError = (error: unknown, operation: HttpOperation) => {
       NETWORK_MESSAGES.has(failure.message.trim().toLowerCase()),
   )
   if (native === undefined) return undefined
+  if (isNativeHttpTimeout(native.code))
+    return new AIError({
+      reason: new AIError.Timeout({ message: transportDetail(native), cause: error, operation }),
+    })
   return new AIError({
     reason: new AIError.Network({
       message: operation === "read" ? `${CONNECTION_LOST}: ${transportDetail(native)}` : transportDetail(native),
@@ -221,10 +228,11 @@ export const httpError = (input: {
   const detail = native && transportDetail(native)
   const message = detail ?? (input.error instanceof Error ? input.error.message : undefined)
 
-  // A runtime that names its own code for the timeout reports a connection failure.
-  if ((Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source)) && code !== undefined)
+  const nativeTimeout = isNativeHttpTimeout(code)
+  const effectTimeout = Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source)
+  if (effectTimeout && code !== undefined && !nativeTimeout)
     return transportError({ message: message ?? "HTTP transport timed out", code })
-  if (Cause.isTimeoutError(input.error) || Cause.isTimeoutError(source))
+  if (effectTimeout || nativeTimeout)
     return new AIError({
       reason: new AIError.Timeout({
         message: message ?? "HTTP transport timed out",
