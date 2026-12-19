@@ -188,6 +188,7 @@ pub fn forget(app: &mut App, id: &str) { core::forget(app, id); }
 pub fn wake_owners(app: &mut App, owns: impl Fn(&Contribs) -> bool) -> bool { core::wake_owners_with_id(app, &|_, _, c| owns(c)) }
 pub fn wake_signal(app: &mut App, signal: &str) -> bool { core::wake_signal(app, signal) }
 pub fn wake_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool { core::wake_kind(app, kind, fns) }
+pub fn want_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool { core::want_kind(app, kind, fns) }
 pub fn recorded_fn(app: &App, id: &str, kind: &str, key: &str, name: &str) -> bool { core::recorded_fn(app, id, kind, key, name) }
 pub fn wake_launchers(app: &mut App) -> bool { core::wake_launchers(app) }
 pub fn want(app: &App, id: &str) { core::want(app, id); }

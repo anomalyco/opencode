@@ -265,9 +265,7 @@ pub fn wake_signal(host: &mut dyn PluginDormancyHost, signal: &str) -> bool {
     wake_ids(host, ids)
 }
 
-/// The palette, slash list, or a menu is opening: adopts queued built-ins for `kind` and wakes
-/// dormant plugins whose rows answer one of `fns`.
-pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+fn prepare_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> (bool, Vec<String>) {
     host.run(A::DozeOwed);
     let adopted = match kind {
         "commands" => host.run_bool(BoolAction::AdoptLaterKinds(&["Command"])),
@@ -275,16 +273,35 @@ pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) ->
         _ => false,
     };
     let ids: Vec<String> = host
-        .asleep(ReadMode::Tracked)
+        .asleep(ReadMode::Untracked)
         .iter()
         .filter(|(id, a)| {
-            let bundled = host.find_plugin(id, ReadMode::Tracked).is_some_and(|i| host.plugin_slot(i, ReadMode::Tracked).tier == Tier::Bundled);
+            let bundled = is_bundled(host, id, ReadMode::Untracked);
             host.query(Q::RecordNeedsWake { id, bundled, kind, record: &a.record, fns })
         })
         .map(|(id, _)| id.clone())
         .collect();
+    (adopted, ids)
+}
+
+/// The palette, slash list, or a menu is opening: adopts queued built-ins for `kind` and wakes
+/// dormant plugins whose rows answer one of `fns`.
+pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+    let (adopted, ids) = prepare_kind(host, kind, fns);
     let woke = wake_ids(host, ids);
     adopted || woke
+}
+
+/// Like [`wake_kind`], but queues matching dormant plugins via [`want_now`] instead of starting
+/// their VMs synchronously inside the opening input handler. Queued built-ins still awaiting
+/// first-launch adoption stay synchronous so their rows do not flash empty on a fresh profile.
+pub fn want_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+    let (adopted, ids) = prepare_kind(host, kind, fns);
+    let mut queued = false;
+    for id in ids {
+        queued |= want_at(host, &id, Wait::Next);
+    }
+    adopted || queued
 }
 
 /// Whether dormant plugin `id`'s recorded contribution `key` of `kind` handed over function `name`.
@@ -313,16 +330,18 @@ pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
     adopted || woke
 }
 
-fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) {
-    if wants(host, id, to) {
-        let first = {
-            let mut w = host.asked(ReadMode::Tracked).borrow_mut();
-            let empty = w.is_empty();
-            push_once(&mut w, id, to);
-            empty
-        };
-        if first { host.note_event(ReadSideEffect::WakeWindow); }
+fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) -> bool {
+    if !wants(host, id, to) {
+        return false;
     }
+    let first = {
+        let mut w = host.asked(ReadMode::Tracked).borrow_mut();
+        let empty = w.is_empty();
+        push_once(&mut w, id, to);
+        empty
+    };
+    if first { host.note_event(ReadSideEffect::WakeWindow); }
+    true
 }
 
 pub fn want(host: &dyn PluginDormancyHost, id: &str) { want_at(host, id, Wait::Idle); }

@@ -7,8 +7,8 @@ use opencode_ui::keymap::Bind;
 use rune::{Key, KeyEvent, Phase, PointerEvent, TextEdit, Tx};
 
 use crate::{
-    Action, OVERLAY_ID, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers, shown,
-    step_list_nav, title_of,
+    Action, OVERLAY_ID, OpenFrame, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers,
+    shown, step_list_nav, title_of,
 };
 
 /// Opens the switcher in [`SwitcherMode::All`] without an explicit transaction.
@@ -66,6 +66,7 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
     let (restore_composer, restore_focus) = carried.unwrap_or(shell_origin);
     let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
+    let open_frame = host.view_runs();
     {
         let sw = host.switcher_mut();
         sw.phase = SwitcherPhase::Open { restore_composer, restore_focus: restore_focus.clone(), pointer: None };
@@ -78,10 +79,16 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
         sw.reset_searches();
         *sw.prefetched.get_mut() = None;
     }
-    let remotes = servers::open(host);
+    let (remotes, remote_seeds) = servers::open(host, open_frame);
     {
         let sw = host.switcher_mut();
         sw.remotes = remotes;
+        sw.remote_seeds = remote_seeds;
+        sw.open_frame = if mode == SwitcherMode::Commands {
+            OpenFrame::Ready
+        } else {
+            OpenFrame::Pending { view_run: open_frame, opened_at: now }
+        };
         sw.shown.step(shown::Event::Opened { now });
     }
     if !was_open {
@@ -100,11 +107,11 @@ pub fn close_with_tx(host: &mut dyn SwitcherHost, restore: bool, tx: &mut Tx) {
     close_inner(host, restore, Some(tx));
 }
 
-fn close_inner(host: &mut dyn SwitcherHost, restore: bool, tx: Option<&mut Tx>) {
+fn close_inner(host: &mut dyn SwitcherHost, restore: bool, mut tx: Option<&mut Tx>) {
     if !host.switcher().is_open() {
         return;
     }
-    let (restore_composer, restore_focus) = {
+    let (restore_composer, restore_focus, cancel_remote_wake, cancel_open_wake) = {
         let sw = host.switcher_mut();
         let SwitcherPhase::Open { restore_composer, restore_focus, .. } = std::mem::take(&mut sw.phase) else {
             return;
@@ -120,8 +127,20 @@ fn close_inner(host: &mut dyn SwitcherHost, restore: bool, tx: Option<&mut Tx>) 
         sw.reset_searches();
         sw.remotes.clear();
         sw.remotes.shrink_to_fit();
-        (restore_composer, restore_focus)
+        let cancel_remote_wake = matches!(sw.remote_seeds, servers::RemoteSeeds::RecentArmed { .. });
+        sw.remote_seeds = servers::RemoteSeeds::Ready;
+        let cancel_open_wake = matches!(sw.open_frame, OpenFrame::Pending { .. });
+        sw.open_frame = OpenFrame::Ready;
+        (restore_composer, restore_focus, cancel_remote_wake, cancel_open_wake)
     };
+    if let Some(tx) = tx.as_deref_mut() {
+        if cancel_remote_wake {
+            tx.cancel_wake(servers::REMOTE_SEEDS_WAKE_KEY);
+        }
+        if cancel_open_wake {
+            tx.cancel_wake(crate::search_index::OPEN_DEFER_WAKE_KEY);
+        }
+    }
     host.after_switcher_close(restore && restore_composer);
     host.on_overlay_closed(OVERLAY_ID);
     if restore
@@ -284,6 +303,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if let Some(mv) = move_for(ev, tx) {
+        servers::ensure_full_if_queried(host, tx);
         let rows = entries(host);
         let lit = active(host, &rows);
         if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "sw-", |e| &e.key, |e| e.group, tx) {
@@ -296,6 +316,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match ev.key {
         Key::Enter if !ev.mods.shift => {
+            servers::ensure_full_if_queried(host, tx);
             let rows = entries(host);
             if let Some(key) = active(host, &rows)
                 && let Some(entry) = rows.into_iter().find(|e| e.key == key)
