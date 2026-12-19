@@ -6,6 +6,7 @@ import { Context, Effect, Fiber, type JsonSchema, Layer, Option, PubSub, Schema,
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
+import { isDeepStrictEqual } from "node:util"
 import { extension } from "mime-types"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
@@ -17,7 +18,7 @@ import { SessionErrors } from "../session/error.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 import { ReadToolFileSystem } from "./read-filesystem.js"
-import { effectiveName, normalizedName } from "./runtime.js"
+import { effectiveName, normalizedName, stringify } from "./runtime.js"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeAppResult = Schema.decodeUnknownEffect(Mcp.AppCallResult)
@@ -134,8 +135,17 @@ export const layer = Layer.effect(
                           : text || "MCP tool returned an error"
                       return yield* new ToolFailure({ message })
                     }
-                    const content = yield* Effect.forEach(result.content, (part) => toContent(part, toolOutput))
-                    const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+                    const baseContent = yield* Effect.forEach(result.content, (part) => toContent(part, toolOutput))
+                    // Build Code Mode's fallback `output` before model-only `[Resource ...]` headers on UTF-8 text
+                    // resources, so schemaless JSON text resources still parse as objects in Code Mode.
+                    const text = result.content
+                      .flatMap((part, index) => {
+                        if (part.type === "text") return [part.text]
+                        const converted = baseContent[index]
+                        return converted?.type === "text" ? [converted.text] : []
+                      })
+                      .join("\n")
+                    const content = modelContent(baseContent, result.structured)
                     const output = () => {
                       if (result.structured !== undefined) return result.structured
                       if (text === "") return null
@@ -291,9 +301,34 @@ const appView = (tool: Mcp.Tool) => {
   }
 }
 
+function formatResourceText(text: string, uri: string | undefined, mimeType?: string): string {
+  if (uri === undefined) return text
+  const header = mimeType ? `[Resource ${uri} (${mimeType})]` : `[Resource ${uri}]`
+  return `${header}\n${text}`
+}
+
+function matchesStructured(text: string, structured: unknown, serialized: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed === serialized) return true
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false
+  return Option.match(decodeJson(trimmed), {
+    onNone: () => false,
+    onSome: (parsed) => isDeepStrictEqual(parsed, structured),
+  })
+}
+
+function modelContent(content: Tool.Content[], structured: unknown): Tool.Content[] {
+  if (content.length === 0 || structured === undefined || structured === null) return content
+  const serialized = stringify(structured)
+  if (content.some((part) => part.type === "text" && matchesStructured(part.text, structured, serialized)))
+    return content
+  return [...content, { type: "text", text: serialized }]
+}
+
 // Only media the read tool also accepts is sent inline; other types would fail request lowering on every later turn.
 const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, toolOutput: ToolOutput.Interface) {
-  if (part.type === "text") return { type: "text" as const, text: part.text }
+  if (part.type === "text")
+    return { type: "text" as const, text: formatResourceText(part.text, part.uri, part.mimeType) }
   const mime = Mime.essence(part.mimeType)
   if (ReadToolFileSystem.MEDIA_MIMES.has(mime))
     // Send the bare type: request lowering and capability checks match it exactly, so parameters would fail every turn.
@@ -301,7 +336,7 @@ const toContent = Effect.fnUntraced(function* (part: Mcp.ToolResultContent, tool
   const bytes = Buffer.from(part.data, "base64")
   const label = part.uri ?? "content"
   if (Mime.isTextual(mime))
-    return { type: "text" as const, text: `[Resource ${label} (${part.mimeType})]\n${bytes.toString("utf8")}` }
+    return { type: "text" as const, text: formatResourceText(bytes.toString("utf8"), label, part.mimeType) }
   const ext = extension(mime)
   const file = yield* toolOutput.save(bytes, ext ? `.${ext}` : "")
   return {
