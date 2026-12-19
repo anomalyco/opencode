@@ -7,9 +7,10 @@ use opencode_kit::model::{Model, ModelRef};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::actions::ops;
+use super::free::{free_row, is_free_model};
 use super::{
-    Offer, OfferFilter, PRESET_SLOTS, Payer, Preset, account_name, account_of_str, offer_of,
-    offer_query, payer_of, provider_display_name, speed_for, speed_query,
+    Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of_str, offer_of, offer_query,
+    provider_display_name, speed_for, speed_query,
 };
 use crate::{PickerHost, Pickers, search};
 
@@ -385,18 +386,6 @@ pub(super) fn by_provider<'a>(
     sort_by_provider(pk, valid, items, |m| *m)
 }
 
-/// Non-offer models matched by `"free"`: explicitly zero-priced across all tiers outside
-/// flat-rate plans, or non-paid models whose name or ID contains `"free"`.
-fn is_free_model(pk: &Pickers, model: &Model) -> bool {
-    if model.paid() {
-        return false;
-    }
-    let costs = &pk.catalog.input_costs;
-    let plan = payer_of(model.provider(), integration_of(pk, model), model.free()) == Payer::Plan;
-    (!plan && costs.get(model.key.as_ref()).is_some_and(|&c| c == 0.0))
-        || search::score("free", &[model.name.as_ref(), model.id()]).is_some_and(search::named)
-}
-
 fn offers_list<'a>(pk: &'a Pickers, valid: &[ValidPreset<'a>]) -> Vec<OfferEntry<'a>> {
     let mut out: Vec<OfferEntry<'a>> = by_provider(pk, valid, listed_models(pk))
         .into_iter()
@@ -609,6 +598,13 @@ pub(super) fn entries_inner<'a>(
                     search::score(&offer_text, &fields).map(search::named)
                 }
             };
+            let offer_row = |model: &'a Model, speed: Option<String>| {
+                if filter == OfferFilter::Free {
+                    free_row(pk, agent, &valid, model, speed)
+                } else {
+                    catalog_row(model, speed)
+                }
+            };
             let offers = offers_list(pk, &valid);
             let mut seen: FxHashSet<&'a str> = FxHashSet::default();
             let mut raw_hits: Vec<(Row<'a>, bool)> = offers
@@ -622,7 +618,7 @@ pub(super) fn entries_inner<'a>(
                     if filter == OfferFilter::Free {
                         seen.insert(e.model.key.as_ref());
                     }
-                    match_text(e.model).map(|named| (catalog_row(e.model, e.speed), named))
+                    match_text(e.model).map(|named| (offer_row(e.model, e.speed), named))
                 })
                 .collect();
             if filter == OfferFilter::Free {
@@ -635,7 +631,7 @@ pub(super) fn entries_inner<'a>(
                         continue;
                     }
                     if let Some(named) = match_text(model) {
-                        raw_hits.push((catalog_row(model, None), named));
+                        raw_hits.push((offer_row(model, None), named));
                     }
                 }
             }

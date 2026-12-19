@@ -2,6 +2,7 @@
 //! `speed.ts`, `preset-store.ts`, `preset-menu.tsx`, `opencode#69456`).
 
 pub mod actions;
+mod free;
 pub mod keys;
 pub mod list;
 mod reorder;
