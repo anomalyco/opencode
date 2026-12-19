@@ -4,12 +4,15 @@ import { Secret } from "../secret.js"
 import { isRecord } from "./record.js"
 
 /**
- * Replace lone UTF-16 surrogates in every string, key and nested value. Unchanged
+ * Replace lone UTF-16 surrogates and strip NUL bytes in every string, key and nested value. Unchanged
  * subtrees are returned by reference so requests with large histories are not copied.
  */
 export const sanitizeSurrogates = <T>(value: T): T => {
   // A generic `T` doesn't narrow on `typeof`, so each branch returns the kind it was given as `T`.
-  if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
+  if (typeof value === "string") {
+    const wellFormed = value.isWellFormed() ? value : value.toWellFormed()
+    return (wellFormed.includes("\u0000") ? wellFormed.replaceAll("\u0000", "") : wellFormed) as T
+  }
   if (Array.isArray(value)) {
     const items = value.map(sanitizeSurrogates)
     return (
