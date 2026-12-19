@@ -633,6 +633,24 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
 /// Like [`over_scroll`], taking an explicit logical `pill_count` when `pills` is wrapped inside
 /// a single cached region element that may itself be empty.
 pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, pill_count: usize, pills: Vec<El>, top: f32) -> El {
+    let (jump_lane, overlay) = controls_counted(s, p, id, pill_count, pills);
+    scroll_area(s, p, id, scroll_fade, top).child(jump_lane).children(overlay)
+}
+
+/// The `"timeline-area"` wrapper holding `scroll_fade` and the top `"older-loading"` indicator,
+/// keeping the bottom overlays separate so callers can mount [`controls_counted`] outside a
+/// cached timeline region.
+pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, top: f32) -> El {
+    col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full().child(scroll_fade)
+        .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
+            row().key("older-loading").pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
+                .center().inert().child(older_loading_pill(p, s.software_decorative_reduced()))
+        }))
+}
+
+/// Bottom-pinned `"jump-lane"` (`"activity-lane"` + `pills`) and any stacked or composer-rim
+/// `"jump-latest"` overlay (`"jump-centre"` / `"jump-dock-tab"`).
+pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: usize, pills: Vec<El>) -> (El, Option<El>) {
     let shown = s.ends().is_far_untracked(id);
     // Timeline knobs: 0.15 s in, 0.11 s out, rising 4 pt as it shows (`translate-y-1`).
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
@@ -749,36 +767,9 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let landing = room != Fit::Measuring && was_lane == LiftSlot::Unmounted;
     look.footer.sync(fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet || landing);
 
-    col()
-        .key("timeline-area")
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .w_full()
-        // Its own bottom fade, a fixed one around the scroll's (which a wider one outranks):
-        // under the timeline's last row at its end there's only padding.
-        // Rune's scroll bar, under the jump button and pills, which keep their presses where
-        // they overlap it.
-        .child(scroll_fade)
-        .child(
-            row()
-                .key("jump-lane")
-                .pin(Some(0.0), None, Some(0.0), Some(GAP))
-                .px(DOCK_SIDE)
-                .center()
-                .live_offset(look.lane_lift.smooth_with(opencode_ui::roll::SLIDE))
-                .child(activity),
-        )
-        .children(overlay)
-        // Over the timeline's top edge, not in it: a row there would move what's on screen.
-        .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
-            row()
-                .key("older-loading")
-                .pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
-                .center()
-                .inert()
-                .child(older_loading_pill(p, s.software_decorative_reduced()))
-        }))
+    let jump_lane = row().key("jump-lane").pin(Some(0.0), None, Some(0.0), Some(GAP))
+        .px(DOCK_SIDE).center().live_offset(look.lane_lift.smooth_with(opencode_ui::roll::SLIDE)).child(activity);
+    (jump_lane, overlay)
 }
 
 fn older_loading_pill(p: &Pal, sw_quiet: bool) -> El {
