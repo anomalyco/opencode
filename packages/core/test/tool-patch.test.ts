@@ -227,7 +227,7 @@ describe("PatchTool", () => {
                   },
                 },
               ])
-              expect(readsBeforeEditApproval).toBe(2)
+              expect(readsBeforeEditApproval).toBe(3)
               expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "nested/new.txt"), "utf8"))).toBe(
                 "created\n",
               )
@@ -1203,12 +1203,23 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              expect(
-                yield* executeTool(
-                  registry,
-                  call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
-                ),
-              ).toMatchObject({ status: "completed" })
+              const settled = yield* executeTool(
+                registry,
+                call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
+              )
+              expect(settled).toMatchObject({
+                status: "completed",
+                content: [{ type: "text", text: "Success. Updated the following files:\nM existing.txt" }],
+              })
+              const replaced = {
+                file: "existing.txt",
+                status: "modified",
+                additions: 1,
+                deletions: 1,
+                patch: expect.stringContaining("-sentinel\n+replacement"),
+              }
+              if (settled.status === "completed") expect(settled.metadata).toMatchObject({ files: [replaced] })
+              expect(assertions).toMatchObject([{ action: "edit", metadata: { files: [replaced] } }])
               expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
             }),
           ),
