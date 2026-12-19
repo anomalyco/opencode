@@ -74,6 +74,8 @@ impl Status {
 
 type Mutation = Arc<dyn Fn(&mut Scope) + Send + Sync>;
 type Write = Arc<dyn Fn(&mut Persisted) + Send + Sync>;
+/// A bulk close: the tabs it keeps and the ones it closes, or `None` when nothing would close.
+type Select = dyn Fn(&[Tab]) -> Option<(Vec<Tab>, Vec<Closed>)> + Send + Sync;
 
 #[derive(Default)]
 pub struct Tabs {
@@ -304,6 +306,10 @@ fn install_commands(tui: &Rc<Tui>) {
         command("session.tab.next_unread", "Next unread tab", false, Rc::new(|tui| cycle(tui, true, true))),
         command("session.tab.previous_unread", "Previous unread tab", false, Rc::new(|tui| cycle(tui, false, true))),
         command("session.tab.close", "Close tab", true, Rc::new(|tui| close(tui, None))),
+        command("session.tab.close_others", "Close other tabs", true, Rc::new(|tui| close_others(tui, None))),
+        command("session.tab.close_left", "Close tabs to the left", true, Rc::new(|tui| close_side(tui, None, false))),
+        command("session.tab.close_right", "Close tabs to the right", true, Rc::new(|tui| close_side(tui, None, true))),
+        command("session.tab.close_all", "Close all tabs", true, Rc::new(close_all)),
         command("session.tab.reopen", "Reopen closed tab", true, Rc::new(|tui| reopen(tui, None))),
     ];
     commands.extend((0..10).map(|index| {
@@ -607,6 +613,50 @@ fn remove(tui: &Tui, session: &str, navigate: bool) {
     changed(tui);
 }
 
+/// Bulk counterpart of [`remove`]: drops the tabs `select` picks in one write. Returns false when nothing closed.
+fn remove_many(tui: &Tui, select: Arc<Select>) -> bool {
+    let tabs = &tui.tabs;
+    let open = tabs.tabs(tui);
+    let Some((_, closed)) = select(&open) else { return false };
+    // Record rightmost first so reopening restores the tabs left-to-right at their original indexes.
+    let mut forgotten = Vec::new();
+    {
+        let mut stack = tabs.closed.borrow_mut();
+        for entry in closed.iter().rev() {
+            forgotten.extend(model::record_closed(&mut stack, entry.tab.clone(), entry.index));
+        }
+    }
+    for entry in forgotten.iter().filter(|entry| !open.iter().any(|tab| tab.session_id == entry.tab.session_id)) {
+        let root = SessionID::from(entry.tab.session_id.as_str());
+        let family = tui.data.read(|state| state.family(&root).to_vec());
+        family.iter().chain([&root]).for_each(|id| tui.prompt.drafts.remove(id));
+    }
+    for entry in &closed {
+        tabs.cancelled.borrow_mut().insert(entry.tab.session_id.clone());
+        let root = SessionID::from(entry.tab.session_id.as_str());
+        let family: Vec<String> = tui.data.read(|state| {
+            std::iter::once(root.0.clone()).chain(state.family(&root).iter().map(|id| id.0.clone())).collect()
+        });
+        for id in &family {
+            tabs.groups.borrow_mut().remove(id);
+            tabs.anchors.borrow_mut().remove(id);
+        }
+        tabs.pulses.borrow_mut().remove(&entry.tab.session_id);
+        tabs.recent.borrow_mut().retain(|id| !family.contains(&id.0));
+    }
+    update(tui, move |scope| {
+        if let Some((tabs, _)) = select(&scope.tabs) {
+            scope.tabs = tabs;
+        }
+    });
+    for entry in &closed {
+        tui.data.evict(&SessionID::from(entry.tab.session_id.as_str()));
+    }
+    crate::features::release::freed(&tui.app);
+    changed(tui);
+    true
+}
+
 pub fn select(tui: &Tui, session: &str) {
     if !Tabs::enabled(tui) {
         return;
@@ -668,6 +718,50 @@ pub fn close(tui: &Tui, session: Option<&str>) {
         }
     }
     remove(tui, &target, true);
+}
+
+/// `closeOthers`: every tab but the given one, else the open one; shows the kept tab when it is not open.
+pub fn close_others(tui: &Tui, session: Option<&str>) {
+    if !Tabs::enabled(tui) {
+        return;
+    }
+    let tabs = &tui.tabs;
+    let keep = match session {
+        Some(session) => Some(tui.data.read(|state| state.root(session).to_owned())),
+        None => tabs.current(tui),
+    };
+    let select = keep.clone();
+    if !remove_many(tui, Arc::new(move |tabs| model::close_except(tabs, select.as_deref()))) {
+        return;
+    }
+    if let Some(keep) = &keep
+        && tabs.current(tui).as_ref() != Some(keep)
+    {
+        tui.navigate(Route::Session { id: SessionID(keep.clone()) });
+    }
+}
+
+/// `closeAll`: every tab, then the new-session page.
+pub fn close_all(tui: &Tui) {
+    if !Tabs::enabled(tui) || !remove_many(tui, Arc::new(|tabs| model::close_except(tabs, None))) {
+        return;
+    }
+    if !matches!(*tui.route(), Route::Home) {
+        tui.navigate(Route::Home);
+    }
+}
+
+/// `closeLeft`/`closeRight`: the tabs on one side of the given tab, else of the open one.
+pub fn close_side(tui: &Tui, session: Option<&str>, forward: bool) {
+    if !Tabs::enabled(tui) {
+        return;
+    }
+    let anchor = match session {
+        Some(session) => Some(tui.data.read(|state| state.root(session).to_owned())),
+        None => tui.tabs.current(tui),
+    };
+    let Some(anchor) = anchor else { return };
+    remove_many(tui, Arc::new(move |tabs| model::close_beyond(tabs, &anchor, forward)));
 }
 
 pub fn reopen(tui: &Tui, session: Option<&str>) {

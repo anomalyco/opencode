@@ -173,6 +173,10 @@ test("preserves current navigation defaults", () => {
   expect(config.keybinds.get("session.tab.next_unread")).toMatchObject([{ key: "alt+shift+down" }])
   expect(config.keybinds.get("session.tab.previous_unread")).toMatchObject([{ key: "alt+shift+up" }])
   expect(config.keybinds.get("session.tab.reopen")).toMatchObject([{ key: "ctrl+shift+t" }])
+  expect(config.keybinds.get("session.tab.close_others")).toMatchObject([{ key: "<leader>shift+w" }])
+  expect(config.keybinds.get("session.tab.close_left")).toMatchObject([{ key: "<leader>shift+left" }])
+  expect(config.keybinds.get("session.tab.close_right")).toMatchObject([{ key: "<leader>shift+right" }])
+  expect(config.keybinds.get("session.tab.close_all")).toMatchObject([{ key: "ctrl+shift+w" }])
   expect(config.keybinds.get("session.tab.select.10")).toMatchObject([{ key: "<leader>0,ctrl+0" }])
   expect(config.keybinds.get("session.message.next")).toEqual([])
   expect(config.keybinds.get("session.message.previous")).toEqual([])
@@ -189,6 +193,10 @@ test("preserves migrated v1 keybind defaults", () => {
     ["prompt.paste", "input_paste"],
     ["prompt.queue", "prompt_queue"],
     ["session.delete", "session_delete"],
+    ["session.tab.close_others", "session_tab_close_others"],
+    ["session.tab.close_left", "session_tab_close_left"],
+    ["session.tab.close_right", "session_tab_close_right"],
+    ["session.tab.close_all", "session_tab_close_all"],
     ["session.list", "session_list"],
     ["agent.list", "agent_list"],
   ] as const
