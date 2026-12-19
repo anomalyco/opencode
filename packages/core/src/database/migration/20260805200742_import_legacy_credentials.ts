@@ -58,6 +58,16 @@ export function importLegacyCredentials(tx: Parameters<DatabaseMigration.Imperat
       if (!value) continue
       const integrationID = id.replace(/\/+$/, "")
       if (!integrationID) continue
+      // The google integration is API keys only ("Gemini API key"); a legacy OAuth entry was a
+      // Gemini CLI sign-in with no consumer here, and treating its token as an API key breaks
+      // every google/* request.
+      if (integrationID === "google" && value.type === "oauth") {
+        yield* Effect.logWarning(
+          "Skipped legacy OAuth credential for the google integration, which only offers API keys",
+          { path: filepath },
+        )
+        continue
+      }
       if (value.type === "wellknown") origins.push(integrationID)
       if (yield* tx.get(sql`SELECT id FROM credential WHERE integration_id = ${integrationID}`)) continue
 
