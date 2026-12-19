@@ -42,12 +42,38 @@ pub fn is_video(path: &str) -> bool {
     })
 }
 
+const fn first_letter_mask(groups: &[&[&str]]) -> u32 {
+    let mut mask = 0u32;
+    let mut g = 0;
+    while g < groups.len() {
+        let mut i = 0;
+        while i < groups[g].len() {
+            mask |= 1u32 << (groups[g][i].as_bytes()[0] - b'a');
+            i += 1;
+        }
+        g += 1;
+    }
+    mask
+}
+
+const VIDEO_FIRST_MASK: u32 = first_letter_mask(&[&VIDEO_EXTENSIONS]);
+
 /// Cheap reject before parsing a reply a second time for standalone movie links.
 pub fn mentions_video(source: &str) -> bool {
-    source.match_indices('.').any(|(pos, _)| {
-        let tail = &source.as_bytes()[pos + 1..];
-        VIDEO_EXTENSIONS.iter().any(|e| tail.get(..e.len()).is_some_and(|t| t.eq_ignore_ascii_case(e.as_bytes())))
-    })
+    let bytes = source.as_bytes();
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'.', &bytes[pos..]) {
+        let tail = &bytes[pos + off + 1..];
+        if let Some(&first) = tail.first()
+            && first.is_ascii_alphabetic()
+            && (VIDEO_FIRST_MASK & (1u32 << (first.to_ascii_lowercase() - b'a'))) != 0
+            && VIDEO_EXTENSIONS.iter().any(|e| tail.get(..e.len()).is_some_and(|t| t.eq_ignore_ascii_case(e.as_bytes())))
+        {
+            return true;
+        }
+        pos += off + 1;
+    }
+    false
 }
 
 /// Image, video, and audio extensions recognized in inline-code media mentions (`opencode#68464`).
@@ -58,6 +84,8 @@ pub const INLINE_AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4
 const INLINE_MEDIA_EXTENSION_GROUPS: [&[&str]; 3] =
     [&INLINE_IMAGE_EXTENSIONS, &INLINE_VIDEO_EXTENSIONS, &INLINE_AUDIO_EXTENSIONS];
 
+const INLINE_MEDIA_FIRST_MASK: u32 = first_letter_mask(&INLINE_MEDIA_EXTENSION_GROUPS);
+
 #[inline]
 fn has_inline_media_ext(tail: &[u8]) -> bool {
     let Some(&first) = tail.first() else {
@@ -67,6 +95,9 @@ fn has_inline_media_ext(tail: &[u8]) -> bool {
         return false;
     }
     let first_lower = first.to_ascii_lowercase();
+    if (INLINE_MEDIA_FIRST_MASK & (1u32 << (first_lower - b'a'))) == 0 {
+        return false;
+    }
     for group in INLINE_MEDIA_EXTENSION_GROUPS {
         for &ext in group {
             let bytes = ext.as_bytes();
@@ -85,21 +116,26 @@ fn has_inline_media_ext(tail: &[u8]) -> bool {
 /// media galleries (`opencode#68464`: image, video, and audio extensions inside backtick spans).
 pub fn mentions_inline_media(source: &str) -> bool {
     let bytes = source.as_bytes();
-    let Some(first_tick) = bytes.iter().position(|&b| b == b'`') else {
+    let Some(first_tick) = memchr::memchr(b'`', bytes) else {
         return false;
     };
-    let last_tick = bytes.iter().rposition(|&b| b == b'`').unwrap_or(first_tick);
-    if first_tick >= last_tick {
+    let Some(last_off) = memchr::memrchr(b'`', &bytes[first_tick + 1..]) else {
         return false;
+    };
+    let inner = &bytes[first_tick + 1..first_tick + 1 + last_off];
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'.', &inner[pos..]) {
+        let dot = pos + off;
+        if dot > 0
+            && inner[dot - 1] != b'`'
+            && !inner[dot - 1].is_ascii_whitespace()
+            && has_inline_media_ext(&inner[dot + 1..])
+        {
+            return true;
+        }
+        pos = dot + 1;
     }
-    let inner = &bytes[first_tick + 1..last_tick];
-    inner.iter().enumerate().any(|(pos, &b)| {
-        b == b'.'
-            && pos > 0
-            && inner[pos - 1] != b'`'
-            && !inner[pos - 1].is_ascii_whitespace()
-            && has_inline_media_ext(&inner[pos + 1..])
-    })
+    false
 }
 
 /// The folder `path` is in, without a trailing separator except on a root: `src/util`,

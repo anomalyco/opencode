@@ -50,12 +50,38 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 #[inline]
 fn has_fence_marker(s: &str) -> bool {
-    s.contains("```") || s.contains("~~~")
+    let bytes = s.as_bytes();
+    memchr::memmem::find(bytes, b"```").is_some() || memchr::memmem::find(bytes, b"~~~").is_some()
 }
 
 #[inline]
 fn has_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
-    haystack.windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
+    let Some(&first) = needle_lower.first() else {
+        return true;
+    };
+    let upper = first.to_ascii_uppercase();
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr2(first, upper, &haystack[pos..]) {
+        let i = pos + off;
+        if haystack.get(i..i + needle_lower.len()).is_some_and(|w| w.eq_ignore_ascii_case(needle_lower)) {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
+}
+
+#[inline]
+fn has_math_backslash(bytes: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr(b'\\', &bytes[pos..]) {
+        let i = pos + off;
+        if bytes.get(i + 1).is_some_and(|&b| b == b'(' || b == b'[') {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
 }
 
 #[inline]
@@ -65,60 +91,62 @@ fn may_have_mermaid_str(s: &str) -> bool {
 
 #[inline]
 fn may_have_math_str(s: &str) -> bool {
-    s.contains('$')
-        || s.contains("\\(")
-        || s.contains("\\[")
-        || (has_fence_marker(s)
-            && (has_ascii_ci(s.as_bytes(), b"math") || has_ascii_ci(s.as_bytes(), b"latex")))
+    let bytes = s.as_bytes();
+    memchr::memchr(b'$', bytes).is_some()
+        || has_math_backslash(bytes)
+        || (has_fence_marker(s) && (has_ascii_ci(bytes, b"math") || has_ascii_ci(bytes, b"latex")))
 }
 
 #[inline]
 fn may_have_video_link_str(s: &str) -> bool {
-    s.contains('[') && crate::path::mentions_video(s)
+    memchr::memchr(b'[', s.as_bytes()).is_some() && crate::path::mentions_video(s)
 }
 
 fn compute_flags(s: &str) -> u16 {
+    let bytes = s.as_bytes();
     let mut flags = 0u16;
     if s.trim().is_empty() {
         flags |= FLAG_BLANK;
     }
-    let has_fence = has_fence_marker(s);
+    let first_tick = memchr::memchr(b'`', bytes);
+    let has_fence = first_tick.is_some_and(|ft| memchr::memmem::find(&bytes[ft..], b"```").is_some())
+        || memchr::memmem::find(bytes, b"~~~").is_some();
     if has_fence {
         flags |= FLAG_HAS_FENCE;
-        if has_ascii_ci(s.as_bytes(), b"mermaid") {
+        if has_ascii_ci(bytes, b"mermaid") {
             flags |= FLAG_MAY_HAVE_MERMAID;
         }
     }
-    if s.contains('`') {
+    if let Some(ft) = first_tick {
         flags |= FLAG_HAS_TICK;
-        if crate::path::mentions_inline_media(s) {
+        if crate::path::mentions_inline_media(&s[ft..]) {
             flags |= FLAG_MAY_HAVE_INLINE_MEDIA;
         }
     }
-    if s.contains('$')
-        || s.contains("\\(")
-        || s.contains("\\[")
-        || (has_fence
-            && (has_ascii_ci(s.as_bytes(), b"math") || has_ascii_ci(s.as_bytes(), b"latex")))
+    if memchr::memchr(b'$', bytes).is_some()
+        || has_math_backslash(bytes)
+        || (has_fence && (has_ascii_ci(bytes, b"math") || has_ascii_ci(bytes, b"latex")))
     {
         flags |= FLAG_MAY_HAVE_MATH;
     }
-    if s.contains("ses_") {
+    if memchr::memmem::find(bytes, b"ses_").is_some() {
         flags |= FLAG_MAY_HAVE_SESSION_ID;
     }
-    if s.contains("![") {
-        flags |= FLAG_HAS_IMAGE;
+    if let Some(lb) = memchr::memchr(b'[', bytes) {
+        if (lb > 0 && bytes[lb - 1] == b'!') || memchr::memmem::find(&bytes[lb..], b"![").is_some() {
+            flags |= FLAG_HAS_IMAGE;
+        }
+        if crate::path::mentions_video(s) {
+            flags |= FLAG_MAY_HAVE_VIDEO_LINK;
+        }
     }
-    if s.contains("://") {
+    if memchr::memmem::find(bytes, b"://").is_some() {
         flags |= FLAG_HAS_URL;
     }
-    if s.contains("www.") {
+    if memchr::memmem::find(bytes, b"www.").is_some() {
         flags |= FLAG_HAS_WWW;
     }
-    if may_have_video_link_str(s) {
-        flags |= FLAG_MAY_HAVE_VIDEO_LINK;
-    }
-    if s.contains('|') {
+    if memchr::memchr(b'|', bytes).is_some() {
         flags |= FLAG_HAS_PIPE;
     }
     flags
