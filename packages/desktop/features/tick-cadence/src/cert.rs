@@ -16,9 +16,9 @@ use super::cadence::{
     WakeEffect,
 };
 use super::host::{TickCadenceHost, WakerTarget};
-use super::skip_flags::SKIP_BG_SERVERS_QUIESCENT;
 #[cfg(not(target_arch = "wasm32"))]
 use super::skip_flags::SKIP_BROWSER_IDLE;
+use super::skip_flags::{SKIP_BG_SERVERS_QUIESCENT, SKIP_LINE_REVEAL_QUIET, SKIP_TIMELINE_QUIET};
 use super::timeline::TimelineQuiet;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -298,22 +298,36 @@ pub fn try_certify(
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
+    let skip_mask = decision.skip_mask;
     if decision.mode == PollMode::Quiet && !matches!(timeline_quiet, TimelineQuiet::Quiet { .. }) {
-        step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
-        return;
+        // Never synthesize `SKIP_TIMELINE_QUIET` while `TimelineQuiet::Active`: require both
+        // original bits in `decision.skip_mask` plus a strictly-future armed `line_reveal` wake
+        // (rejecting settled `None`, non-finite, or `due <= now` states).
+        let has_armed_line_reveal = matches!(timeline_quiet, TimelineQuiet::Active { .. })
+            && (decision.skip_mask & SKIP_LINE_REVEAL_QUIET) != 0
+            && (decision.skip_mask & SKIP_TIMELINE_QUIET) != 0
+            && host
+                .capture_line_reveal_stamp(tx)
+                .1
+                .is_some_and(|due| due.is_finite() && due > now);
+        if !has_armed_line_reveal {
+            step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
+            return;
+        }
     }
     let window_end = last_full_at + QUIET_FULL_INTERVAL_SECS;
     let initial_due = window_end - 1e-4;
-    if initial_due <= now + 1e-4 {
+    if !initial_due.is_finite() || initial_due <= now + 1e-4 {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let skip_mask = decision.skip_mask;
     if !cert_queues_clean(host, tx, skip_mask, dormancy) {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let Some(mut next_due) = host.cert_host_next_due(skip_mask, now, window_end, initial_due)
+    let Some(mut next_due) = host
+        .cert_host_next_due(skip_mask, now, window_end, initial_due)
+        .filter(|&due| due.is_finite() && due > now)
     else {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
@@ -321,7 +335,7 @@ pub fn try_certify(
     if (skip_mask & SKIP_BG_SERVERS_QUIESCENT) != 0 {
         next_due = next_due.min(bg_cadence.next_due_clock());
     }
-    if next_due <= now + 1e-4 {
+    if !next_due.is_finite() || next_due <= now + 1e-4 {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
