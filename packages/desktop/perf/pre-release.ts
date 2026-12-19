@@ -614,8 +614,9 @@ export function quoteForShell(arg: string, shell: ResolvedShell): string {
     if (/^[A-Za-z0-9_./:=+%-]+$/.test(arg)) return arg
     return `'${arg.replaceAll("'", "''")}'`
   }
+  if (arg.includes('"')) throw new Error('remote cmd argument must not contain double quotes; use --remote-shell pwsh instead')
   if (/^[A-Za-z0-9_./:\\+,-]+$/.test(arg)) return arg
-  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")
+  const escaped = arg.replace(/(\\+)$/, "$1$1")
   return `"${escaped.replaceAll("%", '"^%"')}"`
 }
 
@@ -644,7 +645,7 @@ function wrapCommandWithRepo(command: string, repoDir: string | undefined, shell
   if (shell === "posix") {
     const target =
       repoDir === "~" ? "~" : repoDir.startsWith("~/") ? `~/${quoteForShell(repoDir.slice(2), "posix")}` : quoteForShell(repoDir, "posix")
-    return `cd ${target} && ${command}`
+    return `cd -- ${target} && ${command}`
   }
   if (shell === "pwsh") {
     return `Set-Location -LiteralPath ${quoteForShell(repoDir, "pwsh")}; if (-not $?) { exit 1 }; ${command}; exit $LASTEXITCODE`
@@ -856,7 +857,10 @@ export function parseStrobeStatus(
     }
   }
   if (statusJson.background_priority !== null && statusJson.background_priority !== undefined && statusJson.background_priority !== false) {
-    warnings.push(`background_priority: ${scrubText(String(statusJson.background_priority), scrub)}`)
+    const detail = isRecord(statusJson.background_priority)
+      ? JSON.stringify(statusJson.background_priority)
+      : String(statusJson.background_priority)
+    warnings.push(`background_priority: ${scrubText(detail, scrub)}`)
   }
   if (statusJson.timer_coalescing !== null && statusJson.timer_coalescing !== undefined && statusJson.timer_coalescing !== false) {
     const detail = isRecord(statusJson.timer_coalescing)
@@ -1433,12 +1437,18 @@ export function extractSeriesRows(
     let verdictKind = typeof primary?.verdict_kind === "string" ? primary.verdict_kind : ""
     let status: SeriesStatus
 
-    // Check explicit failure state before downgrading on refusal (e.g. RunIncomplete sets both).
-    if (series.state === "fail" || hasError) {
+    // Check explicit state before hasError (RunIncomplete sets fail + refusal; refused sets refused + error).
+    if (series.state === "fail") {
+      verdictKind = verdictKind || "failed"
+      status = "failed"
+    } else if (series.state === "refused") {
+      verdictKind = verdictKind || "refused"
+      status = "refused"
+    } else if (hasError) {
       verdictKind = verdictKind || "failed"
       status = "failed"
     } else if (kind === "check") {
-      if (series.state === "refused" || (series.passed === false && hasRefusal)) {
+      if (series.passed === false && hasRefusal) {
         verdictKind = verdictKind || "refused"
         status = "refused"
       } else if (series.passed === false || baseSide?.passed === false) {
@@ -1448,7 +1458,7 @@ export function extractSeriesRows(
         verdictKind = verdictKind || "pass"
         status = "pass"
       }
-    } else if (series.state === "refused" || (hasRefusal && !verdictKind)) {
+    } else if (hasRefusal && !verdictKind) {
       verdictKind = "refused"
       status = "refused"
     } else if (!verdictKind) {
@@ -1780,7 +1790,10 @@ async function runWorker(options: Options): Promise<MachineReport> {
 
       if (options.aa) {
         console.error(`[pre-release] [${label}] A/A: ${suite}`)
-        const aaEnv = targetKind === "cli" ? { OPENCODE_PERF_EXE: headPath, OPENCODE_PERF_HEAD_EXE: headPath } : undefined
+        const aaEnv =
+          targetKind === "cli"
+            ? { OPENCODE_PERF_EXE: headPath, OPENCODE_PERF_BASE_EXE: headPath, OPENCODE_PERF_HEAD_EXE: headPath }
+            : undefined
         const aa = await execCmd(buildAaArgs(strobeCmd, suite, variants.headArg, options), DESKTOP_DIR, aaEnv)
         const aaJson = parseJsonObject(aa.stdout) as StrobeResult | null
         rows.push(...extractSeriesRows(suite, "aa", aaJson, aa.exitCode, aa.stderr || aa.stdout, scrub))
