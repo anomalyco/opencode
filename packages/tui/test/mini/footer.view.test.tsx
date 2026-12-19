@@ -682,7 +682,9 @@ function child(root: BoxRenderable | RootRenderable, index: number) {
 
 function boxPath(root: BoxRenderable | RootRenderable, name: string): BoxRenderable[] | undefined {
   for (const item of root.getChildren()) {
-    if (item.constructor.name === name) return root instanceof BoxRenderable ? [root] : []
+    if (name === "TextareaRenderable" ? item instanceof TextareaRenderable : item.constructor.name === name) {
+      return root instanceof BoxRenderable ? [root] : []
+    }
     if (!(item instanceof BoxRenderable)) continue
     const path = boxPath(item, name)
     if (path) return root instanceof BoxRenderable ? [root, ...path] : path
