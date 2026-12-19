@@ -42,6 +42,12 @@ describe("docs routes", () => {
     for (const path of ["/docs.md", "/docs/index.md"]) expect(route(path)).toEqual(page("index", true))
   })
 
+  test("treat a nested page's index.md as its Markdown twin", () => {
+    expect(route("/docs/config/index.md")).toEqual(page("config", true))
+    expect(route("/docs/cli/keybinds/index.md")).toEqual(page("cli/keybinds", true))
+    expect(route("/zh/docs/config/index.md")).toEqual(page("config", true, "zh"))
+  })
+
   test("serve the API reference as a file without a twin, at its one URL", () => {
     expect(route("/docs/build/api")).toEqual(page("build/api"))
     expect(route("/docs/build/api/")).toEqual({ type: "redirect", location: "/docs/build/api", status: 307 })
