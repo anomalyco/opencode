@@ -38,6 +38,12 @@ export const remote = (
   const url = URL.parse(config.url)
   if (!url) return invalid(server, `Invalid MCP server URL: ${config.url}`)
   const oauth = config.oauth || undefined
+  // A configured client that did not resolve must not fall back to dynamic registration, which reports the
+  // authorization server as incompatible instead of naming the config value that is empty.
+  const client = oauth?.client_id?.match(/^\{env:([^}]+)\}$/)
+  if (client) return invalid(server, `MCP OAuth client_id could not be resolved from ${client[1]}`)
+  if (oauth?.client_id === "")
+    return invalid(server, "MCP OAuth client_id is empty: its {env:VAR} reference did not resolve in this process")
   // An empty value counts as unset, as an unset `{env:VAR}` substitutes one.
   const redirect = oauth?.redirect_uri ? URL.parse(oauth.redirect_uri) : undefined
   if (redirect === null) return invalid(server, `Invalid MCP OAuth redirect_uri: ${oauth?.redirect_uri}`)
