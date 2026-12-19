@@ -534,7 +534,7 @@ impl Menu {
 
     /// [`Menu::submenu_icon`] for a filesystem path that truncates parent folders while keeping
     /// the final separator + segment whole (`session-identity-header.tsx:404-407`).
-    #[inline] pub fn submenu_path(self, id: impl Into<String>, path: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu { self.push_sub_path(id.into(), path.into(), glyph, menu) }
+    #[inline] pub fn submenu_path(self, id: impl Into<String>, path: impl Into<String>, glyph: &'static Icon, menu: Menu) -> Menu { let title = path.into(); self.push_sub_path(id.into(), title, glyph, menu) }
 
     #[inline(never)]
     fn push_sub(mut self, id: String, title: String, menu: Menu, glyph: Option<Glyph>, enabled: bool, note: Option<String>) -> Menu {
