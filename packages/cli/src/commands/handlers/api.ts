@@ -27,7 +27,7 @@ export default Runtime.handler(
     const headers = new Headers(Service.headers(endpoint))
     for (const header of input.header) {
       const index = header.indexOf(":")
-      if (index < 1) return yield* Effect.fail(new Error(`Invalid header, expected name:value: ${header}`))
+      if (index < 1) return yield* Effect.fail(new Error("Invalid header, expected name:value"))
       headers.set(header.slice(0, index).trim(), header.slice(index + 1).trim())
     }
     const body = Option.getOrUndefined(input.data)
