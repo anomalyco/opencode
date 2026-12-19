@@ -81,8 +81,8 @@ fn handle_visible_rows<S: TimelineHost>(
 /// Used to gate `at_end` in `timeline_fx_stamp` so scrolling 1 px off/onto bottom on a settled,
 /// already-projected transcript invalidates zero `fade_inputs` bits.
 pub fn is_fully_projected<S: TimelineHost>(s: &S, session: &str) -> bool {
-    s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true)
-        || projection::is_fully_projected(s.transcript_source_id(), session)
+    projection::cached_fully_projected(s.transcript_source_id(), session)
+        .unwrap_or_else(|| s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true))
 }
 
 /// Logical input ranges visited by reply discovery, not Markdown parser bytes.

@@ -149,8 +149,7 @@ pub(super) struct Session {
     fork_at: Option<usize>,
     pub(super) rows: Rc<Projection>,
     heights_generation: u64,
-    /// Global [`WANTED`] stamp at which this session was last built or landed, so another session
-    /// landing does not invalidate this session's cached timeline region.
+    /// Global [`WANTED`] stamp when this session was last built or completed.
     wanted_gen: u64,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
     pub(super) fill: Fill,
@@ -344,6 +343,7 @@ fn rebuild_projection_miss_cold(
 ) -> Rc<Projection> {
     let source_id = host.source_id;
     let kept = take_session(source_id, &t.session);
+    let was_climbing = kept.as_ref().is_some_and(Session::needs_fill);
     let wanted_gen = kept.as_ref().map_or_else(|| WANTED.get(), |k| k.wanted_gen);
     let mut session = match kept {
         Some(k) if k.global.matches(&global) => update(host, t, inp, k, version, tail, change_since)
@@ -351,7 +351,7 @@ fn rebuild_projection_miss_cold(
         Some(_) => first(host, t, inp, global.into_owned(), version, tail.into_owned(), false),
         None => first(host, t, inp, global.into_owned(), version, tail.into_owned(), partial),
     };
-    session.wanted_gen = wanted_gen;
+    session.wanted_gen = if was_climbing && !session.needs_fill() { bump_wanted() } else { wanted_gen };
     let rows = session.rows.clone();
     super::lru::ensure_rest_hook();
     SESSIONS.with_borrow_mut(|m| insert_session(m, OwnedSessionKey(source_id, t.session.clone()), session));
@@ -751,11 +751,11 @@ pub fn wanted_for(source_id: u64, session: Option<&str>) -> u64 {
 #[inline]
 pub fn is_climbing() -> bool { CLIMBING_COUNT.get() > 0 }
 
-/// True when `session`'s cached projection is present with no partial older spans left to climb.
+/// Returns `Some(!needs_fill)` when `session` is cached, or `None` when absent.
 #[inline]
-pub(super) fn is_fully_projected(source_id: u64, session: &str) -> bool {
+pub(super) fn cached_fully_projected(source_id: u64, session: &str) -> Option<bool> {
     let lookup = (source_id, session);
-    SESSIONS.with_borrow(|m| m.get(&lookup as &dyn SessionKey).is_some_and(|k| !k.needs_fill()))
+    SESSIONS.with_borrow(|m| m.get(&lookup as &dyn SessionKey).map(|k| !k.needs_fill()))
 }
 
 fn is_climbing_at(source_id: u64, session: &str, version: Option<u64>) -> bool {
