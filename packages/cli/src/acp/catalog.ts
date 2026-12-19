@@ -5,7 +5,7 @@ import type { Model } from "@opencode/schema/model"
 import type { Provider } from "@opencode/schema/provider"
 import type { Skill } from "@opencode/schema/skill"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Cause, Deferred, Effect, Exit, Schedule, Semaphore, Stream, SubscriptionRef } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Ref, Schedule, Semaphore, Stream, SubscriptionRef } from "effect"
 import { ACPError } from "./error"
 
 export const builtinCommands = new Map([
@@ -62,7 +62,7 @@ export const make = Effect.fnUntraced(function* (client: OpenCodeClient) {
         Effect.suspend(() => {
           if (entry.loadedGeneration >= target) return Effect.void
           const generation = entry.requestedGeneration
-          return load(client, entry.cwd).pipe(
+          return load(client, entry.cwd, false).pipe(
             Effect.flatMap((next) => SubscriptionRef.set(entry.catalog, next)),
             Effect.ignore,
             Effect.andThen(
@@ -99,7 +99,7 @@ export const make = Effect.fnUntraced(function* (client: OpenCodeClient) {
     yield* Deferred.await(connected)
     return {
       cwd,
-      catalog: yield* SubscriptionRef.make<Catalog>(yield* load(client, cwd)),
+      catalog: yield* SubscriptionRef.make<Catalog>(yield* load(client, cwd, true)),
       lock: Semaphore.makeUnsafe(1),
       requestedGeneration: 0,
       loadedGeneration: 0,
@@ -135,15 +135,50 @@ export const make = Effect.fnUntraced(function* (client: OpenCodeClient) {
   } satisfies Interface
 })
 
-const poll = Schedule.spaced("25 millis").pipe(Schedule.upTo({ duration: "5 seconds" }))
+const interval = Schedule.spaced("25 millis")
+const poll = interval.pipe(Schedule.upTo({ duration: "5 seconds" }))
+
+const remaining = (deadline: number) => Math.max(0, deadline - Date.now())
+
+// Providers can register after plugin activation (Go Console fetch, slow package resolution).
+const settleProviders = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string, deadline: number) {
+  const location = { directory: cwd }
+  const state = yield* Ref.make({ providers: "", since: Date.now() })
+  const sample = Effect.gen(function* () {
+    const result = yield* client.model.list({ location })
+    const providers = [...new Set(result.data.filter((model) => model.enabled).map((model) => model.providerID))]
+      .toSorted()
+      .join("\n")
+    const previous = yield* Ref.get(state)
+    const now = Date.now()
+    const unchanged = providers !== "" && providers === previous.providers
+    if (!unchanged) yield* Ref.set(state, { providers, since: now })
+    return unchanged && now - previous.since >= 200
+  }).pipe(Effect.catchCause(() => Effect.succeed(true)))
+  yield* sample.pipe(
+    Effect.repeat({
+      until: (settled) => settled,
+      schedule: interval.pipe(Schedule.upTo({ duration: Duration.millis(remaining(deadline)) })),
+    }),
+  )
+})
 
 // A cold Location lists no plugins until activation finishes, and providers may still discover models after that.
-const load = Effect.fn("cli.acp.catalog.load")(function* (client: OpenCodeClient, cwd: string) {
+const load = Effect.fn("cli.acp.catalog.load")(function* (
+  client: OpenCodeClient,
+  cwd: string,
+  settle: boolean,
+) {
   yield* client.plugin
     .list({ location: { directory: cwd } })
     .pipe(Effect.repeat({ until: (plugins) => plugins.data.length > 0, schedule: poll }), Effect.ignore)
+  const deadline = Date.now() + 5_000
+  if (settle) yield* settleProviders(client, cwd, deadline).pipe(Effect.ignore)
   return yield* read(client, cwd).pipe(
-    Effect.retry({ while: (error) => error._tag === "ACPCatalogNotReadyError", schedule: poll }),
+    Effect.retry({
+      while: (error) => error._tag === "ACPCatalogNotReadyError",
+      schedule: interval.pipe(Schedule.upTo({ duration: Duration.millis(remaining(deadline)) })),
+    }),
   )
 })
 

@@ -127,4 +127,34 @@ describe("acp catalog and config options over the wire", () => {
     )
     expect(currentValue(selected, "model")).toBe("test/second-model")
   })
+
+  test("answers the first session after a provider registers after plugin activation (#68905)", async () => {
+    let modelReads = 0
+    await using acp = await startWire({
+      fetch: (request) => {
+        if (request.path !== "/api/model") return
+        modelReads++
+        if (modelReads !== 2) return
+        acp.server.catalog.providers.push({ id: "late", name: "Late Provider", activation: "auto", package: "" })
+        acp.server.catalog.models.push({ ...secondModel, providerID: "late", name: "Late Model" })
+      },
+    })
+    await acp.initialize()
+
+    const session = await acp.newSession()
+    const selected = await acp.request("session/set_config_option", {
+      sessionId: session.sessionId,
+      configId: "model",
+      value: "late/second-model",
+    })
+
+    expect(session.configOptions).toContainEqual(
+      expect.objectContaining({
+        id: "model",
+        options: expect.arrayContaining([{ value: "late/second-model", name: "Late Provider / Late Model" }]),
+      }),
+    )
+    expect(currentValue(selected, "model")).toBe("late/second-model")
+    expect(acp.server.requests.filter((request) => request.path === "/api/model").length).toBeGreaterThanOrEqual(2)
+  })
 })
