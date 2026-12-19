@@ -93,41 +93,58 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     );
     let composer_surfaces_ver = crate::plugin_host::composer_surfaces_version(s);
     let speech_listening = crate::speech::listening(s);
-    let session_chrome_id = session_chrome_stamp(s, id);
-    let sessions_lineage = crate::session_cost::sessions_lineage_version(s);
-    let children_stamp = displayed.map(|shown| (subagent_children_stamp(s, shown, sessions_lineage), transcript_refs_stamp(s, shown)));
-    let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
-    let shown_fx = displayed.map(|shown| timeline_fx_stamp(s, shown));
-    // Narrow untracked display stamps for `TimelineHost::{model_name, model_speed_switch, session_title}`:
-    // keeps `timeline-fade-{shown}` and per-row memos sealed against global `Tracked<PickerCatalog>`
-    // and `MENTIONS` subscriptions while updating immediately on real catalog or mention-title changes.
-    let catalog_stamp = {
-        let cat = &s.composer_ext.pickers.catalog;
-        (rune::Tracked::id(cat), rune::Tracked::version(cat))
-    };
-    let mention_found_stamp = if children_stamp.is_some_and(|(_, refs)| refs != 0) {
-        cached_mention_found_stamp(s)
-    } else {
-        0
-    };
-    let shown_extras = displayed.map(|shown| {
-        (
-            {
-                let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| { let (a, b) = (m.reply_versions)(s, shown); (a.wrapping_add(1), b.wrapping_add(1)) });
-                (rv, rmv, crate::session::media::version(s, shown))
-            },
-            session_view::TimelineHost::script_file_version(s, shown),
-            running_shells_stamp(s, shown),
-            session_view::TimelineHost::more_above(s, shown),
-            crate::plugin_host::services::timeline::highlighted_row(s, shown),
-            if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
-            s.session_executing(shown),
-            session_view::TimelineHost::full_codemode(s, shown),
-            session_view::TimelineHost::mcp_apps_enabled(s, shown),
-            session_view::TimelineHost::mcp_apps_stamp(s, shown),
-            fork_origin_stamp(s, shown),
-        )
-    });
+    let perf_spans = crate::shell::perf::active_span_handle(s);
+    let (
+        session_chrome_id,
+        children_stamp,
+        shown_stamp,
+        shown_fx,
+        catalog_stamp,
+        mention_found_stamp,
+        shown_extras,
+    ) = crate::shell::perf::spans::record_opt(
+        perf_spans.as_ref(),
+        crate::shell::perf::spans::VIEW_SESSION_STAMPS,
+        Some("view.session_stamps"),
+        || {
+            let session_chrome_id = session_chrome_stamp(s, id);
+            let sessions_lineage = crate::session_cost::sessions_lineage_version(s);
+            let children_stamp = displayed.map(|shown| (subagent_children_stamp(s, shown, sessions_lineage), transcript_refs_stamp(s, shown)));
+            let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
+            let shown_fx = displayed.map(|shown| timeline_fx_stamp(s, shown));
+            // Narrow untracked display stamps for `TimelineHost::{model_name, model_speed_switch, session_title}`:
+            // keeps `timeline-fade-{shown}` and per-row memos sealed against global `Tracked<PickerCatalog>`
+            // and `MENTIONS` subscriptions while updating immediately on real catalog or mention-title changes.
+            let catalog_stamp = {
+                let cat = &s.composer_ext.pickers.catalog;
+                (rune::Tracked::id(cat), rune::Tracked::version(cat))
+            };
+            let mention_found_stamp = if children_stamp.is_some_and(|(_, refs)| refs != 0) {
+                cached_mention_found_stamp(s)
+            } else {
+                0
+            };
+            let shown_extras = displayed.map(|shown| {
+                (
+                    {
+                        let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| { let (a, b) = (m.reply_versions)(s, shown); (a.wrapping_add(1), b.wrapping_add(1)) });
+                        (rv, rmv, crate::session::media::version(s, shown))
+                    },
+                    session_view::TimelineHost::script_file_version(s, shown),
+                    running_shells_stamp(s, shown),
+                    session_view::TimelineHost::more_above(s, shown),
+                    crate::plugin_host::services::timeline::highlighted_row(s, shown),
+                    if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
+                    s.session_executing(shown),
+                    session_view::TimelineHost::full_codemode(s, shown),
+                    session_view::TimelineHost::mcp_apps_enabled(s, shown),
+                    session_view::TimelineHost::mcp_apps_stamp(s, shown),
+                    fork_origin_stamp(s, shown),
+                )
+            });
+            (session_chrome_id, children_stamp, shown_stamp, shown_fx, catalog_stamp, mention_found_stamp, shown_extras)
+        },
+    );
     let header_target = displayed.unwrap_or(id);
     let frame_env = regions::capture_env(content_w, hover_none);
 
@@ -215,16 +232,21 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                         );
                         let lane = session_view::jump::lane(has_pills);
                         let top = if with_header { session_view::style::HEADER_H } else { 0.0 };
-                        let scroll_fade = with_prefixed_key("timeline-fade-", shown, |fade_key| {
-                            rune::region_with(fade_key, (shown, fade_inputs), || {
-                                let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
-                                let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
-                                    .on_focus_change(|s: &mut App, focused, _| {
-                                        if focused { crate::panels::blur_side_focus(s); }
-                                    });
-                                session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
-                            })
-                        });
+                        let scroll_fade = crate::shell::perf::spans::record_opt(
+                            perf_spans.as_ref(),
+                            crate::shell::perf::spans::VIEW_TIMELINE,
+                            Some("view.timeline"),
+                            || with_prefixed_key("timeline-fade-", shown, |fade_key| {
+                                rune::region_with(fade_key, (shown, fade_inputs), || {
+                                    let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
+                                    let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
+                                        .on_focus_change(|s: &mut App, focused, _| {
+                                            if focused { crate::panels::blur_side_focus(s); }
+                                        });
+                                    session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
+                                })
+                            }),
+                        );
                         // Previous and Next message read the prompt in view from where it lies (`message_nav`).
                         session_view::jump::scroll_area(s, p, shown, scroll_fade, top)
                             .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {

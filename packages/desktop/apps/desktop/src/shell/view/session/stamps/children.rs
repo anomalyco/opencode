@@ -89,6 +89,7 @@ fn activity_key<'a>(
     s: &'a App,
     shown: &str,
     tiles: bool,
+    descendants_only: bool,
 ) -> (ClockContext, SubagentChildrenKey, &'a str, &'a str) {
     let clock = subagent_clock_context_for_tiles(s, shown, tiles);
     // Replays `s.checkout.state`'s tracked read across O(1) stamp cache hits.
@@ -109,10 +110,7 @@ fn activity_key<'a>(
             s.kernel.slots.version(&crate::agent_rows::AGENT_ROWS),
         ),
         tier_gen,
-        shells: (
-            s.kernel.slots.cell_id(&crate::subagents::SHELLS),
-            s.kernel.slots.version(&crate::subagents::SHELLS),
-        ),
+        subagent_jobs: s.subagent_jobs_stamp(descendants_only.then_some(shown)),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
         tiles,
         is_fixture: matches!(Tracked::untracked(&s.source), crate::Source::Fixture),
@@ -125,7 +123,7 @@ pub(super) fn refs_activity_key<'a>(
     s: &'a App,
     shown: &str,
 ) -> (ClockContext, SubagentChildrenKey, &'a str, &'a str) {
-    activity_key(s, shown, Tracked::untracked(&s.settings).timeline_tiles())
+    activity_key(s, shown, Tracked::untracked(&s.settings).timeline_tiles(), false)
 }
 
 pub(super) fn transcript_refs_key(s: &App, activity: SubagentChildrenKey) -> TranscriptRefsKey {
@@ -253,7 +251,7 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         }
         // Keep `s.settings` tracked read on cache hits.
         let tiles = s.settings.timeline_tiles();
-        let (clock, key, scope, active) = activity_key(s, shown, tiles);
+        let (clock, key, scope, active) = activity_key(s, shown, tiles, true);
         let cur_t_ver = if entry.model_less.is_empty() {
             (0, 0)
         } else {

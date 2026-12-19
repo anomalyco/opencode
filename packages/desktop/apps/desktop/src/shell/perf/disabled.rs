@@ -173,6 +173,10 @@ pub(crate) mod spans {
     pub(crate) const POLL_PLUGINS_MEDIA_REQ: HostSpanId = HostSpanId;
     pub(crate) const POLL_PERSIST_TAIL: HostSpanId = HostSpanId;
     pub(crate) const VIEW_PLUGIN_SURFACE: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_SHELL: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_SIDEBAR: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_SESSION_STAMPS: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_TIMELINE: HostSpanId = HostSpanId;
     pub(crate) const INPUT_ON_KEY: HostSpanId = HostSpanId;
     pub(crate) const INPUT_ACTION: HostSpanId = HostSpanId;
 

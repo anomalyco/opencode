@@ -446,6 +446,40 @@ impl App {
             .into_iter().flat_map(JobTracker::running)
     }
 
+    /// Order-independent stamp of running `JobKind::Subagent` child session IDs on the active
+    /// server, optionally scoped to descendants of `ancestor` (`0` in O(1) when none run).
+    /// Avoids bumping on shell output, timers, activity-panel state, or unrelated tabs' jobs.
+    pub(crate) fn subagent_jobs_stamp(&self, ancestor: Option<&str>) -> u64 {
+        let Some(tracker) = self.job_tracker_on(self.checkout.active_untracked()) else {
+            return 0;
+        };
+        if tracker.is_empty() {
+            return 0;
+        }
+        use std::hash::{Hash, Hasher};
+        let (mut sum, mut any) = (0u64, false);
+        for job in tracker.running() {
+            let opencode_kit::model::JobKind::Subagent { child_session_id, .. } = &job.kind else {
+                continue;
+            };
+            if child_session_id.is_empty() {
+                continue;
+            }
+            if let Some(root) = ancestor
+                && (child_session_id.as_str() == root
+                    || (!self.descends(child_session_id, root)
+                        && !self.descends(&job.session_id, root)))
+            {
+                continue;
+            }
+            let mut h = rustc_hash::FxHasher::default();
+            child_session_id.hash(&mut h);
+            sum = sum.wrapping_add(h.finish());
+            any = true;
+        }
+        if any { sum.max(1) } else { 0 }
+    }
+
     /// Whether `id` is `ancestor` or a session below it.
     pub fn descends(&self, id: &str, ancestor: &str) -> bool {
         descends(self, id, ancestor)
