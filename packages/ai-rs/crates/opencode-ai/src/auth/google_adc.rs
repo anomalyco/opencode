@@ -20,10 +20,11 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::RwLock;
 
+use crate::error::TransportOperation;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::provider::AuthResolver;
 use crate::secret::Secret;
-use crate::transport::{BoxFuture, HttpRequest, Transport};
+use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, map_transport_error};
 
 pub const CLOUD_PLATFORM_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -324,11 +325,11 @@ impl GoogleAdcAuth {
         };
         let fetched = match fetch_token(&creds, transport.as_ref()).await {
             Ok(tok) => tok,
-            Err(detail) => {
+            Err(err) => {
                 // Drop cached credentials on failure so the next request retries cleanly.
                 guard.credentials = None;
                 guard.token = None;
-                return Err(adc_error(detail));
+                return Err(err);
             }
         };
         let secret = fetched.access_token.clone();
@@ -438,10 +439,18 @@ struct TokenResponse {
     expires_in: Option<u64>,
 }
 
-async fn fetch_token(
-    creds: &AdcCredentials,
-    transport: &dyn Transport,
-) -> std::result::Result<CachedToken, String> {
+async fn fetch_token(creds: &AdcCredentials, transport: &dyn Transport) -> Result<CachedToken> {
+    let request = token_request(creds).map_err(adc_error)?;
+    let url = request.url.clone();
+    // A connection or DNS failure reaching the token endpoint is retryable, not a credential problem.
+    let response = transport
+        .send(request)
+        .await
+        .map_err(|err| map_transport_error(err, TransportOperation::Request, &url))?;
+    read_token(response).await.map_err(adc_error)
+}
+
+fn token_request(creds: &AdcCredentials) -> std::result::Result<HttpRequest, String> {
     let request = match creds {
         AdcCredentials::AuthorizedUser {
             client_id,
@@ -488,11 +497,10 @@ async fn fetch_token(
             req
         }
     };
+    Ok(request)
+}
 
-    let response = transport
-        .send(request)
-        .await
-        .map_err(|err| format!("Token request failed: {err}"))?;
+async fn read_token(response: HttpResponse) -> std::result::Result<CachedToken, String> {
     let status = response.status;
     let text = response
         .text()
@@ -716,6 +724,45 @@ mod tests {
         assert_eq!(t2.expose(), "oauth-tok-1");
         assert_eq!(token_transport.hits.load(Ordering::SeqCst), 1);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn reports_unreachable_token_endpoint_as_retryable_network_error() {
+        struct UnreachableTransport;
+        impl Transport for UnreachableTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async { Err(TransportError::new("dns error: oauth2.googleapis.com")) })
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("vertex-adc-token-unreach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("application_default_credentials.json"),
+            r#"{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok"}"#,
+        )
+        .unwrap();
+        let mut env_map = BTreeMap::new();
+        env_map.insert("HOME".into(), dir.to_string_lossy().into_owned());
+        env_map.insert("CLOUDSDK_CONFIG".into(), dir.to_string_lossy().into_owned());
+        env_map.insert("METADATA_SERVER_DETECTION".into(), "none".into());
+        let adc = GoogleAdcAuth::with_env_and_transport(
+            map_env_reader(env_map),
+            Arc::new(UnreachableTransport),
+        );
+        let err = adc.access_token().await.unwrap_err();
+        assert!(
+            matches!(err.reason(), AiErrorReason::Network { .. }),
+            "got {:?}",
+            err.reason()
+        );
+        assert!(err.is_retryable());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

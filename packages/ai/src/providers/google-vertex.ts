@@ -23,6 +23,7 @@ import { GoogleADC } from "../protocols/utils/google-adc.js"
 import { Provider } from "../provider.js"
 import { Secret, type ApiKeyInput } from "../secret.js"
 import { Auth } from "../route/auth.js"
+import { networkError } from "../route/executor-service.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { AIError, ProviderID, type LLMRequest } from "../schema/index.js"
@@ -105,7 +106,9 @@ const adc = (project: Lazy<string | undefined>) => {
             if (!token.token) throw new Error("Google ADC returned an empty access token")
             return token.token
           },
-          catch: (cause) => adcError(cause instanceof Error ? cause.message : String(cause), cause),
+          // A connection or DNS failure reaching the token endpoint is retryable, not a credential problem.
+          catch: (cause) =>
+            networkError(cause, "request") ?? adcError(cause instanceof Error ? cause.message : String(cause), cause),
         }),
       ),
       Effect.map((token) => Headers.set(input.headers, "authorization", `Bearer ${token}`)),

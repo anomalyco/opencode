@@ -56,6 +56,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Google Vertex:** a connection or DNS failure while refreshing an Application Default Credentials token is now a retryable `Network` error instead of `Authentication`. Bun's `ETIMEOUT` DNS timeout also counts as a network failure.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
