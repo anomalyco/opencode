@@ -366,12 +366,18 @@ describe("SubagentTool", () => {
     ),
   )
 
-  it.live("refuses subagents beyond the configured depth", () =>
+  it.live("enforces the configured depth through an unrelated experimental override", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           yield* Effect.promise(() =>
             Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { subagent_depth: 1 } })),
+          )
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(dir.path, ".opencode", "opencode.jsonc"),
+              JSON.stringify({ experimental: { todo: false } }),
+            ),
           )
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           const sessions = yield* Session.Service
