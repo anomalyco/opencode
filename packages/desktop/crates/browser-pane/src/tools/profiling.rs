@@ -11,47 +11,6 @@ use super::truncate_chars;
 const MAX_NAME: usize = 2_048;
 const MAX_TEXT: usize = 100_000;
 
-/// `name.to_lowercase().contains(needle_lower)` for an already-lowercased `needle_lower`, without
-/// heap allocation except for two narrow fallbacks (matching `snapshot/format.rs`): a `> 32 B`
-/// needle in a `> 128 B` haystack (linear Two-Way `str::contains`), or a non-ASCII needle searching
-/// a haystack containing contextual `Σ`.
-fn contains_lower(name: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if needle_lower.len() > 32 && name.len() > 128 {
-        return name.to_lowercase().contains(needle_lower);
-    }
-    if needle_lower.is_ascii() {
-        // Only U+0130 (`İ` -> `i\u{0307}`) and U+212A (`K` -> `k`) lowercase from non-ASCII to ASCII.
-        if name.is_ascii() || (!needle_lower.contains('i') && !needle_lower.contains('k')) {
-            let needle = needle_lower.as_bytes();
-            return name
-                .as_bytes()
-                .windows(needle.len())
-                .any(|w| w.eq_ignore_ascii_case(needle));
-        }
-    } else if name.is_ascii() {
-        return false;
-    } else if name.contains('Σ') {
-        return name.to_lowercase().contains(needle_lower);
-    }
-    let mut needle_chars = needle_lower.chars();
-    let Some(first) = needle_chars.next() else {
-        return true;
-    };
-    let mut folded = name.chars().flat_map(char::to_lowercase);
-    while let Some(ch) = folded.next() {
-        if ch == first {
-            let mut probe = folded.clone();
-            if needle_chars.clone().all(|want| probe.next() == Some(want)) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Retains the top `keep` elements according to `cmp` in sorted order without allocating a
 /// merge-sort scratch buffer (`O(N + K log K)` when `v.len() > keep`, `O(N log N)` otherwise).
 fn top_k_unstable_by<T>(v: &mut Vec<T>, keep: usize, mut cmp: impl FnMut(&T, &T) -> Ordering) {
@@ -375,7 +334,7 @@ impl HeapSnapshot {
         for offset in (0..self.nodes.len()).step_by(self.width) {
             let name_i = self.nodes[offset + self.idx_name].max(0) as usize;
             let name = self.strings.get(name_i).map(String::as_str).unwrap_or("");
-            if contains_lower(name, &needle) {
+            if super::snapshot::format::contains_folded(name, &needle) {
                 found.push((self.nodes[offset + self.idx_size], offset));
             }
         }

@@ -308,6 +308,8 @@ pub(crate) struct ColdRow<'a> {
     pub visited: i64,
 }
 
+type ColdVisitor<'a> = dyn FnMut(&Query, &mut dyn FnMut(ColdRow<'_>)) + 'a;
+
 /// Compact in-memory search index synchronized with `history.sqlite`.
 #[derive(Default)]
 pub struct PageIndex {
@@ -473,6 +475,7 @@ impl PageIndex {
     /// Ranks up to `limit` matching pages plus the best host-prefix front page when typing a single
     /// host prefix (`search.ts::findPages`), streaming additional cold SQLite rows (not present in
     /// `self`) through the same frecency/host-prefix ranker without keeping all 50k rows in RAM.
+    #[inline]
     pub(crate) fn find_pages_with_cold<FCold, FShown, FFront>(
         &self,
         text: &str,
@@ -487,6 +490,19 @@ impl PageIndex {
         FShown: FnMut(i64) -> Option<(String, String)>,
         FFront: FnMut(&str) -> Option<(String, String)>,
     {
+        self.find_pages_with_cold_in(text, limit, now_ms, &mut visit_cold, &mut shown, &mut front)
+    }
+
+    #[inline(never)]
+    fn find_pages_with_cold_in(
+        &self,
+        text: &str,
+        limit: usize,
+        now_ms: i64,
+        visit_cold: &mut ColdVisitor<'_>,
+        shown: &mut dyn FnMut(i64) -> Option<(String, String)>,
+        front: &mut dyn FnMut(&str) -> Option<(String, String)>,
+    ) -> Vec<FoundPage> {
         if limit == 0 {
             return Vec::new();
         }
