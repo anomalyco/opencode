@@ -1267,6 +1267,58 @@ const progressCodeMode = (started: Deferred.Deferred<void>, wait: Effect.Effect<
 
 const row = (tool: string, status: string) => ({ tool, status })
 
+const stepTool: Info = {
+  name: "step",
+  description: "Step",
+  input: Schema.Struct({}),
+  output: Schema.String,
+  execute: () => Effect.succeed({ output: "ok" }),
+}
+
+const loopCalls = "for (let i = 0; i < 1001; i++) await tools.step({})"
+
+test("execute stops at the default tool-call limit with full_codemode", async () => {
+  const result = await Effect.runPromise(
+    createCodeMode(
+      new Map<string, Info>([["step", stepTool]]),
+      allowAll,
+      codeModeServices(process.cwd()),
+    ).execute({ code: loopCalls }, context),
+  )
+  expect(result.output.output).toContain("Execution exceeded its tool-call limit of 1000.")
+  expect(result.output.toolCalls).toHaveLength(1000)
+})
+
+test("execute raises the tool-call limit per call", async () => {
+  const result = await Effect.runPromise(
+    createCodeMode(
+      new Map<string, Info>([["step", stepTool]]),
+      allowAll,
+      codeModeServices(process.cwd()),
+    ).execute({ code: loopCalls, maxToolCalls: 2000 }, context),
+  )
+  expect(result.output.toolCalls).toHaveLength(1001)
+  expect(result.output.output).not.toContain("tool-call limit")
+})
+
+test("execute without full_codemode keeps no default limits", async () => {
+  const result = await Effect.runPromise(
+    createCodeMode(new Map<string, Info>([["step", stepTool]])).execute({ code: loopCalls }, context),
+  )
+  expect(result.output.toolCalls).toHaveLength(1001)
+})
+
+test("execute stops at a per-call runtime limit and keeps the timeout diagnostic", async () => {
+  const result = await Effect.runPromise(
+    createCodeMode(new Map(), allowAll, codeModeServices(process.cwd())).execute(
+      { code: "while (true) {}", maxRuntime: 100 },
+      context,
+    ),
+  )
+  expect(result.output.output).toContain("Execution timed out after 100ms.")
+  expect(result.metadata?.error).toBe(true)
+})
+
 it.effect("execute sends at most one progress update per 100 ms with the latest rows", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>()
