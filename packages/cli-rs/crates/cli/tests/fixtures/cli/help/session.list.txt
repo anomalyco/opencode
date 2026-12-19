@@ -7,6 +7,7 @@
 [1mFLAGS[0m
   [32m--max-count[0m, [32m-n[0m [2minteger[0m    Limit to N most recent sessions (default: 100)
   [32m--format[0m [2mchoice[0m            Output format (choices: table, json)
+  [32m--all[0m                      List sessions from all projects
 
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information
