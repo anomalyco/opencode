@@ -3,6 +3,7 @@ import { saveDraft, takeDraft } from "../src/component/prompt/draft-stash"
 import { emptyPrompt, type PromptFile, type PromptInfo } from "../src/prompt/history"
 import { tmpdir } from "./fixture/fixture"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { createAppFixture } from "./fixture/app"
 import { agent, model, session } from "./fixture/local"
 import { directory, json } from "./fixture/tui-client"
@@ -20,7 +21,7 @@ test("the prompt keeps pasted control characters and drops escape sequences", as
   expect(setup.renderer.currentFocusedEditor?.plainText).toBe("xa\fbc\0d")
 })
 
-async function promptApp(seed?: PromptInfo) {
+async function promptApp(seed?: PromptInfo, files: readonly string[] = []) {
   const sessionID = `ses_paste_${crypto.randomUUID()}`
   const prompted = Promise.withResolvers<any>()
   if (seed) saveDraft(sessionID, { prompt: seed, cursor: Infinity })
@@ -29,6 +30,11 @@ async function promptApp(seed?: PromptInfo) {
     fetch: async (url, request) => {
       const location = { directory }
       if (url.pathname === "/api/agent") return json({ location, data: [agent("build")] })
+      if (url.pathname === "/api/fs/find") {
+        const query = url.searchParams.get("query") ?? ""
+        const data = files.filter((file) => file.startsWith(query)).map((file) => ({ type: "file", path: file }))
+        return json({ location, data })
+      }
       if (url.pathname === "/api/model") return json({ location, data: [model("Paste Model")] })
       if (url.pathname === `/api/session/${sessionID}`) return json({ data: session(sessionID) })
       if (url.pathname.endsWith("/message") || url.pathname.endsWith("/inbox")) return json({ data: [], cursor: {} })
@@ -124,4 +130,47 @@ test.each([
   await setup.waitFor(() => text() === `see ${part.mention.text} `)
   setup.mockInput.pressEnter()
   expect((await prompted)[kind]).toEqual([part])
+})
+
+test("deleting an earlier file mention does not duplicate the surviving attachment on edits", async () => {
+  const name = "fixture-notes.md"
+  const other = "summary.md"
+  const { setup, prompted, text } = await promptApp(undefined, [name, other])
+  await using _ = setup
+
+  await setup.mockInput.typeText("see @fixture")
+  await setup.waitForFrame((frame) => frame.includes(name))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => text() === `see @${name} `)
+  await setup.mockInput.typeText("and @fixture")
+  await setup.waitForFrame((frame) => frame.includes(`@${name}`) && frame.replace(`@${name}`, "").includes(name))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => text() === `see @${name} and @${name} `)
+  await setup.mockInput.typeText("and @summ")
+  await setup.waitForFrame((frame) => frame.includes(other))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => text() === `see @${name} and @${name} and @${other} `)
+  const editor = setup.renderer.currentFocusedEditor
+  if (!editor) throw new Error("Expected the prompt composer to be focused")
+  editor.setSelection(4, 6 + name.length)
+  setup.mockInput.pressBackspace()
+  await setup.waitFor(() => text() === `see and @${name} and @${other} `)
+  setup.mockInput.pressKey("e", { ctrl: true })
+  await setup.mockInput.typeText("after editing the draft")
+  setup.mockInput.pressEnter()
+
+  const expectedText = `see and @${name} and @${other} after editing the draft`
+  const request = await prompted
+  expect(request.text).toBe(expectedText)
+  const expectedFiles = [name, other].map((file) => {
+    const text = `@${file}`
+    const start = expectedText.indexOf(text)
+    return {
+      uri: pathToFileURL(path.join(directory, file)).href,
+      name: file,
+      mention: { start, end: start + text.length, text },
+    }
+  })
+  expect(request.files).toHaveLength(expectedFiles.length)
+  expect(request.files).toEqual(expect.arrayContaining(expectedFiles))
 })
