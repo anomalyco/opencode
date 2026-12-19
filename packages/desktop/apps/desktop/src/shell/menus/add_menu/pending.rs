@@ -36,29 +36,74 @@ impl App {
         self.kernel.slots.get_mut(&ADD_MENU).pending_exec.remove(pos).map(|(_, entry)| entry)
     }
 
-    /// Re-targets the in-flight `/command` snapshot matching `(active_server, req_id, draft)`
-    /// once `Incoming::Created` promotes that draft tab to `session`, leaving any other command
-    /// queued from the same draft untouched so each restores to its own session on failure.
-    pub(crate) fn promote_pending_exec(&mut self, req_id: &str, draft: &str, session: &str) {
-        let active = crate::servers::runtime::active(self);
-        let pos = self.kernel.slots.try_untracked(&ADD_MENU).and_then(|slot| {
-            slot.pending_exec.iter().position(|(id, e)| {
-                id == req_id && e.target == draft && crate::servers::runtime::same_peer_key(&e.server, active)
+    /// Handles draft promotion on `Incoming::Created`. When `req_id` matches a queued
+    /// `PendingExec` on the active server, promotes strictly that entry's originating draft tab
+    /// (whether currently visible or parked behind another tab) and returns `true` only when that
+    /// draft was actively shown so focus is never hijacked from an unrelated tab. Otherwise keeps
+    /// the existing active-draft promotion path for non-command creates.
+    pub(crate) fn promote_created(
+        &mut self,
+        req_id: Option<&str>,
+        session: &str,
+        directory: &str,
+        tx: &mut rune::Tx,
+    ) -> bool {
+        let active = crate::servers::runtime::active(self).clone();
+        let matched = req_id.and_then(|req| {
+            self.kernel.slots.try_untracked(&ADD_MENU).and_then(|slot| {
+                slot.pending_exec
+                    .iter()
+                    .position(|(id, e)| id == req && crate::servers::runtime::same_peer_key(&e.server, &active))
+                    .map(|pos| (pos, slot.pending_exec[pos].1.target.clone()))
             })
         });
-        let Some(pos) = pos else {
-            return;
+        let Some((pos, draft)) = matched else {
+            if let Some(draft) = self.promote_draft(session, directory, tx) {
+                self.promote_draft_composer(&draft, session);
+                self.composer_ext.pickers.promote_draft(&draft, session);
+                crate::pickers::saved::save(self, &draft);
+                crate::pickers::saved::save(self, session);
+            }
+            return true;
         };
+        if !draft.starts_with("draft_") {
+            return false;
+        }
         if let Some((_, entry)) = self.kernel.slots.get_mut(&ADD_MENU).pending_exec.get_mut(pos) {
             entry.target.clear();
             entry.target.push_str(session);
         }
+        let tab_idx = self.tabs.iter().position(|t| {
+            t.is_draft() && t.id == draft && crate::servers::runtime::same_peer_key(&t.server, &active)
+        });
+        let Some(idx) = tab_idx else {
+            return false;
+        };
+        let was_shown = matches!(&*self.route, Route::Draft(cur) if cur == &draft)
+            && self
+                .kernel
+                .slots
+                .get(&crate::restore::RESTORE)
+                .shown_server()
+                .is_none_or(|sv| crate::servers::runtime::same_peer_key(sv, &active));
+        self.tabs[idx] = crate::tabs::Tab::session_on(session, active, "", directory);
+        if was_shown {
+            crate::view::sidebar::rows::start_at_top(self, tx);
+        }
+        self.promote_draft_blobs(&draft, session);
+        self.forget_draft_history(&draft);
+        self.save_tabs();
+        self.promote_draft_composer(&draft, session);
+        self.composer_ext.pickers.promote_draft(&draft, session);
+        crate::pickers::saved::save(self, &draft);
+        crate::pickers::saved::save(self, session);
+        was_shown
     }
 
     /// Migrates live or parked composer state (and parked shell mode) from `draft` to `session`
     /// before `App::open` runs `show_draft`, so waiting chips and newly typed text are not parked
     /// under the obsolete `draft_` key.
-    pub(crate) fn promote_draft_composer(&mut self, draft: &str, session: &str) {
+    fn promote_draft_composer(&mut self, draft: &str, session: &str) {
         let server = crate::servers::runtime::active(self).clone();
         let outcome = crate::restore::promote_draft_state(self, draft, session, &server);
         let has_parked = self

@@ -723,21 +723,15 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::Created(mut info, req_id) => {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();
-            // A command sent from a draft started it: the draft's tab becomes its tab.
-            if let Some(draft) = s.promote_draft(&id, &info.directory, tx) {
-                if let Some(req) = req_id.as_deref() {
-                    s.promote_pending_exec(req, &draft, &id);
-                }
-                s.promote_draft_composer(&draft, &id);
-                s.composer_ext.pickers.promote_draft(&draft, &id);
-                crate::pickers::saved::save(s, &draft);
-                crate::pickers::saved::save(s, &id);
-            }
+            // A command sent from a draft started it: promote its originating draft by `req_id`.
+            let open_now = s.promote_created(req_id.as_deref(), &id, &info.directory, tx);
             if s.session(&id).is_none() {
                 s.sessions.insert(0, info);
             }
             *s.diag.status = s.live_status();
-            s.open(&id, tx);
+            if open_now {
+                s.open(&id, tx);
+            }
         }
     }
     true

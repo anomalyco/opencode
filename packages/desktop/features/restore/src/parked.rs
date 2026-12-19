@@ -23,7 +23,7 @@ use rune::{Mark, MarkRange, TextEdit};
 
 mod staging;
 
-pub use staging::{DraftPromotion, promote_draft_state};
+pub use staging::{DraftPromotion, promote_draft_state, resolve_promoted_draft};
 
 pub(crate) use staging::{
     all_parked_inlines, has_staged_attachments, merged_inactive_parked, parked_attachment_keys,
@@ -693,14 +693,19 @@ pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
             let _ = take_parked_uploads(&window_id, srv, &key);
             let _ = take_parked_inlines(&window_id, srv, &key);
         }
-        let (has_owner, has_blobs) = {
+        let (has_owner, has_blobs, has_promoted) = {
             let r = host.restore();
-            (r.draft_owners.contains_key(&key), r.blobs.has_any_for(&key))
+            (
+                r.draft_owners.contains_key(&key),
+                r.blobs.has_any_for(&key),
+                r.promoted_drafts.iter().any(|(_, from, to)| from == &key || to == &key),
+            )
         };
-        if has_owner || has_blobs {
+        if has_owner || has_blobs || has_promoted {
             let r = host.restore_mut();
             if has_owner { r.draft_owners.remove(&key); }
             if has_blobs { r.blobs.clear_draft(&key); }
+            if has_promoted { r.promoted_drafts.retain(|(_, from, to)| from != &key && to != &key); }
         }
     }
     let _ = take_composer_draft(host, None);
@@ -714,10 +719,12 @@ pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
 /// Parks off-composer uploads under `(window_id, server, draft_key)` so remote paths from
 /// Server A can never restore onto Server B under the same draft key.
 pub fn land_upload(host: &mut dyn RestoreHost, server: &opencode_kit::servers::ServerKey, key: Option<&str>, r: PathAttachment) {
-    let same_server = host.active_server() == *server;
+    let redirected = key.and_then(|k| resolve_promoted_draft(host, server, k));
+    let key = redirected.as_deref().or(key);
+    let same_server = host.same_peer_key(&host.active_server(), server);
     match key {
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_path(r),
-        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
+        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && host.same_peer_key(&t.server, server)) => {
             push_parked_upload(host.window_id(), server, k, r);
             host.restore().note_parked_drafts_changed();
         }
@@ -737,10 +744,12 @@ pub fn land_inline(
     key: Option<&str>,
     file: Attachment,
 ) -> bool {
-    let same_server = host.active_server() == *server;
+    let redirected = key.and_then(|k| resolve_promoted_draft(host, server, k));
+    let key = redirected.as_deref().or(key);
+    let same_server = host.same_peer_key(&host.active_server(), server);
     match key {
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_file(file),
-        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
+        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && host.same_peer_key(&t.server, server)) => {
             push_parked_inline(host.window_id(), server, k, file);
             host.restore().note_parked_drafts_changed();
             true

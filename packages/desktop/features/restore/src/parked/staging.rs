@@ -207,6 +207,7 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         (r.shown.as_deref() == Some(from), r.shown.is_none(), occupied)
     };
     let live_non_empty = shown_none
+        && crate::draft_key(&host.route()).as_deref() == Some(from)
         && (!host.composer().text.is_empty()
             || !host.attach_files().is_empty()
             || !host.attach_paths().is_empty()
@@ -228,6 +229,7 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         r.edits.remove(from);
         r.draft_owners.remove(from);
         r.blobs.promote_draft(from, to);
+        r.record_promoted_draft(server, from, to);
         r.shown = Some(to.to_owned());
         r.shown_server = Some(server.clone());
         if r.shown_unhydrated.as_deref() == Some(from) {
@@ -250,6 +252,7 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         let src_edit = r.edits.remove(from);
         r.draft_owners.remove(from);
         r.blobs.promote_draft(from, to);
+        r.record_promoted_draft(server, from, to);
         if r.shown_unhydrated.as_deref() == Some(from) {
             r.shown_unhydrated = None;
         }
@@ -278,4 +281,26 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         push_parked_upload(&window_id, server, to, p);
     }
     DraftPromotion::MovedParked
+}
+
+/// Resolves a draft key through the window's bounded promoted-draft redirect table on `server`,
+/// returning `Some(session_id)` when `key` was promoted so late uploads and inline reads land on
+/// the session instead of the obsolete `draft_` key.
+pub fn resolve_promoted_draft(host: &dyn RestoreHost, server: &ServerKey, key: &str) -> Option<String> {
+    let r = host.restore();
+    let mut cur = key;
+    let mut found = false;
+    for _ in 0..4 {
+        let Some((_, _, to)) = r
+            .promoted_drafts
+            .iter()
+            .rev()
+            .find(|(srv, from, _)| from == cur && host.same_peer_key(srv, server))
+        else {
+            break;
+        };
+        cur = to.as_str();
+        found = true;
+    }
+    found.then(|| cur.to_owned())
 }

@@ -98,12 +98,14 @@ impl AttachmentsHost for App {
     }
 
     fn land_inline(&mut self, server: &opencode_kit::servers::ServerKey, draft: Option<&str>, attachment: opencode_kit::model::Attachment) -> bool {
-        let shown = crate::servers::runtime::active(self) == server
-            && crate::restore::draft_key(&self.route).as_deref() == draft;
+        let redirected = draft.and_then(|k| crate::restore::resolve_promoted_draft(self, server, k));
+        let target = redirected.as_deref().or(draft);
+        let shown = crate::servers::runtime::same_peer_key(crate::servers::runtime::active(self), server)
+            && crate::restore::draft_key(&self.route).as_deref() == target;
         if shown {
             self.on_draft_edited();
         }
-        let added = App::land_inline(self, server, draft, attachment);
+        let added = App::land_inline(self, server, target, attachment);
         if shown {
             if added {
                 self.on_attachment_added();
