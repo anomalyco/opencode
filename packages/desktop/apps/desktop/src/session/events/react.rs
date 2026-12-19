@@ -332,6 +332,12 @@ impl App {
             && self.note_agent(ty, data, sid);
         changed |= crate::subagents::marks::event(self, ty, data, sid, &done.deleted);
         changed |= done.status | self.status_landed(ty, data) | self.note_review_event(ty, data);
+        if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str() {
+            // Re-selecting a restored folder leaves both directory and project unchanged; run
+            // before `watch_on_event` so `recover_location` owns the single refresh instead of
+            // bumping a just-started `session.moved` refresh from `Running` to `RunningStale`.
+            changed |= crate::location_missing::moved(self, sid, directory);
+        }
         if let Some(m) = crate::files::split::ready_module(self) { (m.watch_on_event)(self, ty, data, sid); }
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
@@ -382,15 +388,9 @@ impl App {
         if done.info {
             changed |= self.reconcile_child_tabs(tx.as_deref_mut());
         }
-        if ty == "session.moved" {
-            // Re-selecting a restored folder leaves both directory and project unchanged.
-            if let Some(directory) = data["location"]["directory"].as_str() {
-                changed |= crate::location_missing::moved(self, sid, directory);
-            }
-            if done.info {
-                self.note_tab_titles();
-                self.ensure_session_worktrees(sid, true);
-            }
+        if ty == "session.moved" && done.info {
+            self.note_tab_titles();
+            self.ensure_session_worktrees(sid, true);
         }
         if matches!(ty, "session.archived" | "session.unarchived" | "session.deleted") {
             self.session_search.invalidate();
