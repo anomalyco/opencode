@@ -24,11 +24,16 @@ type SubstituteInput = ParseSource & {
   references?: Set<string>
 }
 
+const envValue = (env: Record<string, string | undefined> | undefined, name: string, escape: boolean) => {
+  const value = (env?.[name] ?? process.env[name]) || ""
+  return escape ? JSON.stringify(value).slice(1, -1) : value
+}
+
+// A {file:path} token may build its path from {env:VAR}, e.g. {file:{env:DIR}/secret.txt}.
+const FILE_TOKEN = String.raw`\{file:((?:\{env:[^}]+\}|[^}])+)\}`
+
 const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean) =>
-  text.replace(/\{env:([^}]+)\}/g, (_, name: string) => {
-    const value = (env?.[name] ?? process.env[name]) || ""
-    return escape ? JSON.stringify(value).slice(1, -1) : value
-  })
+  text.replace(/\{env:([^}]+)\}/g, (_, name: string) => envValue(env, name, escape))
 
 /** Apply {env:VAR} substitutions to JSON/JSONC config text, escaping only when raw values break JSON. */
 export function substituteEnv(text: string, env?: Record<string, string | undefined>): string {
@@ -43,35 +48,43 @@ export function substituteEnv(text: string, env?: Record<string, string | undefi
 /** Apply {env:VAR} and {file:path} substitutions to config text. */
 export const substitute = Effect.fn("ConfigVariable.substitute")(function* (input: SubstituteInput) {
   if (!input.text.includes("{file:")) return substituteEnv(input.text, input.env)
+  // Resolve {file:path} tokens from the original text once, so substituted env values are never read as file
+  // references and the escaping fallback below does not read every file again.
+  const files = yield* resolveFiles(input)
+  const render = (escape: boolean) =>
+    input.text.replace(
+      new RegExp(`${FILE_TOKEN}|\\{env:([^}]+)\\}`, "g"),
+      (token, file: string | undefined, name: string | undefined, index: number) => {
+        if (file !== undefined) return files.get(index) ?? token
+        return envValue(input.env, name!, escape)
+      },
+    )
   // Escape only when raw values break the JSON (e.g. Windows paths), so configs that parse today keep their meaning.
-  const raw = yield* substituteFiles(input, replaceEnv(input.text, input.env, false))
+  const raw = render(false)
   const errors: ParseError[] = []
   if (input.text.includes("{env:")) parse(raw, errors, { allowTrailingComma: true })
   if (!errors.length) return raw
-  return yield* substituteFiles(input, replaceEnv(input.text, input.env, true))
+  return render(true)
 })
 
-const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, text: string) {
+/** Read every {file:path} token outside a line comment, keyed by its offset in the text. */
+const resolveFiles = Effect.fnUntraced(function* (input: SubstituteInput) {
   const fs = yield* FSUtil.Service
   const configDir = input.type === "path" ? path.dirname(input.path) : input.dir
   const configSource = input.type === "path" ? input.path : input.source
-  let out = ""
-  let cursor = 0
+  const text = input.text
+  const files = new Map<number, string>()
 
-  for (const match of text.matchAll(/\{file:[^}]+\}/g)) {
+  for (const match of text.matchAll(new RegExp(FILE_TOKEN, "g"))) {
     const token = match[0]
     const index = match.index
-    out += text.slice(cursor, index)
 
     const lineStart = text.lastIndexOf("\n", index - 1) + 1
     const prefix = text.slice(lineStart, index).trimStart()
-    if (prefix.startsWith("//")) {
-      out += token
-      cursor = index + token.length
-      continue
-    }
+    if (prefix.startsWith("//")) continue
 
-    const filePath = token.slice("{file:".length, -1)
+    // Expand {env:VAR} only inside the path, never in the values it produces elsewhere.
+    const filePath = replaceEnv(match[1], input.env, false)
     const expandedPath = filePath.startsWith("~/") ? path.join(os.homedir(), filePath.slice(2)) : filePath
     const resolvedPath = path.resolve(configDir, expandedPath)
     input.references?.add(resolvedPath)
@@ -88,9 +101,8 @@ const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, tex
       ),
     )
 
-    out += JSON.stringify(fileContent.trim()).slice(1, -1)
-    cursor = index + token.length
+    files.set(index, JSON.stringify(fileContent.trim()).slice(1, -1))
   }
 
-  return out + text.slice(cursor)
+  return files
 })
