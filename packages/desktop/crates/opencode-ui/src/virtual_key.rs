@@ -140,3 +140,52 @@ pub fn with_u64_key<R>(prefix: &str, n: u64, f: impl FnOnce(&str) -> R) -> R {
     let mut buf = [0u8; 20];
     with_prefixed_key(prefix, format_u64(n, &mut buf), f)
 }
+
+/// Formats `"{prefix}{value}"` into a 256-byte stack buffer while replacing every byte in `value`
+/// matching `from` with `to`, passing the resulting `&str` to `f`, and falling back to a single
+/// heap `String` only when `prefix.len() + value.len() > 256` or overflows `usize`.
+///
+/// Every byte in `from` and `to` must be ASCII (`< 0x80`), so single-byte replacement cannot match
+/// or split any multi-byte UTF-8 sequence.
+#[inline]
+pub fn with_replaced_key<R>(
+    prefix: &str,
+    value: &str,
+    from: &[u8],
+    to: u8,
+    f: impl FnOnce(&str) -> R,
+) -> R {
+    debug_assert!(from.iter().all(u8::is_ascii) && to.is_ascii());
+    let total = prefix.len().checked_add(value.len());
+    if let Some(len) = total
+        && len <= STACK_KEY_CAP
+    {
+        let mut buf = [0u8; STACK_KEY_CAP];
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
+            *dst = if from.contains(&b) { to } else { b };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    let mut owned = total.map_or_else(String::new, String::with_capacity);
+    owned.push_str(prefix);
+    let replacement = char::from(to);
+    for ch in value.chars() {
+        owned.push(if ch.is_ascii() && from.contains(&(ch as u8)) {
+            replacement
+        } else {
+            ch
+        });
+    }
+    f(&owned)
+}
+
+/// Formats `"{prefix}{value}"` via [`with_replaced_key`], replacing ASCII `/`, `\`, and `:` in
+/// `value` with `_` (zero heap allocation up to 256 bytes, single `String` fallback above 256
+/// bytes).
+#[inline]
+pub fn with_sanitized_key<R>(prefix: &str, value: &str, f: impl FnOnce(&str) -> R) -> R {
+    with_replaced_key(prefix, value, b"/\\:", b'_', f)
+}

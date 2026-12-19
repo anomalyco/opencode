@@ -12,6 +12,7 @@ use opencode_i18n::t;
 use rune::{Cursor, El, Icon, Link, LinkPaint, TextStyle, Tx, col, el, icon, row, text};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::{format_u64, with_stack_key_parts};
 
 pub use self::notices::{NoticesState, close as close_notices, dialog as notices_dialog};
 use crate::host::SettingsHost;
@@ -207,15 +208,15 @@ const TARGET: [u8; 8] = [0, 1, 2, 3, 4, 0, 5, 2];
 /// The letters a scramble draws from: o, p, e, n, c, d.
 const CHOICES: u8 = 6;
 /// Each letter's rects in its 24 by 42 cell (`settings-about-letter-*`), `true` for its shadow.
-type LetterRect = (f32, f32, f32, f32, bool);
+type LetterRect = (u8, u8, u8, u8, bool);
 
 const LETTERS: [&[LetterRect]; 6] = [
-    &[(0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true)],
-    &[(0., 6., 24., 6., false), (0., 12., 6., 30., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true)],
-    &[(0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 12., false), (6., 18., 12., 6., false), (6., 30., 18., 6., false), (6., 24., 18., 6., true)],
-    &[(0., 6., 18., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 18., 12., 18., true)],
-    &[(0., 6., 24., 6., false), (0., 12., 6., 18., false), (0., 30., 24., 6., false), (6., 18., 18., 12., true)],
-    &[(0., 6., 18., 6., false), (18., 0., 6., 36., false), (0., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true)],
+    &[(0, 6, 24, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
+    &[(0, 6, 24, 6, false), (0, 12, 6, 30, false), (18, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
+    &[(0, 6, 24, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 12, false), (6, 18, 12, 6, false), (6, 30, 18, 6, false), (6, 24, 18, 6, true)],
+    &[(0, 6, 18, 6, false), (0, 12, 6, 24, false), (18, 12, 6, 24, false), (6, 18, 12, 18, true)],
+    &[(0, 6, 24, 6, false), (0, 12, 6, 18, false), (0, 30, 24, 6, false), (6, 18, 18, 12, true)],
+    &[(0, 6, 18, 6, false), (18, 0, 6, 36, false), (0, 12, 6, 24, false), (6, 30, 12, 6, false), (6, 18, 12, 12, true)],
 ];
 /// A scramble's step (`tick * 75` ms).
 const TICK: f64 = 0.075;
@@ -533,13 +534,30 @@ mod brush_web {
 /// flooring by 1 px at 1.5x scale).
 fn wordmark(letters: &[u8; 8], k: f32, stem: rune::Color, weak: rune::Color) -> El {
     let mut logo = el().size((234.0 * k).round(), (42.0 * k).round()).dir(rune::Direction::Ltr).pixel_snap(false);
+    let (mut ib, mut xb, mut yb, mut wb, mut hb) =
+        ([0u8; 20], [0u8; 20], [0u8; 20], [0u8; 20], [0u8; 20]);
     for (i, &letter) in letters.iter().enumerate() {
+        let idx = format_u64(i as u64, &mut ib);
         for &(x, y, w, h, shadow) in LETTERS[usize::from(letter) % LETTERS.len()] {
             logo = logo.child(
-                el().key(format!("l{i}-{x}-{y}-{w}-{h}"))
-                    .absolute((x + i as f32 * 30.0) * k, y * k)
-                    .size(w * k, h * k)
-                    .fill(if shadow { weak } else { stem }),
+                with_stack_key_parts(
+                    &[
+                        "l",
+                        idx,
+                        "-",
+                        format_u64(u64::from(x), &mut xb),
+                        "-",
+                        format_u64(u64::from(y), &mut yb),
+                        "-",
+                        format_u64(u64::from(w), &mut wb),
+                        "-",
+                        format_u64(u64::from(h), &mut hb),
+                    ],
+                    |key| el().key(key),
+                )
+                .absolute((f32::from(x) + i as f32 * 30.0) * k, f32::from(y) * k)
+                .size(f32::from(w) * k, f32::from(h) * k)
+                .fill(if shadow { weak } else { stem }),
             );
         }
     }

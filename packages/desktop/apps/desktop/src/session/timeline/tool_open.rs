@@ -11,6 +11,7 @@ use rune_kit::diff::{FileDiff, LineKind, Side, parse};
 use serde_json::Value;
 
 use opencode_kit::model::ToolStatus;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::App;
 use crate::palette::Pal;
@@ -206,8 +207,7 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
     let t = Target::File { path, lines };
     let step = id.to_owned();
     let ink = if s.tool_step_showing(id) { p.text } else { p.icon_muted };
-    Some(rune::row()
-        .key(format!("open-{id}"))
+    Some(with_prefixed_key("open-", id, |k| rune::row().key(k))
         .role("button")
         .label(format!("{} {}", crate::turns::tool_title(name), t.path()))
         .help(t.tooltip())

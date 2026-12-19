@@ -12,7 +12,7 @@ use opencode_code_view::{DiffDocState, EDGE_FADE, LINE_H};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{INSTANT, UI_MED, UI_SMALL};
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_sanitized_key};
 use rune::{Color, El, GrowthSpec, SelectedText, SelectionChange, Tx, col, el, row, text};
 use rune_kit::diff::Side;
 
@@ -585,35 +585,6 @@ pub(super) fn unwrapped_rows_base() -> El {
         .label_static(opencode_i18n::t!("rune.diff.label"))
 }
 
-/// Formats `"{prefix}{value}"` into a 256-byte stack buffer, replacing ASCII `/`, `\`, and `:`
-/// with `_`, falling back to a single heap `String` when the combined length exceeds 256 bytes.
-fn with_sanitized_key<R>(prefix: &str, value: &str, f: impl FnOnce(&str) -> R) -> R {
-    let total = prefix.len().checked_add(value.len());
-    if let Some(len) = total
-        && len <= 256
-    {
-        let mut buf = [0u8; 256];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
-            *dst = match b {
-                b'/' | b'\\' | b':' => b'_',
-                _ => b,
-            };
-        }
-        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
-            return f(s);
-        }
-    }
-    let mut owned = total.map_or_else(String::new, String::with_capacity);
-    owned.push_str(prefix);
-    for ch in value.chars() {
-        owned.push(match ch {
-            '/' | '\\' | ':' => '_',
-            _ => ch,
-        });
-    }
-    f(&owned)
-}
 
 #[inline(never)]
 pub(super) fn wrap_unwrapped_content(path: &str, wrap: bool, rows: El) -> El {

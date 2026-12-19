@@ -625,8 +625,8 @@ fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| opencode_i18n::t!("rune.plugins.settingsError.description").to_owned());
-    let btn = row()
-        .key(format!("plugin-page-reload-{id}"))
+    let btn =
+        opencode_ui::virtual_key::with_prefixed_key("plugin-page-reload-", id, |k| row().key(k))
         .role("button")
         .label(opencode_i18n::t!("rune.plugins.reload"))
         .h(28.0)
