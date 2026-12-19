@@ -1,7 +1,7 @@
 // Shared helpers for resolving variant executables, preparing isolated homes matching
 // `packages/desktop/strobe.json`, quoting CLI arguments, and reading `--launch-marks` output.
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs"
+import { basename, dirname, join, resolve } from "node:path"
 
 export interface VariantContext {
   exe: string | null
@@ -27,6 +27,8 @@ const EXCLUDED_MAC_BINARIES = new Set([
   "opencode-browser-engine",
   "opencode-office-engine",
 ])
+
+const EXCLUDED_WIN_BINARIES = new Set(["opencode.exe", "ssh.exe", "wsl.exe"])
 
 const PREFERRED_MAC_BINARIES = [
   "opencode-desktop",
@@ -139,6 +141,54 @@ export function buildIsolatedEnv(home: string, extra: Record<string, string> = {
   }
 }
 
+/** Terminates a process and its descendants on Windows (`taskkill /T`) or POSIX (process group). */
+export function killPidTree(pid: number): void {
+  if (!Number.isInteger(pid) || pid <= 0) return
+  if (process.platform === "win32") {
+    Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], {
+      stdout: "ignore",
+      stderr: "ignore",
+      windowsHide: true,
+    })
+    return
+  }
+  const signal = (sig: NodeJS.Signals): boolean => {
+    try {
+      process.kill(-pid, sig)
+      return true
+    } catch {
+      try {
+        process.kill(pid, sig)
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+  if (!signal("SIGTERM")) return
+  for (let i = 0; i < 20; i++) {
+    try {
+      process.kill(pid, 0)
+      Bun.sleepSync(50)
+    } catch {
+      return
+    }
+  }
+  signal("SIGKILL")
+}
+
+/** Removes a directory tree with brief retries for transient Windows handle release delays. */
+export function rmWithRetry(dir: string, attempts = 25, delayMs = 120): void {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+      return
+    } catch {
+      Bun.sleepSync(delayMs)
+    }
+  }
+}
+
 /** Quotes one CLI argument for `ctx.exec(...)` on Windows or POSIX shells. */
 export function quoteArg(arg: string): string {
   if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg
@@ -181,8 +231,9 @@ function shouldUnsetEnv(key: string): boolean {
 function findExecutableInDir(dir: string): string | null {
   if (!existsSync(dir)) return null
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+  // On case-insensitive NTFS, omit `OpenCode.exe` so it cannot match the `opencode.exe` CLI shim.
   const candidates = process.platform === "win32"
-    ? ["opencode-desktop.exe", "OpenCode.exe", "OpenCode Dev.exe"]
+    ? ["opencode-desktop.exe", "OpenCode Dev.exe"]
     : ["opencode-desktop", "OpenCode", "OpenCode Dev"]
 
   for (const name of candidates) {
@@ -197,9 +248,14 @@ function findExecutableInDir(dir: string): string | null {
   }
 
   if (process.platform === "win32") {
-    const fallback = entries.find(
-      (e) => e.isFile() && /\.exe$/i.test(e.name) && !e.name.toLowerCase().includes("setup"),
-    )
+    const fallback = entries.find((e) => {
+      if (!e.isFile() || !/\.exe$/i.test(e.name)) return false
+      const lower = e.name.toLowerCase()
+      if (EXCLUDED_WIN_BINARIES.has(lower)) return false
+      if (lower.startsWith("opencode-update-helper") || lower.startsWith("rune-update-helper")) return false
+      if (lower.includes("setup") || lower.includes("uninstall")) return false
+      return true
+    })
     if (fallback) return join(dir, fallback.name)
   }
 
@@ -229,7 +285,9 @@ function enclosingAppBundle(filePath: string): string | null {
   const macos = dirname(filePath)
   const contents = dirname(macos)
   const bundle = dirname(contents)
-  if (macos.endsWith("MacOS") && contents.endsWith("Contents") && bundle.endsWith(".app")) return bundle
+  if (basename(macos) === "MacOS" && basename(contents) === "Contents" && basename(bundle).endsWith(".app")) {
+    return bundle
+  }
   return null
 }
 

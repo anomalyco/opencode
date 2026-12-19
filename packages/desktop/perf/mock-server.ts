@@ -3,6 +3,7 @@
 //
 // Never listens on port 4096 (the desktop app's default address). Enforces HTTP Basic auth
 // (`opencode:<OPENCODE_SERVER_PASSWORD>`) whenever `OPENCODE_SERVER_PASSWORD` is set.
+import { timingSafeEqual } from "node:crypto"
 import { tmpdir } from "node:os"
 
 import { BUSY_ACTIVE_SESSION_ID, generateBusyFixture } from "./busy-fixture"
@@ -34,11 +35,24 @@ if (port === 4096) {
   process.exit(2)
 }
 
-const host = argValue("--host") ?? "127.0.0.1"
+const rawHost = (argValue("--host") ?? "127.0.0.1").trim()
+if (!isLoopbackHost(rawHost)) {
+  console.error(`refusing to bind non-loopback host "${rawHost}" (allowed: 127.0.0.1, ::1, localhost)`)
+  process.exit(2)
+}
+const host = rawHost === "[::1]" ? "::1" : rawHost
 const autostart = hasFlag("--autostart")
 const password = process.env.OPENCODE_SERVER_PASSWORD ?? ""
-const expectedAuth = password ? `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}` : null
-const baseUrl = `http://${host}:${port}`
+const expectedAuthBuf = password
+  ? Buffer.from(`Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`, "utf8")
+  : null
+const urlHost = host.includes(":") ? `[${host}]` : host
+const baseUrl = `http://${urlHost}:${port}`
+
+function isLoopbackHost(value: string): boolean {
+  const lower = value.toLowerCase()
+  return lower === "127.0.0.1" || lower === "::1" || lower === "[::1]" || lower === "localhost"
+}
 
 const optMessages = argValue("--messages") ? Number(argValue("--messages")) : 40
 const optSessions = argValue("--sessions") ? Number(argValue("--sessions")) : 0
@@ -82,6 +96,7 @@ while (initialSessions.length < optSessions) {
 let sessions = structuredClone(initialSessions)
 let messagesBySession: Record<string, Array<Record<string, unknown>>> = structuredClone(fixture.messages)
 let activeIds = new Set<string>()
+const firstStreamedBySession = new Map<string, string>()
 let streamSeq = 0
 let streamsCompleted = 0
 let activeStreamAbort: AbortController | null = null
@@ -123,7 +138,32 @@ function buildStreamingPayload(targetBytes: number): { reasoning: string; text: 
 
   const repeats = Math.max(1, Math.ceil(targetBytes / Buffer.byteLength(block, "utf8")))
   const full = Array.from({ length: repeats }, (_, i) => `#### Section ${i + 1}\n\n${block}`).join("\n")
-  return { reasoning, text: full.slice(0, targetBytes) }
+  return { reasoning, text: sliceUtf8ByBytes(full, targetBytes) }
+}
+
+function sliceUtf8ByBytes(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, "utf8")
+  if (buf.length <= maxBytes) return text
+  let end = maxBytes
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--
+  return buf.subarray(0, end).toString("utf8")
+}
+
+function* chunkUtf8ByBytes(text: string, chunkBytes: number): Generator<string> {
+  const buf = Buffer.from(text, "utf8")
+  let off = 0
+  while (off < buf.length) {
+    let end = Math.min(buf.length, off + chunkBytes)
+    if (end < buf.length) {
+      while (end > off && (buf[end]! & 0xc0) === 0x80) end--
+      if (end === off) {
+        end = Math.min(buf.length, off + 1)
+        while (end < buf.length && (buf[end]! & 0xc0) === 0x80) end++
+      }
+    }
+    yield buf.subarray(off, end).toString("utf8")
+    off = end
+  }
 }
 
 function broadcast(event: { type: string; data: Record<string, unknown> }): void {
@@ -156,6 +196,7 @@ async function runDeterministicStream(req: StreamRequest): Promise<{ messageID: 
 
   streamSeq++
   const messageID = `msg_stream_${String(streamSeq).padStart(8, "0")}bench00`
+  if (!firstStreamedBySession.has(sessionID)) firstStreamedBySession.set(sessionID, messageID)
   const payload = buildStreamingPayload(targetBytes)
   const startedAt = Date.now()
   activeIds.add(sessionID)
@@ -172,11 +213,13 @@ async function runDeterministicStream(req: StreamRequest): Promise<{ messageID: 
   })
 
   broadcast({ type: "session.reasoning.started", data: { sessionID, assistantMessageID: messageID, ordinal: 0 } })
-  for (let off = 0; off < payload.reasoning.length; off += chunkBytes) {
-    if (controller.signal.aborted) return { messageID, bytes: off }
+  let reasoningSent = 0
+  for (const delta of chunkUtf8ByBytes(payload.reasoning, chunkBytes)) {
+    if (controller.signal.aborted) return { messageID, bytes: reasoningSent }
+    reasoningSent += Buffer.byteLength(delta, "utf8")
     broadcast({
       type: "session.reasoning.delta",
-      data: { sessionID, assistantMessageID: messageID, ordinal: 0, delta: payload.reasoning.slice(off, off + chunkBytes) },
+      data: { sessionID, assistantMessageID: messageID, ordinal: 0, delta },
     })
     if (intervalMs > 0) await Bun.sleep(intervalMs)
   }
@@ -185,9 +228,8 @@ async function runDeterministicStream(req: StreamRequest): Promise<{ messageID: 
   broadcast({ type: "session.text.started", data: { sessionID, assistantMessageID: messageID, ordinal: 1 } })
   let sent = 0
   let tick = 0
-  for (let off = 0; off < payload.text.length; off += chunkBytes) {
+  for (const delta of chunkUtf8ByBytes(payload.text, chunkBytes)) {
     if (controller.signal.aborted) return { messageID, bytes: sent }
-    const delta = payload.text.slice(off, off + chunkBytes)
     sent += Buffer.byteLength(delta, "utf8")
     tick++
     broadcast({
@@ -222,9 +264,12 @@ async function runDeterministicStream(req: StreamRequest): Promise<{ messageID: 
           type: "session.updated",
           data: {
             sessionID: childId,
-            parentID: primarySessionId,
-            title: child.title,
-            time: child.time,
+            info: {
+              id: childId,
+              parentID: primarySessionId,
+              title: child.title,
+              time: child.time,
+            },
           },
         })
       }
@@ -271,8 +316,12 @@ async function runDeterministicStream(req: StreamRequest): Promise<{ messageID: 
 
 function isAuthorized(req: Request, pathname: string): boolean {
   if (pathname === "/__bench/health") return true
-  if (!expectedAuth) return true
-  return req.headers.get("authorization") === expectedAuth
+  if (!expectedAuthBuf) return true
+  const actual = req.headers.get("authorization")
+  if (actual === null) return false
+  const actualBuf = Buffer.from(actual, "utf8")
+  if (actualBuf.length !== expectedAuthBuf.length) return false
+  return timingSafeEqual(actualBuf, expectedAuthBuf)
 }
 
 function json(body: unknown, status = 200): Response {
@@ -282,10 +331,16 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
+function parseNonNegInt(raw: string | null, fallback: number): number {
+  if (raw === null || raw.trim() === "") return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback
+}
+
 function paginate<T>(items: T[], url: URL): { data: T[]; cursor: { next: string | null } } {
   const order = url.searchParams.get("order") === "asc" ? "asc" : "desc"
-  const limit = Math.max(1, Math.min(2000, Number(url.searchParams.get("limit") ?? "200")))
-  const offset = Math.max(0, Number(url.searchParams.get("cursor") ?? "0"))
+  const limit = Math.max(1, Math.min(2000, parseNonNegInt(url.searchParams.get("limit"), 200)))
+  const offset = Math.min(items.length, parseNonNegInt(url.searchParams.get("cursor"), 0))
   const ordered = order === "asc" ? items : [...items].reverse()
   const slice = ordered.slice(offset, offset + limit)
   const next = offset + limit < ordered.length ? String(offset + limit) : null
@@ -318,9 +373,16 @@ const server = Bun.serve({
     }
     if (pathname === "/__bench/reset" && req.method === "POST") {
       cancelActiveStream()
+      const toRevert = [...firstStreamedBySession.entries()]
+      firstStreamedBySession.clear()
       sessions = structuredClone(initialSessions)
       messagesBySession = structuredClone(fixture.messages)
-      return json({ ok: true })
+      // Emit `session.revert.committed` so the desktop app truncates streamed messages in place
+      // (`opencode-kit/src/model/transcript.rs`) instead of accumulating 50 KB per iteration.
+      for (const [sessionID, to] of toRevert) {
+        broadcast({ type: "session.revert.committed", data: { sessionID, to } })
+      }
+      return json({ ok: true, reverted: toRevert.length })
     }
     if (pathname === "/__bench/stream" && req.method === "POST") {
       const body = (await req.json().catch(() => ({}))) as StreamRequest

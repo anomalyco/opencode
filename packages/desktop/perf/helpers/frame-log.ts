@@ -6,6 +6,8 @@ export interface FrameLogSummary {
   frameP50Ms: number
   frameP95Ms: number
   frameP99Ms: number
+  frameMaxMs: number
+  inputFrameMaxMs: number
   paintCpuMs: number
   encodeMs: number
   commitCpuMs: number
@@ -14,13 +16,15 @@ export interface FrameLogSummary {
   allocPerFrame: number
   shapedTotal: number
   overBudget83Ms: number
-  paintPassesMax: number
-  retainedRetryFrames: number
-  firstInputFrameMs: number
+  /** Null when no logged frame carried `paint_passes` / `paintPasses`. */
+  paintPassesMax: number | null
+  /** Null when no logged frame carried `retained_retry` / `retainedRetry` / `paint_passes`. */
+  retainedRetryFrames: number | null
 }
 
 interface ParsedRow {
   ms: number
+  cpuMs: number | null
   paintCpuMs: number | null
   encodeMs: number | null
   commitCpuMs: number | null
@@ -28,7 +32,8 @@ interface ParsedRow {
   viewCpuMs: number | null
   allocations: number | null
   shaped: number
-  paintPasses: number
+  paintPasses: number | null
+  hasRetrySignal: boolean
   retainedRetry: boolean
   hadInput: boolean
 }
@@ -48,24 +53,30 @@ export function summarizeFrameLog(text: string): FrameLogSummary | null {
 
   // Skip the first warmup frame when multiple frames ran, matching `profile::Log::summary`.
   const rows = allRows.length > 1 ? allRows.slice(1) : allRows
+  // Restrict phase CPU means to rows that had a valid `cpu_ms` reading, matching `profile::Log::summary`.
+  const cpuRows = rows.filter((r) => r.cpuMs !== null)
   const sortedMs = rows.map((r) => r.ms).sort((a, b) => a - b)
+  const inputMs = rows.filter((r) => r.hadInput).map((r) => r.ms)
+  const passValues = rows.map((r) => r.paintPasses).filter((v): v is number => v !== null)
+  const hasAnyRetrySignal = rows.some((r) => r.hasRetrySignal)
 
   return {
     frames: rows.length,
     frameP50Ms: percentile(sortedMs, 0.5),
     frameP95Ms: percentile(sortedMs, 0.95),
     frameP99Ms: percentile(sortedMs, 0.99),
-    paintCpuMs: mean(rows.map((r) => r.paintCpuMs)),
+    frameMaxMs: round3(sortedMs[sortedMs.length - 1] ?? 0),
+    inputFrameMaxMs: round3(inputMs.length > 0 ? Math.max(...inputMs) : 0),
+    paintCpuMs: mean(cpuRows.map((r) => r.paintCpuMs)),
     encodeMs: mean(rows.map((r) => r.encodeMs)),
-    commitCpuMs: mean(rows.map((r) => r.commitCpuMs)),
-    textCpuMs: mean(rows.map((r) => r.textCpuMs)),
-    viewCpuMs: mean(rows.map((r) => r.viewCpuMs)),
+    commitCpuMs: mean(cpuRows.map((r) => r.commitCpuMs)),
+    textCpuMs: mean(cpuRows.map((r) => r.textCpuMs)),
+    viewCpuMs: mean(cpuRows.map((r) => r.viewCpuMs)),
     allocPerFrame: mean(rows.map((r) => r.allocations)),
     shapedTotal: rows.reduce((sum, r) => sum + r.shaped, 0),
     overBudget83Ms: rows.filter((r) => r.ms > BUDGET_120_HZ_MS).length,
-    paintPassesMax: rows.reduce((max, r) => Math.max(max, r.paintPasses), 0),
-    retainedRetryFrames: rows.filter((r) => r.retainedRetry).length,
-    firstInputFrameMs: round3(rows.find((r) => r.hadInput)?.ms ?? 0),
+    paintPassesMax: passValues.length > 0 ? Math.max(...passValues) : null,
+    retainedRetryFrames: hasAnyRetrySignal ? rows.filter((r) => r.retainedRetry).length : null,
   }
 }
 
@@ -79,20 +90,24 @@ function parseRow(line: string): ParsedRow | null {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
   const rec = obj as Record<string, unknown>
 
-  const paintPasses = num(rec.paint_passes) ?? num(rec.paintPasses) ?? 1
+  const paintPasses = num(rec.paint_passes) ?? num(rec.paintPasses)
   const why = Array.isArray(rec.why) ? rec.why.filter((w): w is string => typeof w === "string") : []
+  const retryField = rec.retained_retry !== undefined ? rec.retained_retry : rec.retainedRetry
+  const hasExplicitRetry = typeof retryField === "boolean" || num(retryField) !== null
+  const whyHasRetry = why.some((w) => w.includes("retained_retry"))
+  const hasRetrySignal = hasExplicitRetry || paintPasses !== null || whyHasRetry
   const retainedRetry =
-    rec.retained_retry === true ||
-    rec.retainedRetry === true ||
-    (num(rec.retained_retry) ?? num(rec.retainedRetry) ?? 0) > 0 ||
-    why.some((w) => w.includes("retained_retry")) ||
-    paintPasses > 1
+    retryField === true ||
+    (num(retryField) ?? 0) > 0 ||
+    whyHasRetry ||
+    (paintPasses !== null && paintPasses > 1)
   const hadInput = (num(rec.events) ?? num(rec.inputs) ?? 0) > 0
 
   const headlessMs = num(rec.ms)
   if (headlessMs !== null) {
     return {
       ms: headlessMs,
+      cpuMs: num(rec.cpu_ms),
       paintCpuMs: num(rec.paint_cpu),
       encodeMs: num(rec.encode_ms),
       commitCpuMs: num(rec.commit_cpu),
@@ -101,6 +116,7 @@ function parseRow(line: string): ParsedRow | null {
       allocations: num(rec.allocations),
       shaped: num(rec.shaped) ?? 0,
       paintPasses,
+      hasRetrySignal,
       retainedRetry,
       hadInput,
     }
@@ -110,6 +126,7 @@ function parseRow(line: string): ParsedRow | null {
   if (totalNs === null) return null
   return {
     ms: totalNs / 1e6,
+    cpuMs: nsToMs(rec.cpu),
     paintCpuMs: nsToMs(rec.paint),
     encodeMs: nsToMs(rec.encode),
     commitCpuMs: nsToMs(rec.commit),
@@ -118,6 +135,7 @@ function parseRow(line: string): ParsedRow | null {
     allocations: num(rec.allocations),
     shaped: num(rec.shaped) ?? 0,
     paintPasses,
+    hasRetrySignal,
     retainedRetry,
     hadInput,
   }

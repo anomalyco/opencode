@@ -10,7 +10,7 @@ import { bench, native } from "@hona/strobe"
 
 import { defaultBusyFixturePath, ensureBusyFixture } from "./busy-fixture"
 
-const busyFixture = ensureBusyFixture(defaultBusyFixturePath())
+const busyFixture = defaultBusyFixturePath()
 const TYPING_SAMPLE =
   "Can you also check the reconnect jitter and explain what the retry loop does when the server pauses?"
 
@@ -24,26 +24,39 @@ const INTERACTIVE_METRICS = [
   "cpu.work",
 ]
 
+function desktopTarget(name: string, extraArgs: string[] = []) {
+  return native("opencode-rune", {
+    name,
+    output: true,
+    viewport: { width: 1280, height: 820 },
+    args: ["--fixture", busyFixture, "--scene", "session", ...extraArgs],
+    env: {
+      OPENCODE_RUNE_HOLD_UPDATER_DORMANT: "1",
+      RUNE_PERF_WARN: "0",
+    },
+  })
+}
+
 export default bench({
   targets: {
-    desktop: native("opencode-rune", {
-      name: "OpenCode (Rune), busy fixture",
-      output: true,
-      viewport: { width: 1280, height: 820 },
-      args: ["--fixture", busyFixture, "--scene", "session"],
-      env: {
-        OPENCODE_RUNE_HOLD_UPDATER_DORMANT: "1",
-        RUNE_PERF_WARN: "0",
-      },
-    }),
+    desktop: desktopTarget("OpenCode (Rune), busy fixture"),
+    // Sidebar resize requires vertical/side-tab layout (`TabLayout::has_sidebar`).
+    "desktop-side": desktopTarget("OpenCode (Rune), busy fixture (side tabs)", ["--tab-layout", "vertical"]),
+  },
+  setupKey() {
+    // Runs before Strobe spawns the native app, while avoiding disk I/O during module import or `strobe plan`.
+    ensureBusyFixture(busyFixture)
+    return "busy"
   },
   async setup(ctx) {
+    ensureBusyFixture(busyFixture)
     await ctx.waitForLine(/launch-mark input\.ready\b/, { in: "output", since: "launch", timeout: 30_000 })
     await ctx.page.idle()
   },
   cases: {
     "scroll-busy": {
       primary: "ui.cpu",
+      targets: ["desktop"],
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "ui.cpu"),
       run: async ({ page, phase }) => {
         await page.move(700, 360)
@@ -63,6 +76,7 @@ export default bench({
     },
     "type-composer": {
       primary: "interaction.p95",
+      targets: ["desktop"],
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "interaction.p95"),
       run: async ({ page }) => {
         await page.click("prompt")
@@ -84,18 +98,19 @@ export default bench({
     },
     "toggle-right-pane-empty": {
       primary: "ui.cpu",
+      targets: ["desktop"],
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "ui.cpu"),
       run: async ({ page, phase }) => {
-        // Right pane starts closed with 0 tabs open; cover the full ~600 ms open/close spring
-        // plus frame-1 click latency twice per run.
+        // Right pane starts closed with 0 tabs open; while open, `side-toggle` is `a11y_hidden()`
+        // and `side-toggle-slot` owns the button role (`features/panels/src/view/{mod,strip}.rs`).
         await page.hover("side-toggle")
         for (let i = 0; i < 2; i++) {
           await phase("open", async () => {
-            await page.click("side-toggle", { until: "frame" })
+            await page.click("side-toggle", { until: ["side-toggle-slot", "frame"] })
             await page.wait(700)
           })
           await phase("close", async () => {
-            await page.click("side-toggle", { until: "frame" })
+            await page.click("side-toggle-slot", { until: ["side-toggle", "frame"] })
             await page.wait(700)
           })
         }
@@ -103,7 +118,7 @@ export default bench({
       reset: async ({ page }) => {
         const handle = await page.query("side-resize").catch(() => [])
         if (handle.length > 0) {
-          await page.click("side-toggle", { until: "frame" })
+          await page.click("side-toggle-slot", { until: ["side-toggle", "frame"] })
           await page.wait(700)
         }
         await page.idle()
@@ -111,21 +126,25 @@ export default bench({
     },
     "resize-pane": {
       primary: "ui.cpu",
+      targets: ["desktop-side"],
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "ui.cpu" && m !== "interaction.p95"),
       run: async ({ page }) => {
         await page.click("side-toggle", { until: "side-resize" })
         await page.drag("side-resize", [[-120, 0], [120, 0], [0, 0]], { duration: 450 })
         await page.drag("sidebar-resize", [[70, 0], [-70, 0], [0, 0]], { duration: 400 })
-        await page.click("side-toggle")
+        await page.click("side-toggle-slot")
       },
       reset: async ({ page }) => {
         const handle = await page.query("side-resize").catch(() => [])
-        if (handle.length > 0) await page.click("side-toggle")
+        if (handle.length > 0) await page.click("side-toggle-slot")
+        const sidebar = await page.query("sidebar-resize").catch(() => [])
+        if (sidebar.length === 0) await page.click("sidebar-toggle", { until: "sidebar-resize" })
         await page.idle()
       },
     },
     "open-modals": {
       primary: "ui.cpu",
+      targets: ["desktop"],
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "ui.cpu"),
       run: async ({ page }) => {
         await page.press("ControlOrMeta+k")
@@ -157,6 +176,7 @@ export default bench({
     },
     "change-model": {
       primary: "interaction.p95",
+      targets: ["desktop"],
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "interaction.p95"),
       run: async ({ page }) => {
         await page.click("model")
@@ -175,6 +195,7 @@ export default bench({
     },
     "tab-switch": {
       primary: "interaction.p95",
+      targets: ["desktop"],
       hero: true,
       metrics: INTERACTIVE_METRICS.filter((m) => m !== "interaction.p95"),
       run: async ({ page }) => {
@@ -194,6 +215,7 @@ export default bench({
     },
     "idle-active": {
       primary: "cpu.wakes",
+      targets: ["desktop"],
       metrics: ["ui.cpu", "cpu.work", "memory.app.host", "frames.dropped.pct"],
       run: async ({ page }) => {
         // 360 frames at 120 fps with zero input.

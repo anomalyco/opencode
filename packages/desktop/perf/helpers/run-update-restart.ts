@@ -28,8 +28,10 @@ import {
   findCompanionDll,
   findFileRecursive,
   findLaunchMarksLog,
+  killPidTree,
   parseLaunchMarks,
   resolveAppExecutable,
+  rmWithRetry,
 } from "./variant"
 
 type Mode = "helper-swap" | "full-click"
@@ -71,51 +73,30 @@ function linkOrCopy(src: string, dst: string): void {
 }
 
 function copyMacBundle(src: string, dst: string): void {
-  // Prefer APFS copy-on-write clone on macOS so staging stays instant on the same volume.
-  const cloned = Bun.spawnSync(["cp", "-Rc", src, dst], { stdout: "ignore", stderr: "ignore" })
+  // Prefer APFS copy-on-write clone preserving permissions, timestamps, and xattrs.
+  const cloned = Bun.spawnSync(["cp", "-pRc", src, dst], { stdout: "ignore", stderr: "ignore" })
   if (cloned.exitCode === 0) return
   rmSync(dst, { recursive: true, force: true })
-  cpSync(src, dst, { recursive: true })
+  const copied = Bun.spawnSync(["ditto", src, dst], { stdout: "ignore", stderr: "pipe" })
+  if (copied.exitCode === 0) return
+  rmSync(dst, { recursive: true, force: true })
+  const err = new TextDecoder().decode(copied.stderr).trim()
+  throw new Error(`failed to copy macOS bundle ${src} -> ${dst}: ${err || `ditto exited ${copied.exitCode}`}`)
 }
 
-function killPidTree(pid: number): void {
-  if (!Number.isInteger(pid) || pid <= 0) return
-  if (process.platform === "win32") {
-    Bun.spawnSync(["taskkill", "/PID", String(pid), "/T", "/F"], {
-      stdout: "ignore",
-      stderr: "ignore",
-      windowsHide: true,
-    })
-    return
-  }
-  try {
-    process.kill(pid, "SIGTERM")
-  } catch {
-    return
-  }
-  for (let i = 0; i < 20; i++) {
-    try {
-      process.kill(pid, 0)
-      Bun.sleepSync(50)
-    } catch {
-      return
-    }
-  }
-  try {
-    process.kill(pid, "SIGKILL")
-  } catch {
-    // Already exited.
-  }
+interface MarksResult {
+  launchMarksLog: string | null
+  launchTraceJsonl: string | null
+  hasFirstFrame: boolean
+  hasInputReady: boolean
 }
 
-function rmWithRetry(dir: string): void {
-  for (let i = 0; i < 30; i++) {
-    try {
-      rmSync(dir, { recursive: true, force: true })
-      return
-    } catch {
-      Bun.sleepSync(150)
-    }
+function checkMarks(marksLog: string | null, traceJsonl: string | null): { hasFirstFrame: boolean; hasInputReady: boolean } {
+  const parsed = marksLog ? parseLaunchMarks(marksLog) : new Map()
+  const trace = traceJsonl ?? ""
+  return {
+    hasFirstFrame: parsed.has("frame.first.presented") || trace.includes('"frame.first.presented"'),
+    hasInputReady: parsed.has("input.ready") || trace.includes('"input.ready"'),
   }
 }
 
@@ -123,25 +104,18 @@ async function waitForMarks(args: {
   home: string
   tracePath: string
   timeoutMs: number
-}): Promise<{ launchMarksLog: string | null; launchTraceJsonl: string | null }> {
+}): Promise<MarksResult> {
   const deadline = Date.now() + args.timeoutMs
   let lastMarks: string | null = null
   let lastTrace: string | null = null
 
   while (Date.now() < deadline) {
-    if (existsSync(args.tracePath)) {
-      lastTrace = readFileSync(args.tracePath, "utf8")
-      if (lastTrace.includes("frame.first.presented") && lastTrace.includes("input.ready")) {
-        break
-      }
-    }
+    if (existsSync(args.tracePath)) lastTrace = readFileSync(args.tracePath, "utf8")
     const logPath = findLaunchMarksLog(args.home)
-    if (logPath && existsSync(logPath)) {
-      lastMarks = readFileSync(logPath, "utf8")
-      const parsed = parseLaunchMarks(lastMarks)
-      if (parsed.has("frame.first.presented") && parsed.has("input.ready")) {
-        break
-      }
+    if (logPath && existsSync(logPath)) lastMarks = readFileSync(logPath, "utf8")
+    const seen = checkMarks(lastMarks, lastTrace)
+    if (seen.hasFirstFrame && seen.hasInputReady) {
+      return { launchMarksLog: lastMarks, launchTraceJsonl: lastTrace, ...seen }
     }
     await Bun.sleep(40)
   }
@@ -149,7 +123,7 @@ async function waitForMarks(args: {
   if (existsSync(args.tracePath)) lastTrace = readFileSync(args.tracePath, "utf8")
   const logPath = findLaunchMarksLog(args.home)
   if (logPath && existsSync(logPath)) lastMarks = readFileSync(logPath, "utf8")
-  return { launchMarksLog: lastMarks, launchTraceJsonl: lastTrace }
+  return { launchMarksLog: lastMarks, launchTraceJsonl: lastTrace, ...checkMarks(lastMarks, lastTrace) }
 }
 
 async function main(): Promise<void> {
@@ -331,7 +305,7 @@ async function main(): Promise<void> {
     helperProc = spawnedHelper
 
     const timer = setTimeout(() => {
-      spawnedHelper.kill()
+      killPidTree(spawnedHelper.pid)
     }, timeoutMs)
     const [helperExit, helperStderr] = await Promise.all([
       spawnedHelper.exited,
@@ -359,10 +333,11 @@ async function main(): Promise<void> {
       throw new Error(`--apply-update helper exited with code ${helperExit}${tail ? `\n${tail}` : ""}${applyLog ? `\n${applyLog}` : ""}`)
     }
 
-    const { launchMarksLog, launchTraceJsonl } = await waitForMarks({
+    const markTimeoutMs = Math.min(timeoutMs, 30_000)
+    const { launchMarksLog, launchTraceJsonl, hasFirstFrame, hasInputReady } = await waitForMarks({
       home,
       tracePath,
-      timeoutMs: Math.min(timeoutMs, 30_000),
+      timeoutMs: markTimeoutMs,
     })
 
     // Refresh `apply.log` / `apply-timing.json` after launch marks settle in case the supervisor
@@ -386,6 +361,17 @@ async function main(): Promise<void> {
     })
     if (metrics.childPid) spawnedPids.add(metrics.childPid)
 
+    if (!hasFirstFrame || !hasInputReady || !metrics.hasLaunchMarks) {
+      const missing = [
+        !hasFirstFrame ? "frame.first.presented" : null,
+        !hasInputReady ? "input.ready" : null,
+      ].filter(Boolean)
+      const tail = (finalApplyLog ?? "").trim().slice(-1000)
+      throw new Error(
+        `timed out after ${markTimeoutMs} ms waiting for replacement launch mark(s): ${missing.join(", ")}${tail ? `\n${tail}` : ""}`,
+      )
+    }
+
     emitMetrics(metrics)
   } finally {
     if (dummyProc) {
@@ -393,11 +379,11 @@ async function main(): Promise<void> {
       await dummyProc.exited.catch(() => {})
     }
     if (helperProc) {
-      helperProc.kill()
+      killPidTree(helperProc.pid)
       await helperProc.exited.catch(() => {})
     }
     for (const pid of spawnedPids) killPidTree(pid)
-    rmWithRetry(work)
+    rmWithRetry(work, 30, 150)
   }
 }
 
@@ -415,9 +401,16 @@ async function runFullClick(args: {
   spawnedPids: Set<number>
 }): Promise<void> {
   const triggerScript = process.env.OPENCODE_UPDATE_CLICK_SCRIPT
+  const feedUrl = process.env.OPENCODE_UPDATE_FEED_URL ?? process.env.OPENCODE_RUNE_UPDATE_FEED
+  const stagedDir = process.env.OPENCODE_UPDATE_STAGED_DIR
   if (!triggerScript || !existsSync(triggerScript)) {
     throw new Error(
-      "full-click mode requires OPENCODE_UPDATE_CLICK_SCRIPT pointing to a window script that triggers the staged update restart, plus a signed build whose updater adopts the staged release (use --mode helper-swap otherwise)",
+      "full-click mode requires OPENCODE_UPDATE_CLICK_SCRIPT pointing to a window script that triggers the staged update restart (use --mode helper-swap otherwise)",
+    )
+  }
+  if (!feedUrl && (!stagedDir || !existsSync(stagedDir))) {
+    throw new Error(
+      "full-click mode requires OPENCODE_UPDATE_FEED_URL (or OPENCODE_RUNE_UPDATE_FEED) or an existing OPENCODE_UPDATE_STAGED_DIR so a signed update is actually staged (use --mode helper-swap otherwise)",
     )
   }
 
@@ -440,6 +433,9 @@ async function runFullClick(args: {
   const clickEpochUs = nowEpochUs()
   const env: Record<string, string> = {
     ...args.baseEnv,
+    // Allow updater inside scratch `RUNE_DIRS_ROOT` (`features/updater/src/host.rs`).
+    OPENCODE_RUNE_ALLOW_HARNESS_UPDATES: "1",
+    ...(feedUrl ? { OPENCODE_RUNE_UPDATE_FEED: feedUrl } : {}),
     RUNE_UPDATE_CLICK_EPOCH_US: String(clickEpochUs),
   }
   // `plugin-dormancy` checks variable presence (`var_os(...).is_some()`), so delete rather than set "0".
@@ -455,15 +451,21 @@ async function runFullClick(args: {
   })
   args.spawnedPids.add(proc.pid)
 
-  const timer = setTimeout(() => proc.kill(), args.timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    killPidTree(proc.pid)
+  }, args.timeoutMs)
   await proc.exited
   clearTimeout(timer)
   const elapsedMs = performance.now() - startedMs
+  if (timedOut) throw new Error(`full-click parent app did not exit within ${args.timeoutMs} ms`)
 
-  const { launchMarksLog, launchTraceJsonl } = await waitForMarks({
+  const markTimeoutMs = Math.min(args.timeoutMs, 30_000)
+  const { launchMarksLog, launchTraceJsonl, hasFirstFrame, hasInputReady } = await waitForMarks({
     home: args.home,
     tracePath: args.tracePath,
-    timeoutMs: Math.min(args.timeoutMs, 30_000),
+    timeoutMs: markTimeoutMs,
   })
   const applyLogPath = existsSync(join(args.updates, "apply.log"))
     ? join(args.updates, "apply.log")
@@ -478,7 +480,7 @@ async function runFullClick(args: {
     if (pid) args.spawnedPids.add(pid)
   }
 
-  emitMetrics(parseUpdateTiming({
+  const metrics = parseUpdateTiming({
     applyTimingJson,
     applyLog,
     launchMarksLog,
@@ -487,7 +489,18 @@ async function runFullClick(args: {
     helperElapsedMs: elapsedMs,
     dllBytes: args.dllBytes,
     platform: process.platform,
-  }))
+  })
+  if (metrics.childPid) args.spawnedPids.add(metrics.childPid)
+
+  if (!hasFirstFrame || !hasInputReady || !metrics.hasLaunchMarks) {
+    const missing = [
+      !hasFirstFrame ? "frame.first.presented" : null,
+      !hasInputReady ? "input.ready" : null,
+    ].filter(Boolean)
+    throw new Error(`full-click timed out after ${markTimeoutMs} ms waiting for: ${missing.join(", ")}`)
+  }
+
+  emitMetrics(metrics)
 }
 
 function emitMetrics(m: ReturnType<typeof parseUpdateTiming>): void {

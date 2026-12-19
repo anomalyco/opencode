@@ -13,6 +13,7 @@ export interface UpdateTimingInput {
   helperElapsedMs: number
   dllBytes: number
   platform: NodeJS.Platform
+  requireLaunchMarks?: boolean
 }
 
 export interface UpdateTimingMetrics {
@@ -29,6 +30,9 @@ export interface UpdateTimingMetrics {
   dllBytes: number
   childPid: number | null
   swappedVia: string | null
+  txMode: string | null
+  readySource: string | null
+  hasLaunchMarks: boolean
 }
 
 interface ParsedApplyLog {
@@ -81,21 +85,20 @@ export function parseUpdateTiming(input: UpdateTimingInput): UpdateTimingMetrics
     diffUsToMs(fromLog?.spawnAtUs ?? fromLog?.placeAtUs ?? null, fromLog?.readyAtUs ?? null),
   ]) ?? 0
 
-  const swappedVia = fromJson?.swappedVia ?? fromLog?.swappedVia ?? null
+  const txMode = fromJson?.txMode ?? null
+  const readySource = fromJson?.readySource ?? null
+  const swappedVia = fromJson?.swappedVia ?? txMode ?? fromLog?.swappedVia ?? null
   const childPid = fromJson?.childPid ?? fromLog?.childPid ?? null
 
   const spawnAtMs = firstFinite([
     fromJson?.spawnAtMs,
     fromLog?.spawnAtUs !== null && fromLog?.spawnAtUs !== undefined ? fromLog.spawnAtUs / 1000 : null,
   ])
-  const readyAtMs = firstFinite([
-    fromJson?.readyAtMs,
-    fromLog?.readyAtUs !== null && fromLog?.readyAtUs !== undefined ? fromLog.readyAtUs / 1000 : null,
-  ])
 
   const firstFrameMark = marks.get("frame.first.presented")
   const inputReadyMark = marks.get("input.ready")
-  const clickMs = input.clickEpochUs / 1000
+  const effectiveClickUs = firstFinite([fromJson?.clickEpochUs, input.clickEpochUs]) ?? input.clickEpochUs
+  const clickMs = effectiveClickUs / 1000
 
   const firstFrameFromEpoch = firstFrameMark && firstFrameMark.epochMs >= clickMs
     ? firstFrameMark.epochMs - clickMs
@@ -113,16 +116,36 @@ export function parseUpdateTiming(input: UpdateTimingInput): UpdateTimingMetrics
     inputReadyMark ? inputReadyMark.nsSinceCreate / 1e6 : null,
   ])
 
+  const hasFirstFrameMark = firstFrameFromEpoch !== null || childFirstFrameMs !== null
+  const hasInputReadyMark = inputReadyFromEpoch !== null || childInputReadyMs !== null
+  const hasLaunchMarks = hasFirstFrameMark && hasInputReadyMark
+  if (input.requireLaunchMarks && !hasLaunchMarks) {
+    const missing = [
+      !hasFirstFrameMark ? "frame.first.presented" : null,
+      !hasInputReadyMark ? "input.ready" : null,
+    ].filter(Boolean)
+    throw new Error(`missing replacement launch mark(s): ${missing.join(", ")}`)
+  }
+
+  // Only consult `apply_done_epoch_us - click_epoch_us` when readiness marks are absent; callers
+  // enforcing end-to-end readiness inspect `hasLaunchMarks` and fail loudly on timeout.
+  const applyDoneMs = fromJson?.applyDoneEpochUs !== null &&
+    fromJson?.applyDoneEpochUs !== undefined &&
+    fromJson.applyDoneEpochUs >= effectiveClickUs
+    ? (fromJson.applyDoneEpochUs - effectiveClickUs) / 1000
+    : null
+
   const totalFirstFrameMs = firstFinite([
     firstFrameFromEpoch,
     spawnAtMs !== null && childFirstFrameMs !== null ? helperAgeMs + spawnAtMs + childFirstFrameMs : null,
-    readyAtMs !== null ? helperAgeMs + readyAtMs : null,
+    applyDoneMs,
     input.helperElapsedMs,
   ]) ?? input.helperElapsedMs
 
   const totalInputReadyMs = firstFinite([
     inputReadyFromEpoch,
     spawnAtMs !== null && childInputReadyMs !== null ? helperAgeMs + spawnAtMs + childInputReadyMs : null,
+    applyDoneMs,
     totalFirstFrameMs,
   ]) ?? totalFirstFrameMs
 
@@ -149,10 +172,15 @@ export function parseUpdateTiming(input: UpdateTimingInput): UpdateTimingMetrics
     dllBytes: input.dllBytes,
     childPid,
     swappedVia,
+    txMode,
+    readySource,
+    hasLaunchMarks,
   }
 }
 
 interface ParsedTimingJson {
+  clickEpochUs: number | null
+  applyDoneEpochUs: number | null
   helperAgeMs: number | null
   verifyMs: number | null
   exitMs: number | null
@@ -165,6 +193,8 @@ interface ParsedTimingJson {
   fullDllHashes: number | null
   childPid: number | null
   swappedVia: string | null
+  txMode: string | null
+  readySource: string | null
 }
 
 function parseTimingJson(text: string): ParsedTimingJson | null {
@@ -179,39 +209,54 @@ function parseTimingJson(text: string): ParsedTimingJson | null {
   const delta = asNumberRecord(obj.marks_delta_us)
   const wall = asNumberRecord(obj.marks_realtime_us)
 
+  // Unified `TimingExtra` fields from `rune_update::json::encode_timing_json_pretty_with`.
+  const clickUs = finite(obj.click_epoch_us ?? wall["update.click"])
+  const applyDoneEpochUs = finite(obj.apply_done_epoch_us)
+  const stagedIdentUs = finite(obj.identify_staged_us)
+  const priorIdentUs = finite(obj.identify_prior_us)
+  const identExtraMs = stagedIdentUs !== null || priorIdentUs !== null
+    ? ((stagedIdentUs ?? 0) + (priorIdentUs ?? 0)) / 1000
+    : null
+
+  // Fallback to `marks_delta_us` for older builds that omit `TimingExtra`.
   const enteredUs = finite(delta["helper.entered"]) ?? 0
   const oldExitedUs = finite(delta["helper.old_exited"])
-  const identifiedUs = finite(delta["helper.staged_identified"] ?? delta["helper.identified"])
-  const swappedUs = finite(delta["helper.swapped"] ?? delta["helper.placed"])
+  const stagedMarkUs = finite(delta["helper.staged_identified"] ?? delta["helper.identified"])
+  const priorMarkUs = finite(delta["helper.prior_identified"])
+  const identEndMarkUs = priorMarkUs ?? stagedMarkUs
+  const swappedUs = finite(delta["helper.swapped"])
   const spawnStartUs = finite(delta["helper.spawn_start"] ?? delta["helper.spawning"])
   const spawnedUs = finite(delta["helper.spawned"])
   const readyUs = finite(delta["helper.ready_frame"] ?? delta["helper.ready"] ?? delta["helper.ready_main"])
   const verifiedUs = finite(delta["helper.verified"])
 
-  const clickUs = finite(obj.click_epoch_us ?? wall["update.click"])
   const enteredWallUs = finite(obj.entered_realtime_us ?? wall["helper.entered"])
   const helperAgeFromWall = clickUs !== null && enteredWallUs !== null && enteredWallUs >= clickUs
     ? (enteredWallUs - clickUs) / 1000
     : null
 
-  const explicitHashes = finite(obj.full_dll_hashes ?? obj.hash_count)
+  const explicitHashes = finite(obj.full_dll_hashes ?? obj.full_hashes)
   const hashedByMarks = delta["helper.staged_hashed"] !== undefined || delta["helper.prior_hashed"] !== undefined
     ? (delta["helper.staged_hashed"] !== undefined ? 1 : 0) + (delta["helper.prior_hashed"] !== undefined ? 1 : 0)
     : null
 
   return {
-    helperAgeMs: firstFinite([usToMs(obj.helper_age_us ?? obj.process_age_us), helperAgeFromWall]),
-    verifyMs: firstFinite([usToMs(obj.verify_us), diffUsToMs(enteredUs, verifiedUs)]),
-    exitMs: firstFinite([usToMs(obj.exit_us), diffUsToMs(enteredUs, oldExitedUs)]),
-    identMs: firstFinite([usToMs(obj.ident_us), diffUsToMs(oldExitedUs ?? enteredUs, identifiedUs)]),
-    placeMs: firstFinite([usToMs(obj.place_us ?? obj.swap_us), diffUsToMs(identifiedUs ?? oldExitedUs ?? enteredUs, swappedUs)]),
-    spawnMs: firstFinite([usToMs(obj.spawn_us ?? obj.spawn_call_us), diffUsToMs(spawnStartUs ?? swappedUs, spawnedUs)]),
+    clickEpochUs: clickUs,
+    applyDoneEpochUs,
+    helperAgeMs: firstFinite([usToMs(obj.helper_age_us), helperAgeFromWall]),
+    verifyMs: firstFinite([usToMs(obj.verify_quick_us), diffUsToMs(enteredUs, verifiedUs)]),
+    exitMs: firstFinite([usToMs(obj.exit_wait_us), diffUsToMs(enteredUs, oldExitedUs)]),
+    identMs: firstFinite([identExtraMs, diffUsToMs(oldExitedUs ?? enteredUs, identEndMarkUs)]),
+    placeMs: firstFinite([usToMs(obj.place_us), diffUsToMs(identEndMarkUs ?? oldExitedUs ?? enteredUs, swappedUs)]),
+    spawnMs: firstFinite([usToMs(obj.spawn_us), diffUsToMs(spawnStartUs ?? swappedUs, spawnedUs)]),
     spawnAtMs: spawnedUs !== null ? spawnedUs / 1000 : null,
-    readyMs: firstFinite([usToMs(obj.ready_us), diffUsToMs(spawnedUs, readyUs)]),
+    readyMs: firstFinite([usToMs(obj.ready_wait_us), diffUsToMs(spawnedUs, readyUs)]),
     readyAtMs: readyUs !== null ? readyUs / 1000 : null,
     fullDllHashes: explicitHashes ?? hashedByMarks,
     childPid: finite(obj.child_pid),
     swappedVia: typeof obj.swapped_via === "string" ? obj.swapped_via : null,
+    txMode: typeof obj.tx_mode === "string" ? obj.tx_mode : null,
+    readySource: typeof obj.ready_source === "string" ? obj.ready_source : null,
   }
 }
 
@@ -253,17 +298,23 @@ export function parseApplyLog(text: string): ParsedApplyLog {
       out.placeAtUs = atUs
       out.swappedVia = placeMatch[1] ?? null
     }
-    if (msg.includes("swapped via ")) {
+    // macOS supervisor: `swapped <ver> into place via <strategy>`
+    const macSwapMatch = msg.match(/\bswapped\b.*\bvia\s+([^\s,)]+)/i)
+    if (macSwapMatch) {
       out.placeAtUs = atUs
-      const via = msg.match(/swapped via\s+([A-Za-z0-9._-]+)/)
-      if (via) out.swappedVia = via[1] ?? null
+      out.swappedVia = macSwapMatch[1] ?? null
     }
 
     const spawnMatch = msg.match(/^started\s+.+?\(pid\s+(\d+)\);\s+spawn took\s+(\d+)\s+us/)
+    // macOS supervisor: `<via> launched <dest> (pid <N>)`
+    const macLaunchMatch = msg.match(/\blaunched\s+.+\s+\(pid\s+(\d+)\)/i)
     if (spawnMatch) {
       out.childPid = Number(spawnMatch[1])
       out.spawnCallMs = Number(spawnMatch[2]) / 1000
       out.spawnAtUs = atUs
+    } else if (macLaunchMatch) {
+      out.childPid = Number(macLaunchMatch[1])
+      out.spawnAtUs = out.spawnAtUs ?? atUs
     } else if (/^spawned\s+.*pid\s+(\d+)/i.test(msg)) {
       const pidMatch = msg.match(/pid\s+(\d+)/i)
       if (pidMatch) out.childPid = Number(pidMatch[1])

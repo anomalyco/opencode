@@ -1,11 +1,11 @@
 // Runs one deterministic `--script` JSON file against the desktop binary in an isolated temp home
 // with `RUNE_FRAME_LOG` enabled, then emits `strobe:metric` lines when `frame-profile` populated it.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
 import { summarizeFrameLog } from "./frame-log"
-import { buildIsolatedEnv, resolveAppExecutable } from "./variant"
+import { buildIsolatedEnv, killPidTree, resolveAppExecutable, rmWithRetry } from "./variant"
 
 function flagValue(name: string, fallback?: string): string {
   const idx = process.argv.indexOf(name)
@@ -25,6 +25,7 @@ async function main(): Promise<void> {
   const scale = flagValue("--scale", "1.25")
   const theme = flagValue("--theme", "dark")
   const scene = flagValue("--scene", "session")
+  const tabLayout = flagValue("--tab-layout", "")
   const timeoutMs = Number(flagValue("--timeout-ms", "120000"))
 
   if (!existsSync(script)) throw new Error(`script not found: ${script}`)
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
       "--frames", frames,
       "--fps", fps,
       "--snap", snapPath,
+      ...(tabLayout ? ["--tab-layout", tabLayout] : []),
     ]
 
     const spawned = Bun.spawn([exe, ...args], {
@@ -63,19 +65,26 @@ async function main(): Promise<void> {
       stdout: "ignore",
       stderr: "pipe",
       windowsHide: true,
+      detached: process.platform !== "win32",
     })
     child = spawned
 
+    let timedOut = false
     const timer = setTimeout(() => {
-      spawned.kill()
+      timedOut = true
+      killPidTree(spawned.pid)
     }, timeoutMs)
-    const [exitCode, stderrText] = await Promise.all([
-      spawned.exited,
-      new Response(spawned.stderr).text().catch(() => ""),
-    ])
+    const stderrPromise = new Response(spawned.stderr).text().catch(() => "")
+    const exitCode = await spawned.exited
     clearTimeout(timer)
     child = null
+    // Reap any lingering grandchildren before awaiting stderr so an inherited pipe cannot hang.
+    killPidTree(spawned.pid)
+    const stderrText = await stderrPromise
 
+    if (timedOut) {
+      throw new Error(`desktop headless run timed out after ${timeoutMs} ms for ${script}`)
+    }
     if (exitCode !== 0) {
       const tail = stderrText.trim().slice(-1000)
       throw new Error(`desktop headless run exited with code ${exitCode} for ${script}${tail ? `\n${tail}` : ""}`)
@@ -95,6 +104,8 @@ async function main(): Promise<void> {
     console.log(`strobe:metric frame_p50_ms=${summary.frameP50Ms}`)
     console.log(`strobe:metric frame_p95_ms=${summary.frameP95Ms}`)
     console.log(`strobe:metric frame_p99_ms=${summary.frameP99Ms}`)
+    console.log(`strobe:metric frame_max_ms=${summary.frameMaxMs}`)
+    console.log(`strobe:metric input_frame_max_ms=${summary.inputFrameMaxMs}`)
     console.log(`strobe:metric paint_cpu_ms=${summary.paintCpuMs}`)
     console.log(`strobe:metric encode_ms=${summary.encodeMs}`)
     console.log(`strobe:metric commit_cpu_ms=${summary.commitCpuMs}`)
@@ -103,26 +114,19 @@ async function main(): Promise<void> {
     console.log(`strobe:metric alloc_per_frame=${summary.allocPerFrame}`)
     console.log(`strobe:metric shaped_total=${summary.shapedTotal}`)
     console.log(`strobe:metric over_budget_8_3ms=${summary.overBudget83Ms}`)
-    console.log(`strobe:metric paint_passes_max=${summary.paintPassesMax}`)
-    console.log(`strobe:metric retained_retry_frames=${summary.retainedRetryFrames}`)
-    console.log(`strobe:metric first_input_frame_ms=${summary.firstInputFrameMs}`)
+    // Only emit when actually present in `RUNE_FRAME_LOG` so missing telemetry never looks like 1/0.
+    if (summary.paintPassesMax !== null) {
+      console.log(`strobe:metric paint_passes_max=${summary.paintPassesMax}`)
+    }
+    if (summary.retainedRetryFrames !== null) {
+      console.log(`strobe:metric retained_retry_frames=${summary.retainedRetryFrames}`)
+    }
   } finally {
     if (child) {
-      child.kill()
+      killPidTree(child.pid)
       await child.exited.catch(() => {})
     }
-    rmWithRetry(work)
-  }
-}
-
-function rmWithRetry(dir: string): void {
-  for (let i = 0; i < 15; i++) {
-    try {
-      rmSync(dir, { recursive: true, force: true })
-      return
-    } catch {
-      Bun.sleepSync(100)
-    }
+    rmWithRetry(work, 15, 100)
   }
 }
 

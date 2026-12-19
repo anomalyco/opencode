@@ -89,10 +89,14 @@ export default bench({
       },
       reset: async (ctx) => {
         if (!ctx.fixture) return
-        await fetch(`${ctx.fixture.url}/__bench/reset`, {
+        // `/__bench/reset` broadcasts `session.revert.committed` so the app drops the streamed
+        // 50 KB reply between runs rather than growing the transcript across a block.
+        const res = await fetch(`${ctx.fixture.url}/__bench/reset`, {
           method: "POST",
           headers: { authorization: AUTH_HEADER },
         })
+        if (!res.ok) throw new Error(`mock-server /__bench/reset failed (${res.status})`)
+        await ctx.page.wait(150)
         await ctx.page.idle()
       },
     },
