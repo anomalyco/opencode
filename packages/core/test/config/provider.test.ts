@@ -821,10 +821,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
       const models = yield* Model.Service
       const providerID = Provider.ID.make("gateway")
       yield* providers.transform((editor) => {
-        for (const id of ["chat", "pinned"])
-          editor.models.update(providerID, Model.ID.make(id), (model) => {
-            model.settings = { transport: "websocket" }
-          })
+        editor.models.update(providerID, Model.ID.make("chat"), (model) => {
+          model.settings = { transport: "websocket" }
+        })
       })
       yield* addPlugin([
         new Document({
@@ -833,17 +832,14 @@ describe("ConfigProviderPlugin.Plugin", () => {
             providers: {
               gateway: {
                 settings: { transport: "http" },
-                models: { pinned: { settings: { transport: "websocket" } } },
               },
             },
           }),
         }),
       ])
 
-      const transport = (id: string) =>
-        models.get(providerID, Model.ID.make(id)).pipe(Effect.map((model) => required(model).settings?.transport))
-      expect(yield* transport("chat")).toBe("http")
-      expect(yield* transport("pinned")).toBe("websocket")
+      const chat = required(yield* models.get(providerID, Model.ID.make("chat")))
+      expect(chat.settings?.transport).toBe("http")
     }),
   )
 

@@ -539,14 +539,12 @@ describe("ModelsDev Service", () => {
           },
         }),
       )
-      const transport = (id: string) => acme?.models.find((item) => item.id === id)?.settings?.transport
-      expect(transport("ws")).toBe("websocket")
-      expect(transport("http")).toBe("http")
-      expect(transport("chat")).toBeUndefined()
-      expect(transport("future")).toBeUndefined()
-      expect(acme?.models.map((item) => item.id)).toEqual(
-        ["ws", "http", "chat", "future"].map((id) => Model.ID.make(id)),
-      )
+      expect(acme?.models.map((item) => [item.id, item.settings?.transport])).toEqual([
+        [Model.ID.make("ws"), "websocket"],
+        [Model.ID.make("http"), "http"],
+        [Model.ID.make("chat"), undefined],
+        [Model.ID.make("future"), undefined],
+      ])
     }),
   )
 
