@@ -154,8 +154,14 @@ function depth(path: string) {
   return path.split(".").length
 }
 
-function validPath(path: string) {
-  return path.length > 0 && !path.startsWith(".") && !path.endsWith(".") && !path.includes("..")
+function validPath(path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    path.length > 0 &&
+    !path.startsWith(".") &&
+    !path.endsWith(".") &&
+    !path.includes("..")
+  )
 }
 
 function survivingAncestor(path: string, paths: ReadonlySet<string>) {
