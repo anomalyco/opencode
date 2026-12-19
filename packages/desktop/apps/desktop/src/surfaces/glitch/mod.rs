@@ -189,6 +189,12 @@ impl Glitch {
     }
 }
 
+/// True when `glitch.split` has neither a freeze request nor a pending devtools split load.
+#[inline]
+pub(crate) fn split_is_idle(s: &App) -> bool {
+    !rune::Tracked::untracked(&s.diag.glitch).is_freezing() && !split::split_needs_poll(s)
+}
+
 /// Registers the live Rewind recorder poll and lazy `devtools` scrubber split loader.
 pub(crate) fn register(b: &mut KernelBuilder<App>) {
     b.register_slot(&split::DEVTOOLS_SPLIT);

@@ -15,7 +15,10 @@ mod resync;
 
 #[cfg(feature = "perf-monitor")]
 pub(crate) use batch::backlog_bytes;
-pub(crate) use batch::{begin_frame_slice, has_backlog, poll, poll_background, stream_slice_exhausted};
+pub(crate) use batch::{
+    begin_frame_slice, has_backlog, has_backlog_or_catch_up, poll, poll_background,
+    stream_slice_exhausted,
+};
 pub(crate) use resync::{alerts_held, flush_resync_sound, on_focus, on_hidden, on_minimized, on_power, on_visibility};
 
 fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {

@@ -43,6 +43,8 @@ mod progress;
 mod web;
 #[cfg(target_arch = "wasm32")]
 pub use self::web::UpdaterFeature;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use self::web::is_idle as web_updater_is_idle;
 
 /// Titlebar / sidebar pill payload for a waiting browser / PWA service-worker update.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]

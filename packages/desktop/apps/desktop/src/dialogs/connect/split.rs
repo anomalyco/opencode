@@ -206,6 +206,11 @@ fn split_needs_poll(s: &App) -> bool {
     s.kernel.slots.try_untracked(&CONNECT_SPLIT).is_some_and(ConnectSplit::needs_poll)
 }
 
+#[inline]
+pub(crate) fn is_idle(s: &App) -> bool {
+    !any_direct_open_untracked(s) && !split_needs_poll(s)
+}
+
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn wake_app(s: &App) {
     if let Some(waker) = rune::Tracked::untracked(&s.waker).as_ref() { waker(); }
