@@ -202,7 +202,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             mac_titlebar(layout, zoom, chrome().bottom)
         });
     } else {
-        cx.titlebar_height(titlebar_height(zoom));
+        cx.titlebar_height(layout_titlebar_height(layout, zoom));
     }
     // A system contrast theme draws them in its text colour, as Desktop's `window-text` (opencode#65324).
     cx.caption_color(if p.forced { p.text } else { caption_color(p.bg_deep) });
