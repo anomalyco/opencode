@@ -24,6 +24,12 @@ pub fn invalidate_dir(endpoint: &str, dir: &str, rel_dir: &str) { cache::invalid
 /// Drops cached `/api/fs/list` misses and `/api/fs/find` results overlapping `rel_path`.
 pub fn invalidate_file(endpoint: &str, dir: &str, rel_path: &str) { cache::invalidate_file(endpoint, dir, rel_path); find::invalidate_file(endpoint, dir, rel_path); }
 
+/// Drops cached `/api/fs/find` results overlapping `(endpoint, dir)` without clearing `/api/fs/list` misses.
+pub fn invalidate_find_dir(endpoint: &str, dir: &str) { find::invalidate_dir(endpoint, dir, ""); }
+
+/// Drops cached `/api/fs/find` results overlapping `(endpoint, dir, rel_path)` without clearing `/api/fs/list` misses.
+pub fn invalidate_find_file(endpoint: &str, dir: &str, rel_path: &str) { find::invalidate_file(endpoint, dir, rel_path); }
+
 /// Clears all cached `/api/fs/list` and `/api/fs/find` entries and releases spare capacity.
 pub fn clear_cache() { cache::clear_cache(); find::clear_cache(); }
 
