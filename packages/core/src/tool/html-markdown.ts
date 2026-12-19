@@ -338,6 +338,8 @@ export function convertHTMLToMarkdown(html: string) {
         return
       }
       if (name === "a") {
+        // An anchor with no destination is a transparent container: keep its text, open no link.
+        if (attributes.href === undefined) return
         if (activeLink && activeCode?.inline) {
           const parent = stack.findLast(
             (candidate) => candidate.link === activeLink && candidate.linkCode === activeCode,
