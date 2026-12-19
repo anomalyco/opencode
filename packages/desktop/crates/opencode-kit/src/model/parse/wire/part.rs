@@ -111,11 +111,11 @@ map_visitor!('de, WireToolState<'de>, WireToolState::default(), |map| {
 });
 
 #[derive(Default)]
-struct WirePartTime {
-    created: Option<i64>,
+pub(super) struct WirePartTime {
+    pub(super) created: Option<i64>,
     created_i: i64,
     completed: Option<i64>,
-    ran: Option<i64>,
+    pub(super) ran: Option<i64>,
 }
 
 map_visitor!('de, WirePartTime, WirePartTime::default(), |map| {
