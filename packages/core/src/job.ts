@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { asc, eq, or } from "drizzle-orm"
+import { and, asc, eq, ne, or } from "drizzle-orm"
 import {
   Array,
   Cause,
@@ -977,6 +977,21 @@ export const make = Effect.gen(function* () {
         time_created: report.startedAt ?? now,
         time_updated: now,
       })
+      // This report settles the child. A `running` row for it under another notification ID was left by an earlier
+      // process (a restart without recovery) or generation and has no live job to settle it, so it would stay
+      // listed as running forever. The new report supersedes it.
+      yield* db
+        .delete(JobTable)
+        .where(
+          and(
+            eq(JobTable.kind, "subagent"),
+            eq(JobTable.child_session_id, report.recovery.childSessionID),
+            eq(JobTable.status, "running"),
+            ne(JobTable.notification_id, report.notificationID),
+          ),
+        )
+        .run()
+        .pipe(Effect.orDie)
     },
   )
 

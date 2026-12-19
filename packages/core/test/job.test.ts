@@ -814,6 +814,48 @@ describe("Job", () => {
     }),
   )
 
+  it.live("a subagent report supersedes a running row an earlier process left for the same child", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const db = (yield* Database.Service).db
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_orphan_parent"),
+        childSessionID: SessionSchema.ID.make("ses_orphan_child"),
+        agent: "explore",
+        description: "Orphaned work",
+      }
+      const other = { ...recovery, childSessionID: SessionSchema.ID.make("ses_orphan_other") }
+      const row = (notificationID: SessionMessage.ID, rec: typeof recovery) => ({
+        notification_id: notificationID,
+        id: rec.childSessionID,
+        session_id: rec.parentSessionID,
+        child_session_id: rec.childSessionID,
+        kind: "subagent",
+        title: rec.description,
+        status: "running" as const,
+        output: null,
+        error: null,
+        recovery: rec,
+        time_created: 1,
+        time_updated: 1,
+      })
+      // Rows a previous server persisted while the children ran; this process has no live job for them.
+      const orphan = SessionMessage.ID.create()
+      const unrelated = SessionMessage.ID.create()
+      yield* db.insert(JobTable).values([row(orphan, recovery), row(unrelated, other)]).run()
+
+      const notificationID = SessionMessage.ID.create()
+      yield* jobs.recordSubagentReport({ notificationID, recovery, status: "completed", output: "done" })
+
+      const rows = yield* db.select().from(JobTable).all()
+      expect(Object.fromEntries(rows.map((r) => [r.notification_id, r.status]))).toEqual({
+        [notificationID]: "completed",
+        [unrelated]: "running",
+      })
+    }),
+  )
+
   it.live("publishes generic Job.Progress on experimental.job.updated and backgroundJobs with dedup", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
