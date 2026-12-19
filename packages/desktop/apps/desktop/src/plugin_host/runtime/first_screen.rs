@@ -70,7 +70,7 @@ fn session_slot_at_shown(host: &dyn PluginLifecycleHost, session: &str, at: Opti
 fn slot_entry_shown(host: &dyn PluginLifecycleHost, e: &Entry) -> bool {
     let at = slot_at(e);
     match at {
-        Some("window.top" | "window.bottom" | "window.right" | "window.overlay" | "titlebar.end") => return true,
+        Some("window.top" | "window.bottom" | "window.left" | "window.right" | "window.overlay" | "titlebar.end") => return true,
         Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => {
             return !host.query(Q::WindowIsSettings);
         }
@@ -108,7 +108,7 @@ pub(super) fn record_slot_shown_for_session(
     }
     record.window.get("slots").is_some_and(|es| {
         es.iter().any(|e| match slot_at(e) {
-            Some("window.top" | "window.bottom" | "window.right" | "window.overlay" | "titlebar.end") => true,
+            Some("window.top" | "window.bottom" | "window.left" | "window.right" | "window.overlay" | "titlebar.end") => true,
             Some("sidebar.section" | "sidebar.header" | "sidebar.footer") => !host.query(Q::WindowIsSettings),
             at => session_slot_at_shown(host, session, at),
         })
