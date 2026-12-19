@@ -3,9 +3,10 @@ export * as SessionRunnerModel from "./model.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Deferred, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
+import { Bus } from "../../bus.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { ModelResolver } from "../../model-resolver.js"
@@ -83,7 +84,7 @@ export const resolved = (
   transport: options.transport,
 })
 
-const layer = Layer.effect(
+export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const resolver = yield* ModelResolver.Service
@@ -92,8 +93,9 @@ const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
+    const bus = yield* Bus.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
-    const select = Effect.fn("SessionRunnerModel.select")(function* (
+    const trySelect = Effect.fn("SessionRunnerModel.trySelect")(function* (
       session: SessionSchema.Info,
       available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
     ) {
@@ -120,6 +122,43 @@ const layer = Layer.effect(
       if (previous) return { info: previous, variant: ran.variant }
       const info = yield* resolver.fallback()
       if (info) return { info, variant: undefined }
+      return yield* new ModelNotSelectedError({ sessionID: session.id })
+    })
+
+    const waitForCatalogUpdate = (timeoutMs: number) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const ready = yield* Deferred.make<void>()
+          const unsubscribe = yield* bus.listen((event) =>
+            event.type === "model.updated" || event.type === "provider.updated"
+              ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          )
+          yield* Effect.addFinalizer(() => unsubscribe)
+          return yield* Deferred.await(ready).pipe(Effect.timeoutOption(`${timeoutMs} millis`))
+        }),
+      )
+
+    const select = Effect.fn("SessionRunnerModel.select")(function* (
+      session: SessionSchema.Info,
+      available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
+    ) {
+      const first = yield* trySelect(session, available).pipe(
+        Effect.catchTag("SessionRunnerModel.ModelNotSelectedError", () => Effect.succeed(undefined)),
+      )
+      if (first) return first
+      // Wait for async catalog/provider discovery (e.g. Ollama) whenever no selectable model is available yet.
+      const deadline = Date.now() + 15_000
+      while (Date.now() < deadline) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) break
+        const updated = yield* waitForCatalogUpdate(remaining)
+        if (updated._tag === "None") break
+        const next = yield* trySelect(session, available).pipe(
+          Effect.catchTag("SessionRunnerModel.ModelNotSelectedError", () => Effect.succeed(undefined)),
+        )
+        if (next) return next
+      }
       return yield* new ModelNotSelectedError({ sessionID: session.id })
     })
     return Service.of({
@@ -151,5 +190,5 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node, Provider.node, Identity.node],
+  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node, Provider.node, Identity.node, Bus.node],
 })
