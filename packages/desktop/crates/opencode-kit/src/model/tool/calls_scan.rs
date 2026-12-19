@@ -432,14 +432,12 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                             let range = (self.splice_dead && !app)
                                 .then(|| super::wire_scan::find_member_range(self.raw_src, raw))
                                 .flatten();
+                            if let Some(prev) = meta_range.take() {
+                                self.spliced_members.push(prev);
+                            }
+                            meta_range = range;
                             if keep_raw {
-                                if let Some(prev) = meta_range.take() {
-                                    self.spliced_members.push(prev);
-                                }
                                 metadata_raw = Some(raw);
-                                meta_range = range;
-                            } else if let Some(m) = range {
-                                self.spliced_members.push(m);
                             }
                         }
                         _ => {
@@ -478,7 +476,8 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
                     cleaned_meta.as_deref(),
                     self.compress,
                 );
-                if let Some(m) = meta_range {
+                // The Sources chip needs search links even when a long script isn't flattened.
+                if let Some(m) = meta_range && raw_tool.as_deref() != Some("websearch") {
                     let meta_used = valid
                         && self.builder.collapsed.is_some()
                         && !matches!(raw_tool.as_deref(), Some("Bun" | "fetch" | "search" | "agent" | "llm"))
