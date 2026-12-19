@@ -532,6 +532,7 @@ impl Local {
             return;
         }
         let changed = self.agent().is_none_or(|agent| agent.id.0 != id);
+        let previous = self.selection();
         if changed {
             self.remember();
         }
@@ -544,11 +545,8 @@ impl Local {
             }
         }
         // Retain both selections while agent and model commits arrive separately.
-        if changed
-            && routed.is_some()
-            && let Some(selected) = self.current()
-        {
-            self.set(&selected, false);
+        if changed && let Some(routed) = &routed {
+            self.inherit(routed, previous);
         }
         self.notify();
     }
@@ -690,6 +688,34 @@ impl Local {
             drafts.remove(&agent.id.0);
         } else {
             drafts.insert(agent.id.0.clone(), selection);
+        }
+    }
+
+    /// An agent without a choice in this session keeps the session's model unless its config sets one.
+    fn inherit(&self, routed: &Routed, previous: Option<Selection>) {
+        let Some(agent) = self.agent() else { return };
+        let drafted =
+            self.state.borrow().selections.get(&routed.id().0).is_some_and(|drafts| drafts.contains_key(&agent.id.0));
+        let saved = drafted
+            || self.data.read(|state| {
+                let session = state.session(routed.id());
+                let own = session.and_then(|session| session.agent.as_ref()).is_none_or(|other| *other == agent.id);
+                own && Self::durable(session).is_some()
+            });
+        let configured = agent
+            .model
+            .as_ref()
+            .map(|model| Model::new(&model.provider_id.0, &model.id))
+            .filter(|model| self.is_valid(model));
+        let selected = match (saved, configured) {
+            (true, _) => self.session_selection(routed),
+            (false, Some(configured)) => Some(self.preferred(&configured)),
+            (false, None) => {
+                previous.filter(|previous| self.is_valid(&previous.model)).or_else(|| self.session_selection(routed))
+            }
+        };
+        if let Some(selected) = selected.filter(|selected| self.is_valid(&selected.model)) {
+            self.set_session_draft(routed, selected);
         }
     }
 
