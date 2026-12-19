@@ -266,3 +266,34 @@ OPENCODE_RUNE_VERSION=0.0.0-dev-1 OPENCODE_RUNE_BUILD_CHANNEL=dev OPENCODE_RUNE_
   OPENCODE_RUNE_PGO_PROFILE="$WORK/aarch64-apple-darwin-release-thin.profdata" \
   apps/desktop/scripts/build-app.sh "$WORK/new"
 ```
+
+## Pre-release regression check
+
+`perf/pre-release.ts` runs the Strobe regression suite across two built binaries or release tags, locally or across dedicated bare-metal macOS and Windows machines in parallel. It never invokes `cargo` or `rustc`, waits if a build compiler (`cargo`, `rustc`, `lld-link`) is active, writes unified `report.md` / `report.html` / `report.json` outputs, and scrubs personal home paths from captured hotspots.
+
+> **Local bare-metal only — never run on CI.** Shared CI runners refuse or invalidate Strobe timing. Run this script only on dedicated local bare-metal macOS and Windows hardware; there is no CI Strobe workflow.
+
+```sh
+# Single machine (compare two local builds):
+bun run packages/desktop/perf/pre-release.ts --base <old>/opencode-desktop.exe --head <new>/opencode-desktop.exe
+
+# Single machine (compare two release tags):
+bun run packages/desktop/perf/pre-release.ts --base-tag v2.6.4 --head-tag v2.6.5 --thorough
+
+# Dual Windows + macOS in parallel (serialized per host; --remote-cmd works with ssh or any exec wrapper):
+bun run packages/desktop/perf/pre-release.ts --base-tag v2.6.4 --head-tag v2.6.5 \
+  --machines win-box,mac-box --remote-cmd "ssh {host} --" --thorough
+
+# Quick dev-release check (8 pairs, --noworse 5%, skips memory probe & --why):
+bun run packages/desktop/perf/pre-release.ts --base-tag v0.0.0-dev-1498 --head-tag v0.0.0-dev-1500 \
+  --machines win-box,mac-box --remote-cmd "ssh {host} --" --quick
+
+# Fast sanity check on cli() benches only (safe on locked sessions):
+bun run packages/desktop/perf/pre-release.ts --base-tag v2.6.4 --head-tag v2.6.5 --headless-only --check-only
+```
+
+- **Presets:** `--quick` (8 pairs, `--noworse 5%`), `--standard` (default: 12 pairs, `--noworse 3%`, `--why always` on regressions), `--thorough` (16 pairs, `--noworse 2%`, adds `--probes memory --repeat 10` on `scroll-busy` and `streaming` plus `--why always` on regressions). On `update-restart.bench.ts`, the runner always adds `metric.update_full_dll_hashes=0` so any new full-DLL SHA-256 hash on NTFS/APFS fails as a regression.
+- **Release tags:** downloads the matching `opencode-desktop-{mac,win}-<arch>` archive via `gh release download` first, falling back to `https://opencode.ai/files/bin/<version>/` for `anomalyco/opencode` (used for the portable signed Windows `.zip` / `.tar.zst`, since GitHub Releases only attach the setup `.exe`). Extracted builds are cached under `<tmpdir>/opencode-pre-release-cache`.
+- **Remote command template:** `--remote-cmd` substitutes `{host}` and optional `{cmd}`. If `{cmd}` is omitted and the template ends with `-c` / `/c` / `-Command`, the full remote command string is passed as a single trailing argument; otherwise arguments are appended directly. Workers return a bounded JSON envelope (`PRE_RELEASE_REPORT_BEGIN` … `PRE_RELEASE_REPORT_END`) over stdout, so no separate file-copy tool is required.
+- **Exit codes:** `0` = `SHIP` (all executed series `better` / `same` / `no_worse`), `1` = `BLOCK` (at least one regression, leak, or execution failure), `2` = `INCONCLUSIVE` (zero regressions, but at least one series was `unclear`, `underpowered`, or `refused` — re-run on a quieter machine or raise `--pairs`).
+- Run `bun run packages/desktop/perf/pre-release.ts --help` for all flags (`--suite`, `--allow-missing`, `--dry-run`, `--out`, `--save-html`, `--post-pr`, `--wait-idle`, `--aa`).
