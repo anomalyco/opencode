@@ -4,7 +4,7 @@ pub(in crate::model) mod lenient;
 mod session_wire;
 mod wire;
 
-pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_wire_page};
+pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_fixture_reader, parse_wire_page};
 
 use serde_json::Value;
 
