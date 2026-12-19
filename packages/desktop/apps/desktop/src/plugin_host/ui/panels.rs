@@ -22,7 +22,8 @@ use crate::panels::width::quantize_bucket;
 use crate::panels::{ClosedPanelTab, ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane, SessionTabs};
 use crate::plugin_host::icons::{intern, resolve};
 use crate::plugin_host::services::map;
-use crate::plugin_host::{Plugin, commands, cx, dormant, epoch};
+use crate::plugin_host::bridge::command_flags;
+use crate::plugin_host::{Plugin, Tier, commands, cx, dormant, epoch};
 
 /// `f(args)` of plugin `i`, the last answer while nothing it read changed.
 pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) -> Option<Data> {
@@ -591,22 +592,22 @@ pub fn launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> {
     out
 }
 
-/// [`launchers`] of a dormant plugin, from its record: its single panels and `session.panel` items,
-/// but for those that answer `enabled` or `when`, which wait for it to start (in idle time).
+/// [`launchers`] of a dormant plugin, from its record: single panels and `session.panel` items
+/// without dynamic `enabled`/`when`, plus natively evaluated bundled ones; others wait to start.
 fn asleep_launchers(app: &App, ctx: &PanelSessionCtx) -> Vec<PanelLauncherDesc> {
     let Some((i, p)) = rune::Tracked::untracked(&app.plugins).listed().find(|(_, p)| p.manifest.id == ctx.plugin && !p.running()) else { return Vec::new() };
-    let id = p.manifest.id.as_str();
+    let (id, bundled) = (p.manifest.id.as_str(), p.tier == Tier::Bundled);
     let fns = |key: &str, name: &str| dormant::recorded_fn(app, id, "panels", key, name);
     let c = p.half.contribs.borrow();
-    if dormant::launchers_visible(app, ctx.session_id)
-        && (c.panels.iter().any(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && fns(q.key, "enabled")) || c.menu_items.iter().any(|m| dormant::recorded_fn(app, id, "menu_items", m.key, "when")))
-    {
+    let need_panel = c.panels.iter().any(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && fns(q.key, "enabled") && !(bundled && command_flags::handles_panel(id, q.key)));
+    let need_menu = c.menu_items.iter().any(|m| m.spec.menu == opencode_plugin_spec::MenuName::SessionPanel && dormant::recorded_fn(app, id, "menu_items", m.key, "when") && !(bundled && command_flags::handles_panel_menu(id, m.key, "when")));
+    if dormant::launchers_visible(app, ctx.session_id) && (need_panel || need_menu) {
         dormant::want_now(app, id);
     }
     let mut out: Vec<PanelLauncherDesc> = c
         .panels
         .iter()
-        .filter(|q| !fns(q.key, "list") && !fns(q.key, "enabled") && q.spec.launcher != Some(false) && q.spec.enabled != Some(false))
+        .filter(|q| !fns(q.key, "list") && q.spec.launcher != Some(false) && if fns(q.key, "enabled") { bundled && command_flags::evaluate_panel(app, id, q.key) == Some(true) } else { q.spec.enabled != Some(false) })
         .map(|q| {
             let description = q.spec.description.clone().or_else(|| p.manifest.description.clone());
             PanelLauncherDesc::new(intern(&q.spec.id), q.spec.title.clone(), icon_of(id, &q.spec), q.spec.order.unwrap_or(0) as i32).description(description).opened(ctx.open_ids.contains(&q.spec.id))

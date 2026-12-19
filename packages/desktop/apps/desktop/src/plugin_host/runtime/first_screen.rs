@@ -416,7 +416,12 @@ pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found]) -> Plan {
     let empty_side = !panes.narrow && panes.side_open && !panes.has_side_tab;
     if !with_tabs.is_empty() || empty_side {
         let launcher = |id: &str| {
-            has(id, &["Panel", "MenuItem", "Slot"]) && record(id).is_none_or(|rec| host.query(Q::LauncherNeeds(rec)))
+            has(id, &["Panel", "MenuItem", "Slot"])
+                && builtins.iter().find(|f| f.manifest.id == id).is_none_or(|found| {
+                    host.kept_dormant_record(id, &found.origin, found.tier).is_none_or(|rec| {
+                        host.query(Q::LauncherNeeds { id, bundled: found.tier == Tier::Bundled, record: rec })
+                    })
+                })
         };
         // Only wake FileViewer plugins (e.g. `microsoft-office`) when a shown `file://` tab matches
         // their recorded extensions; opening another file later wakes via `surfaces::file_viewer`.

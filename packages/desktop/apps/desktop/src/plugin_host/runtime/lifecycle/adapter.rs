@@ -263,7 +263,7 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::IsActiveServer(server) => crate::servers::runtime::active(app).as_str() == server,
         Q::RecordMatchesActiveSettingsPage { id, record } => dormant_sweep::record_matches_active_settings_page(app, id, record),
         Q::RouteOnNonReadyServerCover { id, record } => dormant_sweep::route_on_non_ready_server_cover(app, id, record),
-        Q::LauncherNeeds(record) => dormant::launcher_needs(record),
+        Q::LauncherNeeds { id, bundled, record } => crate::plugin_host::bridge::command_flags::launcher_needs_wake(id, bundled, record),
         #[cfg(target_arch = "wasm32")] Q::HasPsbcPackAt(i) => psbc_web::has_pack(&app.plugins.list[i].manifest.id),
         #[cfg(target_arch = "wasm32")] Q::NeedsPsbcPackAt(i) => psbc_web::needs_pack(app, i),
     }
