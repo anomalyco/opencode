@@ -910,8 +910,8 @@ const fragmentFixture = (kind: FragmentKind, id: string, chunks: readonly string
       return {
         delta: SessionEvent.Reasoning.Delta,
         partialEvents,
-        completeEvents: [...partialEvents, StreamEvent.reasoningEnd({ id }), StreamEvent.finish({ reason: "stop" })],
-        expectedAssistant: { type: "assistant", finish: "stop", content: [expectedContent] },
+        completeEvents: [...partialEvents, StreamEvent.reasoningEnd({ id }), ...TestLLM.text("OK", "answer")],
+        expectedAssistant: { type: "assistant", finish: "stop", content: [expectedContent, Expected.text("OK")] },
         expectedContent,
       }
     }
@@ -5059,6 +5059,8 @@ describe("SessionRunnerLLM", () => {
             anthropic: { ignored: true },
           },
         }),
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textEnd({ id: "answer", text: "OK" }),
       ),
     )
     yield* s.resume
@@ -5077,6 +5079,7 @@ describe("SessionRunnerLLM", () => {
           text: "Encrypted thought",
           native: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" },
         },
+        Expected.text("OK"),
       ]),
     ])
 
@@ -5095,6 +5098,7 @@ describe("SessionRunnerLLM", () => {
         text: "Encrypted thought",
         native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
       },
+      { type: "text", text: "OK" },
     ])
   })
 
@@ -5110,19 +5114,24 @@ describe("SessionRunnerLLM", () => {
           id: "reasoning",
           native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
         }),
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textEnd({ id: "answer", text: "OK" }),
       ),
     )
     yield* s.resume
     expect(yield* s.context).toMatchObject([
       Expected.user("Think first"),
-      Expected.assistant({ credentialID: first }, [Expected.reasoning("Encrypted thought")]),
+      Expected.assistant({ credentialID: first }, [Expected.reasoning("Encrypted thought"), Expected.text("OK")]),
     ])
 
     s.credentialID = Credential.ID.make("cred_second")
     yield* s.admit("Other account")
     yield* s.llm.push([])
     yield* s.resume
-    expect(s.requests[1]?.messages[1]?.content).toEqual([{ type: "reasoning", text: "Encrypted thought" }])
+    expect(s.requests[1]?.messages[1]?.content).toEqual([
+      { type: "reasoning", text: "Encrypted thought" },
+      { type: "text", text: "OK" },
+    ])
   })
 
   scenario("keeps one durable reasoning part when reasoning closes after text", function* (s) {
@@ -6941,6 +6950,67 @@ describe("SessionRunnerLLM", () => {
         content: [Expected.text("Complete")],
       },
     ])
+  })
+
+  scenario("fails a reasoning-only stop after a tool result without retrying", function* (s) {
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+      TestLLM.complete({ reason: "stop", raw: "stop", usage: { outputTokens: 24, reasoningTokens: 24 } }),
+    )
+
+    const result = yield* s.runPrompt("Echo hello").pipe(Effect.exit)
+    expect(s.requests).toHaveLength(2)
+    expect((yield* s.context).at(-1)).toMatchObject({
+      type: "assistant",
+      finish: "error",
+      rawFinish: "stop",
+      error: { type: "provider.invalid-output", message: expect.stringContaining("without an answer or a tool call") },
+      tokens: { output: 0, reasoning: 24 },
+    })
+    expect(result._tag).toBe("Failure")
+
+    yield* s.llm.push(TestLLM.text("hello", "answer"))
+    yield* s.runPrompt("Continue")
+
+    expect(s.requests).toHaveLength(3)
+    expect((yield* s.context).at(-1)).toMatchObject({ finish: "stop", content: [Expected.text("hello")] })
+  })
+
+  scenario("fails a reasoning-only stop with blank text and no usage", function* (s) {
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.reasoningStart({ id: "thought" }),
+        StreamEvent.reasoningDelta({ id: "thought", text: "I should answer" }),
+        StreamEvent.reasoningEnd({ id: "thought" }),
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textEnd({ id: "answer", text: "  \n" }),
+      ),
+    )
+
+    yield* s.runPrompt("Think first").pipe(Effect.flip)
+    expect(s.requests).toHaveLength(1)
+    const events = yield* recordedEventTypes(sessionID)
+    expect(events).toContain("session.step.failed.1")
+    expect(events).not.toContain("session.step.ended.1")
+    expect(requireAssistant(yield* s.context)).toMatchObject({
+      finish: "error",
+      error: { type: "provider.invalid-output" },
+      content: [Expected.reasoning("I should answer"), Expected.text("  \n")],
+    })
+  })
+
+  scenario("keeps a one-character answer when usage also reports reasoning", function* (s) {
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "stop", usage: { outputTokens: 25, reasoningTokens: 24 } },
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textEnd({ id: "answer", text: "4" }),
+      ),
+    )
+
+    yield* s.runPrompt("2 + 2?")
+    expect(s.requests).toHaveLength(1)
+    expect(requireAssistant(yield* s.context)).toMatchObject({ finish: "stop", content: [Expected.text("4")] })
   })
 
   scenario("projects content-filter finishes as visible terminal failures", function* (s) {

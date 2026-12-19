@@ -309,8 +309,19 @@ export const make = Effect.gen(function* () {
         const contentFilterFailure = contentFiltered
           ? new AIError({ reason: new AIError.ContentFilter({ message: contentFiltered.message }) })
           : undefined
+        const missingAnswer =
+          Exit.isSuccess(stream) && recorded.finish?.finish === "stop" && recorded.reasoningOnly
+            ? new AIError({
+                reason: new AIError.InvalidOutput({
+                  message: "The model stopped after reasoning without an answer or a tool call. Ask it to continue.",
+                }),
+              })
+            : undefined
         const llmFailure =
-          (streamFailure instanceof AIError ? streamFailure : undefined) ?? unknownFinish ?? contentFilterFailure
+          (streamFailure instanceof AIError ? streamFailure : undefined) ??
+          unknownFinish ??
+          contentFilterFailure ??
+          missingAnswer
         const llmError =
           contentFiltered ??
           (llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined) ??
