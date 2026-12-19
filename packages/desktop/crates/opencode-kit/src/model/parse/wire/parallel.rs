@@ -83,7 +83,7 @@ mod native {
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
-    use std::thread::{Builder, JoinHandle};
+    use std::thread::{Builder, JoinHandle, ScopedJoinHandle};
 
     use super::super::envelope::{
         ParsedEnvelope, RawEnvelope, parse_envelope_parallel, parse_envelope_str,
@@ -214,18 +214,43 @@ mod native {
             }
         };
 
+        // Explicitly `join()` every `ScopedJoinHandle` (including while unwinding) so OS thread
+        // teardown and TLS `zstd` compressor destructors finish before `permits` are released.
+        // Rust's implicit `thread::scope` wait on dropped handles can return before TLS drop.
+        struct JoinAllOnDrop<'scope>(Vec<ScopedJoinHandle<'scope, ()>>);
+        impl Drop for JoinAllOnDrop<'_> {
+            fn drop(&mut self) {
+                for handle in self.0.drain(..) {
+                    drop(handle.join());
+                }
+            }
+        }
+
         let want_workers = permits.0;
         std::thread::scope(|scope| {
-            let mut spawned = 0;
+            let mut handles = JoinAllOnDrop(Vec::with_capacity(want_workers));
             for _ in 0..want_workers {
-                if Builder::new().name("opencode-wire".to_owned()).spawn_scoped(scope, drain).is_ok() {
-                    spawned += 1;
+                if let Ok(handle) =
+                    Builder::new().name("opencode-wire".to_owned()).spawn_scoped(scope, drain)
+                {
+                    handles.0.push(handle);
                 } else {
                     break;
                 }
             }
-            permits.release_count(want_workers - spawned);
+            permits.release_count(want_workers - handles.0.len());
             drain();
+            let mut first_panic = None;
+            for handle in handles.0.drain(..) {
+                if let Err(payload) = handle.join()
+                    && first_panic.is_none()
+                {
+                    first_panic = Some(payload);
+                }
+            }
+            if let Some(payload) = first_panic {
+                std::panic::resume_unwind(payload);
+            }
         });
         drop(permits);
 
