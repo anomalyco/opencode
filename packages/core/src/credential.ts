@@ -57,6 +57,8 @@ export interface Interface {
   readonly refresh: (
     id: ID,
     input: {
+      /** Keep the shared refresh alive for one extra window if a caller times out. */
+      readonly allowLateResult?: boolean
       readonly stale: (current: OAuth, now: number) => boolean
       readonly refresh: (current: OAuth) => Effect.Effect<OAuth, unknown>
     },
@@ -157,8 +159,8 @@ const layer = Layer.effect(
       )
 
     const service: Interface = Service.of({
-      refresh: Effect.fn("Credential.refresh")((id, input) =>
-        lock(
+      refresh: Effect.fn("Credential.refresh")((id, input) => {
+        const shared = lock(
           id,
           Effect.gen(function* () {
             const current = yield* service.get(id)
@@ -167,7 +169,9 @@ const layer = Layer.effect(
               yield* Effect.logInfo("credential refresh skipped", { credentialID: id, reason: "already_refreshed" })
               return current.value
             }
-            const value = yield* input.refresh(current.value).pipe(Effect.timeout("30 seconds"))
+            const value = yield* input
+              .refresh(current.value)
+              .pipe(Effect.timeout(input.allowLateResult ? "60 seconds" : "30 seconds"))
             const latest = yield* service.get(id)
             if (latest?.value.type !== "oauth") return undefined
             if (latest.value.access !== current.value.access || latest.value.refresh !== current.value.refresh) {
@@ -188,8 +192,9 @@ const layer = Layer.effect(
               )
             return value
           }),
-        ),
-      ),
+        )
+        return input.allowLateResult ? shared.pipe(Effect.timeout("30 seconds")) : shared
+      }),
       all: () => rows(),
       list: Effect.fn("Credential.list")((integrationID) => rows(eq(CredentialTable.integration_id, integrationID))),
       get: Effect.fn("Credential.get")(function* (id) {

@@ -827,7 +827,9 @@ const layer = Layer.effect(
           const refresh = implementationFor(credential.integrationID, credential.value.methodID)?.refresh
           if (!refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
             return credential.value
-          return yield* authorize(credentials.refresh(credential.id, { stale: Credential.expiring, refresh }))
+          return yield* authorize(
+            credentials.refresh(credential.id, { stale: Credential.expiring, refresh, allowLateResult: true }),
+          )
         }),
         key: Effect.fn("Integration.connection.key")(function* (input) {
           const method = state
