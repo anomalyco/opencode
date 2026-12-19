@@ -575,5 +575,12 @@ pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
 pub(super) fn cache_bytes() -> usize {
     let md = EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()));
     let user = USER_EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()));
-    md.saturating_add(user)
+    let scratch = SUMMARY_SCRATCH.with(|c| {
+        c.try_borrow().map_or(0, |g| {
+            g.0.capacity()
+                .saturating_add(g.1.capacity())
+                .saturating_mul(std::mem::size_of::<u32>())
+        })
+    });
+    md.saturating_add(user).saturating_add(scratch)
 }

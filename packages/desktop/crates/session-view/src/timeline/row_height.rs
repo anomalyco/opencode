@@ -626,7 +626,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
     }
     let can_interrupt_ordered = match mode { ScanMode::Prose(acc) => acc.in_list, _ => true };
     if matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') && let Some(item) = parse_list_item(trimmed, can_interrupt_ordered) {
-        if item.as_bytes().first().is_some_and(|&b| b == b'`' || b == b'~') && !matches!(parse_fence_open(item), FenceOpen::None) { return ScanEffect::Bail; }
+        if item.as_bytes().first().is_some_and(|&b| matches!(b, b' ' | b'\t' | b'`' | b'~')) && !matches!(parse_fence_open(item), FenceOpen::None) { return ScanEffect::Bail; }
         flush_mode(mode, sink);
         let mut inline = InlineMode::default();
         let last_tenths = prose_visible_tenths(item, &mut inline);
