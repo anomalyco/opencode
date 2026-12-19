@@ -309,7 +309,8 @@ pub struct Inner {
     /// Pending submission while the catalogs load; editing the text cancels it.
     pub(crate) startup: RefCell<Option<(String, SessionInboxDelivery)>>,
     pub(crate) staging: super::r#move::Move,
-    /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt.
+    /// `props.disabled`: a home form holds the keys, so a click does not focus the prompt. In a session, a request or a
+    /// read-only child replaces the prompt, which TS unmounts.
     disabled: Cell<bool>,
     pub(crate) this: Weak<Inner>,
 }
@@ -1213,12 +1214,17 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             })
             .enabled(when(|prompt, _| prompt.busy.get())),
             command("session.background", "Background blocking tools", "Session", |prompt, tui| {
-                if prompt.focused() {
+                // An open completion keeps the key (`auto()?.visible`).
+                if prompt.focused() && !prompt.autocomplete.get().is_some_and(|complete| complete.visible().is_some()) {
                     prompt.background(tui);
                 }
                 true
             })
-            .enabled(when(|prompt, _| prompt.busy.get())),
+            // Without the prompt (TS unmounts it), the session route's command runs instead; while the right pane has
+            // the input, neither does.
+            .enabled(when(|prompt, tui| {
+                prompt.busy.get() && !prompt.disabled.get() && crate::frame::session_interactive(tui)
+            })),
             command("prompt.editor", "Open editor", "Session", |prompt, tui| {
                 if let Some(prompt) = prompt.rc() {
                     super::external_editor::open(tui, &prompt);
