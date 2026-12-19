@@ -259,6 +259,30 @@ impl CadenceCells {
         self.cert.get().certified_quiet_due_and_key()
     }
 
+    /// Advances `PollCadence::Active::last_poll_at` to `now` on a pre-`SpanBatch` fast-exit hit so
+    /// a same-frame follow-up poll still sees `same_frame == true` and escalates `input_waiting`
+    /// to `PollMode::Full` instead of dropping into `PollMode::Quiet`.
+    #[inline]
+    pub fn advance_last_poll_at(&self, now: f64) {
+        if let PollCadence::Active {
+            last_full_at,
+            last_poll_at,
+            last_full_stamp,
+            gates,
+            wake,
+        } = self.cadence.get()
+            && now > last_poll_at
+        {
+            self.cadence.set(PollCadence::Active {
+                last_full_at,
+                last_poll_at: now,
+                last_full_stamp,
+                gates,
+                wake,
+            });
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn begin(
         &self,

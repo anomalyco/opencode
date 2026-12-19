@@ -154,10 +154,7 @@ impl Drop for PollModeGuard {
 }
 
 /// Precomputed per-system deferral bitmasks (`4 B` per system) keyed by resolved `schedule_id`.
-struct SkipPlan {
-    schedule_id: u64,
-    flags: Box<[u64]>,
-}
+struct SkipPlan { schedule_id: u64, flags: Box<[u64]>, fast_exit_ok: bool }
 
 /// Precomputed per-system host-span classification, allocated only while the perf monitor is open
 /// and dropped as soon as `active_span_handle` returns `None`.
@@ -304,13 +301,15 @@ fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan 
     {
         return plan;
     }
-    let mut flags = Vec::with_capacity(count);
+    let (mut flags, mut fast_exit_ok) = (Vec::with_capacity(count), true);
     for phase in Phase::ALL {
         for name in scheduler.system_names(phase) {
-            flags.push(system_skip_flags(name));
+            let f = system_skip_flags(name);
+            fast_exit_ok &= crate::shell::tick_cadence::is_fast_exit_covered_system(name, f);
+            flags.push(f);
         }
     }
-    SkipPlan { schedule_id, flags: flags.into_boxed_slice() }
+    SkipPlan { schedule_id, flags: flags.into_boxed_slice(), fast_exit_ok }
 }
 
 fn take_span_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SpanPlan {
@@ -623,10 +622,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "frame-profile")]
     let _profile = crate::tab_profile::scope("poll");
     if let Some(hit) = s.kernel.slots.try_untracked(&TICK_FRAME).and_then(|tf| {
-        try_fast_exit(s, now, tx, &tf.fast_exit, &tf.parked_wake_seq, &tf.host_inbox_mail_seq, tf.cadence.browser_dormancy.get())
+        try_fast_exit(s, now, tx, &tf.fast_exit, &tf.parked_wake_seq, &tf.host_inbox_mail_seq, &tf.cadence)
     }) {
         *s.clock = now; *s.now_ms = hit.now_ms; session_view::scroller::set_device_scale(hit.device_scale);
-        return false;
+        return hit.redraw;
     }
     let spans = crate::shell::perf::active_span_handle(s);
     let mut batch = spans.as_ref().map(SpanBatch::new);
@@ -701,6 +700,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
     // another system already set `app_changed = true`.
     let app_changed = app_changed | crate::view::pose::poll_sticky_fade(s);
+    let fast_exit_ok = skip_plan.as_ref().is_some_and(|sp| sp.fast_exit_ok);
     if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
     drop(poll_mode_guard);
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;
@@ -716,7 +716,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     if !perf_changed {
-        if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
+        if fast_exit_ok && let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
             let (pseq, bseq) = (tf.parked_wake_seq.load(Ordering::Acquire), tf.host_inbox_mail_seq.load(Ordering::Acquire));
             tf.fast_exit.set(try_certify_fast_exit(s, now, tx, tf.preamble.get(), &tf.cadence, pseq, bseq));
         }

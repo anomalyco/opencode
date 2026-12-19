@@ -25,6 +25,7 @@ use crate::send_failed::OutboxReadiness;
 pub(crate) struct FastExitHit {
     pub(crate) device_scale: f32,
     pub(crate) now_ms: i64,
+    pub(crate) redraw: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -150,7 +151,7 @@ pub(crate) fn try_fast_exit(
     state: &Cell<FastExitState>,
     parked_wake_seq: &AtomicU64,
     host_inbox_mail_seq: &AtomicU64,
-    dormancy: BrowserDormancy,
+    cadence: &CadenceCells,
 ) -> Option<FastExitHit> {
     let FastExitState::Certified(cert) = state.get() else {
         return None;
@@ -171,14 +172,26 @@ pub(crate) fn try_fast_exit(
     }
     let pseq = parked_wake_seq.load(Ordering::Acquire);
     let bseq = host_inbox_mail_seq.load(Ordering::Acquire);
+    let dormancy = cadence.browser_dormancy.get();
     if !cert_still_valid(s, now, tx, &cert, pseq, bseq, dormancy) {
         state.set(FastExitState::Uncertified);
         return None;
     }
-    state.set(FastExitState::Certified(FastExitCert {
-        last_seen_clock: now,
-        ..cert
-    }));
+    // Native wakes via `pose::on_frame_drawn`; `wasm32` has no `on_frame_drawn` sticky hook, so
+    // consume the sticky-fade flip after all guards pass and report it directly as `redraw`.
+    #[cfg(target_arch = "wasm32")]
+    let redraw = crate::view::pose::poll_sticky_fade(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    let redraw = false;
+    if redraw {
+        state.set(FastExitState::Uncertified);
+    } else {
+        state.set(FastExitState::Certified(FastExitCert {
+            last_seen_clock: now,
+            ..cert
+        }));
+    }
+    cadence.advance_last_poll_at(now);
     let elapsed_ms = ((now - cert.base_clock) * 1000.0).max(0.0) as i64;
     let now_ms = cert
         .base_now_ms
@@ -187,6 +200,7 @@ pub(crate) fn try_fast_exit(
     Some(FastExitHit {
         device_scale: cert.device_scale,
         now_ms,
+        redraw,
     })
 }
 
@@ -290,6 +304,9 @@ pub(crate) fn try_certify_fast_exit(
             crate::recent_page::Reload::Idle | crate::recent_page::Reload::BeforeFirstPage
         )
         && !s.has_sent_picks()
+        && !crate::start_location::has_pending_new_session(s)
+        && *Tracked::untracked(&s.route) != crate::Route::Home
+        && !*Tracked::untracked(&s.gestures.home_open)
         && !crate::key_sequence::is_pending(s)
         && crate::connect::split::is_idle(s)
         && crate::glitch::split_is_idle(s)

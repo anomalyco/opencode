@@ -30,5 +30,5 @@ pub(crate) use opencode_feature_tick_cadence::perf::{
     PerfPollClock, PerfPollEffect, PerfPollEvent, step_perf_poll_clock,
 };
 pub(crate) use opencode_feature_tick_cadence::skip_flags::{
-    QUIET_DYNAMIC_CLEAR_MASK, system_skip_flags,
+    QUIET_DYNAMIC_CLEAR_MASK, is_fast_exit_covered_system, system_skip_flags,
 };
