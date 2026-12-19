@@ -493,7 +493,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // `RestEffect::TrimUnused`.
             .trim_c_heap_at_rest(true)
             .prewarm_effects(appearance::launch_prewarm_effects())
-            .titlebar(view::launch_titlebar())
+            .titlebar(rune::Titlebar::new(view::TITLEBAR_H))
             .chrome(rune::Chrome {
                 full_size_content: true,
                 traffic_lights: Some((20.0, 25.0)),
@@ -726,6 +726,8 @@ pub fn run_native() {
         })
         .on_window(move |win| preview_win.on_window(win))
         .on_window_released(move |_| preview_rel.on_window_released());
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(view::saved_mac_titlebar());
     let handle = app.handle();
     let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));

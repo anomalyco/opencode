@@ -112,20 +112,6 @@ pub(crate) fn settings_mac_titlebar() -> Titlebar {
 /// (side tabs' at 100 %) top tabs' first frame was drawn, the lights moved, and the frame drawn
 /// again before it reached the screen. Where this differs from the view's (a narrow window with
 /// side tabs, whose first frame has top tabs' row) Rune still draws twice.
-/// The initial titlebar passed to `rune::App::titlebar` so the primary window (and headless
-/// runs) open with the same band and macOS traffic lights `view::app`'s first commit sets,
-/// matching `workspace::windows::open` and avoiding a duplicate Frame-1 commit.
-pub(crate) fn launch_titlebar() -> Titlebar {
-    #[cfg(target_os = "macos")]
-    {
-        saved_mac_titlebar()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Titlebar::new(TITLEBAR_H)
-    }
-}
-
 #[cfg(target_os = "macos")]
 pub(crate) fn saved_mac_titlebar() -> Titlebar {
     let settings = crate::appearance::load_cached_settings();
