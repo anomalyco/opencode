@@ -648,6 +648,28 @@ describe("subagent idle reports end to end", () => {
     30_000,
   )
 
+  e2e.live("reports both answers once when a user steers a running child", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ config: { experimental: { subagent_join: false } } })
+      yield* h.llm.push(TestLLM.text("first answer", "first"), TestLLM.text("second answer", "second"))
+      const gate = yield* h.llm.gate()
+      const launched = yield* h.call("call-launch")
+      const childID = outputSessionID(launched.metadata)
+      yield* gate.started
+      yield* h.call("call-follow-up", { sessionID: childID, prompt: "follow up" })
+      expect(yield* h.sessions.inbox(childID)).toMatchObject([{ type: "user", delivery: "steer" }])
+      yield* gate.release
+
+      yield* h.sessions.wait(childID)
+      yield* waitForReports(h, h.parent.id, 1)
+      const reports = yield* deliveredReports(h, h.parent.id)
+      expect(reports).toHaveLength(1)
+      expect(reports[0]!.text).toBe(
+        `<background-result kind="subagent" sessionID="${childID}" state="completed" description="review">\nfirst answer\n\nsecond answer\n</background-result>`,
+      )
+    }),
+  )
+
   e2e.live(
     "reports once for each background follow-up to an idle child",
     () =>
