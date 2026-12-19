@@ -22,7 +22,8 @@
 use std::borrow::Cow;
 
 use opencode_kit::json::lenient::{KeyStr, LenientStr, LenientU64, drain_seq, lenient_arms, map_visitor, seq_visitor};
-use opencode_kit::model::ModelRef;
+use opencode_kit::model::{ModelRef, SessionInfo};
+use rustc_hash::FxHashMap;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json, value::RawValue};
 
@@ -205,32 +206,77 @@ pub(crate) fn save(s: &App) {
         return;
     }
     let crate::Source::Live { server, .. } = &*s.source else { return };
-    // The models on screen first: the open session's pick, the tabs' sessions', then what a new
-    // session would start with.
-    let mut wanted: Vec<ModelRef> = Vec::new();
+    // Prioritize the active pick, what a new session would start with, and recent picks before
+    // other tabs so their base/speed pairs are not crowded out, reserving each pair atomically
+    // against `MODELS` so a base model is never queued without its speed variant.
+    let mut wanted: Vec<&opencode_kit::model::Model> = Vec::with_capacity(MODELS);
     let mut want = |m: ModelRef| {
-        if !m.id.is_empty() && !wanted.iter().any(|w| w.id == m.id && w.provider == m.provider) {
-            wanted.push(m);
+        if m.id.is_empty() {
+            return;
+        }
+        let Some(entry) = catalog.models.find_ref(&m.provider, &m.id) else {
+            return;
+        };
+        let base = catalog
+            .models
+            .speed(&entry.key)
+            .filter(|sp| !sp.base.is_empty() && sp.base.as_str() != entry.id())
+            .and_then(|sp| catalog.models.find_ref(entry.provider(), &sp.base));
+        let missing_base = base.filter(|b| !wanted.iter().any(|w| w.id() == b.id() && w.provider() == b.provider()));
+        let missing_entry = !wanted.iter().any(|w| w.id() == entry.id() && w.provider() == entry.provider());
+        let needed = usize::from(missing_base.is_some()) + usize::from(missing_entry);
+        if needed == 0 || wanted.len() + needed > MODELS {
+            return;
+        }
+        if let Some(b) = missing_base {
+            wanted.push(b);
+        }
+        if missing_entry {
+            wanted.push(entry);
         }
     };
     want(crate::pickers::PickerHost::selection(s).model);
-    for tab in s.tabs.iter().filter(|t| !t.is_draft()) {
-        if let Some(info) = s.sessions.iter().find(|x| x.id == tab.id)
-            && let Some(m) = info.model.as_deref()
-        {
-            want(m.clone());
+    pickers.fallback_model().into_iter().for_each(&mut want);
+    let connected = |provider: &str| catalog.provider_order.is_empty() || catalog.provider_order.iter().any(|p| p == provider);
+    for key in &pickers.prefs.recent {
+        let std_key = pickers.standard_key(key);
+        if let Some(m) = catalog.models.find_key(&std_key).filter(|m| connected(m.provider())) {
+            want(pickers.with_remembered_speed(ModelRef {
+                id: m.id().to_owned(),
+                provider: m.provider().to_owned(),
+                variant: String::new(),
+            }));
         }
     }
-    pickers.fallback_model().into_iter().for_each(&mut want);
+    let tabs = &*s.tabs;
+    let sessions = &*s.sessions;
+    if !sessions.is_empty() && tabs.iter().any(|t| !t.is_draft()) {
+        let mut sessions_by_id: FxHashMap<&str, &SessionInfo> =
+            FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+        for info in sessions {
+            // Keep first-occurrence semantics matching `Iterator::find`.
+            sessions_by_id.entry(info.id.as_str()).or_insert(info);
+        }
+        for tab in tabs.iter().filter(|t| !t.is_draft()) {
+            if let Some(info) = sessions_by_id.get(tab.id.as_str())
+                && let Some(m) = info.model.as_deref()
+            {
+                want(m.clone());
+            }
+        }
+    }
     catalog.configured.iter().cloned().for_each(&mut want);
     let mut agents: Vec<&String> = catalog.agent_models.keys().collect();
     agents.sort();
-    agents.into_iter().filter_map(|a| catalog.agent_models.get(a)).cloned().for_each(&mut want);
+    agents
+        .into_iter()
+        .filter_map(|a| catalog.agent_models.get(a))
+        .cloned()
+        .map(|m| pickers.with_remembered_speed(m))
+        .for_each(&mut want);
     let paid = |m: &opencode_kit::model::Model| catalog.paid.contains(&m.key);
     let models: Vec<Value> = wanted
-        .iter()
-        .take(MODELS)
-        .filter_map(|m| catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider))
+        .into_iter()
         .map(|m| {
             let mut v = json!({
                 "id": m.id(),
@@ -241,8 +287,14 @@ pub(crate) fn save(s: &App) {
                 // whether its input does all that makes one of OpenCode's models free.
                 "cost": [{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
             });
+            if let Some(id) = m.default_variant() {
+                v["experimental"] = json!({ "defaultVariant": id });
+            }
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
+            }
+            if let Some(sp) = catalog.models.speed(&m.key) {
+                v["speed"] = json!({ "base": sp.base, "id": sp.id, "faster": sp.faster });
             }
             v
         })
@@ -266,8 +318,9 @@ pub(crate) fn save(s: &App) {
         .collect();
     let (storage_key, server_id) = super::scope(&server.base, KEY);
     let value = json!({ "v": VERSION, "server": server_id.as_str(), "providers": providers, "config": config, "models": models, "agents": agents });
-    // An unchanged catalog writes nothing (`storage::set`).
-    crate::storage::set_json(GLOBAL, &storage_key, &value);
+    // Serialize off-UI (`storage::set_json_owned`); unchanged catalogs still write nothing, and
+    // `json_writer` drains synchronously on shutdown flushes (`Quit`/`SessionEnd`/`UpdateRestart`).
+    crate::storage::set_json_owned(GLOBAL, &storage_key, value);
 }
 
 /// Evicts the consumed `rune.launch.catalog` boot row from storage RAM once post-boot reads

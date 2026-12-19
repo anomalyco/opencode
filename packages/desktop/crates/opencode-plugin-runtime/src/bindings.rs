@@ -13,11 +13,12 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use opencode_plugin_spec as spec;
-use rune_psychoscript::bridge::{HostCtx, Val};
+use rune_psychoscript::bridge::{DirectArgs, HostCtx, Val};
 use rune_psychoscript::{Completer, Data, JsError, JsResult, JsVal};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::js::{JsArgs, arg_opt_str, arg_str, decode_val_as, opt_arg};
+use crate::js::{arg_opt_str, arg_str, decode_err, decode_val_as, snapshot_hit, snapshot_store};
 
 pub use crate::generated::{records, services};
 
@@ -53,41 +54,52 @@ pub fn check_method_half(
 // ---- Checked argument decoders ----------------------------------------------------------------
 
 /// Reads an optional raw JS value at `index`: returns `None` for `null`, `undefined`, or omitted.
-#[inline]
-pub fn arg_opt_val(args: impl JsArgs, index: usize) -> Option<Val> {
-    let v = args.arg(index);
+pub fn arg_opt_val(args: DirectArgs<'_>, index: usize) -> Option<Val> {
+    let v = args.get(index);
     (!v.is_nullish()).then_some(v)
 }
 
 /// Collects all positional arguments from `start` onward as raw JS [`Val`]s (for `...any`).
-pub fn arg_rest_vals(args: impl JsArgs, start: usize) -> Vec<Val> {
-    let len = args.arg_len();
+pub fn arg_rest_vals(args: DirectArgs<'_>, start: usize) -> Vec<Val> {
+    let len = args.len();
     if start >= len {
         return Vec::new();
     }
-    (start..len).map(|i| args.arg(i)).collect()
+    (start..len).map(|i| args.get(i)).collect()
 }
 
 /// Reads an optional string array at `index`, returning `None` for `null`, `undefined`, or omitted.
-pub fn arg_opt_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<Vec<String>>> {
-    if args.arg(index).is_nullish() {
+pub fn arg_opt_str_vec(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+) -> JsResult<Option<Vec<String>>> {
+    if args.get(index).is_nullish() {
         return Ok(None);
     }
     crate::js::arg_str_vec(ctx, args, index).map(Some)
+}
+
+#[inline(never)]
+fn record_vec_json(ctx: &HostCtx<'_>, val: Val) -> Option<serde_json::Value> {
+    match Data::from_val(ctx, val) {
+        Data::Map(m) if m.is_empty() => None,
+        other => Some(other.to_json()),
+    }
 }
 
 /// Reads a required array of contract records at `index`, accepting an empty `{}` as `[]`
 /// (matching `opencode_plugin_spec::lenient::seq`) while preserving `"{label}: {err}"`.
 pub fn arg_record_vec<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<Vec<T>> {
-    match Data::from_val(ctx, args.arg(index)) {
-        Data::Map(m) if m.is_empty() => Ok(Vec::new()),
-        other => other.decode().map_err(|e| JsError::runtime(format!("{label}: {e}"))),
-    }
+    let Some(json) = record_vec_json(ctx, args.get(index)) else {
+        return Ok(Vec::new());
+    };
+    Vec::<T>::deserialize(&json).map_err(|e| decode_err(label, e))
 }
 
 /// Decoded contract record paired with its original JS object [`Val`] so hosts can inspect
@@ -101,43 +113,55 @@ pub struct RecordWithRaw<T> {
 /// Reads a required contract record paired with its raw JS [`Val`] at `index`.
 pub fn arg_record_with_raw<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<RecordWithRaw<T>> {
-    let raw = args.arg(index);
+    let raw = args.get(index);
     Ok(RecordWithRaw { data: decode_val_as(ctx, raw, label)?, raw })
 }
 
 /// Reads an optional contract record paired with its raw JS [`Val`] at `index`.
 pub fn arg_opt_record_with_raw<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<Option<RecordWithRaw<T>>> {
-    opt_arg(args, index, |raw| Ok(RecordWithRaw { data: decode_val_as(ctx, raw, label)?, raw }))
+    let raw = args.get(index);
+    if raw.is_nullish() {
+        Ok(None)
+    } else {
+        Ok(Some(RecordWithRaw { data: decode_val_as(ctx, raw, label)?, raw }))
+    }
 }
 
 /// Reads an optional contract record at `index`, returning `None` for `null`, `undefined`, or
 /// omitted arguments (distinguishing absent/null from `{}` while preserving `"{label}: {err}"`).
 pub fn arg_opt_record<T: DeserializeOwned>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<Option<T>> {
-    opt_arg(args, index, |v| decode_val_as(ctx, v, label))
+    let v = args.get(index);
+    if v.is_nullish() { Ok(None) } else { decode_val_as(ctx, v, label).map(Some) }
+}
+
+#[cold]
+#[inline(never)]
+fn unknown_enum_err(name: &'static str, raw: &str) -> JsError {
+    JsError::runtime(format!("unknown {name} {raw:?}"))
 }
 
 fn parse_enum<E>(raw: &str, name: &'static str, parse: fn(&str) -> Option<E>) -> JsResult<E> {
-    parse(raw).ok_or_else(|| JsError::runtime(format!("unknown {name} {raw:?}")))
+    parse(raw).ok_or_else(|| unknown_enum_err(name, raw))
 }
 
 /// Reads a required contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
 pub fn arg_enum<E>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     name: &'static str,
     parse: fn(&str) -> Option<E>,
@@ -148,7 +172,7 @@ pub fn arg_enum<E>(
 /// Reads an optional contract string enum at `index`, preserving `"unknown {name} {raw:?}"`.
 pub fn arg_opt_enum<E>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     name: &'static str,
     parse: fn(&str) -> Option<E>,
@@ -328,7 +352,6 @@ impl<T> TypedVal<T> {
     }
 
     /// Builds, deeply freezes, and caches a `T` snapshot in the VM's snapshot cache.
-    #[inline]
     pub fn snapshot(
         ctx: &mut HostCtx<'_>,
         slot: &str,
@@ -338,7 +361,12 @@ impl<T> TypedVal<T> {
     where
         T: EncodeVal,
     {
-        let val = crate::js::snapshot(ctx, slot, stamp, |ctx| Ok(build()?.encode_val(ctx)))?;
+        let val = if let Some(hit) = snapshot_hit(ctx, slot, stamp) {
+            hit
+        } else {
+            let built = build()?.encode_val(ctx);
+            snapshot_store(ctx, slot, stamp, built)
+        };
         Ok(Self { val, _ty: PhantomData })
     }
 

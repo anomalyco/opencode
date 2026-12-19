@@ -130,6 +130,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | `headers` | String-valued HTTP headers added to requests. |
 | `body` | JSON fields merged into request bodies. |
 | `models` | Models to add or override, keyed by the OpenCode model ID. |
+| `discovery` | Read the models from the gateway's model list. See [Gateway model discovery](#gateway-model-discovery). |
 
 ## Endpoint
 
@@ -954,6 +955,54 @@ The configuration key becomes the provider prefix and each `models` key becomes 
   },
 }
 ```
+
+### Gateway model discovery
+
+Instead of listing each model, a custom provider can read them from its gateway with `discovery`. `format` says what
+the gateway answers. Without `path`, the list is read next to the base URL, here
+`https://gateway.example.com/v1/models`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "company": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://gateway.example.com/v1" },
+      "identity": "acme",
+      "discovery": { "format": "openai" },
+    },
+  },
+}
+```
+
+| `format` | Reads | Default `path` |
+| --- | --- | --- |
+| `openai` | Model IDs from an OpenAI-style list, following `has_more` and `last_id`. | The base URL's path and `/models` |
+| `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models` |
+| `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | The base URL's path without `/v1`, and `/v1/model/info` |
+
+`path` is the URL path on the base URL's host, not appended to the base URL. It can't point at another host. With
+`"baseURL": "https://gw.example.com/openai/v1"`:
+
+| `discovery` | Model list |
+| --- | --- |
+| `{ "format": "openai" }` | `https://gw.example.com/openai/v1/models` |
+| `{ "format": "litellm" }` | `https://gw.example.com/openai/v1/model/info` |
+| `{ "format": "openai", "path": "/models" }` | `https://gw.example.com/models` |
+| `{ "format": "openai", "path": "/openai/v1/models" }` | `https://gw.example.com/openai/v1/models`, the same as the default |
+
+Discovery authenticates as chat does: the [identity](/enterprise#company-sign-in)'s token, else the key saved in
+`/connect`, the provider's `env` variables or `settings.apiKey`, with the provider's `headers`. What the gateway
+doesn't report comes from the same model on models.dev, looked up by its ID with or without a `provider/` prefix.
+models.dev's embedding and other non-chat models are left out, and so are its prices, since the gateway may charge
+differently. A model nobody describes keeps tool calling on and takes text only. Your `models` entries win over
+discovered values.
+
+The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway is
+down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
+new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The
+`litellm`, `kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
 
 ## LiteLLM
 

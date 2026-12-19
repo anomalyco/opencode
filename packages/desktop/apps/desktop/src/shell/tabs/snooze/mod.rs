@@ -131,6 +131,9 @@ impl Shown<'_> {
 #[derive(Default)]
 pub struct Snoozed {
     away: Vec<Away>,
+    /// Entries of `rune.snoozedTabs` that don't decode (another build's entry, a damaged entry),
+    /// kept verbatim so the next save writes them back.
+    unread: Vec<Value>,
     wake: Wake,
 }
 
@@ -266,19 +269,21 @@ impl Snoozed {
                 let (tab, info) = a.tab.to_doc();
                 json!({ "tab": tab.to_json(), "info": info.to_json(), "index": a.index, "until": a.until_ms })
             })
+            .chain(self.unread.iter().cloned())
             .collect()
     }
 
-    fn from_json(v: &Value) -> Vec<Away> {
-        v.as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|e| {
-                let tab = doc::Tab::from_json(&e["tab"])?;
-                let info = doc::TabInfo::from_json(&e["info"]);
-                Some(Away { tab: Tab::from_doc(&tab, Some(&info)), index: e["index"].as_u64().unwrap_or(0) as usize, until_ms: e["until"].as_i64()? })
-            })
-            .collect()
+    fn from_json(v: &Value) -> (Vec<Away>, Vec<Value>) {
+        let (mut away, mut unread) = (Vec::new(), Vec::new());
+        for e in v.as_array().into_iter().flatten() {
+            let (Some(tab), Some(until_ms)) = (doc::Tab::from_json(&e["tab"]), e["until"].as_i64()) else {
+                unread.push(e.clone());
+                continue;
+            };
+            let info = doc::TabInfo::from_json(&e["info"]);
+            away.push(Away { tab: Tab::from_doc(&tab, Some(&info)), index: e["index"].as_u64().unwrap_or(0) as usize, until_ms });
+        }
+        (away, unread)
     }
 }
 
@@ -307,9 +312,11 @@ pub fn on(s: &App) -> bool {
 /// Reads the window's snoozed tabs at launch; the first poll brings back those whose time passed.
 pub fn restore(s: &mut App) {
     let row = crate::storage::json(&opencode_storage::window_namespace(&s.window.id), KEY);
-    let away = row.as_ref().map(Snoozed::from_json).unwrap_or_default();
-    if !away.is_empty() {
-        let effects = s.kernel.slots.get_mut(&SNOOZE).step(Event::Restored(away));
+    let (away, unread) = row.as_ref().map(Snoozed::from_json).unwrap_or_default();
+    if !away.is_empty() || !unread.is_empty() {
+        let slot = s.kernel.slots.get_mut(&SNOOZE);
+        slot.unread = unread;
+        let effects = slot.step(Event::Restored(away));
         run(s, effects, &mut Tx::default());
     }
 }
@@ -320,11 +327,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let (now_ms, clock, on) = (*s.now_ms, *s.clock, on(s));
-    let routed = match &*s.route {
-        crate::Route::Session { id, server } if s.tab_layout() == crate::layout_state::TabLayout::Inbox => Some((server.clone(), s.root_of(id).to_owned())),
-        _ => None,
-    };
-    let shown = Shown { tabs: &s.tabs, routed: routed.as_ref().map(|(server, id)| (server, id.as_str())) };
+    let shown = Shown { tabs: &s.tabs, routed: None };
     if s.kernel.slots.untracked(&SNOOZE).quiet(now_ms, clock, shown, on) {
         return false;
     }
@@ -383,7 +386,7 @@ pub fn snooze(s: &mut App, uid: &str, until_ms: i64, tx: &mut Tx) {
     let closed_ms = *s.gestures.tab_closed_ms;
     s.close_tab(uid, tx);
     // Snoozed, not closed: ⇧⌘T and Recently closed leave it alone.
-    let _ = s.gestures.closed.take(&s.tabs, Some(&tab.id));
+    let _ = s.gestures.closed.take(&s.tabs, Some(tab.uid_str()));
     *s.gestures.tab_closed_ms = closed_ms;
     let effects = s.kernel.slots.get_mut(&SNOOZE).step(Event::Snoozed(Away { tab, index, until_ms }));
     run(s, effects, tx);

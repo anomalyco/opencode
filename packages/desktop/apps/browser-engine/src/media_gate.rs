@@ -26,6 +26,7 @@ use crate::wire::PermissionKind;
 /// Internal CDP message IDs (`1_550_000_000..1_575_000_000`, disjoint between `TabPasskeyGate`
 /// and `TabClipboardGate`, swallowed by the passkey-range reply check in `cdp_ledger`).
 const MEDIA_GATE_ID_BASE: i32 = 1_550_000_000;
+pub(crate) const PLAYBACK_MSG: &str = "opencode.playback";
 
 pub fn media_gate_script(binding: &str, answer: &str) -> String {
     let (binding_json, answer_json) = (js_quote(binding, "_b"), js_quote(answer, "_a"));
@@ -264,15 +265,41 @@ pub struct MediaGateOutcome {
     pub playback_audible_changed: Option<bool>,
 }
 
+impl MediaGateOutcome {
+    pub fn publish(
+        &self,
+        tab_id: u64,
+        snap: &Mutex<crate::wire::TabSnapshot>,
+        out: &crate::output::Output,
+        events: &std::sync::mpsc::Sender<crate::Event>,
+    ) {
+        if self.snap_audible_changed.is_none() && self.playback_audible_changed.is_none() {
+            return;
+        }
+        let mut tab = snap.lock().unwrap();
+        if let Some(audible) = self.snap_audible_changed {
+            tab.audible = audible;
+        }
+        if let Some(active) = self.playback_audible_changed {
+            tab.playback = if active { crate::wire::Playback::Playing } else { crate::wire::Playback::Idle };
+            let _ = events.send(crate::Event::TabMeta {
+                tab_id, url: None, title: None, loading: None, audible: Some(active),
+            });
+        }
+        let _ = out.send(crate::wire::EngineMsg::TabUpdate { tab: tab.clone() });
+    }
+}
+
 #[derive(Default)]
 struct ContextState {
     contexts: ExecutionContextMap,
     capture: bool,
     playback_contexts: HashSet<(String, i64)>,
+    playing_frames: HashSet<String>,
 }
 
 impl ContextState {
-    fn is_playback_audible(&self) -> bool { !self.playback_contexts.is_empty() }
+    fn is_playback_audible(&self) -> bool { !self.playing_frames.is_empty() || !self.playback_contexts.is_empty() }
     fn is_snap_audible(&self) -> bool { self.capture || self.is_playback_audible() }
 
     fn track_audible(&mut self, consumed: bool, f: impl FnOnce(&mut Self)) -> MediaGateOutcome {
@@ -305,6 +332,18 @@ impl TabMediaGate {
         }
     }
 
+    /// Each frame can have several elements. Only the last frame stopping silences the tab.
+    pub fn frame_playback(&self, frame: String, active: bool) -> MediaGateOutcome {
+        let mut st = self.state.lock().unwrap();
+        st.track_audible(true, |s| {
+            if active {
+                s.playing_frames.insert(frame);
+            } else {
+                s.playing_frames.remove(&frame);
+            }
+        })
+    }
+
     pub fn set_capture(&self, active: bool) -> Option<bool> {
         let mut st = self.state.lock().unwrap();
         st.track_audible(false, |s| s.capture = active).snap_audible_changed
@@ -315,6 +354,7 @@ impl TabMediaGate {
         let was = (st.is_snap_audible(), st.is_playback_audible());
         st.capture = false;
         st.playback_contexts.clear();
+        st.playing_frames.clear();
         was
     }
 

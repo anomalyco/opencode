@@ -52,10 +52,17 @@ pub(super) fn steps_through_last<'a>(
     steps_from_locs(group, &t.messages[start..end], script_diffs).map(|steps| (end, steps))
 }
 
-pub(super) struct GroupVerInputs<'a> {
+/// Prepend-stable identity for an open/shutting group's slice (falls back to raw range when empty).
+#[derive(Clone, Copy, Hash)]
+pub(super) enum MountedSpan<'a> {
+    ById(&'a str, usize),
+    ByRange(usize, usize),
+}
+
+pub(super) struct GroupVerInputs<'a, 'b> {
     pub(super) turn_cx: TurnStamp<'a>,
     pub(super) slice_hash: u64,
-    pub(super) span_if_mounted: Option<(usize, usize)>,
+    pub(super) span_if_mounted: Option<MountedSpan<'b>>,
     pub(super) empty_block: Option<usize>,
     pub(super) digest: u64,
     pub(super) hdr_stamp: (u64, u64),
@@ -68,7 +75,7 @@ pub(super) struct GroupVerInputs<'a> {
 }
 
 #[inline(never)]
-pub(super) fn hash_group_ver(v: GroupVerInputs<'_>) -> u64 {
+pub(super) fn hash_group_ver(v: GroupVerInputs<'_, '_>) -> u64 {
     let ver = (
         v.turn_cx,
         v.slice_hash,
@@ -168,12 +175,13 @@ pub(super) struct ThoughtVerInputs<'a> {
     pub(super) turn_cx: TurnStamp<'a>,
     pub(super) content_hash: u64,
     pub(super) group: &'a [turns::Loc],
-    pub(super) flags: [bool; 4],
+    pub(super) flags: [bool; 5],
     pub(super) pt: f32,
     pub(super) fade: f32,
     pub(super) copied: Option<u64>,
     pub(super) math_ver: Option<u64>,
     pub(super) mermaid_ver: Option<(Option<u64>, u64)>,
+    pub(super) stream_ver: Option<(bool, bool, u32, (bool, u32, u32))>,
 }
 
 #[inline(never)]
@@ -185,7 +193,7 @@ pub(super) fn hash_thought_ver(v: ThoughtVerInputs<'_>) -> u64 {
         v.flags,
         [v.pt.to_bits(), v.fade.to_bits()],
         v.copied,
-        (v.math_ver, v.mermaid_ver),
+        (v.math_ver, v.mermaid_ver, v.stream_ver),
     );
     stamp_cache::hash_content_ver(stamp_cache::TAG_THOUGHT, ver)
 }

@@ -92,6 +92,18 @@ export const bearer = (
 })
 
 /**
+ * What a request to a provider that names `identity` sends: `filled`, its `headers` with each `{identity:<id>}`
+ * filled in, and the identity's `token` as the bearer token unless one of those headers already carries it. Chat and
+ * gateway discovery both send these, so a gateway lists models with the same credentials chat uses.
+ */
+export const requestHeaders = (input: {
+  readonly identity: string
+  readonly token: string
+  readonly headers: Readonly<Record<string, string>> | undefined
+  readonly filled: Record<string, string> | undefined
+}) => (referenced(input.headers).has(input.identity) ? input.filled : bearer(input.filled, input.token))
+
+/**
  * Whether a credential is a sign-in for this identity: made by its OAuth method for the same issuer and client. A
  * credential another definition of the same ID left behind is never sent, nor its refresh token used.
  */
@@ -159,6 +171,8 @@ export const signIn = (input: {
         if (credential.type !== "oauth" || !owns(identity, credential))
           return { status: "needs_auth", message: "The saved sign-in is for a different identity provider" }
         if (credential.metadata?.rejected === true) return { status: "needs_auth", message: "The sign-in expired" }
+        if (identity.token === "id" && typeof credential.metadata?.idToken !== "string")
+          return { status: "needs_auth", message: "The identity provider returned no ID token" }
         return undefined
       },
     },
@@ -217,7 +231,16 @@ const layer = Layer.effect(
       const saved = (yield* credentials.list(integrationID(id))).at(-1)
       if (!saved || saved.value.type !== "oauth") return yield* signIn()
       if (!owns(identity, saved.value)) return yield* signIn("The saved sign-in is for a different identity provider")
-      const due = (current: Credential.OAuth, now: number) => Credential.expiring(current, now, REFRESH_AHEAD)
+      // An ID token can expire before the credential does, as one saved while the identity sent the access token does.
+      const due = (current: Credential.OAuth, now: number) => {
+        const idToken = current.metadata?.idToken
+        return (
+          Credential.expiring(current, now, REFRESH_AHEAD) ||
+          (identity.token === "id" &&
+            typeof idToken === "string" &&
+            (expiry(idToken) ?? 0) <= now + Duration.toMillis(REFRESH_AHEAD))
+        )
+      }
       const value = due(saved.value, yield* Clock.currentTimeMillis)
         ? yield* Effect.gen(function* () {
             const { IdentityOidc } = yield* Effect.promise(() => import("./identity/oidc.js"))
@@ -280,9 +303,15 @@ const layer = Layer.effect(
         .pipe(Effect.mapError(() => fail("the command failed to start or did not finish within 60 seconds")))
       // Its output can hold secrets, so only the status is reported.
       if (result.exitCode !== 0) return yield* fail(`the command exited with status ${result.exitCode}`)
+      if (result.stdoutTruncated) return yield* fail("the command printed more than 1 MiB")
       const output = parseOutput(result.stdout.toString("utf8"))
       if (!output) return yield* fail("the command printed no token")
-      const expires = output.expires ?? now + Duration.toMillis(COMMAND_TTL)
+      if (Number.isNaN(output.expires))
+        return yield* fail("the command printed an expires_at that is neither ISO 8601 nor Unix seconds")
+      const ran = yield* Clock.currentTimeMillis
+      if (output.expires !== undefined && output.expires <= ran)
+        return yield* fail("the command printed a token that has already expired")
+      const expires = output.expires ?? ran + Duration.toMillis(COMMAND_TTL)
       cache.set(id, { command: key, token: output.token, expires })
       return output.token
     })
@@ -320,19 +349,21 @@ const layer = Layer.effect(
 
 const CommandOutput = Schema.Struct({
   token: Schema.String,
-  expires_at: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+  expires_at: Schema.optional(Schema.Unknown),
 })
 const decodeCommandOutput = Schema.decodeUnknownOption(Schema.fromJsonString(CommandOutput))
 
-// A command prints a bare token, or JSON with `token` and an optional `expires_at` in ISO 8601 or Unix seconds.
+// A command prints a bare token, or JSON with `token` and an optional `expires_at` in ISO 8601 or Unix seconds. An
+// `expires_at` that is neither comes back as NaN.
 function parseOutput(stdout: string) {
   const text = stdout.trim()
   if (!text.startsWith("{")) return text ? { token: text, expires: undefined } : undefined
   const output = Option.getOrUndefined(decodeCommandOutput(text))
   if (!output?.token) return undefined
   const at = output.expires_at
-  const expires = typeof at === "number" ? at * 1000 : at === undefined ? undefined : Date.parse(at)
-  return { token: output.token, expires: expires === undefined || Number.isNaN(expires) ? undefined : expires }
+  if (at === undefined) return { token: output.token, expires: undefined }
+  if (typeof at === "number") return { token: output.token, expires: Number.isFinite(at) ? at * 1000 : NaN }
+  return { token: output.token, expires: typeof at === "string" ? Date.parse(at) : NaN }
 }
 
 export const node = makeLocationNode({

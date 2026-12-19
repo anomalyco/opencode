@@ -364,15 +364,27 @@ pub fn read_source_cookies(
     scratch: &SnapshotScratch,
     chosen_sites: Option<&[String]>,
 ) -> Result<CookieRead, ImportFailure> {
-    let (def, target) = locate_one(source_id, profile_id).ok_or(ImportFailure::Read)?;
+    read_source_cookies_with_status(source_id, profile_id, scratch, chosen_sites).map_err(|(err, _)| err)
+}
+
+/// Like [`read_source_cookies`], also returning any non-secret OS key-store error status code
+/// (such as macOS Keychain `OSStatus`) when key retrieval fails.
+pub fn read_source_cookies_with_status(
+    source_id: &str,
+    profile_id: &str,
+    scratch: &SnapshotScratch,
+    chosen_sites: Option<&[String]>,
+) -> Result<CookieRead, (ImportFailure, Option<i32>)> {
+    let (def, target) = locate_one(source_id, profile_id).ok_or((ImportFailure::Read, None))?;
     match def.engine {
         BrowserEngineKind::Firefox => match chosen_sites {
             Some(sites) => read_firefox_cookies(&target.directory, scratch, Some(site_filter(sites))),
             None => read_firefox_cookies::<fn(&str) -> bool>(&target.directory, scratch, None),
-        },
+        }
+        .map_err(|err| (err, None)),
         BrowserEngineKind::Safari => {
-            let data = read_regular_bounded(&target.database, MAX_COOKIE_FILE_BYTES)?;
-            let mut read = parse_binary_cookies(&data, true).ok_or(ImportFailure::Read)?;
+            let data = read_regular_bounded(&target.database, MAX_COOKIE_FILE_BYTES).map_err(|err| (err, None))?;
+            let mut read = parse_binary_cookies(&data, true).ok_or((ImportFailure::Read, None))?;
             if let Some(sites) = chosen_sites {
                 let mut keep = site_filter(sites);
                 read.cookies.retain(|c| keep(&c.host));
@@ -380,24 +392,24 @@ pub fn read_source_cookies(
             Ok(read)
         }
         BrowserEngineKind::Chromium => {
-            let key = chromium_key(&def).ok_or(ImportFailure::Key)?;
+            let key = chromium_key(&def)?;
             let mut read = match chosen_sites {
-                Some(sites) => {
-                    read_chromium_cookies(&target.database, &key, scratch, Some(site_filter(sites)))?
-                }
-                None => read_chromium_cookies::<fn(&str) -> bool>(
-                    &target.database,
-                    &key,
-                    scratch,
-                    None,
-                )?,
-            };
+                Some(sites) => read_chromium_cookies(&target.database, &key, scratch, Some(site_filter(sites))),
+                None => read_chromium_cookies::<fn(&str) -> bool>(&target.database, &key, scratch, None),
+            }
+            .map_err(|err| (err, None))?;
             if matches!(def.layout, ChromiumLayout::Partition(_)) {
                 read.cookies.retain(|c| !is_probe_cookie(c));
             }
             Ok(read)
         }
     }
+}
+
+/// Returns the static canonical id when `source_id` matches a known browser source definition,
+/// or `"unknown"` so diagnostic logs never record raw caller-supplied strings.
+pub fn canonical_source_id(source_id: &str) -> &'static str {
+    definitions().into_iter().find(|d| d.id == source_id).map_or("unknown", |d| d.id)
 }
 
 fn locate_one(source_id: &str, profile_id: &str) -> Option<(Definition, LocatedProfile)> {
@@ -604,8 +616,8 @@ pub(super) fn read_local_state_dpapi_key(root: &Path) -> Option<ChromiumKey> {
 }
 
 #[cfg(windows)]
-fn chromium_key(def: &Definition) -> Option<ChromiumKey> {
-    read_local_state_dpapi_key(&def.root)
+fn chromium_key(def: &Definition) -> Result<ChromiumKey, (ImportFailure, Option<i32>)> {
+    read_local_state_dpapi_key(&def.root).ok_or((ImportFailure::Key, None))
 }
 
 #[cfg(windows)]
@@ -641,21 +653,16 @@ pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn chromium_key(def: &Definition) -> Option<ChromiumKey> {
+fn chromium_key(def: &Definition) -> Result<ChromiumKey, (ImportFailure, Option<i32>)> {
     use super::chromium::derive_cbc_key;
 
-    for &(service, account) in def.keychain {
-        let Ok(mut password) = super::electron::with_interactive_keychain(|| {
-            security_framework::passwords::get_generic_password(service, account)
-        }) else {
-            continue;
-        };
-        let trimmed_len = trim_trailing_newlines(&password).len();
-        let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
-        zeroize_bytes(&mut password);
-        return Some(ChromiumKey::Cbc { v10, v11: None });
-    }
-    None
+    let allow_service_only = matches!(def.layout, ChromiumLayout::Partition(_));
+    let mut password = super::electron::read_macos_keychain_candidates(def.keychain, true, allow_service_only)
+        .map_err(|(os_status, _)| (ImportFailure::Key, os_status))?;
+    let trimmed_len = trim_trailing_newlines(&password).len();
+    let v10 = derive_cbc_key(&password[..trimmed_len], 1003);
+    zeroize_bytes(&mut password);
+    Ok(ChromiumKey::Cbc { v10, v11: None })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -688,10 +695,10 @@ fn lookup_linux_keyring(candidates: &[&str]) -> Option<[u8; 16]> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn chromium_key(def: &Definition) -> Option<ChromiumKey> {
+fn chromium_key(def: &Definition) -> Result<ChromiumKey, (ImportFailure, Option<i32>)> {
     use super::chromium::derive_cbc_key;
 
-    Some(ChromiumKey::Cbc {
+    Ok(ChromiumKey::Cbc {
         v10: derive_cbc_key(b"peanuts", 1),
         v11: lookup_linux_keyring(def.keyring),
     })

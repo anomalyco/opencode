@@ -26,6 +26,7 @@ pub fn enter<R>(app: &App, f: impl FnOnce() -> R) -> R {
     impl Drop for Restore {
         fn drop(&mut self) {
             APP.set(self.0);
+            crate::plugin_host::note_vm_entry();
         }
     }
     let _restore = Restore(APP.replace(std::ptr::from_ref(app)));
@@ -76,7 +77,7 @@ pub enum Request {
     HidePanel { panel: String, session: Option<String>, instance: Option<String>, instant: bool },
     ResizeSide(f32),
     LayoutScroll { key: String, offset: f64 },
-    OpenPopover { id: String, anchor: String, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
+    OpenPopover { id: String, anchor: String, point: Option<[f32; 2]>, offset: f32, trigger: Option<String>, side: rune::Side, align: rune::Align, gap: f32, data: rune_psychoscript::Data, toggle: bool },
     ClosePopover,
     /// `Layout:Focus`: the keyboard goes to the element with this key, with its ring.
     Focus(String),
@@ -106,6 +107,7 @@ pub enum Request {
     CopyText(String),
     /// Reads an image from the OS/browser clipboard into the plugin's `Images` store (`Audio:ClipboardImageAsync`).
     ReadClipboardImage { done: rune_psychoscript::Completer },
+    ReadClipboardText { done: rune_psychoscript::Completer },
     /// Actionable deduplicated OS notification (`Notifications:Notify`).
     Notify(crate::plugin_host::services::notifications::NotifyRequest),
     Menu { anchor: crate::popup::PopupAnchor, menu: crate::popup::Menu, done: rune_psychoscript::Completer },
@@ -124,7 +126,7 @@ pub enum Request {
     /// Replaces this plugin's inline model-picker badges (`Models:SetBadges`).
     SetModelBadges { vm: u64, badges: std::collections::HashMap<String, (String, bool, Option<f64>)> },
     /// Replaces this plugin's OpenCode Go usage meter in the model picker (`Models:SetGoUsage`).
-    SetGoUsage { vm: u64, go: Option<session_view::pickers::GoUsage> },
+    SetGoUsage { vm: u64, go: Option<opencode_pickers::GoUsage> },
     /// Opens or focuses a session or draft tab on any connected server (`Tabs:Open`).
     OpenTab { server: opencode_kit::servers::ServerKey, session_id: Option<String>, draft_id: Option<String>, directory: Option<String>, focus: bool },
     /// Focuses a tab by id (`Tabs:Focus`).
@@ -141,11 +143,11 @@ pub enum Request {
     /// Mutation on a plugin-contributed floating / auxiliary window (`Windows`).
     Window(crate::plugin_host::aux_windows::WindowAction),
     /// Scrolls the session timeline to `message_id` (`Timeline:ScrollToMessage`).
-    ScrollToMessage { session_id: String, message_id: String, highlight: bool },
+    ScrollToMessage { server: opencode_kit::servers::ServerKey, session_id: String, message_id: String, highlight: bool },
     /// Announces status text to assistive technology (`App:Announce`).
     Announce { message: String, assertive: bool },
     /// Sets or clears a plugin's inline composer ghost text (`Composer:SetGhostText` / `ClearGhostText`).
-    ComposerGhostText { vm: u64, text: Option<String>, kind: opencode_plugin_spec::GhostTextKind },
+    ComposerGhostText { vm: u64, text: Option<String>, kind: opencode_plugin_spec::GhostTextKind, route_key: String },
     /// Attaches a file/line-range card to the active composer (`Composer:AttachFile`).
     ComposerAttachFile { id: String, spec: crate::plugin_host::services::composer_state::ComposerFileAttachmentSpec },
     /// Attaches a structured note card to the active composer (`Composer:AttachNote`).
@@ -157,13 +159,13 @@ pub enum Request {
     /// Sends a single composer attachment immediately (`Composer:SendAttachment`).
     ComposerSendAttachment { id: String },
     /// Adds a draft line comment to the active session (`Comments:Add`).
-    CommentAdd { sid: String, id: String, spec: crate::plugin_host::services::comments::DraftCommentSpec },
+    CommentAdd { server: opencode_kit::servers::ServerKey, sid: String, id: String, spec: crate::plugin_host::services::comments::DraftCommentSpec },
     /// Updates a draft line comment by id (`Comments:Update`).
-    CommentUpdate { sid: String, id: String, comment: String },
+    CommentUpdate { server: opencode_kit::servers::ServerKey, sid: String, id: String, comment: String },
     /// Removes a draft line comment by id (`Comments:Remove`).
-    CommentRemove { sid: String, id: String },
+    CommentRemove { server: opencode_kit::servers::ServerKey, sid: String, id: String },
     /// Focuses or clears focus on a draft line comment (`Comments:SetFocused`).
-    CommentSetFocused { sid: String, id: Option<String> },
+    CommentSetFocused { server: opencode_kit::servers::ServerKey, sid: String, id: Option<String> },
     /// Flushes newly constructed in-memory custom diff documents into `CUSTOM_DIFFS`.
     CustomDiffFlush,
     /// Focuses a file path inside a custom diff document (`DiffDocument:Focus`).
@@ -191,7 +193,7 @@ pub fn take_asked(app: &mut App) -> Vec<(Rc<str>, Request)> {
 }
 
 /// Drops queued requests for `plugin` when its VM stops or reloads, resolving any pending
-/// `PromptDialog` completers so coroutines do not hang or open modals after stop/reload.
+/// request completers so coroutines do not hang or open modals after stop/reload.
 pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
     let emptied = {
         let mut queue = app.plugins.pending_requests.borrow_mut();
@@ -206,6 +208,10 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
                 match req {
                     Request::PromptDialog(dialog_req) => dialog_req.cancel(),
                     Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
+                    Request::ReadClipboardImage { done } | Request::ReadClipboardText { done }
+                    | Request::Menu { done, .. }
+                    | Request::PickFile { done, .. }
+                    | Request::PickDirectory { done, .. } => done.complete(rune_psychoscript::Data::Nil),
                     _ => {}
                 }
             } else {
@@ -225,6 +231,18 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
 pub enum Dep {
     Session(String),
     Routed,
+    /// The full current window route (`App.Route`).
+    Route,
+    /// Plugin shader registry or compilation status (`Shaders.Status`).
+    Shaders,
+    /// Open N-to-1 plugin registry (`Contracts.List`).
+    Registry(String),
+    /// Selected composer agent name (`Composer.Agent`).
+    ComposerAgent,
+    /// Composer caret/selection byte range (`Composer.Selection`).
+    ComposerSelection,
+    /// Composer empty/attachment/quote state (`Composer.IsEmpty`).
+    ComposerEmpty,
     Sessions,
     Model(String, String),
     /// The full model and provider catalog (`Models:List`).
@@ -370,6 +388,11 @@ pub(crate) struct Answer {
     value: rune_psychoscript::Data,
 }
 
+impl Answer {
+    pub(crate) fn vm(&self) -> Option<u64> { self.asked.0 }
+    pub(crate) fn reads(&self) -> &[Dep] { &self.reads }
+}
+
 /// A plugin function's answer that the host reads as it lists things (a command's `enabled`, a
 /// panel's `enabled`), from `ask`, which calls into `script`. It is answered from the last call
 /// under `key` while the script hasn't run since and nothing that call read changed, so a list
@@ -382,7 +405,11 @@ pub fn answer(app: &App, asked: (Option<u64>, u64, u64), key: String, ask: impl 
     }
     let (value, reads) = recording(|| enter(app, ask));
     let read = stamp(app, &reads);
-    app.plugins.command_answers.borrow_mut().insert(key, Answer { asked, reads, read, value: value.clone() });
+    let touches_composer_text = reads.contains(&Dep::ComposerText);
+    let prev = app.plugins.command_answers.borrow_mut().insert(key, Answer { asked, reads, read, value: value.clone() });
+    if touches_composer_text || prev.is_some_and(|a| a.reads.contains(&Dep::ComposerText)) {
+        crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
+    }
     value
 }
 

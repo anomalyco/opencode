@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use opencode_kit::client_mcp::{McpCall, McpTool};
 use opencode_plugin_runtime::contribs::Contrib;
 use opencode_plugin_spec::McpToolSpec;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Tx, icon, row};
 use rustc_hash::FxHasher;
 
@@ -212,9 +213,18 @@ pub fn mcp_tools_generation() -> u64 {
 }
 
 /// Runs a plugin's MCP tool, or hands `call` back when no plugin has one by its name.
-/// `session` is the session the call came from.
+/// `session` is the open or routed session handling the call (the caller may be a subagent).
 pub fn mcp_call(app: &mut App, session: &str, call: McpCall, tx: &mut Tx) -> Option<McpCall> {
-    let directory = if call.directory.is_empty() { app.session(session).map(|s| s.directory.clone()).unwrap_or_default() } else { call.directory.clone() };
+    let caller = call.session_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(session);
+    let directory = if call.directory.is_empty() {
+        app.session(caller)
+            .filter(|s| !s.directory.is_empty())
+            .or_else(|| app.session(session))
+            .map(|s| s.directory.clone())
+            .unwrap_or_default()
+    } else {
+        call.directory.clone()
+    };
     super::commands::mcp_call(app, call, session, &directory, tx)
 }
 
@@ -234,8 +244,7 @@ pub fn code_block_actions(p: &Pal, language: Option<&str>, source: &str) -> Vec<
             .filter(|a| a.languages.is_empty() || a.languages.iter().any(|l| l.eq_ignore_ascii_case(lang)))
             .map(|a| {
                 let (key, code, lang) = (a.key, source.to_owned(), lang.to_owned());
-                row()
-                    .key(format!("code-action-{key}"))
+                with_prefixed_key("code-action-", key, |k| row().key(k))
                     .role("button")
                     .label(a.label.clone())
                     .help(a.label.clone())

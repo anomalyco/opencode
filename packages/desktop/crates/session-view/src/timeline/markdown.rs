@@ -30,7 +30,7 @@ fn table_bleed_style_inner(
     md_width: &dyn Fn(&str) -> (f32, bool),
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
     use opencode_ui::readability::{TableWidth, table_width};
-    use row_height::{FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE};
+    use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_PIPE};
     let col_w = crate::style::content_w().max(0.0);
     let tw = table_width();
     let may_pipe = scan.is_none_or(|sc| sc.has(FLAG_PIPE));
@@ -43,7 +43,7 @@ fn table_bleed_style_inner(
         return bleed;
     }
     let (width, bool_code_ov) = match scan {
-        Some(sc) if !sc.has(FLAG_PIPE) && !sc.has(FLAG_MATH) => {
+        Some(sc) if !sc.has(FLAG_PIPE) && !sc.has(FLAG_DISPLAY_MATH) => {
             if !sc.has(FLAG_FENCE) {
                 (crate::style::content_w(), false)
             } else if sc.has(FLAG_INDENT_FENCE) {
@@ -54,6 +54,7 @@ fn table_bleed_style_inner(
                 (crate::style::content_w(), true)
             }
         }
+        Some(sc) if !sc.has(FLAG_PIPE) => (genui_w(), false),
         _ => md_width(body),
     };
     (markdown_style(p, p.text, width), bool_code_ov, col_w, 0.0)
@@ -63,6 +64,7 @@ fn table_bleed_style_inner(
 fn table_bleed_style<S: TimelineHost>(
     s: &S,
     p: &Pal,
+    session: &str,
     body: &str,
     allow_bleed: bool,
     scan: Option<row_height::TextScan>,
@@ -72,10 +74,10 @@ fn table_bleed_style<S: TimelineHost>(
         body,
         allow_bleed,
         scan,
-        &|| crate::genui::pane_width(s),
-        &|| crate::genui::width(s),
-        &|| crate::genui::diagram_width(s),
-        &|b| group_hash::markdown_width(s, b),
+        &|| crate::genui::pane_width_for(s, Some(session)),
+        &|| crate::genui::width_for(s, Some(session)),
+        &|| crate::genui::diagram_width_for(s, Some(session)),
+        &|b| group_hash::markdown_width_for(s, Some(session), b),
     )
 }
 
@@ -152,6 +154,7 @@ struct PreparedSegment<'a> {
     segment: Cow<'a, str>,
     seg_scope: String,
     marks: Vec<(usize, Vec<Range<usize>>, bool)>,
+    ordinals: Vec<usize>,
     ranges: Vec<Vec<Range<usize>>>,
     active: Option<usize>,
 }
@@ -167,6 +170,7 @@ fn prepare_segment<'a>(
 ) -> PreparedSegment<'a> {
     let marks = crate::genui::hits_in(hits, &range);
     let active = marks.iter().position(|(_, _, on)| *on);
+    let ordinals: Vec<_> = marks.iter().map(|(i, _, _)| *i).collect();
     let ranges: Vec<_> = marks.iter().map(|(_, m, _)| m.clone()).collect();
     let segment = if suffix.is_empty() {
         Cow::Borrowed(&src[range.clone()])
@@ -178,6 +182,7 @@ fn prepare_segment<'a>(
         segment,
         seg_scope,
         marks,
+        ordinals,
         ranges,
         active,
     }
@@ -186,11 +191,12 @@ fn prepare_segment<'a>(
 #[inline(never)]
 fn segment_highlights<'a>(
     p: &Pal,
+    row_key: &str,
     marks: &'a [(usize, Vec<Range<usize>>, bool)],
 ) -> Vec<(&'a [Range<usize>], rune_kit::Highlight)> {
     marks
         .iter()
-        .map(|(i, m, on)| (m.as_slice(), crate::style::markdown_mark(p, *i, *on)))
+        .map(|(i, m, on)| (m.as_slice(), crate::style::markdown_mark_in(p, row_key, *i, *on)))
         .collect()
 }
 
@@ -206,7 +212,7 @@ type StyledWrapFn<'a> = dyn Fn(
     + 'a;
 
 struct MarkdownViewHooks<'a> {
-    genui_reply: &'a dyn Fn(&str, &str, &dyn Fn() -> f32, crate::genui::Hits<'_>) -> Option<El>,
+    genui_reply: &'a dyn Fn(&str, Option<&[usize]>, &str, &dyn Fn() -> f32, crate::genui::Hits<'_>) -> Option<El>,
     table_bleed: &'a dyn Fn(&str, bool) -> (rune_kit::MarkdownStyle, bool, f32, f32),
     try_split: &'a dyn Fn(&str, &rune_kit::MarkdownStyle, bool, f32, f32) -> Option<El>,
     document_fade: &'a dyn Fn(bool) -> f32,
@@ -233,15 +239,16 @@ fn markdown_view_outlined(
     col_w: f32,
     hooks: &MarkdownViewHooks<'_>,
 ) -> (El, f32, f32) {
-    use row_height::{FLAG_TICK, FLAG_VIDEO};
+    use row_height::FLAG_VIDEO;
     let render_seg = |tag: char, range: Range<usize>, suffix: &str| -> El {
         let prep = prepare_segment(row_key, src, hits, tag, range, suffix);
         let seg_hits = hits.map(|_| (prep.ranges.as_slice(), prep.active));
-        if let Some(view) = (hooks.genui_reply)(&prep.seg_scope, &prep.segment, &|| fade, seg_hits)
+        if let Some(view) =
+            (hooks.genui_reply)(&prep.seg_scope, Some(&prep.ordinals), &prep.segment, &|| fade, seg_hits)
         {
             return view;
         }
-        let highlights = segment_highlights(p, &prep.marks);
+        let highlights = segment_highlights(p, row_key, &prep.marks);
         let (width, bool_code_ov) = (hooks.md_width)(&prep.segment);
         (hooks.styled_wrap)(
             &prep.seg_scope,
@@ -261,7 +268,6 @@ fn markdown_view_outlined(
     let media_el = if video_el.is_none()
         && !streaming
         && (hooks.transcript_media)()
-        && scan.is_none_or(|sc| sc.has(FLAG_TICK))
     {
         (hooks.media_reply)(&|range, suffix| render_seg('m', range, suffix))
     } else {
@@ -271,7 +277,7 @@ fn markdown_view_outlined(
         || {
             let whole_fade = || (hooks.document_fade)(false);
             if scan.is_none_or(|sc| row_build::scan_may_have_ui(sc, streaming, src))
-                && let Some(view) = (hooks.genui_reply)(row_key, src, &whole_fade, hits)
+                && let Some(view) = (hooks.genui_reply)(row_key, None, src, &whole_fade, hits)
             {
                 return (view, col_w, 0.0);
             }
@@ -309,7 +315,8 @@ fn apply_chip_rewrite(
     added: crate::session_chips::RewriteAdded,
 ) -> row_height::TextScan {
     use row_height::{
-        FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_PIPE, FLAG_SES_RAW, FLAG_TICK, FLAG_VIDEO,
+        FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_PIPE, FLAG_SES_RAW,
+        FLAG_TICK, FLAG_VIDEO,
     };
     scan.flags |= FLAG_LINK;
     if added.has_raw {
@@ -325,12 +332,44 @@ fn apply_chip_rewrite(
         scan.flags |= FLAG_PIPE;
     }
     if added.has_inline_math || (added.has_math_word && scan.has(FLAG_FENCE)) {
-        scan.flags |= FLAG_MATH;
+        scan.flags |= FLAG_MATH | FLAG_DISPLAY_MATH;
     }
     if added.has_video {
         scan.flags |= FLAG_VIDEO;
     }
     scan
+}
+
+/// Derives a prefix-verified `StreamSourceKey` for chip-rewritten Markdown by mixing the exact
+/// ordered replacement edits `(src_start, src_end, replacement_bytes)` into the epoch while keeping
+/// `source_id` stable (reusing one `VerifiedCache` slot per row and resetting via `EpochMismatch`
+/// whenever a chip appears, moves, changes span, or resolves to a different label).
+fn derived_chip_stream_key(
+    key: Option<rune_kit::markdown::StreamSourceKey>,
+    raw_len: usize,
+    rewritten: &str,
+    edits: &[crate::session_chips::RewriteEdit],
+) -> Option<rune_kit::markdown::StreamSourceKey> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    const CHIP_EPOCH_SALT: u64 = 0x517c_c1b7_2722_0a95;
+    let k = key.filter(|k| k.len == raw_len)?;
+    let mut h = DefaultHasher::new();
+    let (mut src_at, mut out_at) = (0usize, 0usize);
+    for (r, rep_len) in edits {
+        let gap = r.start.checked_sub(src_at)?;
+        out_at = out_at.checked_add(gap)?;
+        let out_end = out_at.checked_add(*rep_len)?;
+        (r.start, r.end, rewritten.get(out_at..out_end)?).hash(&mut h);
+        out_at = out_end;
+        src_at = r.end;
+    }
+    edits.len().hash(&mut h);
+    let mut epoch = k.epoch.wrapping_mul(CHIP_EPOCH_SALT) ^ h.finish();
+    if epoch == k.epoch {
+        epoch ^= 1;
+    }
+    Some(rune_kit::markdown::StreamSourceKey::new(k.source_id, epoch, rewritten.len()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -353,29 +392,58 @@ fn markdown_view_inner<S: TimelineHost>(
     use row_height::{FLAG_SES, FLAG_TICK};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
+    let want_stream = stream_key.is_some_and(|k| k.len == src.len());
     let chips = if hits.is_none() {
         match resolved_chips {
-            Some(resolved) => crate::session_chips::rewrite_from_resolved(s, src, resolved),
+            Some(resolved) if want_stream => (!resolved.is_empty())
+                .then(|| crate::session_chips::rewrite_tracked_with_tips(s, src))
+                .flatten(),
+            Some(resolved) => crate::session_chips::rewrite_from_resolved(s, src, resolved)
+                .map(|r| (r, Vec::new())),
             None if scan.is_none_or(|sc| sc.has(FLAG_SES)) => {
-                crate::session_chips::rewrite_with_tips(s, src)
+                if want_stream {
+                    crate::session_chips::rewrite_tracked_with_tips(s, src)
+                } else {
+                    crate::session_chips::rewrite_with_tips(s, src).map(|r| (r, Vec::new()))
+                }
             }
             None => None,
         }
     } else {
         None
     };
+    let chip_rewritten = chips.is_some();
     let (src, tips, scan, stream_key) = match chips {
-        Some(rewritten) => {
+        Some((rewritten, edits)) => {
             let next_scan = if rewritten.added.consumed_backtick {
                 None
             } else {
                 scan.map(|sc| apply_chip_rewrite(sc, rewritten.added))
             };
-            (Cow::Owned(rewritten.text), rewritten.tips, next_scan, None)
+            let next_key = derived_chip_stream_key(stream_key, src.len(), &rewritten.text, &edits);
+            (Cow::Owned(rewritten.text), rewritten.tips, next_scan, next_key)
         }
         None => (Cow::Borrowed(src), Vec::new(), scan, stream_key),
     };
     let src = src.as_ref();
+    let src_len = src.len();
+    let expected_epoch = stream_key.filter(|k| k.len == src_len).map(|k| k.epoch);
+    let code_source_meta = (streaming
+        && !chip_rewritten
+        && !session.is_empty()
+        && scan.is_none_or(|sc| sc.has(row_height::FLAG_FENCE)))
+    .then(|| message.zip(text_part).zip(expected_epoch))
+    .flatten();
+    let code_source_cell: std::cell::OnceCell<Option<crate::style::CodeSourceRef>> =
+        std::cell::OnceCell::new();
+    let make_code_source = || {
+        code_source_cell
+            .get_or_init(|| {
+                let ((msg, part), epoch) = code_source_meta?;
+                crate::style::CodeSourceRef::for_part(s, session, msg, part, src_len, epoch)
+            })
+            .clone()
+    };
     let links = if !streaming && scan.is_none_or(|sc| sc.has(FLAG_TICK)) {
         s.code_links(session, src, false)
     } else {
@@ -397,6 +465,7 @@ fn markdown_view_inner<S: TimelineHost>(
     };
     let hints = scan.map(row_height::TextScan::markdown_hints);
     let animate = crate::style::streaming_motion(s);
+    let heading_offset = std::cell::Cell::new(None);
     let media = std::cell::OnceCell::new();
 
     markdown_view_outlined(
@@ -410,12 +479,14 @@ fn markdown_view_inner<S: TimelineHost>(
         hits,
         col_w,
         &MarkdownViewHooks {
-            genui_reply: &|scope, body, fade_fn, section_hits| {
-                crate::genui::reply(
+            genui_reply: &|scope, ordinals, body, fade_fn, section_hits| {
+                crate::genui::reply_in(
                     s,
                     p,
                     session,
                     scope,
+                    row_key,
+                    ordinals,
                     body,
                     || fade_fn(),
                     streaming,
@@ -424,28 +495,30 @@ fn markdown_view_inner<S: TimelineHost>(
                     links.clone(),
                 )
             },
-            table_bleed: &|body, allow| table_bleed_style(s, p, body, allow, scan),
+            table_bleed: &|body, allow| table_bleed_style(s, p, session, body, allow, scan),
             try_split: &|body, style, bool_code_ov, max_w, pl| {
-                stream_prefix::try_render_split(
-                    s,
-                    p,
-                    session,
-                    row_key,
-                    body,
-                    fade,
-                    animate,
-                    message,
-                    prompt,
-                    scan,
-                    &tips,
-                    stream_key,
-                    style,
-                    bool_code_ov,
-                    max_w,
-                    pl,
-                    &get_msg_rc,
-                    &make_media,
-                )
+                crate::style::with_code_source(row_key, make_code_source(), || {
+                    stream_prefix::try_render_split(
+                        s,
+                        p,
+                        session,
+                        row_key,
+                        body,
+                        fade,
+                        animate,
+                        message,
+                        prompt,
+                        scan,
+                        &tips,
+                        stream_key,
+                        style,
+                        bool_code_ov,
+                        max_w,
+                        pl,
+                        &get_msg_rc,
+                        &make_media,
+                    )
+                })
             },
             document_fade: &|split| {
                 if streaming && let Some((id, part)) = message.zip(text_part) {
@@ -454,21 +527,23 @@ fn markdown_view_inner<S: TimelineHost>(
                     fade
                 }
             },
-            md_width: &|seg| group_hash::markdown_width(s, seg),
+            md_width: &|seg| group_hash::markdown_width_for(s, Some(session), seg),
             styled_wrap: &|scope, body, eff_fade, style, bool_code_ov, highlights, whole| {
-                let wrap = crate::style::CodeWrap::of(s, scope).with_overflow_frame(
-                    bool_code_ov
-                        .then(|| crate::genui::column_frame_key(s))
-                        .flatten(),
-                );
-                crate::style::markdown_styled_wrap_scanned::<S, _>(
+                let wrap = crate::style::CodeWrap::of(s, scope)
+                    .with_overflow_frame(
+                        bool_code_ov
+                            .then(|| crate::genui::column_frame_key_for(s, Some(session)))
+                            .flatten(),
+                    )
+                    .with_code_source(if whole { make_code_source() } else { None });
+                crate::style::markdown_styled_wrap_scanned::<S>(
                     p,
                     body,
                     eff_fade,
                     streaming,
                     animate,
                     style,
-                    highlights,
+                    &highlights,
                     crate::copied::shared(s),
                     &get_msg_rc,
                     || {
@@ -484,6 +559,11 @@ fn markdown_view_inner<S: TimelineHost>(
                     wrap,
                     if whole { hints } else { None },
                     if whole { stream_key } else { None },
+                    heading_offset.get().unwrap_or_else(|| {
+                        let offset = crate::style::reply_heading_offset(src, streaming);
+                        heading_offset.set(Some(offset));
+                        offset
+                    }),
                 )
             },
             video_reply: &|render_seg| {
@@ -491,7 +571,8 @@ fn markdown_view_inner<S: TimelineHost>(
                     render_seg(range, suffix)
                 })
             },
-            transcript_media: &|| s.transcript_media(),
+            transcript_media: &|| s.transcript_media() && (scan.is_none_or(|sc| sc.has(FLAG_TICK))
+                || message.is_some_and(|id| s.reply_index(session).is_some_and(|index| index.contains(id)))),
             media_reply: &|render_seg| {
                 let cfg = crate::media::Config::read(true, s.knobs());
                 crate::media::gallery::reply_markdown(

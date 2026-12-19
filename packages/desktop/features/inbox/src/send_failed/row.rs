@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use opencode_kit::client::{FileInput, Inline, Prompt};
+use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::model::Attachment;
 use opencode_storage::chunk::blob_id;
 use opencode_storage::{OutboxAttachment, OutboxEntry, OutboxPut, OutboxRow, OutboxUpdate};
@@ -27,9 +28,10 @@ fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &str) {
 
 /// Serializes `p` directly to compact JSON bytes, substituting inline attachments with
 /// `blob:<id>` + `blobPrefix` without building an intermediate `serde_json::Value` DOM.
+#[inline(never)]
 fn serialize_prompt_with_blobs(
     p: &Prompt,
-    blob: &mut impl FnMut(&Arc<[u8]>) -> String,
+    blob: &mut dyn FnMut(&Arc<[u8]>) -> String,
 ) -> serde_json::Result<String> {
     // Destructure exhaustively so adding a field to `Prompt` requires updating this serializer.
     let Prompt {
@@ -240,7 +242,7 @@ pub fn sent(entry: OutboxEntry) -> Sent {
                 m.remove("blobPrefix");
             }
         }
-        let mut p: Prompt = serde_json::from_value(v).ok()?;
+        let mut p = Prompt::deserialize(&v).ok()?;
         for (f, i) in p.files.iter_mut().zip(inline) {
             f.inline = i;
         }

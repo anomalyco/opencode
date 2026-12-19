@@ -16,6 +16,7 @@
 //! their ends, with a ~6 pt gap between them, so the glyph's cell is trimmed on its inner side.
 
 use opencode_ui::focus::FocusExt;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Curve, Easing, El, MotionIntent, Spring, Tx, el, row, text};
 
 #[path = "titlebar_pill_attention.rs"]
@@ -226,8 +227,7 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     } else {
         inner.justify_end().child(label).child(glyph)
     };
-    let mut button = inner
-        .key(format!("plugin-titlebar-{key}"))
+    let mut button = with_prefixed_key("plugin-titlebar-", key, |k| inner.key(k))
         .role("button")
         .label(pill.title.unwrap_or(pill.label))
         .h(side)
@@ -252,8 +252,7 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
             press(s, tx);
         });
     }
-    let mut group = el()
-        .key(format!("plugin-titlebar-wrap-{key}"))
+    let mut group = with_prefixed_key("plugin-titlebar-wrap-", key, |k| el().key(k))
         .h(side)
         .min_w(side)
         .radius(side / 2.0)

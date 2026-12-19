@@ -6,6 +6,7 @@ use opencode_i18n::t;
 use opencode_kit::integration::{ConnectionStatus, Integration};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu as PopupMenu, MenuButton as _, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, DialogSize, Fit, badge, button, dialog_window, sized_modal};
 use rune::machine::Effects;
 use rune::{Align, Color, Cursor, Cx, El, Key, KeyEvent, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, icon, row, spacer, text};
@@ -304,7 +305,7 @@ fn console_toggle_face(p: &Pal, count: usize, expanded: bool) -> El {
 
 #[inline(never)]
 fn console_item_face(p: &Pal, prov: &ProviderRow) -> El {
-    row().key(format!("settings-provider-console-item-{}", prov.id)).role("button").label(prov.name.clone())
+    with_prefixed_key("settings-provider-console-item-", &prov.id, |k| row().key(k)).role("button").label(prov.name.clone())
         .w_full().min_h(24.0).px(10.0).gap(2.0).center_y().radius(4.0).cursor(Cursor::Pointer).focus_default(p).hover(p.hover).hover_group_focus()
         .child(text(prov.name.clone()).font(super::NAME_REGULAR).color(p.text).truncate())
         .child(opencode_ui::style::turn_icon(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon), -std::f32::consts::FRAC_PI_2).mirror_in_rtl().group_opacity(0.0, 1.0))
@@ -322,7 +323,7 @@ fn console_row_frame(p: &Pal, pi_id: &str, workspace: &str, toggle: Option<El>, 
     if crate::rows_wrap() {
         header = header.wrap();
     }
-    let mut block = col().key(format!("settings-provider-{pi_id}")).w_full().child(header);
+    let mut block = with_prefixed_key("settings-provider-", pi_id, |k| col().key(k)).w_full().child(header);
     if let Some(items) = items {
         let list = col().key("settings-provider-console-list").w_full().gap(2.0).pb(10.0)
             .child(el().w_full().h(0.5).mb(6.0).fill(p.border)).children(items);
@@ -405,7 +406,7 @@ fn connected_row_frame(p: &Pal, pi: &ProviderRow, integration: Option<&Integrati
         text(t!("settings.providers.connected.environmentDescription"))
             .key("settings-provider-env-hint").font(super::NAME_REGULAR).color(p.muted).pr(12.0).group_opacity(0.0, 1.0)
     }));
-    row().key(format!("settings-provider-{}", pi.id)).w_full().min_h(48.0).py(10.0).gap(16.0).center_y()
+    with_prefixed_key("settings-provider-", &pi.id, |k| row().key(k)).w_full().min_h(48.0).py(10.0).gap(16.0).center_y()
         .hover_group_focus().child(lead).children(go_usage).children(trailing)
 }
 
@@ -437,7 +438,7 @@ fn popular_row_frame(p: &Pal, id: &str, name: &str, connect_btn: El) -> El {
     }
     let copy = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(main).children(note(id).map(|n| text(n).font(BODY).color(p.muted).wrap()));
     let mark_ink = if id == "opencode" { if p.dark { Color::WHITE } else { Color::BLACK } } else { p.icon };
-    row().key(format!("settings-popular-{id}")).w_full().py(16.0).gap(16.0).center_y()
+    with_prefixed_key("settings-popular-", id, |k| row().key(k)).w_full().py(16.0).gap(16.0).center_y()
         .child(row().grow(1.0).shrink().min_w(0.0).gap(8.0).child(widgets::provider_mark(id, mark_ink)).child(copy))
         .child(connect_btn)
 }
@@ -446,7 +447,8 @@ fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
     let open = id.to_owned();
     let btn = button(t!("common.connect"), ButtonVariant::Neutral).icon(&ic::PLUS)
         .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&open), tx))
-        .build(&kit(p)).key(format!("settings-connect-{id}"));
+        .build(&kit(p));
+    let btn = with_prefixed_key("settings-connect-", id, |k| btn.key(k));
     popular_row_frame(p, id, name, btn)
 }
 
@@ -477,7 +479,7 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
     let active_id = active.as_ref().map(|a| a.0.clone());
     let account_list = sorted_account_list(integration);
     let (add_id, provider_name, accounts_anchor_click) = (id.to_owned(), name.to_owned(), accounts_anchor.clone());
-    let trigger = accounts_trigger_face(p, accounts_anchor.clone(), label, accounts_open)
+    let trigger = accounts_trigger_face(p, &accounts_anchor, label, accounts_open)
         .menu_button(accounts_anchor, move |s: &mut H, tx: &mut Tx| {
             let menu = build_accounts_popup_menu(&account_list, active_id.as_deref(), has_identity);
             let (account_list, active_id, add_id, provider_name) =
@@ -489,7 +491,7 @@ fn account_menu<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, provider:
     let options_label = t!("dialog.provider.accounts.options", account = active.as_ref().map(|a| a.1.as_str()).unwrap_or_default());
     let (opt_provider, opt_name, opt_active, opt_last) = (provider.to_owned(), name.to_owned(), active, accounts.len() == 1);
     let options_anchor_click = options_anchor.clone();
-    let dots = options_dots_face(p, options_anchor.clone(), options_label, options_open)
+    let dots = options_dots_face(p, &options_anchor, options_label, options_open)
         .menu_button(options_anchor, move |s: &mut H, tx: &mut Tx| {
             let Some((cid, clabel, cidentity)) = opt_active.clone() else { return };
             let menu = build_options_popup_menu(cidentity.as_deref());
@@ -510,7 +512,7 @@ fn sorted_account_list(integration: Option<&Integration>) -> Vec<(String, String
 }
 
 #[inline(never)]
-fn accounts_trigger_face(p: &Pal, key: String, label: String, open: bool) -> El {
+fn accounts_trigger_face(p: &Pal, key: &str, label: String, open: bool) -> El {
     button(label.clone(), ButtonVariant::GhostMuted)
         .label_with(move |font, ink| row().gap(6.0).center_y().child(text(label.clone()).font(font).color(ink).truncate()).child(icon(&ic::CHEVRON_DOWN, 16.0).color(ink)))
         .expanded(open)
@@ -519,7 +521,7 @@ fn accounts_trigger_face(p: &Pal, key: String, label: String, open: bool) -> El 
 }
 
 #[inline(never)]
-fn options_dots_face(p: &Pal, key: String, label: String, open: bool) -> El {
+fn options_dots_face(p: &Pal, key: &str, label: String, open: bool) -> El {
     el().key(key).role("button").label(label).size(32.0, 32.0).radius(6.0).center().focus_default(p)
         .fill(if open { p.pressed } else { Color::TRANSPARENT }).hover(if open { p.pressed } else { p.hover }).press(p.pressed)
         .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
@@ -604,11 +606,14 @@ fn disconnect_provider(s: &mut dyn SettingsHost, id: &str, name: &str) {
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::DisconnectProvider {
-        server,
-        id: id.to_owned(),
-        name: name.to_owned(),
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::DisconnectProvider {
+            server,
+            id: id.to_owned(),
+            name: name.to_owned(),
+        },
+    });
 }
 
 fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, label: &str, tx: &mut Tx) {
@@ -618,12 +623,15 @@ fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, 
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ActivateAccount {
-        server,
-        credential: credential.to_owned(),
-        provider: provider.to_owned(),
-        label: label.to_owned(),
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ActivateAccount {
+            server,
+            credential: credential.to_owned(),
+            provider: provider.to_owned(),
+            label: label.to_owned(),
+        },
+    });
 }
 
 fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, last: bool, tx: &mut Tx) {
@@ -641,13 +649,16 @@ fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, la
         .map(|c| c.label.clone())
         .unwrap_or_default();
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RemoveAccount {
-        server,
-        credential: credential.to_owned(),
-        provider: provider.to_owned(),
-        label,
-        last,
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::RemoveAccount {
+            server,
+            credential: credential.to_owned(),
+            provider: provider.to_owned(),
+            label,
+            last,
+        },
+    });
 }
 
 fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
@@ -655,5 +666,8 @@ fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RenameAccount { server, credential, label }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::RenameAccount { server, credential, label },
+    });
 }

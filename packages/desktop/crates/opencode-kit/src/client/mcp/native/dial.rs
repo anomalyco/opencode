@@ -1,9 +1,10 @@
 //! Native client MCP WebSocket dialing, address resolution, and graceful close helpers.
 
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::time::Duration;
 
+use rune_core::time::Instant;
 use serde_json::Value;
 use tungstenite::WebSocket;
 use tungstenite::client::IntoClientRequest;
@@ -13,8 +14,8 @@ use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::stream::MaybeTlsStream;
 
 use super::super::CONNECT_TIMEOUT;
-use crate::client::Server;
 use crate::client::polled::{PolledWebSocket, tcp_ref};
+use crate::client::{Server, connect_first_tcp, resolve_url_addrs};
 
 pub(super) type RawWebSocket = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -31,14 +32,24 @@ pub(super) fn dial(server: &Server, url: &str) -> ConnectOutcome {
     {
         req.headers_mut().insert("Authorization", val);
     }
-    let Some(addr) = resolve_ws_addr(url) else { return ConnectOutcome::Failed };
-    let Ok(tcp) = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) else { return ConnectOutcome::Failed };
+    let addrs = resolve_url_addrs(url);
+    if addrs.is_empty() {
+        return ConnectOutcome::Failed;
+    }
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let Some(tcp) = connect_first_tcp(&addrs, deadline, Duration::from_millis(500)) else {
+        return ConnectOutcome::Failed;
+    };
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return ConnectOutcome::Failed;
+    }
     tcp.set_nodelay(true).ok();
-    tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).ok();
-    tcp.set_write_timeout(Some(CONNECT_TIMEOUT)).ok();
+    tcp.set_read_timeout(Some(rem)).ok();
+    tcp.set_write_timeout(Some(rem)).ok();
     // A `wss://` server's certificate is checked as the operating system checks it (`net_trust`);
     // a `ws://` one (the local server) builds no TLS configuration.
-    let tls = url.starts_with("wss:");
+    let tls = url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("wss:"));
     match tungstenite::client_tls_with_config(req, tcp, None, tls.then(net_trust::rustls_client_config).flatten().map(tungstenite::Connector::Rustls)) {
         Ok((ws, _)) => ConnectOutcome::Connected(Box::new(ws)),
         Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(resp)))
@@ -60,21 +71,6 @@ pub(super) fn dial(server: &Server, url: &str) -> ConnectOutcome {
         }
         Err(_) => ConnectOutcome::Failed,
     }
-}
-
-fn resolve_ws_addr(url: &str) -> Option<SocketAddr> {
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?']).next()?;
-    let default_port = if scheme == "wss" || scheme == "https" { 443 } else { 80 };
-    let host_port = if authority.starts_with('[') {
-        if authority.contains("]:") { authority.to_owned() } else { format!("{authority}:{default_port}") }
-    } else if authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
-        authority.replace("localhost", "127.0.0.1")
-    } else {
-        format!("{}:{default_port}", authority.replace("localhost", "127.0.0.1"))
-    };
-    if let Ok(a) = host_port.parse() { return Some(a); }
-    host_port.to_socket_addrs().ok()?.next()
 }
 
 fn normal_close_frame() -> Option<CloseFrame> {

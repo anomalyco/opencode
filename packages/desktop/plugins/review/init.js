@@ -164,7 +164,7 @@ module.exports = plugin.defineWindow((ctx) => {
             additionalProperties: false,
         },
         call(args, context) {
-            const sid = context.sessionId;
+            const sid = context.targetSessionId || context.sessionId;
             const mode = args.mode;
             if (mode != null && VIEWS[mode] == null) {
                 throw new Error(`Invalid diff mode '${mode}'`);
@@ -182,9 +182,11 @@ module.exports = plugin.defineWindow((ctx) => {
             const doc = p.doc(env, sid);
             let path = null;
             if (typeof args.path === "string" && args.path !== "") {
-                path = Workspace.Relative(args.path, context.directory);
+                const session = Sessions.Get(sid);
+                const dir = session && session.directory !== "" ? session.directory : context.directory;
+                path = Workspace.Relative(args.path, dir);
                 if (path == null || `/${path}/`.includes("/../")) {
-                    throw new Error(`Path '${args.path}' is outside the session folder '${context.directory}'`);
+                    throw new Error(`Path '${args.path}' is outside the session folder '${dir}'`);
                 }
                 p.focus(env, sid, path);
             }

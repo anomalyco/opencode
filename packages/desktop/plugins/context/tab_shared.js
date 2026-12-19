@@ -193,7 +193,7 @@ function toggleSelect(env, catId) {
 
 // Small buckets that fold into the `Setup` / `Other` tile so hover/click stays bidirectional.
 function computeSmallSet(snap) {
-    const denom = Math.max(1, snap.measured);
+    const denom = Math.max(1, snap.measured > 0 ? snap.measured : snap.estTotal);
     const set = new Set();
     for (const b of snap.buckets) {
         if (b.displayTok > 0 && b.displayTok / denom < 0.018) set.add(b.id);

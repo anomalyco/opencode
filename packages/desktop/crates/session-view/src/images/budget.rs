@@ -30,6 +30,7 @@ mod store;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
@@ -315,22 +316,57 @@ impl<'a> ViewingPin<'a> {
     pub(in crate::images) fn md(self) -> Option<(Option<&'a str>, &'a str)> { match self { Self::Markdown { directory, src } => Some((directory, src)), _ => None } }
 
     fn with_attachments(self, attachments: &'a [Attachment]) -> Pin<'a> {
-        self.set(attachments, None, None)
+        self.set(attachments, None::<&FxHashSet<String>>, None::<&FxHashSet<(usize, usize)>>)
     }
 
-    fn with_attachments_and_refs(self, attachments: &'a [Attachment], ref_hashes: &'a HashSet<String>) -> Pin<'a> {
-        self.set(attachments, (!ref_hashes.is_empty()).then_some(ref_hashes), None)
+    fn with_attachments_and_refs<S: BuildHasher>(
+        self,
+        attachments: &'a [Attachment],
+        ref_hashes: &'a HashSet<String, S>,
+    ) -> Pin<'a> {
+        self.set(
+            attachments,
+            (!ref_hashes.is_empty()).then_some(ref_hashes),
+            None::<&FxHashSet<(usize, usize)>>,
+        )
     }
 
-    pub(super) fn set(self, attachments: &'a [Attachment], ref_hashes: Option<&'a HashSet<String>>, inline_keys: Option<&'a HashSet<(usize, usize)>>) -> Pin<'a> {
+    pub(super) fn set<S1: BuildHasher, S2: BuildHasher>(
+        self,
+        attachments: &'a [Attachment],
+        ref_hashes: Option<&'a HashSet<String, S1>>,
+        inline_keys: Option<&'a HashSet<(usize, usize), S2>>,
+    ) -> Pin<'a> {
         if attachments.is_empty() && ref_hashes.is_none() && inline_keys.is_none() { return self.pin(); }
         let (inline, ref_hash) = match self {
             Self::Inline(k) => (Some(k), None),
             Self::Ref(r) => (None, Some(r)),
             Self::None | Self::Markdown { .. } => (None, None),
         };
-        Pin::Set { inline, ref_hash, attachments, ref_hashes, inline_keys }
+        Pin::Set {
+            inline,
+            ref_hash,
+            attachments,
+            ref_hashes: ref_hashes.map(|s| s as &'a dyn RefHashSet),
+            inline_keys: inline_keys.map(|s| s as &'a dyn InlineKeySet),
+        }
     }
+}
+
+pub(crate) trait RefHashSet {
+    fn contains_ref(&self, hash: &str) -> bool;
+}
+
+impl<S: BuildHasher> RefHashSet for HashSet<String, S> {
+    fn contains_ref(&self, hash: &str) -> bool { self.contains(hash) }
+}
+
+pub(crate) trait InlineKeySet {
+    fn contains_inline(&self, key: (usize, usize)) -> bool;
+}
+
+impl<S: BuildHasher> InlineKeySet for HashSet<(usize, usize), S> {
+    fn contains_inline(&self, key: (usize, usize)) -> bool { self.contains(&key) }
 }
 
 /// Entries protected from pixel or encoded-byte eviction (insert, lightbox, composer, active tab).
@@ -343,8 +379,8 @@ pub(crate) enum Pin<'a> {
         inline: Option<(usize, usize)>,
         ref_hash: Option<&'a str>,
         attachments: &'a [Attachment],
-        ref_hashes: Option<&'a HashSet<String>>,
-        inline_keys: Option<&'a HashSet<(usize, usize)>>,
+        ref_hashes: Option<&'a dyn RefHashSet>,
+        inline_keys: Option<&'a dyn InlineKeySet>,
     },
 }
 
@@ -354,7 +390,7 @@ impl Pin<'_> {
             Self::Inline(pk) => pk == key,
             Self::Set { inline, attachments, inline_keys, .. } => {
                 inline == Some(key)
-                    || inline_keys.is_some_and(|keys| keys.contains(&key))
+                    || inline_keys.is_some_and(|keys| keys.contains_inline(key))
                     || attachments.iter().any(|f| f.media.is_none() && (f.bytes.as_ptr().addr(), f.bytes.len()) == key)
             }
             Self::None | Self::Ref(_) => false,
@@ -366,7 +402,7 @@ impl Pin<'_> {
             Self::Ref(pr) => pr == hash,
             Self::Set { ref_hash, attachments, ref_hashes, .. } => {
                 ref_hash == Some(hash)
-                    || ref_hashes.is_some_and(|hashes| hashes.contains(hash))
+                    || ref_hashes.is_some_and(|hashes| hashes.contains_ref(hash))
                     || attachments.iter().any(|f| f.media.as_deref() == Some(hash))
             }
             Self::None | Self::Inline(_) => false,

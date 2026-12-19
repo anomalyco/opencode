@@ -117,7 +117,7 @@ impl NetTrustTransport {
         match Self::send_once(primary, url, headers, deadline) {
             Ok(resp) => Ok(resp),
             Err(err) if net_trust::is_certificate_refusal(&err) => {
-                eprintln!(
+                opencode_kernel::diag_eprintln!(
                     "updater: system TLS store refused {url} ({err}); retrying with built-in roots"
                 );
                 Self::remaining(deadline)?;

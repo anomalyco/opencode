@@ -7,10 +7,10 @@ license.workspace = true
 
 [dependencies]
 rune-core.workspace = true
+rune-sha.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 indexmap = "2"
-sha2 = "0.10"
 base64.workspace = true
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"] }
 
@@ -20,8 +20,7 @@ opencode-search = { path = "../opencode-search" }
 opencode-servers = { path = "../opencode-servers" }
 memmap2 = "0.9"
 zstd = { version = "0.13", default-features = false }
-rusty-leveldb = { version = "4.0.2", default-features = false }
-snap = "1.1.2"
+leveldb-ro = { path = "../leveldb-ro" }
 url = "2.5.8"
 opencode-kit = { path = "../opencode-kit" }
 

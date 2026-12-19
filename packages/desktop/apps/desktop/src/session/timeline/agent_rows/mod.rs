@@ -13,6 +13,37 @@ use crate::App;
 
 pub(crate) static AGENT_ROWS: opencode_kernel::Slot<Live> = opencode_kernel::Slot::new();
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn active_server_scope(s: &App) -> &str {
+    crate::servers::runtime::active(s).as_str()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn active_server_scope(s: &App) -> &str {
+    use opencode_kit::servers::ServerKey;
+    let key = crate::servers::runtime::active(s);
+    if key.is_sidecar() {
+        return ServerKey::SIDECAR;
+    }
+    thread_local! {
+        static SIDECAR: ServerKey = ServerKey::sidecar();
+    }
+    if SIDECAR.with(|sidecar| crate::servers::runtime::same_peer_key(key, sidecar)) {
+        ServerKey::SIDECAR
+    } else {
+        key.as_str()
+    }
+}
+
+pub(crate) fn route_matches_active_server(s: &App) -> bool {
+    match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, .. } => {
+            crate::servers::runtime::same_peer_key(server, s.checkout.active_untracked())
+        }
+        _ => true,
+    }
+}
+
 impl AgentRowsHost for App {
     fn agent_rows(&self) -> &Live {
         self.kernel.slots.get(&AGENT_ROWS)
@@ -20,6 +51,14 @@ impl AgentRowsHost for App {
 
     fn agent_rows_mut(&mut self) -> &mut Live {
         self.kernel.slots.get_mut(&AGENT_ROWS)
+    }
+
+    fn server_scope(&self) -> &str {
+        active_server_scope(self)
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        route_matches_active_server(self)
     }
 
     fn session_info(&self, id: &str) -> Option<&SessionInfo> {
@@ -49,6 +88,29 @@ impl AgentRowsHost for App {
 
     fn session_view_visible(&self) -> bool {
         !self.settings_open()
+    }
+
+    fn shows_run_clock(&self) -> bool {
+        rune::Tracked::untracked(&self.settings).timeline_tiles()
+    }
+
+    fn live_timer_mode(&self) -> Option<session_view::activity::tiles::SubagentTimer> {
+        if !self.shows_run_clock() || crate::speech::listening(self) {
+            return None;
+        }
+        let mode = session_view::activity::tiles::timer_of(rune::Tracked::untracked(&self.diag.knobs).as_ref());
+        (mode != session_view::activity::tiles::SubagentTimer::Rolling).then_some(mode)
+    }
+
+    fn drawn_subagent_row_matching(
+        &self,
+        session: &str,
+        is_running: &mut dyn FnMut(&str, Option<&str>, Option<&ToolStatus>) -> bool,
+    ) -> Option<bool> {
+        let transcript = rune::Tracked::untracked(&self.transcripts).get(session);
+        rune::Tracked::untracked(&self.timeline_fx.ends)
+            .recall
+            .has_drawn_subagent_row_matching(session, transcript, is_running)
     }
 
     fn poll_stamp(&self) -> Option<[(u64, u64); 3]> {

@@ -11,89 +11,6 @@ use serde_json::Value;
 use super::*;
 use crate::{ColorSpec, impl_record};
 
-/// What a handler receives.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UiEvent {
-    /// What happened.
-    pub kind: UiEventKind,
-    /// The `key` of the element the event came from.
-    pub key: Option<String>,
-    /// A `hover` event: true as the pointer enters, false as it leaves.
-    pub entered: Option<bool>,
-    /// A `submit` event: the field's text.
-    pub text: Option<String>,
-    /// A `change` event: the new state.
-    pub checked: Option<bool>,
-    /// A `select` event: the picked path.
-    pub path: Option<String>,
-    /// A `change` event of `ui.segmented`: the picked item's id.
-    pub value: Option<String>,
-    /// A `visible-rows` event: the first visible row (0-based).
-    pub first: Option<i64>,
-    /// A `visible-rows` event: the last visible row.
-    pub last: Option<i64>,
-    /// Shift was held.
-    pub shift: Option<bool>,
-    /// Alt (Option) was held.
-    pub alt: Option<bool>,
-    /// The platform's command key was held: Ctrl, or Cmd on macOS.
-    pub r#mod: Option<bool>,
-    /// Surface pointer/scroll x in logical element points.
-    pub x: Option<f64>,
-    /// Surface pointer/scroll y in logical element points.
-    pub y: Option<f64>,
-    /// Normalized horizontal surface coordinate in `[0, 1]`.
-    pub nx: Option<f64>,
-    /// Normalized vertical surface coordinate in `[0, 1]`.
-    pub ny: Option<f64>,
-    /// Surface width in logical points.
-    pub width: Option<f64>,
-    /// Surface height in logical points.
-    pub height: Option<f64>,
-    /// Pointer button name (`left`, `right`, `middle`, `back`, `forward`, `other`, `none`).
-    pub button: Option<String>,
-    /// Bitmask of pressed pointer buttons (1=left, 2=right, 4=middle, 8=back, 16=forward, 32=other).
-    pub buttons: Option<i64>,
-    /// True when the surface pointer/scroll point falls inside the fitted image content rect.
-    pub inside: Option<bool>,
-    /// Control key was held.
-    pub ctrl: Option<bool>,
-    /// Meta (Command on macOS, Super/Win elsewhere) was held.
-    pub meta: Option<bool>,
-    /// Horizontal scroll delta in logical points.
-    pub dx: Option<f64>,
-    /// Vertical scroll delta in logical points.
-    pub dy: Option<f64>,
-    /// True for trackpad/pixel-precise scroll deltas.
-    pub precise: Option<bool>,
-    /// Matched key or chord name for `ui.frame` `onKey`.
-    pub key_name: Option<String>,
-    /// Drag-and-drop payload string for `ui.dragItem` and `ui.dropZone`.
-    pub data: Option<String>,
-    /// Drag-and-drop group name for `ui.dragItem` and `ui.dropZone`.
-    pub group: Option<String>,
-    /// Drop placement (`before`, `inside`, or `after`) for `ui.dropZone`.
-    pub placement: Option<DropPlacement>,
-    /// Updated first-pane size in logical points for `ui.splitPane` `onResize`.
-    pub size: Option<f64>,
-    /// True when a drag gesture ended via cancellation (Escape or focus loss).
-    pub cancelled: Option<bool>,
-    /// Link target for an `onLink` event from `ui.rich`.
-    pub href: Option<String>,
-    /// Drag gesture phase (`down`, `move`, or `up`) for `onDrag`.
-    pub phase: Option<DragPhase>,
-    /// Maximum horizontal scroll offset in logical points for `onScroll`.
-    pub max_x: Option<f64>,
-    /// Maximum vertical scroll offset in logical points for `onScroll`.
-    pub max_y: Option<f64>,
-    /// Normalized horizontal drag fraction in `[0, 1]` for `onDrag`.
-    pub fx: Option<f64>,
-    /// Normalized vertical fraction in `[0, 1]` for `onScroll` and `onDrag`.
-    pub fy: Option<f64>,
-}
-impl_record!(UiEvent, ["kind", "key", "entered", "text", "checked", "path", "value", "first", "last", "shift", "alt", "mod", "x", "y", "nx", "ny", "width", "height", "button", "buttons", "inside", "ctrl", "meta", "dx", "dy", "precise", "keyName", "data", "group", "placement", "size", "cancelled", "href", "phase", "maxX", "maxY", "fx", "fy"], [], []);
-
 /// Offsets from the parent's edges for an out-of-flow node. Give one or two per axis.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,9 +32,9 @@ impl_record!(UiPin, ["left", "top", "right", "bottom"], [], []);
 pub struct UiSegmentedItem {
     /// What `onChange` receives.
     pub id: String,
-    /// Its icon.
-    pub icon: String,
-    /// Its accessible name and tooltip.
+    /// Its optional icon.
+    pub icon: Option<String>,
+    /// Its label, accessible name, and tooltip.
     pub label: String,
     /// Its element's key. Defaults to `id`.
     pub key: Option<String>,
@@ -412,10 +329,69 @@ pub struct ServerEvent {
     pub data: Value,
     /// The key of the server that sent it: a `ServerInfo.key`, `local` for the app's own server.
     pub server_id: String,
+    /// Alias for `serverId`, populated on multi-server `Server.OnEvent` subscriptions.
+    pub server: Option<String>,
     /// The workspace folder it concerns.
     pub directory: Option<String>,
 }
-impl_record!(ServerEvent, ["type", "data", "serverId", "directory"], [], []);
+impl_record!(ServerEvent, ["type", "data", "serverId", "server", "directory"], [], []);
+
+/// Options for `App.*Data*Async` confined plugin storage calls.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataFileOptions {
+    /// When true, scope to `App.TempDir()` instead of `App.PluginDataDir()`.
+    pub temp: Option<bool>,
+    /// When true (default for writes), create missing parent folders inside the plugin's directory.
+    pub create_dirs: Option<bool>,
+}
+impl_record!(DataFileOptions, ["temp", "createDirs"], [], []);
+
+/// Geometry and scale of one connected OS display.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    /// Human-readable monitor name, when reported by the OS.
+    pub name: Option<String>,
+    /// Display origin X coordinate.
+    pub x: f64,
+    /// Display origin Y coordinate.
+    pub y: f64,
+    /// Display width.
+    pub width: f64,
+    /// Display height.
+    pub height: f64,
+    /// Usable work-area origin X (excluding taskbar/dock/menu bar).
+    pub work_x: f64,
+    /// Usable work-area origin Y.
+    pub work_y: f64,
+    /// Usable work-area width.
+    pub work_width: f64,
+    /// Usable work-area height.
+    pub work_height: f64,
+    /// DPI scale factor (physical pixels per logical point).
+    pub scale: f64,
+    /// True for the primary OS display.
+    pub primary: bool,
+}
+impl_record!(DisplayInfo, ["name", "x", "y", "width", "height", "workX", "workY", "workWidth", "workHeight", "scale", "primary"], [], []);
+
+/// Position and content size of the owning parent window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    /// Outer frame X coordinate.
+    pub x: f64,
+    /// Outer frame Y coordinate.
+    pub y: f64,
+    /// Content width.
+    pub width: f64,
+    /// Content height.
+    pub height: f64,
+    /// DPI scale factor.
+    pub scale: f64,
+}
+impl_record!(WindowBounds, ["x", "y", "width", "height", "scale"], [], []);
 
 /// A server the app lists.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -598,7 +574,7 @@ pub struct ProcessOutput {
     /// Its timeout killed it.
     pub timed_out: bool,
 }
-impl_record!(ProcessOutput, ["ok", "code", "stdout", "stderr", "error", "timedOut"], [], []);
+impl_record!(ProcessOutput, ["ok", "code", "stdout", "stderr", "error", "timedOut"], [], ["stdoutBytes", "stderrBytes"]);
 
 /// A button on a toast.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -643,8 +619,14 @@ impl_record!(ToastSpec, ["title", "description", "variant", "icon", "duration", 
 pub struct PopoverOpenSpec {
     /// The popover's id, from `ctx.AddPopover`.
     pub id: String,
-    /// The `key` of the element it opens beside.
-    pub anchor_key: String,
+    /// The `key` of the element it opens beside (optional when `x` and `y` are given).
+    pub anchor_key: Option<String>,
+    /// Viewport X coordinate in points when anchoring without `anchorKey`.
+    pub x: Option<f64>,
+    /// Viewport Y coordinate in points when anchoring without `anchorKey`.
+    pub y: Option<f64>,
+    /// Cross-axis shift in points along the anchor edge.
+    pub offset: Option<f64>,
     /// The `key` of the button that opens it, which takes focus back when it closes (Kobalte's `onCloseAutoFocus`), however it was opened. Defaults to what had focus when it opened.
     pub trigger_key: Option<String>,
     /// The anchor's side. Defaults to below.
@@ -658,7 +640,7 @@ pub struct PopoverOpenSpec {
     /// How it appears.
     pub transition: Option<Transition>,
 }
-impl_record!(PopoverOpenSpec, ["id", "anchorKey", "triggerKey", "side", "align", "gap", "data", "transition"], [], []);
+impl_record!(PopoverOpenSpec, ["id", "anchorKey", "x", "y", "offset", "triggerKey", "side", "align", "gap", "data", "transition"], [], []);
 
 /// One entry of a menu.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -678,6 +660,8 @@ pub struct MenuEntry {
     pub keybind: Option<String>,
     /// A literal shortcut the item shows, such as `"mod+plus"`, when no command has it.
     pub keys: Option<String>,
+    /// Shortcut label or chord displayed as keycap chips (takes precedence over `keys`).
+    pub shortcut: Option<String>,
     /// False shows the item disabled. Defaults to true.
     pub enabled: Option<bool>,
     /// A destructive item.
@@ -688,7 +672,7 @@ pub struct MenuEntry {
     #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
     pub children: Option<Vec<MenuEntry>>,
 }
-impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "enabled", "danger", "checked", "children"], [], []);
+impl_record!(MenuEntry, ["kind", "id", "title", "icon", "detail", "keybind", "keys", "shortcut", "enabled", "danger", "checked", "children"], [], []);
 
 /// A menu to open beside an element or at window coordinates.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1087,3 +1071,45 @@ pub struct ImageState {
     pub error: Option<String>,
 }
 impl_record!(ImageState, ["status", "width", "height", "error"], [], []);
+
+/// Initial playback options for `Video.Open`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoOpenOptions {
+    /// Start playing immediately. Defaults to false.
+    pub playing: Option<bool>,
+    /// Start muted. Defaults to false.
+    pub muted: Option<bool>,
+    /// Loop playback at end-of-stream. Defaults to false.
+    pub r#loop: Option<bool>,
+    /// Initial audio gain in `[0, 1]`. Defaults to 1.
+    pub volume: Option<f64>,
+}
+impl_record!(VideoOpenOptions, ["playing", "muted", "loop", "volume"], [], []);
+
+/// Playback state and metadata of a video handle, from `Video.State`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoState {
+    /// Explicit playback lifecycle state.
+    pub status: VideoStatus,
+    /// Whether the player is currently playing.
+    pub playing: bool,
+    /// Whether audio is muted.
+    pub muted: bool,
+    /// Whether playback loops.
+    pub r#loop: bool,
+    /// Current audio gain in `[0, 1]`.
+    pub volume: f64,
+    /// Current playback position in seconds.
+    pub time: f64,
+    /// Total duration in seconds, or 0 until known.
+    pub duration: f64,
+    /// Natural video width in pixels, or 0 until known.
+    pub width: i64,
+    /// Natural video height in pixels, or 0 until known.
+    pub height: i64,
+    /// Failure message when `status` is `failed`.
+    pub error: Option<String>,
+}
+impl_record!(VideoState, ["status", "playing", "muted", "loop", "volume", "time", "duration", "width", "height", "error"], [], []);

@@ -2,6 +2,7 @@
 //! (`packages/app/src/shell/state/session-tabs.ts`, `runtime/plugin/closed-tabs.ts`).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
@@ -28,6 +29,13 @@ pub struct SessionTabs {
 }
 
 impl SessionTabs {
+    /// Shared empty tab state for read-only lookups when a session has no stored tabs.
+    #[inline]
+    pub fn empty() -> &'static Self {
+        static EMPTY: OnceLock<SessionTabs> = OnceLock::new();
+        EMPTY.get_or_init(Self::default)
+    }
+
     pub fn to_json(&self) -> Value {
         // Key-sorted so JSON output stays deterministic across launches under `serde_json`'s
         // `preserve_order` (matching `SideState::to_json_where` and `hash_session_side_entry`).

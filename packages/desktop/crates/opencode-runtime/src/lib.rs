@@ -13,7 +13,13 @@ pub mod draft;
 pub mod idle;
 pub mod machines;
 pub mod pairing;
+pub mod pins;
+pub mod recent_page;
+pub mod saved_list;
+pub mod sections;
 pub mod server_machine;
+pub mod session_cost;
+pub mod transcript_edits;
 pub mod types;
 pub mod window;
 

@@ -167,12 +167,12 @@ dialog.probeTransition = function probeTransition(s, e) {
             s.status === "running" ? [{ type: "probe.abort", attempt: s.attempt }] : [],
         ];
     }
-    // Only the user asking to check again clears failures; the next state plans again.
+    // Only the user asking to check again clears failures and any held completion; the next state plans again.
     if (e.type === "reset") {
-        if (empty(s.failed)) {
+        if (s.completed == null && empty(s.failed)) {
             return [s, []];
         }
-        return [{ ...s, failed: {} }, []];
+        return [{ ...s, completed: null, failed: {} }, []];
     }
     if (s.status === "idle") {
         if (e.type !== "synced") {
@@ -311,6 +311,7 @@ dialog.controller = function controller(env) {
     function runEffect(effect) {
         const t = effect.type;
         if (t === "probes.reset") {
+            synced = null;
             probeDispatch({ type: "reset" });
         } else if (t === "dialog.close") {
             env.Dialog.Close();
@@ -335,7 +336,7 @@ dialog.controller = function controller(env) {
                         : a.kind === "add-server"
                           ? "addServer"
                           : "installDistro";
-            const call = request(kind, a.distro);
+            const call = request(kind, a.kind === "refresh-distros" ? { resetProbes: true } : a.distro);
             if (call == null) {
                 dispatch({ type: "action.failed", attempt, cause: env.I18n.T("error.unavailable") });
                 return;

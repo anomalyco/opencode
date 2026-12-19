@@ -11,7 +11,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use super::{Server, encode_component};
+use super::Server;
+use crate::integration::with_location_query;
 use crate::wire_error::WireError;
 
 const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -114,16 +115,13 @@ pub fn parse_transcription_result(v: &Value) -> TranscriptionResult {
 
 impl Server {
     /// Lists enabled transcription models (`GET /api/model?types=transcription`).
-    pub fn list_transcription_models(&self, directory: Option<&str>) -> Result<Vec<TranscriptionModel>, WireError> {
-        let path = match directory.filter(|d| !d.is_empty()) {
-            Some(dir) => format!("/api/model?types=transcription&location[directory]={}", encode_component(dir)),
-            None => "/api/model?types=transcription".to_owned(),
-        };
-        self.get(&path).map(|v| parse_transcription_models(&v))
+    pub async fn list_transcription_models(&self, directory: Option<&str>) -> Result<Vec<TranscriptionModel>, WireError> {
+        let path = with_location_query("/api/model?types=transcription", directory);
+        self.get(&path).await.map(|v| parse_transcription_models(&v))
     }
 
     /// Transcribes inline audio bytes via `POST /api/experimental/generate/transcription`.
-    pub fn transcribe_audio(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, WireError> {
+    pub async fn transcribe_audio(&self, req: &TranscriptionRequest) -> Result<TranscriptionResult, WireError> {
         let mut body = json!({
             "model": {
                 "providerID": req.provider_id,
@@ -145,7 +143,7 @@ impl Server {
             "/api/experimental/generate/transcription",
             Some(body),
             TRANSCRIPTION_TIMEOUT,
-        )?;
+        ).await?;
         Ok(parse_transcription_result(&v))
     }
 }

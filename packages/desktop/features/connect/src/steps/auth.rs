@@ -189,7 +189,10 @@ fn entry_form<H: ConnectHost + 'static>(
         .on_submit(|s: &mut H, tx: &mut Tx| submit_entry(s, tx));
     let field = if secure { field.secure() } else { field };
     let field = if let Some(message) = &error { field.description(message) } else { field };
-    let field = field.build(&kit(p)).key("connect-entry");
+    let mut field = field.build(&kit(p)).key("connect-entry");
+    if error.is_some() {
+        field = field.described_by("connect-entry-error");
+    }
     let mut cont = ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
         .disabled(submitting)
         .on_press(|s: &mut H, tx: &mut Tx| submit_entry(s, tx))
@@ -373,7 +376,14 @@ fn paste_block_frame(p: &Pal, toggle: El, expanded: Option<(El, Option<&str>)>) 
             .child(step_text(p, opencode_i18n::t!("provider.connect.oauth.paste.description").into()).mt(-8.0))
             .child(col().w_full().gap(8.0).child(text(label).font(LABEL).color(p.text)).child(field.key("connect-redirect")));
         if let Some(msg) = message {
-            expanded_body = expanded_body.child(text(msg.to_owned()).role("alert").font(BODY).color(p.danger).wrap());
+            expanded_body = expanded_body.child(
+                text(msg.to_owned())
+                    .key("connect-redirect-error")
+                    .role("alert")
+                    .font(BODY)
+                    .color(p.danger)
+                    .wrap(),
+            );
         }
         block = block.child(expanded_body);
     }
@@ -433,7 +443,11 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .on_change(|s: &mut H, tx: &mut Tx| input(s, Input::PasteEdited, tx))
                     .on_submit(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx));
                 let field = if let Some(msg) = message { field.description(msg) } else { field };
-                (field.build(&kit(p)), message)
+                let mut built = field.build(&kit(p));
+                if err.is_some() {
+                    built = built.described_by("connect-redirect-error");
+                }
+                (built, message)
             });
             paste_block = Some(paste_block_frame(p, toggle, expanded));
             if shown && !open.entry.text.trim().is_empty() && *paste != conn::Paste::Accepted {

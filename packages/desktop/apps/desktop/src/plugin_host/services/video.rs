@@ -265,12 +265,8 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
         // 2. Local workspace-confined file (strictly gated on local servers so remote sessions
         //    never probe local disk; accepts both relative and Unix/Windows absolute paths within root).
         if app.can_reveal_outside() {
-            let workspace_dir = app
-                .active_session_id()
-                .and_then(|sid| app.session(sid))
-                .map(|s| s.directory.clone())
-                .or_else(|| Some(app.composer_directory()));
-            if let Some(root) = workspace_dir.filter(|d| !d.is_empty()) {
+            let root = super::workspace::raw_workspace_dir(app);
+            if !root.is_empty() {
                 let candidate = if is_relative {
                     std::path::Path::new(&root).join(&normalized).to_string_lossy().into_owned()
                 } else {

@@ -184,7 +184,7 @@ impl SessionInputs {
             server: crate::servers::runtime::active(app).clone(),
             shared: [
                 Stamp(sessions_id, sessions_ver),
-                Stamp::of(&app.projects),
+                { let (id, ver) = crate::session_cost::projects_structural_version(app); Stamp(id, ver) },
                 Stamp::of(&app.running),
                 Stamp::of(&app.inboxes),
                 Stamp::of(&app.context_windows),
@@ -322,6 +322,7 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
         "I18n.Changed" | "App.LocaleChanged" => Some(hash(opencode_i18n::locale().id())),
         "App.ReducedMotionChanged" => Some(u64::from(*app.appearance_state.reduced_motion)),
         "App.VisibilityChanged" => Some(u64::from(super::app_meta::window_visible(app))),
+        "App.RouteChanged" => Some(super::app::route_hash(app)),
         // The event connection of the server the window works against (the routed tab's): it
         // fires as that connection drops or comes back, and with the new one's state as the
         // window moves to another server.
@@ -350,8 +351,10 @@ fn observe_version(app: &App, plugin: &str, name: &str) -> Option<u64> {
                 Some(super::super::native::custom_diff::version(app, id))
             } else if let Some(session) = n.strip_prefix("Diff.").and_then(|s| s.strip_suffix(".Changed")) {
                 Some(hash(super::super::native::diff::version(app, session)))
+            } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
+                Some(super::store::registry_generation(reg))
             } else {
-                n.strip_prefix("Contracts.").and_then(|s| s.strip_suffix(".Changed")).map(contract_generation)
+                n.strip_prefix("Contracts.").and_then(|s| s.strip_suffix(".Changed")).map(|id| contract_generation(app, id))
             }
         }
     }
@@ -379,6 +382,16 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
         "I18n.Changed" | "App.LocaleChanged" => Data::String(opencode_i18n::locale().id().to_owned()),
         "App.ReducedMotionChanged" => Data::Bool(*app.appearance_state.reduced_motion),
         "App.VisibilityChanged" => Data::Bool(super::app_meta::window_visible(app)),
+        "App.RouteChanged" => {
+            let r = super::app::current_route_info(app);
+            map([
+                ("kind", Data::String(r.kind)),
+                ("server", r.server.map_or(Data::Nil, Data::String)),
+                ("sessionId", r.session_id.map_or(Data::Nil, Data::String)),
+                ("directory", r.directory.map_or(Data::Nil, Data::String)),
+                ("settingsPage", r.settings_page.map_or(Data::Nil, Data::String)),
+            ])
+        },
         "Server.Connected" => Data::Bool(app.live() && !crate::reconnect::down(app)),
         "ctx.FocusChanged" => Data::Bool(!app.plugins.window_blurred.get()),
         #[cfg(not(target_arch = "wasm32"))]
@@ -402,6 +415,8 @@ fn observe_payload(app: &App, plugin: &str, name: &str) -> Data {
             } else if let Some(store) = n.strip_prefix("MemoryStore.").and_then(|s| s.strip_suffix(".Changed")) {
                 let payload = super::store::memory_value(plugin, store).unwrap_or(Data::Nil);
                 Data::List(vec![payload])
+            } else if let Some(reg) = n.strip_prefix("Contracts.Registry.").and_then(|s| s.strip_suffix(".Changed")) {
+                Data::String(reg.to_owned())
             } else {
                 Data::Nil
             }
@@ -487,10 +502,11 @@ fn ensure_sweep<'s>(
     &cache.entries[last]
 }
 
-fn refresh_sweep_row(
+fn refresh_sweep_row<'a>(
     entry: &mut ServerSweepEntry,
     app: &App,
-    sessions_untracked: &[opencode_kit::model::SessionInfo],
+    sessions_untracked: &'a [opencode_kit::model::SessionInfo],
+    session_ids: &mut Option<FxHashSet<&'a str>>,
     id: &str,
     mark_open: bool,
 ) -> bool {
@@ -516,7 +532,20 @@ fn refresh_sweep_row(
             true
         }
         Some(_) => false,
-        None => !sessions_untracked.iter().any(|s| s.id == id),
+        None if sessions_untracked.is_empty() => true,
+        None if sessions_untracked.len() <= 8 => !sessions_untracked.iter().any(|s| s.id == id),
+        None => !session_ids
+            .get_or_insert_with(|| {
+                let mut set = FxHashSet::with_capacity_and_hasher(
+                    sessions_untracked.len(),
+                    Default::default(),
+                );
+                for s in sessions_untracked {
+                    set.insert(s.id.as_str());
+                }
+                set
+            })
+            .contains(id),
     }
 }
 
@@ -550,8 +579,9 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
     } else {
         Vec::new()
     };
+    let mut session_ids: Option<FxHashSet<&str>> = None;
     for id in edited_ids {
-        if !refresh_sweep_row(entry, app, sessions_untracked, id, false) {
+        if !refresh_sweep_row(entry, app, sessions_untracked, &mut session_ids, id, false) {
             return false;
         }
     }
@@ -559,7 +589,7 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
         let srv = inputs.server.as_str();
         let cw = rune::Tracked::untracked(&app.context_windows);
         for id in cw.server_ids(srv) {
-            if !refresh_sweep_row(entry, app, sessions_untracked, id, true) {
+            if !refresh_sweep_row(entry, app, sessions_untracked, &mut session_ids, id, true) {
                 return false;
             }
         }
@@ -571,7 +601,7 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
         }
         for rid in &removed_open {
             entry.open_windows.remove(rid);
-            if !refresh_sweep_row(entry, app, sessions_untracked, rid, false) {
+            if !refresh_sweep_row(entry, app, sessions_untracked, &mut session_ids, rid, false) {
                 return false;
             }
         }
@@ -590,7 +620,11 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
     let mut dir_cache: FxHashMap<(&'a str, &'a str), Option<&'a str>> = FxHashMap::default();
     let mut req_flags: FxHashMap<&'a str, (bool, bool)> = FxHashMap::default();
     if !app.requests.is_empty() {
-        let sent = app.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        let sent = app
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(app.checkout.active_untracked());
         for (sid, req_id) in app.requests.iter() {
             let (is_form, required) = match app.pending.iter().find(|p| p.id() == req_id) {
                 Some(opencode_kit::model::Pending::Form { .. }) => (true, false),

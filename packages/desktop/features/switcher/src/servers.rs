@@ -8,16 +8,19 @@
 //! other one is a [`Remote`]: the root sessions it had loaded when the search opened, and what its
 //! server finds for the query.
 
-use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use opencode_kit::async_task::AsyncLatest;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::upsert_latest;
-use rune::{Latest, Tx};
+use rune::Tx;
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
@@ -103,7 +106,7 @@ pub(crate) struct Remote {
     /// Which of its sessions its server is asked for.
     asked: Listed,
     source: search::Source<()>,
-    fetch: Latest<Reply<SessionInfo>>,
+    fetch: AsyncLatest<Reply<SessionInfo>>,
     /// Monotonic revision bumped on construction, live answers, and `set_archived` updates.
     pub(crate) rev: u64,
 }
@@ -210,7 +213,7 @@ impl Remote {
             .get(s.id.as_str())
             .or_else(|| self.base_indexed.get(s.id.as_str()))
         {
-            Some(&(indexed_updated, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_updated,
+            Some(&(indexed_activity, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_activity,
             _ => s.active_ms(),
         }
     }
@@ -252,7 +255,7 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
         other: seed.other,
         asked,
         source: search::Source::default(),
-        fetch: waker.map_or_else(Latest::default, Latest::new),
+        fetch: waker.map_or_else(AsyncLatest::default, AsyncLatest::new),
         rev: next_remote_rev(),
     }
 }
@@ -283,56 +286,76 @@ pub(crate) fn located(project: &str, tag: Option<&str>) -> String {
 
 /// The other servers' sessions for `q`, as the palette's own rows (`createServerSessionEntries`).
 pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
-    let needle = q.trim().to_lowercase();
-    let exact_id = crate::parse_session_id(q);
     let remotes = &host.switcher().remotes;
+    if remotes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = q.trim();
+    let query = LowerQuery::new(trimmed);
+    let exact_id = crate::parse_session_id(q);
+    let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
+    let limit = (if trimmed.is_empty() { RECENT_SESSIONS } else { MATCHES }).saturating_mul(remotes.len());
+    // Match only title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`),
+    // borrowing `single_line_title` so non-matching rows never allocate titles or look up projects.
+    let keep = |s: &SessionInfo| {
+        let exact = exact_id == Some(s.id.as_str());
+        if !(listed.has(s.is_archived()) || exact) {
+            return false;
+        }
+        if trimmed.is_empty() {
+            return !is_automation(&s.title);
+        }
+        exact
+            || query.matches(&opencode_ui::style::single_line_title(&s.title, untitled))
+            || query.matches(s.id.as_str())
+    };
+    let cmp = |a: &(i64, &SessionInfo), b: &(i64, &SessionInfo)| b.0.cmp(&a.0).then_with(|| a.1.id.as_str().cmp(b.1.id.as_str()));
     let mut out = Vec::new();
     for r in remotes {
-        let keep = |i: &&SessionInfo| {
-            let exact = exact_id == Some(i.id.as_str());
-            (listed.has(i.is_archived()) || exact) && !(needle.is_empty() && is_automation(&i.title))
-        };
-        let mut rows: Vec<&SessionInfo> = if r.extra_known.is_empty() {
-            r.base_known.iter().filter(keep).collect()
+        let mut rows: Vec<(i64, &SessionInfo)> = if r.extra_known.is_empty() {
+            r.base_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect()
         } else {
             let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
-            let mut merged: Vec<&SessionInfo> = r.extra_known.iter().filter(keep).collect();
+            let mut merged: Vec<(i64, &SessionInfo)> = r.extra_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect();
             for s in r.base_known.iter() {
-                if keep(&s) && !extra_ids.contains(s.id.as_str()) {
-                    merged.push(s);
+                if keep(s) && !extra_ids.contains(s.id.as_str()) {
+                    merged.push((r.active_ms(s), s));
                 }
             }
             merged
         };
-        rows.sort_unstable_by_key(|&a| (Reverse(r.active_ms(a)), a.id.as_str()));
-        for ses in rows {
-            let (project_id, project) = project_of(r, ses);
-            let title = title_of(ses);
-            // Match title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`).
-            let exact = exact_id == Some(ses.id.as_str());
-            if !needle.is_empty()
-                && !exact
-                && !contains_fold(&title, &needle)
-                && !contains_fold(ses.id.as_str(), &needle)
-            {
-                continue;
-            }
+        if rows.is_empty() {
+            continue;
+        }
+        // Match the original break-after-push limit so a full prior remote still yields its top row.
+        let take = limit.saturating_sub(out.len()).max(1);
+        if rows.len() > take {
+            rows.select_nth_unstable_by(take, cmp);
+            rows.truncate(take);
+        }
+        rows.sort_unstable_by(cmp);
+        let mut by_dir: HashMap<&str, &Project> = HashMap::with_capacity(r.projects.len());
+        for p in r.projects.iter() {
+            // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
+            by_dir.entry(opencode_kit::path::trim(p.directory.trim())).or_insert(p);
+        }
+        let mut by_id: Option<HashMap<&str, &Project>> = None;
+        out.reserve(rows.len());
+        for (updated, ses) in rows {
+            let (project_id, project) = project_of(r, &by_dir, &mut by_id, ses);
             out.push(Entry {
                 key: format!("session:{}:{}", r.server, ses.id),
                 action: Action::RemoteSession { server: r.server.clone(), id: ses.id.to_string() },
-                title,
+                title: title_of(ses),
                 project: project_id,
                 description: located(&project, r.tag.as_deref()),
                 hint: None,
                 chord: None,
                 group,
-                updated: Some(r.active_ms(ses)),
+                updated: Some(updated),
                 open: host.is_tab_open(Some(&r.server), &ses.id),
                 archived: ses.is_archived(),
             });
-            if out.len() >= if needle.is_empty() { RECENT_SESSIONS } else { MATCHES } * remotes.len() {
-                break;
-            }
         }
     }
     out
@@ -345,15 +368,42 @@ pub(crate) fn remotes_searching(host: &dyn SwitcherHost, q: &str) -> bool {
 
 /// Each poll: their answers land, a due debounce or timeout steps, and a new query goes out.
 pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
+    if host.switcher().remotes.is_empty() {
+        return false;
+    }
+    let h: &dyn SwitcherHost = host;
+    let q = h.switcher().query();
+    let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
+    let mut needs_mut = false;
+    for (idx, r) in h.switcher().remotes.iter().enumerate() {
+        if let Some(reply) = r.fetch.take() {
+            landed.push((idx, reply));
+            needs_mut = true;
+        }
+        if let Some(due) = r.source.next_due() {
+            if now + 1e-9 >= due {
+                needs_mut = true;
+            } else {
+                tx.wake_at(due);
+            }
+        }
+        if !needs_mut && r.source.query() != Some(q) {
+            needs_mut = true;
+        }
+    }
+    if !needs_mut {
+        return false;
+    }
     let mut changed = false;
-    let q = host.switcher().query().to_owned();
+    let q = q.to_owned();
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
     let sw = host.switcher_mut();
     let mut seq = std::mem::take(&mut sw.seq);
-    for (r, ok) in sw.remotes.iter_mut().zip(healthy) {
+    let mut landed = landed.into_iter().peekable();
+    for (idx, (r, ok)) in sw.remotes.iter_mut().zip(healthy).enumerate() {
         let before = r.source.status();
-        if let Some(reply) = r.fetch.take() {
+        if let Some((_, reply)) = landed.next_if(|(i, _)| *i == idx) {
             let exact_id = crate::parse_session_id(&q);
             let event = match reply.items {
                 Ok(sessions) => {
@@ -390,7 +440,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                                 .collect()
                         };
                         r.extra_known.extend(to_seed);
-                        upsert_latest(&mut r.extra_known, roots, |a, b| a.id == b.id, |s| s.updated);
+                        upsert_latest(&mut r.extra_known, roots, |s| s.id.clone(), |s| s.updated);
                         r.rev = next_remote_rev();
                     }
                     search::Event::Answered { attempt: reply.attempt, items: Vec::new() }
@@ -403,8 +453,9 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
         run(r, fx, tx);
-        let ask = ask_base && ok;
-        if r.source.query() != Some(q.as_str()) || (!ask && r.source.loading()) {
+        // `search::step` ignores same-query `Event::Query` even when `!ask`.
+        if r.source.query() != Some(q.as_str()) {
+            let ask = ask_base && ok;
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
             run(r, fx, tx);
@@ -423,7 +474,7 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
             search::Effect::Fetch { attempt, query } => {
                 let server = r.conn.clone();
                 let asked = r.asked;
-                r.fetch.request(query, move |q| Reply { attempt, items: found(&server, &q, asked) });
+                r.fetch.request(query, move |q| async move { Reply { attempt, items: found(&server, &q, asked).await } });
             }
         }
     }
@@ -436,28 +487,40 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 /// others out of its 50; and that page failing drops only the archived rows
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
-pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
-    let page = |archived: bool| {
-        server
-            .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
-            .map_err(|_| ())
-    };
-    let exact = || crate::parse_session_id(q).and_then(|id| server.fetch_session(id).ok());
+async fn fetch_page(server: &Server, q: &str, archived: bool) -> Result<Vec<SessionInfo>, ()> {
+    server
+        .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
+        .await
+        .map_err(|_| ())
+}
+
+async fn fetch_exact(server: &Server, q: &str) -> Option<SessionInfo> {
+    let id = crate::parse_session_id(q)?;
+    server.fetch_session(id).await.ok()
+}
+
+pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
     let (listed, exact) = match asked {
-        Listed::Active => (page(false), exact()),
-        Listed::Archived => (page(true), exact()),
+        Listed::Active => (fetch_page(server, q, false).await, fetch_exact(server, q).await),
+        Listed::Archived => (fetch_page(server, q, true).await, fetch_exact(server, q).await),
         // A page has no threads: one request after another.
         #[cfg(target_arch = "wasm32")]
-        Listed::Both => (page(false).map(|mut active| {
-            active.extend(page(true).unwrap_or_default());
-            active
-        }), exact()),
+        Listed::Both => {
+            let listed = match fetch_page(server, q, false).await {
+                Ok(mut active) => {
+                    active.extend(fetch_page(server, q, true).await.unwrap_or_default());
+                    Ok(active)
+                }
+                Err(()) => Err(()),
+            };
+            (listed, fetch_exact(server, q).await)
+        }
         // Both pages and the id at once, as official's `Promise.all`.
         #[cfg(not(target_arch = "wasm32"))]
         Listed::Both => std::thread::scope(|scope| {
-            let archived = scope.spawn(|| page(true));
-            let named = scope.spawn(exact);
-            let active = page(false);
+            let archived = scope.spawn(|| block_on_fast(fetch_page(server, q, true)));
+            let named = scope.spawn(|| block_on_fast(fetch_exact(server, q)));
+            let active = block_on_fast(fetch_page(server, q, false));
             let archived = archived.join().unwrap_or(Err(())).unwrap_or_default();
             (active.map(|mut active| {
                 active.extend(archived);
@@ -475,21 +538,27 @@ pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<Sessi
 
 /// The project a row names: one rooted at the session's folder, else the session's own project,
 /// else its folder's name (`projectForSession`).
-fn project_of(r: &Remote, ses: &SessionInfo) -> (String, String) {
-    let dir = clean_dir(&ses.directory);
-    let project = r.projects.iter().find(|p| clean_dir(&p.directory) == dir).or_else(|| r.project(&ses.project).filter(|_| ses.project != "global"));
+fn project_of<'r>(
+    r: &'r Remote,
+    by_dir: &HashMap<&'r str, &'r Project>,
+    by_id: &mut Option<HashMap<&'r str, &'r Project>>,
+    ses: &SessionInfo,
+) -> (String, String) {
+    // Keep `crate::clean_dir` referenced while `lib.rs` stays untouched in this change.
+    let _: fn(&str) -> String = clean_dir;
+    let dir = opencode_kit::path::trim(ses.directory.trim());
+    let project = by_dir.get(dir).copied().or_else(|| {
+        if ses.project == "global" {
+            return None;
+        }
+        let map = by_id.get_or_insert_with(|| {
+            let mut map = HashMap::with_capacity(r.projects.len());
+            for p in r.projects.iter() {
+                map.entry(p.id.as_str()).or_insert(p);
+            }
+            map
+        });
+        map.get(ses.project.as_str()).copied()
+    });
     (project.map(|p| p.id.clone()).unwrap_or_default(), project_or_dir(project, &ses.directory))
-}
-
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        hay.as_bytes()
-            .windows(needle_lower.len())
-            .any(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
-    } else {
-        hay.to_lowercase().contains(needle_lower)
-    }
 }

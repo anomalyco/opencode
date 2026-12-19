@@ -16,7 +16,7 @@ mod render;
 pub use render::{outer_extent, render_edge};
 
 use super::snapshot::PerfSnapshot;
-use super::{PERF, PanelMode, SlotEdge, apply_control, export, hide_panel};
+use super::{PERF, PanelMode, SlotEdge, active_edge, apply_control, export, hide_panel, try_mounted_region};
 use super::{fast_paths, pose, residency, timeline_veto};
 use crate::App;
 use crate::palette::Pal;
@@ -82,6 +82,63 @@ impl PluginLiveChart {
             opts,
             shape,
         )
+    }
+}
+
+/// Read-only O(1) check mirroring [`try_defer_live_poll`]: returns `true` strictly when a live
+/// visible panel would defer at `clock` without arming/cancelling a wake, freezing, raising its
+/// ceiling, or flushing a cache delta. Any optional third-party `plugin_live` chart refreshes on
+/// `poll_clock`'s `PERF_POLL_CADENCE_SECS` (`250 ms`) deadline (and on non-fast-exit polls) rather
+/// than vetoing every intermediate high-refresh frame.
+#[inline]
+pub(super) fn can_fast_exit(slot: &super::WindowPerf, clock: f64) -> bool {
+    use crate::shell::tick_cadence::PerfPollClock;
+    if slot.wake_slot.get() != super::WakeSlot::Synced {
+        return false;
+    }
+    let PanelLifecycle::Visible { capture_lease, timer, published, control_sync, .. } =
+        slot.state.lifecycle()
+    else {
+        return false;
+    };
+    if *control_sync != ControlSync::Clean || matches!(published, PublishedPhase::Initial) {
+        return false;
+    }
+    let frozen_now = slot.state.is_frozen();
+    if matches!(capture_lease, CaptureLease::Live) && frozen_now {
+        return false;
+    }
+    if !frozen_now && !matches!(slot.cache_baseline, super::CacheBaseline::Synced(_)) {
+        return false;
+    }
+    let timer_due = matches!(
+        *timer,
+        IdleTimer::TrailingFlush { due_clock } | IdleTimer::IdleSettle { due_clock }
+            if clock + 1e-6 >= due_clock
+    );
+    if timer_due {
+        return false;
+    }
+    let ceil_rose = published.snapshot().and_then(|s| s.window.ceil_ms).is_some_and(|prev| {
+        let c = slot.state.ceil_ms();
+        c.is_finite() && c > prev
+    });
+    if ceil_rose {
+        return false;
+    }
+    let trailing_armed = matches!(*timer, IdleTimer::TrailingFlush { .. });
+    match slot.poll_clock.get() {
+        PerfPollClock::Unpolled => false,
+        PerfPollClock::Polled { .. } if frozen_now => true,
+        PerfPollClock::WakeArmed { .. } if frozen_now => false,
+        PerfPollClock::Polled { last_clock, last_drawn_seq, next_due_clock } => {
+            clock >= last_clock
+                && clock + 1e-6 < next_due_clock
+                && (trailing_armed || slot.activity_seq.get() == last_drawn_seq)
+        }
+        PerfPollClock::WakeArmed { last_clock, next_due_clock } => {
+            clock >= last_clock && clock + 1e-6 < next_due_clock
+        }
     }
 }
 
@@ -302,6 +359,19 @@ pub fn perf_theme(p: &Pal) -> PerfTheme {
     t
 }
 
+/// Routes a fixed-footprint `PerfPanel` action onto `Tx::retained_only` when the panel's
+/// `RetainedRegion` is mounted and no root-overlay rebuild is pending, falling back to a full
+/// instant commit otherwise.
+///
+/// Call only from isolated input handlers (never from `poll()`, where unrelated state may also
+/// have changed in the same transaction).
+pub(super) fn invalidate_panel_or_instant(app: &App, tx: &mut Tx) {
+    tx.instant();
+    if let Some(region) = active_edge(app).and_then(|e| try_mounted_region(app, e)) {
+        tx.retained_only(region.token());
+    }
+}
+
 fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
     let perf_spans = super::active_span_handle(app);
     super::spans::record_opt(
@@ -315,23 +385,39 @@ fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
 fn handle_action_inner(app: &mut App, action: PerfAction, tx: &mut Tx) {
     match action {
         PerfAction::SetLayout(layout) => {
+            let same_slot_geometry = app.kernel.slots.try_untracked(&PERF).is_some_and(|slot| {
+                let prev = slot.state.layout();
+                prev.is_right() == layout.is_right() && prev.is_compact() == layout.is_compact()
+            });
             let seeded = {
-                let slot = app.kernel.slots.get_or_default(&PERF);
+                let slot = if same_slot_geometry {
+                    app.kernel.slots.get_or_default_mut_untracked(&PERF)
+                } else {
+                    app.kernel.slots.get_or_default(&PERF)
+                };
                 slot.state.set_layout(layout);
                 slot.mode == PanelMode::Seeded
             };
             if !seeded && !crate::headless() {
                 save_layout(layout);
             }
-            tx.instant();
+            if same_slot_geometry {
+                invalidate_panel_or_instant(app, tx);
+            } else {
+                tx.instant();
+            }
         }
         PerfAction::SetStageMode(mode) => {
-            app.kernel.slots.get_or_default(&PERF).state.set_stage_mode(mode);
-            tx.instant();
+            app.kernel.slots.get_or_default_mut_untracked(&PERF).state.set_stage_mode(mode);
+            invalidate_panel_or_instant(app, tx);
         }
         PerfAction::Control(cmd) => {
             apply_control(app, cmd, tx);
-            tx.instant();
+            if crate::plugin_host::invalidate_perf_window_slots(app, tx) {
+                invalidate_panel_or_instant(app, tx);
+            } else {
+                tx.instant();
+            }
         }
         PerfAction::Close => hide_panel(app, tx),
         PerfAction::CopySummary => {

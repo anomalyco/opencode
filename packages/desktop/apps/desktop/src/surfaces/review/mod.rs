@@ -17,7 +17,7 @@ use crate::{App, Route};
 pub(crate) static REVIEW: Slot<ReviewPane> = Slot::new();
 
 impl ReviewHost for App {
-    crate::kernel::impl_app_slot_methods!(REVIEW => get: review, mut: review_mut -> ReviewPane);
+    crate::kernel::impl_app_slot_methods!(REVIEW => get: review, untracked: review_untracked, mut: review_mut -> ReviewPane);
     crate::kernel::delegate_app_host_methods!(
         session_directory, live_server_ref, server_label_active, format_wire_error_user,
     );
@@ -26,6 +26,10 @@ impl ReviewHost for App {
         fn review_surface_visible(&self) -> bool;
     }
     crate::kernel::impl_app_spawn_reply_job!(ReviewJob, execute_job, apply_reply);
+
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
 
     fn session_project_root(&self, sid: &str) -> Option<String> {
         let info = self.session(sid)?;
@@ -58,6 +62,15 @@ impl ReviewHost for App {
 
     fn saved_mode(&self, sid: &str) -> Option<ChangeMode> {
         crate::plugin_host::native::diff::stored_review_mode(self, sid)
+    }
+
+    fn route_matches_server(&self) -> bool {
+        match rune::Tracked::untracked(&self.route) {
+            Route::Session { server, .. } => {
+                crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
+            }
+            _ => !matches!(rune::Tracked::untracked(&self.source), crate::Source::Live { .. }),
+        }
     }
 
     fn should_refresh_on_poll(&self) -> bool {
@@ -103,7 +116,7 @@ impl App {
     /// Opens the review tab, and the side region with it (Desktop's `show`): added to the
     /// strip when it isn't there, selected, its changes read.
     pub fn show_review(&mut self, sid: &str, tx: &mut Tx) {
-        show(self, sid, tx);
+        crate::files::split::show_review(self, sid, tx);
     }
 
     /// A review summary or diff surface is active: the side region is open (so the Review tab
@@ -149,53 +162,59 @@ impl App {
     }
 
     pub fn is_review_active(&self) -> bool {
-        if !(self.side_open() || self.fixture_run.stage.is_some()) {
+        let stage = self.fixture_run.stage.is_some();
+        if !(self.side_open() || self.bottom_open() || stage) {
             return false;
         }
-        self.resolve_side_region().and_then(|r| r.active.clone()).as_deref() == Some(REVIEW_KEY)
+        let Some(reg) = self.resolve_side_region() else {
+            return false;
+        };
+        let pane_open = if reg.active_pane == crate::panels::SessionPane::Bottom {
+            self.bottom_open()
+        } else {
+            self.side_open()
+        };
+        (pane_open || stage) && reg.active.as_deref() == Some(REVIEW_KEY)
     }
 
     pub fn note_review_event(&mut self, ty: &str, data: &Value) -> bool {
-        note_event(self, ty, data)
+        crate::files::split::ready_module(self).is_some_and(|m| (m.note_review_event)(self, ty, data))
     }
 
     pub fn ensure_session_review(&mut self, session_id: &str) {
-        if self.review_surface_visible() {
-            ensure_session(self, session_id);
-        } else {
-            ensure_session_summary(self, session_id);
-        }
+        crate::files::split::ensure_session_review(self, session_id);
     }
 
     pub fn prefetch_review_vcs(&mut self, directory: &str) {
-        prefetch_vcs(self, directory);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.prefetch_review_vcs)(self, directory); }
     }
 
     pub fn refresh_review_on_open(&mut self, session_id: &str) {
-        refresh_on_open(self, session_id);
+        crate::files::split::refresh_review_on_open(self, session_id);
     }
 
     pub fn note_review_branch_updated(&mut self, directory: &str, branch: Option<String>) {
-        note_branch_updated(self, directory, branch);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.note_review_branch_updated)(self, directory, branch); }
     }
 
     /// Compares `mode` in the routed session's review.
     pub fn set_review_change_mode(&mut self, mode: ChangeMode) {
-        set_mode(self, mode);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.set_review_change_mode)(self, mode); }
     }
 
     pub fn set_session_change_mode(&mut self, sid: &str, mode: ChangeMode) {
-        set_session_mode(self, sid, mode);
+        crate::files::split::set_session_change_mode(self, sid, mode, false);
     }
 
     pub fn set_review_diff_mode(&mut self, mode: DiffMode) {
-        set_diff_mode(self, mode);
+        crate::files::split::set_review_diff_mode(self, mode);
     }
 
     /// Whether a horizontal layout flight or divider drag is moving the Review pane edge.
     pub(crate) fn review_width_flight_active(&self) -> bool {
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
         crate::view::sidebar::docked_flight(self)
+            || side.is_side_flying()
             || side.chat_resize.dragging()
             || matches!(
                 rune::Tracked::untracked(&self.gestures.sidebar_drag),
@@ -204,74 +223,35 @@ impl App {
             || rune::Tracked::untracked(&self.workspace_panes.panel_sidebar).is_dragging()
     }
 
-    pub fn set_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
-        let flight_active = self.review_width_flight_active();
-        set_pane_width(self, sid, width, flight_active)
-    }
-
-    /// Pre-seeds session `sid`'s `DiffWidthMode` from a settled estimated width without ever
-    /// clobbering a pending real `on_layout_tx` measurement.
-    pub(crate) fn seed_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
-        if self.review_width_flight_active() {
-            return false;
-        }
-        seed_pane_width(self, sid, width)
-    }
-
-    /// Clears any deferred mid-flight measurements (used when a drag cancel or snap changes the
-    /// panel width on release so the upcoming settled pass measures the final width fresh).
-    pub(crate) fn clear_deferred_review_pane_widths(&self) {
-        if let Some(review) = self.kernel.slots.try_untracked(&REVIEW) {
-            for sr in review.sessions.values() {
-                sr.deferred_pane_width.set(None);
-            }
+    fn live_review_base(&self) -> Option<&str> {
+        match rune::Tracked::untracked(&self.source) {
+            crate::Source::Live { server, .. } => Some(server.base.as_str()),
+            crate::Source::Fixture => None,
         }
     }
 
-    /// Synchronously resolves settled Review diff pane widths: flushes any deferred real
-    /// `on_layout_tx` measurements first, then falls back to the estimated panel width only when
-    /// no real measurement was pending for the active session.
-    pub(crate) fn sync_settled_review_pane_widths(&mut self) -> bool {
-        if self.review_width_flight_active() {
-            return false;
-        }
-        let mut changed = false;
-        let active_sid = self.active_session_id().map(str::to_owned);
-        let active_had_deferred = active_sid.as_deref().is_some_and(|sid| {
-            self.kernel
-                .slots
-                .try_untracked(&REVIEW)
-                .and_then(|r| r.sessions.get(sid))
-                .is_some_and(|sr| sr.deferred_pane_width.get().is_some())
-        });
-        if self
-            .kernel
+    fn has_review_session(&self, sid: &str) -> bool {
+        self.kernel
             .slots
             .try_untracked(&REVIEW)
-            .is_some_and(|r| r.sessions.values().any(|sr| sr.deferred_pane_width.get().is_some()))
-        {
-            changed |= flush_deferred_pane_widths(self);
-        }
-        if self.builtin_review_visible()
-            && let Some(sid) = active_sid
-        {
-            let known_w = self.known_builtin_review_diff_width();
-            if known_w > 0.0 {
-                if active_had_deferred {
-                    if let Some(sr) = self
-                        .kernel
-                        .slots
-                        .try_untracked(&REVIEW)
-                        .and_then(|r| r.sessions.get(&sid))
-                    {
-                        sr.seeded_pane_width.set(Some(known_w.to_bits()));
-                    }
-                } else {
-                    changed |= seed_pane_width(self, &sid, known_w);
-                }
-            }
-        }
-        changed
+            .and_then(|r| r.session_for(sid, self.live_review_base()))
+            .is_some()
+    }
+
+    pub fn set_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
+        crate::files::split::ready_module(self).is_some_and(|m| (m.set_review_pane_width)(self, sid, width))
+    }
+
+    pub(crate) fn seed_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
+        crate::files::split::ready_module(self).is_some_and(|m| (m.seed_review_pane_width)(self, sid, width))
+    }
+
+    pub(crate) fn clear_deferred_review_pane_widths(&self) {
+        if let Some(m) = crate::files::split::ready_module(self) { (m.clear_deferred_review_pane_widths)(self); }
+    }
+
+    pub(crate) fn sync_settled_review_pane_widths(&mut self) -> bool {
+        crate::files::split::ready_module(self).is_some_and(|m| (m.sync_settled_review_pane_widths)(self))
     }
 
     /// Known settled diff-pane width for the built-in wide Review panel, derived from the
@@ -302,21 +282,17 @@ impl App {
     }
 
     pub fn set_review_expand_mode(&mut self, mode: ExpandMode) {
-        set_expand_mode(self, mode);
+        crate::files::split::set_review_expand_mode(self, mode);
     }
 
-    /// Loads the whole text of file `f` of the active session's review, which a fold waits on
-    /// (`FoldEffect::FetchText`); without a server to ask, the fold gives up at once.
     pub fn request_review_file_text(&mut self, f: usize) {
-        request_file_text(self, f);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.request_review_file_text)(self, f); }
     }
 
     pub fn route_supports_review(&self) -> bool {
         matches!(*self.route, Route::Session { .. })
     }
 
-    /// Opens the review of `sid` (the MCP `open_diff` tool, a tool step's change), in `mode` and
-    /// `view` when given, at `path` near `line`.
     pub fn open_review_for_session(
         &mut self,
         sid: &str,
@@ -326,11 +302,11 @@ impl App {
         line: Option<u32>,
         tx: &mut Tx,
     ) {
-        open_for_session(self, sid, mode, view, path, line, tx);
+        crate::files::split::open_review_for_session(self, sid, mode, view, path, line, tx);
     }
 
     pub(crate) fn expand_review_dir(&mut self, sid: &str, path: &str, open: bool) {
-        expand_folder(self, sid, path, open);
+        crate::files::split::expand_review_dir(self, sid, path, open);
     }
 }
 
@@ -406,54 +382,104 @@ impl Feature<App> for ReviewFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&REVIEW);
         builder.register_slot(&REVIEW_REHYDRATE_STAMP);
-        builder.add_setup("review.waker", |s, w| {
-            opencode_code_view::register_syntax_waker(w.clone());
-            s.kernel.slots.get_mut(&REVIEW).set_waker(w);
-        });
-        // Precaution: `panels.poll` reconciles side tabs before native panel polls run.
+        // Precaution: `panels.poll` reconciles side tabs and `files.split` drains the chunk first.
         builder
             .schedule(crate::tick::stage::REACT_PANELS, "review.poll", |s, _, tx| {
-                let mut changed = sync_settled_pane_widths(s, tx);
-                let polled = poll(s, tx);
-                changed |= polled;
-                if polled {
-                    changed |= sync_settled_pane_widths(s, tx);
-                }
-                let needs_rehydrate = s
+                crate::files::split::ready_module(s).is_some_and(|m| (m.poll_review)(s, tx))
+            })
+            .after("files.split");
+    }
+}
+
+pub(crate) fn set_review_pane_width_impl(s: &mut App, sid: &str, width: f32) -> bool {
+    if !s.has_review_session(sid) { return false; }
+    let flight_active = s.review_width_flight_active();
+    set_pane_width(s, sid, width, flight_active)
+}
+
+pub(crate) fn seed_review_pane_width_impl(s: &mut App, sid: &str, width: f32) -> bool {
+    if s.review_width_flight_active() || !s.has_review_session(sid) { return false; }
+    seed_pane_width(s, sid, width)
+}
+
+pub(crate) fn clear_deferred_review_pane_widths_impl(s: &App) {
+    if let Some(review) = s.kernel.slots.try_untracked(&REVIEW) {
+        review.clear_deferred_pane_widths(s.live_review_base());
+    }
+}
+
+pub(crate) fn sync_settled_review_pane_widths_impl(s: &mut App) -> bool {
+    if s.review_width_flight_active() { return false; }
+    let live_base = s.live_review_base();
+    let active_sid = match rune::Tracked::untracked(&s.route) {
+        Route::Session { server, id }
+            if live_base.is_none()
+                || crate::servers::runtime::same_peer_key(server, s.checkout.active_untracked()) =>
+        {
+            id.clone()
+        }
+        _ => return false,
+    };
+    let mut changed = false;
+    let active_had_deferred = s
+        .kernel
+        .slots
+        .try_untracked(&REVIEW)
+        .and_then(|r| r.session_for(&active_sid, live_base))
+        .is_some_and(|sr| sr.deferred_pane_width.get().is_some());
+    if s.kernel.slots.try_untracked(&REVIEW).is_some_and(|r| r.has_deferred_pane_width(live_base)) {
+        changed |= flush_deferred_pane_widths(s);
+    }
+    if s.builtin_review_visible() {
+        let known_w = s.known_builtin_review_diff_width();
+        if known_w > 0.0 {
+            if active_had_deferred {
+                if let Some(sr) = s
                     .kernel
                     .slots
                     .try_untracked(&REVIEW)
-                    .is_some_and(ReviewPane::needs_rehydrate_check);
-                if needs_rehydrate {
-                    let stamp = rehydrate_check_stamp(s);
-                    let skip = s
-                        .kernel
-                        .slots
-                        .try_untracked(&REVIEW_REHYDRATE_STAMP)
-                        .is_some_and(|c| c.0.get() == Some(stamp));
-                    if !skip {
-                        for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
-                            changed |= rehydrate_if_reclaimed(s, &sid, tx);
-                        }
-                        if s.builtin_review_visible()
-                            && let Some(sid) = s.active_session_id().map(str::to_owned)
-                        {
-                            changed |= rehydrate_if_reclaimed(s, &sid, tx);
-                        }
-                        let post = rehydrate_check_stamp(s);
-                        if let Some(c) = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP) {
-                            c.0.set(Some(post));
-                        }
-                    }
-                } else if let Some(c) = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP)
-                    && c.0.get().is_some()
+                    .and_then(|r| r.session_for(&active_sid, s.live_review_base()))
                 {
-                    c.0.set(None);
+                    sr.seeded_pane_width.set(Some(known_w.to_bits()));
                 }
-                changed
-            })
-            .after("panels.poll");
+            } else {
+                changed |= seed_review_pane_width_impl(s, &active_sid, known_w);
+            }
+        }
     }
+    changed
+}
+
+pub(crate) fn poll_system_impl(s: &mut App, tx: &mut Tx) -> bool {
+    let mut changed = sync_settled_pane_widths(s, tx);
+    let polled = poll(s, tx);
+    changed |= polled;
+    if polled {
+        changed |= sync_settled_pane_widths(s, tx);
+    }
+    let needs_rehydrate = s.kernel.slots.try_untracked(&REVIEW).is_some_and(ReviewPane::needs_rehydrate_check);
+    if needs_rehydrate {
+        let stamp = rehydrate_check_stamp(s);
+        let skip = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP).is_some_and(|c| c.0.get() == Some(stamp));
+        if !skip {
+            for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
+                changed |= rehydrate_if_reclaimed(s, &sid, tx);
+            }
+            if s.builtin_review_visible()
+                && let Some(sid) = s.active_session_id().map(str::to_owned)
+            {
+                changed |= rehydrate_if_reclaimed(s, &sid, tx);
+            }
+            let post = rehydrate_check_stamp(s);
+            if let Some(c) = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP) {
+                c.0.set(Some(post));
+            }
+        }
+    } else if let Some(c) = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP) && c.0.get().is_some() {
+        c.0.set(None);
+    }
+    changed
 }

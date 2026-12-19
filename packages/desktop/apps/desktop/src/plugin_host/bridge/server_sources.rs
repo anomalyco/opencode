@@ -2,12 +2,13 @@
 //! inventories via `crate::storage` and dispatches `connect`/`reconnect`/`remove` callbacks.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{Data, JsError, JsFn, JsResult, Val};
 use opencode_plugin_runtime::server_sources::{Registry, ServerRec};
 use opencode_plugin_spec::ServerEntry;
 use rune::Tx;
-use rune_psychoscript::Script;
+use opencode_plugin_runtime::machines::LiveVm;
 
 use crate::App;
 
@@ -111,11 +112,15 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
             crate::plugin_host::ensure_plugin_running(app, &plugin);
         }
     }
-    let window = app.plugins.running().find_map(|(i, pl)| (pl.manifest.id == plugin).then(|| source_fn(&pl.half, &rec.source, name).map(|f| (i, f))).flatten());
+    let window = app.plugins.running().find_map(|(i, pl)| {
+        (pl.manifest.id == plugin && pl.script().is_some())
+            .then(|| source_fn(&pl.half, &rec.source, name).map(|f| (i, f)))
+            .flatten()
+    });
     if let Some((i, f)) = window {
         crate::plugin_host::dormant::note_in_use(app, &plugin);
-        if let Some(script) = app.plugins.list[i].script() {
-            super::cx::enter(app, || run(script, &f, &rec.id, settle, tx));
+        if let (Some(eng), Some(script)) = (crate::plugin_host::runtime::engine::ready(app), app.plugins.list[i].script()) {
+            super::cx::enter(app, || (eng.run_server_source)(script, &f, &rec.id, settle, tx));
         }
         super::requests::carry_out(app, tx);
         return true;
@@ -126,19 +131,44 @@ pub fn call(app: &mut App, key: &str, name: &str, settle: Option<Settle>, tx: &m
             return None;
         }
         let f = source_fn(&a.half, &rec.source, name)?;
-        super::cx::enter(app, || run(&a.script, &f, &rec.id, settle.take(), tx));
+        if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+            super::cx::enter(app, || (eng.run_server_source)(&*a.script, &f, &rec.id, settle.take(), tx));
+        }
         Some(())
     });
     super::requests::carry_out(app, tx);
     !ran.is_empty()
 }
 
+/// Ensures a `Settle` callback runs at most once and settles `false` if dropped unsettled.
+struct SettleOnDrop(Option<Settle>);
+
+impl SettleOnDrop {
+    fn finish(guard: &RefCell<Self>, ok: bool) {
+        let settle = guard.borrow_mut().0.take();
+        if let Some(settle) = settle {
+            settle(ok);
+        }
+    }
+}
+
+impl Drop for SettleOnDrop {
+    fn drop(&mut self) {
+        if let Some(settle) = self.0.take() {
+            settle(false);
+        }
+    }
+}
+
 /// Spawns `f(id)`; with `settle`, catches throws and awaits Promises, telling it what came back.
-fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+pub(in crate::plugin_host) fn run_impl(script: &dyn LiveVm, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx) {
+    let Some(script) = crate::plugin_host::runtime::engine::as_script(script) else { return };
     let Some(settle) = settle else {
         script.spawn_fn(f, &[Data::String(id.to_owned())], Some(tx)).ok();
         return;
     };
+    let guard = Rc::new(RefCell::new(SettleOnDrop(Some(settle))));
+    let cb_guard = Rc::clone(&guard);
     let wrapped = script.with_ctx(|ctx| -> JsResult<(JsFn, JsFn)> {
         let wrapper = match ctx.get_user_data::<SourceRunner>() {
             Some(r) => r.0,
@@ -150,20 +180,24 @@ fn run(script: &Script, f: &JsFn, id: &str, settle: Option<Settle>, tx: &mut Tx)
             }
         };
         let done_val = ctx.new_once_local_fn("server_source.done", move |_, args| {
-            settle(args.get(0).as_bool().unwrap_or(false));
+            SettleOnDrop::finish(&cb_guard, args.get(0).as_bool().unwrap_or(false));
             Ok(Val::UNDEFINED)
         });
         let done = JsFn::pin(ctx, done_val).ok_or_else(|| JsError::runtime("server_source: failed to pin done callback"))?;
         Ok((wrapper, done))
     });
-    if let Some(Ok((wrapper, done))) = wrapped {
-        script
+    let spawned = match wrapped {
+        Some(Ok((wrapper, done))) => script
             .spawn_fn_with(
                 &wrapper,
-                |ctx| vec![f.val(ctx), ctx.new_str(id), done.val(ctx)],
+                |ctx| [f.val(ctx), ctx.new_str(id), done.val(ctx)],
                 Some(tx),
             )
-            .ok();
+            .is_ok(),
+        _ => false,
+    };
+    if !spawned {
+        SettleOnDrop::finish(&guard, false);
     }
 }
 

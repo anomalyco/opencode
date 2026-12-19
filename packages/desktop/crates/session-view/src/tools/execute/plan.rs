@@ -11,7 +11,7 @@ use opencode_kit::json::lenient::{
 };
 use opencode_kit::model::ToolPayload;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Number, value::RawValue};
+use serde_json::{Number, Value, value::RawValue};
 
 use super::{FlatCall, FlatCallsPlan};
 use crate::tools::plain::one_line_prefix;
@@ -111,7 +111,6 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
         .collect();
     let total = valid.len();
     let hidden = total.saturating_sub(limit);
-    let last_error = valid.iter().rposition(|(_, st, _)| *st == CallStatus::Error);
     let visible = valid
         .into_iter()
         .skip(hidden)
@@ -133,7 +132,7 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
         })
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    FlatCallsPlan { total, hidden, last_error, visible }
+    FlatCallsPlan { hidden, visible }
 }
 
 const FLAT_CALLS_CAP: usize = 8;
@@ -354,4 +353,29 @@ impl<'de> Deserialize<'de> for InputSummary {
         }
         d.deserialize_any(V)
     }
+}
+
+/// `[k=v, …]` of `input`'s scalar fields, for a call already parsed as a [`Value`].
+///
+/// Walks `Value::Object` directly instead of calling `InputSummary::deserialize(input)` so
+/// `InputSummary` and `PreviewScalar` only monomorphize for `serde_json::from_str`.
+/// `serde_json::Map` keys are unique, so duplicate-key updates and `None` slots are unneeded.
+pub(in crate::tools) fn call_args_summary(input: &Value) -> Option<String> {
+    let Value::Object(map) = input else {
+        return None;
+    };
+    let mut entries: Vec<PreviewEntry<'_>> = Vec::new();
+    for (k, v) in map {
+        let val = match v {
+            Value::Bool(b) => PreviewVal::Scalar(if *b { "true" } else { "false" }.to_owned()),
+            Value::Number(n) => PreviewVal::Scalar(n.to_string()),
+            Value::String(s) => PreviewVal::Str(one_line_prefix(s, CALL_ARG_VALUE_MAX_CHARS).0),
+            Value::Null | Value::Array(_) | Value::Object(_) => continue,
+        };
+        entries.push((Cow::Borrowed(k.as_str()), Some(val)));
+        if min_preview_used(&entries) >= CALL_ARGS_MAX_CHARS {
+            break;
+        }
+    }
+    format_preview_entries(&entries)
 }

@@ -48,6 +48,7 @@ impl Span {
     }
 
     pub fn attr(mut self, key: &'static str, value: impl Into<Value>) -> Self {
+        if !on() { return self; }
         self.attrs.push((key, value.into()));
         self
     }
@@ -69,6 +70,7 @@ impl Span {
 
 /// A finished interval as a child of `parent`.
 pub fn record(parent: Ctx, name: &'static str, (start, end): (Instant, Instant), attrs: Vec<(&'static str, Value)>) {
+    if !on() { return; }
     let mut s = Span::child(parent, name).at(start);
     s.attrs = attrs;
     s.end_at(end);

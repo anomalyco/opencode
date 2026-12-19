@@ -397,6 +397,7 @@ impl crate::BrowserHost {
                     self.send(HostMsg::AnswerDialog { tab_id, id, accept, text });
                     false
                 } else {
+                    self.reset_zoom_wheel(tab_id);
                     true
                 }
             }
@@ -458,6 +459,8 @@ impl crate::BrowserHost {
                 };
                 if let Some(id) = cancel_id {
                     self.send(HostMsg::AnswerAuth { tab_id, id, username: None, password: None });
+                } else {
+                    self.reset_zoom_wheel(tab_id);
                 }
                 ui_changed
             }

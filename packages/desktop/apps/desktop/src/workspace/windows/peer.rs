@@ -30,6 +30,8 @@ use opencode_kit::client::{EventHub, EventReceiver, Incoming};
 use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use rune::Tracked;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod filter;
 mod heard;
 mod vault;
 
@@ -60,6 +62,7 @@ struct Member {
     unpolled_batches: u64,
     view: View,
     resync_owed: bool,
+    #[cfg(not(target_arch = "wasm32"))] filter: filter::MemberFilter,
 }
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
@@ -83,6 +86,7 @@ pub struct ServerPeer {
     wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>,
     /// Monotonic stamp while `vault.at == At::Home` (`0` while checked out).
     #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell<u64>,
+    #[cfg(not(target_arch = "wasm32"))] filter_state: RefCell<filter::PeerFilterState>,
 }
 
 impl ServerPeer {
@@ -127,6 +131,7 @@ impl ServerPeer {
     /// pointers against `seen`.
     #[cfg(feature = "perf-monitor")] pub(crate) fn stream_backlog_bytes(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self.stream.events.estimated_bytes_dedup(seen);
+        #[cfg(not(target_arch = "wasm32"))] { total = total.saturating_add(filter::estimated_bytes(self)); }
         if let Ok(pending) = self.stream.pending.try_borrow() {
             total = total
                 .saturating_add(pending.capacity().saturating_mul(std::mem::size_of::<Incoming>()))
@@ -228,7 +233,6 @@ impl Link {
     }
 
     /// Reads this parked server's `sessions` and `running` without swapping or subscribing.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_server_data<R>(&self, f: impl FnOnce(&[SessionInfo], &HashSet<String>) -> R) -> Option<R> {
         self.with_vault_data(|d| f(Tracked::untracked(&d.sessions), Tracked::untracked(&d.running)))
     }
@@ -357,7 +361,6 @@ impl Link {
 
     /// Reads parked browser-RPC activity cells (`synced`, `running`, `inboxes`, `pending`,
     /// `requests`) without swapping or subscribing. Returns `None` when checked out.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_browser_rpc_data<R>(
         &self,
         f: impl FnOnce(bool, &HashSet<String>, &HashMap<String, Inbox>, &[Pending], &HashSet<(String, String)>) -> R,
@@ -441,7 +444,9 @@ fn push_member(peer: &ServerPeer, token: u64, wake: Option<rune::Waker>) {
         unpolled_batches: 0,
         view: View::Current,
         resync_owed: false,
+        #[cfg(not(target_arch = "wasm32"))] filter: filter::MemberFilter::new(),
     });
+    #[cfg(not(target_arch = "wasm32"))] filter::on_member_added(peer);
 }
 
 fn make_wake_all(wakers: Arc<Mutex<Vec<(u64, rune::Waker)>>>) -> rune::Waker {
@@ -505,11 +510,13 @@ pub fn enter(s: &mut App) {
 /// `App::turn_scope`: the turn ends; the copy goes back, and if the turn changed it from what
 /// only it heard, the server's other windows draw it.
 pub fn leave(s: &mut App) {
-    let (peer, token) = {
-        let link = Tracked::untracked(&s.store);
-        let Some(peer) = link.peer.clone() else { return };
-        (peer, link.token)
+    let entry = { let link = Tracked::untracked(&s.store); link.peer.clone().map(|p| (p, link.token)) };
+    let Some((peer, token)) = entry else {
+        #[cfg(not(target_arch = "wasm32"))] if !std::thread::panicking() { filter::sync_parked_wants(s); }
+        return;
     };
+    #[cfg(not(target_arch = "wasm32"))] let is_out = !std::thread::panicking() && peer.vault.borrow().at == (At::Out { token });
+    #[cfg(not(target_arch = "wasm32"))] if is_out { filter::sync_checked_out(s, &peer, token); }
     let mut vault = peer.vault.borrow_mut();
     match vault.at {
         At::Out { token: t } if t == token => {
@@ -582,6 +589,7 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
                 members: RefCell::default(),
                 wakers,
                 #[cfg(not(target_arch = "wasm32"))] browser_rpc_ver: Cell::new(0),
+                #[cfg(not(target_arch = "wasm32"))] filter_state: RefCell::default(),
             });
             // The runtime shares it across windows while at least one window remains a member.
             crate::servers::runtime::keep_peer(&key, &peer);
@@ -589,7 +597,9 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
         }
     };
     push_member(&peer, token, wake);
+    #[cfg(not(target_arch = "wasm32"))] let sync_peer = peer.clone();
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
+    #[cfg(not(target_arch = "wasm32"))] filter::sync_checked_out(s, &sync_peer, token);
 }
 
 /// What a window has read of its server and can show without it: its projects, sessions,
@@ -706,6 +716,8 @@ fn leave_server_inner(s: &mut App, touch: bool) {
             }
             peer.stream.pending_unpolled.set(0);
             crate::servers::runtime::drop_peer(&peer);
+        } else {
+            #[cfg(not(target_arch = "wasm32"))] filter::sync_on_member_leave(&peer);
         }
     } else {
         s.clear_inbox_list_reads();
@@ -747,6 +759,13 @@ pub fn waker(s: &App) -> Option<rune::Waker> {
 /// This window among its server's windows (0 before it joins one): whose writer a prompt went
 /// out through (`send_failed::Phase::Sending`).
 pub fn token(s: &App) -> u64 { s.store.token }
+
+/// Immediately marks `sid` watched on the checked-out server's native SSE filter (no-op on `wasm32`).
+#[inline]
+pub(crate) fn watch_session(s: &App, sid: &str) {
+    #[cfg(not(target_arch = "wasm32"))] filter::watch_session(s, sid);
+    #[cfg(target_arch = "wasm32")] let _ = (s, sid);
+}
 
 /// True before this server half has joined a shared [`ServerPeer`].
 #[inline]

@@ -23,10 +23,20 @@ pub(super) struct RawListing {
 }
 
 impl RawListing {
-    pub(super) fn into_listing(self) -> Result<Listing, RequestError> {
+    pub(super) fn into_listing(mut self) -> Result<Listing, RequestError> {
         let location = self
             .location
+            .take()
             .ok_or_else(|| RequestError::body("no location"))?;
+        self.finish_listing(location)
+    }
+
+    pub(super) fn into_listing_or(mut self, fallback: &str) -> Result<Listing, RequestError> {
+        let location = self.location.take().unwrap_or_else(|| fallback.to_owned());
+        self.finish_listing(location)
+    }
+
+    fn finish_listing(self, location: String) -> Result<Listing, RequestError> {
         let raw = self.entries.ok_or_else(|| RequestError::body("no data"))?;
         let entries = raw
             .into_iter()

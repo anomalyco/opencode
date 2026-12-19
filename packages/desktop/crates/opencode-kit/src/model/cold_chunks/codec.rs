@@ -17,39 +17,54 @@ use crate::model::{
     ToolPart, ToolPayload, ToolStatus, intern_agent, intern_tool_name,
 };
 
-/// Encodes one or more **complete turns** from `messages` directly into a single buffer with a
-/// 3-byte fixed header (`[COLD_VERSION, count_lo, count_hi]`, zero double copy).
-/// Caller guarantees `messages.len() <= u16::MAX` and `messages` ends on a turn boundary.
-pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
-    if messages.is_empty() { return (0, Vec::new()); }
-    let mut out = W::with_capacity(COLD_CHUNK_TARGET_BYTES.min(8192));
-    out.push(COLD_VERSION);
-    out.push(0);
-    out.push(0);
+/// Measures one or more **complete turns** from `messages` using the zero-allocation,
+/// zero-decompression [`W::counter`] sink, returning `(count, wire_len)` including the 3-byte
+/// fixed header (`[COLD_VERSION, count_lo, count_hi]`) without encoding overflowing 2nd+ turns.
+pub(super) fn plan_turns_prefix(messages: &[Message]) -> (usize, usize) {
+    if messages.is_empty() { return (0, 0); }
     let mut count = 0usize;
+    let mut wire_len = 3usize;
     while count < messages.len() {
-        if count > 0 && out.len() >= COLD_CHUNK_TARGET_BYTES { break; }
+        if count > 0 && wire_len >= COLD_CHUNK_TARGET_BYTES { break; }
         let turn_end = (count + 1..messages.len())
             .find(|&i| matches!(messages[i], Message::User { .. }))
             .unwrap_or(messages.len());
-        let mark = out.len();
-        for m in &messages[count..turn_end] { write_message(&mut out, m); }
-        if count > 0 && out.len() > COLD_CHUNK_MAX_MULTI_BYTES {
-            out.truncate(mark);
-            break;
-        }
+        let mut counter = W::counter();
+        for m in &messages[count..turn_end] { write_message(&mut counter, m); }
+        let next_len = wire_len.saturating_add(counter.len());
+        if count > 0 && next_len > COLD_CHUNK_MAX_MULTI_BYTES { break; }
         count = turn_end;
+        wire_len = next_len;
     }
-    let mut buf = out.into_inner();
-    let [lo, hi] = (count as u16).to_le_bytes();
-    buf[1] = lo;
-    buf[2] = hi;
-    (count, buf)
+    (count, wire_len)
 }
 
-/// Streams the exact slice `messages` using the identical wire layout as [`encode_turns_prefix`]
-/// directly into a stack FNV-1a hasher and byte counter (`0 B` heap allocation) so commit-time
-/// validation verifies bit-for-bit equality against the prepared chunk's bytes without allocating.
+/// Encodes the exact slice `messages` with a 3-byte fixed header into one buffer pre-sized to
+/// `cap` (from [`plan_turns_prefix`]), avoiding incremental `Vec` doublings.
+/// Caller guarantees `messages.len() <= u16::MAX`.
+pub(super) fn encode_exact_prefix(messages: &[Message], cap: usize) -> Vec<u8> {
+    if messages.is_empty() { return Vec::new(); }
+    let mut out = W::with_capacity(cap.max(3));
+    let [lo, hi] = (messages.len() as u16).to_le_bytes();
+    out.push(COLD_VERSION);
+    out.push(lo);
+    out.push(hi);
+    for m in messages { write_message(&mut out, m); }
+    out.into_inner()
+}
+
+/// Plans and encodes one or more **complete turns** from `messages` into a single pre-sized
+/// buffer (`[COLD_VERSION, count_lo, count_hi]`, zero doubling or encode-then-truncate).
+/// Caller guarantees `messages.len() <= u16::MAX` and `messages` ends on a turn boundary.
+pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
+    let (count, cap) = plan_turns_prefix(messages);
+    (count, encode_exact_prefix(&messages[..count], cap))
+}
+
+/// Streams the exact slice `messages` using the identical wire layout as [`encode_exact_prefix`]
+/// into a stack FNV-1a hasher and logical wire-byte counter (`0 B` heap allocation, `0`
+/// zstd/deflate decompressions). Compressed/settled string slots hash their in-memory
+/// representation tag and payload/digest so prepare and commit stay strictly conservative.
 pub(super) fn hash_exact_prefix(messages: &[Message]) -> (usize, u64) {
     let mut out = W::hasher();
     let [lo, hi] = (messages.len() as u16).to_le_bytes();
@@ -60,18 +75,24 @@ pub(super) fn hash_exact_prefix(messages: &[Message]) -> (usize, u64) {
     out.finish_hash()
 }
 
-pub(super) fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {
+/// Decodes one cold-chunk payload directly into `out`, returning `None` on version mismatch,
+/// truncated/invalid data, or trailing bytes (callers discard `out` on `None`).
+pub(super) fn decode_messages_into(bytes: &[u8], out: &mut Vec<Message>) -> Option<()> {
     let mut r = R::new(bytes);
     if r.u8()? != COLD_VERSION { return None; }
     let n = usize::from(u16::from_le_bytes([r.u8()?, r.u8()?]));
-    let mut out = Vec::with_capacity(n.min(4096));
+    out.reserve(n.min(4096));
     for _ in 0..n { out.push(read_message(&mut r)?); }
-    r.is_eof().then_some(out)
+    r.is_eof().then_some(())
+}
+
+fn opt_str_slice<'a>(r: &mut R<'a>) -> Option<Option<&'a str>> {
+    if r.b()? { r.str_slice().map(Some) } else { Some(None) }
 }
 
 fn write_message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => { w.push(0); w.s(id); w.s(&text.as_cow()); }
+        Message::User { id, text } => { w.push(0); w.s(id); w.prose(text); }
         Message::Assistant(a) => { w.push(1); write_assistant_core(w, a, true); }
         Message::Note { id, text, failed, step } => { w.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, true); }
         Message::Compaction(c) => { w.push(3); write_compaction(w, c); }
@@ -135,9 +156,7 @@ pub(in crate::model) fn write_assistant_core(w: &mut W, a: &Assistant, lossless_
     }
     w.f(*cost); write_tokens(w, full_tokens.as_ref()); w.os(error.as_deref());
     w.b(failure.is_some());
-    if let Some(StepError { kind, message, status, retry_after_ms, body }) = failure {
-        w.s(kind); w.s(message); w.oi(status.map(i64::from)); w.oi(*retry_after_ms); w.os(body.as_deref());
-    }
+    if let Some(f) = failure { write_step_error(w, f); }
     w.b(retry.is_some());
     if let Some(Retry { attempt, at, message }) = retry { w.u64(u64::from(*attempt)); w.i(*at); w.s(message); }
     w.i(*created); w.oi(first_token.get()); w.oi(streamed.get());
@@ -169,24 +188,13 @@ pub(in crate::model) fn read_assistant_core(
     let raw_tokens = read_tokens(r)?;
     if preview_version == Some(3) { r.oi()?; }
     let error = r.os()?;
-    let failure = if r.b()? {
-        let (kind, message, raw_status) = (r.s()?, r.s()?, r.oi()?);
-        let status = match raw_status {
-            Some(s) => match u16::try_from(s).ok() {
-                Some(v) => Some(v),
-                None if preview_version.is_some() => None,
-                None => return None,
-            },
-            None => None,
-        };
-        Some(StepError { kind, message, status, retry_after_ms: r.oi()?, body: r.os()? })
-    } else { None };
+    let failure = if r.b()? { Some(read_step_error(r, preview_version.is_some())?) } else { None };
     let retry = if r.b()? {
         Some(Retry { attempt: u32::try_from(r.u64()?).ok()?, at: r.i()?, message: r.s()? })
     } else { None };
     let (created, first_token, streamed, model, agent) = (
         r.i()?, OptTimestamp::from_option(r.oi()?), OptTimestamp::from_option(r.oi()?),
-        read_model(r)?, r.os()?.map(|s| intern_agent(&s)),
+        read_model(r)?, opt_str_slice(r)?.map(intern_agent),
     );
     let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
     let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
@@ -196,8 +204,8 @@ pub(in crate::model) fn read_assistant_core(
 
 fn write_part_core(w: &mut W, p: &Part, lossless_cold: bool) {
     match p {
-        Part::Text { text } => { w.push(0); w.s(&text.as_cow()); }
-        Part::Reasoning { text, started, completed } => { w.push(1); w.s(&text.as_cow()); w.i(*started); w.oi(completed.get()); }
+        Part::Text { text } => { w.push(0); w.prose(text); }
+        Part::Reasoning { text, started, completed } => { w.push(1); w.reasoning(text); w.i(*started); w.oi(completed.get()); }
         Part::Tool(tool) => {
             let ToolPart { id, name, payload, files, status } = &**tool;
             w.push(2); w.s(id); w.s(name);
@@ -257,15 +265,31 @@ fn read_part_core(
             let files = read_files(r)?;
             let (in_raw, meta_raw) = (r.str_slice()?, r.str_slice()?);
             let (content_out, meta_out, err, ran) = (
-                r.os()?.map(String::into_boxed_str), r.os()?.map(String::into_boxed_str),
-                r.os()?.map(String::into_boxed_str), r.oi()?,
+                opt_str_slice(r)?, opt_str_slice(r)?, opt_str_slice(r)?, r.oi()?,
             );
-            let payload = ToolPayload::from_preview_settled(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
+            let payload = ToolPayload::from_preview_borrowed(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
             let files = (!files.is_empty()).then(|| files.into_boxed_slice());
             Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
         }
         _ => return None,
     })
+}
+
+fn write_step_error(w: &mut W, StepError { kind, message, status, retry_after_ms, body }: &StepError) {
+    w.s(kind); w.s(message); w.oi(status.map(i64::from)); w.oi(*retry_after_ms); w.os(body.as_deref());
+}
+
+fn read_step_error(r: &mut R<'_>, lenient_status: bool) -> Option<StepError> {
+    let (kind, message, raw_status) = (r.s()?, r.s()?, r.oi()?);
+    let status = match raw_status {
+        Some(s) => match u16::try_from(s).ok() {
+            Some(v) => Some(v),
+            None if lenient_status => None,
+            None => return None,
+        },
+        None => None,
+    };
+    Some(StepError { kind, message, status, retry_after_ms: r.oi()?, body: r.os()? })
 }
 
 pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notice, lossless_cold: bool) {
@@ -283,7 +307,8 @@ pub(in crate::model) fn write_notice_core(w: &mut W, Notice { id, kind }: &Notic
             w.os(data.as_deref()); w.b(*required); w.os(shell.as_deref()); w.os(child.as_deref());
         }
         NoticeKind::Text(t) => { w.push(6); w.s(t); }
-        NoticeKind::Idle => w.push(7),
+        NoticeKind::Idle(None) => w.push(7),
+        NoticeKind::Idle(Some(pair)) => { w.push(13); write_step_error(w, &pair.0); w.i(pair.1); }
         NoticeKind::Job { id, description, script, required, body } if lossless_cold => {
             w.push(8); w.s(id); w.s(description);
             w.push(match script {
@@ -321,7 +346,8 @@ pub(in crate::model) fn read_notice_core(r: &mut R<'_>, lossless_cold: bool) -> 
             data: r.os()?, required: r.b()?, shell: r.os()?, child: r.os()?,
         }),
         6 => NoticeKind::Text(r.s()?),
-        7 => NoticeKind::Idle,
+        7 => NoticeKind::Idle(None),
+        13 => NoticeKind::Idle(Some(Box::new((read_step_error(r, !lossless_cold)?, r.i()?)))),
         8 if lossless_cold => {
             let (id, description) = (r.s()?, r.s()?);
             let script = match r.u8()? {

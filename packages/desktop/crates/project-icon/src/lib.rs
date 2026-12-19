@@ -153,7 +153,7 @@ fn trim_found_to(found: &mut HashMap<String, Found>, target: usize) {
     if found.is_empty() { found.shrink_to_fit(); } else if found.capacity() > found.len().saturating_mul(2).saturating_add(16) { found.shrink_to(found.len().max(16)); }
 }
 
-use styles::{MarkKey, MarkSeed, Marks, desktop_palette_hash, procedural_palette_hash};
+use styles::{MarkKey, MarkSeedRef, Marks, desktop_palette_hash, procedural_palette_hash};
 
 /// Content-addressed identity for theme-adapted monochrome icons (`Image::id()` BLAKE3 digest for
 /// rasters, precomputed byte digest for SVGs) so frames never hash pixel buffers.
@@ -542,7 +542,7 @@ impl Icons {
         let canvas = px.checked_add(pad_px.checked_mul(2)?)?;
         let variant = chosen.unwrap_or(8);
         let key = MarkKey {
-            seed: MarkSeed::Initial(ch),
+            seed: MarkSeedRef::Initial(ch),
             dark: pal.dark,
             variant,
             px,
@@ -556,7 +556,7 @@ impl Icons {
         } else {
             let rgba = keycap::desktop_rgba(pal, ch, chosen, size_pt, px, pad_px)?;
             let img = self.rgba_image(canvas, canvas, rgba);
-            self.marks.borrow_mut().insert(key, img.clone(), canvas);
+            self.marks.borrow_mut().insert(key.into_owned(), img.clone(), canvas);
             img
         };
         if !img.is_ready() {
@@ -565,7 +565,9 @@ impl Icons {
         if pad_px == 0 {
             // `desktop_rgba` already 4x4-supersamples the rounded squircle into alpha; omit GPU
             // `.radius()` so corners are never double-antialiased.
-            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Fill));
+            // Use `Stretch` (`object-fit: fill`), not `Fill` (`cover`): at fractional zoom/DPI a square
+            // box can snap to e.g. 18×17 px, and `Fill` crops texel row 0 (the top bevel rim).
+            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Stretch).a11y_hidden());
         }
         // Light mode bakes the soft `lift` drop shadow into a symmetric `pad_px` apron centred in
         // the `size_pt × size_pt` box so layout stays exact without fractional-scale drift while
@@ -573,12 +575,14 @@ impl Icons {
         let canvas_pt = canvas as f32 / scale;
         let offset_pt = (size_pt - canvas_pt) * 0.5;
         Some(
-            el().size(size_pt, size_pt).child(
-                el().key("tile")
-                    .absolute(offset_pt, offset_pt)
-                    .size(canvas_pt, canvas_pt)
-                    .pixels_fit(img.pixels(), SurfaceFit::Fill),
-            ),
+            el().size(size_pt, size_pt)
+                .a11y_hidden()
+                .child(
+                    el().key("tile")
+                        .absolute(offset_pt, offset_pt)
+                        .size(canvas_pt, canvas_pt)
+                        .pixels_fit(img.pixels(), SurfaceFit::Stretch),
+                ),
         )
     }
 
@@ -588,7 +592,7 @@ impl Icons {
         let px = self.pixel_size(size_pt);
         let pt_bits = if size_pt == 0.0 { 0 } else { size_pt.to_bits() };
         let key = MarkKey {
-            seed: MarkSeed::Seed(seed.to_owned()),
+            seed: MarkSeedRef::Seed(seed),
             dark: pal.dark,
             variant,
             px,
@@ -601,12 +605,12 @@ impl Icons {
             hit
         } else {
             let img = self.rgba_image(px, px, styles::draw(pal, seed, variant, &look, size_pt, px));
-            self.marks.borrow_mut().insert(key, img.clone(), px);
+            self.marks.borrow_mut().insert(key.into_owned(), img.clone(), px);
             img
         };
         let radius = size_pt * styles::RADIUS;
         if img.is_ready() {
-            return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Fill);
+            return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Stretch);
         }
         let (bg, border) = pal.avatars[variant];
         el().size(size_pt, size_pt).radius(radius).fill(bg).box_shadow(ring(border))
@@ -632,14 +636,14 @@ impl Icons {
             {
                 return baked;
             }
-            return keycap::tile(pal, keycap::Body::Letter(initial_letter(first), chosen_idx), size_pt);
+            return keycap::tile(pal, keycap::Body::Letter(initial_letter(first).as_str(), chosen_idx), size_pt);
         }
         let variant = chosen.unwrap_or((styles::hash(seed) % 8) as usize);
         let tile = self.face(pal, seed, variant, look, size_pt);
         let mut content = Vec::new();
         if look.style.lettered() {
             let letter = initial_letter(seed.chars().find(|c| c.is_alphanumeric()));
-            content.push(text(letter).key("avatar-initial").font(TextStyle::new(size_pt * 11.0 / 16.0, 530.0).lh(size_pt)).color(pal.fg));
+            content.push(text(letter.as_str()).key("avatar-initial").font(TextStyle::new(size_pt * 11.0 / 16.0, 530.0).lh(size_pt)).color(pal.fg));
         }
         if look.style == Style::Pop {
             let letter = initial_letter(seed.chars().find(|c| c.is_alphanumeric()));
@@ -647,7 +651,7 @@ impl Icons {
             let (ink, shadow) = funky::pop_ink();
             let off = (size_pt * 0.07).max(1.0);
             let layer = |dx: f32, color: Color| {
-                el().absolute(dx, dx).size(size_pt, size_pt).center().child(text(letter.clone()).font(font).color(color))
+                el().absolute(dx, dx).size(size_pt, size_pt).center().child(text(letter.as_str()).font(font).color(color))
             };
             content.extend([layer(off * 0.5, shadow), layer(-off * 0.5, ink)]);
         }
@@ -660,16 +664,16 @@ impl Icons {
 /// `content` centred on `tile`, or `held` (`1..=9`) swapped immediately into its place while Mod is held.
 fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg: Option<Color>, size_pt: f32) -> El {
     let Some(num) = held else {
-        return content.into_iter().fold(tile.center(), |t, c| t.child(c));
+        return content.into_iter().fold(tile.center(), |t, c| t.child(c)).a11y_hidden();
     };
     let font = TextStyle::new(size_pt * 11.0 / 16.0, 600.0).lh(size_pt).features("\"tnum\"");
     let mut layer = el().key("avatar-label").absolute(0.0, 0.0).size(size_pt, size_pt).center().a11y_hidden();
     if let Some(bg) = label_bg {
         layer = layer.fill(bg).radius(size_pt * styles::RADIUS);
     }
-    tile.child(layer.child(text(num).font(font).color(pal.fg)))
+    tile.child(layer.child(text(num).font(font).color(pal.fg))).a11y_hidden()
 }
-fn initial_letter(first: Option<char>) -> String { first.map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string()) }
+fn initial_letter(first: Option<char>) -> keycap::InitialLetter { keycap::InitialLetter::from_opt(first) }
 
 fn desktop_first_char(project: &Project, seed: &str) -> Option<char> {
     let source = if project.name.is_empty() { opencode_kit::path::basename(project.directory) } else { project.name };

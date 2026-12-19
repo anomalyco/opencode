@@ -4,8 +4,6 @@
 
 use std::cell::Cell;
 
-use rune::AnimExt as _;
-
 use super::*;
 
 #[derive(Clone, Copy, Default)]
@@ -60,6 +58,7 @@ pub(crate) fn docked_flight(s: &App) -> bool {
         || !s.shows_sidebar()
         || s.switching_layout()
         || *s.appearance_state.reduced_motion
+        || opencode_ui::style::settled_software()
         || matches!(*s.gestures.sidebar_drag, Resize::Dragging(_))
     {
         return false;
@@ -115,14 +114,7 @@ pub(super) fn width(s: &App, node: El, w: f32, open: bool) -> El {
         };
     }
 
-    let token = s.sidebar_flight_token();
-    // Complete on the live property, not the frame that layout lands every tick.
-    let node = node.live_width(lv.aside_w.smooth_with(SIDEBAR_SPRING.completion(token)).rest_within(0.01));
-    let node = if token != 0 {
-        node.on_anim_complete(|s: &mut App, token, _, _| s.on_sidebar_flight_settled(token))
-    } else {
-        node
-    };
+    let node = node.live_width(lv.aside_w.smooth_with(SIDEBAR_SPRING).rest_within(0.25));
     let to = Pose::new(w, open);
     if let Phase::Arming = lv.dock.phase.get() {
         Pose::new(w, !open).snap(lv);

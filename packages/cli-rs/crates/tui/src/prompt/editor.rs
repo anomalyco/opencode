@@ -367,6 +367,10 @@ impl Prompt {
         let Some(session) = &self.inner.session else { return };
         if changes.has(session, Touched::INFO) {
             self.inner.follow_directory(tui);
+            // The session may have moved: an open list searches its location.
+            if let Some(complete) = self.inner.autocomplete.get() {
+                complete.sync();
+            }
         }
         if changes.has(session, Touched::INFO | Touched::STATUS) {
             if changes.has(session, Touched::STATUS) && !self.inner.running(tui) {
@@ -557,12 +561,14 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         inner.restore(draft.prompt);
         inner.textarea.set_cursor_offset(cursor.min(inner.text_end()));
     }
-    if let Some(text) = tui.startup.take_prompt(session) {
+    if let Some((text, submit)) = tui.startup.take_prompt(session) {
         let mut prompt = empty_prompt();
         prompt["text"] = Value::String(text.clone());
         inner.restore(prompt);
         inner.textarea.set_cursor_offset(inner.text_end());
-        *inner.startup.borrow_mut() = Some((text, SessionInboxDelivery::Steer));
+        if submit {
+            *inner.startup.borrow_mut() = Some((text, SessionInboxDelivery::Steer));
+        }
     }
     load_catalog(tui, &inner);
     let local = tui.local.subscribe(bind!(inner, |inner| if let Some(tui) = inner.tui.upgrade() {
@@ -784,12 +790,15 @@ impl Inner {
         }))
     }
 
-    /// Reads the catalogs again after a home `/cd`.
+    /// Reads the catalogs again after a home `/cd`, and an open list searches the new location.
     pub(crate) fn relocate(&self, tui: &Tui) {
         if let Some(inner) = self.rc() {
             load_catalog(tui, &inner);
         }
         self.refresh(tui);
+        if let Some(complete) = self.autocomplete.get() {
+            complete.sync();
+        }
     }
 
     fn read_catalog(&self, tui: &Tui) {

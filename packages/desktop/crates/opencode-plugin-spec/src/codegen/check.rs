@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::model::{Contract, Member, MemberKind, TypeKind};
+use super::model::{Contract, Gate, Member, MemberKind, TypeKind};
 use super::sig::{BUILTINS, identifiers, parse_sig};
 
 pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
@@ -107,6 +107,7 @@ pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
         forbid_member_rust(m, "module", &mut errors);
     }
     super::rust::validate_service_bindings(c, &mut errors);
+    validate_gates(c, &mut errors);
 
     let members = c.types.iter().flat_map(|t| t.members.iter()).chain(c.services.iter().flat_map(|s| s.members.iter())).chain(&c.context.members);
     for m in members.chain(c.globals.iter().flat_map(|g| g.members.iter())) {
@@ -134,6 +135,56 @@ pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
         errors.push(format!("manifest `entry` default must be `init.js`, found {:?}", entry.default));
     }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn validate_gates(c: &Contract, errors: &mut Vec<String>) {
+    let caps: HashSet<&str> = c
+        .enum_def("Capability")
+        .map(|e| e.values.iter().map(|v| v.value.as_str()).collect())
+        .unwrap_or_default();
+    let channels: HashSet<&str> = c
+        .enum_def("Channel")
+        .map(|e| e.values.iter().map(|v| v.value.as_str()).collect())
+        .unwrap_or_default();
+    let mut check = |owner: &str, g: Gate<'_>| {
+        if let Some(cap) = g.capability
+            && !caps.contains(cap)
+        {
+            errors.push(format!("{owner}: unknown capability `{cap}`"));
+        }
+        if let Some(tier) = g.tier
+            && !matches!(tier, "bundled" | "privileged")
+        {
+            errors.push(format!("{owner}: unknown tier `{tier}` (expected `bundled` or `privileged`)"));
+        }
+        for ch in g.channels {
+            if !channels.contains(ch.as_str()) {
+                errors.push(format!("{owner}: unknown channel `{ch}`"));
+            }
+        }
+        for plat in g.platforms {
+            if !matches!(plat.as_str(), "desktop" | "web") {
+                errors.push(format!("{owner}: unknown platform `{plat}` (expected `desktop` or `web`)"));
+            }
+        }
+    };
+    for s in &c.services {
+        check(&s.name, s.gate());
+        for m in &s.members {
+            check(&format!("{}.{}", s.name, m.name), m.gate());
+        }
+    }
+    for t in &c.types {
+        for m in &t.members {
+            check(&format!("{}.{}", t.name, m.name), m.gate());
+        }
+    }
+    for k in &c.contributions {
+        check(&k.method, k.gate());
+    }
+    for m in &c.context.members {
+        check(&format!("context.{}", m.name), m.gate());
+    }
 }
 
 fn forbid_member_rust(m: &Member, owner: &str, errors: &mut Vec<String>) {

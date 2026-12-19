@@ -5,6 +5,7 @@
 
 mod coalesce;
 mod fanout;
+mod filter;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -13,10 +14,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::Waker;
-use rune_core::task::Queue;
+use crate::async_task::AsyncQueue;
 use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
+pub use self::filter::SseStreamFilter;
 use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
 use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
@@ -528,7 +530,8 @@ impl EventHub {
         let stream = match start_events(&server, idle, &events, &wake) {
             Ok(stream) => Some(stream),
             Err(e) => {
-                eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
                 close_fan(&fan);
                 None
             }
@@ -539,6 +542,13 @@ impl EventHub {
     /// The server whose stream this is.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// Shared SSE payload-preparation filter controlling raw JSON retention and watched sessions
+    /// on the native stream worker (`None` if the stream failed to start).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_filter(&self) -> Option<&Arc<SseStreamFilter>> {
+        self.stream.as_ref().map(|s| &s.filter)
     }
 
     /// Everything the stream says from now on, with `wake` called once per batch.
@@ -693,7 +703,7 @@ fn drain_fan(fan: &Mutex<Fan>) {
 /// [`super::connect_with_idle`] for one window of several: its own serial fetch and write queues
 /// (zero dedicated idle threads), answering into the receiver; the event stream comes from its
 /// server's [`EventHub`].
-pub fn connect_workers(server: Server, wake: Waker) -> (Queue<Request>, Queue<Write>, Receiver<Incoming>) {
+pub fn connect_workers(server: Server, wake: Waker) -> (AsyncQueue<Request>, AsyncQueue<Write>, Receiver<Incoming>) {
     let (inbox_tx, inbox) = channel();
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     (req_tx, write_tx, inbox)

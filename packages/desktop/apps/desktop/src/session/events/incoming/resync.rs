@@ -4,26 +4,27 @@
 //! `Request::Pending` reads once shared index resync completes, and reconciles alerts to at most
 //! one notification per newly actionable unread session and one audio clip per tick.
 
-mod machine;
-
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
+pub(super) use opencode_runtime::machines::resync::PollAction;
+use opencode_runtime::machines::resync::{
+    self as machine, Effect, LockMask, Obstruction, PowerKind, ResumeProbe,
+};
 use rune::{Tracked, Tx, WakeKey};
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use self::machine::{Effect, Event, LockMask, Obstruction, PowerKind, ResumeProbe};
 use super::batch::{STREAM_BACKLOG, phase_stats, take_phase};
 use crate::{App, Route, windows};
-
-pub(super) use self::machine::PollAction;
 
 const MAX_BASELINE: usize = 256;
 const RESYNC_TIMEOUT_WAKE_KEY: WakeKey = WakeKey::new(0x7265_7379_6e63_746f);
 
+type Event = machine::Event<GapBaseline, crate::sounds::ResyncSoundPriority>;
 pub(super) type ResidentMeta = (String, i64, OptTimestamp, OptTimestamp, Option<String>);
-pub(super) type StreamCatchUp = machine::State<GapBaseline>;
+pub(super) type StreamCatchUp = machine::State<GapBaseline, crate::sounds::ResyncSoundPriority>;
 
 #[derive(Clone, PartialEq, Eq)]
 struct SessionSnap {
@@ -34,8 +35,8 @@ struct SessionSnap {
 
 #[derive(Default)]
 pub(super) struct GapBaseline {
-    sessions: HashMap<String, SessionSnap>,
-    request_ids: HashSet<String>,
+    sessions: FxHashMap<String, SessionSnap>,
+    request_ids: FxHashSet<String>,
     /// True when more than `MAX_BASELINE` pending requests existed at gap entry so omitted
     /// pre-existing requests never falsely alert as newly arrived.
     requests_truncated: bool,
@@ -409,7 +410,7 @@ fn reconcile_alerts(s: &mut App, server: &ServerKey, mut baseline: GapBaseline, 
                 })
                 .collect()
         };
-        let mut notified: HashSet<String> = HashSet::new();
+        let mut notified: FxHashSet<String> = FxHashSet::default();
         for p in &new_reqs {
             let target = s.root_of(p.session()).to_owned();
             if !notified.contains(&target) && crate::notifications::notify_resync_request(s, p) {
@@ -490,7 +491,7 @@ fn execute_effects(s: &mut App, mut tx: Option<&mut Tx>, effects: Vec<Effect<Gap
     }
 }
 
-fn dispatch_event(s: &mut App, tx: Option<&mut Tx>, event: Event<GapBaseline>) {
+fn dispatch_event(s: &mut App, tx: Option<&mut Tx>, event: Event) {
     let effects = {
         let slot = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG);
         let mut cu = slot.catch_up.borrow_mut();
@@ -723,8 +724,10 @@ pub(super) fn apply_pending_kind(
     }
     for id in &dropped {
         s.request_reads.forget_sse(id);
-        s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
-        s.kernel.slots.get_mut(&crate::permission::PERMISSION_SENT).0.remove(id);
+        if s.kernel.slots.try_untracked(&crate::question::QUESTION).is_some_and(|d| d.has_request(id)) {
+            s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
+        }
+        s.remove_permission_sent(id);
         crate::notifications::answered(s, id);
     }
     for p in items {

@@ -50,6 +50,8 @@ enum Poll {
         live: bool,
         instant: bool,
         coalesce: bool,
+        expanded: (u64, u64),
+        thinking: (bool, bool),
         len: usize,
     },
 }
@@ -114,12 +116,12 @@ impl Hold {
             return false;
         }
         drip.get(session).and_then(|s| s.get(message))
-            .is_some_and(|parts| parts.values().any(Drip::draining))
+            .is_some_and(|parts| parts.values().any(|d| !d.reasoning && d.draining()))
     }
 
     pub(crate) fn has_draining(&self, session: &str) -> bool {
         self.drip.borrow().get(session).is_some_and(|messages| {
-            messages.values().any(|parts| parts.values().any(Drip::draining))
+            messages.values().any(|parts| parts.values().any(|d| !d.reasoning && d.draining()))
         })
     }
 
@@ -154,6 +156,31 @@ impl Hold {
         }
         sum.max(1)
     }
+
+    /// Order-independent per-session stamp of `(message, part)` keys where [`Self::paced`] is
+    /// `Some` (`0` in O(1) for idle tabs or when no part is actively paced). Ignores per-tick
+    /// `shown`, `has_live_ink()`, and `draining()` transitions for callers that only test
+    /// membership (such as `row_height::heights_version`).
+    pub fn paced_keys_stamp(&self, session: &str) -> u64 {
+        let drip = self.drip.borrow();
+        let Some(msgs) = drip.get(session).filter(|m| !m.is_empty()) else {
+            return 0;
+        };
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (mut sum, mut any) = (0u64, false);
+        for (msg, parts) in msgs {
+            for (&part, d) in parts {
+                if d.phase == DripPhase::AwaitingEnd {
+                    continue;
+                }
+                let mut h = DefaultHasher::new();
+                (msg.as_str(), part).hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+                any = true;
+            }
+        }
+        if any { sum.max(1) } else { 0 }
+    }
 }
 
 /// Per-frame outcome of [`poll_outcome`], separating background drip retirement from watched tail motion.
@@ -183,16 +210,19 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()
 }
 
-fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, coalesce: bool, len: usize) {
+#[allow(clippy::too_many_arguments)]
+fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, coalesce: bool, expanded: (u64, u64), thinking: (bool, bool), len: usize) {
     match slot {
-        Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, len: plen } if session == sid => {
+        Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, expanded: e, thinking: th, len: plen } if session == sid => {
             *v = version;
             *l = live;
             *i = instant;
             *c = coalesce;
+            *e = expanded;
+            *th = thinking;
             *plen = len;
         }
-        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, coalesce, len },
+        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, coalesce, expanded, thinking, len },
     }
 }
 

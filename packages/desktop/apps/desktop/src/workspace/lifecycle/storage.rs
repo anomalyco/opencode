@@ -19,6 +19,7 @@ mod queued;
 mod tabs;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -98,6 +99,10 @@ pub const DEV: &str = "rune.dev";
 
 static PHASE: Mutex<Option<Phase>> = Mutex::new(None);
 static READY: Condvar = Condvar::new();
+/// Lock-free mirror of [`is_ready`], starting `true` while [`PHASE`] is `None` (matching
+/// `is_none_or` semantics) and updated with `Release` on every `PHASE` and `wasm32` `docs_index`
+/// transition.
+static DOCS_INDEX_READY: AtomicBool = AtomicBool::new(true);
 
 /// Each window's waker, woken once the storage is ready.
 static WAKERS: Mutex<Vec<Waker>> = Mutex::new(Vec::new());
@@ -156,6 +161,12 @@ fn step(phase: Phase, event: Event) -> (Phase, Option<Effect>) {
 
 fn lock() -> MutexGuard<'static, Option<Phase>> { PHASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
+fn set_phase(guard: &mut MutexGuard<'static, Option<Phase>>, phase: Phase) {
+    let ready = phase.storage().is_some_and(Storage::docs_index_ready);
+    **guard = Some(phase);
+    DOCS_INDEX_READY.store(ready, Ordering::Release);
+}
+
 fn ready_storage() -> Option<Storage> {
     let guard = lock();
     guard.as_ref().and_then(Phase::disk_storage).cloned()
@@ -185,7 +196,7 @@ fn send(event: Event) {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Phase::Booted { boot, .. } = &next { BOOT_BYTES.get_or_init(|| (boot.len(), boot.plugin_bytes())); }
-        *guard = Some(next);
+        set_phase(&mut guard, next);
         (effect, left_joining)
     };
     if left_joining && !matches!(&effect, Some(Effect::Adopt(..))) {
@@ -279,10 +290,15 @@ pub fn start() {
         Some(config) => Phase::Opening { opening: Storage::open_async(config) },
         None => Phase::Memory(Storage::memory()),
     };
-    *lock() = Some(phase);
+    let mut guard = lock();
+    set_phase(&mut guard, phase);
+    drop(guard);
     #[cfg(target_arch = "wasm32")]
     if let Some(storage) = ready_for_index {
-        storage.on_docs_index_ready(Box::new(wake_all));
+        storage.on_docs_index_ready(Box::new(|| {
+            DOCS_INDEX_READY.store(true, Ordering::Release);
+            wake_all();
+        }));
     }
     rune::marks::mark("storage.started");
     rune::marks::mark("instance.claim");
@@ -329,8 +345,7 @@ pub fn on_disk() -> bool { !in_memory() }
 /// Whether every stored value and document key index is ready (stage B joined on native,
 /// IndexedDB `docs_index` indexed or failed on `wasm32`, or a run in memory).
 pub fn is_ready() -> bool {
-    let guard = lock();
-    guard.as_ref().is_none_or(|p| p.storage().is_some_and(Storage::docs_index_ready))
+    DOCS_INDEX_READY.load(Ordering::Acquire)
 }
 
 /// Runs `f` with the storage when it's ready; otherwise with the boot packet and the queue.
@@ -354,7 +369,7 @@ fn with<R>(ready: impl FnOnce(&Storage) -> R, booting: impl FnOnce(&BootPacket, 
         Some(Phase::Opening { .. }) => unreachable!("the boot packet was just taken"),
         None => {
             let s = Storage::memory();
-            *guard = Some(Phase::Memory(s.clone()));
+            set_phase(&mut guard, Phase::Memory(s.clone()));
             drop(guard);
             ready(&s)
         }

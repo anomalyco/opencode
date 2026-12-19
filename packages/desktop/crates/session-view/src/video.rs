@@ -10,13 +10,14 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use opencode_ui::video_overlay::{self, Effect, Event as OverlayEvent, Overlay};
-use pulldown_cmark::{Event, Parser, Tag};
+use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
+use opencode_ui::virtual_key::format_index_key;
+use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
 use crate::media::{
     ClipFace, ClipKind, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
-    parse::{format_reference_defs, has_visible_markdown, md_options, middle_truncate},
+    parse::{format_reference_defs, has_visible_markdown, markdown_parser, middle_truncate},
 };
 use crate::{TimelineHost, palette::Pal};
 
@@ -48,19 +49,26 @@ struct Presentation {
     shown: bool,
     inspecting: bool,
     compact: bool,
+    speed: speed::State,
+    rate: f32,
     accessible_second: Option<u64>,
 }
 
 struct Clip {
     player: Player,
     overlay: Cell<Overlay>,
+    speed: Cell<speed::State>,
     reported: Cell<Option<Presentation>>,
     track: seek::Track,
 }
 
+impl AsRef<Player> for Clip {
+    fn as_ref(&self) -> &Player { &self.player }
+}
+
 impl Clip {
     fn new(player: Player) -> Self {
-        Self { player, overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
+        Self { player, speed: Cell::default(), overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
     }
 
     fn observe(&self, event: OverlayEvent, tx: &mut Tx) -> bool {
@@ -71,13 +79,20 @@ impl Clip {
         was != state.shown()
     }
 
+    fn speed_event(&self, event: speed::Event) {
+        let mut state = self.speed.get();
+        if let Some(rate) = speed::step(&mut state, event) { self.player.set_rate(rate); }
+        self.speed.set(state);
+    }
+
     fn shown(&self) -> bool {
-        self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
+        self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
     }
 
     fn presentation_changed(&self, animate_hide: bool, tx: &mut Tx) -> bool {
         let next = Presentation {
             face: ClipFace::of(&self.player), size: self.player.natural_size(), length: self.player.duration(),
+            speed: self.speed.get(), rate: self.player.rate(),
             inspecting: self.track.dragging(), shown: self.shown(), compact: self.track.compact(&self.player),
             accessible_second: tx.assistive_technology().then(|| self.track.position(&self.player) as u64),
         };
@@ -142,8 +157,9 @@ impl Clips {
         } else {
             icon(&PLAY_ICON, 16.0).color(p.text)
         };
+        let mut key_buf = [0u8; 32];
         col()
-            .key(format!("gallery-clip-play-{index}"))
+            .key(format_index_key(b"gallery-clip-play-", index, &mut key_buf))
             .size(size.0, size.1)
             .center()
             .gap(6.0)
@@ -233,7 +249,8 @@ impl Clips {
                 ClipFace::of(&clip.player) == ClipFace::Failed
             });
         }
-        transport::stage::<S>(p, clip, name).key(format!("clip-{at}"))
+        let mut key_buf = [0u8; 32];
+        transport::stage::<S>(p, clip, name).key(format_index_key(b"clip-", at, &mut key_buf))
     }
 
     fn view<S: TimelineHost>(&self, s: &S, p: &Pal, session: &str, row_key: &str, embed: &Embed) -> El {
@@ -281,7 +298,7 @@ impl Clips {
 pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
     // During streaming the final paragraph may still acquire more prose.
     if streaming || !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
-    let parser = Parser::new_ext(src, md_options());
+    let parser = markdown_parser(src);
     let ref_defs = format_reference_defs(parser.reference_definitions());
     let mut depth = 0;
     let mut paragraph = false;
@@ -320,14 +337,17 @@ pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &st
     // are present, appending reference definitions invisibly to each Markdown slice.
     let mut out = col().w_full().gap(8.0);
     let mut from = 0;
+    let mut key_buf = [0u8; 32];
     for embed in clips {
         let end = embed.end;
-        out.push_child(render(from..end, &ref_defs).key(format!("md-{from}")));
+        let key = format_index_key(b"md-", from, &mut key_buf);
+        out.push_child(render(from..end, &ref_defs).key(key));
         out.push_child(s.media_store().videos.view(s, p, session, row_key, &embed));
         from = end;
     }
     if has_visible_markdown(&src[from..], &ref_defs) {
-        out.push_child(render(from..src.len(), &ref_defs).key(format!("md-{from}")));
+        let key = format_index_key(b"md-", from, &mut key_buf);
+        out.push_child(render(from..src.len(), &ref_defs).key(key));
     }
     Some(out)
 }

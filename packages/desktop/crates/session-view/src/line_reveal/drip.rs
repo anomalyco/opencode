@@ -155,6 +155,7 @@ pub(super) struct Drip {
     origin: Origin,
     generation: Option<NonZeroU64>,
     pub(super) shown: usize,
+    pub(super) reasoning: bool,
 }
 
 impl Drip {
@@ -164,6 +165,12 @@ impl Drip {
 
     pub(super) fn is_current(&self, generation: Option<NonZeroU64>) -> bool {
         generation.is_some() && generation == self.generation
+    }
+
+    /// Whether `epoch` matches this drip's append-only lineage and has not shrunk past `last_len`.
+    pub(super) fn same_epoch(&self, epoch: NonZeroU64, len: usize) -> bool {
+        matches!(self.origin, Origin::Append { epoch: current, .. } if current == epoch)
+            && self.last_len <= len
     }
 
     /// Only a proven extension keeps the original readable prefix and cursor.
@@ -203,6 +210,7 @@ impl Drip {
             origin,
             generation,
             shown: start,
+            reasoning: false,
         }
     }
 

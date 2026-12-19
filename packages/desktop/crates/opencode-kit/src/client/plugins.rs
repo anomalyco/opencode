@@ -164,9 +164,9 @@ fn parse_flags_bytes(bytes: &[u8]) -> Result<RawFlags, String> {
 
 impl Server {
     /// `GET /api/plugin` (`plugin.list`).
-    pub fn list_plugins(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
+    pub async fn list_plugins(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
         let path = format!("/api/plugin{}", location_query(dir));
-        match self.get_json_with(&path, PluginInfo::parse_plugins_bytes) {
+        match self.get_json_with(&path, PluginInfo::parse_plugins_bytes).await {
             Ok(plugins) => Ok(PluginEndpoint::Supported(plugins)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -179,14 +179,14 @@ impl Server {
     /// Returns `Ok(PluginEndpoint::Supported(None))` on `404 PluginNotFoundError` (plugin removed
     /// or exports no supported Psychoscript manifest) and `Ok(PluginEndpoint::Unsupported)` on
     /// older servers without the route.
-    pub fn plugin_gui(
+    pub async fn plugin_gui(
         &self,
         dir: Option<&str>,
         id: &str,
     ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
         let base = format!("/api/plugin/gui?id={}", encode_component(id));
         let path = with_location_query(&base, dir);
-        match self.get(&path) {
+        match self.get(&path).await {
             Ok(v) => match parse_plugin_gui(&v) {
                 Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
                 None => Err(WireError::new(
@@ -210,12 +210,12 @@ impl Server {
     }
 
     /// `POST /api/plugin/check` (`plugin.check`): checks one or all package plugins for updates.
-    pub fn check_plugin_updates(&self, target: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
+    pub async fn check_plugin_updates(&self, target: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
         let body = match target {
             Some(t) => json!({ "target": t }),
             None => json!({}),
         };
-        match self.write_within("POST", "/api/plugin/check", Some(body), Duration::from_secs(60)) {
+        match self.write_within("POST", "/api/plugin/check", Some(body), Duration::from_secs(60)).await {
             Ok(v) => Ok(PluginEndpoint::Supported(parse_plugins(&v))),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -224,9 +224,9 @@ impl Server {
 
     /// `POST /api/plugin/update` (`plugin.update`, 204 No Content): installs updates for `targets`
     /// and asks the server to reload affected locations.
-    pub fn update_plugins(&self, targets: &[String]) -> Result<PluginEndpoint<()>, WireError> {
+    pub async fn update_plugins(&self, targets: &[String]) -> Result<PluginEndpoint<()>, WireError> {
         let body = json!({ "targets": targets });
-        match self.write_within("POST", "/api/plugin/update", Some(body), Duration::from_secs(120)) {
+        match self.write_within("POST", "/api/plugin/update", Some(body), Duration::from_secs(120)).await {
             Ok(_) => Ok(PluginEndpoint::Supported(())),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -234,9 +234,9 @@ impl Server {
     }
 
     /// `GET /api/skill` (`skill.list`), waiting out startup 503 while plugins load.
-    pub fn list_skills(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<SkillInfo>>, WireError> {
+    pub async fn list_skills(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<SkillInfo>>, WireError> {
         let path = format!("/api/skill{}", location_query(dir));
-        match self.get_ready_json_with(&path, SkillInfo::parse_skills_bytes) {
+        match self.get_ready_json_with(&path, SkillInfo::parse_skills_bytes).await {
             Ok(skills) => Ok(PluginEndpoint::Supported(skills)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -244,9 +244,9 @@ impl Server {
     }
 
     /// `GET /api/config` (`config.get`) entries array for reading Console extension sources or LSPs.
-    pub fn config_entries(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<Value>>, WireError> {
+    pub async fn config_entries(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<Value>>, WireError> {
         let path = format!("/api/config{}", location_query(dir));
-        match self.get(&path) {
+        match self.get(&path).await {
             Ok(v) => {
                 let entries = v["data"]
                     .as_array()
@@ -263,20 +263,23 @@ impl Server {
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`, `packages/client/src/solid/data.ts:244-252`).
     /// Distinguishes an older server without the endpoint (404/405/501 without
-    /// `LocationNotFoundError` -> `Unsupported`) from transient/location/malformed errors
-    /// (`Failed`), and preserves the canonical `location.directory` returned by the server.
-    pub fn flags(&self, directory: Option<&str>) -> super::FlagsOutcome {
+    /// `LocationNotFoundError` -> `Unsupported`) and an absent directory (404
+    /// `LocationNotFoundError` -> `LocationNotFound`) from transient/malformed errors (`Failed`),
+    /// preserving the canonical `location.directory` returned by the server.
+    pub async fn flags(&self, directory: Option<&str>) -> super::FlagsOutcome {
         let path = format!("/api/experimental/flag{}", location_query(directory));
-        match self.get_json_with(&path, parse_flags_bytes) {
+        match self.get_json_with(&path, parse_flags_bytes).await {
             Ok(RawFlags { canonical, flags: Some(flags) }) => {
                 super::FlagsOutcome::Loaded { canonical, flags }
             }
             Ok(RawFlags { flags: None, .. }) => super::FlagsOutcome::Failed,
             Err(err) => match err.kind {
-                WireKind::Status { status: 404, ref tag, .. }
-                    if tag.as_deref() != Some("LocationNotFoundError") =>
-                {
-                    super::FlagsOutcome::Unsupported
+                WireKind::Status { status: 404, ref tag, .. } => {
+                    if tag.as_deref() == Some("LocationNotFoundError") {
+                        super::FlagsOutcome::LocationNotFound
+                    } else {
+                        super::FlagsOutcome::Unsupported
+                    }
                 }
                 WireKind::Status { status: 405 | 501, .. }
                 | WireKind::NotOpenCode { status: 404 | 405 | 501, .. } => {

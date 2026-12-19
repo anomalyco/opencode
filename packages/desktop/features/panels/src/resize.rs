@@ -118,6 +118,15 @@ impl SideState {
         self.chat_resize.dragging() || self.split_resize.dragging() || self.bottom_resize.dragging()
     }
 
+    /// Whether the side-region width slot is arming or flying on `SIDE_SPRING`.
+    #[inline]
+    pub fn is_side_flying(&self) -> bool {
+        matches!(
+            self.live_size.side_motion.phase.get(),
+            SlotPhase::Arming(_) | SlotPhase::Flying(_)
+        )
+    }
+
     /// Total single-borrow resize-only mutations recorded on this `SideState`.
     /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
     #[inline]
@@ -166,7 +175,7 @@ impl SlotMotion {
 }
 
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
-/// during resize drags. The side slot and header spacer also move on `SIDE_SPRING`.
+/// during resize drags. The side slot, header spacer, and bottom dock also move on `SIDE_SPRING`.
 #[derive(Clone)]
 pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
@@ -186,6 +195,8 @@ pub struct PanelLiveSizes {
     pub split_h: rune::Live<f32>,
     /// Outer `bottom-dock` height (`h + 16.0` while open).
     pub bottom_dock_h: rune::Live<f32>,
+    /// Per-window flight state machine for `bottom_dock_h`.
+    pub(crate) bottom_motion: std::rc::Rc<SlotMotion>,
     /// Inner `bottom-panel` card height (`h`).
     pub bottom_h: rune::Live<f32>,
     /// Reserved bottom spacer height above the bottom dock (`h + 8.0` while open).
@@ -203,6 +214,7 @@ impl Default for PanelLiveSizes {
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),
+            bottom_motion: SlotMotion::new(0.0),
             bottom_h: rune::Live::new(0.0),
             bottom_reserve_h: rune::Live::new(0.0),
         }
@@ -372,6 +384,13 @@ pub(crate) fn step_resize_drag(
             let ev = if cancelled { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
             let effect = resize.step_inner(ev, &Resize::config(DragDirection::Forward)).effect;
             let pending = host.side().live_drag.take(axis);
+            // Only a released chat divider with a live value changes the window default.
+            // A click, cancelled drag or programmatic resize leaves it alone.
+            if matches!(axis, DragAxis::Chat) && !cancelled
+                && let Some((_, Some(width))) = &pending
+            {
+                host.side_mut().default_session_width = Some(*width);
+            }
             let commit = match effect {
                 Some(SplitDragEffect::Cancel { .. }) => (stored.map(f32::to_bits) != was.map(f32::to_bits))
                     .then(|| {

@@ -2,9 +2,79 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use super::{POLL_SURFACES, PollSurfaces, SIDE, fast_keys, structural_version};
+use super::{POLL_SURFACES, PollSurfaces, SIDE, fast_keys};
 use crate::App;
-use opencode_feature_panels::{PanelsHost, tabs};
+use opencode_feature_panels::{PanelsHost, SESSION_PANES, SideMenu, SideState, tabs, width::CompactDrag};
+
+/// Hashes only the tab-strip and transient-key fields of `side` belonging to `panel_sid`,
+/// excluding open/visibility, focus, close-guard, and resize-only mutations so toggling a pane
+/// without changing its tabs preserves `panel_tabs_stamp` while still detecting tab/layout edits
+/// and legacy/transient key rekeying inputs.
+fn hash_side_tab_state(side: &SideState, panel_sid: Option<&str>, h: &mut DefaultHasher) {
+    let Some(sid) = panel_sid else {
+        0u8.hash(h);
+        return;
+    };
+    1u8.hash(h);
+    if let Some(st) = side.sessions.get(sid) {
+        1u8.hash(h);
+        let tabs = &st.tab_state.tabs;
+        (tabs.active.as_deref(), &tabs.all, tabs.panes.len()).hash(h);
+        let (mut sum_a, mut sum_b, mut xor) = (0u64, 0u64, 0u64);
+        for (pk, pane) in &tabs.panes {
+            let mut ph = DefaultHasher::new();
+            (pk.as_str(), *pane as u8).hash(&mut ph);
+            let a = ph.finish();
+            1u8.hash(&mut ph);
+            sum_a = sum_a.wrapping_add(a);
+            sum_b = sum_b.wrapping_add(ph.finish());
+            xor ^= a;
+        }
+        (sum_a, sum_b, xor).hash(h);
+        for pane in SESSION_PANES {
+            tabs.selected.get(&pane).hash(h);
+        }
+        st.tab_state.preview.hash(h);
+    } else {
+        0u8.hash(h);
+    }
+    for entry in &side.adding {
+        if entry.session_id == sid {
+            (1u8, entry.id.as_str(), entry.pane as u8, entry.over.as_deref()).hash(h);
+        }
+    }
+    0u8.hash(h);
+    for pane in SESSION_PANES {
+        side.chosen_new_tab.get(&pane).hash(h);
+    }
+    let (mut c_len, mut c_sum, mut c_xor) = (0usize, 0u64, 0u64);
+    for (csid, key) in &side.compact.active {
+        if csid == sid {
+            c_len += 1;
+            let mut ch = DefaultHasher::new();
+            key.hash(&mut ch);
+            let a = ch.finish();
+            c_sum = c_sum.wrapping_add(a);
+            c_xor ^= a;
+        }
+    }
+    (c_len, c_sum, c_xor).hash(h);
+    for drag in [&side.compact.bottom_drag, &side.compact.chat_drag] {
+        match drag {
+            CompactDrag::Armed { session_id, panel_key } if session_id == sid => {
+                (1u8, panel_key.as_str()).hash(h);
+            }
+            CompactDrag::Promoted { session_id, panel_key } if session_id == sid => {
+                (2u8, panel_key.as_str()).hash(h);
+            }
+            _ => 0u8.hash(h),
+        }
+    }
+    match &side.menu {
+        SideMenu::Tab { key, .. } => (1u8, key.as_str()).hash(h),
+        _ => 0u8.hash(h),
+    }
+}
 
 pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
     use crate::plugin_host::ui::{
@@ -29,16 +99,17 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
         active_sid.map(|id| app.panel_root(id)),
         Tracked::untracked(&app.plugins),
     );
-    let (side_ver, side_struct) = (
-        (slots.cell_id(&SIDE), slots.version(&SIDE)),
-        structural_version(app),
-    );
+    let side_ver = (slots.cell_id(&SIDE), slots.version(&SIDE));
     let unlisted = matches!(*Tracked::untracked(&app.source), crate::Source::Live { .. })
         && active_sid.is_some_and(|id| app.session_directory(id).is_none_or(str::is_empty));
-    let st = panel_sid.and_then(|sid| slots.untracked(&SIDE).sessions.get(sid));
+    let side = slots.untracked(&SIDE);
+    let st = panel_sid.and_then(|sid| side.sessions.get(sid));
     let owns_key = |ts: &tabs::SessionTabState, pid: &str| {
         let (m, t) = (
-            |k: &str| k.strip_prefix(pid).is_some_and(|r| r.starts_with(':')),
+            |k: &str| {
+                k.strip_prefix(pid).is_some_and(|r| r.starts_with(':'))
+                    && app.side_tab_on_active_server(k)
+            },
             &ts.tabs,
         );
         t.all.iter().any(|k| m(k))
@@ -71,11 +142,11 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
         active_sid,
         unlisted,
         (sid_meta(active_sid), sid_meta(panel_sid)),
-        side_struct,
         Tracked::id(&app.plugins),
         crate::plugin_host::scope_epoch(crate::plugin_host::SurfaceScope::Panels),
     )
         .hash(&mut h);
+    hash_side_tab_state(side, panel_sid, &mut h);
     for (_, p) in plugins.listed() {
         let c = p.half.contribs.borrow();
         if !c.panels.is_empty()
@@ -93,6 +164,7 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
                 .hash(&mut h);
         }
     }
+    crate::surfaces::mcp_apps::panel_version(app).hash(&mut h);
     if !has_transient {
         let stamp = h.finish();
         if let (Some(slot), Some(fk)) = (cache_slot, fast_key) {
@@ -158,6 +230,9 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
                     list_len += 1;
                 }
                 for k in st.tab_state.tabs.all.iter().filter(|_| list_len > 0) {
+                    if !app.side_tab_on_active_server(k) {
+                        continue;
+                    }
                     let Some(kid) = k.strip_prefix(pid).and_then(|r| r.strip_prefix(':')) else {
                         continue;
                     };
@@ -244,10 +319,12 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
         crate::plugin_host::services::servers_version(app),
         crate::updater::revision_untracked(app),
         crate::session_cost::sessions_structural_version(app),
-        (
-            Tracked::id(&app.workspace_panes.browser),
-            Tracked::version(&app.workspace_panes.browser),
-        ),
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            { crate::surfaces::browser::poll_fast::effective_browser_cell(app) }
+            #[cfg(target_arch = "wasm32")]
+            { (Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)) }
+        },
         (Tracked::id(&app.projects), Tracked::version(&app.projects)),
         (Tracked::id(&app.running), Tracked::version(&app.running)),
         (Tracked::id(&app.inboxes), Tracked::version(&app.inboxes)),

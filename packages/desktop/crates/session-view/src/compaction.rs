@@ -124,8 +124,45 @@ fn hash_memo_stamp(
     h.finish()
 }
 
-/// Allocation-free memo stamp for a settled (`status != Running`) compaction row.
-pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> u64 {
+mod ops {
+    use rune::Tx;
+    use rune_knobs::Knobs;
+
+    use crate::TimelineHost;
+    use crate::diagram::Diagrams;
+    use crate::disclosure::Disclosures;
+
+    pub(super) trait CompactionOps: 'static {
+        fn expanded(&self) -> &Disclosures;
+        fn math_client(&self) -> Option<&rune_kit::math::Client>;
+        fn diagrams(&self) -> &Diagrams;
+        fn markdown_width(&self, body: &str) -> (f32, bool);
+        fn reduced_motion(&self) -> bool;
+        fn is_settled_software(&self) -> bool;
+        fn software_decorative_reduced(&self) -> bool;
+        fn knobs(&self) -> &Knobs;
+        fn press_fold(&mut self, tx: &mut Tx, key: &str, row: &str, header: &str, hint: f32);
+    }
+
+    const _: Option<&dyn CompactionOps> = None;
+
+    impl<S: TimelineHost> CompactionOps for S {
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn math_client(&self) -> Option<&rune_kit::math::Client> { <S as TimelineHost>::math_client(self) }
+        fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
+        fn markdown_width(&self, body: &str) -> (f32, bool) { crate::timeline::group_hash::markdown_width(self, body) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn is_settled_software(&self) -> bool { <S as TimelineHost>::is_settled_software(self) }
+        fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
+        fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn press_fold(&mut self, tx: &mut Tx, key: &str, row: &str, header: &str, hint: f32) {
+            let _ = crate::disclosure::press_fold(self, tx, key, row, header, hint);
+        }
+    }
+}
+
+#[inline(never)]
+fn memo_stamp_ops(s: &dyn ops::CompactionOps, c: &Compaction, piece: Piece, run: Run) -> u64 {
     let state = (piece == Piece::Quiet)
         .then(|| s.expanded().get_parts("cmp-", &c.id, "-quiet"))
         .flatten();
@@ -139,13 +176,19 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
         }
         let math_ver = has_math.then(crate::timeline::math_version_tracked);
         let hidden = crate::timeline::group_hash::has_mermaid_fence(body).then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation()));
-        let (w, _) = crate::timeline::group_hash::markdown_width(s, body);
+        let (w, _) = s.markdown_width(body);
         (Some((math_ver, hidden)), w.to_bits())
     } else {
         (None, 0)
     };
     let flags = [open, shutting, s.reduced_motion(), s.is_settled_software(), s.software_decorative_reduced()];
     hash_memo_stamp(c, piece, run, flags, async_ver, s.knobs(), width_bits)
+}
+
+/// Allocation-free memo stamp for a settled (`status != Running`) compaction row.
+#[inline]
+pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, run: Run) -> u64 {
+    memo_stamp_ops(s, c, piece, run)
 }
 
 /// A compaction the server admitted but hasn't started.
@@ -416,12 +459,18 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         let (width, bool_code_ov) = crate::timeline::group_hash::markdown_width(s, body);
         let wrap = crate::style::CodeWrap::default()
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
-        crate::style::markdown_styled_wrap::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
+        crate::style::markdown_styled_wrap::<S>(
             p, body, 0.0, false, crate::style::markdown_style(p, p.muted, width),
-            Vec::new(), Vec::new(), None, &[], None, None, wrap,
+            &[], Vec::new(), None, &[], None, None, wrap,
         )
     });
     quiet_layout_frame(p, c, run, divider, [expandable, open, shutting], summary_md)
+}
+
+#[inline(never)]
+fn press_ops(s: &mut dyn ops::CompactionOps, tx: &mut Tx, id: &str) {
+    let row = Piece::Quiet.key(id);
+    s.press_fold(tx, &row, &row, &format!("{row}/bar"), 0.0);
 }
 
 /// Opens or shuts quiet compaction `id`'s summary immediately without layout or growth motion.
@@ -429,9 +478,9 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
 /// no anchor of its own): opening at the timeline's end keeps the end and the divider rides up,
 /// scrolled up the summary pushes what's below it down; shutting holds the divider where it was
 /// pressed, stuck to the top or not.
+#[inline]
 pub fn press<S: TimelineHost>(s: &mut S, tx: &mut Tx, id: &str) {
-    let row = Piece::Quiet.key(id);
-    crate::disclosure::press_fold(s, tx, &row, &row, &format!("{row}/bar"), 0.0);
+    press_ops(s, tx, id);
 }
 
 /// A divider's hairline that brightens when the compaction ends, with a light that gathers

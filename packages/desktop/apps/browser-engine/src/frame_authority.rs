@@ -882,7 +882,7 @@ impl EngineCdpLedger {
             let ext_worker = ext_owned_ty
                 && crate::extensions::manifest::extension_id_from_target_url(url)
                     .is_some_and(|id| self.registered_ext_ids.lock().unwrap().contains(id));
-            let detach = self.msg("Target.detachFromTarget", json!({ "sessionId": child }), None, None);
+            let detach = self.msg("Target.detachFromTarget", json!({ "sessionId": child }), parent, None);
             if ext_worker
                 && ty == "worker"
                 && let Some(frame_session) = parent
@@ -1081,7 +1081,7 @@ impl EngineCdpLedger {
                 for child in waiting {
                     let worker = Some(Internal::Resume { session: child.clone(), worker: true });
                     out.push(self.msg("Runtime.runIfWaitingForDebugger", json!({}), Some(&child), worker));
-                    out.push(self.msg("Target.detachFromTarget", json!({ "sessionId": child }), None, None));
+                    out.push(self.msg("Target.detachFromTarget", json!({ "sessionId": child }), Some(&session), None));
                 }
                 Some(out)
             }
@@ -1162,7 +1162,15 @@ fn auto_attach(on: bool) -> Value {
         "autoAttach": on,
         "waitForDebuggerOnStart": on,
         "flatten": true,
-        "filter": [{ "type": "iframe", "exclude": false }, { "type": "worker", "exclude": false }, { "exclude": true }],
+        // Include `worklet` alongside `worker` because Chromium's renderer-side auto-attacher
+        // pauses newly spawned worklets (e.g. `AudioWorklet`) under `waitForDebuggerOnStart`
+        // before evaluating the browser-side `filter`; `on_attached` resumes and detaches them.
+        "filter": [
+            { "type": "iframe", "exclude": false },
+            { "type": "worker", "exclude": false },
+            { "type": "worklet", "exclude": false },
+            { "exclude": true },
+        ],
     })
 }
 

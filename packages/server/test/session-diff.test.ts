@@ -29,7 +29,7 @@ it.live("serves turn diffs by user message with range validation", () =>
           active: Effect.succeed(new Set()),
           isActive: () => Effect.succeed(false),
           resume: () => Effect.void,
-          wake: (sessionID) =>
+          poke: (sessionID) =>
             Effect.gen(function* () {
               yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: ids.user })
               yield* bus.publish(SessionEvent.Step.Started, {
@@ -47,6 +47,7 @@ it.live("serves turn diffs by user message with range validation", () =>
                 tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
               })
             }),
+          wake: () => Effect.void,
           interrupt: () => Effect.succeed(false),
           awaitIdle: () => Effect.void,
         })

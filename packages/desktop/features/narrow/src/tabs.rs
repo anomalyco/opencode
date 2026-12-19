@@ -1,6 +1,6 @@
 //! The narrow titlebar's tabs (`titlebar.tsx:581-706`, `titlebar.css:32-107`): one trigger in
 //! place of Home, Search and the tab strip, showing the open tab's avatar, title and the tab
-//! count, which opens a drawer of every tab, New session, Home, Settings and Help.
+//! count, which opens a drawer of every tab, New session, Home, Search, Settings and Help.
 
 use opencode_i18n::t;
 use rune::{El, Icon, PointerPress, TextStyle, Tx, col, el, icon, row, text};
@@ -10,6 +10,13 @@ static SESSIONS_STACK: Icon = Icon {
     name: "sessions-stack",
     view: 16.0,
     body: r#"<path d="M3.5 3.5H12.5M1.5 5.5V12.5H14.5V5.5H12.5H3.5H1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Matches `apps/desktop/src/shell/view/tab_strip.rs::DRAFT_PENCIL` (`DraftTabItem`).
+static DRAFT_PENCIL: Icon = Icon {
+    name: "draft-pencil",
+    view: 16.0,
+    body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
 };
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
@@ -39,10 +46,15 @@ fn press_new_session(host: &mut dyn NarrowHost, tx: &mut Tx) {
 }
 
 fn press_home(host: &mut dyn NarrowHost, tx: &mut Tx) {
-    if !host.is_home_route() {
-        host.toggle_home(tx);
+    if !host.home_shown() {
+        host.open_home(tx);
     }
     crate::tabs_drawer(host, TabsEvent::Close, tx);
+}
+
+fn press_search(host: &mut dyn NarrowHost, tx: &mut Tx) {
+    crate::tabs_drawer(host, TabsEvent::Close, tx);
+    host.open_session_search(tx);
 }
 
 fn press_settings(host: &mut dyn NarrowHost, tx: &mut Tx) {
@@ -83,7 +95,8 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         (Some(t), None) => s.tab_avatar(p, &t.uid),
     };
     let title = match &tab {
-        None => t!("home.title").to_owned(),
+        None if s.home_shown() => t!("home.title").to_owned(),
+        None => t!("command.session.new").to_owned(),
         Some(t) => t.title.clone(),
     };
     let busy = tab.as_ref().is_some_and(|t| !t.is_draft && t.status == Some(NarrowTabStatus::Busy));
@@ -115,14 +128,47 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     b
 }
 
+const DRAWER_MT: f32 = 8.0;
+const DRAWER_GAP: f32 = 8.0;
+const FOOT_PT: f32 = 8.0;
+const FOOT_GAP: f32 = 4.0;
+const ROW_H_TOUCH: f32 = 44.0;
+const ROW_H_POINTER: f32 = 28.0;
+/// Minimum tab-list height (two 44 pt rows plus one 2 pt gap) required before keeping the
+/// footer pinned; shorter viewports scroll tabs and footer together in a single viewport.
+const MIN_TABS_H: f32 = 44.0 * 2.0 + 2.0;
+
+fn button_height() -> f32 {
+    if opencode_ui::style::touch_controls() { ROW_H_TOUCH } else { ROW_H_POINTER }
+}
+
 /// The drawer's contents (`mobile-tabs-drawer`): 8 below the handle, its sections 8 apart.
 pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
-    let home = s.is_home_route();
+    let h = s.narrow_state().height();
+    drawer_for_height(s, p, if h > 0.0 { h } else { 800.0 / s.zoom().max(0.5) })
+}
+
+pub(crate) fn drawer_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, win_h: f32) -> El {
+    let home = s.home_shown();
     let current = s.current_tab_uid();
-    let tabs = s
-        .narrow_tabs()
-        .iter()
-        .fold(col().key("narrow-tabs-list").w_full().gap(2.0), |list, t| list.child(tab_row(s, p, t, current.as_deref())));
+    let all_tabs = s.narrow_tabs();
+    let pinned_count = all_tabs.iter().take_while(|t| t.pinned).count();
+    let has_unpinned = pinned_count < all_tabs.len();
+    let hairline = s.chrome().hairline;
+    let mut tabs = col().key("narrow-tabs-list").w_full().gap(2.0);
+    for (i, t) in all_tabs.iter().enumerate() {
+        if i == pinned_count && pinned_count > 0 && has_unpinned {
+            tabs = tabs.child(
+                el().key("narrow-tabs-pinned-rule")
+                    .w_full()
+                    .h(hairline)
+                    .my(4.0)
+                    .fill(p.border_muted)
+                    .a11y_hidden(),
+            );
+        }
+        tabs = tabs.child(tab_row(s, p, t, current.as_deref()));
+    }
     let new = button("narrow-tabs-new", None, &ic::PLUS, 16.0, t!("command.session.new"), p.text, p.icon)
         .focus_inset(p)
         .hover(p.layer2)
@@ -138,10 +184,16 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     )
     .w_full()
     .focus_inset(p)
+    .hover(if home { rune::Color::TRANSPARENT } else { p.layer2 })
     .on_press(|s: &mut H, tx: &mut Tx| press_home(s, tx));
     if home {
         home_row = home_row.fill(p.layer2);
     }
+    let search = button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, t!("command.session.search"), p.faint, p.icon_faint)
+        .w_full()
+        .focus_inset(p)
+        .hover(p.layer2)
+        .on_press(|s: &mut H, tx: &mut Tx| press_search(s, tx));
     let settings = button("narrow-tabs-settings", None, &ic::SETTINGS_GEAR, 14.0, t!("sidebar.settings"), p.faint, p.icon_faint)
         .grow(1.0)
         .shrink()
@@ -153,32 +205,48 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.layer2)
         .on_press(|s: &mut H, tx: &mut Tx| press_help(s, tx));
-    let hairline = s.chrome().hairline;
-    col()
+    let foot = col()
+        .key("narrow-tabs-foot")
+        .w_full()
+        .gap(FOOT_GAP)
+        .pt(FOOT_PT)
+        .child(el().key("rule").pin(Some(0.0), Some(0.0), Some(0.0), None).h(hairline).fill(p.border_muted))
+        .child(home_row)
+        .child(search)
+        .child(row().key("narrow-tabs-utility").w_full().gap(FOOT_GAP).center_y().child(settings).child(help));
+    let fixed_h = DRAWER_MT + 2.0 * DRAWER_GAP + FOOT_PT + 2.0 * FOOT_GAP + 4.0 * button_height();
+    let sticky_foot = opencode_ui::sheet::content_max_h(win_h) >= fixed_h + MIN_TABS_H;
+    let drawer = col()
         .key("narrow-tabs-drawer")
         .w_full()
-        .mt(8.0)
-        .gap(8.0)
-        .min_h(0.0)
-        // The drawer's vertical tab strip: no bar, as Desktop hides it (`no-scrollbar`, `tab-strip.tsx:629`).
-        .child(opencode_ui::scroller::scroller("narrow-tabs-scroll").hidden(col().w_full().shrink().min_h(0.0), tabs))
-        .child(new.w_full())
-        .child(
-            col()
-                .key("narrow-tabs-foot")
-                .w_full()
-                .gap(4.0)
-                .pt(8.0)
-                .child(el().key("rule").pin(Some(0.0), Some(0.0), Some(0.0), None).h(hairline).fill(p.border_muted))
-                .child(home_row)
-                .child(row().key("narrow-tabs-utility").w_full().gap(4.0).center_y().child(settings).child(help)),
-        )
+        .mt(DRAWER_MT)
+        .gap(DRAWER_GAP)
+        .shrink()
+        .min_h(0.0);
+    if sticky_foot {
+        drawer
+            // The drawer's vertical tab strip: no bar, as Desktop hides it (`no-scrollbar`, `tab-strip.tsx:629`).
+            .child(opencode_ui::scroller::scroller("narrow-tabs-scroll").hidden(col().w_full().shrink().min_h(0.0), tabs))
+            .child(new.w_full())
+            .child(foot)
+    } else {
+        // On short viewports (such as phone landscape), scroll tabs and footer together in one
+        // viewport so the tab list never collapses to zero or pushes footer actions past `max_h`.
+        let body = col()
+            .key("narrow-tabs-body")
+            .w_full()
+            .gap(DRAWER_GAP)
+            .child(tabs)
+            .child(new.w_full())
+            .child(foot);
+        drawer.child(opencode_ui::scroller::scroller("narrow-tabs-scroll").hidden(col().w_full().shrink().min_h(0.0), body))
+    }
 }
 
 /// A drawer button: 28 tall (44 tall under `touch_controls()`, matching `tab_row`),
 /// `px-2 gap-2`, 6 pt corners, `glyph` at `size` and `label`.
 fn button(key: &str, washed: Option<rune::Color>, glyph: &'static rune::Icon, size: f32, label: &str, ink: rune::Color, glyph_ink: rune::Color) -> El {
-    let h = if opencode_ui::style::touch_controls() { 44.0 } else { 28.0 };
+    let h = button_height();
     row()
         .key(key.to_owned())
         .role("button")
@@ -205,6 +273,22 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
     // Mixed servers' tabs, in strip order, with no server badge (`TitlebarTabStrip`).
     let title = t.title.clone();
     let status = t.status.filter(|_| !active);
+    // Trust host's Settings-aware `has_draft` so an open session covered by Settings still shows its pencil.
+    let show_draft = t.has_draft;
+    let pin_glyph = t.pinned.then(|| s.pin_icon()).flatten();
+    let mut badge_end = 44.0_f32;
+    if status.is_some() {
+        badge_end += 20.0;
+    }
+    let draft_end = badge_end;
+    if show_draft {
+        badge_end += 22.0;
+    }
+    let pin_end = badge_end;
+    if pin_glyph.is_some() {
+        badge_end += 20.0;
+    }
+    let title_mr = 32.0 + (badge_end - 44.0);
     let (select, close, middle, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone());
     let mut r = row()
         .key(format!("narrow-tab-{uid}"))
@@ -232,8 +316,30 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .mr(if status.is_some() { 58.0 - 6.0 } else { 38.0 - 6.0 }),
+                .mr(title_mr),
         )
+        .children(pin_glyph.map(|pin| {
+            row()
+                .key("pin-badge")
+                .size(16.0, 16.0)
+                .center()
+                .pin(None, Some(14.0), Some(pin_end), None)
+                .child(
+                    icon(pin, 12.0)
+                        .key("pinned-icon")
+                        .color(p.icon_faint)
+                        .help(t!("sidebar.recent.pinned")),
+                )
+                .a11y_hidden()
+        }))
+        .children(show_draft.then(|| {
+            row()
+                .key("draft-badge")
+                .size(16.0, 16.0)
+                .center()
+                .pin(None, Some(14.0), Some(draft_end), None)
+                .child(icon(&DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_faint).help(t!("rune.sidebar.unsentDraft")))
+        }))
         .children(status.map(|st| status_mark(p, st).pin(None, Some(12.0), Some(44.0), None)))
         .child(
             row()
@@ -248,6 +354,18 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
                 .on_press(move |s: &mut H, tx: &mut Tx| close_tab(s, &close, tx))
                 .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_faint)),
         );
+    match (t.pinned, show_draft) {
+        (true, true) => {
+            r = r.description(format!(
+                "{}, {}",
+                t!("sidebar.recent.pinned"),
+                t!("rune.sidebar.unsentDraft")
+            ));
+        }
+        (true, false) => r = r.description_static(t!("sidebar.recent.pinned")),
+        (false, true) => r = r.description_static(t!("rune.sidebar.unsentDraft")),
+        (false, false) => {}
+    }
     if active {
         r = r.fill(p.bg_deep);
     }

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::machine::Effects;
+use rustc_hash::FxHashMap;
 
 use super::{Disclosure, Effect, Event};
 
@@ -33,8 +34,8 @@ impl Owner {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionScope {
-    owners: HashMap<String, Owner>,
-    session_revs: HashMap<String, u64>,
+    owners: FxHashMap<String, Owner>,
+    session_revs: FxHashMap<String, u64>,
     global_rev: u64,
     all_rev: u64,
 }
@@ -135,7 +136,7 @@ impl SessionScope {
     fn has_evicted_timed(&self, keep: &dyn Fn(&str) -> bool, map: &HashMap<String, Disclosure>) -> bool {
         map.iter().any(|(k, d)| match d {
             Disclosure::OpeningTail { session, .. } | Disclosure::SettlingTail { session, .. } => !keep(session),
-            Disclosure::Shutting { .. } => matches!(self.owners.get(k), Some(Owner::Single(s)) if !keep(s)),
+            Disclosure::Opening { .. } | Disclosure::Shutting { .. } => matches!(self.owners.get(k), Some(Owner::Single(s)) if !keep(s)),
             Disclosure::Open | Disclosure::Shut => false,
         })
     }
@@ -172,6 +173,13 @@ impl SessionScope {
                 if !matches!(owners.get(k), Some(Owner::Single(s)) if !keep(s)) {
                     shared_changed = true;
                 }
+                *d = Disclosure::Open;
+                true
+            }
+            Disclosure::Opening { .. }
+                if matches!(owners.get(k), Some(Owner::Single(s)) if !keep(s)) =>
+            {
+                settled = true;
                 *d = Disclosure::Open;
                 true
             }
@@ -346,6 +354,25 @@ pub(super) fn step_map(
             timers.on_replace(prev.as_ref().and_then(Disclosure::due), None);
             fx
         }
+        Event::OpenFold { until } => {
+            let prev = map.insert(key.to_owned(), Disclosure::Opening { until });
+            let from_closed = matches!(prev, None | Some(Disclosure::Shut));
+            let mut fx = clear_replaced(prev.clone(), scope, owner, key, from_closed);
+            scope.note_key(owner, key, false);
+            timers.on_replace(prev.as_ref().and_then(Disclosure::due), Some(until));
+            fx.push(Effect::WakeAt(until));
+            fx
+        }
+        Event::SettleOpen => {
+            if let Some(entry) = map.get_mut(key)
+                && let Disclosure::Opening { until } = *entry
+            {
+                *entry = Disclosure::Open;
+                scope.note_key(owner, key, false);
+                timers.on_replace(Some(until), None);
+            }
+            Effects::none()
+        }
         Event::OpenTail { session, until, skip, end } => {
             let sid: Arc<str> = Arc::from(session);
             scope.note_key(owner.or(Some(session)), key, false);
@@ -394,6 +421,11 @@ pub(super) fn step_map(
             let mut next_due: Option<f64> = None;
             map.retain(|k, d| {
                 let keep = match d {
+                    Disclosure::Opening { until } if *until <= now + 1e-9 => {
+                        *d = Disclosure::Open;
+                        changed.push((k.clone(), false));
+                        true
+                    }
                     Disclosure::OpeningTail { session, until, skip, end } if *until <= now + 1e-9 => {
                         let (session, rise, skip, end) = (Arc::clone(session), until.to_bits(), *skip, *end);
                         changed.push((k.clone(), false));

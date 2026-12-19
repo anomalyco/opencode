@@ -182,7 +182,7 @@ fn prepare_unix_tmpdir_for_spawn(profile: &Path) -> Option<PathBuf> {
 /// Collision-resistant 64-bit (16 lowercase hex chars) hash of the canonical profile path.
 #[cfg(unix)]
 fn unix_profile_tag(profile: &Path) -> String {
-    use sha2::{Digest as _, Sha256};
+    use rune_sha::Sha256;
     use std::os::unix::ffi::OsStrExt as _;
     let canonical = canonical_profile_path(profile);
     let digest = Sha256::digest(canonical.as_os_str().as_bytes());
@@ -608,13 +608,13 @@ fn exit_fault(mut child: Child, mut group: os_proc::ChildGroup, engine: &Install
     }
     let code = status.and_then(|s| s.code()).map(|c| c as u32);
     if let Some(code) = code {
-        eprintln!("browser engine: ended while starting with exit code {code:#010x}");
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended while starting with exit code {code:#010x}\n")).ok();
     }
     #[cfg(target_os = "macos")]
     if code.is_none() {
         let sig = status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)).unwrap_or(0);
         if sig != 0 {
-            eprintln!("browser engine: ended while starting with signal {sig}");
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended while starting with signal {sig}\n")).ok();
         }
         if sig == libc::SIGKILL && macos_bundle_damaged(engine) {
             return Fault::Damaged(sig as u32);

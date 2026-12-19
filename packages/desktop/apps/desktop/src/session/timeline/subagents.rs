@@ -6,7 +6,8 @@ use std::collections::HashSet;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{Prompt, Write};
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::model::{JobInfo, JobTracker, SessionInfo, Transcript};
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_knobs::Knobs;
 
@@ -15,6 +16,8 @@ use crate::keymap::Bind;
 use crate::{App, Source};
 
 pub(crate) static SHELLS: Slot<Shells> = Slot::new();
+/// List views subscribe here instead of following shell output and job progress.
+pub(crate) static WORKING_JOBS: Slot<u64> = Slot::new();
 /// Whole-second elapsed-time clock for the open activity panel, isolated from [`SHELLS`] so
 /// 1-second ticks dirty only the open activity overlay, never the timeline or capsule (`ours.md` §3.2).
 pub(crate) static ACTIVITY_CLOCK: Slot<Option<i64>> = Slot::new();
@@ -172,6 +175,20 @@ impl SubagentsHost for App {
         self.kernel.slots.get_mut(&SHELLS)
     }
 
+    fn working_jobs_changed(&mut self) {
+        self.bump_working_jobs();
+        // Info replies continue up the parent chain, just as for /session/active.
+        let mut missing: Vec<_> = self.running_jobs_untracked()
+            .filter(|job| job.is_working_background() && !job.session_id.is_empty())
+            .filter_map(|job| self.missing_ancestor(&job.session_id))
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        for id in missing {
+            self.fetch_info(&id);
+        }
+    }
+
     fn host_cache_id(&self) -> (u64, u64, u64) {
         (
             self.kernel.slots.cell_id(&SHELLS),
@@ -247,7 +264,7 @@ impl SubagentsHost for App {
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
         let provider = self.composer_ext.pickers.provider_label(m);
-        let provider_icon = session_view::pickers::mark::icon_for(&m.provider, None, Some(&m.id));
+        let provider_icon = opencode_pickers::mark::icon_for(&m.provider, None, Some(&m.id));
         let name = self.composer_ext.pickers.model_name(m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
         Some(SubagentModel { provider, provider_icon, name, variant })
@@ -312,23 +329,26 @@ impl SubagentsHost for App {
         self.open(id, tx);
     }
 
-    fn on_activity_toggled(&mut self, _open: bool) {
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+    fn on_activity_open_changed(&mut self, open: bool) {
+        crate::pill_menu::set(self, crate::pill_menu::PillMenu::Activity, open);
     }
 
     fn spawn_shell_request(&mut self, job: SubagentJob) {
         match job {
             SubagentJob::Server { request, sync_if_headless } => {
+                #[cfg(not(target_arch = "wasm32"))]
                 if sync_if_headless && crate::headless() && !crate::harness_writes() {
                     if let Source::Live { server, .. } = &*self.source {
                         let srv = server.clone();
-                        let reply = execute_request(&srv, request);
+                        let reply = opencode_kit::async_task::block_on_fast(execute_request(&srv, request));
                         apply_reply(self, reply);
                     }
                     return;
                 }
-                self.job(move |srv| {
-                    let reply = execute_request(srv, request);
+                #[cfg(target_arch = "wasm32")]
+                let _ = sync_if_headless;
+                self.job_async(move |srv| async move {
+                    let reply = execute_request(&srv, request).await;
                     Box::new(move |s: &mut App, _tx: &mut Tx| apply_reply(s, reply)) as Apply
                 });
             }
@@ -337,7 +357,8 @@ impl SubagentsHost for App {
 
     fn reconcile_subagent_stop(&mut self) {
         crate::reconnect::request_active(self, false);
-        if let crate::Route::Session { id, .. } = (*self.route).clone()
+        if let crate::Route::Session { id, server } = (*self.route).clone()
+            && crate::servers::runtime::same_peer_key(&server, crate::servers::runtime::active(self))
             && !self.queue.starts.has(&id)
         {
             jobs::list(self, &id);
@@ -346,6 +367,26 @@ impl SubagentsHost for App {
 
     fn server_scope(&self) -> &str {
         if self.live() { crate::servers::runtime::active(self).as_str() } else { "" }
+    }
+
+    fn same_server_scope(&self, a: &str, b: &str) -> bool {
+        if a.is_empty() || b.is_empty() {
+            return a.is_empty() && b.is_empty();
+        }
+        a == b
+            || crate::servers::runtime::same_peer_key(
+                &opencode_kit::servers::ServerKey::new(a),
+                &opencode_kit::servers::ServerKey::new(b),
+            )
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        match &*self.route {
+            crate::Route::Session { server, .. } => {
+                crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self))
+            }
+            _ => true,
+        }
     }
 
     fn activity_clock_sec(&self) -> i64 {
@@ -362,10 +403,47 @@ impl SubagentsHost for App {
 }
 
 impl App {
+    fn bump_working_jobs(&mut self) {
+        let version = self.kernel.slots.get_mut(&WORKING_JOBS);
+        *version = version.wrapping_add(1);
+    }
+
+    /// A replaced server half drops its reply channel. Drop its hydration state too.
+    pub(crate) fn forget_server_jobs(&mut self, key: &ServerKey) {
+        if self.kernel.slots.try_untracked(&SHELLS).is_none_or(|s| !s.jobs.contains_key(key.as_str())) {
+            return;
+        }
+        if let Some(tracker) = self.kernel.slots.get_mut(&SHELLS).jobs.remove(key.as_str())
+            && tracker.running().any(|job| job.is_working_background())
+        {
+            self.bump_working_jobs();
+        }
+    }
+
+    fn job_tracker_on(&self, server: &ServerKey) -> Option<&JobTracker> {
+        let scope = if matches!(rune::Tracked::untracked(&self.source), Source::Fixture)
+            && server == self.checkout.active_untracked()
+        {
+            ""
+        } else {
+            server.as_str()
+        };
+        self.kernel.slots.untracked(&SHELLS).jobs.get(scope)
+    }
+
+    pub(crate) fn working_jobs_version(&self, server: &ServerKey) -> u64 {
+        self.job_tracker_on(server).map_or(0, JobTracker::working_version)
+    }
+
+    pub(crate) fn working_jobs_on(&self, server: &ServerKey) -> impl Iterator<Item = &JobInfo> {
+        self.job_tracker_on(server).into_iter().flat_map(JobTracker::running)
+            .filter(|job| job.is_working_background())
+    }
+
     /// Timeline memos stamp only the jobs referenced by the displayed session.
-    pub(crate) fn running_jobs_untracked(&self) -> impl Iterator<Item = &opencode_kit::model::JobInfo> {
-        self.kernel.slots.untracked(&SHELLS).jobs.get(SubagentsHost::server_scope(self))
-            .into_iter().flat_map(opencode_kit::model::JobTracker::running)
+    pub(crate) fn running_jobs_untracked(&self) -> impl Iterator<Item = &JobInfo> {
+        self.job_tracker_on(self.checkout.active_untracked())
+            .into_iter().flat_map(JobTracker::running)
     }
 
     /// Whether `id` is `ancestor` or a session below it.
@@ -445,6 +523,7 @@ impl Feature<App> for SubagentsFeature {
             .after("escape.tool_step"),
         );
         builder.register_slot(&SHELLS);
+        builder.register_slot(&WORKING_JOBS);
         builder.register_slot(&ACTIVITY_CLOCK);
         builder.register_slot(&SUBAGENT_FAILURES);
         builder.register_slot(&POLL_STAMP);
@@ -452,11 +531,13 @@ impl Feature<App> for SubagentsFeature {
             opencode_kernel::OverlayRegistration::<App>::new("overlay.subagents")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    if let crate::Route::Session { id, .. } = &*s.route
+                    if let crate::Route::Session { id, server } = &*s.route
+                        && crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
                         && let Some(panel) = panel(s, p, id)
                     {
                         let dismiss = rune::el()
                             .key("activity-dismiss")
+                            .a11y_hidden()
                             .absolute(0.0, 0.0)
                             .w_full()
                             .h_full()
@@ -497,9 +578,14 @@ impl Feature<App> for SubagentsFeature {
                 s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(cur));
                 return false;
             }
-            let changed = shells::poll(s, tx);
+            let was_open = s.kernel.slots.untracked(&SHELLS).activity.is_open();
+            let outcome = shells::poll(s, tx);
             let active = match &*s.route {
-                crate::Route::Session { id, .. } => Some(id.as_str()),
+                crate::Route::Session { id, server }
+                    if crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) =>
+                {
+                    Some(id.as_str())
+                }
                 _ => None,
             };
             let same_route = prev.is_some_and(|p| {
@@ -515,7 +601,17 @@ impl Feature<App> for SubagentsFeature {
             let after_quick = quick_stamp(s);
             let after = resolve_poll_stamp(s, after_quick, Some(cur));
             s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(after));
-            changed
+            match outcome {
+                shells::PollChange::None => false,
+                shells::PollChange::CapsuleOnly
+                    if !was_open
+                        && !s.kernel.slots.untracked(&SHELLS).activity.is_open()
+                        && crate::view::invalidate_session_jump_controls(s, tx) =>
+                {
+                    false
+                }
+                shells::PollChange::CapsuleOnly | shells::PollChange::Full => true,
+            }
         });
     }
 }

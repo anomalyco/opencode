@@ -385,6 +385,17 @@ pub struct PreparedDiffDoc {
 }
 
 impl PreparedDiffDoc {
+    /// Returns the prepared file diffs in order without cloning.
+    pub fn files(&self) -> &[rune_kit::diff::FileDiff] {
+        self.prepared.files()
+    }
+
+    /// Returns the retained `Side::New` full-file source text for `file` (attached or deferred)
+    /// without promoting or evicting any other cached entry.
+    pub fn source_text(&self, file: usize) -> Option<&Arc<str>> {
+        self.syntax.source_text(file)
+    }
+
     /// Whether `self` carries the same diff files, attached full texts, and view modes as
     /// `current`, so an unchanged live refresh can skip swapping state and bumping `stamp`.
     pub fn matches_state(

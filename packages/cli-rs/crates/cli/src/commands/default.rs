@@ -93,6 +93,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         version: crate::help::VERSION.to_owned(),
         prompt: args.prompt.clone(),
         new_session_id: session.as_ref().and_then(|(id, found)| (!found).then(|| id.clone())),
+        session: session.as_ref().and_then(|(id, found)| found.then(|| id.clone())),
         local,
         standalone: context.server.standalone,
         cwd: directory.to_str().map(str::to_owned),
@@ -102,6 +103,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         environment: local.then(opencode_store::environment::session_environment),
         no_plugins: args.no_plugins,
         flags: std::env::var("OPENCODE_FLAGS").ok(),
+        skip_initial_loading: std::env::var_os("OPENCODE_FAST_BOOT").is_some_and(|value| !value.is_empty()),
         storage_key: context
             .server
             .server
@@ -119,7 +121,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
             config,
             roots: Some(Roots { paths, storage_channel: channels.storage }),
             route,
-            // With `--session` too, TS opens that session, then the continued one replaces it.
+            // The TUI skips it when `--session` names a session, known or new.
             continue_: args.continue_,
             events: true,
             builtins: vec![opencode_mermaid::plugin().into(), opencode_latex::plugin().into()],

@@ -53,10 +53,17 @@ impl Transcript {
         sid: &str,
         mid: &str,
         id: &str,
-        meta_raw: &str,
+        meta_raw: Option<&str>,
         prepared: &mut Option<Arc<PreparedToolProgress>>,
     ) -> Option<usize> {
-        if sid != self.session.as_str() || !meta_raw.trim_start().starts_with('{') {
+        if sid != self.session.as_str() {
+            return None;
+        }
+        let has_obj = match meta_raw {
+            Some(raw) => raw.trim_start().starts_with('{'),
+            None => prepared.is_some(),
+        };
+        if !has_obj {
             return None;
         }
         let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
@@ -66,11 +73,17 @@ impl Transcript {
                     && &*tool.id == id
                     && tool.status == ToolStatus::Running
                 {
-                    match prepared.take() {
-                        Some(p) => tool.payload.apply_prepared_progress(&tool.name, p, meta_raw),
-                        None => tool.payload.replace_metadata_raw(&tool.name, meta_raw),
+                    match (prepared.take(), meta_raw) {
+                        (Some(p), raw) => {
+                            tool.payload.apply_prepared_progress(&tool.name, p, raw);
+                            return true;
+                        }
+                        (None, Some(raw)) => {
+                            tool.payload.replace_metadata_raw(&tool.name, raw);
+                            return true;
+                        }
+                        (None, None) => {}
                     }
-                    return true;
                 }
                 false
             });

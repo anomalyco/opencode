@@ -187,7 +187,7 @@ impl TextAppendTracker {
                     let end = messages.iter().rposition(|m| matches!(m, Message::Assistant(_) | Message::User { .. }))
                         .map_or(0, |i| i + 1);
                     let run = messages[..end].iter().rev().take_while(|m| !matches!(m, Message::User { .. })
-                        && !matches!(m, Message::Notice(n) if n.kind == super::super::NoticeKind::Idle));
+                        && !matches!(m, Message::Notice(n) if matches!(n.kind, super::super::NoticeKind::Idle(_))));
                     b.entries.retain(|slot| run.clone().any(|m| matches!(m, Message::Assistant(a)
                         if a.id == slot.msg_id.as_ref()
                             && matches!(a.parts.get(slot.part_idx as usize), Some(Part::Text { text }) if !text.is_blank()))));

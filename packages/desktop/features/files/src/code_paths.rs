@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use rune::Tx;
 
-use super::links::{Link, classify, link_directory, open_link};
+use super::links::{
+    Link, classify, is_workspace_root, link_directory, open_link, open_workspace_directory,
+    reveal_outside_file,
+};
 use crate::{FilesHost, FilesJob, ResolvedCodeLink};
 
 /// What is known about one path (`LinkExistsEntry`, without its expiry: a document's checks go
@@ -53,9 +56,12 @@ impl CodePaths {
     }
 }
 
-/// How long an answer about a reply's path stands (`link-exists-machine.ts`): a yes 60 s, a no 5 s.
+/// How long a positive, confirmed-missing, missing-location, or transient-failed reply path
+/// answer stands. Negative entries clear early on file creation and stream reconnect (`watch.rs`).
 const FOUND_FOR: Duration = Duration::from_secs(60);
-const MISSING_FOR: Duration = Duration::from_secs(5);
+const MISSING_FOR: Duration = Duration::from_secs(120);
+const FAILED_FOR: Duration = Duration::from_secs(5);
+const MISSING_LOCATION_FOR: Duration = Duration::from_secs(300);
 
 /// What a finished reply's inline-code path resolved to on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,8 +83,7 @@ mod shadow;
 mod syntax;
 pub use media::{MediaProbe, reply_media_found};
 pub(crate) use replies::Replies;
-pub(crate) use resolve::{execute_check_code_path, execute_resolve_code_link};
-use resolve::resolve_reply_path;
+pub(crate) use resolve::{absolute_path_is_dir, execute_check_code_path, execute_resolve_code_link};
 use shadow::{outside_paths_in, shadowed_by_outside};
 pub use syntax::{path_line_suffix, reads_as_path};
 use syntax::{file_link, is_absolute_link, strip_parent_prefix};
@@ -128,7 +133,7 @@ pub fn check_code_paths(host: &mut dyn FilesHost, sid: &str, path: &str) {
     let dir = link_directory(host, sid);
     let base = opencode_kit::path::parent(path).to_owned();
     let home = host.home_directory().into_owned();
-    let live = host.is_live();
+    let server_base = host.live_server().map(|s| s.base.clone()).filter(|b| !b.is_empty());
     let mut jobs = Vec::new();
     {
         let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
@@ -143,14 +148,15 @@ pub fn check_code_paths(host: &mut dyn FilesHost, sid: &str, path: &str) {
                 checks.checks.insert(code, PathCheck::Settled { exists: false });
                 continue;
             };
-            if !live {
+            let Some(ref server_base) = server_base else {
                 checks.checks.insert(code, PathCheck::Settled { exists: known_exists });
                 checks.rev += 1;
                 continue;
-            }
+            };
             checks.checks.insert(code.clone(), PathCheck::Checking);
             jobs.push(FilesJob::CheckCodePath {
                 session_id: sid.to_owned(),
+                server_base: server_base.clone(),
                 doc_path: path.to_owned(),
                 code,
                 directory: dir.clone(),
@@ -163,23 +169,35 @@ pub fn check_code_paths(host: &mut dyn FilesHost, sid: &str, path: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_code_path_checked(
     host: &mut dyn FilesHost,
     sid: &str,
+    server_base: &str,
+    directory: &str,
     doc: &str,
     code: String,
     exists: bool,
     tx: &mut Tx,
 ) {
-    let Some(checks) = host
+    if server_base.is_empty()
+        || !crate::watch::matches_live_server(host, server_base)
+        || !host.files_untracked().sessions.get(sid).is_some_and(|ws| {
+            ws.matches_live_dir(server_base, directory)
+                && ws
+                    .code_paths
+                    .get(doc)
+                    .is_some_and(|c| c.checks.get(&code) == Some(&PathCheck::Checking))
+        })
+    {
+        return;
+    }
+    if let Some(checks) = host
         .files_mut()
         .sessions
         .get_mut(sid)
         .and_then(|ws| ws.code_paths.get_mut(doc))
-    else {
-        return;
-    };
-    if checks.checks.get(&code) == Some(&PathCheck::Checking) {
+    {
         checks.checks.insert(code, PathCheck::Settled { exists });
         checks.rev += 1;
         tx.instant();
@@ -213,9 +231,8 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let waker = host.waker();
-    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), || {
-        let (server, dir, home) = (server.clone(), dir.clone(), home.clone());
-        move |code: &str| resolve_reply_path(&server, &dir, &home, code)
+    let raw = host.files_untracked().replies.read(sid, codes, &server.base, || dir.clone(), &home, waker.as_ref(), |_| {
+        replies::Resolver::Reply { server: server.clone(), dir: dir.clone(), home: home.clone() }
     })?;
     let need_shadow_check = raw.iter().any(|(code, hit)| match hit {
         ReplyMatch::Substituted(_) | ReplyMatch::Picker => true,
@@ -282,7 +299,7 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
     if host.plugin_open_link(code, tx) {
         return;
     }
-    let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
+    let Some(sid) = host.checked_out_active_session_id().map(str::to_owned) else { return };
     let (path, lines) = file_link(code);
     let machine = crate::data::is_machine_file(path_line_suffix(code.trim()).0);
     if machine
@@ -294,9 +311,13 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
     {
         return open_link(host, &sid, None, code, tx);
     }
+    let Some(server_base) = host.live_server().map(|s| s.base.clone()).filter(|b| !b.is_empty()) else {
+        return;
+    };
     let dir = link_directory(host, &sid);
     host.spawn_job(FilesJob::ResolveCodeLink {
         session_id: sid,
+        server_base,
         directory: dir,
         path,
         code: code.to_owned(),
@@ -304,19 +325,33 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_code_link_resolved(
     host: &mut dyn FilesHost,
     sid: &str,
+    server_base: &str,
+    directory: &str,
     code: &str,
     lines: Option<(u32, u32)>,
     target: Option<ResolvedCodeLink>,
     tx: &mut Tx,
 ) {
-    if host.active_session_id() != Some(sid) {
+    if host.checked_out_active_session_id() != Some(sid)
+        || server_base.is_empty()
+        || !crate::watch::matches_live_server(host, server_base)
+        || !crate::path_index::DirKey::live(server_base, directory)
+            .matches_live(server_base, &link_directory(host, sid))
+        || host
+            .files_untracked()
+            .sessions
+            .get(sid)
+            .is_some_and(|ws| !ws.matches_live_dir(server_base, directory))
+    {
         return;
     }
     match target {
         Some(ResolvedCodeLink::Picker(query)) => open_file_picker(host, &query, tx),
+        Some(ResolvedCodeLink::Directory(dir_path)) => open_directory_link(host, sid, &dir_path, tx),
         Some(ResolvedCodeLink::File(file)) => {
             let href = match lines {
                 Some((a, b)) => format!("{file}:{a}-{b}"),
@@ -326,6 +361,23 @@ pub(crate) fn apply_code_link_resolved(
         }
         None => open_link(host, sid, None, code, tx),
     }
+}
+
+fn open_directory_link(host: &mut dyn FilesHost, sid: &str, dir_path: &str, tx: &mut Tx) {
+    if !is_absolute_link(dir_path) {
+        return open_workspace_directory(host, sid, dir_path, tx);
+    }
+    let dir = link_directory(host, sid);
+    let phys = host.session_physical_directory(sid);
+    for root in [Some(dir.as_str()), phys.as_deref()].into_iter().flatten() {
+        if !root.is_empty() && let Some(rel) = crate::data::relative_path(dir_path, root) {
+            return open_workspace_directory(host, sid, &rel, tx);
+        }
+    }
+    if is_workspace_root(dir_path, &dir, phys.as_deref()) {
+        return open_workspace_directory(host, sid, "", tx);
+    }
+    reveal_outside_file(host, dir_path);
 }
 
 /// The side region's Open file picker, its filter holding `query` (`renderer.tsx` `openPicker`).

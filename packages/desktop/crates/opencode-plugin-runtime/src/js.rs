@@ -125,13 +125,7 @@ pub fn install_async_tracker(ctx: &mut HostCtx<'_>, count: Arc<AtomicU32>) -> Js
     Ok(())
 }
 
-/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
-pub fn tracked_async_fn(
-    ctx: &mut HostCtx<'_>,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
-) -> JsResult<Val> {
-    let raw = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+fn finish_tracked_async(ctx: &mut HostCtx<'_>, raw: Val) -> JsResult<Val> {
     if !ctx.is_fn(raw) {
         return Err(JsError::runtime("failed to wrap async host function"));
     }
@@ -142,6 +136,23 @@ pub fn tracked_async_fn(
     call_fn_val(ctx, tracker.wrap.val(ctx), Val::UNDEFINED, &args)
 }
 
+fn attach_tracked_async(ctx: &mut HostCtx<'_>, obj: Val, name: &str, raw: Val) -> JsResult<()> {
+    let func = finish_tracked_async(ctx, raw)?;
+    ctx.obj_set_str(obj, name, func);
+    Ok(())
+}
+
+/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
+pub fn tracked_async_fn(
+    ctx: &mut HostCtx<'_>,
+    name: &str,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
+) -> JsResult<Val> {
+    let raw =
+        ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    finish_tracked_async(ctx, raw)
+}
+
 /// Attaches an async Promise-returning host method `name` directly onto JS object `obj`.
 pub fn async_method(
     ctx: &mut HostCtx<'_>,
@@ -149,9 +160,9 @@ pub fn async_method(
     name: &str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
 ) -> JsResult<()> {
-    let func = tracked_async_fn(ctx, name, f)?;
-    ctx.obj_set_str(obj, name, func);
-    Ok(())
+    let raw =
+        ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    attach_tracked_async(ctx, obj, name, raw)
 }
 
 /// Builds a plain JS object with `cap` pre-reserved property slots using [`Record`].
@@ -191,23 +202,45 @@ pub fn make_bytes(ctx: &mut HostCtx<'_>, bytes: &[u8]) -> Val {
 }
 
 #[inline(always)]
-pub fn arg_val(args: impl JsArgs, index: usize) -> Val {
-    args.arg(index)
+pub fn arg_val(args: DirectArgs<'_>, index: usize) -> Val {
+    args.get(index)
 }
 
 #[inline]
-pub(crate) fn opt_arg<T>(
-    args: impl JsArgs,
+fn opt_arg<T>(
+    args: DirectArgs<'_>,
     index: usize,
     parse: impl FnOnce(Val) -> JsResult<T>,
 ) -> JsResult<Option<T>> {
-    let v = args.arg(index);
+    let v = args.get(index);
     if v.is_nullish() { Ok(None) } else { parse(v).map(Some) }
 }
 
-#[inline]
-pub(crate) fn decode_val_as<T: DeserializeOwned>(ctx: &HostCtx<'_>, val: Val, label: &str) -> JsResult<T> {
-    Data::from_val(ctx, val).decode().map_err(|e| JsError::runtime(format!("{label}: {e}")))
+/// Decodes `data` through `&serde_json::Value` so callers share the borrowed-value deserializer
+/// family (used by `dormant::contribs_of`) instead of instantiating owned-`Value` visitors.
+pub fn decode_data<T: DeserializeOwned>(data: &Data) -> Result<T, serde_json::Error> {
+    let json = data.to_json();
+    T::deserialize(&json)
+}
+
+#[inline(never)]
+fn val_to_json(ctx: &HostCtx<'_>, val: Val) -> serde_json::Value {
+    Data::from_val(ctx, val).to_json()
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn decode_err(label: &str, err: serde_json::Error) -> JsError {
+    JsError::runtime(format!("{label}: {err}"))
+}
+
+pub(crate) fn decode_val_as<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    val: Val,
+    label: &str,
+) -> JsResult<T> {
+    let json = val_to_json(ctx, val);
+    T::deserialize(&json).map_err(|e| decode_err(label, e))
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
@@ -245,80 +278,93 @@ fn parse_bytes(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<Vec<u8>> {
     })
 }
 
-pub fn arg_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<String> {
-    parse_str(ctx, args.arg(index), index)
+pub fn arg_str(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<String> {
+    parse_str(ctx, args.get(index), index)
 }
 
-pub fn arg_opt_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<String>> {
+pub fn arg_opt_str(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+) -> JsResult<Option<String>> {
     opt_arg(args, index, |v| parse_str(ctx, v, index))
 }
 
-pub fn arg_f64(args: impl JsArgs, index: usize) -> JsResult<f64> {
-    parse_f64(args.arg(index), index)
+pub fn arg_f64(args: DirectArgs<'_>, index: usize) -> JsResult<f64> {
+    parse_f64(args.get(index), index)
 }
 
-pub fn arg_opt_f64(args: impl JsArgs, index: usize) -> JsResult<Option<f64>> {
+pub fn arg_opt_f64(args: DirectArgs<'_>, index: usize) -> JsResult<Option<f64>> {
     opt_arg(args, index, |v| parse_f64(v, index))
 }
 
-pub fn arg_i64(args: impl JsArgs, index: usize) -> JsResult<i64> {
-    parse_i64(args.arg(index), index)
+pub fn arg_i64(args: DirectArgs<'_>, index: usize) -> JsResult<i64> {
+    parse_i64(args.get(index), index)
 }
 
-pub fn arg_opt_i64(args: impl JsArgs, index: usize) -> JsResult<Option<i64>> {
+pub fn arg_opt_i64(args: DirectArgs<'_>, index: usize) -> JsResult<Option<i64>> {
     opt_arg(args, index, |v| parse_i64(v, index))
 }
 
-pub fn arg_u64(args: impl JsArgs, index: usize) -> JsResult<u64> {
-    parse_u64(args.arg(index), index)
+pub fn arg_u64(args: DirectArgs<'_>, index: usize) -> JsResult<u64> {
+    parse_u64(args.get(index), index)
 }
 
-pub fn arg_opt_u64(args: impl JsArgs, index: usize) -> JsResult<Option<u64>> {
+pub fn arg_opt_u64(args: DirectArgs<'_>, index: usize) -> JsResult<Option<u64>> {
     opt_arg(args, index, |v| parse_u64(v, index))
 }
 
-pub fn arg_bool(args: impl JsArgs, index: usize) -> JsResult<bool> {
-    parse_bool(args.arg(index), index)
+pub fn arg_bool(args: DirectArgs<'_>, index: usize) -> JsResult<bool> {
+    parse_bool(args.get(index), index)
 }
 
-pub fn arg_opt_bool(args: impl JsArgs, index: usize) -> JsResult<Option<bool>> {
+pub fn arg_opt_bool(args: DirectArgs<'_>, index: usize) -> JsResult<Option<bool>> {
     opt_arg(args, index, |v| parse_bool(v, index))
 }
 
-pub fn arg_bytes(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Vec<u8>> {
-    parse_bytes(ctx, args.arg(index), index)
+pub fn arg_bytes(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<Vec<u8>> {
+    parse_bytes(ctx, args.get(index), index)
 }
 
-pub fn arg_opt_bytes(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Option<Vec<u8>>> {
+pub fn arg_opt_bytes(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+) -> JsResult<Option<Vec<u8>>> {
     opt_arg(args, index, |v| parse_bytes(ctx, v, index))
 }
 
-#[inline]
-pub fn arg_data(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Data> {
-    val_to_data(ctx, args.arg(index))
+pub fn arg_data(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<Data> {
+    val_to_data(ctx, args.get(index))
 }
 
-pub fn arg_decode<T: DeserializeOwned>(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize, label: &str) -> JsResult<T> {
-    decode_val_as(ctx, args.arg(index), label)
+pub fn arg_decode<T: DeserializeOwned>(
+    ctx: &HostCtx<'_>,
+    args: DirectArgs<'_>,
+    index: usize,
+    label: &str,
+) -> JsResult<T> {
+    decode_val_as(ctx, args.get(index), label)
 }
 
 pub fn arg_opt_decode<T: DeserializeOwned + Default>(
     ctx: &HostCtx<'_>,
-    args: impl JsArgs,
+    args: DirectArgs<'_>,
     index: usize,
     label: &str,
 ) -> JsResult<T> {
-    Ok(opt_arg(args, index, |v| decode_val_as(ctx, v, label))?.unwrap_or_default())
+    let v = args.get(index);
+    if v.is_nullish() { Ok(T::default()) } else { decode_val_as(ctx, v, label) }
 }
 
-pub fn arg_fn(ctx: &mut HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<JsFn> {
-    let v = args.arg(index);
+pub fn arg_fn(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<JsFn> {
+    let v = args.get(index);
     JsFn::pin(ctx, v)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a function, got {}", index + 1, ctx.type_name(v))))
 }
 
-pub fn arg_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<Vec<String>> {
-    let v = args.arg(index);
+pub fn arg_str_vec(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<Vec<String>> {
+    let v = args.get(index);
     let len = ctx.array_len(v).ok_or_else(|| {
         JsError::type_error(format!("argument {} must be an array of strings, got {}", index + 1, ctx.type_name(v)))
     })?;
@@ -395,28 +441,17 @@ fn return_snapshot(ctx: &mut HostCtx<'_>, val: Val) -> Val {
     ctx.new_array_from(&elems)
 }
 
-/// The record in `slot` built from `stamp`: `build` runs only when `stamp` moved, deeply
-/// freezing the result once on cache miss so object cache hits return the pinned value in O(1)
-/// with zero copying (and array cache hits shallow-copy only the outer array over frozen items)
-/// while preventing scripts from mutating shared cached state.
-pub fn snapshot(
-    ctx: &mut HostCtx<'_>,
-    slot: &str,
-    stamp: u64,
-    build: impl FnOnce(&mut HostCtx<'_>) -> JsResult<Val>,
-) -> JsResult<Val> {
-    let hit = ctx
+pub(crate) fn snapshot_hit(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64) -> Option<Val> {
+    let kept = ctx
         .with_user_data::<Snapshots, _>(|s| {
-            s.0.get(slot)
-                .filter(|(at, _)| *at == stamp)
-                .map(|(_, obj)| obj.clone())
+            s.0.get(slot).filter(|(at, _)| *at == stamp).map(|(_, obj)| obj.clone())
         })
-        .flatten();
-    if let Some(kept) = hit {
-        let val = kept.val(ctx);
-        return Ok(return_snapshot(ctx, val));
-    }
-    let built = build(ctx)?;
+        .flatten()?;
+    let val = kept.val(ctx);
+    Some(return_snapshot(ctx, val))
+}
+
+pub(crate) fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, built: Val) -> Val {
     let pinned = if built.is_obj_ref() && deep_freeze(ctx, built, 0) && ctx.obj_is_frozen(built) {
         JsObj::pin(ctx, built)
     } else {
@@ -437,7 +472,24 @@ pub fn snapshot(
             });
         }
     }
-    Ok(return_snapshot(ctx, built))
+    return_snapshot(ctx, built)
+}
+
+/// The record in `slot` built from `stamp`: `build` runs only when `stamp` moved, deeply
+/// freezing the result once on cache miss so object cache hits return the pinned value in O(1)
+/// with zero copying (and array cache hits shallow-copy only the outer array over frozen items)
+/// while preventing scripts from mutating shared cached state.
+pub fn snapshot(
+    ctx: &mut HostCtx<'_>,
+    slot: &str,
+    stamp: u64,
+    build: impl FnOnce(&mut HostCtx<'_>) -> JsResult<Val>,
+) -> JsResult<Val> {
+    if let Some(hit) = snapshot_hit(ctx, slot, stamp) {
+        return Ok(hit);
+    }
+    let built = build(ctx)?;
+    Ok(snapshot_store(ctx, slot, stamp, built))
 }
 
 // ---- JSON, Data, ServerResource, Hashing, URI, UUID -------------------------------------------

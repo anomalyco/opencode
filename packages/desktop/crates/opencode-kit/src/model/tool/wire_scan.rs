@@ -2,6 +2,7 @@
 //! single-file `patch` reader for [`super::ToolPayload`].
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
@@ -12,7 +13,7 @@ use super::summary::{
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
 };
 use super::{ColdStr, PayloadTail, SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
-use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, seq_visitor};
+use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64_tool_parts, hash64_u64_i64, lenient_arms, seq_visitor};
 
 /// Built-in file-mutation and script tools whose wire `metadata` may carry unread `"filediff"`,
 /// top-level `"diff"`, and `files[*].{"before", "after"}` blobs (top-level or inside Code Mode
@@ -35,15 +36,18 @@ pub(super) fn splices_tool_calls_meta(tool_name: &str) -> bool {
 #[inline]
 pub(super) fn mix_ran_hash(base_hash: u64, wire_ran: Option<i64>) -> u64 {
     match wire_ran {
-        Some(r) => hash64((base_hash, r)),
+        Some(r) => hash64_u64_i64(base_hash, r),
         None => base_hash,
     }
 }
 
-/// Zero-DOM streaming check for a top-level JSON object `"filediff"` member in `raw_meta`
-/// (matches `files::watch::tool_may_mutate_files`'s `data["metadata"]["filediff"].is_object()`).
-pub(super) fn has_filediff_object(raw_meta: &str) -> bool {
-    if !raw_meta.contains("\"filediff\"") {
+/// Cold fallback used only when `MetaVisitor` fails (e.g. an overflowing sibling number such as
+/// `"count": 1e999` or trailing bytes) so top-level object `"filediff"` detection matches the
+/// standalone streaming check without running a second pass on valid metadata JSON.
+#[cold]
+fn has_filediff_object_fallback(raw_meta: &str) -> bool {
+    // In RFC 8259 JSON, only `\uXXXX` escapes can spell the ASCII letters of `"filediff"`.
+    if !raw_meta.contains("\"filediff\"") && !raw_meta.contains("\\u") {
         return false;
     }
     struct V;
@@ -58,9 +62,7 @@ pub(super) fn has_filediff_object(raw_meta: &str) -> bool {
             while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                 if !found && &*k == "filediff" {
                     let rv = map.next_value::<&'de RawValue>()?;
-                    if rv.get().trim_start().starts_with('{') {
-                        found = true;
-                    }
+                    found = rv.get().trim_start().starts_with('{');
                 } else {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -367,17 +369,51 @@ pub(crate) fn scan_metadata_with_input(
     input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
-    wire_content_out: Option<Box<str>>,
+    wire_content_out: Option<&str>,
     preset_meta_out: Option<Box<str>>,
     wire_error: Option<Box<str>>,
     wire_ran: Option<i64>,
     keep_meta_out: bool,
     compress: bool,
 ) -> ToolPayloadInner {
+    scan_metadata_with_filediff(
+        tool_name,
+        input_raw,
+        input,
+        metadata_raw,
+        None,
+        wire_content_out,
+        preset_meta_out,
+        wire_error,
+        wire_ran,
+        keep_meta_out,
+        compress,
+    )
+    .0
+}
+
+/// Same as [`scan_metadata_with_input`], also returning whether `metadata_raw` contained a
+/// top-level JSON object `"filediff"` member (before dead-member splicing) in a single pass on
+/// valid metadata JSON, falling back only if the combined visitor or trailing-data check fails.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scan_metadata_with_filediff(
+    tool_name: &str,
+    input_raw: ColdStr,
+    input: InputScanResult,
+    metadata_raw: &str,
+    shared_raw: Option<&Arc<str>>,
+    wire_content_out: Option<&str>,
+    preset_meta_out: Option<Box<str>>,
+    wire_error: Option<Box<str>>,
+    wire_ran: Option<i64>,
+    keep_meta_out: bool,
+    compress: bool,
+) -> (ToolPayloadInner, bool) {
     let wire_has_content = wire_content_out.is_some();
     let splice_file_diffs = splices_file_diff_meta(tool_name);
     let splice_tool_calls = splices_tool_calls_meta(tool_name);
     let mut meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
+    let mut has_filediff_object = false;
     let mut scanned_content_out: Option<Box<str>> = None;
     let mut scanned_meta_out: Option<Box<str>> = None;
     let mut spliced_members: Vec<(usize, usize)> = Vec::new();
@@ -387,9 +423,11 @@ pub(crate) fn scan_metadata_with_input(
         wire_has_content: bool,
         keep_meta_out: bool,
         splice_file_diffs: bool,
+        execute: bool,
         splice_tool_calls: bool,
         compress: bool,
         meta: &'a mut MetaSummaryBuilder,
+        has_filediff_object: &'a mut bool,
         scanned_content_out: &'a mut Option<Box<str>>,
         scanned_meta_out: &'a mut Option<Box<str>>,
         spliced_members: &'a mut Vec<(usize, usize)>,
@@ -447,7 +485,16 @@ pub(crate) fn scan_metadata_with_input(
                             }
                         }
                     }
-                    "filediff" | "diff" if self.splice_file_diffs => {
+                    "filediff" => {
+                        let rv = map.next_value::<&'de RawValue>()?;
+                        *self.has_filediff_object |= rv.get().trim_start().starts_with('{');
+                        if self.splice_file_diffs
+                            && let Some(m) = find_member_range(self.raw_src, rv.get())
+                        {
+                            self.spliced_members.push(m);
+                        }
+                    }
+                    "diff" if self.splice_file_diffs => {
                         let rv = map.next_value::<&'de RawValue>()?;
                         if let Some(m) = find_member_range(self.raw_src, rv.get()) {
                             self.spliced_members.push(m);
@@ -462,13 +509,17 @@ pub(crate) fn scan_metadata_with_input(
                         self.meta.f.files_len = flen;
                         self.meta.f.files = fitems;
                     }
+                    "mcpApp" if !self.execute => {
+                        self.meta.mcp_app = map.next_value::<&'de RawValue>()?.get().starts_with('{');
+                    }
                     "toolCalls" => {
-                        let ToolCallsScan(exec) = map.next_value_seed(ToolCallsScanSeed {
+                        let ToolCallsScan(exec, app) = map.next_value_seed(ToolCallsScanSeed {
                             raw_src: self.raw_src,
                             splice_dead: self.splice_tool_calls,
                             compress: self.compress,
                             spliced_members: self.spliced_members,
                         })?;
+                        if self.execute { self.meta.mcp_app = app; }
                         self.meta.f.execute = exec.map(Box::new);
                     }
                     "loaded" => {
@@ -528,9 +579,11 @@ pub(crate) fn scan_metadata_with_input(
             wire_has_content,
             keep_meta_out,
             splice_file_diffs,
+            execute: tool_name == "execute",
             splice_tool_calls,
             compress,
             meta: &mut meta,
+            has_filediff_object: &mut has_filediff_object,
             scanned_content_out: &mut scanned_content_out,
             scanned_meta_out: &mut scanned_meta_out,
             spliced_members: &mut spliced_members,
@@ -539,10 +592,14 @@ pub(crate) fn scan_metadata_with_input(
 
     let (content_out, mut meta_out) = if parsed.is_err() {
         meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
+        has_filediff_object = has_filediff_object_fallback(metadata_raw);
         spliced_members.clear();
-        (wire_content_out, preset_meta_out)
+        (wire_content_out.map(Cow::Borrowed), preset_meta_out)
     } else {
-        (wire_content_out.or(scanned_content_out), scanned_meta_out.or(preset_meta_out))
+        let co = wire_content_out
+            .map(Cow::Borrowed)
+            .or_else(|| scanned_content_out.map(|b| Cow::Owned(b.into_string())));
+        (co, scanned_meta_out.or(preset_meta_out))
     };
 
     if !keep_meta_out && content_out.is_some() {
@@ -555,12 +612,12 @@ pub(crate) fn scan_metadata_with_input(
         Cow::Borrowed(metadata_raw)
     };
 
-    let base_hash = hash64((
-        &*cleaned_meta,
+    let base_hash = hash64_tool_parts(
+        &cleaned_meta,
         content_out.as_deref(),
         meta_out.as_deref(),
         wire_error.as_deref(),
-    ));
+    );
     let metadata_hash = mix_ran_hash(base_hash, wire_ran);
     let count_lines = input.has_code
         || meta.f.execute.is_some()
@@ -569,25 +626,30 @@ pub(crate) fn scan_metadata_with_input(
         || cleaned_meta == "null";
     let settled_output = content_out.as_deref().or(meta_out.as_deref());
     let out_facts = super::output_scan::scan_output_facts(
+        tool_name,
         settled_output,
         meta.f.job_id.as_str(),
         count_lines,
     );
     let summary = meta.finish(input, metadata_hash, out_facts);
 
+    debug_assert!(shared_raw.is_none_or(|arc| arc.as_ref() == metadata_raw));
     let metadata = if compress {
         ColdStr::compress_raw_json(&cleaned_meta)
+    } else if matches!(cleaned_meta, Cow::Borrowed(_))
+        && !matches!(&*cleaned_meta, "" | "{}" | "null")
+        && let Some(arc) = shared_raw
+    {
+        ColdStr::from_arc(Arc::clone(arc))
     } else {
         ColdStr::from_raw_json_plain(&cleaned_meta)
     };
-    let pack_opt = |opt: Option<Box<str>>| -> Option<ColdStr> {
-        opt.map(|b| {
-            if compress { ColdStr::compress_str(&b) } else { ColdStr::from_str_plain(&b) }
-        })
+    let pack_str = |s: &str| {
+        if compress { ColdStr::compress_str(s) } else { ColdStr::from_str_plain(s) }
     };
-    let tail = PayloadTail::pack(pack_opt(content_out), pack_opt(meta_out), wire_error);
+    let tail = PayloadTail::pack(content_out.as_deref().map(pack_str), meta_out.as_deref().map(pack_str), wire_error);
 
-    ToolPayloadInner { summary, input: input_raw, metadata, tail }
+    (ToolPayloadInner { summary, input: input_raw, metadata, tail }, has_filediff_object)
 }
 
 /// Scans an inner built-in file-mutation/script `toolCalls[*].metadata` JSON object and splices

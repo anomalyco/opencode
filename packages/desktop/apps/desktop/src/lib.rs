@@ -238,6 +238,9 @@ mod working { pub use session_view::working::*; }
 #[allow(unused_imports)]
 pub(crate) use opencode_platform::{askpass, telemetry, wall, wall_ms, web_fetch};
 
+#[path = "workspace/lifecycle/launch/boot/stdio.rs"]
+#[macro_use]
+mod stdio;
 mod app;
 mod dialogs;
 mod exports;
@@ -256,8 +259,7 @@ pub use app::{App, Source, TabStatus};
 pub(crate) use app::{FIXTURE, arg, attended, auto_focus_composer, flag, harness_writes, headless, realtime};
 
 #[cfg(feature = "frame-profile")]
-#[path = "shell/diag/tab_profile.rs"]
-mod tab_profile;
+pub(crate) use shell::diag::tab_profile;
 pub use shell::nav::route::Route;
 pub use shell::panels;
 pub use surfaces::automations;
@@ -298,6 +300,8 @@ pub(crate) fn init_features() {
         settings::init();
         #[cfg(feature = "office")]
         office::init();
+        #[cfg(not(target_arch = "wasm32"))]
+        servers::init_sidecar();
     });
 }
 
@@ -382,6 +386,10 @@ pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] {
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
 pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] { COMMIT_FONTS }
 
+fn view_app(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
+    plugin_host::with_surface_version_cache(|| view::app(s, cx))
+}
+
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     init_features();
@@ -395,7 +403,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(keys::on_key),
-        ..AppSpec::new(launch::window_title(), (1280.0, 800.0), init, view::app)
+        ..AppSpec::new(launch::window_title(), (1280.0, 800.0), init, view_app)
     }
 }
 
@@ -412,6 +420,10 @@ pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
 /// Frame cap (Hz) for visible unfocused utility/Settings windows.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
+
+/// Native `VirtualList` cold-memo budget (4 MiB / 2,048) shared by `rune_app`, `tab_profile`, and `drive`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const NATIVE_VIRTUAL_ROW_COLD_BUDGET: (u64, usize) = (4 << 20, 2048);
 
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
@@ -433,6 +445,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
         // and non-eligible Windows adapters).
         .resize_sync(rune::ResizeSync::On);
+    #[cfg(any(all(not(target_arch = "wasm32"), feature = "stories"), all(target_arch = "wasm32", feature = "web-preview")))]
     let app = if stories::playground_enabled() {
         app.playground(stories::playground())
     } else {
@@ -440,7 +453,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     };
     let app = menubar::install(
         app
-            .on_ime(|s, ime, _| s.panels_ime(ime))
+            .on_ime(|s, ime, tx| crate::pickers::PickerHost::picker_ime(s, ime, tx) || s.panels_ime(ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
             // themed drawn popup menu.
@@ -490,6 +503,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = app.on_active_trim(App::active_trim);
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
+        .virtual_row_cold_budget(NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, NATIVE_VIRTUAL_ROW_COLD_BUDGET.1)
         .lazy_pua_fonts(lazy_pua_fonts())
         .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
@@ -504,6 +518,8 @@ pub fn run_native() {
     // Short-lived Windows self-trampoline for detached server spawning: exits before any runtime init.
     #[cfg(windows)]
     servers::sidecar::trampoline::run_if_asked();
+    askpass::run_if_asked();
+    stdio::sanitize_and_attach_console();
     // Before anything else starts: a macOS/Linux update helper exits here before AppKit/runtime init.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     updater::apply::run_if_asked();
@@ -549,8 +565,6 @@ pub fn run_native() {
     }
     launch::trace::begin();
     telemetry::launched();
-    launch::attach_console();
-    askpass::run_if_asked();
     init_features();
     #[cfg(windows)]
     updater::apply::run_if_asked();
@@ -580,18 +594,21 @@ pub fn run_native() {
     if genui::skill::maybe_cli() {
         return;
     }
-    // The exe's own pages for this launch, asked for at once on a thread instead of one disk
-    // read per page fault (a new build's first start, or memory pressure since the last one).
+    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
+    let drive = launch::drive::requested();
+    // Prefault launch image pages unless headless/Drive/`--profile-tabs` (explicit env still wins).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    rune::handoff::ask_image_pages(dirs::cache().as_deref());
+    if std::env::var_os("RUNE_IMAGE_PAGES").or_else(|| std::env::var_os("OPENCODE_RUNE_IMAGE_PAGES")).is_some()
+        || (!headless() && !drive && !(cfg!(feature = "frame-profile") && flag("--profile-tabs")))
+    {
+        rune::handoff::ask_image_pages(dirs::cache().as_deref());
+    }
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
     storage::start();
     // Only an argument on the app's own scheme is a link (`deep_links`): the value of
     // `--server http://…` isn't one, and a second launch with it still brings the window forward.
     rune::url_schemes([launch::product().scheme()]);
-    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
-    let drive = launch::drive::requested();
     if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
         return launch::trace::finish(0);
     }
@@ -719,7 +736,7 @@ pub fn run_native() {
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
-                s.hydrate_deferred_launch(tx);
+                s.hydrate_deferred_launch();
                 storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 s.workspace_panes.browser.host.set_message_waker(browser);
@@ -743,6 +760,7 @@ pub fn run_native() {
             motion_log.frame(rt);
             shell::perf::on_frame_drawn(rt);
             diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         .on_focus(|s, focused, tx| {

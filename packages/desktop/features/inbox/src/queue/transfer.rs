@@ -157,7 +157,7 @@ impl CardHandoff {
         format!("queue-card:{}:{file}", self.generation)
     }
 
-    pub(super) fn is_flying(&self) -> bool { !self.flights.is_empty() }
+    pub fn is_flying(&self) -> bool { !self.flights.is_empty() }
 
     pub(super) fn face_for(&self, session: &str, row: &str) -> Option<Rc<CardFace>> {
         self.flights.iter().find(|f| f.session == session && f.row == row).and_then(|f| f.face.card()).cloned()
