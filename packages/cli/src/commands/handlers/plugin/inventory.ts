@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { EOL } from "node:os"
 import { Cause, Effect, Exit } from "effect"
 import { OpenCode } from "@opencode/client"
@@ -63,7 +64,10 @@ export const inspect = Effect.fn("cli.plugin.inspect")(function* (selected?: str
     (target) =>
       Effect.gen(function* () {
         const installed = yield* npm.resolve(target)
-        const outdated = yield* npm.check(target).pipe(Effect.exit)
+        // An install that never completed (e.g. interrupted at startup) leaves nothing to check, so updating installs it.
+        const outdated = existsSync(installed.directory)
+          ? yield* npm.check(target).pipe(Effect.exit)
+          : Exit.succeed(true)
         return {
           runtime: "TUI" as const,
           target,
