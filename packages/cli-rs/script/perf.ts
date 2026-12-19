@@ -1,3 +1,5 @@
+import { scriptPath } from "./path.ts"
+
 // Runs the performance scenarios (`crates/tui/tests/all/perf.rs`) and compares two runs.
 //
 //   bun run perf [--runs N] [--out FILE] [scenario...]   build the optimized test binaries, run every scenario (or the
@@ -17,7 +19,7 @@
 // and the bytes still held at the end (`kept`, `malloc kept`), are printed for information only.
 import os from "node:os"
 
-const root = new URL("..", import.meta.url).pathname
+const root = scriptPath(import.meta.url, "..")
 const args = process.argv.slice(2)
 
 type Record = {

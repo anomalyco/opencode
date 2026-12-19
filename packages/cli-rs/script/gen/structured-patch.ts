@@ -1,7 +1,9 @@
+import { scriptPath } from "../path.ts"
+
 // Records jsdiff's structured patch hunk ranges for the ACP diff tests.
 import { createRequire } from "node:module"
 
-const require = createRequire(new URL("../../../cli/package.json", import.meta.url).pathname)
+const require = createRequire(scriptPath(import.meta.url, "../../../cli/package.json"))
 const jsdiff: {
   structuredPatch: (
     oldName: string,
@@ -78,6 +80,6 @@ const ranges = (old: string, next: string) =>
     .join(" ")
 const cases = [...table, ...randomCases].map(([old, next]) => [old, next, ranges(old, next)])
 
-const file = new URL("../../crates/acp/src/permission/structured_patch.json", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../crates/acp/src/permission/structured_patch.json")
 await Bun.write(file, JSON.stringify(cases, null, 0).replaceAll("],[", "],\n[") + "\n")
 console.log(`structured-patch: ${cases.length} cases`)

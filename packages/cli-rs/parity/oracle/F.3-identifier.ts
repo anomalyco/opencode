@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for crates/api/src/id.rs: the time prefix TypeScript's Identifier.create mints for a fixed call
 // sequence, counter restarts and overflow past 0xfff included. Each case calls create `repeat` times and
 // records the last prefix. Writes parity/fixtures/F.3/identifier.json.
@@ -22,6 +23,6 @@ const cases = sequence.map((item) => {
   return { ...item, prefix: ids.at(-1)!.slice(0, 12) }
 })
 
-const file = new URL("../fixtures/F.3/identifier.json", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../fixtures/F.3/identifier.json")
 await Bun.write(file, JSON.stringify(cases, null, 2) + "\n")
 console.log(`identifier: ${cases.length} cases`)

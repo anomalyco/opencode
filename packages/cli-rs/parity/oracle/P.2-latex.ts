@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for crates/latex: the TypeScript renderLatex (packages/latex/src/render.ts) in strict mode, as the
 // plugin calls it, over every source in packages/latex/src/*.test.ts, common textbook formulas, and the rows the Rust
 // tests once asserted by hand; a few rows run with `strict: false`. Writes parity/fixtures/P.2/layouts.json;
@@ -559,6 +560,6 @@ const layouts = cases.map((item) => {
   }
 })
 
-const path = new URL("../fixtures/P.2/layouts.json", import.meta.url).pathname
+const path = scriptPath(import.meta.url, "../fixtures/P.2/layouts.json")
 await Bun.write(path, records(layouts, ["[]"]))
 console.log(`P.2: ${layouts.length} layouts`)

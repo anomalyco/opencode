@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for P.3: every Mermaid source in the merman tests, rendered by the TypeScript plugin's own code-block
 // renderer (`createMermaidCodeBlockRenderer`, as `plugin.ts` registers it) with the `opencode` dark palette at a
 // few terminal widths. Writes parity/fixtures/P.3/corpus.json; crates/mermaid/tests/all/oracle.rs renders the same
@@ -16,8 +17,8 @@ import { resolveOpenCodeDiagramPalette } from "../../../merman/src/palette.ts"
 import { detectMermaidDiagram } from "../../../merman/src/detect.ts"
 
 const WIDTHS = [120, 60]
-const root = new URL("../../../merman/src/", import.meta.url).pathname
-const output = new URL("../fixtures/P.3/corpus.json", import.meta.url).pathname
+const root = scriptPath(import.meta.url, "../../../merman/src/")
+const output = scriptPath(import.meta.url, "../fixtures/P.3/corpus.json")
 
 const files = [
   ...Array.from(new Bun.Glob("**/*.test.ts").scanSync({ cwd: root })),

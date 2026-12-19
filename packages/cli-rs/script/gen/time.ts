@@ -1,3 +1,5 @@
+import { scriptPath } from "../path.ts"
+
 // Writes crates/util/fixtures/time.tsv: what the TypeScript client's `Date` and `Intl` calls give under Bun, in five
 // time zones, for the known-answer tests of opencode-util's `time` module. Each zone runs in a child process with `TZ`
 // set, as the client reads it. Rows are `kind input output...`, tab-separated. The `parse` rows come first, then a
@@ -20,7 +22,7 @@ if (process.argv[2] === "--zone") {
   process.exit(0)
 }
 
-const file = new URL("../../crates/util/fixtures/time.tsv", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../crates/util/fixtures/time.tsv")
 const sections = zones.map((zone) => {
   const proc = Bun.spawnSync(["bun", "run", import.meta.path, "--zone", zone], {
     env: { ...process.env, TZ: zone },

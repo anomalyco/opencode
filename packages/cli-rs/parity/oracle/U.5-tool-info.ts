@@ -11,11 +11,12 @@ import {
   webSearchProviderLabel,
 } from "../../../tui/src/util/tool-display.ts"
 import { canonicalToolPart } from "../../../tui/test/mini/fixture/tool-part.ts"
+import { scriptPath } from "../../script/path.ts"
 import { records } from "../lib/records"
 
 type State = Parameters<typeof canonicalToolPart>[1]
 
-const output = new URL("../fixtures/U.5/tool-info.json", import.meta.url).pathname
+const output = scriptPath(import.meta.url, "../fixtures/U.5/tool-info.json")
 const raw = "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts"
 const directory = "/work/project"
 const text = (value: string) => [{ type: "text" as const, text: value }]

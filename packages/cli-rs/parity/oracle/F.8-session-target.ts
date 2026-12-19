@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-ORACLE for crates/store/src/target.rs: runs TypeScript's resolveSessionTarget, createWorktreeLocation, and
 // parseSessionTargetModel over the cases of packages/cli/test/session-target.test.ts and a few more, against a
 // scripted server. Each case records the requests the client sent, what `prepare` saw, and the result or error.
@@ -350,7 +351,7 @@ const modelResults = models.map((value) => {
   }
 })
 
-const file = new URL("../fixtures/F.8/session-target.json", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../fixtures/F.8/session-target.json")
 await Bun.write(
   file,
   records({ targets: targetResults, worktrees: worktreeResults, models: modelResults }, [
