@@ -29,6 +29,7 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
             // Read the role from the resolved agent, not by guessing which prompt text is a built-in.
             event.options[ClaudeSystemPrompt.AGENT_OPTION] = agent.data.system ?? ""
             event.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION] = instructions(event.system)
+            event.options[ClaudeSystemPrompt.STANDALONE_OPTION] = "history" in event && event.history === false
           }),
         { providerID: ClaudeProvider.ID },
       ),

@@ -95,6 +95,8 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
+  /** Whether generate includes Session instructions and messages; false carries only its explicit system text and prompt. */
+  readonly history?: boolean
   readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
@@ -686,7 +688,15 @@ export const layer = Layer.effect(
     return Service.of({
       primary: (input) => prepare("primary", input, agentHook("context", input.agent)),
       compaction: (input) => prepare("compaction", input, agentHook("compaction", input.agent)),
-      generate: (input) => prepare("generate", input, agentHook("generate", input.agent)),
+      generate: (input) =>
+        prepare("generate", input, (draft, tools) =>
+          hooks.trigger("session", "generate", {
+            ...draft,
+            agent: input.agent,
+            tools,
+            history: input.history ?? true,
+          }),
+        ),
       title: (input) => prepare("title", input, (draft) => hooks.trigger("session", "title", draft)),
     })
   }),

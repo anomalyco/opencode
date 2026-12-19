@@ -1,5 +1,5 @@
 import { Message, SystemPart } from "@opencode/ai/effect"
-import type { LanguageModelV3, LanguageModelV3Prompt } from "@ai-sdk/provider"
+import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
@@ -568,7 +568,7 @@ describe("ClaudeAgentPlugin connection", () => {
 })
 
 describe("ClaudeAgentPlugin session hooks", () => {
-  const hookEvent = (sessionID: Session.ID, agent = "build") => ({
+  const hookEvent = (sessionID: Session.ID, agent = "build", history?: boolean) => ({
     sessionID,
     agent: Agent.ID.make(agent),
     model: haiku,
@@ -576,12 +576,21 @@ describe("ClaudeAgentPlugin session hooks", () => {
     messages: [] as Message[],
     options: { maxTokens: 32_000 } as Record<string, unknown>,
     tools: {},
+    ...(history === undefined ? {} : { history }),
   })
 
   const newSession = Effect.gen(function* () {
     const location = yield* Location.Service
     const sessions = yield* Session.Service
     return yield* sessions.create({ location: { directory: location.directory } })
+  })
+
+  const providerOptions = (options: Record<string, unknown>): LanguageModelV3CallOptions["providerOptions"] => ({
+    [ClaudeProvider.ID]: {
+      [ClaudeSystemPrompt.AGENT_OPTION]: String(options[ClaudeSystemPrompt.AGENT_OPTION] ?? ""),
+      [ClaudeSystemPrompt.INSTRUCTIONS_OPTION]: String(options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION] ?? ""),
+      [ClaudeSystemPrompt.STANDALONE_OPTION]: options[ClaudeSystemPrompt.STANDALONE_OPTION] === true,
+    },
   })
 
   const addAgents = Effect.gen(function* () {
@@ -711,6 +720,114 @@ describe("ClaudeAgentPlugin session hooks", () => {
       ]
       const context = yield* hooks.trigger("session", "context", event)
       expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
+    }),
+  )
+
+  it.live("a history-free generate request sends its system prompt once and does not repeat it as user content", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      const secret = "The project codename is PLUM. Reply with only the codename."
+      const event = hookEvent(session.id, undefined, false)
+      event.system = [SystemPart.make(secret)]
+      event.messages = [Message.user("What is the project codename?")]
+      const prepared = yield* hooks.trigger("session", "generate", event)
+      expect(prepared.options[ClaudeSystemPrompt.STANDALONE_OPTION]).toBe(true)
+
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: Model.Info.make({
+          ...Model.Info.default(ClaudeProvider.ID, haiku.id),
+          modelID: haiku.id,
+          package: Provider.aisdk(ClaudeProvider.PACKAGE),
+        }),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const model: LanguageModelV3 = sdk.sdk.languageModel("haiku")
+      const prompt: LanguageModelV3Prompt = [
+        { role: "system", content: secret },
+        { role: "user", content: [{ type: "text", text: "What is the project codename?" }] },
+      ]
+      const result = yield* Effect.promise(() =>
+        model.doStream({
+          prompt,
+          headers: { [RequestKind.SESSION_HEADER]: session.id, [RequestKind.HEADER]: "generate" },
+          providerOptions: providerOptions(prepared.options),
+        }),
+      )
+      yield* Effect.promise(() => TestSessions.collect(result.stream))
+
+      const run = claude.runs[0]!
+      const init = run.received.find((message) => message.request?.subtype === "initialize").request
+      expect(init.systemPrompt).toEqual([secret])
+      expect(init.appendSystemPrompt).toBeUndefined()
+      expect(JSON.stringify(init.systemPrompt).match(/PLUM/g)).toHaveLength(1)
+      const users = run.received.filter((message) => message.type === "user")
+      expect(JSON.stringify(users)).not.toContain("PLUM")
+      yield* registry.close()
+      claude.check()
+    }),
+  )
+
+  it.live("a tool-less history-free generate request uses a standalone text prompt instead of the Claude Code preset", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude }))
+      yield* addAgents
+      const hooks = yield* PluginHooks.Service
+      const session = yield* newSession
+      const text = "Review the repository and summarize the changes."
+      const event = hookEvent(session.id, undefined, false)
+      event.messages = [Message.user(text)]
+      const prepared = yield* hooks.trigger("session", "generate", event)
+      expect(prepared.options[ClaudeSystemPrompt.STANDALONE_OPTION]).toBe(true)
+
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: Model.Info.make({
+          ...Model.Info.default(ClaudeProvider.ID, haiku.id),
+          modelID: haiku.id,
+          package: Provider.aisdk(ClaudeProvider.PACKAGE),
+        }),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const model: LanguageModelV3 = sdk.sdk.languageModel("haiku")
+      const result = yield* Effect.promise(() =>
+        model.doStream({
+          prompt: [{ role: "user", content: [{ type: "text", text }] }],
+          headers: { [RequestKind.SESSION_HEADER]: session.id, [RequestKind.HEADER]: "generate" },
+          providerOptions: providerOptions(prepared.options),
+        }),
+      )
+      const parts = yield* Effect.promise(() => TestSessions.collect(result.stream))
+      expect(TestSessions.text(parts)).toBe("COPPER-OTTER")
+      expect(parts.some((part) => part.type === "tool-call")).toBe(false)
+
+      const run = claude.runs[0]!
+      const init = run.received.find((message) => message.request?.subtype === "initialize").request
+      expect(init.systemPrompt).toEqual(["You are a text generation helper. Return only the requested output."])
+      expect(init.appendSystemPrompt).toBeUndefined()
+      expect(init.sdkMcpServers).toBeUndefined()
+      expect(run.args).toContain("--no-session-persistence")
+      expect(claude.forks).toHaveLength(0)
+      const users = run.received.filter((message) => message.type === "user")
+      expect(users).toHaveLength(1)
+      expect(users[0].message.content).toEqual([{ type: "text", text }])
+      yield* registry.close()
+      claude.check()
     }),
   )
 

@@ -104,6 +104,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             agent,
             model,
             tools: input.output === undefined ? undefined : outputTools(input.output),
+            history: false,
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
             messages: [message],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
@@ -135,6 +136,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             agent: selection.agent.id,
             model,
             tools: input.output === undefined ? selection.tools : outputTools(input.output),
+            history: true,
             system: [...transcript.system, ...(input.system === undefined ? [] : [SystemPart.make(input.system)])],
             messages: [
               ...transcript.messages,
