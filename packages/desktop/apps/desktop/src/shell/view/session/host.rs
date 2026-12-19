@@ -93,6 +93,10 @@ impl session_view::TimelineHost for App {
         self.settings.timeline_tiles()
     }
     fn timeline_highlighted_row(&self, session: &str) -> Option<&str> {
+        // `session_body` already tracks and stamps `highlighted_row(s, shown)` into `shown_extras`
+        // outside `session-content-*` and `timeline-fade-*`; pause tracking here so `&*app.route`
+        // and `TIMELINE_NAV` never subscribe parked tab regions to cross-tab switches.
+        let _paused = rune::tracked::Paused::new();
         plugin_host::services::timeline::highlighted_row(self, session)
     }
     fn timeline_detail(&self) -> session_view::detail::Detail {
