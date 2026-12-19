@@ -79,17 +79,22 @@ impl MarkdownSummary {
     }
 }
 
-#[derive(Default)]
-struct SummaryBuild {
-    prose: Vec<u32>,
-    code: Vec<u32>,
+const SUMMARY_SCRATCH_MAX_CAP: usize = 4096;
+
+thread_local! {
+    static SUMMARY_SCRATCH: RefCell<(Vec<u32>, Vec<u32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+struct SummaryBuild<'a> {
+    prose: &'a mut Vec<u32>,
+    code: &'a mut Vec<u32>,
     max_prose: u32,
     max_code: u32,
     code_fixed: u16,
     table_rows: u16,
 }
 
-impl MarkdownSink for SummaryBuild {
+impl MarkdownSink for SummaryBuild<'_> {
     #[inline]
     fn push_prose(&mut self, tenths: usize) {
         if tenths == 0 {
@@ -122,12 +127,20 @@ impl MarkdownSink for SummaryBuild {
     }
 }
 
-impl SummaryBuild {
-    fn finish(mut self) -> MarkdownSummary {
+impl SummaryBuild<'_> {
+    fn finish(self) -> MarkdownSummary {
         let prose_len = self.prose.len().min(u16::MAX as usize) as u16;
-        self.prose.extend_from_slice(&self.code);
+        let total = self.prose.len() + self.code.len();
+        let tenths = if total == 0 {
+            Box::new([])
+        } else {
+            let mut out = Vec::with_capacity(total);
+            out.extend_from_slice(self.prose);
+            out.extend_from_slice(self.code);
+            out.into_boxed_slice()
+        };
         MarkdownSummary {
-            tenths: self.prose.into_boxed_slice(),
+            tenths,
             max_prose: self.max_prose,
             max_code: self.max_code,
             prose_len,
@@ -137,9 +150,38 @@ impl SummaryBuild {
     }
 }
 
-fn scan_markdown_summary(body: &str) -> Option<MarkdownSummary> {
-    let mut build = SummaryBuild::default();
+fn scan_with_bufs(body: &str, prose: &mut Vec<u32>, code: &mut Vec<u32>) -> Option<MarkdownSummary> {
+    struct Guard<'a>(&'a mut Vec<u32>, &'a mut Vec<u32>);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            self.0.clear();
+            self.1.clear();
+            if self.0.capacity() > SUMMARY_SCRATCH_MAX_CAP { self.0.shrink_to(SUMMARY_SCRATCH_MAX_CAP); }
+            if self.1.capacity() > SUMMARY_SCRATCH_MAX_CAP { self.1.shrink_to(SUMMARY_SCRATCH_MAX_CAP); }
+        }
+    }
+    prose.clear();
+    code.clear();
+    let g = Guard(prose, code);
+    let mut build = SummaryBuild { prose: g.0, code: g.1, max_prose: 0, max_code: 0, code_fixed: 0, table_rows: 0 };
     scan_markdown(body, &mut build).then(|| build.finish())
+}
+
+fn scan_markdown_summary(body: &str) -> Option<MarkdownSummary> {
+    SUMMARY_SCRATCH
+        .try_with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                let (prose, code) = &mut *guard;
+                scan_with_bufs(body, prose, code)
+            } else {
+                let (mut prose, mut code) = (Vec::new(), Vec::new());
+                scan_with_bufs(body, &mut prose, &mut code)
+            }
+        })
+        .unwrap_or_else(|_| {
+            let (mut prose, mut code) = (Vec::new(), Vec::new());
+            scan_with_bufs(body, &mut prose, &mut code)
+        })
 }
 
 /// Retention state of a slot's width-independent [`MarkdownSummary`] payload.
@@ -519,11 +561,26 @@ pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
                 cache.clear();
             }
         });
+        SUMMARY_SCRATCH.with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                guard.0.clear();
+                guard.0.shrink_to_fit();
+                guard.1.clear();
+                guard.1.shrink_to_fit();
+            }
+        });
     }
 }
 
 pub(super) fn cache_bytes() -> usize {
     let md = EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()));
     let user = USER_EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()));
-    md.saturating_add(user)
+    let scratch = SUMMARY_SCRATCH.with(|c| {
+        c.try_borrow().map_or(0, |g| {
+            g.0.capacity()
+                .saturating_add(g.1.capacity())
+                .saturating_mul(std::mem::size_of::<u32>())
+        })
+    });
+    md.saturating_add(user).saturating_add(scratch)
 }

@@ -5,7 +5,6 @@
 //! ordinals `1..=N` = body rows) while caching one compiled [`TablePlan`] per visible table on
 //! [`super::cache::VirtualSlot`].
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
@@ -16,9 +15,9 @@ use opencode_ui::style::{markdown_mark, markdown_style};
 use rune::{Direction, El, el};
 use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::index::{RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
+use super::index::{FLAG_HAS_MATH, RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
 use super::configure_markdown_slice;
 use crate::FilesHost;
 
@@ -58,6 +57,11 @@ impl SplitTableMeta {
     pub(super) fn inherited_dir(&self) -> Option<Direction> {
         decode_dir_flag(self.flags)
     }
+
+    #[inline]
+    pub(super) fn has_math(&self) -> bool {
+        (self.flags & FLAG_HAS_MATH) != 0
+    }
 }
 
 /// Emits split header + body-row [`RowEntry`] items for a tall top-level `Block::Table`.
@@ -79,11 +83,16 @@ pub(super) fn try_push_split_table(
         return false;
     };
     let table_idx = split_tables.len() as u16;
+    let table_flags = if src.get(src_range.clone()).is_some_and(rune_kit::math::may_have_math) {
+        flags | FLAG_HAS_MATH
+    } else {
+        flags
+    };
     split_tables.push(SplitTableMeta {
         src_start: src_range.start as u32,
         src_end: src_range.end as u32,
         body_rows: body_rows as u32,
-        flags,
+        flags: table_flags,
     });
     for (ordinal, piece) in piece_ranges.into_iter().enumerate() {
         let piece_top = if ordinal == 0 { top_margin } else { 0.0 };
@@ -164,7 +173,7 @@ struct CachedTablePlan {
 /// `tls_estimated_bytes()`.
 #[derive(Default)]
 pub(super) struct TablePlanCache {
-    entries: HashMap<u16, CachedTablePlan>,
+    entries: FxHashMap<u16, CachedTablePlan>,
     tick: u64,
 }
 
@@ -341,6 +350,7 @@ fn build_table_plan<H: FilesHost + 'static>(
         highlights,
         Vec::new(),
         inherited_dir,
+        false,
     )
     .table_plan(0, &style)
 }
@@ -377,8 +387,11 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
         }
         _ => (0..0, 0),
     };
+    // `build_table_plan` computes geometry without polling inline math (cells poll math during
+    // `render_header` / `render_body_row`), so key math-bearing tables directly on `MATH_GEN`.
+    let table_math_ver = if table.has_math() { super::math_gen_tracked() } else { 0 };
     let mut sh = DefaultHasher::new();
-    (layout_stamp, f_stamp).hash(&mut sh);
+    (layout_stamp, f_stamp, table_math_ver).hash(&mut sh);
     let plan_stamp = sh.finish();
 
     let cached = cache.borrow_mut().get_with_stamp(table_idx, plan_stamp);

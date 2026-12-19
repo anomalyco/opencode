@@ -23,6 +23,7 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -59,8 +60,9 @@ const gateway = Effect.acquireRelease(
         state.urls.push(url)
         state.headers.push(request.headers)
         if (url.pathname !== "/v1/models") return new Response(null, { status: 404 })
-        // Portkey reads the key from its own header, or from a bearer token without it.
-        if (!request.headers.has("x-portkey-api-key") && !request.headers.has("authorization"))
+        // Portkey reads the key from its own header, or from a bearer token without it. `x-corp-token` stands in for a
+        // proxy in front of it that reads a header of its own.
+        if (["x-portkey-api-key", "authorization", "x-corp-token"].every((name) => !request.headers.has(name)))
           return Response.json({ status: "failure", message: "Portkey API Key Not Found" }, { status: 401 })
         if (state.reply) return Response.json(state.reply.body, { status: state.reply.status })
         // Two to a page, so discovery has to follow `total`.
@@ -440,6 +442,27 @@ describe("PortkeyPlugin", () => {
     ),
   )
 
+  for (const headers of identityHeaders("corp-jwt"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const portkey = yield* gateway
+          yield* configureIdentity({
+            identity: "corp",
+            settings: { baseURL: portkey.origin },
+            headers: headers.configured,
+          })
+          yield* installWithConfig(portkey.state.urls)
+          yield* discoveredModel("@openai-prod/gpt-4o")
+
+          const names = ["authorization", "x-corp-token", "x-portkey-api-key"]
+          const chat = pick(yield* chatHeaders(providerID, "@openai-prod/gpt-4o"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(portkey.state.headers[0], names)).toEqual(chat)
+        }),
+      ),
+    )
+
   it.live("fills an identity's JWT into x-portkey-api-key without naming the identity, beside a saved key", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
@@ -562,6 +585,33 @@ describe("PortkeyPlugin", () => {
         yield* advance(() => portkey.state.urls.length - sent >= 4)
         yield* drain
         expect(yield* modelIDs).toEqual(before)
+      }),
+    ),
+  )
+
+  it.effect("asks for a new key when Portkey revokes one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        const integrations = yield* Integration.Service
+        yield* configure()
+        yield* connect("pk-workspace", portkey.origin)
+        yield* install()
+        yield* discoveredModel("@openai-prod/gpt-4o")
+
+        portkey.state.reply = { status: 401, body: { status: "failure", message: "Invalid API Key" } }
+        yield* TestClock.adjust("10 minutes")
+        const integration = yield* eventually(integrations.get(integrationID), (value) =>
+          Boolean(value?.connections.some((connection) => "status" in connection && connection.status !== undefined)),
+        )
+        expect(integration?.connections[0]).toMatchObject({
+          status: { status: "needs_auth", message: "Portkey rejected the API key (HTTP 401): Invalid API Key" },
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        portkey.state.reply = undefined
+        yield* connect("pk-new", portkey.origin)
+        yield* discoveredModel("@openai-prod/gpt-4o")
       }),
     ),
   )

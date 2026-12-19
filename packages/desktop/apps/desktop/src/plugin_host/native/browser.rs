@@ -119,16 +119,20 @@ impl binding::Service for BrowserServiceHost {
                     return Ok(Vec::new());
                 };
                 Some(target)
+            } else if let Some(req) = sid.as_deref() {
+                let Some(target) = scope.resolve_in_flight(req) else {
+                    return Ok(Vec::new());
+                };
+                Some(target.to_owned())
             } else {
-                sid
+                None
             };
             let host = &app.workspace_panes.browser.host;
             Ok(match scoped {
                 Some(sid) => app
                     .workspace_panes
                     .browser
-                    .session_tabs
-                    .get(&sid)
+                    .tabs_for(crate::servers::runtime::active(app), &sid)
                     .map(|ids| ids.iter().copied().filter(|&id| host.tab(id).is_some()).collect())
                     .unwrap_or_default(),
                 None => host
@@ -299,11 +303,12 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
     let spec: opencode_plugin_spec::BrowserOpenSpec = arg_decode(ctx, args, 0, "BrowserOpenSpec")?;
     let scope = scope::TabScope::capture(ctx);
     app_later("Browser.OpenAsync", move |s, tx| {
-        if s.browser_unsupported() {
-            return done.complete(Data::Nil);
+        if s.browser_unsupported() { return done.complete(Data::Nil); }
+        if let Err(err) = scope.check_local_mcp_allowed(s) {
+            return if scope.is_builtin_mcp() { done.reject(err) } else { done.complete(Data::Nil) };
         }
         let sid = scope.target_session(s, spec.session_id.as_deref());
-        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser) {
+        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser || spec.session_id.is_some()) {
             return done.complete(Data::Nil);
         }
         let url = if spec.url.trim().is_empty() { "about:blank" } else { spec.url.as_str() };
@@ -466,6 +471,10 @@ pub fn version(app: &App) -> u64 {
     let editor_focused = super::super::editors::plugin_focused(app, "browser");
     let can_cache = matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
         && browser.active_app_reviews.borrow().is_empty();
+    // Subscribe enclosing `region_with` scopes to `BROWSER_PROMPTS` on both hit and miss paths:
+    // `surfaces.rs` renders `ui.browserSurface` inside `memo_with_hash`, which pauses `Tracked` reads.
+    let prompts = &crate::surfaces::browser::prompts::BROWSER_PROMPTS;
+    let _ = app.kernel.slots.try_get(prompts);
     let cache_key = can_cache.then(|| crate::surfaces::browser::poll_fast::browser_version_stamp(app, gh_gen, editor_focused));
     if let Some(k) = cache_key && let Some((prev, hash)) = browser.visibility.cache.dep_version.get() && prev == k {
         // Mirror miss-path Tracked reads: omit `Tracked<BrowserPane>` (#2554) and avoid
@@ -518,6 +527,7 @@ pub fn version(app: &App) -> u64 {
             browser.openers.is_unnamed(t.id),
             host.surface_ime_stamp("browser-surface", t.id),
             t.preview.map(|p| p as u8),
+            t.audio,
         )
             .hash(&mut h);
         t.prompts.hash_state(&mut h);
@@ -528,6 +538,11 @@ pub fn version(app: &App) -> u64 {
     host.focused_tab_id().filter(|&id| !super::embeds::is_embed_tab(app, id)).hash(&mut h);
     host.popup_ime_stamp().hash(&mut h);
     browser.overlay.hash_state(&mut h);
+    app.kernel
+        .slots
+        .try_tracked(prompts)
+        .map_or((0, 0), |t| (rune::Tracked::id(t), rune::Tracked::version(t)))
+        .hash(&mut h);
     {
         let mut acc = super::UnorderedHash::default();
         for (&id, r) in browser.active_app_reviews.borrow().iter() {
@@ -539,9 +554,9 @@ pub fn version(app: &App) -> u64 {
     browser.unseen_tabs.iter().for_each(|&id| unseen.insert_hash(id));
     unseen.finish_into(&mut h);
     let mut sessions = super::UnorderedHash::default();
-    for (sid, ids) in &browser.session_tabs {
+    for ((srv, sid), ids) in &browser.session_tabs {
         let mut sh = std::hash::DefaultHasher::new();
-        (sid, ids.len()).hash(&mut sh);
+        (srv.as_str(), sid, ids.len()).hash(&mut sh);
         ids.iter().for_each(|&id| (id, browser.openers.is_unnamed(id)).hash(&mut sh));
         sessions.insert_hash(sh.finish());
     }
@@ -627,12 +642,24 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         if super::embeds::is_embed_tab(app, id) {
             return Err("ui.browserSurface cannot display plugin embed tabs".into());
         }
+        let node_key = match a.get("key") {
+            Some(rune_psychoscript::Prop::String(s)) => Some(s.clone()),
+            Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
+            _ => None,
+        };
+        let plugin = cx::rendering();
+        let surface_id = crate::browser::view::surface_instance_id(0, plugin.as_deref().unwrap_or(""), "", node_key.as_deref());
         let pal = p(a);
-        let surface = crate::browser::view::surface(app, &pal, id, rune::Tracked::untracked(&app.plugins).panel_scale.get())
+        let surface = crate::browser::view::surface(app, &pal, surface_id, id, rune::Tracked::untracked(&app.plugins).panel_scale.get())
             .unwrap_or_else(|| col().key("browser-no-page").grow(1.0).w_full());
         let surface = viewport::frame(a, app, id, surface);
-        // The node's key lands on this frame, so the page and the engine's states keep their own.
-        Ok(col().grow(1.0).min_h(0.0).w_full().child(surface))
+        // Preserve the node's key on this frame (reading `"key"` above marks it consumed) so the
+        // page (`"browser-surface"`) and the engine's states keep their own inner keys.
+        let frame = col().grow(1.0).min_h(0.0).w_full().child(surface);
+        Ok(match node_key {
+            Some(k) => frame.key(k),
+            None => frame,
+        })
     })
     .ok_or_else(|| "ui.browserSurface draws only in a render".to_owned())?
 }
@@ -643,19 +670,44 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 const BROWSER_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x6272_7773_706f_6c6c);
 
 #[cfg(not(target_arch = "wasm32"))]
+fn browser_cursor_occluded(browser: &crate::surfaces::browser::BrowserPane) -> bool {
+    !matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
+        || browser.host.popup_tab_id().is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_cursor_tab_visible(
+    app: &App,
+    browser: &crate::surfaces::browser::BrowserPane,
+    tid: u64,
+) -> bool {
+    browser.host.visible_tabs().contains(&tid)
+        || (app.kernel.slots.try_untracked(&super::embeds::EMBEDS).is_some_and(|e| e.is_embed_tab(tid))
+            && super::embeds::active_mounted_tab_ids(app).contains(&tid))
+        || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
+            && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+        || (crate::surfaces::mcp_apps::is_mcp_app_tab(app, tid)
+            && crate::surfaces::mcp_apps::active_visible_tab_ids(app).contains(&tid))
+}
+
+/// Untracked check for whether the hovered browser, embed, or PDF cursor override must be updated
+/// or cleared, matching `sync_browser_hovered_cursor`'s occlusion and visibility rules.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_pending_cursor_update(app: &App) -> bool {
+    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+    browser.host.has_pending_hovered_cursor_update_with(browser_cursor_occluded(browser), |tid| {
+        browser_cursor_tab_visible(app, browser, tid)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_browser_hovered_cursor(app: &App, tx: &mut Tx) {
     let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
-    if browser.host.tabs().is_empty() && !browser.host.has_pending_hovered_cursor_update() {
+    if browser.host.tabs().is_empty() && !has_pending_cursor_update(app) {
         return;
     }
-    let cursor_occluded = !matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
-        || browser.host.popup_tab_id().is_some();
-    browser.host.sync_hovered_cursor(tx, cursor_occluded, |tid| {
-        browser.host.visible_tabs().contains(&tid)
-            || (super::embeds::is_embed_tab(app, tid)
-                && super::embeds::active_mounted_tab_ids(app).contains(&tid))
-            || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
-                && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+    browser.host.sync_hovered_cursor(tx, browser_cursor_occluded(browser), |tid| {
+        browser_cursor_tab_visible(app, browser, tid)
     });
 }
 

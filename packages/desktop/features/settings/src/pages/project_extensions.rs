@@ -8,8 +8,10 @@
 use opencode_i18n::t;
 use opencode_kit::integration::{McpServer, McpStatus};
 use opencode_kit::model::{ConsoleMcp, Project, SkillInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Icon, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
@@ -47,6 +49,7 @@ pub type SkillPairs = (Vec<SkillInfo>, Vec<SkillInfo>);
 
 #[derive(Default)]
 pub struct State {
+    pub server: Option<ServerKey>,
     pub dir: String,
     pub tab: Tab,
     /// "Shared with all projects" unfolded.
@@ -79,13 +82,19 @@ impl State {
 
 /// Reads the folder's and the server's extensions.
 pub fn load(s: &mut dyn SettingsHost, dir: &str) {
-    if s.settings_pages().project.extensions.dir != dir {
-        s.settings_pages_mut().project.extensions = State { dir: dir.to_owned(), ..State::default() };
+    let server = s.active_server_key();
+    let st = &s.settings_pages().project.extensions;
+    if st.server.as_ref() != Some(&server) || st.dir != dir {
+        s.settings_pages_mut().project.extensions = State { server: Some(server.clone()), dir: dir.to_owned(), ..State::default() };
     }
     s.sync_mcp("");
     s.sync_mcp(dir);
     s.sync_catalogs(Some(dir));
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadProjectExtensions { dir: dir.to_owned() }));
+    let default_dir = s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned);
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::LoadProjectExtensions { server, dir: dir.to_owned(), default_dir },
+    });
 }
 
 /// Refreshes project extensions when `plugin.updated` or `config.updated` arrives for this folder.
@@ -101,8 +110,16 @@ pub fn on_updated(s: &mut dyn SettingsHost, event_dir: Option<&str>) {
     {
         return;
     }
+    let server = s.active_server_key();
+    if s.settings_pages().project.server.as_ref() != Some(&server) {
+        return;
+    }
     let dir = dir.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadProjectExtensions { dir }));
+    let default_dir = s.server_directory().filter(|d| !d.is_empty()).map(str::to_owned);
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::LoadProjectExtensions { server, dir, default_dir },
+    });
 }
 
 /// The language servers a configuration's documents name, a later document's entry over an
@@ -191,7 +208,25 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
         .w_full()
         .gap(16.0)
         .children(s.settings_pages().project.missing.then(|| super::project::folder_missing(p, &x.directory)))
-        .child(col().w_full().child(tabs::<H>(p, st.tab)).child(col().w_full().pt(24.0).child(body)));
+        .child(
+            col().w_full().child(tabs::<H>(p, st.tab)).child(
+                col()
+                    .key("settings-project-extensions-panel")
+                    .role("tabpanel")
+                    .labelled_by(format!(
+                        "settings-project-extensions-tab-{}",
+                        match st.tab {
+                            Tab::Mcps => "mcps",
+                            Tab::Plugins => "plugins",
+                            Tab::Skills => "skills",
+                            Tab::Lsps => "lsps",
+                        }
+                    ))
+                    .w_full()
+                    .pt(24.0)
+                    .child(body),
+            ),
+        );
     page(
         p,
         "settings-project-extensions-page",
@@ -245,11 +280,15 @@ fn tabs<H: SettingsHost + 'static>(p: &Pal, on: Tab) -> El {
         (Tab::Lsps, "lsps", t!("project.settings.extensions.tab.lsps")),
     ] {
         let picked = tab == on;
-        let pill = row()
-            .key(format!("settings-project-extensions-tab-{id}"))
+        let pill = with_prefixed_key("settings-project-extensions-tab-", id, |k| row().key(k))
             .role("tab")
             .label(label)
             .focus_selected(picked)
+            .controls(if picked {
+                "settings-project-extensions-panel"
+            } else {
+                ""
+            })
             .focus_default(p)
             .h(24.0)
             .px(8.0)
@@ -272,7 +311,7 @@ fn section_with<H: SettingsHost + 'static>(s: &H, p: &Pal, kind: &str, action: E
     };
     let title = if empty { none } else { t!("project.settings.extensions.added") };
     let head = section_header(p, title, empty.then_some(none_about), action).key("project-settings-extension-section-header");
-    let mut c = col().key(format!("project-settings-extension-{kind}")).w_full().gap(16.0).child(head).children(status).children(own_card);
+    let mut c = with_prefixed_key("project-settings-extension-", kind, |k| col().key(k)).w_full().gap(16.0).child(head).children(status).children(own_card);
     if shared_count > 0 {
         let open = s.settings_pages().project.extensions.shared;
         let trigger = crate::count_fold_trigger::<H>(p, "project-settings-shared-trigger", t!("project.settings.extensions.shared"), shared_count, open, toggle_shared);

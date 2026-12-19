@@ -7,7 +7,7 @@ use opencode_ui::keymap::Bind;
 use rune::{Key, KeyEvent, Phase, PointerEvent, TextEdit, Tx};
 
 use crate::{
-    Action, OVERLAY_ID, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied, servers, shown,
+    Action, OVERLAY_ID, RESTORE_TIMEOUT, Restore, SwitcherHost, SwitcherMode, SwitcherPhase, active, entries, move_for, order, quick_open, restore_replied_on, servers, shown,
     step_list_nav, title_of,
 };
 
@@ -49,25 +49,26 @@ pub fn open_archived_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
 
 /// Opens or switches the palette to `mode`, notifying `OverlayStack` when opening from closed.
 pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>) {
-    let (was_open, carried_restore) = match host.switcher().phase {
-        SwitcherPhase::Open { restore_composer, .. } => {
+    let (was_open, carried) = match &host.switcher().phase {
+        SwitcherPhase::Open { restore_composer, restore_focus, .. } => {
             if host.switcher().mode == mode {
                 return;
             }
-            (true, Some(restore_composer))
+            (true, Some((*restore_composer, restore_focus.clone())))
         }
         // Palette commands opening another palette mode (`sessions.search`, `commands.search`,
         // `file.open`) inherit the closing palette's focus origin (`dialog-machine.ts:20,167-176`,
         // `palette.ts:210-219`, `titlebar.tsx:512-527`, `shell.tsx:197-207`).
-        SwitcherPhase::Dispatching { restore_composer } => (false, Some(restore_composer)),
+        SwitcherPhase::Dispatching { restore_composer, restore_focus } => (false, Some((*restore_composer, restore_focus.clone()))),
         SwitcherPhase::Closed => (false, None),
     };
-    let shell_restore = host.before_switcher_open();
-    let restore_composer = carried_restore.unwrap_or(shell_restore);
+    let shell_origin = host.before_switcher_open(return_focus);
+    let (restore_composer, restore_focus) = carried.unwrap_or(shell_origin);
+    let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
     {
         let sw = host.switcher_mut();
-        sw.phase = SwitcherPhase::Open { restore_composer, pointer: None };
+        sw.phase = SwitcherPhase::Open { restore_composer, restore_focus: restore_focus.clone(), pointer: None };
         sw.mode = mode;
         *sw.order.get_mut() = Default::default();
         sw.search = TextEdit::new("");
@@ -84,19 +85,30 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
         sw.shown.step(shown::Event::Opened { now });
     }
     if !was_open {
-        host.on_overlay_opened(OVERLAY_ID, return_focus);
+        host.on_overlay_opened(OVERLAY_ID, restore_focus);
     }
 }
 
 /// Closes the switcher; `restore` gives the composer back its focus if it had it.
 pub fn close(host: &mut dyn SwitcherHost, restore: bool) {
-    let restore_composer = match host.switcher().phase {
-        SwitcherPhase::Open { restore_composer, .. } => restore_composer,
-        SwitcherPhase::Closed | SwitcherPhase::Dispatching { .. } => return,
-    };
-    {
+    close_inner(host, restore, None);
+}
+
+/// Closes the switcher and, when `restore` is set, returns focus to the composer or the
+/// non-composer control focused before it opened.
+pub fn close_with_tx(host: &mut dyn SwitcherHost, restore: bool, tx: &mut Tx) {
+    close_inner(host, restore, Some(tx));
+}
+
+fn close_inner(host: &mut dyn SwitcherHost, restore: bool, tx: Option<&mut Tx>) {
+    if !host.switcher().is_open() {
+        return;
+    }
+    let (restore_composer, restore_focus) = {
         let sw = host.switcher_mut();
-        sw.phase = SwitcherPhase::Closed;
+        let SwitcherPhase::Open { restore_composer, restore_focus, .. } = std::mem::take(&mut sw.phase) else {
+            return;
+        };
         sw.search.focused = false;
         sw.search.cancel_composition();
         sw.active.clear();
@@ -108,46 +120,70 @@ pub fn close(host: &mut dyn SwitcherHost, restore: bool) {
         sw.reset_searches();
         sw.remotes.clear();
         sw.remotes.shrink_to_fit();
-    }
+        (restore_composer, restore_focus)
+    };
     host.after_switcher_close(restore && restore_composer);
     host.on_overlay_closed(OVERLAY_ID);
+    if restore
+        && !restore_composer
+        && let Some(key) = restore_focus
+        && let Some(tx) = tx
+    {
+        tx.return_focus(key, tx.focus_visible());
+    }
 }
 
 /// Executes a selected palette entry action.
 pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
-    let back = match host.switcher().phase {
-        SwitcherPhase::Open { restore_composer, .. } => restore_composer,
+    let (back, back_focus) = match &host.switcher().phase {
+        SwitcherPhase::Open { restore_composer, restore_focus, .. } => (*restore_composer, restore_focus.clone()),
         SwitcherPhase::Closed | SwitcherPhase::Dispatching { .. } => return,
     };
     // One pick at a time: Enter or a click while a session restores does nothing.
     if matches!(host.switcher().restore, Restore::Restoring { .. }) {
         return;
     }
+    let restore = host.switcher().mode == SwitcherMode::Archived;
+    // An archived session is restored on its own server first, and opens once that server has
+    // (`session-search-machine.ts`): the dialog waits without switching the active server early.
+    if restore {
+        let target = match &action {
+            Action::Session(id) => Some((
+                host.active_server(),
+                id.clone(),
+                host.switcher().loaded.iter().find(|s| s.id == *id).cloned().map(Box::new),
+            )),
+            Action::RemoteSession { server, id } => Some((
+                server.clone(),
+                id.clone(),
+                host.switcher().remotes.iter().find(|r| r.server == *server).and_then(|r| r.session(id).cloned()).map(Box::new),
+            )),
+            _ => None,
+        };
+        if let Some((target_server, id, fallback)) = target {
+            let due = tx.clock() + RESTORE_TIMEOUT;
+            host.switcher_mut().restore = Restore::Restoring { server: target_server.clone(), session: id.clone(), due, fallback };
+            tx.wake_at(due);
+            let stage = host.is_stage();
+            if !host.unarchive_session_on(&target_server, id.clone()) || stage {
+                restore_replied_on(host, &target_server, id, stage, "", tx);
+            }
+            return;
+        }
+    }
     // Another server's session: the window works against its server from here on, and it
-    // opens (or restores) there as one of its own.
+    // opens there as one of its own.
     if let Action::RemoteSession { server, id } = action {
         let found = host.switcher().remotes.iter().find(|r| r.server == server).and_then(|r| r.session(&id).cloned());
         host.switch_server(&server);
         if let Some(info) = found.filter(|_| host.session(&id).is_none()) {
-            host.switcher_mut().loaded.push(info);
+            let sw = host.switcher_mut();
+            sw.loaded.push(info);
+            sw.loaded_rev = sw.loaded_rev.wrapping_add(1);
         }
         return run_action(host, Action::Session(id), tx);
     }
-    let restore = host.switcher().mode == SwitcherMode::Archived;
     let line = parse_path_and_line(host.switcher().query()).1;
-    // An archived session is restored first, and opens once the server has
-    // (`session-search-machine.ts`): the dialog waits for it.
-    if let (true, Action::Session(id)) = (restore, &action) {
-        let due = tx.clock() + RESTORE_TIMEOUT;
-        let fallback = host.switcher().loaded.iter().find(|s| s.id == *id).cloned().map(Box::new);
-        host.switcher_mut().restore = Restore::Restoring { session: id.clone(), due, fallback };
-        tx.wake_at(due);
-        let stage = host.is_stage();
-        if !host.unarchive_session(id.clone()) || stage {
-            restore_replied(host, id.clone(), stage, "", tx);
-        }
-        return;
-    }
     // A session only its messages matched opens with Find on the query, so what matched
     // lights in its timeline (a draft's words are in its composer).
     let q = host.switcher().query().trim().to_owned();
@@ -175,16 +211,18 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
         Action::RemoteSession { .. } => {}
         Action::Project { server, directory } => host.open_project(&server, &directory, tx),
         Action::Command(id) => {
-            host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back };
+            host.switcher_mut().phase = SwitcherPhase::Dispatching { restore_composer: back, restore_focus: back_focus.clone() };
             host.run_command(id, tx);
             if matches!(host.switcher().phase, SwitcherPhase::Dispatching { .. }) {
                 host.switcher_mut().phase = SwitcherPhase::Closed;
             }
             // A command that moves focus itself keeps it (`Tx::return_focus` yields to it);
-            // otherwise the keyboard goes back to the prompt it came from, rather than to
-            // nothing (in a browser, focus said nothing after Toggle review).
+            // otherwise the keyboard goes back to the prompt or trigger it came from, rather than
+            // to nothing (in a browser, focus said nothing after Toggle review).
             if back {
                 tx.return_focus("prompt", tx.focus_visible());
+            } else if let Some(key) = back_focus {
+                tx.return_focus(key, tx.focus_visible());
             }
         }
         // `path:line` (or `path#L12`) opens the file at that line.
@@ -205,7 +243,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
 pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::CommandSearch.matches_tx(ev, tx) {
         if host.switcher().is_open() && host.switcher().mode == SwitcherMode::Commands {
-            close(host, true);
+            close_with_tx(host, true, tx);
         } else {
             open_command_search(host, tx);
         }
@@ -214,7 +252,7 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::FileOpen.matches_tx(ev, tx) && host.active_session_id().is_some() && !host.settings_open() {
         if host.switcher().is_open() && host.switcher().mode == SwitcherMode::All {
             tx.instant();
-            close(host, true);
+            close_with_tx(host, true, tx);
         } else {
             open_file_search(host, tx);
         }
@@ -228,7 +266,7 @@ pub fn key(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             continue;
         }
         if host.switcher().is_open() && host.switcher().mode == mode {
-            close(host, true);
+            close_with_tx(host, true, tx);
         } else if mode == SwitcherMode::All {
             open_file_search(host, tx);
         } else {
@@ -245,7 +283,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if host.switcher().search.is_composing() {
         return false;
     }
-    if let Some(mv) = move_for(ev) {
+    if let Some(mv) = move_for(ev, tx) {
         let rows = entries(host);
         let lit = active(host, &rows);
         if let Some((i, key)) = step_list_nav(&rows, lit.as_deref(), mv, "switcher-scroll", "sw-", |e| &e.key, |e| e.group, tx) {
@@ -268,7 +306,7 @@ pub fn nav(host: &mut dyn SwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Escape => {
             tx.instant();
-            close(host, true);
+            close_with_tx(host, true, tx);
             true
         }
         _ => false,
@@ -331,5 +369,5 @@ pub(crate) fn row_drag(host: &mut dyn SwitcherHost, id: &str, phase: Phase) {
 pub(crate) fn unhide_and_close(host: &mut dyn SwitcherHost, server: &ServerKey, id: &str, tx: &mut Tx) {
     tx.instant();
     host.unhide_session(server, id);
-    close(host, true);
+    close_with_tx(host, true, tx);
 }

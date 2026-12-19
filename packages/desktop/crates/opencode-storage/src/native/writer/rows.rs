@@ -1,6 +1,7 @@
 //! What the writer's commits apply, and how it reports on itself.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -133,7 +134,7 @@ pub(super) fn settled<K, V>(attempt: Attempt, error: &Option<String>) -> WriteBe
 pub(super) fn slow(what: &str, since: Instant) {
     let us = since.elapsed().as_micros();
     if us >= 250_000 {
-        eprintln!("opencode-storage: {what} took {us} us on the storage thread");
+        writeln!(std::io::stderr(), "opencode-storage: {what} took {us} us on the storage thread").ok();
     }
 }
 

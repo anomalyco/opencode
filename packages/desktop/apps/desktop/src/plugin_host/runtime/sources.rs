@@ -16,8 +16,12 @@ pub fn intern_origin_icons(plugin: &str, origin: &Origin) {
 }
 
 fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
+    if rejected.is_empty() {
+        return;
+    }
+    let console_push = super::sources_host::env().console_push;
     for (name, reason) in rejected {
-        crate::plugin_host::console::push(
+        console_push(
             plugin,
             rune_psychoscript::LogLevel::Warn,
             &format!("icons/{name}.svg ignored: {reason}"),
@@ -25,7 +29,7 @@ fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
     }
 }
 
-#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+#[cfg(all(not(target_arch = "wasm32"), any(disk_builtins, debug_assertions)))]
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -160,6 +164,57 @@ mod disk {
 }
 
 
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+fn repo_root() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(disk_builtins, debug_assertions)))]
+fn read_dir_builtin(root: &Path, id: &str) -> Option<Found> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']) {
+        return None;
+    }
+    opencode_plugin_runtime::sources::read(Tier::Bundled, &root.join(id)).filter(|f| f.manifest.id == id)
+}
+
+#[cfg(not(disk_builtins))]
+struct EmbeddedBuiltin {
+    manifest: opencode_plugin_spec::Manifest,
+    files: &'static [(&'static str, &'static str)],
+    psbc: &'static [(&'static str, &'static [u8])],
+    catalogs: &'static [u8],
+    error: Option<String>,
+}
+
+#[cfg(not(disk_builtins))]
+impl EmbeddedBuiltin {
+    fn to_found(&self) -> Found {
+        Found {
+            manifest: self.manifest.clone(),
+            origin: Origin::Embedded { files: self.files, psbc: self.psbc, catalogs: self.catalogs },
+            tier: Tier::Bundled,
+            error: self.error.clone(),
+            hash: None,
+            options: None,
+            provenance: None,
+        }
+    }
+}
+
+#[cfg(not(disk_builtins))]
+fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
+    static CACHE: std::sync::OnceLock<Box<[EmbeddedBuiltin]>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        embedded::BUILTINS
+            .iter()
+            .filter_map(|&(_, files, psbc, catalogs)| {
+                let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
+                Some(EmbeddedBuiltin { manifest: found.manifest, files, psbc, catalogs, error: found.error })
+            })
+            .collect()
+    })
+}
+
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
 pub fn builtins() -> Vec<Found> {
@@ -169,20 +224,88 @@ pub fn builtins() -> Vec<Found> {
     }
     #[cfg(not(disk_builtins))]
     {
-        let embedded = embedded::BUILTINS
-            .iter()
-            .filter_map(|(_, files, psbc, catalogs)| opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs));
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-        let repo = opencode_plugin_runtime::sources::scan(Tier::Bundled, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins")));
+        {
+            let mut out = opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root());
+            let embedded: Vec<Found> = {
+                let repo_ids: rustc_hash::FxHashSet<&str> = out.iter().map(|f| f.manifest.id.as_str()).collect();
+                embedded_builtins()
+                    .iter()
+                    .filter(|b| !repo_ids.contains(b.manifest.id.as_str()))
+                    .map(EmbeddedBuiltin::to_found)
+                    .collect()
+            };
+            out.extend(embedded);
+            out
+        }
         #[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
-        let repo = Vec::new();
-        repo.into_iter().chain(embedded).collect()
+        {
+            embedded_builtins().iter().map(EmbeddedBuiltin::to_found).collect()
+        }
+    }
+}
+
+/// Looks up a single built-in plugin by manifest `id`, preferring the repository folder in debug
+/// builds and cloning only the matched cached embedded manifest otherwise.
+pub fn builtin_by_id(id: &str) -> Option<Found> {
+    #[cfg(disk_builtins)]
+    {
+        read_dir_builtin(disk::root(), id).or_else(|| {
+            opencode_plugin_runtime::sources::scan(Tier::Bundled, disk::root())
+                .into_iter()
+                .find(|f| f.manifest.id == id)
+        })
+    }
+    #[cfg(not(disk_builtins))]
+    {
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+        if let Some(found) = read_dir_builtin(repo_root(), id) {
+            return Some(found);
+        }
+        embedded_builtins().iter().find(|b| b.manifest.id == id).map(EmbeddedBuiltin::to_found)
     }
 }
 
 /// The plugins in folders, highest tier first: `--plugin-dir`, then the overrides, then the
 /// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
 /// off the app's thread.
+/// Ordered plugin scan roots from highest priority to lowest (deduplicated by canonical path).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scan_roots() -> Vec<(Tier, PathBuf)> {
+    {
+        let mut tiers = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut push = |tier: Tier, dir: PathBuf| {
+            let key = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+            if seen.insert((tier, key)) {
+                tiers.push((tier, dir));
+            }
+        };
+        let env = super::sources_host::env();
+        if let Some(dir) = (env.arg)("--plugin-dir") {
+            push(Tier::Dev, PathBuf::from(dir));
+        }
+        if let Some(config) = (env.config_dir)() {
+            push(Tier::Override, config.join("plugins-override"));
+        }
+        if let Some(data) = (env.data_dir)() {
+            push(Tier::User, data.join("plugins"));
+            if let Some(parent) = data.parent() {
+                push(Tier::User, parent.join("rune-opencode").join("plugins"));
+            }
+        }
+        if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            push(Tier::User, PathBuf::from(cfg_dir).join("plugins"));
+        } else {
+            let home = (env.home_dir)();
+            if !home.is_empty() {
+                push(Tier::User, PathBuf::from(home).join(".config").join("opencode").join("plugins"));
+            }
+        }
+        tiers
+    }
+}
+
 pub fn folders() -> Vec<Found> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -190,19 +313,26 @@ pub fn folders() -> Vec<Found> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut tiers = Vec::new();
-        if let Some(dir) = crate::arg("--plugin-dir") {
-            tiers.push((Tier::Dev, PathBuf::from(dir)));
-        }
-        if let Some(config) = crate::dirs::config() {
-            tiers.push((Tier::Override, config.join("plugins-override")));
-        }
-        if let Some(data) = crate::dirs::data() {
-            tiers.push((Tier::User, data.join("plugins")));
-        }
-        let mut found: Vec<Found> = tiers.iter().flat_map(|(tier, dir)| opencode_plugin_runtime::sources::scan(*tier, dir)).collect();
-        for f in found.iter_mut().filter(|f| f.tier.needs_trust()) {
-            f.hash = Some(f.origin.content_hash());
+        let tiers = scan_roots();
+        let mut seen_dirs = std::collections::BTreeSet::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for (tier, root) in tiers {
+            for mut item in opencode_plugin_runtime::sources::scan(tier, &root) {
+                if let Some(dir) = item.origin.dir() {
+                    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+                    if !seen_dirs.insert((tier, canon)) {
+                        continue;
+                    }
+                }
+                if !seen_ids.insert(item.manifest.id.clone()) {
+                    continue;
+                }
+                if item.tier.needs_trust() {
+                    item.hash = Some(item.origin.content_hash());
+                }
+                found.push(item);
+            }
         }
         found
     }
@@ -252,22 +382,76 @@ pub fn signals(id: &str) -> &'static [&'static str] {
 /// What a built-in's record (`dormant`) is keyed by: the hash of the files this build carries for
 /// it, or (a debug build, which runs them from the repository) of the files as read. None for a
 /// plugin that isn't built in: those start as they always have.
+/// Whether `tier` participates in cached zero-wake `DormantStore` snapshots (`Tier::Dev` stays live).
+#[inline]
+pub fn supports_dormancy(tier: Tier) -> bool {
+    tier == Tier::Bundled
+}
+
+fn cached_dir_hash(files: &std::sync::Arc<[(String, String)]>) -> String {
+    use std::cell::RefCell;
+    use std::sync::Weak;
+    thread_local! {
+        static CACHE: RefCell<Vec<(Weak<[(String, String)]>, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    let needle = std::sync::Arc::as_ptr(files);
+    CACHE.with_borrow_mut(|entries| {
+        if let Some((_, digest)) = entries.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), needle) && w.strong_count() > 0) {
+            return digest.clone();
+        }
+        entries.retain(|(w, _)| w.strong_count() > 0);
+        let digest = content_hash(files);
+        entries.push((std::sync::Arc::downgrade(files), digest.clone()));
+        digest
+    })
+}
+
 pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
+    if !supports_dormancy(tier) {
+        return None;
+    }
     let base = match origin {
         #[cfg(not(disk_builtins))]
         Origin::Embedded { .. } => embedded::HASHES.iter().find(|(p, _)| *p == id).map(|(_, h)| (*h).to_owned()),
         #[cfg(disk_builtins)]
         Origin::Embedded { .. } => None,
-        Origin::Dir { files, .. } if tier == Tier::Bundled => Some(content_hash(files)),
-        Origin::Dir { .. } => None,
+        Origin::Dir { files, .. } => Some(cached_dir_hash(files)),
     }?;
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that
     // adds or removes the engine source invalidates its dormant contribution record.
     #[cfg(not(target_arch = "wasm32"))]
-    if id == "browser" && !browser_pane::BrowserHost::engine_configured() {
+    if id == "browser" && !(super::sources_host::env().browser_engine_configured)() {
         return Some(format!("{base}:no-engine"));
     }
     Some(base)
+}
+
+/// The 16-hex FNV-1a digest of built-in `id`'s externalized `.psbcpack` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn psbc_pack_hash(id: &str) -> Option<&'static str> {
+    #[cfg(disk_builtins)]
+    {
+        let _ = id;
+        None
+    }
+    #[cfg(not(disk_builtins))]
+    {
+        embedded::PSBC_PACKS.iter().find(|(p, _)| *p == id).map(|(_, h)| *h)
+    }
+}
+
+/// The compiled `HASHES` digest of built-in `id` on `wasm32`, used to verify pre-baked records.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn embedded_hash(id: &str) -> Option<&'static str> {
+    #[cfg(disk_builtins)]
+    {
+        let _ = id;
+        None
+    }
+    #[cfg(not(disk_builtins))]
+    {
+        embedded::HASHES.iter().find(|(p, _)| *p == id).map(|(_, h)| *h)
+    }
 }
 
 /// The ids of the built-ins this binary carries.

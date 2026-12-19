@@ -26,6 +26,7 @@ enum Entry {
 /// A read or wait the caller runs for shell `id`'s follower in `generation`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effect {
+    pub scope: String,
     pub id: String,
     pub generation: u64,
     pub directory: String,
@@ -34,8 +35,9 @@ pub struct Effect {
 
 #[derive(Default)]
 pub struct Followers {
-    /// Least recently shown first.
-    entries: Vec<(String, Entry)>,
+    /// Least recently shown first, keyed by `(scope, id)`.
+    entries: Vec<((String, String), Entry)>,
+    active_scope: String,
     issued: u64,
     /// Moves whenever any output read changes.
     version: u64,
@@ -47,19 +49,36 @@ impl Followers {
         self.version
     }
 
-    /// The output read from shell `id`, if any.
+    /// The server scope last synchronized with [`Self::sync`], used by [`Self::output`].
+    pub fn active_scope(&self) -> &str {
+        &self.active_scope
+    }
+
+    /// Whether any follower entry (shown, kept, or missing tombstone) is retained.
+    pub(super) fn has_entries(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// The output read from shell `id` on the active server scope, if any.
     pub fn output(&self, id: &str) -> Option<&str> {
-        self.entries.iter().find(|(k, _)| k == id).map(|(_, e)| match e {
-            Entry::Shown { tail, .. } => tail.text().output.as_str(),
-            Entry::Kept { text, .. } | Entry::Missing { text } => text.output.as_str(),
-        })
+        self.entries
+            .iter()
+            .find(|((s, k), _)| s.as_str() == self.active_scope.as_str() && k == id)
+            .map(|(_, e)| match e {
+                Entry::Shown { tail, .. } => tail.text().output.as_str(),
+                Entry::Kept { text, .. } | Entry::Missing { text } => text.output.as_str(),
+            })
     }
 
     /// Approximate Rust-heap bytes owned by tracked shell followers and kept output tails.
     pub fn heap_bytes(&self) -> usize {
-        let mut total = self.entries.capacity().saturating_mul(size_of::<(String, Entry)>());
-        for (id, entry) in &self.entries {
-            total = total.saturating_add(id.capacity());
+        let mut total = self
+            .entries
+            .capacity()
+            .saturating_mul(size_of::<((String, String), Entry)>())
+            .saturating_add(self.active_scope.capacity());
+        for ((scope, id), entry) in &self.entries {
+            total = total.saturating_add(scope.capacity()).saturating_add(id.capacity());
             match entry {
                 Entry::Shown { directory, tail, .. } => {
                     total = total
@@ -79,13 +98,21 @@ impl Followers {
         self.entries.iter().any(|(_, e)| matches!(e, Entry::Shown { .. }))
     }
 
-    /// The consoles showing now, each `(shell, directory, running)`: new ones start following,
-    /// gone ones stop, and a shell that started or stopped running tells its follower.
-    pub fn sync(&mut self, shown: &[(String, String, bool)]) -> Vec<Effect> {
+    /// The consoles showing now on `scope`, each `(shell, directory, running)`: new ones start
+    /// following, gone or other-server ones stop, and a shell that started or stopped running
+    /// tells its follower.
+    pub fn sync(&mut self, scope: &str, shown: &[(String, String, bool)]) -> Vec<Effect> {
+        if self.active_scope != scope {
+            self.active_scope.clear();
+            self.active_scope.push_str(scope);
+            if !self.entries.is_empty() {
+                self.version += 1;
+            }
+        }
         let mut out = Vec::new();
-        for (id, entry) in &mut self.entries {
+        for ((entry_scope, id), entry) in &mut self.entries {
             if let Entry::Shown { tail, .. } = entry
-                && !shown.iter().any(|(s, ..)| s == id)
+                && (entry_scope.as_str() != scope || !shown.iter().any(|(s, ..)| s == id))
             {
                 let complete = matches!(tail, Tail::Complete { .. });
                 let missing = matches!(tail, Tail::Missing { .. });
@@ -101,7 +128,7 @@ impl Followers {
             }
         }
         for (id, directory, running) in shown {
-            let at = self.entries.iter().position(|(k, _)| k == id);
+            let at = self.entries.iter().position(|((s, k), _)| s.as_str() == scope && k == id);
             let entry = at.map(|i| self.entries.remove(i).1);
             let (entry, effects) = match entry {
                 Some(Entry::Shown { generation, directory, tail }) => {
@@ -119,8 +146,14 @@ impl Followers {
                     (Entry::Shown { generation: self.issued, directory: directory.clone(), tail }, effects.into_iter().map(|e| (self.issued, e)).collect())
                 }
             };
-            out.extend(effects.into_iter().map(|(generation, effect)| Effect { id: id.clone(), generation, directory: directory.clone(), effect }));
-            self.entries.push((id.clone(), entry));
+            out.extend(effects.into_iter().map(|(generation, effect)| Effect {
+                scope: scope.to_owned(),
+                id: id.clone(),
+                generation,
+                directory: directory.clone(),
+                effect,
+            }));
+            self.entries.push(((scope.to_owned(), id.clone()), entry));
         }
         // Keep at most 32 off-screen tails (`Entry::Kept` + nonempty `Entry::Missing`), oldest
         // first: drop excess `Kept` entries and clear excess `Missing` output buffers to 0 B while
@@ -161,22 +194,26 @@ impl Followers {
 
     /// A read of shell `id` in `generation` landed: a page, `Err(true)` for a shell the server
     /// doesn't know, `Err(false)` for a failure.
-    pub fn landed(&mut self, id: &str, generation: u64, attempt: u64, page: Result<Page, bool>) -> Vec<Effect> {
+    pub fn landed(&mut self, scope: &str, id: &str, generation: u64, attempt: u64, page: Result<Page, bool>) -> Vec<Effect> {
         let event = match page {
             Ok(page) => TailEvent::Read { attempt, page },
             Err(true) => TailEvent::ReadMissing { attempt },
             Err(false) => TailEvent::ReadFailed { attempt },
         };
-        self.tell(id, generation, event)
+        self.tell(scope, id, generation, event)
     }
 
-    /// A wait of shell `id`'s follower in `generation` ended.
-    pub fn elapsed(&mut self, id: &str, generation: u64, attempt: u64) -> Vec<Effect> {
-        self.tell(id, generation, TailEvent::WaitElapsed { attempt })
+    /// A wait of shell `id`'s follower on `scope` in `generation` ended.
+    pub fn elapsed(&mut self, scope: &str, id: &str, generation: u64, attempt: u64) -> Vec<Effect> {
+        self.tell(scope, id, generation, TailEvent::WaitElapsed { attempt })
     }
 
-    fn tell(&mut self, id: &str, generation: u64, event: TailEvent) -> Vec<Effect> {
-        let Some((_, Entry::Shown { generation: g, directory, tail })) = self.entries.iter_mut().find(|(k, _)| k == id) else { return Vec::new() };
+    fn tell(&mut self, scope: &str, id: &str, generation: u64, event: TailEvent) -> Vec<Effect> {
+        let Some((_, Entry::Shown { generation: g, directory, tail })) =
+            self.entries.iter_mut().find(|((s, k), _)| s.as_str() == scope && k == id)
+        else {
+            return Vec::new();
+        };
         if *g != generation {
             return Vec::new();
         }
@@ -186,6 +223,9 @@ impl Followers {
             self.version += 1;
         }
         *tail = next;
-        effects.into_iter().map(|effect| Effect { id: id.to_owned(), generation, directory: directory.clone(), effect }).collect()
+        effects
+            .into_iter()
+            .map(|effect| Effect { scope: scope.to_owned(), id: id.to_owned(), generation, directory: directory.clone(), effect })
+            .collect()
     }
 }

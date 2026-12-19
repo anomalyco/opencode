@@ -21,52 +21,86 @@ use crate::{
 };
 
 /// Per-code-block soft-wrap overrides paired with per-session monotonic versions so toggling
-/// Wrap in Session B produces zero hash changes in Session A's `timeline_fx_stamp`.
+/// Wrap in Session B produces zero hash changes in Session A's `timeline_fx_stamp`, plus a
+/// per-row-prefix index (`(hash_sum, total_count, unwrap_count)`) for O(1) row stamp lookups.
 #[derive(Default)]
 pub(crate) struct CodeWrapState {
     pub(super) overrides: HashMap<String, bool>,
-    key_sessions: HashMap<String, String>,
-    session_vers: HashMap<String, u64>,
+    key_sessions: rustc_hash::FxHashMap<String, String>,
+    session_vers: rustc_hash::FxHashMap<String, u64>,
+    by_row: rustc_hash::FxHashMap<String, (u64, u32, u32)>,
     fallback: u64,
 }
 
 impl CodeWrapState {
-    pub(super) fn get(&self, key: &str) -> Option<bool> {
-        self.overrides.get(key).copied()
-    }
+    pub(super) fn get(&self, key: &str) -> Option<bool> { self.overrides.get(key).copied() }
 
     pub(super) fn set(&mut self, session: Option<&str>, key: String, value: Option<bool>) -> bool {
         let sid_opt = session.filter(|s| !s.is_empty());
-        let changed = match value {
+        let old = self.overrides.get(&key).copied();
+        let changed = old != value;
+        match value {
             Some(v) => {
                 match sid_opt {
-                    Some(sid) => {
-                        self.key_sessions.insert(key.clone(), sid.to_owned());
-                    }
-                    None => {
-                        self.key_sessions.remove(&key);
-                    }
+                    Some(sid) => { self.key_sessions.insert(key.clone(), sid.to_owned()); }
+                    None => { self.key_sessions.remove(&key); }
                 }
-                self.overrides.insert(key, v) != Some(v)
+                if changed {
+                    self.update_row_index(&key, old, Some(v));
+                    self.overrides.insert(key, v);
+                }
             }
             None => {
                 self.key_sessions.remove(&key);
-                self.overrides.remove(&key).is_some()
+                if changed {
+                    self.update_row_index(&key, old, None);
+                    self.overrides.remove(&key);
+                }
             }
-        };
+        }
         if changed {
             match sid_opt {
-                Some(sid) => {
-                    if let Some(v) = self.session_vers.get_mut(sid) {
-                        *v = v.wrapping_add(1);
-                    } else {
-                        self.session_vers.insert(sid.to_owned(), 1);
-                    }
-                }
+                Some(sid) => if let Some(v) = self.session_vers.get_mut(sid) {
+                    *v = v.wrapping_add(1);
+                } else {
+                    self.session_vers.insert(sid.to_owned(), 1);
+                },
                 None => self.fallback = self.fallback.wrapping_add(1),
             }
         }
         changed
+    }
+
+    fn update_row_index(&mut self, key: &str, old: Option<bool>, new: Option<bool>) {
+        if old == new { return; }
+        let old_h = old.map_or(0, |v| session_view::code_wrap_entry_hash(key, v));
+        let new_h = new.map_or(0, |v| session_view::code_wrap_entry_hash(key, v));
+        session_view::for_each_code_wrap_row(key, |row| match (old, new) {
+            (None, Some(v)) => if let Some(e) = self.by_row.get_mut(row) {
+                e.0 = e.0.wrapping_add(new_h); e.1 = e.1.saturating_add(1); e.2 = e.2.saturating_add(u32::from(!v));
+            } else {
+                self.by_row.insert(row.to_owned(), (new_h, 1, u32::from(!v)));
+            },
+            (Some(_), Some(nv)) => if let Some(e) = self.by_row.get_mut(row) {
+                e.0 = e.0.wrapping_add(new_h.wrapping_sub(old_h));
+                e.2 = if nv { e.2.saturating_sub(1) } else { e.2.saturating_add(1) };
+            },
+            (Some(ov), None) => {
+                let drop_row = self.by_row.get_mut(row).is_some_and(|e| {
+                    if e.1 <= 1 { return true; }
+                    e.0 = e.0.wrapping_sub(old_h); e.1 -= 1; e.2 = e.2.saturating_sub(u32::from(!ov));
+                    false
+                });
+                if drop_row { self.by_row.remove(row); }
+            }
+            (None, None) => {}
+        });
+    }
+
+    #[inline]
+    pub(super) fn row_info(&self, row_key: &str) -> (u64, bool) {
+        if self.by_row.is_empty() { return (0, false); }
+        self.by_row.get(row_key).map_or((0, false), |&(stamp, _, unwrapped)| (stamp, unwrapped > 0))
     }
 
     #[inline]
@@ -91,6 +125,7 @@ impl CodeWrapState {
             || has_slack(self.overrides.len(), self.overrides.capacity())
             || has_slack(self.key_sessions.len(), self.key_sessions.capacity())
             || has_slack(self.session_vers.len(), self.session_vers.capacity())
+            || has_slack(self.by_row.len(), self.by_row.capacity())
     }
 
     /// Retains wrap overrides and per-session version stamps belonging to `keep` sessions.
@@ -98,59 +133,39 @@ impl CodeWrapState {
         let before = self.overrides.len() + self.key_sessions.len() + self.session_vers.len();
         self.session_vers.retain(|sid, _| keep(sid));
         let mut drop_keys = Vec::new();
-        self.key_sessions.retain(|k, sid| {
-            if keep(sid) {
-                true
-            } else {
-                drop_keys.push(k.clone());
-                false
-            }
-        });
+        self.key_sessions.retain(|k, sid| if keep(sid) { true } else { drop_keys.push(k.clone()); false });
         for k in drop_keys {
-            self.overrides.remove(&k);
+            if let Some(old) = self.overrides.remove(&k) { self.update_row_index(&k, Some(old), None); }
         }
         shrink_code_wrap_map(&mut self.overrides);
         shrink_code_wrap_map(&mut self.key_sessions);
         shrink_code_wrap_map(&mut self.session_vers);
+        shrink_code_wrap_map(&mut self.by_row);
         self.overrides.len() + self.key_sessions.len() + self.session_vers.len() != before
     }
 
     /// Drops wrap overrides and version counter for closed session `sid`.
-    pub(crate) fn forget_session(&mut self, sid: &str) -> bool {
-        self.retain_sessions(|id| id != sid)
-    }
+    pub(crate) fn forget_session(&mut self, sid: &str) -> bool { self.retain_sessions(|id| id != sid) }
 
     /// Approximate heap bytes retained by `CodeWrapState` maps and keys.
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
-        let mut total = self
-            .overrides
-            .capacity()
-            .saturating_mul(size_of::<String>() + size_of::<bool>() + 1)
-            .saturating_add(
-                self.key_sessions
-                    .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
-            )
-            .saturating_add(
-                self.session_vers
-                    .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
-            );
-        for k in self.overrides.keys() {
+        let table = |cap: usize, v: usize| cap.saturating_mul(size_of::<String>() + v + 1);
+        let mut total = table(self.overrides.capacity(), size_of::<bool>())
+            .saturating_add(table(self.key_sessions.capacity(), size_of::<String>()))
+            .saturating_add(table(self.session_vers.capacity(), size_of::<u64>()))
+            .saturating_add(table(self.by_row.capacity(), size_of::<(u64, u32, u32)>()));
+        for k in self.overrides.keys().chain(self.session_vers.keys()).chain(self.by_row.keys()) {
             total = total.saturating_add(k.capacity());
         }
         for (k, v) in &self.key_sessions {
             total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
         }
-        for k in self.session_vers.keys() {
-            total = total.saturating_add(k.capacity());
-        }
         total
     }
 }
 
-fn shrink_code_wrap_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+fn shrink_code_wrap_map<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(map: &mut HashMap<K, V, S>) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
@@ -190,7 +205,7 @@ pub(super) fn for_each_tracked_session(app: &App, mut f: impl FnMut(&str)) {
 #[inline]
 pub(super) fn is_session_live(app: &App, session: &str) -> bool {
     let _paused = rune::tracked::Paused::new();
-    app.subtree_busy(session)
+    app.timeline_live(session)
 }
 
 #[inline]
@@ -212,7 +227,7 @@ pub(super) fn is_session_stopped(app: &App, session: &str) -> bool {
 pub(super) fn run_state(app: &App, session: &str) -> session_view::run_state::SessionRunState {
     use session_view::run_state::{SessionRunState, derive};
     let _paused = rune::tracked::Paused::new();
-    // Liveness and stops each have one owner here (`App::subtree_busy`, `Stops`);
+    // Liveness and stops each have one owner here (`App::timeline_live`, `Stops`);
     // this is where the tail reads them together.
     match derive(app, session) {
         SessionRunState::Interrupted if rune::Tracked::untracked(&app.stops).pending(session) => {
@@ -238,12 +253,6 @@ pub(super) fn session_waiting(app: &App, session: &str) -> Option<session_view::
         return Some(session_view::working::Waiting::Answer);
     }
     None
-}
-
-pub(super) fn subagents_awaited(app: &App, session: &str) -> usize {
-    let _paused = rune::tracked::Paused::new();
-    // The capsule's count (`subagents::capsule`), once the session's own run is over.
-    if app.session_busy(session) { 0 } else { app.running_subagents(session).len() }
 }
 
 #[inline]
@@ -341,8 +350,11 @@ pub(super) fn subagent_waiting(app: &App, child: &str) -> bool {
 }
 
 pub(super) fn shell_running(app: &App, shell: &str) -> bool {
+    use opencode_feature_subagents::SubagentsHost;
+    let _paused = rune::tracked::Paused::new();
     let shells = app.kernel.slots.untracked(&crate::subagents::SHELLS);
-    shells.running().iter().any(|sh| sh.id == shell)
+    let scope = SubagentsHost::server_scope(app);
+    shells.running_in(scope, |a, b| SubagentsHost::same_server_scope(app, a, b)).any(|sh| sh.id == shell)
         || session_view::TimelineHost::shell_job_running(app, shell)
 }
 
@@ -492,7 +504,7 @@ pub(super) fn code_links(
 #[inline]
 pub(super) fn code_links_version(app: &App, session: &str) -> u64 {
     let sid = if session.is_empty() { active_session_id(app) } else { Some(session) };
-    sid.map_or(0, |sid| app.kernel.slots.untracked(&crate::files::FILES).reply_version(sid))
+    sid.zip(crate::files::split::ready_module(app)).map_or(0, |(sid, m)| (m.reply_versions)(app, sid).0.wrapping_add(1))
 }
 
 pub(super) fn composer_rim_card(app: &App) -> bool {
@@ -521,7 +533,6 @@ pub(super) fn script_file_fallback<'a>(
     path: &str,
     request_load: bool,
 ) -> session_view::ScriptFileFallback<'a> {
-    use opencode_code_view::Content;
     use session_view::ScriptFileFallback;
 
     let dir = app.session_untracked(session).map(|i| i.directory.as_str());
@@ -538,97 +549,85 @@ pub(super) fn script_file_fallback<'a>(
     let Some(key) = script_doc_path(path, dir) else {
         return ScriptFileFallback::Failed;
     };
-    let pane = app.kernel.slots.untracked(&crate::files::FILES);
-    if pane.reads.running(session, &key) {
+    if let Some(m) = crate::files::split::ready_module(app) {
+        return (m.script_file_fallback)(app, session, dir, &key, request_load);
+    }
+    if request_load && can_auto_read_script_file(app, dir, &key) {
+        crate::files::split::request_load_from_render(app, false);
         return ScriptFileFallback::Loading;
     }
-    if let Some(ws) = pane.sessions.get(session)
-        && let Some(doc) = ws.docs.get(&key)
-    {
+    ScriptFileFallback::Unloaded
+}
+
+pub(crate) fn script_file_fallback_impl<'a>(app: &'a App, session: &str, dir: Option<&str>, key: &str, request_load: bool) -> session_view::ScriptFileFallback<'a> {
+    use opencode_code_view::Content;
+    use session_view::ScriptFileFallback;
+    let pane = app.kernel.slots.untracked(&crate::files::FILES);
+    let origin = script_origin(app);
+    let ws = pane.sessions.get(session).filter(|ws| crate::files::ops::script_binding_matches(ws, origin, dir));
+    if ws.is_some() && pane.reads.running(session, key) { return ScriptFileFallback::Loading; }
+    if let Some(ws) = ws && let Some(doc) = ws.docs.get(key) {
         return match doc.content() {
-            Content::Text { .. } => {
-                if request_load {
-                    pane.pin_script_doc(session, &key);
-                }
-                ScriptFileFallback::Text(doc.text())
-            }
+            Content::Text { .. } => { if request_load { pane.pin_script_doc(session, key); } ScriptFileFallback::Text(doc.text()) }
             Content::Binary { size } => {
-                if request_load {
-                    pane.pin_script_doc(session, &key);
-                }
-                if ws.pdfs.contains_key(&key) {
-                    ScriptFileFallback::Pdf
-                } else if ws.images.contains_key(&key)
-                    || ws.has_evicted_image(&key)
-                    || crate::files::image::is_image(&key)
-                {
-                    ScriptFileFallback::Image
-                } else {
-                    ScriptFileFallback::Binary(*size)
-                }
+                if request_load { pane.pin_script_doc(session, key); }
+                if ws.pdfs.contains_key(key) { ScriptFileFallback::Pdf }
+                else if ws.images.contains_key(key) || ws.has_evicted_image(key) || crate::files::image::is_image(key) { ScriptFileFallback::Image }
+                else { ScriptFileFallback::Binary(*size) }
             }
             Content::Missing => ScriptFileFallback::Missing,
             Content::Failed { .. } => ScriptFileFallback::Failed,
-            Content::Loading => {
-                if request_load && can_auto_read_script_file(app, dir, &key) {
-                    pane.queue_script_read(session, key);
-                    ScriptFileFallback::Loading
-                } else {
-                    ScriptFileFallback::Unloaded
-                }
-            }
+            Content::Loading if request_load && can_auto_read_script_file(app, dir, key) => { pane.queue_script_read(session, key.to_owned(), origin, dir.unwrap_or("")); ScriptFileFallback::Loading }
+            Content::Loading => ScriptFileFallback::Unloaded,
         };
     }
-    if request_load && can_auto_read_script_file(app, dir, &key) {
-        pane.queue_script_read(session, key);
+    if request_load && can_auto_read_script_file(app, dir, key) {
+        pane.queue_script_read(session, key.to_owned(), origin, dir.unwrap_or(""));
         return ScriptFileFallback::Loading;
     }
     ScriptFileFallback::Unloaded
 }
 
 pub(super) fn script_file_version(app: &App, session: &str) -> u64 {
-    let need_docs = rune::Tracked::untracked(&app.settings)
-        .timeline_detail
-        .expanded(session_view::detail::Category::Edit)
+    let need = rune::Tracked::untracked(&app.settings).timeline_detail.expanded(session_view::detail::Category::Edit)
         || rune::Tracked::untracked(&app.timeline_fx.expanded).any_script_file_active();
-    let docs = if need_docs {
-        app.kernel.slots.untracked(&crate::files::FILES).docs_version(session)
-    } else {
-        app.kernel.slots.untracked(&crate::files::FILES).clear_script_pins(session);
-        0
-    };
-    let diffs = rune::Tracked::untracked(&app.turn_diffs).ready_stamp(session);
-    docs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ diffs
+    let docs = crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.script_file_version)(app, session, need));
+    docs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ rune::Tracked::untracked(&app.turn_diffs).ready_stamp(session)
+}
+
+pub(crate) fn script_file_version_impl(app: &App, session: &str, need: bool) -> u64 {
+    let f = app.kernel.slots.untracked(&crate::files::FILES);
+    if need { f.docs_version(session) } else { f.clear_script_pins(session); 0 }
 }
 
 pub(super) fn load_script_file(app: &mut App, session: &str, path: &str) {
-    let dir = app.session_untracked(session).map(|i| i.directory.as_str());
-    let Some(key) = script_doc_path(path, dir) else { return };
+    let dir = app.session_untracked(session).map(|i| i.directory.as_str().to_owned());
+    let Some(key) = script_doc_path(path, dir.as_deref()) else { return };
+    crate::files::split::load_script_file(app, session, dir.as_deref(), &key);
+}
+
+pub(crate) fn load_script_file_impl(app: &mut App, session: &str, dir: Option<&str>, key: &str) {
     if matches!(*rune::Tracked::untracked(&app.source), Source::Live { .. }) {
-        let force = app
-            .kernel
-            .slots
-            .untracked(&crate::files::FILES)
-            .sessions
-            .get(session)
-            .and_then(|w| w.docs.get(&key))
+        let force = app.kernel.slots.untracked(&crate::files::FILES).sessions.get(session)
+            .filter(|w| crate::files::ops::script_binding_matches(w, script_origin(app), dir))
+            .and_then(|w| w.docs.get(key))
             .is_some_and(|d| d.content().is_missing() || d.content().is_failed());
-        crate::files::read_script_file(app, session, &key, force);
+        crate::files::read_script_file(app, session, key, force);
     } else {
-        app.ensure_file_loaded(session, &key);
+        app.ensure_file_loaded(session, key);
     }
 }
 
 pub(super) fn unpin_script_file(app: &mut App, session: &str, path: &str) {
     let dir = app.session_untracked(session).map(|i| i.directory.as_str());
     let Some(key) = script_doc_path(path, dir) else { return };
-    if has_open_script_disclosure(app, session, dir, &key) {
-        return;
+    if !has_open_script_disclosure(app, session, dir, &key) && let Some(m) = crate::files::split::ready_module(app) {
+        (m.script_file_unpin)(app, session, &key);
     }
-    app.kernel
-        .slots
-        .untracked(&crate::files::FILES)
-        .unpin_script_doc(session, &key);
+}
+
+pub(crate) fn unpin_script_file_impl(app: &App, session: &str, key: &str) {
+    app.kernel.slots.untracked(&crate::files::FILES).unpin_script_doc(session, key);
 }
 
 pub(super) fn open_script_file(app: &mut App, session: &str, path: &str, tx: &mut Tx) {
@@ -647,7 +646,7 @@ fn turn_prompt_for_msg<'a>(t: &'a Transcript, msg: &str) -> Option<&'a str> {
             matches!(
                 m,
                 opencode_kit::model::Message::Notice(n)
-                    if n.kind == opencode_kit::model::NoticeKind::Idle
+                    if matches!(n.kind, opencode_kit::model::NoticeKind::Idle(_))
             )
         })
         .map_or(0, |i| i + 1);
@@ -680,6 +679,13 @@ fn script_doc_path(path: &str, directory: Option<&str>) -> Option<String> {
     let fwd = trimmed.replace('\\', "/");
     let rel = crate::files::data::normalize_path(fwd.trim_start_matches("./"));
     (!rel.is_empty()).then_some(rel)
+}
+
+fn script_origin(app: &App) -> Option<&str> {
+    match rune::Tracked::untracked(&app.source) {
+        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Fixture => None,
+    }
 }
 
 fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {

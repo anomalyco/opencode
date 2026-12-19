@@ -679,6 +679,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         };
         (app_changed, run_poll_tail(s, tx, app_changed))
     };
+    // Run outside quiet-scroll `skip_mask` (O(1) when `mounted == 0`) without short-circuiting
+    // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
+    // another system already set `app_changed = true`.
+    let app_changed = app_changed | crate::view::pose::poll_sticky_fade(s);
     if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
     drop(poll_mode_guard);
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;
@@ -744,7 +748,9 @@ pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
     incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
-    if !shown && s.persists() {
+    if shown {
+        crate::rune_mcp::on_active(s);
+    } else if s.persists() {
         s.flush_pending_placement(tx);
         let _ = s.show_draft();
         let _ = s.hydrate_restore();

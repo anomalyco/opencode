@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use rune::{Anim, AnimExt as _, Color, El, Live, TextStyle, Transition, el, row, text};
 
 use crate::roll::{EDGE_X, ROLL, RollStore, SLIDE, WORD_PAD, prefix_related};
+use crate::virtual_key::{format_u64, with_prefixed_key, with_stack_key_parts};
 
 const MAX_RETAINED_CAP: usize = 512;
 
@@ -45,6 +46,12 @@ impl Default for Memory {
 
 thread_local! {
     static DRUMS: RefCell<RollStore<Memory>> = RefCell::new(RollStore::default());
+}
+
+/// A hidden lane has finished fading out. Its next label should start
+/// with a fresh face, rather than roll from the last visible word.
+pub fn forget(key: &str) {
+    DRUMS.with(|cell| cell.borrow_mut().remove(key));
 }
 
 /// Linear-masked vertical word drum builder.
@@ -157,7 +164,7 @@ impl<'a> Drum<'a> {
     pub fn build(self) -> El {
         let line = self.font.line_px();
         if self.reduced {
-            DRUMS.with(|cell| cell.borrow_mut().remove(&self.key));
+            forget(&self.key);
             let face_el = match self.face {
                 Some(render) => render(&self.text, true),
                 None => {
@@ -169,10 +176,7 @@ impl<'a> Drum<'a> {
             };
             let lead = if self.text.is_empty() { 0.0 } else { self.lead };
             let a11y_label = self.label.unwrap_or(self.text);
-            let mut slot = row()
-                .key(self.key)
-                .role("text")
-                .label(a11y_label)
+            let mut slot = apply_a11y(row().key(self.key), a11y_label)
                 .h(line)
                 .pl(lead)
                 .center_y()
@@ -244,8 +248,7 @@ impl<'a> Drum<'a> {
             Anim::from(ROLL)
         };
 
-        let mut strip = el()
-            .key(format!("{}.reel", self.key))
+        let mut strip = with_prefixed_key(&self.key, ".reel", |k| el().key(k))
             .pin(Some(1.0), Some(0.0), Some(edge_x), None)
             .h(window)
             .frame_motion(Anim::INSTANT)
@@ -266,13 +269,17 @@ impl<'a> Drum<'a> {
                 }
             };
             let face_y = (*p - base) as f32 * pitch + pad_y;
-            let face_key = format!("{}.f{p}", self.key);
+            let mut face_buf = [0u8; 20];
+            let sep = if *p < 0 { ".f-" } else { ".f" };
+            let face_row = with_stack_key_parts(
+                &[self.key.as_str(), sep, format_u64((*p).unsigned_abs(), &mut face_buf)],
+                |k| row().key(k),
+            );
             // Keep each face at its own natural width (`fw`) even when `slot` shrinks: `slot` owns
             // the trailing `clip_fade_linear` mask, so an outgoing wider face wipes smoothly as
             // `slot` glides narrower instead of snapping to the new target width on frame 0.
             let fw = measure_words(words);
-            let face_box = row()
-                .key(face_key)
+            let face_box = face_row
                 .absolute(self.lead, face_y)
                 .w(fw)
                 .h(line)
@@ -285,10 +292,7 @@ impl<'a> Drum<'a> {
         }
 
         let a11y_label = self.label.unwrap_or(self.text);
-        let mut slot = row()
-            .key(self.key)
-            .role("text")
-            .label(a11y_label)
+        let mut slot = apply_a11y(row().key(self.key), a11y_label)
             .w(slot_w)
             .h(window)
             .mt(-pad_y)
@@ -312,5 +316,13 @@ impl<'a> Drum<'a> {
             slot = slot.clip_fade_while_moving();
         }
         slot
+    }
+}
+
+fn apply_a11y(slot: El, label: String) -> El {
+    if label.trim().is_empty() {
+        slot.a11y_hidden()
+    } else {
+        slot.role("text").label(label)
     }
 }

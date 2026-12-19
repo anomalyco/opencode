@@ -159,7 +159,8 @@ module.exports = plugin.defineWindow((ctx) => {
             additionalProperties: false,
         },
         async call(args, context) {
-            const shown = await Terminal.OpenAsync(context.sessionId, args.newTab === true);
+            const sid = context.targetSessionId || context.sessionId;
+            const shown = await Terminal.OpenAsync(sid, args.newTab === true);
             return { open: true, tabID: shown.id, placement: shown.placement };
         },
     });

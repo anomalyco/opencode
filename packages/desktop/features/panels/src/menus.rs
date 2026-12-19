@@ -7,6 +7,7 @@ use opencode_ui::keymap::{self, Bind};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_knobs::Knobs;
@@ -105,11 +106,11 @@ pub fn designated_pose_pane(
                 .iter()
                 .any(|n| n.session_id == reg.session_id && n.pane == SessionPane::Bottom));
 
-    let empty_tabs = SessionTabs::default();
-    let stored = side
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = side.sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let launcher_on = launcher_pose_scroll(host.knobs());
 
     let candidate = |pane: SessionPane| -> Option<PosePaneTarget> {
@@ -221,11 +222,14 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
     p: &Pal,
     reg: &ResolvedRegion,
     pane: SessionPane,
-    _pane_w: f32,
+    pane_w: f32,
     pose: LauncherPoseInput,
 ) -> El {
+    let top_slots = host.panel_new_slots(p, &reg.session_id, pane, pane_w);
+    let bottom_slots = host.panel_new_list_slots(p, &reg.session_id, pane, pane_w);
+    let has_plugin_slots = !top_slots.is_empty() || !bottom_slots.is_empty();
     let visible_cards = reg.launchers.iter().filter(|(_, d, _)| !d.opened).count();
-    let pose_spec = if pose.pose_enabled && pose.is_owner {
+    let pose_spec = if pose.pose_enabled && pose.is_owner && !has_plugin_slots {
         build_launcher_pose_spec(host, p, reg, pane, visible_cards, pose.env_scale)
     } else {
         None
@@ -239,7 +243,8 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
         .max_w(560.0)
         .pt(48.0)
         .pb(40.0)
-        .gap(12.0);
+        .gap(12.0)
+        .children(top_slots);
 
     for &(plugin, ref desc, launch) in &reg.launchers {
         if desc.opened {
@@ -250,6 +255,9 @@ pub(crate) fn new_tab_view_in_pane<H: PanelsHost + 'static>(
             .on_press(move |s: &mut H, tx: &mut Tx| on_launch_card_press(s, launch, id, pane, tx))
             .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_launch_hover(s, launch, id, inside, tx));
         list = list.child(card);
+    }
+    if !bottom_slots.is_empty() {
+        list = list.children(bottom_slots);
     }
 
     let mut scroller = col()
@@ -348,11 +356,11 @@ fn launcher_layer_id(
     (vp_w, vp_h, list_w, list_h, env_scale): (f32, f32, f32, f32, f32),
 ) -> RetainedLayerId {
     let side = host.side();
-    let empty_tabs = SessionTabs::default();
-    let stored = side
-        .sessions
-        .get(&reg.session_id)
-        .map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = side.sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let pane_active = crate::keys::closing_side_entry(host, reg, pane)
         .map(|e| e.key.clone())
         .or_else(|| reg.pane_active(pane, stored));
@@ -422,8 +430,7 @@ fn launcher_card_shell(
     }
 
     // `LauncherRow`: 41 tall, 8 corners, a 0.5 `border-base` edge on `layer-01`.
-    let mut card = row()
-        .key(format!("side-launch-{plugin}-{}", desc.id))
+    let mut card = with_stack_key_parts(&["side-launch-", plugin, "-", desc.id], |k| row().key(k))
         .role("button")
         .label(desc.title.clone())
         .w_full()
@@ -534,11 +541,15 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
             }
             let active = active.filter(|&i| i < entries.len());
             let mut rows = col().key("side-add-menu-rows").w_full().padding(MENU.inset);
+            let mut active_key = None;
             for (idx, (pl, desc, launch)) in entries.into_iter().enumerate() {
                 let key = format!("side-add-menu-{pl}-{}", desc.id);
                 let id = desc.id;
                 let caps = desc.keycaps(host);
                 let lit = active == Some(idx);
+                if lit {
+                    active_key = Some(key.clone());
+                }
                 let mut o = Opt::new(key, desc.title.clone()).role("menuitem").active(lit);
                 o = o.lead(icon(&desc.icon, popover::SLOT).color(p.icon_muted));
                 if !caps.is_empty() {
@@ -557,11 +568,15 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 );
                 rows = rows.child(row);
             }
-            let menu = popover::surface::<H>(p, MENU, "side-add-menu", opencode_i18n::t!("session.tab.add"))
+            let mut menu = popover::surface::<H>(p, MENU, "side-add-menu", opencode_i18n::t!("session.tab.add"))
                 .min_w(220.0)
                 .focusable(true)
                 .tab_index(-1)
-                .no_focus_ring()
+                .no_focus_ring();
+            if let Some(key) = active_key {
+                menu = menu.active_descendant(key);
+            }
+            let menu = menu
                 .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
                     s.side_untracked().drawn_rects.menu.set(Some(r));
                     tx.live_only();
@@ -644,6 +659,7 @@ fn menu_scrim<H: PanelsHost + 'static>(close: fn(&mut dyn PanelsHost)) -> El {
         .w_full()
         .h_full()
         .focusable(false)
+        .a11y_hidden()
         .press_focuses_below()
         .on_press(move |s: &mut H, tx: &mut Tx| close_menu_layer(s, close, tx))
         .on_secondary_press(move |s: &mut H, _: PointerPress, tx: &mut Tx| close_menu_layer(s, close, tx));

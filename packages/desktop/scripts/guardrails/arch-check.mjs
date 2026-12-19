@@ -24,6 +24,7 @@ const HARD_LINE_CAP = 800;
 
 const CORE_FORBID_UNSAFE = [
   "crates/opencode-kernel/src/lib.rs",
+  "crates/opencode-pickers/src/lib.rs",
   "crates/opencode-platform/src/lib.rs",
   "crates/opencode-plugin-spec/src/lib.rs",
   "crates/opencode-runtime/src/lib.rs",
@@ -64,10 +65,23 @@ const CORE_ISOLATION = {
     "office-preview",
     "opencode-runtime",
   ]),
+  "opencode-pickers": new Set([
+    "session-view",
+    "rune-parts",
+    "opencode-storage",
+    "terminal",
+    "browser-pane",
+    "office-preview",
+    "opencode-runtime",
+  ]),
+  "session-view": new Set([
+    "opencode-pickers",
+  ]),
   "opencode-search": new Set([
     "session-view",
     "opencode-ui",
     "opencode-code-view",
+    "opencode-pickers",
     "opencode-storage",
     "terminal",
     "browser-pane",

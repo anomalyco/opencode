@@ -44,7 +44,7 @@ export function DialogSkill(props: DialogSkillProps) {
     const maxWidth = Math.max(0, ...list.map((s) => s.name.length))
     return list.map((skill) => ({
       title: skill.name.padEnd(maxWidth),
-      description: skill.description?.replace(/\s+/g, " ").trim(),
+      description: skill.description?.replace(/\s+/g, " ").trim() || undefined,
       value: skill.id,
       onSelect: () => {
         props.onSelect(skill.id)
@@ -57,6 +57,7 @@ export function DialogSkill(props: DialogSkillProps) {
     <DialogSelect
       title="Skills"
       options={options()}
+      clippedDescriptionDetail
       renderFilter={!showError() && !skills.loading}
       locked={showError() || skills.loading}
       emptyView={

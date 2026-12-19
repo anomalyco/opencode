@@ -77,6 +77,11 @@ export function isOpenWorker(sessionID: string) {
   return openWorkers.has(sessionID)
 }
 
+/** Snapshots the worker sessions this process holds open handles for. */
+export function openWorkerIDs(): ReadonlySet<string> {
+  return new Set(openWorkers)
+}
+
 /** True when this worker session has been durably marked closed. */
 export function isClosedWorker(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined): boolean {
   return sessionMarker(sessionID, metadata)?.closed === true
@@ -137,7 +142,10 @@ export interface AgentInput {
   readonly retries?: number
 }
 
-/** What a durable agent() call keeps across a suspend: the child session its wait reconnects to. */
+/**
+ * What a durable agent() call keeps across a suspend: the child session its wait reconnects to.
+ * Saved in Code Mode snapshots: any change must bump `RUN_STATE_FORMAT` (codemode/tool.ts).
+ */
 export type AgentData = {
   readonly childSessionID: string
 }

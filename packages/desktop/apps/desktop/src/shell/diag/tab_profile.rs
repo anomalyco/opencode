@@ -1,5 +1,8 @@
 //! Opt-in CPU profile of the real numbered-tab shortcut and session-page path.
 //! Run with `--profile-tabs --snap unused.png --fixture FILE` in a frame-profile build.
+//!
+//! Desktop-only benchmark: stays in `apps/desktop` alongside `adapter.rs` and `mod.rs`, accessing
+//! [`App`] directly rather than crossing `DiagHost`.
 
 use rune::time::Instant;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -32,6 +35,7 @@ impl Drop for Scope {
 
 pub(crate) fn run() {
     assert!(crate::arg("--fixture").is_some(), "--profile-tabs requires --fixture (give --snap its own filename)");
+    let profile_events = crate::flag("--profile-events");
     let spec = crate::spec(App::new);
     #[cfg(not(target_arch = "wasm32"))]
     rune::text::register_lazy_pua_fonts(crate::lazy_pua_fonts());
@@ -44,26 +48,49 @@ pub(crate) fn run() {
     if crate::flag("--profile-plugins") {
         crate::tick::setup(&mut rt.state, std::sync::Arc::new(|| {}));
     }
+    let worktrees: usize = rt
+        .state
+        .projects
+        .iter()
+        .map(|p| opencode_kit::model::project_sandboxes(&p.id).len())
+        .sum();
     println!("{}", serde_json::json!({ "phase": "workload", "sessions": rt.state.sessions.len(),
         "projects": rt.state.projects.len(), "plugins": rt.state.plugins.list.len(),
-        "worktrees": rt.state.projects.iter().map(|p| opencode_kit::model::project_sandboxes(&p.id).len()).sum::<usize>(),
-        "usage_events": crate::flag("--profile-events") }));
+        "worktrees": worktrees,
+        "usage_events": profile_events }));
     // Exercise begin_open/poll_open with an in-process page lane. All three transcripts
     // are hydrated by the fixture; no real server, filesystem writes or network reads.
-    let cached = rt.state.tabs.iter().map(|tab| std::sync::Arc::new(crate::session_pages::Page {
-        epoch: 0,
-        explicit_open: true,
-        key: rt.state.page_key(&tab.id), messages: vec![], cursor: None, stubs: vec![],
-        asked: 0, history: false, read_of: Default::default(), images: vec![], bytes: 0, read: Default::default(),
-    })).collect::<Vec<_>>();
+    let cached = rt
+        .state
+        .tabs
+        .iter()
+        .map(|tab| {
+            std::sync::Arc::new(crate::session_pages::Page {
+                epoch: 0,
+                explicit_open: true,
+                key: rt.state.page_key(&tab.id),
+                messages: vec![],
+                cursor: None,
+                stubs: vec![],
+                asked: 0,
+                history: false,
+                read_of: Default::default(),
+                images: vec![],
+                bytes: 0,
+                read: Default::default(),
+            })
+        })
+        .collect::<Vec<_>>();
     let (pool, _sender) = crate::session_pages::Pages::fixture(cached);
     rt.state.pages.set(pool);
-    for tab in rt.state.tabs.iter() { rt.state.pages.sync.server_read(&tab.id); }
-    sample(&mut rt, "first", None);
+    for tab in rt.state.tabs.iter() {
+        rt.state.pages.sync.server_read(&tab.id);
+    }
+    sample(&mut rt, "first", None, profile_events);
     for _ in 0..8 { rt.frame(1.0 / 60.0); }
     for round in 0..9 {
         for tab in 0..3 {
-            sample(&mut rt, if round == 0 { "cold" } else { "warm" }, Some(tab));
+            sample(&mut rt, if round == 0 { "cold" } else { "warm" }, Some(tab), profile_events);
             for _ in 0..8 { rt.frame(1.0 / 60.0); }
         }
     }
@@ -77,7 +104,7 @@ pub(crate) fn run() {
     }
 }
 
-fn sample(rt: &mut Runtime<App>, phase: &str, tab: Option<usize>) {
+fn sample(rt: &mut Runtime<App>, phase: &str, tab: Option<usize>, profile_events: bool) {
     SCOPES.with_borrow_mut(|m| m.clear());
     rune::take_frame_phases();
     rune::take_frame_allocations();
@@ -85,11 +112,14 @@ fn sample(rt: &mut Runtime<App>, phase: &str, tab: Option<usize>) {
     let bytes = procwatch::alloc::thread_allocated_bytes().unwrap_or(0);
     let start = Instant::now();
     if let Some(tab) = tab {
-        if crate::flag("--profile-events") {
+        if profile_events {
             let id = rt.state.tabs[tab].id.clone();
             let cost = *rt.state.clock;
             rt.state.later(Box::new(move |app, _| {
-                app.apply_event("session.usage.updated", &serde_json::json!({ "sessionID": id, "cost": cost }));
+                app.apply_event(
+                    "session.usage.updated",
+                    &serde_json::json!({ "sessionID": id, "cost": cost }),
+                );
             }));
         }
         rt.key(KeyEvent { key: Key::Command(char::from(b'1' + tab as u8)), mods: Mods { cmd: true, ..Mods::default() } });

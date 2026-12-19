@@ -99,6 +99,18 @@ pub fn set_file_wrap(host: &mut dyn FilesHost, sid: &str, path: &str, wrap: bool
     }
 }
 
+/// Switches every rendered Markdown and HTML file between the reading column and the whole view,
+/// remembered for next time.
+pub fn toggle_read_width(host: &mut dyn FilesHost, tx: &mut Tx) {
+    tx.instant();
+    let pane = host.files_mut();
+    pane.read_width = pane.read_width.toggled();
+    let width = pane.read_width;
+    if host.persists() {
+        width.save(host);
+    }
+}
+
 /// Finds the find bar's query in the rendered text of `path` when it changed; whether it did.
 pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) -> bool {
     let eligible = host.files().sessions.get(sid).is_some_and(|ws| {

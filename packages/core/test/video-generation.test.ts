@@ -223,4 +223,29 @@ test("toJobProgress maps rendering windows and refining steps onto generic Job.P
     phase: "refining",
     etaSeconds: 18,
   })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      queuePosition: 2,
+      queueWaitSeconds: 14.4,
+    }),
+  ).toEqual({
+    message: "Queued (#2) · ~14s wait",
+    phase: "queued",
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      phase: "rendering",
+      step: 5,
+      totalSteps: 20,
+      etaSeconds: 30,
+    }),
+  ).toEqual({
+    progress: 5,
+    total: 20,
+    message: "Step 5/20",
+    phase: "rendering",
+    etaSeconds: 30,
+  })
 })

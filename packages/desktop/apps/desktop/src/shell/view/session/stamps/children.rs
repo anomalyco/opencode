@@ -5,30 +5,49 @@ use std::hash::{Hash, Hasher};
 use super::tls::{SubagentChildrenEntry, with_subagent_children_cache_mut};
 use crate::App;
 
-/// Per-child activity stamp for subagent rows (`child_stamp`, background job running, running
+/// Per-child activity stamp for subagent rows (`child_stamp_in`, background job running, running
 /// flag, and 1 Hz `polled_ms` gated on `clock_visible`).
 #[derive(Clone, Copy, Hash)]
 pub(super) struct ChildActivity {
     pub(super) stamp: u64,
     pub(super) job: bool,
-    pub(super) clock: Option<i64>,
+    /// `None` when hidden or settled; `Some(polled_ms)` when a visible tile renders a live timer
+    /// so transitioning from hidden (`None`) to visible with a disarmed clock (`Some(None)`) still
+    /// triggers one rebuild to refresh the row and re-arm `run_clock`.
+    pub(super) clock: Option<Option<i64>>,
     pub(super) running: bool,
+}
+
+fn subagent_clock_visible_for_tiles(s: &App, shown: &str) -> bool {
+    let _paused = rune::tracked::Paused::new();
+    // Conservative: `Marks` lacks child IDs; a drawn completed row keeps 1 Hz on if another runs.
+    crate::agent_rows::has_shown_running_subagent_row(s, shown)
+        && rune::Tracked::untracked(&s.timeline_fx.ends)
+            .recall
+            .has_drawn_subagent_row(shown)
+}
+
+/// Whether `shown` should keep the 1 Hz subagent elapsed-seconds stamp armed.
+/// Classic rows (`!timeline_tiles()`) render no elapsed duration; tile rows (`timeline_tiles()`)
+/// do, so the 1 Hz stamp stays armed only while tiles are enabled, a child subagent is running,
+/// and any subagent row is in the drawn viewport window (or before a drawn window is retained).
+pub(super) fn subagent_clock_visible(s: &App, shown: &str) -> bool {
+    rune::Tracked::untracked(&s.settings).timeline_tiles()
+        && subagent_clock_visible_for_tiles(s, shown)
 }
 
 /// Computes per-child activity for subagent rows, gating `rows.polled_ms()` on `clock_visible`.
 pub(super) fn child_activity(s: &App, id: &str, clock_visible: bool) -> ChildActivity {
     use crate::agent_rows::AgentRowsHost;
     let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+    let scope = AgentRowsHost::server_scope(s);
     let job = s.child_job_running(id);
-    let running =
-        job || rows.is_child_running(id) || rune::Tracked::untracked(&s.running).contains(id);
-    let clock = if running && clock_visible {
-        rows.polled_ms()
-    } else {
-        None
-    };
+    let running = job
+        || rows.is_child_running_in(scope, id)
+        || rune::Tracked::untracked(&s.running).contains(id);
+    let clock = (running && clock_visible).then(|| rows.polled_ms());
     ChildActivity {
-        stamp: rows.child_stamp(id),
+        stamp: rows.child_stamp_in(scope, id),
         job,
         clock,
         running,
@@ -86,12 +105,9 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
         if kids.is_empty() {
             return 0;
         }
-        let clock_visible = {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        };
-        let mut h = std::hash::DefaultHasher::new();
         let tiles = s.settings.timeline_tiles();
+        let clock_visible = tiles && subagent_clock_visible_for_tiles(s, shown);
+        let mut h = std::hash::DefaultHasher::new();
         kids.len().hash(&mut h);
         for &i in kids {
             if let Some(info) = sessions.get(i) {

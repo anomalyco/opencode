@@ -15,6 +15,8 @@ mod downloads;
 mod dmabuf_frames;
 mod engine;
 mod extensions;
+#[cfg(target_os = "linux")]
+mod glib_pump;
 pub mod helper;
 mod host_clipboard;
 mod output;
@@ -28,6 +30,8 @@ mod linux_gpu;
 mod linux_sandbox;
 #[cfg(target_os = "macos")]
 mod mac_app;
+#[cfg(target_os = "macos")]
+mod mac_popup;
 #[cfg(target_os = "macos")]
 mod mach_tx;
 mod agent;
@@ -79,8 +83,8 @@ use crate::wire::HostMsg;
 const RECONNECT_GRACE: Duration = Duration::from_secs(15);
 /// How long the engine stays up with no tab open, so a page opened again soon starts at once.
 const EMPTY_GRACE: Duration = Duration::from_secs(300);
-/// Maximum queued host events or macOS `CFRunLoop` iterations drained per main-loop turn so no
-/// single hot producer can starve CEF work or incoming IPC.
+/// Maximum queued host events or native run-loop iterations (macOS `CFRunLoop`, Linux GLib)
+/// drained per main-loop turn so no single hot producer can starve CEF work or incoming IPC.
 const MAX_DRAIN: usize = 64;
 /// Fallback safety cap during `PumpState::Burst` (~62.5 Hz floor; `Event::Pump`-announced work
 /// drives 60-120+ fps immediately). Chromium doesn't announce all of a new page's work
@@ -278,7 +282,42 @@ pub unsafe extern "C" fn RunWinMain(
     run_browser(sandbox_info, Some(main_args))
 }
 
+/// Runs `f` inside a fresh macOS Objective-C autorelease pool so autoreleased AppKit objects
+/// (including synthetic `NSEvent`s returned by `-[OpenCodeCefApplication currentEvent]`) drain
+/// promptly instead of accumulating on the main thread across sustained IPC input.
+#[cfg(target_os = "macos")]
+#[inline]
+fn in_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| f())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+fn in_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
+    f()
+}
+
+/// Runs `f` with synthetic macOS `-[OpenCodeCefApplication currentEvent]` enabled while outside
+/// AppKit's `sendEvent:` and drained in an inner autorelease pool; no-op on other platforms.
+#[cfg(target_os = "macos")]
+pub(crate) use mac_app::with_synthetic_current_event;
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn with_synthetic_current_event<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 pub fn run_browser(
+    sandbox_info: *mut std::ffi::c_void,
+    main_args_override: Option<cef::MainArgs>,
+) -> i32 {
+    // Keep an outer pool over startup and shutdown (`CefRuntime::initialize` / `Drop`), while the
+    // loop below creates and drains inner pools around each dispatched event and pump step.
+    in_autorelease_pool(|| run_browser_inner(sandbox_info, main_args_override))
+}
+
+fn run_browser_inner(
     sandbox_info: *mut std::ffi::c_void,
     main_args_override: Option<cef::MainArgs>,
 ) -> i32 {
@@ -525,7 +564,7 @@ pub fn run_browser(
     // One event: false when the engine should stop.
     macro_rules! dispatch {
         ($event:expr) => {
-            match $event {
+            in_autorelease_pool(|| match $event {
                 Event::Connected { id, writer } => {
                     if active_conn_id != 0 {
                         manager.on_host_disconnected();
@@ -620,7 +659,7 @@ pub fn run_browser(
                     manager.on_web_navigation(sig);
                     true
                 }
-            }
+            })
         };
     }
 
@@ -638,7 +677,7 @@ pub fn run_browser(
                 Err(mpsc::TryRecvError::Disconnected) => break 'run,
             }
         }
-        if manager.poll_extensions() {
+        if in_autorelease_pool(|| manager.poll_extensions()) {
             let now = Instant::now();
             step_pump_cadence(&mut pump_state, PumpEvent::Activity(now));
             pump_at = Some(now);
@@ -659,7 +698,7 @@ pub fn run_browser(
             }
             last_pump = now;
             #[cfg(not(windows))]
-            cef::do_message_loop_work();
+            in_autorelease_pool(cef::do_message_loop_work);
             // A person's print dialog keeps this call until it closes: meanwhile its loop runs
             // the engine's turn (`modal_pump`), so the app's messages and the other tabs go on.
             #[cfg(windows)]
@@ -678,12 +717,16 @@ pub fn run_browser(
                     break 'run;
                 }
             }
-            manager.poll_picks();
-            manager.release_passkey_held();
+            in_autorelease_pool(|| {
+                manager.poll_picks();
+                manager.release_passkey_held();
+            });
         }
         #[cfg(target_os = "macos")]
-        let run_loop_hit_cap = mac_app::drain_run_loop(MAX_DRAIN);
-        manager.poll_frames();
+        let run_loop_hit_cap = in_autorelease_pool(|| mac_app::drain_run_loop(MAX_DRAIN));
+        #[cfg(target_os = "linux")]
+        let run_loop_hit_cap = glib_pump::drain(MAX_DRAIN);
+        in_autorelease_pool(|| manager.poll_frames());
 
         let connected = client_writer.lock().unwrap().is_some();
         client = client.step(connected, now);
@@ -693,7 +736,7 @@ pub fn run_browser(
             break;
         }
         let frame_wake = manager.next_frame_wake(now, FRAME_RETRY);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let wake = {
             let mut cap_at = last_pump + cap;
             if run_loop_hit_cap {
@@ -706,7 +749,7 @@ pub fn run_browser(
                 .min()
                 .unwrap_or(cap_at)
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let wake = {
             let fallback = now + cap;
             [Some(pump_at.unwrap_or(fallback)), quit_at, frame_wake]
@@ -721,9 +764,9 @@ pub fn run_browser(
                 || frame_wake.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50))
                 || pump_at.is_some_and(|at| at.saturating_duration_since(now) < Duration::from_millis(50)),
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let wait = wake.saturating_duration_since(Instant::now());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let wait = wake.saturating_duration_since(now);
         let event = match rx.recv_timeout(wait) {
             Ok(event) => event,

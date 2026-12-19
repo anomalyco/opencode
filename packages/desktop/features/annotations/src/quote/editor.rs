@@ -22,6 +22,7 @@ use layout::{ViewMeasure, resolve_editor_layout};
 use shell::{action_shell, alert_shell};
 
 pub use opencode_runtime::SendResult;
+pub use opencode_ui::compact_comment::{FollowUp, key_of, mod_only};
 pub use opencode_ui::toast::neutral_lift;
 pub use search::{PathSearch, dispatch_path_search, insert_mention, prepare_path_search, request_path_search};
 pub use shell::{
@@ -32,21 +33,13 @@ pub use shell::{
 /// `line-comment-v2-textarea`: 13 at 440 on the 20 pt base line.
 const FIELD: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
-/// Follow-up delivery preference while a session works (`Settings > Follow-up`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FollowUp {
-    #[default]
-    Queue,
-    Steer,
-}
-
 fn step_comment(host: &mut dyn QuoteHost, event: Event) -> rune::machine::Effects<comment::Effect> {
     let q = host.quotes_mut();
     comment::step(&mut q.comment_seq, &mut q.comment, event)
 }
 
 fn find_quote(host: &dyn QuoteHost, key: u64) -> Option<&opencode_kit::model::Quote> {
-    host.quotes().items.iter().find(|q| q.key == key).and_then(|q| q.quote())
+    host.quotes().item(key).and_then(|q| q.quote())
 }
 
 fn set_quote_comment(host: &mut dyn QuoteHost, key: u64, comment: String) {
@@ -77,11 +70,24 @@ fn saved(host: &dyn QuoteHost, key: u64) -> &str {
     find_quote(host, key).and_then(|q| q.comment.as_deref()).unwrap_or("")
 }
 
+pub(super) fn same_sending_context(host: &dyn QuoteHost, comment: &Comment) -> bool {
+    let Some((session, server, detached)) = comment.sending_owner() else {
+        return false;
+    };
+    if detached {
+        return false;
+    }
+    let cur_session = host.active_session_id().or_else(|| host.quote_session());
+    let cur_server = host.live_server();
+    let cur_scope = cur_server.as_ref().map(|s| s.project_scope());
+    session == cur_session && server == cur_scope
+}
+
 /// `canDismissOutside`: nothing would be lost.
 pub fn can_dismiss(host: &dyn QuoteHost) -> bool {
     let q = host.quotes();
     match (&q.comment, q.comment.key(), q.comment.draft()) {
-        (Comment::Sending { .. }, ..) => false,
+        (Comment::Sending { detached, .. }, ..) => *detached,
         (_, Some(key), Some(draft)) => draft.text.trim() == saved(host, key).trim(),
         _ => true,
     }
@@ -109,18 +115,15 @@ fn delivery(host: &dyn QuoteHost) -> &'static str {
     }
 }
 
-/// True when only Ctrl or Cmd is held (no Alt or Shift).
-pub fn mod_only(m: Mods) -> bool {
-    (m.ctrl || m.cmd) && !m.alt && !m.shift
-}
-
 /// The alternate action (`quoteComment.send`): this quote goes with this comment, on its own, as
 /// Ctrl+Return sends it (`QuoteHost::send_quote`). The editor stays, read-only, until the send's
 /// result comes back (`send_result`), as Desktop's waits for the request: it closes once the
 /// server has the prompt or the outbox keeps it, and says so, the draft and quote kept, when
 /// it failed.
 fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
-    for comment::Effect::Send { attempt, key, comment } in step_comment(host, Event::SendRequested) {
+    let session = host.active_session_id().or_else(|| host.quote_session()).map(str::to_owned);
+    let server = host.live_server().map(|s| s.project_scope().to_owned());
+    for comment::Effect::Send { attempt, key, comment } in step_comment(host, Event::SendRequested { session, server }) {
         let from = if comment.trim().is_empty() { "quote-comment" } else { "quote-comment-field" };
         set_quote_comment(host, key, comment);
         let result = match host.send_quote(key, Some(from), tx) {
@@ -128,11 +131,12 @@ fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
             Some(None) => Some(SendResult::Accepted),
             Some(Some(id)) => {
                 step_comment(host, Event::SendOut { attempt, prompt: id.clone() });
+                host.quotes_mut().stash_sending(key);
                 host.quote_send_result(&id)
             }
         };
         if let Some(result) = result {
-            settle(host, attempt, result);
+            settle(host, attempt, result, false);
         }
     }
 }
@@ -142,25 +146,47 @@ pub fn send_result(host: &mut dyn QuoteHost, id: &str, result: SendResult) {
     if let Some((attempt, Some(prompt))) = host.quotes().comment.send()
         && prompt == id
     {
-        settle(host, attempt, result);
+        settle(host, attempt, result, true);
     }
 }
 
 /// The send settles (`send.settled`): it went, so its quote leaves the composer; or it failed,
-/// and the failed prompt goes too, so only the editor's send can try it again.
-fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: SendResult) {
-    let (Some(key), prompt) = (
-        host.quotes().comment.key(),
-        host.quotes().comment.send().and_then(|(_, p)| p.map(str::to_owned)),
-    ) else {
-        return;
+/// and the failed prompt goes too when the quote can stay in place (or the caller verified it can
+/// re-attach or park the quote for its owner).
+fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: SendResult, delete_detached_failed: bool) {
+    let (key, prompt, stay) = {
+        let q = host.quotes();
+        let Some((cur_attempt, prompt)) = q.comment.send() else {
+            return;
+        };
+        if cur_attempt != attempt {
+            return;
+        }
+        let Some(key) = q.comment.key() else {
+            return;
+        };
+        (key, prompt.map(str::to_owned), same_sending_context(host, &q.comment))
     };
     let sent = result != SendResult::Failed;
+    let stashed = host.quotes_mut().comment.take_sending_item();
     step_comment(host, Event::SendSettled { attempt, sent });
     if sent {
         host.quotes_mut().remove(key);
-    } else if let Some(id) = prompt {
-        host.delete_failed_quote_prompt(&id);
+    } else {
+        let delete_prompt = if stay {
+            if let Some(item) = stashed {
+                host.quotes_mut().restore_item(item);
+            }
+            true
+        } else {
+            host.quotes_mut().remove(key);
+            delete_detached_failed
+        };
+        if delete_prompt
+            && let Some(id) = prompt
+        {
+            host.delete_failed_quote_prompt(&id);
+        }
     }
 }
 
@@ -215,9 +241,17 @@ pub fn modifiers(host: &mut dyn QuoteHost, mods: Mods, tx: &mut Tx) -> bool {
 /// Each frame: an editor whose quote went closes, and the file search's answer or time-out lands.
 pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let should_detach = {
+        let q = host.quotes();
+        q.comment.sending() && !q.comment.is_detached() && !same_sending_context(host, &q.comment)
+    };
+    if should_detach {
+        host.quotes_mut().comment.detach();
+        changed = true;
+    }
     let missing = {
         let q = host.quotes();
-        q.comment.key().is_some_and(|k| !q.items.iter().any(|item| item.key == k))
+        q.comment.key().is_some_and(|k| q.item(k).is_none())
     };
     if missing {
         let q = host.quotes_mut();
@@ -240,19 +274,6 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
-}
-
-pub fn key_of(ev: &KeyEvent, tx: &Tx) -> FieldKey {
-    if let Some(step) = session_view::popover::nav_step_tx(ev, true, tx) {
-        return FieldKey::Step(step as i32);
-    }
-    let m = ev.mods;
-    match ev.key {
-        rune::Key::Escape => FieldKey::Escape,
-        rune::Key::Enter if !m.shift => FieldKey::Enter { modified: (m.ctrl || m.cmd) && !m.alt, repeat: tx.key_repeat() },
-        rune::Key::Tab if !(m.alt || m.ctrl || m.cmd) => FieldKey::Tab,
-        _ => FieldKey::Other,
-    }
 }
 
 fn on_edit_draft(host: &mut dyn QuoteHost) -> &mut TextEdit {
@@ -306,8 +327,11 @@ fn on_rested(host: &mut dyn QuoteHost, tx: &mut Tx) {
 /// The editor (`QuoteCommentEditor`).
 pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El> {
     let q = s.quotes();
+    if q.comment.sending() && !same_sending_context(s, &q.comment) {
+        return None;
+    }
     let key = q.comment.key()?;
-    let quote = q.items.iter().find(|item| item.key == key)?.quote()?;
+    let quote = q.item(key)?.quote()?;
     let draft = q.comment.draft()?;
     let f = q.comment.field()?;
     let sending = q.comment.sending();

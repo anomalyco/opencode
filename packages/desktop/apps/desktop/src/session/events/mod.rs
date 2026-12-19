@@ -116,6 +116,8 @@ pub struct Done {
     pub inbox_notice: bool,
     /// The delivered item occupied the queue, not a Pending row in the transcript.
     pub queued_delivery: bool,
+    /// Revision immediately after cancelling a queued row, before later events in this batch.
+    pub queue_cancel_rev: Option<u64>,
     /// The timeline row and face a queued delivery mounts (`u-{id}`/`u-{id}/bubble`, or
     /// `ui-{id}`/`ui-{id}/attachments` for files alone), read while the inbox still held the
     /// item so the flight and the tray's room hand off to the row that actually mounts.
@@ -308,7 +310,9 @@ impl App {
             };
             let waiting = |i: &opencode_kit::model::Inbox, id: &str| i.waiting_notices().any(|n| n.id == id) || i.compaction.as_deref() == Some(id);
             let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered" && in_inbox(&self.inboxes, of);
-            done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
+            let queued = |i: &opencode_kit::model::Inbox, id: &str| i.queued().any(|item| item.id == id);
+            done.queued_delivery = delivered(queued);
+            let cancelled = ty == "session.inbox.cancelled" && in_inbox(&self.inboxes, queued);
             if done.queued_delivery && let Some(id) = data["inboxID"].as_str() {
                 let item = self.inboxes.get(sid).and_then(|i| i.items.iter().find(|i| i.id == id));
                 done.queued_face = item.and_then(crate::queue::delivered_ends);
@@ -317,6 +321,9 @@ impl App {
             let compaction_delivery = delivered(|i, id| i.compaction.as_deref() == Some(id));
             let had_waiting = in_inbox(&self.inboxes, waiting);
             done.inbox = self.apply_inbox(ty, data, sid);
+            if cancelled && done.inbox {
+                done.queue_cancel_rev = self.inboxes.get(sid).map(|i| i.revision());
+            }
             done.inbox_notice = done.inbox && (had_waiting || in_inbox(&self.inboxes, waiting));
             self.prune_empty_inbox(sid);
             if done.steer_delivery || done.queued_delivery || compaction_delivery {
@@ -370,6 +377,11 @@ impl App {
         if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str() && let Some(idx) = self.session_index(sid) {
             let cur = &rune::Tracked::untracked(&self.sessions)[idx];
             let (dir_diff, proj) = (cur.directory != directory, data["projectID"].as_str().filter(|p| !p.is_empty() && *p != cur.project));
+            let workspace = data["location"]["workspaceID"].as_str();
+            if cur.workspace_id() != workspace {
+                self.sessions[idx].set_workspace_id(workspace.map(Box::from));
+                done.info = true;
+            }
             if dir_diff { self.sessions[idx].directory = opencode_kit::model::intern_directory(directory); done.info = true; }
             if let Some(project) = proj { self.sessions[idx].project = opencode_kit::model::intern_project(project); done.info = true; }
         }
@@ -379,8 +391,9 @@ impl App {
             if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
-        if ty == "project.updated" && let Some(updated) = opencode_kit::model::parse_project(data) {
-            match self.projects.iter_mut().find(|p| p.id == updated.id && updated.id != "global") {
+        if ty == "project.updated" && let Some(mut updated) = opencode_kit::model::parse_project(data) {
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+            match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
                 Some(p) => *p = updated,
                 None => self.projects.push(updated),
             }
@@ -407,7 +420,6 @@ impl App {
     // project the same run, including its Working age and terminal markers.
     fn start_execution(&mut self, sid: &str, started: i64) -> bool {
         self.stops.active_sync.note_execution(sid, true);
-        crate::rewind::take_back::forget(self, sid);
         let mut changed = false;
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
@@ -448,7 +460,6 @@ impl App {
             // (packages/client/src/solid/data.ts). Some synthetic messages have no visible notice.
             "session.synthetic" if !sid.is_empty() => {
                 if self.stops.has(sid) { return self.resume_delivery(sid, None, event_ms(data, *self.now_ms)); }
-                crate::rewind::take_back::forget(self, sid);
                 false
             }
             "session.step.started" if !sid.is_empty() && !self.stops.pending(sid)
@@ -460,7 +471,6 @@ impl App {
                 self.stops.active_sync.note_execution(sid, false);
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 crate::stop::confirmed(self, sid);
-                crate::rewind::take_back::run_ended(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
                 if let Some(idx) = self.session_index(sid) {
                     let idle = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));
@@ -592,7 +602,9 @@ impl App {
             return false;
         }
         let created = event_ms(data, now);
-        self.sessions.push(opencode_kit::model::SessionInfo {
+        let rows = &mut *self.sessions;
+        opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
+        rows.push(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
             parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),

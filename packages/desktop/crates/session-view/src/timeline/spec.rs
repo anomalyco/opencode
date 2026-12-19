@@ -21,6 +21,7 @@ pub struct TurnRow {
     pub kind: TurnRowKind,
     pub live: bool,
     pub shimmers: bool,
+    pub(crate) has_mcp_app: bool,
 }
 
 /// Cold payload for [`RowContent::TurnTail`] (at most one per active session).
@@ -91,6 +92,8 @@ pub enum RowContent {
     CompactionQueued(Run),
     /// Between a stopped step and the steps the run went on with: Interrupted.
     TurnDivider(Run),
+    /// Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence.
+    ForkOrigin(Run),
     TurnText {
         message: usize,
         part: usize,

@@ -67,7 +67,7 @@ pub(super) fn project_servers_stamp() -> impl std::hash::Hash {
     (crate::plugin_host::server_sources::version(), opencode_kit::model::project_sandboxes_version())
 }
 
-/// Top-level `Route::Home` cached region (tracks all `Tracked` / `StateSlots` reads automatically).
+/// Top-level Home cached region (tracks all `Tracked` / `StateSlots` reads automatically).
 pub(super) fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
     let inputs = (
         home::shared_stamp(s, p),
@@ -144,6 +144,7 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         crate::speech::listening(s),
         (updater_rev, about_others, shortcuts_ver, active_renderer, project_servers_stamp()),
         crate::plugin_host::ui::view::settings_surfaces_version(s),
+        s.kernel.slots.version(&crate::settings::SETTINGS_SPLIT),
         [
             "settings",
             "settings-nav-groups",
@@ -153,5 +154,5 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         ]
         .map(|k| opencode_ui::scroller::gutter(k) > 0.0),
     );
-    rune::region_with("settings-page", inputs, || crate::settings::page(s, p, settings_sz))
+    rune::region_with("settings-page", inputs, || crate::settings::render_page_lazy(s, p, settings_sz))
 }

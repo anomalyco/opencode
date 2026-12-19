@@ -1,6 +1,7 @@
 //! The sections' right-click menus. On a tab among two or more selected: what to do with all of
-//! them. On any other tab: its section items, then the tab's own menu (the selection goes). On a
-//! header: rename, fold, remove the section (its tabs stay open), close its tabs.
+//! them. On any other tab: the tab's own menu, its Add to section ▸ among the rest (the selection
+//! goes). On a header: rename, fold, remove the section (its tabs stay open), close its tabs. The
+//! Recent sidebar's session rows and section headers have theirs too.
 
 use super::*;
 use crate::popup::{self, Item, Menu};
@@ -49,7 +50,7 @@ fn batch(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) {
     menu = menu.separator().item(Item::new("sec:close", t!("rune.sections.close", count = n)));
     if sessions > 0 {
         menu = menu
-            .item(Item::new("sec:archive", t!("rune.sections.archive", count = sessions)))
+            .submenu("sec:hide", t!("rune.navigation.rowAction.hide"), crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false))
             .item(Item::new("sec:delete", t!("rune.sections.delete", count = sessions)).danger(true));
     }
     menu = menu.separator().item(Item::new("sec:clear", t!("rune.sections.clearSelection")));
@@ -57,9 +58,11 @@ fn batch(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) {
     let again = at.clone();
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         tx.instant();
+        let before = (*s.route).clone();
         if let Some(id) = picked {
             run(s, &uids, id, again, tx);
         }
+        crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });
 }
 
@@ -67,37 +70,96 @@ fn single(s: &mut App, uid: &str, at: PopupAnchor, tx: &mut Tx) {
     session_menu::hydrate(s);
     let Some(t) = s.tab(uid).cloned() else { return };
     let target = crate::view::tab_strip::target(s, &t);
-    let own = sec::state(s).doc.section_of(uid).map(|x| x.id.clone());
-    let mut lines = vec![Line::Extra(Item::new("sec:new", t!("rune.sections.new")).keycaps(group_keys()))];
-    if let Some(m) = move_menu(s, own.as_deref()) {
-        lines.push(Line::Sub { id: "sec:move".into(), title: t!("rune.sections.moveTo").into(), menu: m });
+    let mut lines = session_menu::lines(s, &target);
+    // The session's own menu has no Hide on a tab; in the sidebar it's one press away.
+    if !t.is_draft() && matches!(lines.last(), Some(Line::Item(i)) if i.id == "delete") {
+        let hide = crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false);
+        lines.insert(lines.len() - 2, Line::Sub { id: "hide".into(), title: t!("rune.navigation.rowAction.hide").into(), menu: hide });
     }
-    if own.is_some() {
-        lines.push(Line::Extra(Item::new("sec:out", t!("rune.sections.removeFrom"))));
-    }
-    let mut rest = session_menu::lines(s, &target);
-    // The session's own menu has no Archive on a tab; with several at hand it's one press away.
-    if !t.is_draft() && matches!(rest.last(), Some(Line::Item(i)) if i.id == "delete") {
-        rest.insert(rest.len() - 2, Line::Extra(Item::new("archive", t!("common.archive"))));
-    }
-    if !rest.is_empty() {
-        lines.push(Line::Sep);
-        lines.extend(rest);
+    if lines.is_empty() {
+        return;
     }
     s.finish_rename(true);
     s.kernel.slots.get_mut(&session_menu::MENUS).on = Some(target.clone());
     tx.instant();
-    let uids = vec![uid.to_owned()];
-    let again = at.clone();
     popup::open(s, session_menu::menu(&lines), at, tx, move |s: &mut App, picked, tx| {
         s.kernel.slots.get_mut(&session_menu::MENUS).on = None;
         tx.instant();
+        let before = (*s.route).clone();
         match picked {
-            Some(id) if id.starts_with("sec:") => run(s, &uids, id, again, tx),
+            Some(hide) if hide.starts_with("hide:") => {
+                crate::shell::navigation::apply_hide(s, &target.server, &target.id, 0, hide, tx);
+            }
             Some(id) => session_menu::run(s, &target, id, tx),
             None => {}
         }
+        crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });
+}
+
+/// Add to section ▸ in side tab `uid`'s own menu (`SessionMenuHost::tab_menu_extra`): a new
+/// section, every section (its own checked), and out of its own.
+pub(crate) fn tab_menu_lines(s: &App, uid: &str) -> Vec<Line> {
+    if !sec::on(s) || s.tab(uid).is_none() {
+        return Vec::new();
+    }
+    vec![Line::Sub { id: "sec:add".into(), title: t!("rune.sections.addTo").into(), menu: add_to(s, uid, group_keys()) }]
+}
+
+/// Add to section ▸ for `uid`: a new section (`keys` beside it), every section (its own
+/// checked), and out of its own.
+fn add_to(s: &App, uid: &str, keys: Vec<String>) -> Menu {
+    let doc = &sec::state(s).doc;
+    let own = doc.section_of(uid).map(|x| x.id.as_str());
+    let mut sub = Menu::new(t!("rune.sections.addTo"))
+        .min_width(164.0)
+        .item(Item::new("sec:new", t!("rune.sections.new")).icon(&ic::PLUS).keycaps(keys));
+    if !doc.sections.is_empty() {
+        sub = sub.separator();
+        for x in &doc.sections {
+            sub = sub.item(Item::new(format!("sec:in:{}", x.id), x.name.clone()).checked(own == Some(x.id.as_str())));
+        }
+    }
+    if own.is_some() {
+        sub = sub.separator().item(Item::new("sec:out", t!("rune.sections.removeFrom")));
+    }
+    sub
+}
+
+/// Add to section ▸ in a Recent sidebar row's menu, for session `uid` (open as a tab or not).
+pub(crate) fn session_add_to(s: &App, uid: &str) -> Menu {
+    add_to(s, uid, Vec::new())
+}
+
+/// Runs an item [`session_add_to`] added; `false` for another id.
+pub(crate) fn run_session_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
+    match id {
+        "sec:new" => sec::sessions::create(s, uid, tx),
+        "sec:out" => sec::sessions::remove(s, uid),
+        _ => match id.strip_prefix("sec:in:") {
+            Some(section) => sec::sessions::add(s, uid, section),
+            None => return false,
+        },
+    }
+    true
+}
+
+/// Runs an item [`tab_menu_lines`] added; `false` for another id.
+pub(crate) fn run_tab_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
+    if !id.starts_with("sec:") || s.tab(uid).is_none() {
+        return false;
+    }
+    let uids = [uid.to_owned()];
+    match id {
+        "sec:new" => sec::create(s, &uids, tx),
+        "sec:out" => sec::ungroup(s, &uids),
+        _ => match id.strip_prefix("sec:in:") {
+            Some(section) if sec::state(s).doc.section_of(uid).is_some_and(|x| x.id == section) => {}
+            Some(section) => sec::move_to(s, &uids, section),
+            None => return false,
+        },
+    }
+    true
 }
 
 fn run(s: &mut App, uids: &[String], id: &str, at: PopupAnchor, tx: &mut Tx) {
@@ -105,7 +167,7 @@ fn run(s: &mut App, uids: &[String], id: &str, at: PopupAnchor, tx: &mut Tx) {
         "sec:new" => sec::create(s, uids, tx),
         "sec:out" => sec::ungroup(s, uids),
         "sec:close" => sec::close_tabs(s, uids, tx),
-        "sec:archive" => sec::archive(s, uids, tx),
+        hide if hide.starts_with("hide:") => sec::hide(s, uids, hide, tx),
         "sec:delete" => confirm_delete(s, uids.to_vec(), at, tx),
         "sec:clear" => sec::clear_selection(s),
         _ => {
@@ -128,6 +190,27 @@ fn confirm_delete(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) 
         tx.instant();
         if picked == Some("confirm") {
             sec::delete(s, &uids, tx);
+        }
+    });
+}
+
+/// A right-click on section `id`'s header in the Recent sidebar: rename, fold, remove.
+pub(super) fn recent_header(s: &mut App, id: &str, collapsed: bool, at: PopupAnchor, tx: &mut Tx) {
+    let Some(section) = sec::state(s).doc.get(id).cloned() else { return };
+    let menu = Menu::new(section.name.clone())
+        .min_width(192.0)
+        .item(Item::new("rename", t!("rune.sections.rename")))
+        .item(Item::new("toggle", if collapsed { t!("rune.sections.expand") } else { t!("rune.sections.collapse") }))
+        .item(Item::new("remove", t!("rune.sections.remove")));
+    tx.instant();
+    let id = id.to_owned();
+    popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
+        tx.instant();
+        match picked {
+            Some("rename") => sec::start_rename(s, &id, tx),
+            Some("toggle") => sec::sessions::fold(s, &id),
+            Some("remove") => sec::remove_section(s, &id, tx),
+            _ => {}
         }
     });
 }

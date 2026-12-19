@@ -307,12 +307,13 @@ pub(super) fn memo_question_row(
 
 pub(super) struct ThoughtRowHooks<'a> {
     pub(super) reasoning_scan:
-        &'a dyn Fn(usize, usize, &str, &str, bool) -> (TextScan, ThoughtStreamMeta),
+        &'a dyn Fn(usize, usize, &str, &str, bool, bool) -> (TextScan, ThoughtStreamMeta),
+    pub(super) stream_room: &'a dyn Fn() -> f32,
     pub(super) hold_math: &'a dyn Fn(),
     pub(super) copied: &'a dyn Fn() -> u64,
     pub(super) diagram_open_id: &'a dyn Fn() -> Option<u64>,
     pub(super) store: &'a dyn Fn(CacheWrite, u64, usize, bool),
-    pub(super) build: &'a dyn Fn(&[Step<'_>], &[ThoughtStreamMeta]) -> El,
+    pub(super) build: &'a dyn Fn(&[Step<'_>], &[ThoughtStreamMeta], bool, bool, bool, f32) -> El,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,15 +343,17 @@ pub(super) fn memo_thought_row(
         return None;
     };
     let (msg, index) = (*msg, *index);
-    let (open, shutting) = if expanded.none_touched() {
-        (default_open, false)
+    let (open, shutting, settled_open) = if expanded.none_touched() {
+        (default_open, false, default_open)
     } else {
         let rkey = format!("r-{msg}-{index}");
         let o = disc_open(expanded, &rkey, default_open);
-        (o, !o && disc_shutting(expanded, &rkey))
+        (o, !o && disc_shutting(expanded, &rkey), o && expanded.is_settled_open(&rkey, default_open))
     };
+    let paced_allowed = settled_open && !shutting;
     let (mut has_math, mut has_mermaid) = (false, false);
     let mut stream_meta = Vec::new();
+    let mut streaming_meta: Option<ThoughtStreamMeta> = None;
     let content_hash = if open || shutting {
         let mut h = DefaultHasher::new();
         1u8.hash(&mut h);
@@ -389,10 +392,27 @@ pub(super) fn memo_thought_row(
                         msg,
                         cow.as_ref(),
                         part_streaming,
+                        paced_allowed,
                     );
                     has_math |= scan.has(FLAG_MATH);
                     has_mermaid |= scan.has(FLAG_MERMAID);
-                    (1u8, msg, index, scan.hash, body.len(), took_ms, started).hash(&mut h);
+                    if part_streaming {
+                        streaming_meta = Some(meta);
+                    }
+                    (
+                        1u8,
+                        msg,
+                        index,
+                        scan.hash,
+                        body.len(),
+                        meta.paced,
+                        meta.reveal.to_bits(),
+                        meta.release_floor,
+                        meta.trim.map(f32::to_bits),
+                        took_ms,
+                        started,
+                    )
+                        .hash(&mut h);
                     stream_meta.resize(i, ThoughtStreamMeta::default());
                     stream_meta.push(meta);
                 }
@@ -405,12 +425,16 @@ pub(super) fn memo_thought_row(
     } else {
         hash::closed_thought_hash(&steps, msg, index, live, thinking)
     };
+    let row_streaming = live && paced_allowed && streaming_meta.is_some();
+    let release_floor = streaming_meta.is_some_and(|m| m.release_floor);
+    let adaptive = streaming_meta.is_some_and(|m| m.trim.is_some_and(|t| t > 0.0)) && !release_floor;
+    let room = if row_streaming { (hooks.stream_room)() } else { 0.0 };
     let copied = (open || shutting).then(|| (hooks.copied)());
     let ver_hash = hash::hash_thought_ver(hash::ThoughtVerInputs {
         turn_cx,
         content_hash,
         group,
-        flags: [live, thinking, open, shutting],
+        flags: [live, thinking, open, shutting, row_streaming],
         pt,
         fade: ctx.fade,
         copied,
@@ -421,6 +445,7 @@ pub(super) fn memo_thought_row(
                 rune_kit::mermaid::web_ready_generation(),
             )
         }),
+        stream_ver: row_streaming.then_some((adaptive, release_floor, room.to_bits(), ctx.experiments_ver)),
     });
     if let Some(w) = cache
         && !live
@@ -428,7 +453,7 @@ pub(super) fn memo_thought_row(
         (hooks.store)(w, ver_hash, range.end, has_math);
     }
     Some(spec.memo_row_hashed(p, shell, ver_hash, || {
-        let build = || (hooks.build)(&steps, &stream_meta);
+        let build = || (hooks.build)(&steps, &stream_meta, row_streaming, adaptive, release_floor, room);
         if has_math {
             rune_kit::math::collect(&spec.key, build)
         } else {

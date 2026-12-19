@@ -43,21 +43,19 @@ impl Scheme {
 }
 
 named_enum! {
-    /// Where the tabs live (`settings.json`'s `"tabLayout"`).
+    /// Where the navigation lives, derived from it ([`crate::Settings::effective_tab_layout`]).
     TabLayout {
         /// "Top tabs": a strip in the titlebar. Desktop's default.
         Horizontal => "horizontal", "settings.general.row.interfaceMode.top",
         /// "Side tabs": a list in the sidebar.
         Vertical => "vertical", "settings.general.row.interfaceMode.side",
-        /// "Inbox": the sidebar sorts sessions by what needs you.
-        Inbox => "inbox", "settings.general.row.interfaceMode.inbox",
     } default Horizontal
 }
 
 impl TabLayout {
-    /// Side tabs and Inbox have a sidebar; top tabs have none, so ⇧⌘B does nothing there.
+    /// The side column has a sidebar; top tabs have none, so ⇧⌘B does nothing there.
     pub fn has_sidebar(self) -> bool {
-        matches!(self, Self::Vertical | Self::Inbox)
+        self == Self::Vertical
     }
 }
 

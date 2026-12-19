@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
@@ -103,6 +103,9 @@ pub(crate) struct ServerJobs {
     rx: Receiver<Apply>,
     /// Set to `true` on every `tx.send` before waking; cleared only on `Empty` with re-probe.
     has_mail: Arc<AtomicBool>,
+    /// Owned solely by this half's queue; dropped immediately when `refit` removes or replaces
+    /// the half, even while an in-flight worker is still blocked off-thread.
+    alive: Arc<()>,
     /// FIFO overflow for server jobs snapshotted before execution so slice budgets preserve order.
     server_pending: RefCell<VecDeque<Apply>>,
     /// Last verified `SyncActiveStamp` mirrored beside `picker_reads` so unchanged frames skip
@@ -139,6 +142,7 @@ impl Default for ServerJobs {
             tx,
             rx,
             has_mail: Arc::new(AtomicBool::new(false)),
+            alive: Arc::new(()),
             server_pending: RefCell::new(VecDeque::new()),
             last_picker_stamp: Cell::new(None),
             last_picker_epoch: Cell::new(None),
@@ -148,8 +152,7 @@ impl Default for ServerJobs {
 
 /// Purely imperative off-thread job queues, fairness toggle, and catalog-fetch machine
 /// (`picker_reads`, whose resolved outputs are projected into `s.composer_ext.pickers.catalog`).
-/// Kept untracked on [`App`] (like `recent_reload`, `transcript_edits`, `session_search`, and
-/// `inbox_focus`) so per-server checkout swaps, polling, and `job`/`later` enqueue calls never
+/// Kept untracked on [`App`] (like `recent_reload`, `transcript_edits` and `session_search`) so per-server checkout swaps, polling, and `job`/`later` enqueue calls never
 /// bump or subscribe reactive view regions.
 pub struct Jobs {
     pub(crate) server: ServerJobs,
@@ -193,12 +196,13 @@ impl Jobs {
 }
 
 impl App {
-    /// Runs `work` against the live server; nothing in a fixture run.
-    pub(crate) fn job(&self, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
-        self.job_after(Duration::ZERO, work);
+    /// Weak token alive while the checked-out server half's [`ServerJobs`] queue exists
+    /// (expires immediately when `refit` drops or replaces the half, without swapping checkouts).
+    pub(crate) fn server_jobs_token(&self) -> Weak<()> {
+        Arc::downgrade(&self.jobs.server.alive)
     }
 
-    /// [`App::job`] after `delay`, as a sign-in's next status poll.
+    /// Runs synchronous `work` against the live server after `delay`, as a pure-CPU timer.
     pub(crate) fn job_after(&self, delay: Duration, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
         let Source::Live { server, .. } = &*self.source else { return };
         // The harness's realtime probes stand in for a window, so they ask off the main thread as
@@ -224,6 +228,92 @@ impl App {
             }
         })
         .ok();
+    }
+
+    /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn job_async<F, Fut>(&self, work: F)
+    where
+        F: FnOnce(Server) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Apply> + Send + 'static,
+    {
+        self.job_after_async(Duration::ZERO, work);
+    }
+
+    /// Runs async `work` against the live server without blocking the browser thread; nothing in a fixture run.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn job_async<F, Fut>(&self, work: F)
+    where
+        F: FnOnce(Server) -> Fut + 'static,
+        Fut: std::future::Future<Output = Apply> + 'static,
+    {
+        self.job_after_async(Duration::ZERO, work);
+    }
+
+    /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn job_after_async<F, Fut>(&self, delay: Duration, work: F)
+    where
+        F: FnOnce(Server) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Apply> + Send + 'static,
+    {
+        let Source::Live { server, .. } = &*self.source else { return };
+        if crate::headless() && !crate::harness_writes() {
+            if delay.is_zero()
+                && self.jobs.server.tx.send(opencode_kit::async_task::block_on_fast(work(server.clone()))).is_ok()
+            {
+                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
+        let (server, out, has_mail, wake) = (
+            server.clone(),
+            self.jobs.server.tx.clone(),
+            Arc::clone(&self.jobs.server.has_mail),
+            (*self.waker).clone(),
+        );
+        let fut = async move {
+            if out.send(work(server).await).is_ok() {
+                has_mail.store(true, Ordering::SeqCst);
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        };
+        if delay.is_zero() {
+            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
+        } else {
+            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
+        }
+    }
+
+    /// [`App::job_async`] after `delay`, as a sign-in's next status poll.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn job_after_async<F, Fut>(&self, delay: Duration, work: F)
+    where
+        F: FnOnce(Server) -> Fut + 'static,
+        Fut: std::future::Future<Output = Apply> + 'static,
+    {
+        let Source::Live { server, .. } = &*self.source else { return };
+        let (server, out, has_mail, wake) = (
+            server.clone(),
+            self.jobs.server.tx.clone(),
+            Arc::clone(&self.jobs.server.has_mail),
+            (*self.waker).clone(),
+        );
+        let fut = async move {
+            if out.send(work(server).await).is_ok() {
+                has_mail.store(true, Ordering::SeqCst);
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        };
+        if delay.is_zero() {
+            opencode_kit::async_task::spawn_async("opencode-job", fut).ok();
+        } else {
+            opencode_kit::async_task::spawn_async_after("opencode-job", delay, fut).ok();
+        }
     }
 
     /// Applies `apply` on the next poll rather than now, so an answer known at once still lands
@@ -401,16 +491,22 @@ impl App {
         max_jobs: usize,
         budget: Duration,
         started: Instant,
-    ) -> (usize, bool) {
+    ) -> (usize, bool, bool) {
         // Snapshot before executing so callbacks invoking `self.later(...)` always land next poll.
         if !self.snapshot_window_pending(bounded.then_some(max_jobs)) {
-            return (0, false);
+            return (0, false, false);
         }
         let mut ran = 0usize;
+        let mut changed = false;
         loop {
             let next = self.jobs.window_pending.borrow_mut().pop_front();
             let Some(apply) = next else { break };
+            // Scope `tx.live_only` per callback so a silent background job (e.g. deferred plugin
+            // recording) neither forces a poll commit nor leaks `stays_local` to sibling systems.
+            let outer_live = std::mem::take(&mut tx.live_only);
             apply(self, tx);
+            let job_live = std::mem::replace(&mut tx.live_only, outer_live);
+            changed |= !job_live;
             ran += 1;
             if bounded && (ran >= max_jobs || started.elapsed() >= budget) {
                 break;
@@ -425,7 +521,7 @@ impl App {
         if more {
             tx.wake_after(Duration::ZERO);
         }
-        (ran, more)
+        (ran, changed, more)
     }
 
     fn picker_sync_stamp(&self, active_srv: &opencode_kit::servers::ServerKey) -> crate::connect::SyncActiveStamp {
@@ -502,25 +598,25 @@ impl App {
                             }
                             true
                         } else if has_window || srv_ran > 0 {
-                            let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
+                            let (_, win_changed, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
                             if win_more {
                                 self.step_turn(QueueTurnEvent::DeferServer);
                             }
-                            srv_ran > 0 || win_ran > 0
+                            srv_ran > 0 || win_changed
                         } else {
                             false
                         }
                     }
                 }
                 QueueTurn::WindowFirst => {
-                    let (win_ran, win_more) = if has_window {
+                    let (win_ran, win_changed, win_more) = if has_window {
                         self.drain_window_jobs(tx, bounded, max_jobs, budget, started)
                     } else {
-                        (0, false)
+                        (0, false, false)
                     };
                     if win_more {
                         self.step_turn(QueueTurnEvent::DeferServer);
-                        win_ran > 0
+                        win_changed
                     } else {
                         let rem = max_jobs.saturating_sub(win_ran);
                         if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
@@ -528,10 +624,10 @@ impl App {
                                 self.step_turn(QueueTurnEvent::DeferServer);
                                 tx.wake_after(Duration::ZERO);
                             }
-                            true
+                            win_changed
                         } else if has_server || win_ran > 0 {
                             let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), budget, started);
-                            win_ran > 0 || srv_ran > 0
+                            win_changed || srv_ran > 0
                         } else {
                             false
                         }

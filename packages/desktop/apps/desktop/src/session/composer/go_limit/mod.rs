@@ -21,11 +21,13 @@ use opencode_kit::model::{
     GoAction, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, ModelRef,
     NoticeKind, decode_go_limit_legacy, decode_go_refusal, has_raw_go_action, legacy_go_link,
 };
+use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
 use serde_json::Value;
 
 use crate::jobs::Apply;
 use crate::pickers::PickerHost as _;
+use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -79,11 +81,28 @@ impl GoLimit {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PollStamp {
+    route_ver: u64,
+    checkout_ver: u64,
+    transcripts_id: u64,
+    own_transcript_ver: u64,
+    sessions_structural: (u64, u64),
+    catalog_len: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
+    pub server: ServerKey,
     pub session_id: String,
     pub model_key: Option<String>,
     pub limit: GoLimit,
+}
+
+impl Shown {
+    pub(super) fn matches_session(&self, server: &ServerKey, session_id: &str) -> bool {
+        self.session_id == session_id && same_peer_key(&self.server, server)
+    }
 }
 
 /// Explicit Go-limit tray lifecycle: either hidden or shown for one session and model selection.
@@ -97,12 +116,13 @@ pub enum State {
 #[derive(Debug, Default)]
 pub struct GoLimitTray {
     pub state: State,
-    /// Whole-window set of already-shown refusal keys (`{session_id}:{assistant_id}:{created_ms}`),
+    /// Per-server set of already-shown refusal keys (`(server, "{session_id}:{assistant_id}:{created_ms}")`),
     /// so leaving a session and coming back while its refusal is still fresh does not re-show it.
-    pub(super) handled: HashSet<String>,
-    /// Stamp gate `(route_ver, transcripts_ver, sessions_ver, catalog_len)` so steady frames skip
-    /// history scans.
-    poll_stamp: Cell<(u64, u64, u64, usize)>,
+    pub(super) handled: HashSet<(ServerKey, String)>,
+    /// Per-session stamp gate keyed on `own_transcript_version` and `sessions_structural_version`
+    /// so unrelated transcripts and pure `.cost` updates skip history scans while server swaps
+    /// always re-check.
+    poll_stamp: Cell<Option<PollStamp>>,
     /// Monotonic id for in-flight "Choose a Go model" catalog reloads.
     choose_seq: u64,
     /// Active reload id while waiting on `/api/provider` + `/api/model`; cleared on completion
@@ -111,34 +131,45 @@ pub struct GoLimitTray {
 }
 
 pub enum Event {
-    StepFailed { session_id: String, model_key: Option<String>, limit: GoLimit },
-    StepStarted { session_id: String },
-    ModelChanged { session_id: String, model_key: Option<String> },
-    SessionDeleted { session_id: String },
+    StepFailed { server: ServerKey, session_id: String, model_key: Option<String>, limit: GoLimit },
+    StepStarted { server: ServerKey, session_id: String },
+    ModelChanged { server: ServerKey, session_id: String, model_key: Option<String> },
+    SessionDeleted { server: ServerKey, session_id: String },
+    ForgetServer { server: ServerKey },
     Dismiss,
 }
 
 pub fn step(state: &mut State, event: Event) -> bool {
     match event {
-        Event::StepFailed { session_id, model_key, limit } => {
-            let next = State::Shown(Shown { session_id, model_key, limit });
-            if *state == next {
+        Event::StepFailed { server, session_id, model_key, limit } => {
+            if let State::Shown(cur) = state
+                && cur.matches_session(&server, &session_id)
+                && cur.model_key == model_key
+                && cur.limit == limit
+            {
                 return false;
             }
-            *state = next;
+            *state = State::Shown(Shown { server, session_id, model_key, limit });
             true
         }
-        Event::StepStarted { session_id } | Event::SessionDeleted { session_id } => match state {
-            State::Shown(shown) if shown.session_id == session_id => {
+        Event::StepStarted { server, session_id } | Event::SessionDeleted { server, session_id } => match state {
+            State::Shown(shown) if shown.matches_session(&server, &session_id) => {
                 *state = State::Hidden;
                 true
             }
             _ => false,
         },
-        Event::ModelChanged { session_id, model_key } => match state {
+        Event::ForgetServer { server } => match state {
+            State::Shown(shown) if same_peer_key(&shown.server, &server) => {
+                *state = State::Hidden;
+                true
+            }
+            _ => false,
+        },
+        Event::ModelChanged { server, session_id, model_key } => match state {
             // Switching models dismisses the tray; the session's model loading after a refusal it
             // shows from history records the key without dismissing (`go-limit-tray.tsx:236-245`).
-            State::Shown(shown) if shown.session_id == session_id => match (&shown.model_key, model_key) {
+            State::Shown(shown) if shown.matches_session(&server, &session_id) => match (&shown.model_key, model_key) {
                 (None, Some(next)) => {
                     shown.model_key = Some(next);
                     true
@@ -163,10 +194,11 @@ pub fn step(state: &mut State, event: Event) -> bool {
 
 pub(super) fn dispatch(s: &mut App, event: Event) -> bool {
     let dominated_noop = match (&s.kernel.slots.untracked(&GO_LIMIT).state, &event) {
-        (State::Hidden, Event::StepStarted { .. } | Event::ModelChanged { .. } | Event::SessionDeleted { .. } | Event::Dismiss) => true,
-        (State::Shown(shown), Event::StepStarted { session_id } | Event::SessionDeleted { session_id }) if shown.session_id != *session_id => true,
-        (State::Shown(shown), Event::ModelChanged { session_id, model_key })
-            if shown.session_id != *session_id || model_key.is_none() || shown.model_key == *model_key =>
+        (State::Hidden, Event::StepStarted { .. } | Event::ModelChanged { .. } | Event::SessionDeleted { .. } | Event::ForgetServer { .. } | Event::Dismiss) => true,
+        (State::Shown(shown), Event::StepStarted { server, session_id } | Event::SessionDeleted { server, session_id }) if !shown.matches_session(server, session_id) => true,
+        (State::Shown(shown), Event::ForgetServer { server }) if !same_peer_key(&shown.server, server) => true,
+        (State::Shown(shown), Event::ModelChanged { server, session_id, model_key })
+            if !shown.matches_session(server, session_id) || model_key.is_none() || shown.model_key == *model_key =>
         {
             true
         }
@@ -201,7 +233,8 @@ fn model_key_for(s: &App, session_id: &str) -> Option<String> {
         if let Some(key) = info.model.as_deref().and_then(non_empty_model) {
             return Some(key);
         }
-        if matches!(&*s.route, Route::Session { id, .. } if id == session_id) {
+        let active = s.checkout.active_untracked();
+        if matches!(&*s.route, Route::Session { server, id } if id == session_id && same_peer_key(server, active)) {
             return non_empty_model(&s.selection().model);
         }
     }
@@ -265,17 +298,20 @@ fn decode_next(ty: &str, status: Option<u16>, body: Option<&str>) -> Option<GoNe
 
 /// Handles live session events for the Go limit tray (`go-limit-tray.tsx:236-274`).
 pub(crate) fn on_event(s: &mut App, ty: &str, session_id: &str, data: &Value, deleted: &[String], selected: bool) -> bool {
+    let server = s.checkout.active_untracked().clone();
     let mut changed = false;
     if selected && !session_id.is_empty() {
         changed |= on_model_changed(s, session_id);
     }
     for del in deleted {
-        changed |= dispatch(s, Event::SessionDeleted { session_id: del.clone() });
+        changed |= dispatch(s, Event::SessionDeleted { server: server.clone(), session_id: del.clone() });
     }
-    if ty == "session.step.failed" && matches!(&*s.route, Route::Session { id, .. } if id == session_id) {
+    if ty == "session.step.failed"
+        && matches!(&*s.route, Route::Session { server: rsrv, id } if id == session_id && same_peer_key(rsrv, &server))
+    {
         changed |= on_step_failed(s, session_id, data);
     } else if ty == "session.step.started" && !session_id.is_empty() {
-        changed |= dispatch(s, Event::StepStarted { session_id: session_id.to_owned() });
+        changed |= dispatch(s, Event::StepStarted { server, session_id: session_id.to_owned() });
     }
     changed
 }
@@ -289,20 +325,26 @@ struct FailureRef<'a> {
     body: Option<&'a str>,
 }
 
-fn claim_tray(s: &mut App, session_id: &str, assistant_id: &str, created_ms: i64) -> bool {
+fn claim_tray(s: &mut App, server: &ServerKey, session_id: &str, assistant_id: &str, created_ms: i64) -> bool {
     let key = format!("{session_id}:{assistant_id}:{created_ms}");
-    if s.kernel.slots.untracked(&GO_LIMIT).handled.contains(&key) {
+    if s.kernel
+        .slots
+        .untracked(&GO_LIMIT)
+        .handled
+        .iter()
+        .any(|(srv, k)| k == &key && same_peer_key(srv, server))
+    {
         return false;
     }
     let handled = &mut s.kernel.slots.get_mut(&GO_LIMIT).handled;
     if handled.len() >= 256 {
         handled.clear();
     }
-    handled.insert(key);
+    handled.insert((server.clone(), key));
     true
 }
 
-fn show_failure(s: &mut App, session_id: &str, f: FailureRef<'_>) -> bool {
+fn show_failure(s: &mut App, server: ServerKey, session_id: &str, f: FailureRef<'_>) -> bool {
     if s.session(session_id).is_some_and(|i| i.parent.is_some()) {
         return false;
     }
@@ -313,7 +355,7 @@ fn show_failure(s: &mut App, session_id: &str, f: FailureRef<'_>) -> bool {
     {
         return false;
     }
-    if !f.assistant_id.is_empty() && !claim_tray(s, session_id, f.assistant_id, f.created_ms) {
+    if !f.assistant_id.is_empty() && !claim_tray(s, &server, session_id, f.assistant_id, f.created_ms) {
         return false;
     }
     let next = if f.ty == "provider.go-active" {
@@ -336,6 +378,7 @@ fn show_failure(s: &mut App, session_id: &str, f: FailureRef<'_>) -> bool {
     dispatch(
         s,
         Event::StepFailed {
+            server,
             session_id: session_id.to_owned(),
             model_key,
             limit: GoLimit { name, reset_at, link, next },
@@ -355,22 +398,48 @@ pub(crate) fn on_step_failed(s: &mut App, session_id: &str, data: &Value) -> boo
         .or_else(|| err["retryAfterMs"].as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x as i64));
     let assistant_id = data["assistantMessageID"].as_str().unwrap_or("");
     let body = err["response"]["body"].as_str();
-    show_failure(s, session_id, FailureRef { assistant_id, created_ms, ty, status, retry_after_ms, body })
+    let server = s.checkout.active_untracked().clone();
+    show_failure(s, server, session_id, FailureRef { assistant_id, created_ms, ty, status, retry_after_ms, body })
 }
 
 /// Clears the tray when `session_id`'s model selection changes (`go-limit-tray.tsx:236-245`).
 pub(crate) fn on_model_changed(s: &mut App, session_id: &str) -> bool {
+    let server = s.checkout.active_untracked();
     let matches_shown = matches!(
         &s.kernel.slots.untracked(&GO_LIMIT).state,
-        State::Shown(shown) if shown.session_id == session_id
+        State::Shown(shown) if shown.matches_session(server, session_id)
     );
     if !matches_shown {
         return false;
     }
+    let server = server.clone();
     let Some(model_key) = model_key_for(s, session_id) else {
         return false;
     };
-    dispatch(s, Event::ModelChanged { session_id: session_id.to_owned(), model_key: Some(model_key) })
+    dispatch(s, Event::ModelChanged { server, session_id: session_id.to_owned(), model_key: Some(model_key) })
+}
+
+/// Dismisses any tray and drops handled refusal keys belonging to `server` (or an aliased peer).
+pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    if app.kernel.slots.try_untracked(&GO_LIMIT).is_none() {
+        return;
+    }
+    let _ = dispatch(app, Event::ForgetServer { server: server.clone() });
+    let has_handled = app
+        .kernel
+        .slots
+        .untracked(&GO_LIMIT)
+        .handled
+        .iter()
+        .any(|(srv, _)| same_peer_key(srv, server));
+    if has_handled {
+        let handled = &mut app.kernel.slots.get_mut(&GO_LIMIT).handled;
+        handled.retain(|(srv, _)| !same_peer_key(srv, server));
+        if handled.is_empty() {
+            handled.shrink_to_fit();
+        }
+    }
+    app.kernel.slots.untracked(&GO_LIMIT).poll_stamp.set(None);
 }
 
 /// Recovers a fresh (`<= 60 s`) Go/limit refusal from the active session's history when the
@@ -378,47 +447,66 @@ pub(crate) fn on_model_changed(s: &mut App, session_id: &str) -> bool {
 /// its draft was promoting), and records the session's model once it finishes loading
 /// (`go-limit-tray.tsx:261-266`, `region.tsx:294-300`, `opencode#69590`).
 fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
-    let stamp = (
-        Tracked::version(&s.route),
-        Tracked::version(&s.transcripts),
-        Tracked::version(&s.sessions),
-        s.composer_ext.pickers.catalog.models.len(),
-    );
-    let slot = s.kernel.slots.untracked(&GO_LIMIT);
-    if slot.poll_stamp.get() == stamp {
-        return false;
-    }
-    slot.poll_stamp.set(stamp);
-
-    let Route::Session { id, .. } = Tracked::untracked(&s.route) else {
-        return false;
+    let route_ver = Tracked::version(&s.route);
+    let checkout_ver = s.checkout.version();
+    let (server, id) = match Tracked::untracked(&s.route) {
+        Route::Session { server, id } => (server, id.as_str()),
+        _ => {
+            let stamp = PollStamp { route_ver, checkout_ver, ..PollStamp::default() };
+            let slot = s.kernel.slots.untracked(&GO_LIMIT);
+            if slot.poll_stamp.get() != Some(stamp) {
+                slot.poll_stamp.set(Some(stamp));
+            }
+            return false;
+        }
     };
-    let session_id = id.clone();
-    let mut changed = false;
-
-    if matches!(&s.kernel.slots.untracked(&GO_LIMIT).state, State::Shown(shown) if shown.session_id == session_id && shown.model_key.is_none())
-        && let Some(model_key) = model_key_for(s, &session_id)
-    {
-        changed |= dispatch(s, Event::ModelChanged { session_id: session_id.clone(), model_key: Some(model_key) });
+    if !same_peer_key(server, s.checkout.active_untracked()) {
+        return false;
     }
+    let stamp = PollStamp {
+        route_ver,
+        checkout_ver,
+        transcripts_id: Tracked::id(&s.transcripts),
+        own_transcript_ver: s.own_transcript_version(id),
+        sessions_structural: crate::session_cost::sessions_structural_version(s),
+        catalog_len: Tracked::untracked(&s.composer_ext.pickers.catalog).models.len(),
+    };
+    let slot = s.kernel.slots.untracked(&GO_LIMIT);
+    if slot.poll_stamp.get() == Some(stamp) {
+        return false;
+    }
+    slot.poll_stamp.set(Some(stamp));
 
+    let needs_model = matches!(
+        &slot.state,
+        State::Shown(shown) if shown.matches_session(server, id) && shown.model_key.is_none()
+    );
+    let model_update = needs_model
+        .then(|| model_key_for(s, id).map(|model_key| (server.clone(), id.to_owned(), model_key)))
+        .flatten();
     let now_ms = *s.now_ms;
-    let recent = Tracked::untracked(&s.transcripts).get(&session_id).and_then(|t| {
+    let recent = Tracked::untracked(&s.transcripts).get(id).and_then(|t| {
         let last = t
             .messages
             .iter()
-            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle)))?;
+            .rfind(|m| !matches!(m, Message::Notice(n) if matches!(n.kind, NoticeKind::Idle(_))))?;
         let Message::Assistant(a) = last else { return None };
         let failure = a.failure()?;
         let completed = a.completed.get()?;
         if now_ms.saturating_sub(completed) > RECENT_FAILURE_MS {
             return None;
         }
-        Some((a.id.clone(), completed, failure.clone()))
+        Some((server.clone(), id.to_owned(), a.id.clone(), completed, failure.clone()))
     });
-    if let Some((assistant_id, created_ms, err)) = recent {
+
+    let mut changed = false;
+    if let Some((srv, sid, model_key)) = model_update {
+        changed |= dispatch(s, Event::ModelChanged { server: srv, session_id: sid, model_key: Some(model_key) });
+    }
+    if let Some((server, session_id, assistant_id, created_ms, err)) = recent {
         changed |= show_failure(
             s,
+            server,
             &session_id,
             FailureRef {
                 assistant_id: &assistant_id,
@@ -429,24 +517,32 @@ fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
                 body: err.body.as_deref(),
             },
         );
-        changed |= crate::rewind::take_back::recall_recent_limit(s, &session_id);
+        changed |= crate::rewind::limit_recall::recall_recent_limit(s, &session_id);
     }
     changed
 }
 
-/// Whether the Go limit tray is currently shown for `session_id`.
-pub(crate) fn shown_for(s: &App, session_id: &str) -> bool {
+fn shown_on(s: &App, server: &ServerKey, session_id: &str) -> bool {
     matches!(
         &s.kernel.slots.untracked(&GO_LIMIT).state,
-        State::Shown(shown) if shown.session_id == session_id
+        State::Shown(shown) if shown.matches_session(server, session_id)
     )
+}
+
+/// Whether the Go limit tray is currently shown for `session_id`.
+pub(crate) fn shown_for(s: &App, session_id: &str) -> bool {
+    let server = match Tracked::untracked(&s.route) {
+        Route::Session { server, id } if id == session_id => server,
+        _ => s.checkout.active_untracked(),
+    };
+    shown_on(s, server, session_id)
 }
 
 /// Narrow memoization stamp for `composer-dock`: `None` while hidden so the composer keystroke
 /// hot path pays zero clock or catalog checks when no Go tray is shown.
 pub(crate) fn dock_stamp(s: &App) -> Option<(u64, i64, bool)> {
-    let Route::Session { id, .. } = &*s.route else { return None };
-    if !shown_for(s, id) {
+    let Route::Session { server, id } = &*s.route else { return None };
+    if !shown_on(s, server, id) {
         return None;
     }
     Some((s.kernel.slots.version(&GO_LIMIT), s.now_minute_ms(), has_free_model(s)))
@@ -503,16 +599,18 @@ fn finish_choose_go_synced(s: &mut App, tx: &mut Tx) {
 fn finish_choose_go(
     s: &mut App,
     seq: u64,
+    server: &ServerKey,
     session_id: &str,
     dir: Option<&str>,
     read: crate::connect::ProviderModelsRead,
     tx: &mut Tx,
 ) {
-    let synced = crate::connect::apply_provider_models(s, dir, read, tx);
-    let still_waiting = {
+    let same_server = same_peer_key(s.checkout.active_untracked(), server);
+    let synced = same_server && crate::connect::apply_provider_models(s, dir, read, tx);
+    let still_waiting = same_server && {
         let slot = s.kernel.slots.untracked(&GO_LIMIT);
         slot.choosing == Some(seq)
-            && matches!(&slot.state, State::Shown(shown) if shown.session_id == session_id && shown.limit.is_go_active())
+            && matches!(&slot.state, State::Shown(shown) if shown.matches_session(server, session_id) && shown.limit.is_go_active())
     };
     if s.kernel.slots.untracked(&GO_LIMIT).choosing == Some(seq) {
         s.kernel.slots.get_mut(&GO_LIMIT).choosing = None;
@@ -521,7 +619,7 @@ fn finish_choose_go(
     if !still_waiting || !synced {
         return;
     }
-    if !matches!(&*s.route, Route::Session { id, .. } if id == session_id) {
+    if !matches!(&*s.route, Route::Session { server: rsrv, id } if id == session_id && same_peer_key(rsrv, server)) {
         return;
     }
     finish_choose_go_synced(s, tx);
@@ -531,10 +629,15 @@ fn finish_choose_go(
 /// before the periodic Console config refresh brought Go in; `chooseGo` in `go-limit-tray.tsx`,
 /// `opencode#69823`).
 pub(super) fn choose_go(s: &mut App, tx: &mut Tx) {
-    let session_id = match &s.kernel.slots.untracked(&GO_LIMIT).state {
-        State::Shown(shown) if shown.limit.is_go_active() => shown.session_id.clone(),
+    let (server, session_id) = match &s.kernel.slots.untracked(&GO_LIMIT).state {
+        State::Shown(shown) if shown.limit.is_go_active() => (shown.server.clone(), shown.session_id.clone()),
         _ => return,
     };
+    if !same_peer_key(&server, s.checkout.active_untracked())
+        || !matches!(&*s.route, Route::Session { server: rsrv, id } if id == &session_id && same_peer_key(rsrv, &server))
+    {
+        return;
+    }
     if !s.live() {
         finish_choose_go_synced(s, tx);
         return;
@@ -550,10 +653,10 @@ pub(super) fn choose_go(s: &mut App, tx: &mut Tx) {
         seq
     };
     let dir = crate::connect::ConnectHost::agent_directory(s);
-    s.job(move |srv| {
-        let read = crate::connect::fetch_provider_models(srv, dir.as_deref());
+    s.job_async(move |srv| async move {
+        let read = crate::connect::fetch_provider_models(&srv, dir.as_deref()).await;
         Box::new(move |s: &mut App, tx: &mut Tx| {
-            finish_choose_go(s, seq, &session_id, dir.as_deref(), read, tx);
+            finish_choose_go(s, seq, &server, &session_id, dir.as_deref(), read, tx);
         }) as Apply
     });
 }

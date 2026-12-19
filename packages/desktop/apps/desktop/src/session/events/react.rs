@@ -77,6 +77,15 @@ impl App {
                         || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == kind))
             };
             let (queue_open, steer_open) = (delivery_open("queue"), delivery_open("steer"));
+            // Undo can reach the stream before the HTTP receipt. Only this
+            // window knows if the row was on screen. When delivery shares
+            // the commit, leave all departing ink to the flight.
+            if let Some(rev) = e.done.queue_cancel_rev
+                && self.inboxes.get(id).is_some_and(|i| i.revision() == rev)
+                && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Live { from: Some(_), .. })
+            {
+                crate::queue::dismiss_row(self, id, Some(tx));
+            }
             // A delivered steer's Pending fades as its prompt lands.
             let animate = smooth
                 && (queue_open
@@ -103,6 +112,7 @@ impl App {
                 && crate::queue::QueueHost::queue_flights(self, id)
                 && self.timeline_fx.ends.can_launch_prompt(id)
                 && let Some(face) = &e.done.queued_face
+                && !crate::queue::QueueHost::queue_ops(self).get(id).is_some_and(|q| q.removing(&face.id))
             {
                 let key = crate::queue::row_key_id(
                     crate::queue::QueueHost::queue_ops(self).get(id),
@@ -208,6 +218,12 @@ impl App {
     ) -> bool {
         let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
         let sid = e.session_id.as_ref();
+        if matches!(ty, "session.asset.removed" | "session.revert.staged" | "session.revert.cleared"
+            | "session.revert.committed" | "session.moved" | "session.deleted")
+            || (matches!(ty, "session.asset.added" | "session.asset.updated") && data["asset"]["source"] == "reply")
+        {
+            crate::session::media::invalidate(self, Some(sid));
+        }
         if let Some(raw) = e.raw_progress.as_deref() {
             if self.wants_tool_progress_meta()
                 && let Some(full) = raw.materialize_data(sid)
@@ -316,7 +332,7 @@ impl App {
             && self.note_agent(ty, data, sid);
         changed |= crate::subagents::marks::event(self, ty, data, sid, &done.deleted);
         changed |= done.status | self.status_landed(ty, data) | self.note_review_event(ty, data);
-        crate::files::watch::on_event(self, ty, data, sid);
+        if let Some(m) = crate::files::split::ready_module(self) { (m.watch_on_event)(self, ty, data, sid); }
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
         }
@@ -363,6 +379,9 @@ impl App {
             self.selected_landed(sid, selected);
         }
         changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
+        if done.info {
+            changed |= self.reconcile_child_tabs(tx.as_deref_mut());
+        }
         if ty == "session.moved" {
             // Re-selecting a restored folder leaves both directory and project unchanged.
             if let Some(directory) = data["location"]["directory"].as_str() {
@@ -401,7 +420,7 @@ impl App {
             changed |= crate::free_limit::on_step_failed(self, data);
             if matches!(&*self.route, Route::Session { id, .. } if id.as_str() == sid) {
                 changed |= crate::connect::on_step_failed(self, data);
-                changed |= crate::rewind::take_back::recall_on_limit(self, sid, data);
+                changed |= crate::rewind::limit_recall::recall_on_limit(self, sid, data);
             }
         }
         changed |=
@@ -458,11 +477,7 @@ impl App {
             self.worktree_updated(project);
         }
         if ty == "plugin.updated" {
-            crate::settings::pages::extensions::on_plugin_updated(self);
-            crate::settings::pages::project_extensions::on_updated(
-                self,
-                data["eventLocation"]["directory"].as_str(),
-            );
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
         }
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
@@ -560,11 +575,7 @@ impl App {
                     .slots
                     .get_mut(&crate::question::QUESTION)
                     .forget(rid);
-                self.kernel
-                    .slots
-                    .get_mut(&crate::permission::PERMISSION_SENT)
-                    .0
-                    .remove(rid);
+                self.remove_permission_sent(rid);
                 false
             }
             _ => false,

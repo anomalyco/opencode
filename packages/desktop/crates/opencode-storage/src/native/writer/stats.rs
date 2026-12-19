@@ -2,6 +2,7 @@
 //! reporting. When the env var is unset, disabled (`0`/`false`), tracing allocates nothing,
 //! formats nothing, issues zero OS I/O counter syscalls, and never arms an idle timer.
 
+use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -299,7 +300,8 @@ fn emit(tag: &str, dt: f64, d: Snapshot, wal_bytes: u64, io: OsIo) {
     let rate = logical / dt;
     let kib = |b: u64| b as f64 / KIB;
     let os = OsTail { io, dt };
-    eprintln!(
+    writeln!(
+        std::io::stderr(),
         "opencode-storage: {tag} dt={dt:.1}s tx={}(noop={}) soon={} full={} sync={} ckpt={}p/{}t wal={:.1}KiB(+{:.1}KiB) boot={}({:.1}KiB) search_fts={} mmap={}({:.1}KiB) logical={logical:.1}KiB({rate:.2}KiB/s) [state={}:{:.1} doc={}:{:.1} rev={} blob={}:{:.1} win={}:{:.1} outbox={}:{:.1} prev={}:{:.1} cache={}:{:.1}(copy={:.1})] {os}",
         d.tx_count, d.tx_noop_count, d.commit_soon_count, d.durable_tx_count, d.wal_sync_count,
         d.passive_ckpt_count, d.truncate_ckpt_count, kib(wal_bytes), kib(d.wal_bytes_est),
@@ -309,7 +311,7 @@ fn emit(tag: &str, dt: f64, d: Snapshot, wal_bytes: u64, io: OsIo) {
         d.blob_rows, kib(d.blob_bytes), d.window_rows, kib(d.window_bytes),
         d.outbox_rows, kib(d.outbox_bytes), d.preview_rows, kib(d.preview_bytes),
         d.cache_rows, kib(d.cache_bytes), kib(d.cache_copy_bytes),
-    );
+    ).ok();
 }
 
 /// The OS write counters' tail of a trace line: logical and physical bytes where the OS reports

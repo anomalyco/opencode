@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Beat, Color, Easing, El, Sequence, Tx, el};
 
 use crate::App;
@@ -518,9 +519,28 @@ impl Cue {
     pub fn ring(self, side: f32, ink: Color) -> Option<El> {
         let burst = self.0?;
         let seq = Sequence::new(RING_3X).fps(AMBIENT_FPS);
+        let mut key_buf = [0u8; 20];
+        let mut key_at = key_buf.len();
+        let mut n = burst;
+        loop {
+            key_at -= 1;
+            key_buf[key_at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let burst_digits = std::str::from_utf8(&key_buf[key_at..]).unwrap_or("0");
         Some(
-            el().key(format!("attention-ring-{burst}")).absolute(0.0, 0.0).size(side, side).radius(side / 2.0).border(1.5, ink)
-                .sequence(seq).paint_order(-1).inert().a11y_hidden(),
+            with_prefixed_key("attention-ring-", burst_digits, |k| el().key(k))
+                .absolute(0.0, 0.0)
+                .size(side, side)
+                .radius(side / 2.0)
+                .border(1.5, ink)
+                .sequence(seq)
+                .paint_order(-1)
+                .inert()
+                .a11y_hidden(),
         )
     }
 }
@@ -531,9 +551,8 @@ impl Cue {
 /// (`titlebar-pill-halo-`, never `plugin-titlebar-`), so unmounting a finished burst never remounts
 /// the pill.
 pub fn halo(key: &str, side: f32, vertical: bool, ring: Option<El>, group: El) -> El {
-    let slot = el().key(format!("titlebar-pill-ring-{key}")).size(side, side).children(ring);
-    let track = rune::row()
-        .key(format!("titlebar-pill-ring-track-{key}"))
+    let slot = with_prefixed_key("titlebar-pill-ring-", key, |k| el().key(k)).size(side, side).children(ring);
+    let track = with_prefixed_key("titlebar-pill-ring-track-", key, |k| rune::row().key(k))
         .absolute(0.0, 0.0)
         .w_full()
         .h(side)
@@ -541,5 +560,5 @@ pub fn halo(key: &str, side: f32, vertical: bool, ring: Option<El>, group: El) -
         .inert()
         .a11y_hidden();
     let track = if vertical { track } else { track.justify_end() }.child(slot);
-    el().key(format!("titlebar-pill-halo-{key}")).h(side).min_w(side).child(track).child(group)
+    with_prefixed_key("titlebar-pill-halo-", key, |k| el().key(k)).h(side).min_w(side).child(track).child(group)
 }

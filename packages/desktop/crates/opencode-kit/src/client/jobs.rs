@@ -47,9 +47,9 @@ pub fn is_job_endpoint_unsupported(err: &WireError) -> bool {
 
 impl Server {
     /// `GET /api/experimental/job` (`experimental.job.list`).
-    pub fn list_jobs(&self, query: &JobListQuery) -> Result<JobEndpoint<Vec<JobInfo>>, WireError> {
+    pub async fn list_jobs(&self, query: &JobListQuery) -> Result<JobEndpoint<Vec<JobInfo>>, WireError> {
         let path = job_list_path(query);
-        match self.get(&path) {
+        match self.get(&path).await {
             Ok(v) => Ok(JobEndpoint::Supported(model::parse_jobs(&v))),
             Err(e) if is_job_endpoint_unsupported(&e) => Ok(JobEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -57,9 +57,9 @@ impl Server {
     }
 
     /// `POST /api/experimental/job/:id/cancel` (`experimental.job.cancel`, 204 No Content).
-    pub fn cancel_job(&self, id: &str) -> Result<JobEndpoint<()>, WireError> {
+    pub async fn cancel_job(&self, id: &str) -> Result<JobEndpoint<()>, WireError> {
         let path = format!("/api/experimental/job/{}/cancel", encode_component(id));
-        match self.write("POST", &path, None) {
+        match self.write("POST", &path, None).await {
             Ok(_) => Ok(JobEndpoint::Supported(())),
             Err(e) if is_job_endpoint_unsupported(&e) => Ok(JobEndpoint::Unsupported),
             Err(e) => Err(e),

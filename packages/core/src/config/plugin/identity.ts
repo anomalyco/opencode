@@ -11,7 +11,8 @@ import { ConfigEntryObserver } from "./entry-observer.js"
 
 // A provider that uses an OpenID Connect identity offers only "Sign in with <identity>", under its own name (see
 // Integration's offered methods). The credential is the identity's, so one sign-in connects every provider and MCP
-// server that uses it. Command identities need no sign-in. The identity has no entry of its own.
+// server that uses it. Command identities need no sign-in, so their providers offer no methods. The identity has no
+// entry of its own.
 export const Plugin = define({
   id: "opencode.config.identity",
   effect: Effect.fn(function* (ctx) {
@@ -34,8 +35,10 @@ export const Plugin = define({
       const identities = Identity.configured(loaded.entries)
       for (const [providerID, provider] of Identity.providers(loaded.entries)) {
         const identity = identities[provider.identity]
-        if (identity?.type !== "oidc") continue
+        if (!identity) continue
         const integrationID = Integration.ID.make(providerID)
+        editor.identity(integrationID)
+        if (identity.type !== "oidc") continue
         editor.update(integrationID, (integration) => {
           if (provider.name) integration.name = provider.name
         })

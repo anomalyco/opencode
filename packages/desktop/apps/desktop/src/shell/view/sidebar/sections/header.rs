@@ -1,36 +1,40 @@
-//! A Whisper header: no box, no border, no colour; a faint label on the tabs' own spine (their
-//! avatars' start edge), its disclosure triangle hung in the gutter before it (shown on hover, or
-//! while folded), so the label never moves. Folded, it counts its tabs and shows whether one works
-//! or waits, in the tabs' own end slot. A press folds it, a drag carries the section anywhere in
-//! the list, a double press or Rename section names it in place, and a right-click opens its menu.
-//! A tab dragged over it lights it: an accent wash and ring, its label bright.
+//! A section header, in the sidebar's one header look (`section_head`): its name, a count badge
+//! after it while folded, and in the tabs' own end slot whether one of them works or waits. A
+//! press folds it, a drag carries the section anywhere in the list, a double press or Rename
+//! section names it in place, the end slot's ✕ removes it and a right-click opens its menu. A tab
+//! dragged over it lights it: an accent wash and ring, its label bright.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use super::*;
+use super::super::section_head;
 use crate::tabs::sections::{self as sec, Drop, FIELD, LIVE, SECTIONS, Section, naming};
 use opencode_i18n::t;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, Key};
 use rune_kit::shell::TabItemStatus;
 
-/// `text-[11.5px] font-medium`, a touch open: quieter than a tab's title.
-const LABEL: TextStyle = TextStyle::new(11.5, 520.0).lh(16.0).tracking(0.12);
-/// A folded section's count, in even figures.
-const COUNT: TextStyle = TextStyle::new(11.5, 500.0).lh(16.0).features("\"tnum\"");
-/// The disclosure triangle's quarter turn.
-const TURN: Spring = Spring::new(0.2, 0.0);
-/// The triangle's 12 pt box, centred on the header's start edge: its ink hangs in the gutter,
-/// 6 pt clear of the label.
-const HANG: f32 = 6.0;
 /// The header's height (`model::HEAD_H`), and the name field's inside it.
 const H: f32 = super::HEAD_H;
 const FIELD_H: f32 = 24.0;
 
 /// What a folded section's tabs are doing, most pressing first.
 fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
-    let statuses: Vec<TabItemStatus> = tabs.iter().filter_map(|&i| s.tabs.get(i)).filter_map(|t| crate::view::tab_strip::status(s, t)).collect();
-    [TabItemStatus::Busy, TabItemStatus::Attention].into_iter().find(|m| statuses.contains(m)).or_else(|| (!statuses.is_empty()).then_some(TabItemStatus::Unread))
+    let mut best = None;
+    for status in tabs
+        .iter()
+        .filter_map(|&i| s.tabs.get(i))
+        .filter_map(|t| crate::view::tab_strip::status(s, t))
+    {
+        match status {
+            TabItemStatus::Busy => return Some(TabItemStatus::Busy),
+            TabItemStatus::Attention => best = Some(TabItemStatus::Attention),
+            _ => best = best.or(Some(TabItemStatus::Unread)),
+        }
+    }
+    best
 }
-
-
 
 struct HeaderDrag {
     direct: bool,
@@ -61,42 +65,87 @@ fn track_header_layout(node: El, id: &str) -> El {
 
 fn wire_header_actions(node: El, id: &str) -> El {
     let (toggle_id, drag_id, rename_id, menu_id) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
-    node.on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
-        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx))
-        .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
+    let node = node
+        .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx));
+    // A project's group folds and moves among the groups; its name comes from the project.
+    if sec::model::is_group(id) {
+        return node;
+    }
+    node.on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx))
 }
 
-fn disclosure_box(p: &Pal, hang_x: f32, collapsed: bool, interactive: bool) -> El {
-    let mut tri = icon(&ic::FILL_TRIANGLE_DOWN, 12.0).key("triangle").color(p.icon_faint)
-        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl();
-    if interactive { tri = tri.group_color(p.icon_muted).motion(TURN); }
-    el().key("disclosure").pin(Some(hang_x), Some((H - 12.0) / 2.0), None, None).size(12.0, 12.0).center().a11y_hidden().child(tri)
+/// A folded section's end: an unsent draft's mark, and in the end slot what its tabs are doing,
+/// paired with the remove button when `remove_id` is `Some`.
+fn collapsed_tail(
+    p: &Pal,
+    hidden_draft: bool,
+    status: Option<TabItemStatus>,
+    remove_id: Option<&str>,
+) -> (Option<El>, El) {
+    let draft_el = hidden_draft.then(|| super::super::pins::draft_mark(p));
+    let slot = match remove_id {
+        Some(id) => removable_end_slot(p, id, status),
+        None => end_slot(p, status, false),
+    };
+    (draft_el, slot)
 }
 
-fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide: bool) -> (Option<El>, El) {
-    let mut slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
-    let mut beside = None;
-    if collapsed {
-        let count = text(tabs.len().to_string()).key("count").font(COUNT).color(p.faint);
-        let wrap = |inner: El| if hover_hide { super::row::in_slot(inner).group_opacity(1.0, 0.0) } else { super::row::in_slot(inner) };
-        match mark(s, tabs).map(|m| super::row::status_mark(p, m)) {
-            Some(m) => { beside = Some(count); slot = slot.child(wrap(m)); }
-            None => slot = slot.child(wrap(count)),
+/// The slot at a header's end, on the rows' status column: `status` while folded.
+pub(crate) fn end_slot(p: &Pal, status: Option<TabItemStatus>, hover_hide: bool) -> El {
+    let slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
+    match status.map(|m| super::row::in_slot(super::row::status_mark(p, m))) {
+        Some(m) if hover_hide => slot.child(m.group_opacity(1.0, 0.0)),
+        Some(m) => slot.child(m),
+        None => slot,
+    }
+}
+
+/// End slot for a removable section: swaps `status` for the remove ✕ on hover, or lays them
+/// side-by-side when `hover_none()` keeps ✕ permanently visible.
+fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
+    let hover_none = session_view::style::hover_none();
+    let id = id.to_owned();
+    let remove = row()
+        .key("remove")
+        .role("button")
+        .label_static(t!("rune.sections.remove"))
+        .help(t!("rune.sections.remove"))
+        .size(super::row::SLOT, super::row::SLOT)
+        .center()
+        .radius(4.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
+        .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
+    match (hover_none, status) {
+        (true, Some(m)) => {
+            super::row::side_by_side_slot("end", super::row::status_mark(p, m), remove)
+        }
+        (_, status) => {
+            let remove = if hover_none {
+                remove
+            } else {
+                remove.group_opacity(0.0, 1.0)
+            };
+            end_slot(p, status, true).child(remove.absolute(0.0, 0.0))
         }
     }
-    (beside, slot)
 }
 
-/// Visual-only Whisper header for the floating section drag preview in `preview.rs`.
+/// Visual-only header for the floating section drag preview in `preview.rs`.
 pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
     let collapsed = section.collapsed;
-    let disclosure = disclosure_box(p, -HANG, collapsed, false).opacity(if collapsed && !lifted { 1.0 } else { 0.0 });
-    let label = text(section.name.clone()).key("name").font(LABEL).color(if lifted { p.text } else { p.faint })
-        .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
-    let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, false);
-    row().key("head").w_full().h(H).pl(8.0).pr(4.0).gap(8.0).center_y().radius(6.0).motion(super::GLIDE)
-        .child(disclosure).child(label).child(row().key("tail").gap(3.0).center_y().children(beside).child(slot))
+    let group = sec::model::is_group(&section.id);
+    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
+    let status = collapsed.then(|| mark(s, tabs)).flatten();
+    let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
+    let (draft_el, slot) = collapsed_tail(p, hidden_draft, status, None);
+    row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
+        .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(collapsed.then(|| section_head::count_badge(p, tabs.len()))).child(el().grow(1.0))
+        .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
 }
 
 /// Accent `(wash, ring_alpha)` when a dragged tab targets a section directly or via a member row.
@@ -110,54 +159,168 @@ fn target_tint(p: &Pal, direct: bool, member: bool) -> Option<(Color, f32)> {
     }
 }
 
-pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
-    let st = sec::state(s);
-    let collapsed = section.collapsed;
-    let (pad_l, hang_x, radius) = (8.0, -HANG, 6.0);
-    let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
-    let hd = HeaderDrag::of(st, section);
-    let target = hd.direct || hd.member;
-    let head = track_header_layout(
-        row().key(format!("sec-head-{}", section.id)).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
-            .w_full().h(H).center_y().radius(radius).focus_inset(p)
-            .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
-            .hover_group_focus().hover_motion(INSTANT, INSTANT)
-            .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
-            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0)))),
-        &section.id,
-    );
-    if let Some(field) = editing {
-        return head.child(name_field(p, field, pad_l, radius));
+/// Borrowed project backing a Group by Project header, skipping the no-project folder group.
+fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -> Option<&'a model::Project> {
+    if section.id == sec::model::GROUP {
+        return None;
     }
-    let disclosure = disclosure_box(p, hang_x, collapsed, true);
-    let disclosure = if hidden_sec {
-        disclosure.opacity(0.0)
-    } else if collapsed {
-        disclosure
+    tabs.first().and_then(|&i| s.tabs.get(i)).and_then(|t| crate::view::tab_strip::project_of(s, t))
+}
+
+/// A project's group's avatar (Group by Project): the project's badge, or a folder for no project.
+fn group_avatar(s: &App, p: &Pal, section: &Section, project: Option<&model::Project>) -> El {
+    let inner = if section.id == sec::model::GROUP {
+        icon(&ic::FOLDER, 14.0).color(p.icon_muted)
     } else {
-        session_view::style::hover_reveal(disclosure).group_motion(INSTANT, INSTANT)
+        crate::icons::badge(s, p, project, &section.name)
     };
-    let label = text(section.name.clone()).key("name").font(LABEL).color(if target { p.text } else { p.faint })
-        .group_color(p.text).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
-    let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, true);
-    let id = section.id.clone();
-    let remove = row().key("remove").role("button").label_static(t!("rune.sections.remove")).help(t!("rune.sections.remove"))
-        .absolute(0.0, 0.0).size(super::row::SLOT, super::row::SLOT).center().radius(4.0)
-        .focus_inset(p).hover(p.hover).press(p.pressed)
-        .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
-        .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-    let end = row().key("tail").gap(3.0).center_y().children(beside).child(slot.child(session_view::style::hover_reveal(remove)));
-    let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
-    wire_header_actions(
-        head.pl(pad_l).pr(4.0).gap(8.0).child(disclosure).child(label).child(end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))),
+    el().key("avatar").size(16.0, 16.0).center().child(inner)
+}
+
+fn hash_env(p: &Pal, h: &mut DefaultHasher) {
+    (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        session_view::style::hover_none(),
+        session_view::style::settled_software(),
+    )
+        .hash(h);
+}
+
+fn header_shell(
+    p: &Pal,
+    section: &Section,
+    count: usize,
+    hd: &HeaderDrag,
+    suppress_hover: bool,
+    head_key: &str,
+) -> El {
+    let focus_head = format!("head:{}", section.id);
+    let head_anchor = head_key.to_owned();
+    track_header_layout(
+        section_head::motion(row().key(head_anchor.clone()).role("button").label(header_a11y(section, count)).expanded(!section.collapsed)
+            .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p)
+            .hover(if suppress_hover { Color::TRANSPARENT } else { p.hover }))
+            .offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
+            .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+                sec::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
+            }),
         &section.id,
     )
 }
 
+/// `options` puts the List options button before the end slot (the list's first header).
+pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool, options: bool) -> El {
+    let st = sec::state(s);
+    let collapsed = section.collapsed;
+    let count = tabs.len();
+    let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
+    let hd = HeaderDrag::of(st, section);
+    if let Some(field) = editing {
+        return with_prefixed_key("sec-head-", &section.id, |head_key| {
+            header_shell(p, section, count, &hd, true, head_key)
+                .child(name_field(p, field, section_head::PAD_START, section_head::RADIUS))
+        });
+    }
+    let group = sec::model::is_group(&section.id);
+    let has_badge = group && section.id != sec::model::GROUP;
+    let project = has_badge.then(|| group_project(s, section, tabs)).flatten();
+    let icons_ver = has_badge.then(|| {
+        let _ = &*s.appearance_state.icons;
+        (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
+    });
+    let status = collapsed.then(|| mark(s, tabs)).flatten();
+    let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
+    let options_open = options && s.popup.open_at(crate::shell::navigation::customize::ANCHOR);
+    let project_key = project.map(|pr| {
+        (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
+    });
+    let shift_bits = if hd.shift == 0.0 { 0u32 } else { hd.shift.to_bits() };
+    let mut h = DefaultHasher::new();
+    0u8.hash(&mut h);
+    hash_env(p, &mut h);
+    (
+        (icons_ver, project_key),
+        (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
+        (status, hidden_draft, hidden_sec, options, options_open),
+        (hd.direct, hd.member, hd.dissolving, shift_bits),
+    )
+        .hash(&mut h);
+    let ver = h.finish();
+    let target = hd.direct || hd.member;
+    let marked = status.is_some();
+    with_prefixed_key("sec-head-", &section.id, |head_key| {
+        rune::memo(head_key, ver, || {
+            let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
+            let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
+            let (draft_el, slot) = collapsed_tail(p, hidden_draft, status, (!group).then_some(section.id.as_str()));
+            let end = section_head::tail(draft_el, slot);
+            let avatar = group.then(|| group_avatar(s, p, section, project));
+            let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
+            let head = if hidden_draft { head.description_static(t!("rune.sidebar.unsentDraft")) } else { head };
+            let (head, pad_end) = section_head::end(
+                s,
+                p,
+                head.pl(section_head::PAD_START).gap(section_head::GAP)
+                    .children(avatar).child(label).children(collapsed.then(|| section_head::count_badge(p, count))).child(el().grow(1.0)),
+                end,
+                marked,
+                options,
+                collapsed,
+            );
+            wire_header_actions(head.pr(pad_end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
+        })
+    })
+}
+
+/// Section `id`'s header in the Recent sidebar (`key`): the same header over its sessions, folded
+/// by the list's own collapse state. Folded, it counts them and shows the most pressing `status`
+/// among them. A press folds it, a double press or Rename section names it in place, the end slot
+/// removes it (its sessions go back to the list) and a right-click opens its menu.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapsed: bool, count: usize, status: Option<TabItemStatus>) -> El {
+    let editing = sec::state(s).naming.editing().filter(|(cur, _)| *cur == id).map(|(_, field)| field);
+    if let Some(field) = editing {
+        let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
+            .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
+        return head.child(name_field(p, field, section_head::PAD_START, section_head::RADIUS));
+    }
+    let shown_status = status.filter(|_| collapsed);
+    let mut h = DefaultHasher::new();
+    1u8.hash(&mut h);
+    hash_env(p, &mut h);
+    (key, id, name, collapsed, collapsed.then_some(count), shown_status).hash(&mut h);
+    let ver = h.finish();
+    rune::memo(key, ver, || {
+        let head = section_head::motion(row().key(key).role("button").label(if collapsed { format!("{name} ({count})") } else { name.to_owned() }).expanded(!collapsed)
+            .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p));
+        let slot = removable_end_slot(p, id, shown_status);
+        let id: Rc<str> = Rc::from(id);
+        let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
+        let (head, pad_end) = section_head::end(
+            s,
+            p,
+            head.hover(p.hover).pl(section_head::PAD_START).gap(section_head::GAP)
+                .child(section_head::label(name.to_owned(), p.muted, false))
+                .children(collapsed.then(|| section_head::count_badge(p, count)))
+                .child(el().grow(1.0)),
+            section_head::tail(None, slot),
+            shown_status.is_some(),
+            false,
+            collapsed,
+        );
+        head.pr(pad_end)
+            .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
+            .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
+            .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))
+    })
+}
 /// The name field: a quiet well the width of a tab's pill under a hairline accent ring, the name
 /// selected so typing replaces it, its text on the label's spine.
 fn name_field(p: &Pal, field: &rune::TextEdit, pad_x: f32, radius: f32) -> El {
-    let input = session_view::style::field(field, LABEL)
+    // A 20 pt line box keeps the field's descenders inside its fade.
+    let input = session_view::style::field(field, section_head::LABEL.lh(20.0))
         .key(FIELD)
         .label(t!("rune.sections.name"))
         .placeholder(t!("rune.sections.name"), p.faint)

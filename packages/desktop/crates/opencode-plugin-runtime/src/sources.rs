@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use opencode_plugin_spec::{Compat, ContractVersion, Manifest};
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 use crate::catalogs::Catalogs;
 
@@ -63,6 +63,7 @@ pub enum Origin {
 }
 
 /// A plugin folder, or why it doesn't read as one.
+#[derive(Clone)]
 pub struct Found {
     pub manifest: Manifest,
     pub origin: Origin,
@@ -77,7 +78,7 @@ pub struct Found {
 }
 
 /// Build-time JSON form of `plugin.toml` embedded for built-in plugins so startup avoids
-/// `toml_edit` parsing on native targets (and `wasm32` omits `toml_edit` / `winnow` entirely).
+/// `rune-toml` parsing on native targets (and `wasm32` omits `rune-toml` entirely).
 pub const MANIFEST_JSON: &str = "plugin.manifest.json";
 
 fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
@@ -107,10 +108,46 @@ fn validate_manifest(m: Manifest) -> Result<Manifest, String> {
     Ok(m)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn unsupported_toml_value() -> serde_json::Value {
+    // Private 1-key object (not `Null`, which `Option<T>` accepts as `None`) so Serde's
+    // `IgnoredAny` skips unknown fields while every known `Manifest` field rejects it.
+    // Safe only while `Manifest` and its nested structs lack `Value`/map or all-default structs.
+    let mut map = serde_json::Map::with_capacity(1);
+    map.insert("$__toml_unsupported".to_owned(), serde_json::Value::Null);
+    serde_json::Value::Object(map)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toml_to_json(mut value: rune_toml::Value) -> serde_json::Value {
+    // `rune_toml::Value` implements iterative `Drop`, so move payloads out via `&mut`.
+    match &mut value {
+        rune_toml::Value::String(s) => serde_json::Value::String(std::mem::take(s)),
+        rune_toml::Value::Integer(n) => serde_json::Value::Number((*n).into()),
+        rune_toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map_or_else(unsupported_toml_value, serde_json::Value::Number),
+        rune_toml::Value::Bool(b) => serde_json::Value::Bool(*b),
+        rune_toml::Value::Datetime(_) => unsupported_toml_value(),
+        rune_toml::Value::Array(items) => {
+            serde_json::Value::Array(items.drain(..).map(toml_to_json).collect())
+        }
+        rune_toml::Value::Table(entries) => {
+            let mut out = serde_json::Map::with_capacity(entries.len());
+            for (key, val) in entries.drain(..) {
+                out.insert(key, toml_to_json(val));
+            }
+            serde_json::Value::Object(out)
+        }
+    }
+}
+
 /// Reads and checks a TOML manifest against the contract this host implements.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse(src: &str) -> Result<Manifest, String> {
-    let m: Manifest = toml_edit::de::from_str(src).map_err(|e| e.message().to_owned())?;
+    // `rune-toml` parses TOML 1.0, so TOML 1.1-only `\xHH` and `\e` escapes are not accepted.
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let value = rune_toml::parse(src).map_err(|e| e.to_string())?;
+    let m: Manifest = serde_json::from_value(toml_to_json(value)).map_err(|e| e.to_string())?;
     validate_manifest(m)
 }
 
@@ -259,7 +296,8 @@ pub fn placeholder_manifest(id: &str, name: &str) -> Manifest {
         "version": "0.0.0",
         "contract": ContractVersion::HOST.to_string(),
     });
-    serde_json::from_value(json).unwrap_or_else(|_| unreachable_manifest())
+    // Reuse Manifest's existing StrRead deserializer instead of instantiating a Value tree one.
+    serde_json::from_str(&json.to_string()).unwrap_or_else(|_| unreachable_manifest())
 }
 
 fn placeholder(id: &str) -> Manifest {
@@ -298,6 +336,24 @@ impl Origin {
         match self {
             Origin::Embedded { files, psbc, .. } => {
                 script_sources_with_psbc(files.iter().copied(), psbc, true, folder, entry)
+            }
+            Origin::Dir { files, .. } => script_sources(files, folder, entry),
+        }
+    }
+
+    /// Like [`Self::own_scripts`], attaching dynamically fetched `.psbc` modules for embedded
+    /// built-ins whose bytecode is externalized into lazy `plugins/<id>.psbcpack` files on
+    /// `wasm32`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn own_scripts_with_psbc(
+        &self,
+        folder: &str,
+        entry: &str,
+        extra_psbc: &[(Box<str>, Box<[u8]>)],
+    ) -> rune_psychoscript::Sources {
+        match self {
+            Origin::Embedded { files, psbc, .. } => {
+                script_sources_with_extra_psbc(files.iter().copied(), psbc, extra_psbc, true, folder, entry)
             }
             Origin::Dir { files, .. } => script_sources(files, folder, entry),
         }
@@ -579,11 +635,14 @@ pub fn kept(rel: &str) -> bool {
     if parts.iter().any(|d| skipped_dir_name(d)) {
         return false;
     }
-    let under = |dir: &str, ext: &str| parts.last() == Some(&dir) && name.ends_with(ext);
+    let is_icon = parts.first() == Some(&"icons") && parts.len() <= 3 && name.ends_with(".svg");
     is_script(name)
         || name == "plugin.toml"
         || name.ends_with(".json")
-        || under("icons", ".svg")
+        || name.ends_with(".html")
+        || name.ends_with(".css")
+        || name.ends_with(".wgsl")
+        || is_icon
 }
 
 /// Sanitizes and interns plugin `plugin`'s `icons/<name>.svg` files as its icons, replacing any
@@ -600,7 +659,8 @@ fn intern_icons_iter<'a>(
         .into_iter()
         .filter_map(|(path, svg)| {
             let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            (!name.is_empty() && !name.contains('/')).then_some((name, svg))
+            let segs = name.split('/').count();
+            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
         })
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
@@ -633,6 +693,17 @@ fn script_sources_with_psbc<'a>(
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
+    script_sources_with_extra_psbc(files, psbc, &[], embedded, folder, entry)
+}
+
+fn script_sources_with_extra_psbc<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    psbc: &'static [(&'static str, &'static [u8])],
+    extra_psbc: &[(Box<str>, Box<[u8]>)],
+    embedded: bool,
+    folder: &str,
+    entry: &str,
+) -> rune_psychoscript::Sources {
     const DEFAULT_ENTRIES: [&str; 4] = [
         rune_psychoscript::ENTRY,
         rune_psychoscript::ENTRY_TS,
@@ -640,7 +711,9 @@ fn script_sources_with_psbc<'a>(
         rune_psychoscript::ENTRY_JSX,
     ];
     let has = |p: &str| {
-        files.clone().any(|(path, _)| path == p) || psbc.iter().any(|(path, _)| *path == p)
+        files.clone().any(|(path, _)| path == p)
+            || psbc.iter().any(|(path, _)| *path == p)
+            || extra_psbc.iter().any(|(path, _)| path.as_ref() == p)
     };
     let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
         DEFAULT_ENTRIES
@@ -651,15 +724,7 @@ fn script_sources_with_psbc<'a>(
     } else {
         entry
     };
-    let entry_is_ts =
-        entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
-    let keep_script = |p: &str| {
-        if entry_is_ts {
-            is_script(p)
-        } else {
-            p.ends_with(".js") || p.ends_with(".jsx")
-        }
-    };
+    let keep_script = is_script;
     let mut sources = files
         .filter(|(p, _)| {
             let skip_manifest = embedded && *p == MANIFEST_JSON;
@@ -672,6 +737,11 @@ fn script_sources_with_psbc<'a>(
     for &(path, bytes) in psbc {
         if keep_script(path) {
             sources.insert_psbc(path, bytes);
+        }
+    }
+    for (path, bytes) in extra_psbc {
+        if keep_script(path) {
+            sources.insert_psbc(path.as_ref(), std::borrow::Cow::Owned(bytes.to_vec()));
         }
     }
     sources

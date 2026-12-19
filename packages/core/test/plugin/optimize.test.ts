@@ -478,4 +478,49 @@ describe("OptimizePlugin", () => {
       ])
     }),
   )
+
+  it.effect("gates question guidance on question tool availability across override and append prompts", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const hooks = yield* PluginHooks.Service
+      const pluginHost = yield* makeHost
+      const ids = [
+        "gpt-5",
+        "gpt-6.2-sol",
+        "gpt-6-astra",
+        "gpt-6.3-astra",
+        "trinity",
+        "claude-sonnet-4",
+        "kimi-k2",
+        "meta/muse-spark-1.1",
+        "muse-ember-1.1",
+      ]
+      yield* catalog.transform((editor) => {
+        for (const id of ids) editor.models.update(Provider.ID.make("test"), Model.ID.make(id), () => {})
+      })
+      yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
+
+      const withTools = (id: string, toolNames: string[]): SessionHooks["context"] => ({
+        ...context(id, SessionSystemPrompt.make(toolNames)),
+        tools: Object.fromEntries(toolNames.map((name) => [name, { description: name, input: { type: "object" } }])),
+      })
+
+      yield* Effect.forEach(
+        ids,
+        (id) =>
+          Effect.gen(function* () {
+            const withQuestion = withTools(id, ["execute", "question"])
+            yield* hooks.trigger("session", "context", withQuestion)
+            expect(withQuestion.system[0]?.text).toContain("use the `question` tool instead of asking in plain text")
+            expect(withQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
+
+            const withoutQuestion = withTools(id, ["execute"])
+            yield* hooks.trigger("session", "context", withoutQuestion)
+            expect(withoutQuestion.system[0]?.text).not.toMatch(/`?question`? tool/i)
+            expect(withoutQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
+          }),
+        { discard: true },
+      )
+    }),
+  )
 })

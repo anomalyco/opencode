@@ -21,7 +21,7 @@ pub fn set_sheet(id: u64, sheet: usize) {
     REGISTRY.with_borrow_mut(|r| {
         let Some(doc) = r.docs.get_mut(&id) else { return };
         let State::Open(open) = &mut doc.state else { return };
-        if open.sheet.index == sheet {
+        if sheet >= open.sheets.len() || open.sheet.index == sheet {
             return;
         }
         let ticket = open.sheet.ticket;

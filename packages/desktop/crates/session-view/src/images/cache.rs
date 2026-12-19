@@ -25,6 +25,7 @@ pub(super) const SINGLE_THUMB_MAX_PT: f32 = 320.0;
 /// Maximum logical side (points) for markdown reply images.
 pub const MD_MAX_PT: f32 = 720.0;
 /// Maximum logical side (points) for favicons.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const FAVICON_MAX_PT: f32 = 32.0;
 
 /// Maximum number of newest attachments eagerly prepared/awaited on session open
@@ -130,8 +131,12 @@ impl super::MediaStore {
 /// 32-point steps so dragging a divider doesn't request a decode per pixel.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn tile_target([_, _, w, h]: super::bento::Tile, (sw, sh): (f32, f32), cap: f32) -> f32 {
+    let hi = if cap.is_finite() { cap.max(0.0) } else { 32.0 };
+    let lo = 32.0_f32.min(hi);
+    if !sw.is_finite() || !sh.is_finite() || sw <= 0.0 || sh <= 0.0 { return lo; }
     let side = sw.max(sh) * (w / sw).max(h / sh);
-    ((side / 32.0).ceil() * 32.0).clamp(32.0, cap)
+    if !side.is_finite() { return lo; }
+    ((side / 32.0).ceil() * 32.0).clamp(lo, hi)
 }
 
 /// Target device pixel side matching `rune_image::ImageCache::load_scaled`.
@@ -375,6 +380,12 @@ pub(super) enum TileKey {
 pub(super) struct Upgrades(std::cell::RefCell<rustc_hash::FxHashSet<TileKey>>);
 
 impl Upgrades {
+    pub(super) fn watch(&self, key: impl FnOnce() -> TileKey, image: &Image) {
+        if !image.is_ready() {
+            self.0.borrow_mut().insert(key());
+        }
+    }
+
     pub(super) fn request(&self, key: impl FnOnce() -> TileKey, image: &mut Image, thumb: &mut Thumb, old: &Image, prior: &Thumb) {
         thumb.step(image, ResizeEvent::Request(old, prior));
         if matches!(thumb.resize, Resize::Replacing(_)) {
@@ -403,13 +414,14 @@ impl Upgrades {
                     (image, thumb)
                 }
             };
-            if matches!(thumb.resize, Resize::Direct) { return false; }
             if !image.is_ready() { return true; }
-            thumb.step(image, ResizeEvent::Completed);
+            if matches!(thumb.resize, Resize::Replacing(_)) {
+                thumb.step(image, ResizeEvent::Completed);
+            }
             changed = true;
             false
         });
-        // A memoized row holds the old Pixels; waking the window alone won't replace them.
+        // A memoized row holds the placeholder or old Pixels; waking the window alone won't replace them.
         if changed { store.media.bump_version(); }
         changed
     }
@@ -646,10 +658,10 @@ pub(crate) fn prune_orphan_inline(
 pub(crate) fn take_inline_copy(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, shas: &mut FxHashMap<rune::ImageId, String>, hash: &str,
 ) -> Option<super::PreparedImage> {
-    use sha2::{Digest, Sha256};
+    use rune_sha::Sha256;
     cap_map(shas);
     let key = images.iter().find_map(|(&k, e)| {
-        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
+        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| rune_sha::hex_lower(&Sha256::digest(&e.prepared.bytes)));
         (digest == hash).then_some(k)
     })?;
     let Entry::Occupied(occ) = images.entry(key) else { return None };

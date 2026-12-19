@@ -84,11 +84,14 @@ struct ActionOutcome {
 
 /// Runs one `VmGcAction` on `script` without holding any external state-map borrow across JS GC.
 fn execute_vm_action(
-    script: &rune_psychoscript::Script,
+    script: &dyn opencode_plugin_runtime::machines::LiveVm,
     half: &super::plugin::Half,
     prev: VmGcState,
     turn: Option<OversizedGcGate>,
 ) -> ActionOutcome {
+    let Some(raw) = super::engine::as_script(script) else {
+        return ActionOutcome { ran: false, full: false, oversized_full: false, next: prev };
+    };
     if script.is_entered() {
         return ActionOutcome { ran: false, full: false, oversized_full: false, next: prev };
     }
@@ -101,13 +104,13 @@ fn execute_vm_action(
     match step_vm_gc(&mut next, ev) {
         VmGcAction::Skip => ActionOutcome { ran: false, full: false, oversized_full: false, next },
         VmGcAction::Step => ActionOutcome {
-            ran: script.with_session(|s| s.gc_step()).is_some(),
+            ran: raw.with_session(|s| s.gc_step()).is_some(),
             full: false,
             oversized_full: false,
             next,
         },
         VmGcAction::FullCollect { oversized } => {
-            script.collect_garbage();
+            raw.collect_garbage();
             let last_bytes = script.memory();
             step_vm_gc(&mut next, VmGcEvent::Collected { activity, last_bytes });
             ActionOutcome { ran: true, full: true, oversized_full: oversized, next }
@@ -163,7 +166,7 @@ fn run_app_half_vm(
         return (false, false, false);
     }
     let prev = existing.map_or(VmGcState::Uncollected, |e| e.state);
-    let out = execute_vm_action(&a.script, &a.half, prev, turn);
+    let out = execute_vm_action(&*a.script, &a.half, prev, turn);
     APP_HALF_GC.with(|c| {
         c.borrow_mut().vms.insert(vm_id, AppHalfEntry { state: out.next, last_sampled: now });
     });
@@ -315,7 +318,7 @@ fn store_gc_slot(app: &mut crate::App, prev: &GcSlot, next: GcSlot) {
 }
 
 fn collected_vm_state(
-    script: &rune_psychoscript::Script,
+    script: &dyn opencode_plugin_runtime::machines::LiveVm,
     half: &super::plugin::Half,
 ) -> Option<(u64, VmGcState)> {
     if script.is_entered() {
@@ -339,7 +342,7 @@ pub(crate) static GC_CURSOR: opencode_kernel::Slot<GcSlot> = opencode_kernel::Sl
 /// remaining uncollected/dirty VMs with bounded `Session::gc_step()` while budget remains.
 /// Writes `GC_CURSOR` only when the cursor or a VM state actually changed.
 pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool {
-    collect_garbage_sweep(app, input_waiting, OversizedGcGate::Blocked)
+    super::engine::ready(app).is_some_and(|e| (e.collect_garbage_sweep)(app, input_waiting, false))
 }
 
 /// 5-minute `SweepMode::Maintenance` PsychoScript GC pass: identical to [`collect_garbage_active`]
@@ -347,7 +350,12 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
 /// (`last_bytes > 8 MiB`) to run `Script::collect_garbage()` (`GcShrinkMode::Full`) so large plugin
 /// VMs drain stranded `8k–64k`-slot arena chunks without requiring a 10-second `App::on_rest`.
 pub fn collect_garbage_maintenance(app: &mut crate::App, input_waiting: bool) -> bool {
-    collect_garbage_sweep(app, input_waiting, OversizedGcGate::Available)
+    super::engine::ready(app).is_some_and(|e| (e.collect_garbage_sweep)(app, input_waiting, true))
+}
+
+pub(super) fn collect_garbage_sweep_impl(app: &mut crate::App, input_waiting: bool, oversized: bool) -> bool {
+    let gate = if oversized { OversizedGcGate::Available } else { OversizedGcGate::Blocked };
+    collect_garbage_sweep(app, input_waiting, gate)
 }
 
 fn collect_garbage_sweep(
@@ -362,7 +370,7 @@ fn collect_garbage_sweep(
     let live_win: Vec<u64> = plugins
         .list
         .iter()
-        .filter_map(|p| p.script().and_then(rune_psychoscript::Script::vm_id))
+        .filter_map(|p| p.script().and_then(opencode_plugin_runtime::machines::LiveVm::vm_id))
         .collect();
     let live_app: Vec<u64> = super::app_half::each(|a| a.script.vm_id());
     let (window_vms, app_vms) = (live_win.len(), live_app.len());
@@ -482,6 +490,10 @@ fn collect_garbage_sweep(
 /// Resets the per-window and shared app-half GC cursors right after [`collect_garbage`] ran on
 /// `App::on_rest`, recording each live VM's post-GC watermark so idle VMs are skipped until active.
 pub fn reset_gc_cursor(app: &mut crate::App) {
+    if let Some(eng) = super::engine::ready(app) { (eng.reset_gc_cursor)(app); }
+}
+
+pub(super) fn reset_gc_cursor_impl(app: &mut crate::App) {
     let now = rune::time::Instant::now();
     let plugins = rune::Tracked::untracked(&app.plugins);
     let prev_slot = app.kernel.slots.try_untracked(&GC_CURSOR).cloned().unwrap_or_default();
@@ -496,7 +508,7 @@ pub fn reset_gc_cursor(app: &mut crate::App) {
     store_gc_slot(app, &prev_slot, next_slot);
     let mut app_vms = FxHashMap::default();
     super::app_half::each(|a| {
-        if let Some((vm_id, st)) = collected_vm_state(&a.script, &a.half) {
+        if let Some((vm_id, st)) = collected_vm_state(&*a.script, &a.half) {
             app_vms.insert(vm_id, AppHalfEntry { state: st, last_sampled: now });
         }
         None::<()>
@@ -511,8 +523,12 @@ pub fn reset_gc_cursor(app: &mut crate::App) {
 /// `App::rest`: every running VM (window halves and app halves) collects its garbage in full,
 /// and dynamic icon cache backing tables / per-thread handle caches are trimmed.
 pub fn collect_garbage(app: &crate::App) {
-    for p in app.plugins.list.iter() { if let Some(s) = p.script() { s.collect_garbage(); } }
-    super::app_half::each(|a| { a.script.collect_garbage(); None::<()> });
+    if let Some(eng) = super::engine::ready(app) { (eng.collect_garbage)(app); }
+}
+
+pub(super) fn collect_garbage_impl(app: &crate::App) {
+    for p in app.plugins.list.iter() { if let Some(s) = p.script().and_then(super::engine::as_script) { s.collect_garbage(); } }
+    super::app_half::each(|a| { if let Some(s) = super::engine::as_script(&*a.script) { s.collect_garbage(); } None::<()> });
     crate::plugin_host::icons::trim();
 }
 

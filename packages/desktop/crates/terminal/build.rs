@@ -55,8 +55,15 @@ fn cargo_out_dir() -> PathBuf {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=build_support.rs");
+    println!("cargo:rustc-check-cfg=cfg(terminal_wasm_guest)");
+    run(false, "");
+}
+
+pub(crate) fn run(is_guest: bool, src_prefix: &str) {
+    println!("cargo:rerun-if-changed={src_prefix}build.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support/cache.rs");
+    println!("cargo:rerun-if-changed={src_prefix}build_support/command.rs");
     for var in [
         "GHOSTTY_VT_LIB",
         "GHOSTTY_VT_CACHE_DIR",
@@ -68,6 +75,9 @@ fn main() {
     }
 
     let target = cargo_env("TARGET");
+    if !is_guest && target.starts_with("wasm32") {
+        return;
+    }
     let host = cargo_env("HOST");
 
     if let Some(raw) = std::env::var_os("GHOSTTY_VT_LIB").filter(|s| !s.is_empty()) {

@@ -3,9 +3,10 @@
 
 use crate::palette::Pal;
 use crate::popover::{self, MENU, Opt};
+use crate::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{Align, El, PopupAnchor, Side, TextStyle, col, el, icon, row, text};
 
-use super::super::menu::{Entry, Glyph, Indicator, Item, Menu, Sub, hug_width, key_at, row_key};
+use super::super::menu::{Entry, Glyph, Indicator, Item, Menu, Sub, hug_width, row_key};
 use super::super::rows::{self, CHEVRON, detail_row, diff_note};
 use super::super::search::SEARCH_H;
 use super::super::{CONTEXT_MIN_W, GAP, GROUP, GROUP_H, PRESS_ON_DOWN, SubOpen, submenu};
@@ -30,6 +31,19 @@ fn menu_at_ref<'a>(root: &'a Menu, subs: &[SubOpen], level: usize) -> Option<&'a
         .try_fold(root, |m, o| m.sub_at(o.at))
 }
 
+fn entry_id(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::Item(i) => Some(i.id.as_str()),
+        Entry::Sub(sub) => Some(sub.id.as_str()),
+        Entry::Separator | Entry::Group(_) => None,
+    }
+}
+
+fn row_layout(id: &str) -> Option<[f32; 4]> {
+    // Matches `super::super::menu::row_key` (`"popup-item-{id}"`) without allocating.
+    with_prefixed_key("popup-item-", id, rune::memo::layout)
+}
+
 #[inline(never)]
 pub(super) fn collect_layout_geometry(
     root: &Menu,
@@ -44,22 +58,20 @@ pub(super) fn collect_layout_geometry(
             break;
         };
         let (Some(trigger), Some(sub)) = (
-            key_at(menu, o.at).and_then(|k| rune::memo::layout(&k)),
+            menu.entries
+                .get(o.at)
+                .and_then(entry_id)
+                .and_then(row_layout),
             menu_at_ref(root, subs, level + 1),
         ) else {
             break;
         };
-        let rects: Vec<[f32; 4]> = sub
+        let mut rects = sub
             .entries
             .iter()
-            .filter_map(|e| match e {
-                Entry::Item(i) => rune::memo::layout(&row_key(&i.id)),
-                Entry::Sub(x) => rune::memo::layout(&row_key(&x.id)),
-                _ => None,
-            })
-            .collect();
-        let Some(first) = rects.first() else { break };
-        let (left, right, top, bottom) = rects.iter().fold(
+            .filter_map(|e| entry_id(e).and_then(row_layout));
+        let Some(first) = rects.next() else { break };
+        let (left, right, top, bottom) = rects.fold(
             (first[0], first[0] + first[2], first[1], first[1] + first[3]),
             |(l, r, t, b), x| {
                 (
@@ -85,7 +97,7 @@ pub(super) fn collect_layout_geometry(
         for e in &menu.entries {
             if let Entry::Item(i) = e
                 && i.enabled
-                && let Some(r) = rune::memo::layout(&row_key(&i.id))
+                && let Some(r) = row_layout(&i.id)
             {
                 rows.push((i.id.clone(), r));
             }
@@ -315,17 +327,17 @@ fn build_separator(p: &Pal, card: bool, n: usize) -> (El, f32) {
     // stretched past the inset on both sides, as `width: calc(100% + 4px)` is.
     // In the location card the rows' own 2 pt gaps are that room (rows 33 apart across
     // it), and the line is `border-base` scaled to a hairline in its 1 pt box.
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"popup-sep-", n, &mut key_buf);
     let line = if card {
         // `session-identity-header.css:19-25` (`4d4a95a3239c`): `width: calc(100% + 4px);
         // margin: 0 -2px; background: var(--v2-border-border-base); transform: scaleY(0.5);`
-        rune::hairline(p.border)
-            .key(format!("popup-sep-{n}"))
-            .mx(-MENU.inset)
+        rune::hairline(p.border).key(key).mx(-MENU.inset)
     } else {
         // Single-device-pixel hairline with 4 pt breathing room so an adjacent hovered
         // row's pill never visually doubles against a thick 1 pt bar.
         rune::hairline(p.border_muted)
-            .key(format!("popup-sep-{n}"))
+            .key(key)
             .my(4.0)
             .mx(-MENU.inset)
     };
@@ -334,8 +346,10 @@ fn build_separator(p: &Pal, card: bool, n: usize) -> (El, f32) {
 
 #[inline(never)]
 fn build_group_label(p: &Pal, title: &str, n: usize) -> El {
+    let mut key_buf = [0u8; 32];
+    let key = format_index_key(b"popup-group-", n, &mut key_buf);
     row()
-        .key(format!("popup-group-{n}"))
+        .key(key)
         .w_full()
         .h(GROUP_H)
         .pl(MENU.pad_l)
@@ -429,12 +443,9 @@ fn finish_surface(
             );
         }
         for (idx, item) in footer.into_iter().enumerate() {
-            foot = foot.child(
-                col()
-                    .key(format!("popup-footer-{idx}"))
-                    .w_full()
-                    .child(item),
-            );
+            let mut key_buf = [0u8; 32];
+            let key = format_index_key(b"popup-footer-", idx, &mut key_buf);
+            foot = foot.child(col().key(key).w_full().child(item));
         }
         return surface.child(foot);
     }
@@ -552,6 +563,7 @@ pub(super) fn scrim_base(hover_passes: bool) -> El {
         .w_full()
         .h_full()
         .focusable(false)
+        .a11y_hidden()
         .press_focuses_below();
     let base = if hover_passes {
         base.hover_passes_below()

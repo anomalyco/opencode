@@ -1,12 +1,13 @@
 //! Settings › Plugins: each plugin with where it runs from, its state, Reload and its switch,
 //! then the settings rows each running plugin registered, under its name.
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Tx, col, row, text};
 
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::icons::intern;
-use crate::plugin_host::{Life, Plugin, Tier, dormant, reload, toggle};
+use crate::plugin_host::{Life, Plugin, Tier, dormant, reload_plugin, toggle};
 use crate::view::UI_MED;
 
 const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
@@ -189,8 +190,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
     let inspect = dev.then(|| {
         let id = id.clone();
         let label = opencode_i18n::t!("rune.plugins.inspect");
-        row()
-            .key(format!("plugin-inspect-{id}"))
+        with_prefixed_key("plugin-inspect-", &id, |k| row().key(k))
             .role("button")
             .label(label)
             .h(28.0)
@@ -207,8 +207,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
     });
     let reload = matches!(lp.life, Life::Running(_) | Life::Errored { .. } | Life::Dormant).then(|| {
         let label = opencode_i18n::t!("rune.plugins.reload");
-        row()
-            .key(format!("plugin-reload-{id}"))
+        with_prefixed_key("plugin-reload-", &id, |k| row().key(k))
             .role("button")
             .label(label)
             .h(28.0)
@@ -228,7 +227,7 @@ fn controls(p: &Pal, lp: &Plugin, dev: bool) -> El {
                     return;
                 }
                 if let Some(i) = app.plugins.find(&id) {
-                    reload(app, i, None);
+                    reload_plugin(app, i);
                 }
             })
             .child(text(label).font(UI_MED).color(p.text))

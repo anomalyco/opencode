@@ -115,7 +115,6 @@ fn entry_row_shell(
 /// while highlighted.
 fn option_shell(p: &Pal, e: &Entry, active: bool, shell: El) -> El {
     shell
-        .key(format!("sw-{}", e.key))
         .role("option")
         .label(e.title.clone())
         // Selected while highlighted, as official's `aria-selected` option is.

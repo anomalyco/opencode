@@ -84,10 +84,10 @@ pub struct State {
     pub server: servers::Scope,
     /// Preferences' Timeline section.
     pub timeline: timeline::State,
-    /// New navigation Sessions to show custom days input.
-    pub nav_show_days: TextEdit,
     /// A project's own pages.
     pub project: project::State,
+    /// Explicit save state machine for the server-backed Settings › Experimental › MCP Apps toggle.
+    pub mcp_apps: experimental::McpAppsState,
 }
 
 impl State {
@@ -96,6 +96,7 @@ impl State {
     pub fn has_background_work(&self) -> bool {
         self.worktrees.has_pending_work()
             || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
+            || matches!(self.mcp_apps, experimental::McpAppsState::Saving { .. })
     }
 
     /// Takes focus out of every field on the pages.
@@ -110,7 +111,6 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
-        self.nav_show_days.focused = false;
         self.secrets.blur();
     }
 }
@@ -138,9 +138,6 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     };
     if host.settings_pages().page == Page::Appearance {
         appearance::commit_terminal_font_on_leave(host);
-    }
-    if host.settings_pages().page == Page::General {
-        sidebar_nav::commit_show_days_on_leave(host);
     }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
@@ -175,12 +172,10 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         Page::Extensions => {
             extensions::load(host);
         }
-        Page::General => {
-            sidebar_nav::sync_show_days_field(host);
-        }
         Page::Appearance => {
             let fields = appearance::Fields::from(host.settings());
             host.settings_pages_mut().fonts = fields;
+            host.refresh_custom_themes();
             #[cfg(target_arch = "wasm32")]
             opencode_ui::themes::retry_load();
         }
@@ -254,7 +249,7 @@ pub fn header_with(p: &Pal, title: &str, description: &str, actions: Option<El>)
                 .shrink()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title.to_owned()).font(TITLE).color(p.text))
+                .child(text(title.to_owned()).role("heading").level(1).font(TITLE).color(p.text))
                 // `SettingsLayout` draws no description line for a page without one (a plugin's).
                 .children((!description.is_empty()).then(|| text(description.to_owned()).font(DESCRIPTION).color(p.muted).w_full().wrap())),
         )
@@ -272,7 +267,7 @@ pub fn section(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
         .key(key.to_owned())
         .w_full()
         .gap(16.0)
-        .children(title.map(|t| text(t.to_owned()).font(NAME).color(p.text)))
+        .children(title.map(|t| text(t.to_owned()).role("heading").level(2).font(NAME).color(p.text)))
         .child(content)
 }
 
@@ -469,7 +464,7 @@ pub(crate) fn filter_page_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut 
     }
     let st = s.settings_pages();
     let any_focused = st.search.focused || st.projects.filter.focused || st.shortcuts.filter.focused || st.find.query.focused;
-    if any_focused || st.shortcuts.capture.recording().is_some() {
+    if any_focused || st.shortcuts.capture.is_capturing() || st.shortcuts.capture.is_conflicting() {
         return false;
     }
     let f = match st.page {
@@ -486,9 +481,10 @@ pub(crate) fn filter_page_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut 
 }
 
 #[inline(never)]
-fn filter_clear_face(p: &Pal) -> El {
-    row().key("clear").role("button").label_static(t!("common.clear")).size(20.0, 20.0).mr(-4.0).center().radius(4.0)
-        .hover(p.hover).press(p.pressed).focus_inset(p).child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
+pub(crate) fn filter_clear_face(p: &Pal, inset_right: bool) -> El {
+    let b = row().key("clear").role("button").label_static(t!("common.clear")).size(20.0, 20.0).center().radius(4.0)
+        .hover(p.hover).press(p.pressed).focus_inset(p).child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted));
+    if inset_right { b.mr(-4.0) } else { b }
 }
 
 #[inline(never)]
@@ -499,11 +495,12 @@ fn filter_input_face(p: &Pal, key: &str, placeholder: &str, edit: &TextEdit) -> 
 }
 
 #[inline(never)]
-fn filter_box(p: &Pal, key: &str, focused: bool, typed: bool, input: El, clear: Option<El>) -> El {
-    let mut box_el = row().key(key.to_owned()).w_full().h(36.0).pr(8.0).gap(8.0).center_y().radius(6.0)
+pub(crate) fn filter_box(p: &Pal, key: &str, focused: bool, typed: bool, input: El, clear: Option<El>, trailing: Option<El>) -> El {
+    let (pr, gap) = if trailing.is_some() { (6.0, 6.0) } else { (8.0, 8.0) };
+    let mut box_el = row().key(key.to_owned()).w_full().h(36.0).pr(pr).gap(gap).center_y().radius(6.0)
         .fill(if focused || typed { p.layer2 } else { p.search_bg }).hover(p.layer2)
         .child(el().pl(16.0).child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)))
-        .child(input).children(clear);
+        .child(input).children(clear).children(trailing);
     if focused {
         box_el = box_el.box_shadow(rune::Shadow { spread: 1.0, color: p.v2.border_focus, inset: true, ..rune::Shadow::default() });
     }
@@ -514,20 +511,20 @@ fn filter_box(p: &Pal, key: &str, focused: bool, typed: bool, input: El, clear: 
 /// `text-input.css:101-175`): 1 pt side inset, 36 pt tall, `layer-02` at 60%, glass 16 pt in,
 /// 1 pt focus border, clear button once typed, Escape clears then blurs (`search-field.tsx:66-86`).
 #[inline(never)]
-pub fn filter_field<H: SettingsHost + 'static>(
-    p: &Pal,
-    key: &str,
-    placeholder: &str,
-    edit: &TextEdit,
-    field: fn(&mut State) -> &mut TextEdit,
-) -> El {
+pub fn filter_field<H: SettingsHost + 'static>(p: &Pal, key: &str, placeholder: &str, edit: &TextEdit, field: fn(&mut State) -> &mut TextEdit) -> El {
+    filter_field_with::<H>(p, key, placeholder, edit, field, None)
+}
+
+#[inline(never)]
+pub(crate) fn filter_field_with<H: SettingsHost + 'static>(p: &Pal, key: &str, placeholder: &str, edit: &TextEdit, field: fn(&mut State) -> &mut TextEdit, trailing: Option<El>) -> El {
     let typed = !edit.text.is_empty();
-    let clear = typed.then(|| filter_clear_face(p).on_press(move |s: &mut H, tx: &mut Tx| clear_filter_field(s, field, tx)));
+    let clear = typed.then(|| filter_clear_face(p, trailing.is_none()).on_press(move |s: &mut H, tx: &mut Tx| clear_filter_field(s, field, tx)));
     let input = filter_input_face(p, key, placeholder, edit)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
         .on_input_change(|_: &mut H, tx: &mut Tx| tx.instant())
-        .on_input_key(move |s: &mut H, ev, tx| filter_field_escape(s, field, ev, tx));
-    filter_box(p, key, edit.focused, typed, input, clear)
+        .on_input_key(move |s: &mut H, ev, tx| filter_field_escape(s, field, ev, tx))
+        .on_focus_change(|s: &mut H, focused, tx| { if focused { shortcuts::cancel_on_input_focus(s, tx); } });
+    filter_box(p, key, edit.focused, typed, input, clear, trailing)
 }
 
 /// `TextInput appearance="base"` at 220 pt, in its own font, as Appearance's font rows have it.

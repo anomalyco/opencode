@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use rune::{Color, El, GrowthSpec, TextStyle, col, text};
@@ -56,7 +57,7 @@ impl LogCacheEntry {
 }
 
 thread_local! {
-    static LOG_CACHE: RefCell<Vec<LogCacheEntry>> = const { RefCell::new(Vec::new()) };
+    static LOG_CACHE: RefCell<VecDeque<LogCacheEntry>> = const { RefCell::new(VecDeque::new()) };
     static LOG_REST_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -80,7 +81,9 @@ pub(super) fn rest_trim(full_rest: bool) {
         } else {
             let mut total: usize = cache.iter().map(LogCacheEntry::retained_bytes).sum();
             while cache.len() > LOG_CACHE_MAINT_CAP || total > LOG_CACHE_MAINT_BYTES {
-                let evicted = cache.remove(0);
+                let Some(evicted) = cache.pop_front() else {
+                    break;
+                };
                 total = total.saturating_sub(evicted.retained_bytes());
             }
         }
@@ -133,14 +136,16 @@ fn scan_chunks_from(raw: &str, mut start: usize, ends: &mut Vec<u32>) {
     }
 }
 
-fn push_log_entry(cache: &mut Vec<LogCacheEntry>, entry: LogCacheEntry) {
+fn push_log_entry(cache: &mut VecDeque<LogCacheEntry>, entry: LogCacheEntry) {
     if entry.retained_bytes() > LOG_CACHE_MAX_BYTES {
         return;
     }
-    cache.push(entry);
+    cache.push_back(entry);
     let mut total: usize = cache.iter().map(LogCacheEntry::retained_bytes).sum();
     while cache.len() > LOG_CACHE_CAP || (total > LOG_CACHE_MAX_BYTES && cache.len() > 1) {
-        let evicted = cache.remove(0);
+        let Some(evicted) = cache.pop_front() else {
+            break;
+        };
         total = total.saturating_sub(evicted.retained_bytes());
     }
 }
@@ -164,9 +169,10 @@ fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
                 && &*e.chunks.text == raw
         }) {
             let last = cache.len() - 1;
-            if idx != last {
-                let entry = cache.remove(idx);
-                cache.push(entry);
+            if idx != last
+                && let Some(entry) = cache.remove(idx)
+            {
+                cache.push_back(entry);
             }
             return Arc::clone(&cache[last].chunks);
         }
@@ -182,8 +188,7 @@ fn resolve_chunks(raw: &str) -> Arc<LogChunks> {
             })
             .max_by_key(|(_, e)| e.len)
             .map(|(i, _)| i);
-        let mut ends = if let Some(idx) = best_prefix {
-            let prev = cache.remove(idx);
+        let mut ends = if let Some(prev) = best_prefix.and_then(|idx| cache.remove(idx)) {
             let mut prev_ends = prev.chunks.ends.clone();
             // Pop any trailing chunk whose `start + 1024 >= prev.len` (so `cut < raw.len()`
             // parity stays bit-for-bit identical to a full scan from byte 0).
@@ -261,7 +266,7 @@ pub fn visible<S: TimelineHost>(
 /// Let a folding command stretch its virtual list past the clip's trailing
 /// margin until the open section's width is available.
 pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Color, linked: bool, height: f32) -> El {
-    let show = move |p: &Pal, line: &str| {
+    render::<S>(p, raw, height, move |p, line| {
         let line = if linked {
             super::plain::clean(line)
         } else {
@@ -276,7 +281,18 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
                 .wrap_anywhere()
         };
         readable(p, el).w_full().min_h(height)
-    };
+    })
+}
+
+pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
+    render::<S>(p, raw, 20.0, move |p, line| {
+        let words = super::plain::linked::<S>(p, &super::plain::clean(line), crate::style::TOOL_CODE, p.danger);
+        readable(p, words).selection_style(picked).w_full().min_h(20.0)
+    }).w_full()
+}
+
+fn render<S: TimelineHost>(p: &Pal, raw: &str, height: f32, show: impl Fn(&Pal, &str) -> El + 'static) -> El {
     let raw = raw.strip_suffix('\n').unwrap_or(raw);
     if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
         return show(p, raw);

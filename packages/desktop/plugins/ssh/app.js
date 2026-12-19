@@ -10,6 +10,21 @@ const plugin = require("@opencode/plugin");
 const machine = require("./machine");
 const command = require("./command");
 const decode = require("./decode");
+const createBootstrap = require("./bootstrap");
+
+const UNCACHEABLE_PROMPT_RE = /verification code|one-time|otp|token|authenticator|2fa|mfa/i;
+const EXIT_CODE_RE = /^\{"exitCode":(?:-?\d+|null)\}$/;
+const hasOwn = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+function cacheableSecretKey(prompt) {
+    if (!prompt || prompt.Secret !== true || typeof prompt.Prompt !== "string") return null;
+    const key = prompt.Prompt.trim();
+    return key.length > 0 && !UNCACHEABLE_PROMPT_RE.test(key) ? key : null;
+}
+function resetProcSecrets(conn, clearAll) {
+    conn.pendingSecrets = clearAll || !conn.pendingSecrets ? null : Object.create(null);
+    conn.replayedOnProc = clearAll || !conn.replayedOnProc ? null : new Set();
+    if (clearAll) conn.verifiedSecrets = null;
+}
 
 // How long a started service has to answer, from the tunnel's start or the last prompt.
 const READY_SECONDS = 30;
@@ -28,6 +43,7 @@ module.exports = plugin.defineApp((ctx) => {
     const Askpass = ctx.GetService("Askpass");
 
     const program = App.Platform === "windows" ? "ssh.exe" : "ssh";
+    const canCacheSecrets = (conn) => App.Platform === "windows" && conn.control === null;
 
     // The saved hosts (`servers`); earlier versions saved them as JSON text.
     const saved = Store.Value("servers", []);
@@ -203,6 +219,7 @@ module.exports = plugin.defineApp((ctx) => {
         const control = conn.control;
         const host = conn.host;
         conn.control = null;
+        resetProcSecrets(conn, true);
         for (const p of conn.processes) {
             p.Kill();
         }
@@ -221,8 +238,10 @@ module.exports = plugin.defineApp((ctx) => {
             return;
         }
         stopConn(attempt);
-        Console.Error(`[ssh] connect failed (${failure.code}): ${failure.detail.trim()}`);
-        dispatch({ type: "failed", id: conn.id, attempt, code: failure.code, detail: failure.detail });
+        const raw = typeof failure.detail === "string" ? failure.detail.trim() : "";
+        const detail = command.diagnosticDetail(raw) || (EXIT_CODE_RE.test(raw) ? raw : "");
+        Console.Error(`[ssh] connect failed (${failure.code}): ${detail}`);
+        dispatch({ type: "failed", id: conn.id, attempt, code: failure.code, detail });
     }
 
     // Runs `ssh args` (with `stdin`) for `attempt`: its stdout, or why it failed. The attempt's
@@ -233,6 +252,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (!conn) {
             return null;
         }
+        resetProcSecrets(conn);
         const spawnOpts = {
             program,
             args,
@@ -259,22 +279,22 @@ module.exports = plugin.defineApp((ctx) => {
         if (!conns[attempt]) {
             return null;
         }
+        const succeeded = !exit.error && !exit.timedOut && exit.code === 0;
+        if (succeeded && canCacheSecrets(conn) && conn.pendingSecrets && conn.verifiedSecrets) {
+            for (const key of Object.keys(conn.pendingSecrets)) conn.verifiedSecrets[key] = conn.pendingSecrets[key];
+        }
+        resetProcSecrets(conn);
         const out = stdout.join("");
         const err = stderr.join("");
         if (exit.error) {
-            return { ok: false, stdout: out, failure: command.failure("ssh-missing", exit.error) };
+            return { ok: false, exitCode: null, stdout: out, stderr: err, failure: command.failure("ssh-missing", exit.error) };
         }
         if (exit.timedOut) {
-            return { ok: false, stdout: out, failure: command.failure("connection", "timed out") };
+            return { ok: false, exitCode: null, stdout: out, stderr: err, failure: command.failure("connection", "timed out") };
         }
-        if (exit.code === 0) {
-            return { ok: true, stdout: out };
-        }
-        return {
-            ok: false,
-            stdout: out,
-            failure: command.failure("connection", command.failureDetail(exit.code, out, err)),
-        };
+        if (exit.code === 0) return { ok: true, stdout: out, stderr: err };
+        const exitCode = exit.code ?? null;
+        return { ok: false, exitCode, stdout: out, stderr: err, failure: command.failure("connection", command.failureDetail(exitCode, out, err)) };
     }
 
     // Aligns with `HttpBase::apply_auth` and `probe::probe_with` (`probe.rs:72-77,201-202`):
@@ -321,6 +341,7 @@ module.exports = plugin.defineApp((ctx) => {
                     conn.listener.Close();
                     conn.listener = null;
                 }
+                resetProcSecrets(conn, true);
                 dispatch({ type: "ready", id: conn.id, attempt, http });
                 return;
             }
@@ -331,7 +352,7 @@ module.exports = plugin.defineApp((ctx) => {
                 }
             }
             if (!authenticating && System.Now() - conn.deadline >= READY_SECONDS * 1000) {
-                fail(attempt, command.failure("service", conn.tail));
+                fail(attempt, command.failure("service", command.diagnosticDetail(conn.tail) || ""));
                 return;
             }
             await task.wait(0.1);
@@ -354,6 +375,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (!conn) {
             return;
         }
+        resetProcSecrets(conn);
         const spawnOpts = {
             program,
             args: command.tunnelArgs(target, localPort, host, port),
@@ -377,10 +399,7 @@ module.exports = plugin.defineApp((ctx) => {
             if (!c) {
                 return;
             }
-            let detail = c.tail.trim();
-            if (detail.length === 0) {
-                detail = '{"exitCode":' + (exit.code !== null && exit.code !== undefined ? String(exit.code) : "null") + "}";
-            }
+            const detail = command.failureDetail(exit.code, "", c.tail || "");
             fail(attempt, command.failure("connection", detail));
         });
         conn.deadline = System.Now();
@@ -391,156 +410,10 @@ module.exports = plugin.defineApp((ctx) => {
         await health(attempt, http);
     }
 
-    async function resolveLatestArchive(platform) {
-        const metaUrl = command.latestMetadataUrl(platform);
-        if (!metaUrl) {
-            return null;
-        }
-        const res = await Http.FetchAsync({ url: metaUrl, timeout: 15 });
-        const body = res && res.ok ? (res.json && typeof res.json === "object" ? res.json : decode(res.text)) : null;
-        if (!body || typeof body !== "object" || Array.isArray(body)) {
-            return null;
-        }
-        const latestVersion = typeof body.version === "string" ? body.version.trim() : "";
-        if (!latestVersion || latestVersion === "local" || !command.validVersion(latestVersion)) {
-            return null;
-        }
-        const tarball =
-            body.dist && typeof body.dist.tarball === "string" ? body.dist.tarball.trim() : "";
-        const url =
-            /^https:\/\/registry\.npmjs\.org\/@opencode\/cli-[A-Za-z0-9-]+\/-\/cli-[A-Za-z0-9.+-]+\.tgz$/.test(
-                tarball
-            )
-                ? tarball
-                : command.archiveUrl(platform, latestVersion);
-        return url ? { version: latestVersion, url } : null;
-    }
-
-    async function ensureInstalled(attempt, args, version, url) {
-        const check = await ssh(attempt, args, command.versionScript(`"${command.binaryPath(version)}"`), 600);
-        if (!check) {
-            return { stopped: true };
-        }
-        if (check.ok && command.parseVersion(check.stdout) !== null) {
-            return { ok: true };
-        }
-        const installed = await ssh(attempt, args, command.installScript(version, url), 600);
-        if (!installed) {
-            return { stopped: true };
-        }
-        return installed;
-    }
-
-    // `bootstrap.ts`: connect to any running remote service regardless of version; else start an
-    // already-installed remote CLI without forcing a version match; only install from npm when no
-    // usable CLI is on the host, falling back to npm `latest` for unpublished/dev builds.
-    async function bootstrap(attempt, target) {
-        const args = command.sshArgs(target);
-        args.push(target.host, "sh -l -s");
-        const found = await ssh(attempt, args, command.discoverScript(), 600);
-        if (!found) {
-            return;
-        }
-        if (!found.ok) {
-            fail(attempt, found.failure);
-            return;
-        }
-        const r = command.parseRegistration(found.stdout);
-        if (r) {
-            await tunnel(attempt, target, r.url, r.password);
-            return;
-        }
-        const discoveredCli = command.parseCli(found.stdout);
-        if (discoveredCli) {
-            const startedExisting = await ssh(attempt, args, command.startCliScript(discoveredCli), 600);
-            if (!startedExisting) {
-                return;
-            }
-            if (startedExisting.ok) {
-                const registration = command.parseRegistration(startedExisting.stdout);
-                if (registration) {
-                    await tunnel(attempt, target, registration.url, registration.password);
-                    return;
-                }
-            }
-        }
-        const probe = await ssh(attempt, args, command.PROBE_SCRIPT, 600);
-        if (!probe) {
-            return;
-        }
-        let platform = null;
-        if (probe.ok) {
-            for (const line of probe.stdout.split(/[\r\n]+/)) {
-                const m = line.match(/^OPENCODE_REMOTE_TARGET=(.*)$/);
-                if (m) {
-                    platform = m[1];
-                }
-            }
-        }
-        if (!platform || !command.latestMetadataUrl(platform)) {
-            fail(attempt, command.failure("platform", platform));
-            return;
-        }
-        const rawVersion = Server.Version() || "";
-        let installVersion =
-            rawVersion !== "local" && command.validVersion(rawVersion) ? rawVersion : null;
-        let installUrl = installVersion ? command.archiveUrl(platform, installVersion) : null;
-        if (installVersion && installUrl) {
-            const installed = await ensureInstalled(attempt, args, installVersion, installUrl);
-            if (installed.stopped) {
-                return;
-            }
-            if (!installed.ok) {
-                const head = await Http.FetchAsync({ url: installUrl, method: "HEAD", timeout: 30 });
-                if (!conns[attempt]) {
-                    return;
-                }
-                if (head.status === 404) {
-                    installVersion = null;
-                    installUrl = null;
-                } else {
-                    fail(attempt, command.failure("install", installed.failure.detail));
-                    return;
-                }
-            }
-        }
-        if (!installVersion || !installUrl) {
-            const latest = await resolveLatestArchive(platform);
-            if (!conns[attempt]) {
-                return;
-            }
-            if (!latest) {
-                fail(attempt, command.failure("unpublished", rawVersion));
-                return;
-            }
-            installVersion = latest.version;
-            installUrl = latest.url;
-            const installed = await ensureInstalled(attempt, args, installVersion, installUrl);
-            if (installed.stopped) {
-                return;
-            }
-            if (!installed.ok) {
-                fail(attempt, command.failure("install", installed.failure.detail));
-                return;
-            }
-        }
-        const started = await ssh(attempt, args, command.startScript(installVersion), 600);
-        if (!started) {
-            return;
-        }
-        if (!started.ok) {
-            fail(attempt, started.failure);
-            return;
-        }
-        const registration = command.parseRegistration(started.stdout);
-        if (!registration) {
-            fail(attempt, command.failure("service"));
-            return;
-        }
-        await tunnel(attempt, target, registration.url, registration.password);
-    }
+    const bootstrap = createBootstrap({ Http, Server, isActive: (a) => Boolean(conns[a]), ssh, tunnel, fail });
 
     async function connect(id, attempt, config) {
+        const cacheSecrets = App.Platform === "windows";
         const conn = {
             id,
             listener: null,
@@ -551,14 +424,27 @@ module.exports = plugin.defineApp((ctx) => {
             host: null,
             tail: "",
             deadline: System.Now(),
+            pendingSecrets: cacheSecrets ? Object.create(null) : null,
+            verifiedSecrets: cacheSecrets ? Object.create(null) : null,
+            replayedOnProc: cacheSecrets ? new Set() : null,
         };
         conns[attempt] = conn;
         try {
             const listener = Askpass.Listen();
             conn.listener = listener;
             listener.Prompted.Connect((prompt) => {
-                if (!conns[attempt]) {
+                if (!conns[attempt] || !conn.listener) {
                     prompt.Respond(null);
+                    return;
+                }
+                const key = canCacheSecrets(conn) ? cacheableSecretKey(prompt) : null;
+                if (key && ((conn.replayedOnProc && conn.replayedOnProc.has(key)) || hasOwn(conn.pendingSecrets, key))) {
+                    if (conn.verifiedSecrets) delete conn.verifiedSecrets[key];
+                    if (conn.pendingSecrets) delete conn.pendingSecrets[key];
+                } else if (key && hasOwn(conn.verifiedSecrets, key)) {
+                    if (conn.replayedOnProc) conn.replayedOnProc.add(key);
+                    conn.deadline = System.Now();
+                    prompt.Respond(conn.verifiedSecrets[key]);
                     return;
                 }
                 conn.prompts[prompt.Id] = prompt;
@@ -594,6 +480,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (control) {
             conn.control = control;
             conn.host = target.host;
+            resetProcSecrets(conn, true);
             target.args.unshift(
                 "-o",
                 "ControlMaster=auto",
@@ -650,6 +537,8 @@ module.exports = plugin.defineApp((ctx) => {
             const conn = conns[effect.attempt];
             const prompt = conn && conn.prompts[effect.prompt];
             if (prompt) {
+                const key = canCacheSecrets(conn) ? cacheableSecretKey(prompt) : null;
+                if (key && conn.pendingSecrets && typeof effect.value === "string") conn.pendingSecrets[key] = effect.value;
                 prompt.Respond(effect.value);
             }
         } else if (t === "retry.schedule") {

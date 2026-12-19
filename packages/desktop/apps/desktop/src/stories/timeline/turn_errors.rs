@@ -12,11 +12,13 @@ use crate::stories::{Story, Trigger, emit, replay, sid};
 pub const ERROR_VARIANTS: &[(&str, usize)] = &[
     ("Error", 0), ("Provider JSON", 1), ("Free limit", 2), ("Go limit", 3), ("Budget", 4), ("Model budget", 5),
     ("No reset time", 6), ("Go ended", 7), ("Go lapsed", 8), ("Go paused", 9), ("Go limit (window)", 10),
+    ("Execute", 11), ("Script", 12), ("Flattened", 13), ("Script group", 14), ("Long trace", 15), ("Script group (open)", 16),
 ];
 pub const RETRY_VARIANTS: &[(&str, usize)] = &[("Rate limited", 0), ("Gemini", 1), ("Retrying now", 2)];
 pub const NOTICE_VARIANTS: &[(&str, usize)] = &[
     ("All", 0), ("Agent", 1), ("Model", 2), ("Variant", 3), ("Moved", 4),
     ("Instructions", 5), ("Restart", 6), ("Background", 7), ("Silent wakes", 8), ("Silent wakes (open)", 9),
+    ("Failed script", 10), ("Failed script (open)", 11), ("Failed script (metadata)", 12),
 ];
 
 const SILENT_GROUP_KEY: &str = "c-msg_storywake_n1";
@@ -55,6 +57,12 @@ fn fail(s: &mut App, error: Value, tx: &mut Tx) {
 
 fn error_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
+    if *s.fixture_run.variant >= 11 {
+        foreground_script(s, *s.fixture_run.variant);
+        tx.instant();
+        tx.scroll_to_bottom(crate::stories::scroll_key(s));
+        return;
+    }
     tx.after(0.3, |s, tx| {
         prompt(s, "Tidy up the reconnect backoff", tx);
         let v = *s.fixture_run.variant;
@@ -103,7 +111,10 @@ fn notice(s: &mut App, n: usize, ty: &str, mut data: Value, tx: &mut Tx) {
 fn notice_open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     if *s.fixture_run.variant >= 8 {
-        silent_wakes(s, *s.fixture_run.variant == 9);
+        match *s.fixture_run.variant {
+            10..=12 => failed_script(s, *s.fixture_run.variant),
+            _ => silent_wakes(s, *s.fixture_run.variant == 9),
+        }
         tx.instant();
         tx.scroll_to_bottom(crate::stories::scroll_key(s));
         return;
@@ -169,6 +180,107 @@ fn background(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// The open group uses its first call's key, as if expanded while running.
+fn foreground_script(s: &mut App, variant: usize) {
+    use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
+    let id = sid(s);
+    s.running.remove(&id);
+    let dir = s.session(&id).map(|i| i.directory.clone());
+    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
+    s.settings.new_code_mode_timeline = Some(!matches!(variant, 11 | 15));
+    s.settings.timeline_detail = session_view::detail::PRESETS[if matches!(variant, 14 | 16) { 2 } else { 0 }].2;
+    if variant == 16 {
+        s.timeline_fx.expanded.insert("c-call_catalog:call:0".into());
+    } else {
+        s.timeline_fx.expanded.remove("c-call_catalog:call:0");
+    }
+    let mut calls = vec![
+        json!({ "tool": "read", "status": "completed", "input": { "path": "products.json" } }),
+        json!({ "tool": "read", "status": "error", "input": { "path": "prices.json" } }),
+    ];
+    if matches!(variant, 14 | 16) {
+        calls.insert(1, json!({ "tool": "grep", "status": "completed", "input": { "pattern": "price", "path": "products" } }));
+        calls.insert(2, json!({ "tool": "shell", "status": "completed", "input": { "command": "ls catalog" } }));
+    }
+    let (status, code, meta) = if variant == 12 {
+        (ToolStatus::Error, "return product.price", json!({
+            "opencode-kit.error": "ReferenceError: product is not defined\n    at script.js:1:8",
+            "output": "Checking product prices",
+        }))
+    } else {
+        let mut report = String::from("Error: File not found: prices.json");
+        if variant == 15 {
+            for n in 1..=40 {
+                report.push_str(&format!("\n    at loadPrice (catalog.js:{n}:8)"));
+            }
+        }
+        report.push_str("\n\nLogs:\nLoaded the product catalog");
+        (ToolStatus::Completed, "await tools.read({ path: 'products.json' })\nreturn tools.read({ path: 'prices.json' })",
+            json!({ "error": true, "output": report, "toolCalls": calls }))
+    };
+    let Some(t) = s.transcripts.get_mut(&id) else { return };
+    t.messages = vec![
+        Message::User { id: "msg_catalog_prompt".into(), text: "Check the prices in the product catalog.".into() },
+        Message::Assistant(Assistant {
+            id: "msg_catalog_step".into(),
+            completed: Some(2_400).into(),
+            parts: vec![Part::tool("call_catalog", "execute", status, vec![], ToolPayload::new("execute", json!({ "code": code }), meta))].into(),
+            ..Default::default()
+        }),
+    ];
+}
+
+/// An error below a long script would be outside the console's initial viewport.
+fn failed_script(s: &mut App, variant: usize) {
+    use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Outcome, Part, ToolPayload, ToolStatus};
+    let id = sid(s);
+    s.running.remove(&id);
+    s.settings.timeline_detail = session_view::detail::PRESETS[0].2;
+    if variant != 10 {
+        s.timeline_fx.expanded.insert("ev-msg_catalog_result".into());
+    } else {
+        s.timeline_fx.expanded.remove("ev-msg_catalog_result");
+    }
+    let Some(t) = s.transcripts.get_mut(&id) else { return };
+    let mut code = String::from("// Validate the product catalog\nconst products = [\n");
+    for i in 1..=72 {
+        code.push_str(&format!("  {{ id: {i}, name: 'Item {i}' }},\n"));
+    }
+    code.push_str("]\nreturn products.map(p => p.price.toFixed(2))");
+    let error = "TypeError: Cannot read properties of undefined (reading 'toFixed')\n    at script.js:76:34";
+    let mut meta = json!({ "jobID": "job_catalog", "background": true });
+    if variant == 12 {
+        meta["error"] = true.into();
+        meta["output"] = error.into();
+    }
+    let call = Part::tool(
+        "call_catalog",
+        "execute",
+        ToolStatus::Completed,
+        vec![],
+        ToolPayload::new("execute", json!({ "code": code }), meta),
+    );
+    t.messages = vec![
+        Message::User { id: "msg_catalog_prompt".into(), text: "Check the prices in the product catalog.".into() },
+        Message::Assistant(Assistant {
+            id: "msg_catalog_step".into(),
+            completed: Some(2_400).into(),
+            parts: vec![call].into(),
+            ..Default::default()
+        }),
+        Message::Notice(Notice {
+            id: "msg_catalog_result".into(),
+            kind: NoticeKind::Job {
+                id: "job_catalog".into(),
+                description: "Validate the product catalog".into(),
+                script: Some(Outcome::Error),
+                required: true,
+                body: (variant != 12).then(|| error.into()),
+            },
+        }),
+    ];
+}
+
 /// Three consecutive silent watch wakes (`Notice` + settled `Thought` + `Idle`) after a normal
 /// tool call and reply: folds into one `3 Notices` group rather than 6 alternating rows.
 fn silent_wakes(s: &mut App, open: bool) {
@@ -192,7 +304,7 @@ fn silent_wakes(s: &mut App, open: bool) {
             json!({ "exit": 0, "output": "canary healthy: error_rate=0.02% p99=41ms\n" }),
         ),
     );
-    let idle = |k: &str| Message::Notice(Notice { id: format!("msg_storywake_i{k}"), kind: NoticeKind::Idle });
+    let idle = |k: &str| Message::Notice(Notice { id: format!("msg_storywake_i{k}"), kind: NoticeKind::Idle(None) });
     let mut msgs = vec![
         Message::User { id: "msg_storywake_u".into(), text: "Watch the canary rollout and only interrupt if an error rate check trips.".into() },
         Message::Assistant(Assistant {

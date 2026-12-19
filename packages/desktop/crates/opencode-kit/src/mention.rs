@@ -2,10 +2,12 @@
 //! the server keeps with each a `mention {start, end, text}` in UTF-16 units, as byte ranges.
 //! Session mentions are `@session:<id>` in the text itself ([`session_tokens`]).
 
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::prompt::PathAttachment;
@@ -55,24 +57,33 @@ pub struct UserMention {
     pub kind: MentionKind,
 }
 
-static MENTION_STORE: OnceLock<Mutex<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
-static CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
-static PATH_STORE: OnceLock<Mutex<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+static MENTION_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
+static MENTION_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_MENTIONS: OnceLock<Arc<[UserMention]>> = OnceLock::new();
+static PATH_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+static PATH_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EMPTY_PATHS: OnceLock<Arc<[PathAttachment]>> = OnceLock::new();
 
-fn store() -> &'static Mutex<HashMap<String, Arc<[UserMention]>>> {
+fn store() -> &'static RwLock<FxHashMap<String, Arc<[UserMention]>>> {
     MENTION_STORE.get_or_init(Default::default)
 }
 
+fn empty_mentions() -> Arc<[UserMention]> {
+    Arc::clone(EMPTY_MENTIONS.get_or_init(|| Arc::from([])))
+}
+
+fn empty_paths() -> Arc<[PathAttachment]> {
+    Arc::clone(EMPTY_PATHS.get_or_init(|| Arc::from([])))
+}
+
 pub(crate) fn has_entries() -> bool {
-    MENTION_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-        || CREATED_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
-        || PATH_STORE.get().is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+    MENTION_COUNT.load(Ordering::Acquire) > 0 || PATH_COUNT.load(Ordering::Acquire) > 0
 }
 
 pub(crate) fn estimated_bytes() -> usize {
     let mut total = 0usize;
     if let Some(lock) = MENTION_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = lock.read().unwrap_or_else(PoisonError::into_inner);
         total = total.saturating_add(
             map.capacity()
                 .saturating_mul(size_of::<String>() + size_of::<Arc<[UserMention]>>() + 1),
@@ -83,15 +94,8 @@ pub(crate) fn estimated_bytes() -> usize {
                 .saturating_add(items.len().saturating_mul(size_of::<UserMention>()));
         }
     }
-    if let Some(lock) = CREATED_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        total = total.saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<i64>() + 1));
-        for id in map.keys() {
-            total = total.saturating_add(id.capacity());
-        }
-    }
     if let Some(lock) = PATH_STORE.get() {
-        let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let map = lock.read().unwrap_or_else(PoisonError::into_inner);
         total = total.saturating_add(
             map.capacity()
                 .saturating_mul(size_of::<String>() + size_of::<Arc<[PathAttachment]>>() + 1),
@@ -117,18 +121,27 @@ pub(crate) fn estimated_bytes() -> usize {
 
 /// Keeps only the user messages `keep` says are still held (`model::retain_user_messages`).
 pub(crate) fn retain_user_messages(keep: &dyn Fn(&str) -> bool) {
-    store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
-    created_store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
-    path_store().lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| keep(id));
+    if MENTION_COUNT.load(Ordering::Acquire) > 0 {
+        let mut map = store().write().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|id, _| keep(id));
+        MENTION_COUNT.store(map.len(), Ordering::Release);
+    }
+    if PATH_COUNT.load(Ordering::Acquire) > 0 {
+        let mut map = path_store().write().unwrap_or_else(PoisonError::into_inner);
+        map.retain(|id, _| keep(id));
+        PATH_COUNT.store(map.len(), Ordering::Release);
+    }
 }
 
 /// The mentions on user message `id`, sorted and apart (empty when it has none).
 pub fn user_mentions(id: &str) -> Arc<[UserMention]> {
-    store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    if MENTION_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_mentions();
+    }
+    store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty_mentions)
 }
 
-/// Records the mentions on user message `id`, as a local echo of a sent prompt has them.
-pub fn set_user_mentions(id: &str, mut mentions: Vec<UserMention>) {
+fn normalize_user_mentions(mut mentions: Vec<UserMention>) -> Vec<UserMention> {
     if !mentions.is_sorted_by_key(|m| m.range.start) {
         let mut indexed: Vec<(usize, UserMention)> = mentions.into_iter().enumerate().collect();
         indexed.sort_unstable_by_key(|(seq, m)| (m.range.start, *seq));
@@ -142,12 +155,32 @@ pub fn set_user_mentions(id: &str, mut mentions: Vec<UserMention>) {
         }
         keep
     });
-    let mut store = store().lock().unwrap_or_else(PoisonError::into_inner);
+    mentions
+}
+
+/// Records the mentions on user message `id`, as a local echo of a sent prompt has them.
+pub fn set_user_mentions(id: &str, mentions: Vec<UserMention>) {
+    let mentions = normalize_user_mentions(mentions);
+    if mentions.is_empty() && MENTION_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
     if mentions.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), mentions.into());
     }
+    MENTION_COUNT.store(store.len(), Ordering::Release);
+}
+
+/// Seeds mentions for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_mentions(id: &str, mentions: Vec<UserMention>) {
+    let mentions = normalize_user_mentions(mentions);
+    if mentions.is_empty() { return; }
+    let mut store = store().write().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), mentions.into());
+    MENTION_COUNT.store(store.len(), Ordering::Release);
 }
 
 /// A UTF-16 offset into `text` as a byte offset, if it falls on a char boundary.
@@ -219,41 +252,54 @@ pub fn parse(text: &str, m: &Value) -> Vec<UserMention> {
     out
 }
 
-fn created_store() -> &'static Mutex<HashMap<String, i64>> {
-    CREATED_STORE.get_or_init(Default::default)
-}
-
 /// When user message `id` was created (`time.created`, in Unix milliseconds), if known.
 pub fn user_created(id: &str) -> Option<i64> {
-    created_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied()
+    crate::model::mention_user_created(id)
 }
 
 /// Records when user message `id` was created (`time.created`, in Unix milliseconds).
 pub fn set_user_created(id: &str, created: i64) {
-    if created > 0 {
-        created_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), created);
-    }
+    crate::model::set_user_created_pair(id, None, Some(created));
 }
 
-fn path_store() -> &'static Mutex<HashMap<String, Arc<[PathAttachment]>>> {
+fn path_store() -> &'static RwLock<FxHashMap<String, Arc<[PathAttachment]>>> {
     PATH_STORE.get_or_init(Default::default)
 }
 
 /// Path-referenced attachments (`metadata.attachments`) on user message `id`.
 pub fn user_path_attachments(id: &str) -> Arc<[PathAttachment]> {
-    path_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(|| Arc::from([]))
+    if PATH_COUNT.load(Ordering::Acquire) == 0 {
+        return empty_paths();
+    }
+    path_store().read().unwrap_or_else(PoisonError::into_inner).get(id).cloned().unwrap_or_else(empty_paths)
 }
 
 /// Records path-referenced attachments (`metadata.attachments`) on user message `id`.
 pub fn set_user_path_attachments(id: &str, items: Vec<PathAttachment>) {
-    let mut store = path_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if items.is_empty() && PATH_COUNT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut store = path_store().write().unwrap_or_else(PoisonError::into_inner);
     if store.get(id).map_or(items.is_empty(), |old| old.as_ref() == items.as_slice()) { return; }
-    crate::model::extras_changed();
     if items.is_empty() {
         store.remove(id);
     } else {
         store.insert(id.to_owned(), items.into());
     }
+    PATH_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    crate::model::extras_changed();
+}
+
+/// Seeds path-referenced attachments for `id` from a preview without overwriting an existing entry.
+pub(crate) fn restore_user_path_attachments(id: &str, items: Vec<PathAttachment>) {
+    if items.is_empty() { return; }
+    let mut store = path_store().write().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| !old.is_empty()) { return; }
+    store.insert(id.to_owned(), items.into());
+    PATH_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    crate::model::extras_changed();
 }
 
 /// Records `m`'s mentions, creation time and path attachments for message `id` when present; a
@@ -400,6 +446,35 @@ impl SessionRef {
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
         if self.title.trim().is_empty() { short_session_id(id) } else { self.title.trim() }
     }
+
+    /// Shortened inline display label capped at [`SESSION_CHIP_MAX_TITLE`] characters.
+    pub fn short_label<'a>(&'a self, id: &'a str) -> Cow<'a, str> {
+        short_session_label(self.label(id))
+    }
+}
+
+/// Maximum Unicode scalar values shown inline for a session mention chip (matching mobile).
+pub const SESSION_CHIP_MAX_TITLE: usize = 40;
+
+/// Shortens a session title for inline chip display, returning a borrowed slice when it already fits.
+pub fn short_session_label(title: &str) -> Cow<'_, str> {
+    let trimmed = title.trim();
+    if trimmed.contains('\n') {
+        let flat: String = trimmed.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        return Cow::Owned(short_session_label(&flat).into_owned());
+    }
+    let mut chars = trimmed.char_indices();
+    let Some((cut, _)) = chars.nth(SESSION_CHIP_MAX_TITLE - 1) else {
+        return Cow::Borrowed(trimmed);
+    };
+    if chars.next().is_none() {
+        return Cow::Borrowed(trimmed);
+    }
+    let prefix = trimmed[..cut].trim_end();
+    let mut out = String::with_capacity(prefix.len() + '…'.len_utf8());
+    out.push_str(prefix);
+    out.push('…');
+    Cow::Owned(out)
 }
 
 /// How many letters follow `ses_` in a full session id: 26 from a server, fewer in fixtures.
@@ -568,7 +643,10 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
         out.push_str(&body[at..r.start]);
         let start = out.len();
         match &session {
-            Some((id, t)) => out.push_str(t.as_deref().unwrap_or_else(|| short_session_id(id))),
+            Some((id, t)) => match t.as_deref() {
+                Some(title) => out.push_str(&short_session_label(title)),
+                None => out.push_str(short_session_id(id)),
+            },
             None => {
                 let raw = &body[r.clone()];
                 out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));

@@ -8,6 +8,7 @@ use rune::{El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::INSTANT;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::host::{NarrowChrome, NarrowHost};
 use crate::machine::{CONVERSATION, MoreEvent};
@@ -96,13 +97,32 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
         let switcher = tabs_memo(s, p, id, shown, chrome, &all);
         if chrome.bottom { (None, Some(switcher)) } else { (Some(switcher), None) }
     };
+    let has_tabs = above.is_some() || below.is_some();
     let page = col().key("session").grow(1.0).w_full().min_h(0.0).children(above);
-    let page = if shown == CONVERSATION {
-        page.child(location_bar_memo(s, p, id, chrome.hairline)).child(conversation())
+    // Keep `narrow-view-panel` mounted unconditionally so hiding the bottom switcher for the
+    // on-screen keyboard does not shift descendant key paths and drop focus or scroll state.
+    let mut panel = col().key("narrow-view-panel").w_full().grow(1.0).min_h(0.0);
+    if has_tabs {
+        let has_more = all.iter().any(|v| v.kind != Kind::Tab) || s.has_more_views();
+        let active_tab = if shown == CONVERSATION {
+            Some("narrow-view-session".to_owned())
+        } else if all.iter().any(|v| v.kind == Kind::Tab && v.id == shown) {
+            Some(format!("narrow-view-{shown}"))
+        } else {
+            has_more.then(|| "narrow-view-more".to_owned())
+        };
+        if let Some(tab_key) = active_tab {
+            panel = panel.role("tabpanel").labelled_by(tab_key);
+        }
+    }
+    let panel = if shown == CONVERSATION {
+        panel
+            .child(location_bar_memo(s, p, id, chrome.hairline))
+            .child(conversation())
     } else {
-        page.child(view(s, p, id, shown, &all))
+        panel.child(view(s, p, id, shown, &all))
     };
-    page.children(below)
+    page.child(panel).children(below)
 }
 
 fn tabs_memo<H: NarrowHost + 'static>(
@@ -119,6 +139,7 @@ fn tabs_memo<H: NarrowHost + 'static>(
     let has_more = all.iter().any(|v| v.kind != Kind::Tab) || s.has_more_views();
     let mut h = DefaultHasher::new();
     (
+        s.active_server_key(),
         id,
         shown,
         more_open,
@@ -201,6 +222,7 @@ fn tab<H: NarrowHost + 'static>(p: &Pal, key: &str, label: &str, selected: bool,
         .label(label.to_owned())
         .focusable(true)
         .focus_selected(selected)
+        .controls(if selected { "narrow-view-panel" } else { "" })
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -316,8 +338,7 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     for v in rows {
         let current = shown == v.id;
         let (view, drawer) = (v.id.clone(), v.kind == Kind::Drawer);
-        let mut r = row()
-            .key(format!("narrow-more-{}", v.id))
+        let mut r = with_prefixed_key("narrow-more-", &v.id, |k| row().key(k))
             .role("button")
             .label(v.title.clone())
             .w_full()

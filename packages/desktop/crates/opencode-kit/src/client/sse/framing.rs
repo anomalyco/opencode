@@ -99,10 +99,20 @@ impl ChunkState {
 
     /// Feeds raw HTTP body bytes through the transfer decoder, passing decoded payload slices
     /// to `on_bytes` (`Ok(false)` stops immediately without error).
+    #[inline]
     pub(in crate::client) fn feed(
         &mut self,
-        mut input: &[u8],
+        input: &[u8],
         on_bytes: &mut impl FnMut(&[u8]) -> Result<bool, WireError>,
+    ) -> Result<ChunkStep, WireError> {
+        self.feed_in(input, on_bytes)
+    }
+
+    #[inline(never)]
+    fn feed_in(
+        &mut self,
+        mut input: &[u8],
+        on_bytes: &mut dyn FnMut(&[u8]) -> Result<bool, WireError>,
     ) -> Result<ChunkStep, WireError> {
         loop {
             match self {
@@ -256,10 +266,20 @@ impl SseLineBuffer {
 
     /// Splits `bytes` on `\n`, calling `on_line` for each complete line (with trailing `\r`
     /// stripped) and enforcing [`FRAME_LIMIT`] (`32 MiB`) per line.
+    #[inline]
     pub(in crate::client) fn feed(
         &mut self,
-        mut bytes: &[u8],
+        bytes: &[u8],
         on_line: &mut impl FnMut(&str) -> Result<bool, WireError>,
+    ) -> Result<bool, WireError> {
+        self.feed_in(bytes, on_line)
+    }
+
+    #[inline(never)]
+    fn feed_in(
+        &mut self,
+        mut bytes: &[u8],
+        on_line: &mut dyn FnMut(&str) -> Result<bool, WireError>,
     ) -> Result<bool, WireError> {
         while !bytes.is_empty() {
             match bytes.iter().position(|&b| b == b'\n') {
@@ -284,7 +304,7 @@ impl SseLineBuffer {
                         let raw = self.buf.strip_suffix(b"\r").unwrap_or(&self.buf);
                         let res = std::str::from_utf8(raw)
                             .map_err(invalid_utf8_err)
-                            .and_then(|line| on_line(line));
+                            .and_then(&mut *on_line);
                         let shrink = self.buf.capacity() > LINE_SHRINK_TRIGGER;
                         self.buf.clear();
                         if shrink { self.buf.shrink_to(LINE_SHRINK_FLOOR); }
@@ -327,8 +347,15 @@ pub(in crate::client) struct BorrowedDelta<'a> {
     pub delta: Cow<'a, str>,
 }
 
+/// Apply the same timestamp conversion to events parsed through the JSON fallback.
+pub(super) fn created_ms(value: &serde_json::Value) -> Option<i64> {
+    use serde::Deserialize;
+    fields::CreatedField::deserialize(value).ok()?.0
+}
+
 /// Zero-DOM borrowed representation of a standard `session.step.streamed` SSE frame.
 pub(in crate::client) struct BorrowedStepStreamed<'a> {
+    pub event_created: Option<i64>,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,

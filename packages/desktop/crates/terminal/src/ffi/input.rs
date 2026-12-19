@@ -129,6 +129,8 @@ pub const GHOSTTY_MOUSE_BUTTON_FIVE: c_int = 5;
 pub const GHOSTTY_MOUSE_BUTTON_SIX: c_int = 6;
 pub const GHOSTTY_MOUSE_BUTTON_SEVEN: c_int = 7;
 pub const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: c_int = 2;
+pub const GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED: c_int = 3;
+pub const GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL: c_int = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

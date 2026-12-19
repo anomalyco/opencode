@@ -11,181 +11,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_kit::servers::ServerKey;
+use opencode_runtime::machines::stream_slice::{
+    self as machine, DrainEvent, DrainStop, MAX_HEARD, MAX_REPLIES, OFFSCREEN_MAX_HEARD,
+    OFFSCREEN_SLICE, STREAM_SLICE, StreamSliceEffect, StreamSliceEvent, StreamSliceState,
+    step_stream_slice,
+};
 use rune::Tx;
 
 use super::{react_heard, reply};
 use crate::{App, windows};
 
-const MAX_REPLIES: usize = 12;
-const MAX_HEARD: usize = 16;
-const OFFSCREEN_MAX_HEARD: usize = 256;
-const STREAM_SLICE: Duration = Duration::from_micros(800);
-const OFFSCREEN_SLICE: Duration = Duration::from_millis(4);
-
-/// Explicit frame-shared stream-drain slice state across the active server (`tick.stream`),
-/// all parked `.per_server(...)` drains (`servers.background`), and same-frame multi-polls
-/// (distinguished by `frame_clock_bits = now.to_bits()`).
-#[derive(Clone, Copy, Default)]
-enum StreamSliceState {
-    /// Outside `tick::poll` or before any frame has begun.
-    #[default]
-    Idle,
-    /// Active within the current frame (`frame_clock_bits`), tracking cumulative stream-drain time
-    /// (`spent`, excluding unrelated scheduler stages) and total items applied (`items_applied`)
-    /// so the window guarantees `>= 1` item of forward progress per frame while sharing one
-    /// `800 µs` soft slice budget across servers and same-frame re-polls.
-    Active {
-        frame_clock_bits: u64,
-        budget: Duration,
-        spent: Duration,
-        items_applied: usize,
-    },
-}
-
-enum StreamSliceEvent {
-    BeginFrame { frame_clock_bits: u64 },
-    Enter { now: rune::time::Instant, slice: Duration },
-    Leave { elapsed: Duration, items_applied: usize },
-}
-
-enum StreamSliceEffect {
-    None,
-    Budget {
-        deadline: rune::time::Instant,
-        items_applied: usize,
-    },
-}
-
-fn step_stream_slice(state: &mut StreamSliceState, event: StreamSliceEvent) -> StreamSliceEffect {
-    match event {
-        StreamSliceEvent::BeginFrame { frame_clock_bits } => {
-            let same_frame = matches!(
-                *state,
-                StreamSliceState::Active { frame_clock_bits: prev, .. } if prev == frame_clock_bits
-            );
-            if !same_frame {
-                *state = StreamSliceState::Active {
-                    frame_clock_bits,
-                    budget: STREAM_SLICE,
-                    spent: Duration::ZERO,
-                    items_applied: 0,
-                };
-            }
-            StreamSliceEffect::None
-        }
-        StreamSliceEvent::Enter { now, slice } => {
-            let (frame_clock_bits, budget, spent, items_applied) = match *state {
-                StreamSliceState::Idle => (0, slice, Duration::ZERO, 0),
-                StreamSliceState::Active {
-                    frame_clock_bits,
-                    budget,
-                    spent,
-                    items_applied,
-                } => (frame_clock_bits, budget.max(slice), spent, items_applied),
-            };
-            *state = StreamSliceState::Active {
-                frame_clock_bits,
-                budget,
-                spent,
-                items_applied,
-            };
-            let remaining = budget.saturating_sub(spent);
-            StreamSliceEffect::Budget {
-                deadline: now + remaining,
-                items_applied,
-            }
-        }
-        StreamSliceEvent::Leave {
-            elapsed,
-            items_applied,
-        } => {
-            let (frame_clock_bits, budget, prev_spent) = match *state {
-                StreamSliceState::Idle => (0, STREAM_SLICE, Duration::ZERO),
-                StreamSliceState::Active {
-                    frame_clock_bits,
-                    budget,
-                    spent,
-                    ..
-                } => (frame_clock_bits, budget, spent),
-            };
-            *state = StreamSliceState::Active {
-                frame_clock_bits,
-                budget,
-                spent: prev_spent.saturating_add(elapsed),
-                items_applied,
-            };
-            StreamSliceEffect::None
-        }
-    }
-}
-
-/// Explicit per-server stream-drain phase so bursts of replies and SSE events share one tight
-/// frame budget without starving either lane or mixing items across server/peer switches.
-#[derive(Default)]
-pub(super) enum DrainPhase {
-    #[default]
-    Idle,
-    /// Replies hit the slice budget before checking `peer::heard`; pull `heard` first next frame.
-    HeardFirst,
-    /// `peer::heard` yielded more events than fit in one frame; drain `queued` FIFO first.
-    DrainingHeard {
-        token: u64,
-        queued: VecDeque<Rc<crate::events::Heard>>,
-    },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DrainStop {
-    Empty,
-    Budget,
-    Switched,
-}
-
-enum DrainEvent {
-    HeardSettled {
-        token: u64,
-        remaining: VecDeque<Rc<crate::events::Heard>>,
-        stop: DrainStop,
-        more_in_peer: bool,
-    },
-    RepliesDeferred,
-    RepliesDone {
-        more_in_peer: bool,
-    },
-}
-
-impl DrainPhase {
-    /// Transitions to the next drain phase and returns whether to wake the next frame immediately.
-    fn step(&mut self, event: DrainEvent) -> bool {
-        match event {
-            DrainEvent::HeardSettled {
-                token,
-                remaining,
-                stop,
-                more_in_peer,
-            } => {
-                if !remaining.is_empty() {
-                    *self = Self::DrainingHeard {
-                        token,
-                        queued: remaining,
-                    };
-                    true
-                } else {
-                    *self = Self::Idle;
-                    more_in_peer || stop != DrainStop::Empty
-                }
-            }
-            DrainEvent::RepliesDeferred => {
-                *self = Self::HeardFirst;
-                true
-            }
-            DrainEvent::RepliesDone { more_in_peer } => {
-                *self = Self::Idle;
-                more_in_peer
-            }
-        }
-    }
-}
+pub(super) type DrainPhase = machine::DrainPhase<Rc<crate::events::Heard>>;
 
 #[derive(Default)]
 pub(super) struct StreamBacklog {
@@ -208,14 +44,12 @@ pub(super) fn phase_stats(s: &App, key: &ServerKey) -> (bool, usize) {
     s.kernel
         .slots
         .try_untracked(&STREAM_BACKLOG)
-        .and_then(|slot| {
-            slot.phases.borrow().get(key).map(|p| match p {
-                DrainPhase::Idle => (false, 0),
-                DrainPhase::HeardFirst => (true, 0),
-                DrainPhase::DrainingHeard { queued, .. } => (true, queued.len()),
-            })
+        .map_or((false, 0), |slot| {
+            slot.phases
+                .borrow()
+                .get(key)
+                .map_or((false, 0), machine::DrainPhase::stats)
         })
-        .unwrap_or((false, 0))
 }
 
 /// Advances the frame-shared [`StreamSliceState`] at `tick::poll` entry: resets only when `now`
@@ -243,13 +77,7 @@ pub(crate) fn stream_slice_exhausted(s: &App) -> bool {
     s.kernel
         .slots
         .try_untracked(&STREAM_BACKLOG)
-        .is_some_and(|slot| {
-            matches!(
-                slot.slice.get(),
-                StreamSliceState::Active { budget, spent, items_applied, .. }
-                    if items_applied >= 1 && spent >= budget
-            )
-        })
+        .is_some_and(|slot| slot.slice.get().is_exhausted())
 }
 
 pub(crate) fn has_backlog(s: &App, key: &ServerKey) -> bool {

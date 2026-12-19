@@ -5,17 +5,23 @@
 //! Capture a headless dark still at zoom 1.6:
 //!   cargo run -p session-view --example read_only -- --scene read-only --zoom 1.6 --size 1280x820 --scale 2 --theme dark --snap /tmp/read-only.png
 
+// Shared with `examples/open_bench.rs`; each example uses a subset of its items.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+#[path = "support/mod.rs"]
+mod support;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use rune::{App, AppSpec, Cx, Playground};
-    use rune_knobs::Style;
-    use session_view::KNOB_GROUPS;
-    use session_view::palette::pal;
-    use session_view::story::{
+    use crate::support::story::{
         DIAGRAM_SRC, Host, READ_ONLY_VARIANTS, SCENES, is_dark, on_key, open_composer_story,
         open_diagram_story, open_motion, open_read_only, open_scrollbar, poll, setup, toggle_fold,
         view,
     };
+    use rune::{App, AppSpec, Cx, Playground};
+    use rune_knobs::Style;
+    use session_view::KNOB_GROUPS;
+    use session_view::palette::pal;
 
     fn fresh(real: &Host) -> Host {
         let mut h = Host {
@@ -140,7 +146,7 @@ mod native {
             {
                 Ok(page) => {
                     *s.talk.borrow_mut() = Some(opencode_kit::model::Transcript::new(
-                        session_view::fixture::SESSION_ID.into(),
+                        crate::support::fixture::SESSION_ID.into(),
                         opencode_kit::model::parse_messages(&page),
                     ));
                 }
@@ -150,7 +156,8 @@ mod native {
         if let Some(dir) = arg("--media-dir") {
             s.view.media.set_fetch(std::sync::Arc::new(move |hash| {
                 // Only content hashes are accepted by the attachment parser.
-                std::fs::read(std::path::Path::new(&dir).join(hash)).map_err(|e| e.to_string())
+                let path = std::path::Path::new(&dir).join(hash);
+                Box::pin(async move { std::fs::read(path).map_err(|e| e.to_string()) })
             }));
         }
     }

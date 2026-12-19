@@ -472,7 +472,9 @@ if [ "${OPENCODE_RUNE_SKIP_CARGO_BUILD:-0}" != "1" ]; then
       fi
     fi
 
-    cargo_args=(build --profile "$PROFILE" --locked -p opencode-desktop --manifest-path "$ROOT/Cargo.toml")
+    # Omit the default `stories` feature (storybook UI) from shipped macOS builds while keeping
+    # every other default feature enabled (`apps/desktop/Cargo.toml`).
+    cargo_args=(build --profile "$PROFILE" --locked -p opencode-desktop --manifest-path "$ROOT/Cargo.toml" --no-default-features --features embed-plugins,knobs,office,perf-monitor)
     if [ "$use_named_target" = 1 ]; then
       cargo_args+=(--target "$target_triple")
     fi

@@ -12,6 +12,9 @@ use std::cell::Cell;
 use std::collections::HashSet;
 
 use opencode_kit::servers::ServerKey;
+use opencode_runtime::machines::memory_reclaim::slice::{
+    SLICE_GAP_SECS, SliceEffect, SliceEvent, next_pace, step_slice,
+};
 use rune::{Tracked, WakeKey};
 
 use super::keep::{
@@ -26,18 +29,8 @@ use super::maintenance::{
     sweep_media_store,
 };
 use super::{SWEEP, forget_files_session_all, soak, trim};
-use crate::{App, Route, files, windows};
+use crate::{App, Route, windows};
 
-/// Gentle inter-slice spacing on quiet polls (`50 ms`) so slices never stack on back-to-back
-/// 60/120 Hz frames while completing well under the 10-second `App::on_rest` window.
-const SLICE_GAP_SECS: f64 = 0.050;
-/// Quiet-settle retry delay (`120 ms`) when a slice pauses for `is_persist_frame_busy()` or
-/// `tx.input_waiting()`.
-const PAUSE_RETRY_SECS: f64 = 0.120;
-/// Hard cap (`5 s`) while `!input_waiting` so continuous streaming or spinner frames cannot starve
-/// an incremental maintenance pass indefinitely.
-const MAX_DEFER_SECS: f64 = 5.0;
-const DUE_EPS_SECS: f64 = 1e-4;
 /// Replaceable, cancellable per-window wake key for incremental maintenance slices (`"maint_sl"`).
 const MAINTENANCE_SLICE_WAKE_KEY: WakeKey = WakeKey::new(0x6d61_696e_745f_736c);
 
@@ -47,6 +40,7 @@ const MAINTENANCE_SLICE_WAKE_KEY: WakeKey = WakeKey::new(0x6d61_696e_745f_736c);
 pub(super) struct SweepAccum {
     pub(super) keep_servers: Vec<ServerKey>,
     pub(super) kept_ids: HashSet<String>,
+    pub(super) kept_scoped: soak::ScopedKept,
     pub(super) keep_dirs: HashSet<String>,
     pub(super) live_flag_dirs: Vec<(ServerKey, String)>,
     pub(super) transcript_hashes: Vec<u64>,
@@ -93,188 +87,15 @@ impl Drop for MaintenanceBracket {
     }
 }
 
+type MaintenanceSlice =
+    opencode_runtime::machines::memory_reclaim::slice::MaintenanceSlice<ServerKey, SweepAccum>;
+
 /// Per-window incremental slice state paired with its optional process-global perf bracket lease
 /// (dropped automatically on completion, `App::on_rest` cancel, or window close).
 #[derive(Default)]
 pub(super) struct SliceRunner {
     state: MaintenanceSlice,
     bracket: Option<MaintenanceBracket>,
-}
-
-/// Explicit pacing sub-state for an active [`MaintenanceSlice`] (no encoded `Option`/bool flags).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum SlicePace {
-    /// Ready to advance on the next quiet poll at or after `due`.
-    Scheduled { due: f64, wake_armed: f64 },
-    /// Deferred by `is_persist_frame_busy()` or `tx.input_waiting()`; preserves `earliest_due` so
-    /// the 50 ms inter-slice gap is never bypassed if the window settles early, retries at
-    /// `wake_armed`, and forces one bounded slice (while `!input_waiting`) once `MAX_DEFER_SECS`
-    /// elapses past `first_paused`.
-    Paused {
-        earliest_due: f64,
-        first_paused: f64,
-        wake_armed: f64,
-    },
-}
-
-/// Explicit state machine stepping a 5-minute `SweepMode::Maintenance` sweep one bounded slice per
-/// quiet poll. `SweepAccum` is boxed so `Idle` keeps `SweepSlot` compact (`<= 64 B`).
-#[derive(Default)]
-pub(super) enum MaintenanceSlice {
-    #[default]
-    Idle,
-    SweepingServers {
-        keys: Vec<ServerKey>,
-        idx: usize,
-        acc: Box<SweepAccum>,
-        pace: SlicePace,
-    },
-    PruningTables {
-        acc: Box<SweepAccum>,
-        pace: SlicePace,
-    },
-    RetainingUsersAndMaps {
-        acc: Box<SweepAccum>,
-        pace: SlicePace,
-    },
-    QuietTailCleanups {
-        pace: SlicePace,
-    },
-    PluginGcAndHeap {
-        pace: SlicePace,
-    },
-}
-
-impl MaintenanceSlice {
-    fn is_active(&self) -> bool {
-        !matches!(self, Self::Idle)
-    }
-
-    fn pace_mut(&mut self) -> Option<&mut SlicePace> {
-        match self {
-            Self::Idle => None,
-            Self::SweepingServers { pace, .. }
-            | Self::PruningTables { pace, .. }
-            | Self::RetainingUsersAndMaps { pace, .. }
-            | Self::QuietTailCleanups { pace }
-            | Self::PluginGcAndHeap { pace } => Some(pace),
-        }
-    }
-}
-
-enum SliceEvent {
-    Start {
-        now: f64,
-        keys: Vec<ServerKey>,
-        acc: Box<SweepAccum>,
-    },
-    Poll {
-        now: f64,
-        busy: bool,
-        input_waiting: bool,
-    },
-    Cancel,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum SliceEffect {
-    None,
-    WakeAt(f64),
-    RunStep,
-    Cancelled,
-}
-
-fn next_pace(now: f64) -> SlicePace {
-    let due = now + SLICE_GAP_SECS;
-    SlicePace::Scheduled { due, wake_armed: due }
-}
-
-fn pause_pace(pace: &mut SlicePace, now: f64, allow_cap: bool) -> SliceEffect {
-    if !now.is_finite() {
-        return if allow_cap { SliceEffect::RunStep } else { SliceEffect::None };
-    }
-    match *pace {
-        SlicePace::Scheduled { due, wake_armed } => {
-            let next_due = (now + PAUSE_RETRY_SECS).max(due);
-            if wake_armed > now + DUE_EPS_SECS && wake_armed <= next_due + DUE_EPS_SECS {
-                *pace = SlicePace::Paused { earliest_due: due, first_paused: now, wake_armed };
-                SliceEffect::None
-            } else {
-                *pace = SlicePace::Paused { earliest_due: due, first_paused: now, wake_armed: next_due };
-                SliceEffect::WakeAt(next_due)
-            }
-        }
-        SlicePace::Paused { earliest_due, first_paused, wake_armed } => {
-            let origin = first_paused.min(now);
-            let hard_cap = (origin + MAX_DEFER_SECS).max(earliest_due);
-            if allow_cap && now + DUE_EPS_SECS >= hard_cap {
-                return SliceEffect::RunStep;
-            }
-            let next_due = if allow_cap {
-                (now + PAUSE_RETRY_SECS).max(earliest_due).min(hard_cap)
-            } else {
-                (now + PAUSE_RETRY_SECS).max(earliest_due)
-            };
-            if wake_armed > now + DUE_EPS_SECS && wake_armed <= next_due + DUE_EPS_SECS {
-                *pace = SlicePace::Paused { earliest_due, first_paused: origin, wake_armed };
-                SliceEffect::None
-            } else {
-                *pace = SlicePace::Paused { earliest_due, first_paused: origin, wake_armed: next_due };
-                SliceEffect::WakeAt(next_due)
-            }
-        }
-    }
-}
-
-fn step_slice(state: &mut MaintenanceSlice, event: SliceEvent) -> SliceEffect {
-    match event {
-        SliceEvent::Start { now, keys, acc } => {
-            if state.is_active() {
-                return SliceEffect::None;
-            }
-            let pace = SlicePace::Scheduled { due: now, wake_armed: now };
-            *state = if keys.is_empty() {
-                MaintenanceSlice::PruningTables { acc, pace }
-            } else {
-                MaintenanceSlice::SweepingServers { keys, idx: 0, acc, pace }
-            };
-            SliceEffect::RunStep
-        }
-        SliceEvent::Poll { now, busy, input_waiting } => {
-            let Some(pace) = state.pace_mut() else {
-                return SliceEffect::None;
-            };
-            if input_waiting {
-                return pause_pace(pace, now, false);
-            }
-            if busy {
-                return pause_pace(pace, now, true);
-            }
-            match *pace {
-                SlicePace::Scheduled { due, .. } if now.is_finite() && now + DUE_EPS_SECS < due => {
-                    SliceEffect::None
-                }
-                SlicePace::Paused { earliest_due, wake_armed, .. }
-                    if now.is_finite() && now + DUE_EPS_SECS < earliest_due =>
-                {
-                    *pace = SlicePace::Scheduled { due: earliest_due, wake_armed: earliest_due };
-                    if wake_armed > earliest_due + DUE_EPS_SECS || wake_armed <= now + DUE_EPS_SECS {
-                        SliceEffect::WakeAt(earliest_due)
-                    } else {
-                        SliceEffect::None
-                    }
-                }
-                _ => SliceEffect::RunStep,
-            }
-        }
-        SliceEvent::Cancel => {
-            if !state.is_active() {
-                return SliceEffect::None;
-            }
-            *state = MaintenanceSlice::Idle;
-            SliceEffect::Cancelled
-        }
-    }
 }
 
 /// Fast untracked probe so steady-state `poll` skips slice work in O(1) when `Idle`.
@@ -307,7 +128,7 @@ pub(super) fn start_maintenance(s: &mut App, tx: &mut rune::Tx, now: f64, input_
         rest_search: !crate::switcher::is_search_open(s),
         ..Default::default()
     });
-    soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+    soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     soak::seed_tab_review_dirs(s, &mut acc.keep_dirs);
     let started = {
         let slot = s.kernel.slots.get_or_default(&SWEEP);
@@ -380,7 +201,8 @@ fn refresh_complete_holds(
             acc.keep_servers.push(key.clone());
         }
     }
-    soak::seed_window_kept(s, win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+    acc.kept_scoped.clear();
+    soak::seed_window_kept(s, win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     if need_review_dirs {
         soak::seed_tab_review_dirs(s, &mut acc.keep_dirs);
     }
@@ -391,7 +213,7 @@ fn refresh_complete_holds(
         let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
             let srv = crate::servers::runtime::active(s).clone();
             let other_shown = windows::other_windows_shown(win_id, &srv);
-            let _ = soak::collect_server_ancestor_holds(
+            let extra = soak::collect_server_ancestor_holds(
                 s,
                 &srv,
                 &other_shown,
@@ -410,13 +232,20 @@ fn refresh_complete_holds(
                 s.kernel.slots.try_untracked(&crate::session_catalog::CATALOG),
                 crate::session_cost::sessions_lineage_version(s),
             );
-            keep.extend_all(&mut acc.kept_ids, need_review_dirs.then_some(&mut acc.keep_dirs));
+            let srv_kept = acc.kept_scoped.entry(srv.clone()).or_default();
+            srv_kept.extend(extra);
+            keep.extend_all(srv_kept, need_review_dirs.then_some(&mut acc.keep_dirs));
             for sid in Tracked::untracked(&s.transcripts).keys() {
-                if !acc.kept_ids.contains(sid) {
-                    acc.kept_ids.insert(sid.clone());
+                if !srv_kept.contains(sid) {
+                    srv_kept.insert(sid.clone());
                 }
                 if push_hashes {
                     acc.transcript_hashes.push(hash_transcript_key(&srv, sid));
+                }
+            }
+            for id in srv_kept.iter() {
+                if !acc.kept_ids.contains(id) {
+                    acc.kept_ids.insert(id.clone());
                 }
             }
         });
@@ -545,27 +374,38 @@ pub(super) fn prune_window_tables(
             && (acc.removed_any || !review_gone.is_empty() || !files_gone.is_empty() || review_plan.check)
         {
             let win_id = Tracked::untracked(&s.window).id.clone();
-            (acc.kept_ids, acc.keep_dirs) =
-                collect_all_kept(s, &acc.keep_servers, !review_gone.is_empty() || review_plan.check);
-            soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+            acc.kept_scoped.clear();
+            (acc.kept_ids, acc.keep_dirs) = collect_all_kept(
+                s, &acc.keep_servers, !review_gone.is_empty() || review_plan.check, &mut acc.kept_scoped,
+            );
+            soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
+            if acc.removed_any {
+                for key in &acc.keep_servers {
+                    let _ = crate::servers::runtime::with_server_no_snap(s, key, |s| {
+                        let srv = crate::servers::runtime::active(s).clone();
+                        let other = windows::other_windows_shown(&win_id, &srv);
+                        let extra = soak::collect_server_ancestor_holds(
+                            s, &srv, &other, &mut acc.kept_ids, &mut acc.live_flag_dirs,
+                        );
+                        if !extra.is_empty() {
+                            acc.kept_scoped.entry(srv).or_default().extend(extra);
+                        }
+                    });
+                }
+            }
         }
         if full_rest || !review_gone.is_empty() || review_plan.check {
             trim::prune_review(s, &review_gone, &acc.kept_ids, &acc.keep_dirs, mode, review_plan);
         }
         if full_keep || !files_gone.is_empty() {
-            if let Some(files) = s.kernel.slots.try_untracked(&files::FILES) {
-                files.retain_reply_links(|id| acc.kept_ids.contains(id));
-            }
+            if let Some(m) = crate::files::split::ready_module(s) { (m.mr_retain_reply_links)(s, &acc.kept_ids); }
             for id in &files_gone { forget_files_session_all(s, id); }
         }
-        if full_keep || acc.removed_any { soak::prune_side_tables(s, &acc.kept_ids); }
+        if full_keep || acc.removed_any { soak::prune_side_tables(s, &acc.kept_ids, &acc.kept_scoped); }
     }
     trim::prune_files(s, mode);
     trim::trim_turn_diffs(s, mode);
-    if let Some(age_regions) = s.kernel.slots.try_untracked(&crate::shell::view::inbox::AGE_REGIONS) {
-        age_regions.trim();
-    }
-    opencode_code_view::sweep_syntax_pool(full_rest);
+    if let Some(m) = crate::files::split::ready_module(s) { (m.mr_sweep_syntax_pool)(full_rest); }
 }
 
 pub(super) fn sweep_current_server(
@@ -583,6 +423,9 @@ pub(super) fn sweep_current_server(
     } else {
         HashSet::new()
     };
+    if !extra_kept.is_empty() {
+        acc.kept_scoped.entry(active_server.clone()).or_default().extend(extra_kept.iter().cloned());
+    }
     let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
     let (any_tab_here, route_here, draft_route_here, gone, kept_inboxes) = {
         let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
@@ -604,10 +447,17 @@ pub(super) fn sweep_current_server(
         push_surviving_hashes(&active_server, transcripts, &gone, &mut acc.transcript_hashes);
         if let Some(cands) = candidates {
             for id in cands {
-                if !acc.kept_ids.contains(id) && keep.is_kept(id) { acc.kept_ids.insert(id.clone()); }
+                if keep.is_kept(id) {
+                    if !acc.kept_ids.contains(id) { acc.kept_ids.insert(id.clone()); }
+                    acc.kept_scoped.entry(active_server.clone()).or_default().insert(id.clone());
+                }
             }
         } else {
-            keep.extend_all(&mut acc.kept_ids, Some(&mut acc.keep_dirs));
+            let srv_kept = acc.kept_scoped.entry(active_server.clone()).or_default();
+            keep.extend_all(srv_kept, Some(&mut acc.keep_dirs));
+            for id in srv_kept.iter() {
+                if !acc.kept_ids.contains(id) { acc.kept_ids.insert(id.clone()); }
+            }
         }
         let keep_id = |id: &str| (other_unreported && transcripts.contains_key(id)) || keep.is_kept(id);
         if mode.is_rest_or_maintenance() || !gone.is_empty() {

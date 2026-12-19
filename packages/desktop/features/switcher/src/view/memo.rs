@@ -6,6 +6,7 @@ use opencode_kit::model::SessionInfo;
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::touch_controls;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El};
 
 use super::entry_row::{entry_row, file_parts};
@@ -30,7 +31,11 @@ pub(super) fn memo_row<H: SwitcherHost + 'static>(
     fulltext: &[FullTextRow],
 ) -> El {
     let hash = memo_hash(s, p, e, lit, q, sq, w, place, fulltext);
-    rune::memo(format!("palette-row-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    // `rune::memo` assigns its ID as the root element's key, so reuse `sw-*` to match
+    // `switcher-input`'s `active_descendant` and `scroll_into_view_in` lookups.
+    with_prefixed_key("sw-", e.key.as_str(), |key| {
+        rune::memo(key, hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,8 +79,11 @@ fn memo_hash(
         }
     }
     if let Some((server, id, remote)) = session {
-        let marks = crate::cached_session_marks(s, id);
-        (server, marks.busy, marks.attention, marks.unread, s.is_session_open(id), e.updated.map(|t| relative_time(s.now_minute_ms(), t))).hash(&mut v);
+        let (marks, open) = match &e.action {
+            Action::RemoteSession { server, .. } => (s.remote_session_marks(server, id, remote.and_then(|r| r.session(id))), false),
+            _ => (crate::cached_session_marks(s, id), remote.is_none() && s.is_session_open(id)),
+        };
+        (server, marks.busy, marks.attention, marks.unread, open, e.updated.map(|t| relative_time(s.now_minute_ms(), t))).hash(&mut v);
         s.avatar_memo_version().hash(&mut v);
         if let Some(remote) = remote {
             remote.session(id).map(SessionInfo::unread).hash(&mut v);

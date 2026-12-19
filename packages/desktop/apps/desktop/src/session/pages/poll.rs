@@ -13,7 +13,7 @@ use rune::Tracked;
 use rune::time::Instant;
 
 use super::bridge;
-use super::cold_pack::{NearTopState, ParkedFingerprint};
+use super::cold_pack::{NearTopState, ParkedFingerprint, parked_readiness};
 use super::machines::{History, HistoryEvent, OpenEvent, Stall};
 use super::{DeliveredOutcome, Pages, is_timed_history};
 use crate::tick::ParkedReadiness;
@@ -205,7 +205,7 @@ impl crate::App {
                 }
                 let cold_pack = pages.cold_pack.borrow();
                 let parked = cur.parked();
-                if !matches!(cold_pack.parked_readiness(parked, anchor), ParkedReadiness::Idle) {
+                if !matches!(parked_readiness(&cold_pack, parked, anchor), ParkedReadiness::Idle) {
                     return false;
                 }
                 if !cold_pack.is_compressing() {
@@ -375,21 +375,34 @@ impl crate::App {
                         }
                         let is_opening = self.opening.as_ref().is_some_and(|o| o.id == key.id);
                         let is_routed = self.route == crate::Route::here(key.id.clone());
-                        let is_404 = error.status() == Some(404);
-                        if is_404
-                            && (is_opening
-                                || is_routed
-                                || self
-                                    .services
-                                    .session_states
-                                    .get(crate::servers::runtime::active(self).as_str(), &key.id)
-                                    .is_some())
+                        let active_srv = error
+                            .is_session_not_found()
+                            .then(|| crate::servers::runtime::active(self).clone());
+                        let owns_tab = active_srv.as_ref().is_some_and(|srv| {
+                            Tracked::untracked(&self.tabs)
+                                .iter()
+                                .any(|t| !t.is_draft() && t.server == *srv && t.id == key.id)
+                        });
+                        if owns_tab
+                            || (error.status() == Some(404)
+                                && (is_opening
+                                    || is_routed
+                                    || self
+                                        .services
+                                        .session_states
+                                        .get(crate::servers::runtime::active(self).as_str(), &key.id)
+                                        .is_some()))
                         {
                             if is_opening {
                                 *self.opening = None;
                             }
-                            if Tracked::untracked(&self.queue.starts).has_rollback(&key.id) {
+                            let starts = Tracked::untracked(&self.queue.starts);
+                            if starts.has(&key.id) || starts.has_rollback(&key.id) {
                                 changed |= is_opening;
+                            } else if let Some(srv) = active_srv
+                                && owns_tab
+                            {
+                                changed |= self.prune_deleted_session_tabs(&srv, std::slice::from_ref(&key.id), tx) || is_opening;
                             } else {
                                 changed |= crate::session_state::missing(self, &key.id, tx);
                             }
@@ -492,7 +505,7 @@ impl crate::App {
             let now_inst = Instant::now();
             let parked = stamp.parked();
             let cold_pack = Tracked::untracked(&self.pages).cold_pack.borrow();
-            let readiness = cold_pack.parked_readiness(parked, now_inst);
+            let readiness = parked_readiness(&cold_pack, parked, now_inst);
             let cur_epoch = (rune::tracked::current_mutation_epoch(), self.checkout.version());
             let certified_tracked_epoch = match readiness {
                 ParkedReadiness::Idle => (!cold_pack.is_compressing()).then_some(cur_epoch),

@@ -74,12 +74,22 @@ pub enum OverlayEffect {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverlayStack {
     state: OverlayState,
+    last_dismissed_focus: Option<(&'static str, String)>,
 }
 
 impl OverlayStack {
     /// Creates an empty overlay stack.
     pub const fn new() -> Self {
-        Self { state: OverlayState::Empty }
+        Self { state: OverlayState::Empty, last_dismissed_focus: None }
+    }
+
+    /// Takes the saved `return_focus` captured when `id` was last dismissed via `Close` or `Escape`.
+    pub fn take_dismissed_focus(&mut self, id: &str) -> Option<String> {
+        if self.last_dismissed_focus.as_ref().is_some_and(|(k, _)| *k == id) {
+            self.last_dismissed_focus.take().map(|(_, v)| v)
+        } else {
+            None
+        }
     }
 
     /// Current explicit state of the stack.
@@ -140,13 +150,24 @@ impl OverlayStack {
 /// Pure transition function for [`OverlayStack`].
 pub fn step(stack: &mut OverlayStack, event: OverlayEvent) -> Vec<OverlayEffect> {
     match event {
-        OverlayEvent::Push(entry) => {
+        OverlayEvent::Push(mut entry) => {
+            if stack.last_dismissed_focus.as_ref().is_some_and(|(k, _)| *k == entry.id) {
+                stack.last_dismissed_focus = None;
+            }
             match &mut stack.state {
                 OverlayState::Empty => {
                     stack.state = OverlayState::Active(vec![entry]);
                 }
                 OverlayState::Active(entries) => {
+                    let kept_focus = entries
+                        .iter()
+                        .rev()
+                        .find(|existing| existing.id == entry.id)
+                        .and_then(|existing| existing.return_focus.clone());
                     entries.retain(|existing| existing.id != entry.id);
+                    if kept_focus.is_some() {
+                        entry.return_focus = kept_focus;
+                    }
                     entries.push(entry);
                 }
             }
@@ -163,6 +184,7 @@ pub fn step(stack: &mut OverlayStack, event: OverlayEvent) -> Vec<OverlayEffect>
             if entries.is_empty() {
                 stack.state = OverlayState::Empty;
             }
+            stack.last_dismissed_focus = removed.return_focus.as_ref().map(|f| (removed.id, f.clone()));
             vec![OverlayEffect::Dismissed { id: removed.id, restore_focus: removed.return_focus }]
         }
         OverlayEvent::Escape => {
@@ -179,6 +201,7 @@ pub fn step(stack: &mut OverlayStack, event: OverlayEvent) -> Vec<OverlayEffect>
             if entries.is_empty() {
                 stack.state = OverlayState::Empty;
             }
+            stack.last_dismissed_focus = removed.return_focus.as_ref().map(|f| (removed.id, f.clone()));
             vec![OverlayEffect::Dismissed { id: removed.id, restore_focus: removed.return_focus }]
         }
         OverlayEvent::ClearKind(kind) => {

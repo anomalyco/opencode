@@ -3,7 +3,7 @@
 //! While streaming or unsettled, reasoning text stays a plain [`String`] (`Live`) so delta
 //! appends and incremental Markdown streaming borrow `&str` directly. On settle
 //! (`session.reasoning.ended`, `Parts::shrink_settled`, or parsing a completed part), text
-//! transitions to `Settled`: precomputing `(is_blank, heading, flags, content_hash)` and
+//! transitions to `Settled`: precomputing `(is_blank, heading, flags, content_hash, utf16_len)` and
 //! compressing bodies `>= 512 B` via [`super::tool::ColdStr`] (`zstd -1` on native, fast
 //! deflate on `wasm32`, `Incompressible` on misses). Collapsed rows read precomputed metadata
 //! with zero bytes decompressed and decompress only when expanded.
@@ -90,6 +90,7 @@ struct SettledReasoning {
     body: ColdStr,
     heading: Option<Box<str>>,
     hash: u64,
+    utf16_len: u32,
     flags: u8,
 }
 
@@ -142,6 +143,7 @@ impl ReasoningText {
             body,
             heading,
             hash,
+            utf16_len: u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX),
             flags,
         })))
     }
@@ -214,6 +216,15 @@ impl ReasoningText {
             ReasoningStorage::Empty => 0,
             ReasoningStorage::Live(s) => s.len(),
             ReasoningStorage::Settled(sr) => sr.body.raw_len(),
+        }
+    }
+
+    /// JavaScript string length for turn throughput, without inflating settled reasoning.
+    pub(super) fn utf16_len(&self) -> usize {
+        match &self.0 {
+            ReasoningStorage::Empty => 0,
+            ReasoningStorage::Live(s) => s.encode_utf16().count(),
+            ReasoningStorage::Settled(sr) => sr.utf16_len as usize,
         }
     }
 
@@ -309,6 +320,22 @@ impl ReasoningText {
             ReasoningStorage::Empty => Cow::Borrowed(""),
             ReasoningStorage::Live(s) => Cow::Borrowed(s.as_str()),
             ReasoningStorage::Settled(sr) => sr.body.as_cow(),
+        }
+    }
+
+    /// Appends the uncompressed UTF-8 bytes of `self` directly into `dst`, delegating settled
+    /// bodies to [`ColdStr::write_into_vec`] so native zstd payloads skip an intermediate `String`
+    /// allocation. Returns `false` (leaving `dst` unchanged) when decompression or UTF-8 validation
+    /// fails, matching [`Self::as_cow`]'s `""` fallback.
+    #[inline]
+    pub(crate) fn write_into_vec(&self, dst: &mut Vec<u8>) -> bool {
+        match &self.0 {
+            ReasoningStorage::Empty => true,
+            ReasoningStorage::Live(s) => {
+                dst.extend_from_slice(s.as_bytes());
+                true
+            }
+            ReasoningStorage::Settled(sr) => sr.body.write_into_vec(dst),
         }
     }
 

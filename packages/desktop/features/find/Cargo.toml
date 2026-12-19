@@ -15,7 +15,6 @@ opencode-search = { path = "../../crates/opencode-search" }
 opencode-ui = { path = "../../crates/opencode-ui" }
 rune.workspace = true
 rune-kit = { workspace = true, features = ["markdown"] }
-rune-theme-opencode.workspace = true
 session-view = { path = "../../crates/session-view" }
 
 [lints]
