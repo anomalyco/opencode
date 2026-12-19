@@ -688,7 +688,7 @@ pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, t
 /// `"jump-latest"` overlay (`"jump-centre"` / `"jump-dock-tab"`).
 pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: usize, pills: Vec<El>) -> (El, Option<El>) {
     let (ends, knobs, quiet) = (s.ends(), s.knobs(), quiet(s));
-    let shown = ends.is_far_untracked(id) && !ends.due(id);
+    let shown = ends.is_far_untracked(id);
     let init_rise = if quiet { 0.0 } else { knobs.get(&crate::knobs::JUMP_RISE) };
     let look = {
         let mut looks = ends.looks.borrow_mut();
