@@ -19,8 +19,9 @@ const denied = (tag: "PermissionDenied" | "Unknown", code: string) =>
   FSUtil.layer.pipe(
     Layer.provide(
       FileSystem.layerNoop({
-        realPath: (path) => Effect.fail(failure(tag, code, "realPath", path)),
-        readFileString: (path) => Effect.fail(failure(tag, code, "readFile", path)),
+        exists: (target) => Effect.fail(failure(tag, code, "access", target)),
+        realPath: (target) => Effect.fail(failure(tag, code, "realPath", target)),
+        readFileString: (target) => Effect.fail(failure(tag, code, "readFile", target)),
       }),
     ),
   )
@@ -38,12 +39,41 @@ describe("FSUtil", () => {
         expect(yield* fs.readFileStringSafe("/denied/AGENTS.md")).toBeUndefined()
       }).pipe(Effect.provide(denied(input.tag, input.code))),
     )
+
+    it.effect(`skips ancestors where exists fails with ${input.code} during up traversal`, () => {
+      const root = path.resolve("/isolated")
+      const deniedParent = path.join(root, "parent")
+      const child = path.join(deniedParent, "project")
+      const layer = FSUtil.layer.pipe(
+        Layer.provide(
+          FileSystem.layerNoop({
+            exists: (target) => {
+              if (target === deniedParent) return Effect.fail(failure(input.tag, input.code, "access", target))
+              return Effect.succeed(target === child || target === root)
+            },
+          }),
+        ),
+      )
+      return Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        const found = yield* fs.up({ targets: ["."], start: child, stop: root })
+        expect(found).toEqual([child, root])
+      }).pipe(Effect.provide(layer))
+    })
   }
 
   it.effect("keeps other realPath failures fatal", () =>
     Effect.gen(function* () {
       const fs = yield* FSUtil.Service
       const exit = yield* fs.resolve("/broken").pipe(Effect.exit)
+      expect(exit._tag).toBe("Failure")
+    }).pipe(Effect.provide(denied("Unknown", "EIO"))),
+  )
+
+  it.effect("keeps other exists failures in up traversal fatal", () =>
+    Effect.gen(function* () {
+      const fs = yield* FSUtil.Service
+      const exit = yield* fs.up({ targets: ["."], start: "/broken/project", stop: "/broken" }).pipe(Effect.exit)
       expect(exit._tag).toBe("Failure")
     }).pipe(Effect.provide(denied("Unknown", "EIO"))),
   )
