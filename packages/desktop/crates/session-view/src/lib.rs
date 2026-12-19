@@ -308,6 +308,9 @@ pub trait TimelineHost: Sized + 'static {
 
     fn ends(&self) -> &jump::Ends;
     fn ends_mut(&mut self) -> &mut jump::Ends;
+    /// Invalidates the mounted jump-controls `RetainedRegion` for displayed session `id` when
+    /// `jump-latest` visibility flips without affecting `at_end` or outer timeline state.
+    fn invalidate_jump_controls(&self, _id: &str) -> bool { false }
 
     /// This window's display math client (`rune_kit::math::Client`): its wake when an equation
     /// finishes rendering, and its say in when cached bitmaps go. `None`: the host doesn't follow

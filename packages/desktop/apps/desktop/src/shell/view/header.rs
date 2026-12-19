@@ -242,10 +242,10 @@ pub(super) fn header_with_context(
     precomputed_ctx: Option<plugins::ContextSnapshot>,
 ) -> El {
     let c = super::chrome::chrome();
-    // Stays `region_with` (not `RetainedRegion`) so embedding it under `session` never propagates
-    // `has_retained` / `reusable = false` onto the enclosing page cache (defeating flattened-node
-    // reuse on composer keystrokes). Hoisted out of `timeline-fade` into `session-header-overlay`
-    // so active-family `session.usage.updated` ticks rebuild only this header's `session-header-context`.
+    // Stays `region_with` inside `session-header-overlay`'s pinned sibling `RetainedRegion`
+    // (`SESSION_OVERLAY_REGIONS`) so it never nests retained regions or propagates `has_retained`
+    // onto `session-content-{target}`, while active-family `session.usage.updated` ticks splice
+    // only this header and rebuild `session-header-ctx-{target}`.
     let ctx_snap = precomputed_ctx.or_else(|| info.map(|i| plugins::context_snapshot(s, &i.id, t)));
     let launch = info.is_some_and(|i| launching(s, i));
     let info_hash = info.map(|i| header_info_hash(s, i));

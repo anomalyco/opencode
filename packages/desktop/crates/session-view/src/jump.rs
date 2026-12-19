@@ -449,14 +449,18 @@ fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
         if let Some(changed) = s.ends().try_set_far_detached(&id, far) {
             if changed {
                 show_look(s, &id, far);
+                return !s.invalidate_jump_controls(&id);
             }
-            return changed;
+            return false;
         }
         let (was_at_end, was_far) = (s.ends().at_end(&id), s.ends().far(&id));
         s.ends_mut().set_far(&id, far);
         let shown = s.ends().far(&id);
         show_look(s, &id, shown);
-        shown != was_far || s.ends().at_end(&id) != was_at_end
+        if s.ends().at_end(&id) != was_at_end {
+            return true;
+        }
+        shown != was_far && !s.invalidate_jump_controls(&id)
     }
 }
 
@@ -467,11 +471,11 @@ fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static 
         if !s.ends().moves(&id, Event::AtEnd(at)) { return false; }
         let was_far = s.ends().is_far_untracked(&id);
         s.ends_mut().set_at_end(&id, at);
-        s.ends().is_far_untracked(&id) != was_far
-            || s.loading_older(&id)
+        let outer = s.loading_older(&id)
             || s.is_session_live(&id)
             || !crate::timeline::is_fully_projected(s, &id)
-            || s.working_state().settling_row_key(&id).is_some()
+            || s.working_state().settling_row_key(&id).is_some();
+        outer || (s.ends().is_far_untracked(&id) != was_far && !s.invalidate_jump_controls(&id))
     }
 }
 

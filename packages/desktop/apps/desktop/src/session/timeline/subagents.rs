@@ -578,7 +578,8 @@ impl Feature<App> for SubagentsFeature {
                 s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(cur));
                 return false;
             }
-            let changed = shells::poll(s, tx);
+            let was_open = s.kernel.slots.untracked(&SHELLS).activity.is_open();
+            let outcome = shells::poll(s, tx);
             let active = match &*s.route {
                 crate::Route::Session { id, server }
                     if crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) =>
@@ -600,7 +601,17 @@ impl Feature<App> for SubagentsFeature {
             let after_quick = quick_stamp(s);
             let after = resolve_poll_stamp(s, after_quick, Some(cur));
             s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(after));
-            changed
+            match outcome {
+                shells::PollChange::None => false,
+                shells::PollChange::CapsuleOnly
+                    if !was_open
+                        && !s.kernel.slots.untracked(&SHELLS).activity.is_open()
+                        && crate::view::invalidate_session_jump_controls(s, tx) =>
+                {
+                    false
+                }
+                shells::PollChange::CapsuleOnly | shells::PollChange::Full => true,
+            }
         });
     }
 }
