@@ -95,10 +95,10 @@ describeHg("Vcs mercurial", () => {
     withHg((directory) =>
       Effect.gen(function* () {
         yield* Effect.promise(async () => {
-          await fs.writeFile(path.join(directory, "keep.txt"), "one\ntwo\n")
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\ntwo\n--counter\n")
           await fs.writeFile(path.join(directory, "gone.txt"), "bye\n")
           await commitAll(directory, "initial")
-          await fs.writeFile(path.join(directory, "keep.txt"), "one\nthree\n")
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\nthree\n++counter\n")
           await fs.rm(path.join(directory, "gone.txt"))
           await fs.writeFile(path.join(directory, "new.txt"), "hello\nworld\n")
         })
@@ -106,7 +106,7 @@ describeHg("Vcs mercurial", () => {
         const status = yield* vcs.status()
         expect(status).toEqual([
           { file: "gone.txt", additions: 0, deletions: 1, status: "deleted" },
-          { file: "keep.txt", additions: 1, deletions: 1, status: "modified" },
+          { file: "keep.txt", additions: 2, deletions: 2, status: "modified" },
           { file: "new.txt", additions: 2, deletions: 0, status: "added" },
         ])
       }),
@@ -117,10 +117,10 @@ describeHg("Vcs mercurial", () => {
     withHg((directory) =>
       Effect.gen(function* () {
         yield* Effect.promise(async () => {
-          await fs.writeFile(path.join(directory, "keep.txt"), "one\ntwo\n")
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\ntwo\n--counter\n")
           await fs.writeFile(path.join(directory, "gone.txt"), "bye\n")
           await commitAll(directory, "initial")
-          await fs.writeFile(path.join(directory, "keep.txt"), "one\nthree\n")
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\nthree\n++counter\n")
           await fs.rm(path.join(directory, "gone.txt"))
           await fs.writeFile(path.join(directory, "spaced name.txt"), "hello\n")
         })
@@ -134,8 +134,8 @@ describeHg("Vcs mercurial", () => {
         expect(diff[0].patch).toContain("-bye")
         expect(diff[1].patch).toContain("-two")
         expect(diff[1].patch).toContain("+three")
-        expect(diff[1].additions).toBe(1)
-        expect(diff[1].deletions).toBe(1)
+        expect(diff[1].additions).toBe(2)
+        expect(diff[1].deletions).toBe(2)
         expect(diff[2].patch).toContain("+hello")
         expect(diff[2].additions).toBe(1)
       }),
