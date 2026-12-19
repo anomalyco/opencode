@@ -44,6 +44,8 @@ type Token =
   | { readonly _tag: "Reject"; readonly error: "invalid_grant" | "invalid_client" }
   | { readonly _tag: "Hang" }
   | { readonly _tag: "Html" }
+  /** The error code in `code` instead of `error`, as awork answers. */
+  | { readonly _tag: "Nonstandard"; readonly code: string }
 
 interface State {
   token: Token
@@ -80,6 +82,11 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
       return new Response("upstream unavailable", { status: 503 })
     case "Html":
       return new Response("<html>secret echo of the request</html>", { status: 400 })
+    case "Nonstandard":
+      return Response.json(
+        { code: token.code, description: "The specified refresh token is no longer valid." },
+        { status: 400 },
+      )
     case "Reject":
       return Response.json({ error: token.error, error_description: "bad_client_secret" }, { status: 400 })
     default:
@@ -855,6 +862,24 @@ const refreshes: ReadonlyArray<{
       server.state.token = { _tag: "Reject", error: "invalid_grant" }
       expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
       expect(await saved.stored()).toBeUndefined()
+    },
+  },
+  {
+    name: "signs out when the token endpoint names invalid_grant in `code` instead of `error`",
+    server: { guarded: true },
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Nonstandard", code: "invalid_grant" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(await saved.stored()).toBeUndefined()
+    },
+  },
+  {
+    name: "keeps the credential when a nonstandard `code` names no rejection",
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Nonstandard", code: "server_busy" }
+      const error = await unauthorized(await saved.provider(), server.url)
+      expect(error instanceof OAuthError && error.message).toBe("Could not refresh the OAuth token: server_error")
+      expect((await saved.stored())?.access).toBe("a1")
     },
   },
   {

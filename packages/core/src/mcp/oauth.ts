@@ -504,6 +504,15 @@ export const identityProvider = Effect.fnUntraced(function* (input: {
   }
 })
 
+const StandardError = Schema.fromJsonString(Schema.Struct({ error: Schema.String }))
+const NonstandardError = Schema.fromJsonString(Schema.Struct({ code: Schema.String }))
+
+/** The OAuth error code of a body that names it in `code` but not in `error`, or undefined. */
+const nonstandardErrorCode = (body: string) =>
+  Option.isSome(Schema.decodeUnknownOption(StandardError)(body))
+    ? undefined
+    : Option.getOrUndefined(Schema.decodeUnknownOption(NonstandardError)(body))?.code
+
 // Refreshes with the discovery the login saved, or discovers as the login did and saves the result.
 const exchange = (input: {
   readonly target: McpTarget.Remote
@@ -518,6 +527,13 @@ const exchange = (input: {
         // A failing token endpoint says nothing about the login; report its status, not its body.
         if (init?.method === "POST" && (response.status === 429 || response.status >= 500))
           throw new Error(`HTTP ${response.status}`)
+        // Some authorization servers (awork) name the OAuth error in `code` instead of `error`, which the SDK cannot
+        // parse. Read the code there too, so a revoked refresh token signs out instead of failing as unavailable.
+        if (init?.method === "POST" && (response.status === 400 || response.status === 401)) {
+          const code = nonstandardErrorCode(await response.clone().text())
+          if (code !== undefined && rejections.has(code))
+            throw new RefreshRejected({ message: `the token endpoint answered ${code}` })
+        }
         return response
       }
       const oauth = input.target.config.oauth || undefined
