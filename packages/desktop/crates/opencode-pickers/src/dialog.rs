@@ -90,8 +90,8 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
     let pk = s.pickers();
     // Keep `active_descendant` scoped to the controlled `picker-options` listbox; while navigating
     // `#effort-flyout`, focus and `active_descendant` live on the flyout `menu` itself.
-    let active_desc = flyout::active_option_key(s)
-        .is_none()
+    let flyout_active = flyout::active_option_key(s).is_some();
+    let active_desc = (!flyout_active)
         .then(|| s.picker_active().map(|k| format!("option-{k}")))
         .flatten();
     let mut field = pop::search_field(p, "picker-search", &pk.search, opencode_i18n::t!("dialog.model.search.placeholder"))
@@ -101,6 +101,11 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal) -> El {
         .auto_complete(rune::AutoComplete::List)
         .expanded(true)
         .controls("picker-options");
+    if flyout_active || pk.search.is_composing() {
+        // Keep the OS/web IME active at `#picker-search` while `#effort-flyout` holds focus so
+        // CJK/dead-key compositions route through `App::on_ime` -> `PickerHost::picker_ime`.
+        field = field.ime_cursor();
+    }
     if let Some(id) = active_desc {
         field = field.active_descendant(id);
     }

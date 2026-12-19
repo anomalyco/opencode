@@ -1,7 +1,7 @@
 //! Keyboard navigation for pickers and the model effort flyout.
 
 use opencode_ui::popover::{Nav, cycle, nav_tx};
-use rune::{Key, KeyEvent, Tx};
+use rune::{Ime, Key, KeyEvent, Tx};
 
 use super::{PickerHost, ops};
 use crate::{ADD_PROJECT_KEY, Kind, hover, menu};
@@ -9,6 +9,72 @@ use crate::{ADD_PROJECT_KEY, Kind, hover, menu};
 #[inline]
 pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     picker_keys_ops(s, ev, tx)
+}
+
+#[inline]
+pub(super) fn picker_ime<S: PickerHost>(s: &mut S, ime: &Ime, tx: &mut Tx) -> bool {
+    picker_ime_ops(s, ime, tx)
+}
+
+#[inline(never)]
+fn picker_ime_ops(s: &mut dyn ops::HostOps, ime: &Ime, tx: &mut Tx) -> bool {
+    let pk = s.pickers();
+    if pk.open() != Some(Kind::Model) {
+        return false;
+    }
+    let composing = pk.search.is_composing();
+    let flyout_active = pk.hover.option().is_some()
+        && pk.hover.flyout_model().is_some()
+        && !s.picker_uses_drawer(Kind::Model);
+    if !composing && !flyout_active {
+        return false;
+    }
+    match ime {
+        Ime::Enabled => false,
+        Ime::Disabled => {
+            if !composing {
+                return false;
+            }
+            s.pickers_mut().search.ime(ime);
+            tx.instant();
+            true
+        }
+        Ime::Preedit(text, ..) => {
+            if text.is_empty() && !composing {
+                return false;
+            }
+            // Keep focus on `#effort-flyout` while composing so Rune's IME sync (`focus_moved`)
+            // and the web `AppCursor` bridge do not cancel or drop the in-flight composition.
+            s.pickers_mut().search.ime(ime);
+            tx.instant();
+            true
+        }
+        Ime::Commit(text) => {
+            let committed = !text.is_empty();
+            if !committed && !composing {
+                return false;
+            }
+            {
+                let pk = s.pickers_mut();
+                pk.search.ime(ime);
+                if committed {
+                    pk.query_changed();
+                }
+            }
+            if committed {
+                if flyout_active {
+                    s.flyout_event(hover::machine::Event::Keyboard { id: None }, tx);
+                }
+                if flyout_active || matches!(tx.focused(), None | Some("effort-flyout" | "picker-search")) {
+                    s.pickers_mut().search.focused = true;
+                    tx.focus("picker-search", false);
+                }
+            }
+            tx.instant();
+            true
+        }
+        _ => false,
+    }
 }
 
 #[inline(never)]
@@ -126,15 +192,21 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
 
 #[inline(never)]
 fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.pickers().search.is_composing() { return false; }
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
     let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };
     let count = model.variants.len() + 2;
     let backward = if opencode_i18n::direction() == opencode_i18n::Direction::Ltr { Key::Left } else { Key::Right };
     let option = match &ev.key {
-        Key::Down => Some((index + 1) % count),
-        Key::Up => Some((index + count - 1) % count),
-        key if *key == backward || *key == Key::Escape => None,
+        Key::Down => (index + 1) % count,
+        Key::Up => (index + count - 1) % count,
+        key if *key == backward || *key == Key::Escape => {
+            // Close the flyout (`State::Closed` with `Input::Keyboard`) while keeping the picker
+            // open; `flyout_event_ops` returns focus to `#picker-search`.
+            s.flyout_event(hover::machine::Event::Keyboard { id: None }, tx);
+            return true;
+        }
         Key::Enter => {
             if index == count - 1 { s.toggle_favorite(&id, false); s.model_flyout_dismissed(tx); }
             else {
@@ -145,6 +217,6 @@ fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => return false,
     };
-    s.flyout_event(hover::machine::Event::Highlight { id: &id, option }, tx);
+    s.flyout_event(hover::machine::Event::Highlight { id: &id, option: Some(option) }, tx);
     true
 }

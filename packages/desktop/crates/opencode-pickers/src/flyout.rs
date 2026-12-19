@@ -153,6 +153,9 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
 /// Routes keys while `#effort-flyout` holds focus: picker/flyout navigation runs first, and plain
 /// typing or Backspace/Delete returns focus to `#picker-search` so filtering works identically.
 fn menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.pickers().search.is_composing() {
+        return false;
+    }
     if s.picker_key(ev, tx) {
         return true;
     }
@@ -165,10 +168,8 @@ fn menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             _ => false,
         };
     if typing {
-        if s.pickers().hover.option().is_some()
-            && let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned)
-        {
-            s.flyout_event(super::hover::machine::Event::Highlight { id: &id, option: None }, tx);
+        if s.pickers().hover.option().is_some() {
+            s.flyout_event(super::hover::machine::Event::Keyboard { id: None }, tx);
         }
         let pk = s.pickers_mut();
         pk.search.focused = true;
