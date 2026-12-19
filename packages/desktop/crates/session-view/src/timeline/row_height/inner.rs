@@ -177,7 +177,7 @@ fn col_bucket(r: [f32; 4]) -> u32 {
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline(never)]
 pub(super) fn files_col_bucket(s: &dyn Host) -> Option<u32> {
-    rune::memo::layout_with("timeline-estimate-width", col_bucket)
+    rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
         .or_else(|| {
             s.timeline_frame()
@@ -205,9 +205,9 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
-    let held = rune::memo::layout_with("timeline-estimate-width", col_bucket);
+    let held = rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket);
     if held.is_some() {
-        let _ = rune::memo::layout_with("timeline", |_| ());
+        let _ = super::keep_layout_rect("timeline");
     }
     let bucket = held
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))

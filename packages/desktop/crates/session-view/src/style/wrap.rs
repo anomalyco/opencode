@@ -551,6 +551,12 @@ fn code_card_overflows(
     let max_w = content_w().max(0.0);
     let side_pad = sides();
     let pred = move |r: [f32; 4]| (r[2] - side_pad).clamp(0.0, max_w) < needed;
+    if let Some(held_w) = crate::timeline::held_width() {
+        if !crate::timeline::keep_layout_rect("timeline-area") {
+            let _ = crate::timeline::keep_layout_rect(frame);
+        }
+        return pred([0.0, 0.0, held_w, 0.0]);
+    }
     rune::memo::layout_with("timeline-area", pred)
         .or_else(|| rune::memo::layout_with(frame, pred))
         .unwrap_or(false)

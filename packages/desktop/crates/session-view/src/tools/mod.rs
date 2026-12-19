@@ -79,6 +79,7 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     media::rest_trim(drop_all);
     if drop_all {
         details::clear_on_rest();
+        diff::clear_on_rest();
     }
     crate::turns::codemode::rest_trim(drop_all);
 }
