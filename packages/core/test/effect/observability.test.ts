@@ -139,3 +139,28 @@ test("file logger flattens nested objects", async () => {
   expect(line).toContain("session.id=session-1")
   expect(line).not.toContain("request={")
 })
+
+test("file logger repeats shared objects instead of marking them circular", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-log-test-"))
+  await using _ = {
+    async [Symbol.asyncDispose]() {
+      await fs.rm(dir, { recursive: true, force: true })
+    },
+  }
+  const file = path.join(dir, "opencode.log")
+  const shared = { value: 42 }
+  const cyclic: Record<string, unknown> = { name: "cycle" }
+  cyclic.self = cyclic
+
+  await Effect.logInfo({ first: shared, second: shared, cyclic }).pipe(
+    Effect.provide(Logger.layer([fileLogger(file, "run-a")]).pipe(Layer.provide(NodeFileSystem.layer), Layer.orDie)),
+    Effect.scoped,
+    Effect.runPromise,
+  )
+
+  const line = (await Bun.file(file).text()).trim()
+  expect(line).toContain("first.value=42")
+  expect(line).toContain("second.value=42")
+  expect(line).toContain("cyclic.name=cycle")
+  expect(line).toContain("cyclic.self=[Circular]")
+})
