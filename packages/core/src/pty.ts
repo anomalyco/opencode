@@ -12,6 +12,9 @@ import { ShellSelect } from "./shell/select.js"
 import { lazy } from "./util/lazy.js"
 
 const BUFFER_LIMIT = 1024 * 1024 * 2
+// Cap buffered live output for attachments that have not activated yet so stalled callers cannot leak memory.
+const PENDING_LIMIT = BUFFER_LIMIT * 4
+const COMPACT_HEAD_THRESHOLD = 1024
 // Exited sessions stay observable (status, exit code, retained output) until removed explicitly.
 // Cap retention so abandoned terminals do not accumulate unbounded buffers.
 const EXITED_LIMIT = 25
@@ -23,17 +26,63 @@ type Subscriber = {
   active: boolean
   detached: boolean
   pending: string[]
+  pendingLength: number
   end?: { exitCode?: number }
 }
 
 type Active = {
   info: Info
   process: Proc
-  // Retained output ending at cursor.
-  buffer: string
+  // Retained output ending at cursor, stored as an amortized O(1) chunk deque.
+  chunks: string[]
+  head: number
+  length: number
   cursor: number
   subscribers: Map<object, Subscriber>
   listeners: Disp[]
+}
+
+function appendChunk(session: Active, chunk: string) {
+  if (chunk.length === 0) return
+  if (chunk.length >= BUFFER_LIMIT) {
+    session.chunks = [chunk.slice(chunk.length - BUFFER_LIMIT)]
+    session.head = 0
+    session.length = BUFFER_LIMIT
+    return
+  }
+  session.chunks.push(chunk)
+  session.length += chunk.length
+  while (
+    session.head < session.chunks.length &&
+    session.length - session.chunks[session.head].length >= BUFFER_LIMIT
+  ) {
+    session.length -= session.chunks[session.head].length
+    session.chunks[session.head] = ""
+    session.head += 1
+  }
+  if (session.head > COMPACT_HEAD_THRESHOLD && session.head * 2 >= session.chunks.length) {
+    session.chunks = session.chunks.slice(session.head)
+    session.head = 0
+  }
+}
+
+function sliceBuffer(session: Active, from: number) {
+  const end = session.cursor
+  if (from >= end || session.length === 0) return ""
+  const bufferStart = end - session.length
+  const effectiveFrom = Math.max(from, end - BUFFER_LIMIT, bufferStart)
+  let skip = effectiveFrom - bufferStart
+  const parts: string[] = []
+  for (let i = session.head; i < session.chunks.length; i++) {
+    const chunk = session.chunks[i]
+    if (skip >= chunk.length) {
+      skip -= chunk.length
+      continue
+    }
+    parts.push(skip > 0 ? chunk.slice(skip) : chunk)
+    skip = 0
+  }
+  return parts.length === 1 ? parts[0] : parts.join("")
 }
 
 export const ID = Pty.ID
@@ -126,6 +175,9 @@ const layer = Layer.effect(
     function teardown(session: Active) {
       for (const listener of session.listeners) listener.dispose()
       session.listeners.length = 0
+      session.chunks = []
+      session.head = 0
+      session.length = 0
       if (session.info.status === "running") {
         try {
           session.process.kill()
@@ -207,7 +259,9 @@ const layer = Layer.effect(
       const session: Active = {
         info,
         process: proc,
-        buffer: "",
+        chunks: [],
+        head: 0,
+        length: 0,
         cursor: 0,
         subscribers: new Map(),
         listeners: [],
@@ -216,25 +270,36 @@ const layer = Layer.effect(
       session.listeners.push(
         proc.onData((chunk) => {
           session.cursor += chunk.length
-          for (const [token, subscriber] of session.subscribers.entries()) {
-            if (!subscriber.active) {
-              subscriber.pending.push(chunk)
-              continue
-            }
-            try {
-              subscriber.onData(chunk)
-            } catch {
-              session.subscribers.delete(token)
+          if (session.subscribers.size > 0) {
+            for (const [token, subscriber] of session.subscribers.entries()) {
+              if (!subscriber.active) {
+                if (subscriber.pendingLength + chunk.length > PENDING_LIMIT) {
+                  subscriber.pending.length = 0
+                  subscriber.pendingLength = 0
+                  subscriber.end = {}
+                  session.subscribers.delete(token)
+                  continue
+                }
+                subscriber.pending.push(chunk)
+                subscriber.pendingLength += chunk.length
+                continue
+              }
+              try {
+                subscriber.onData(chunk)
+              } catch {
+                session.subscribers.delete(token)
+              }
             }
           }
-          session.buffer += chunk
-          if (session.buffer.length <= BUFFER_LIMIT) return
-          session.buffer = session.buffer.slice(session.buffer.length - BUFFER_LIMIT)
+          appendChunk(session, chunk)
         }),
         proc.onExit(({ exitCode }) => {
           if (session.info.status === "exited") return
           session.info.status = "exited"
           session.info.exitCode = exitCode
+          session.chunks = []
+          session.head = 0
+          session.length = 0
           notifyEnd(session, { exitCode })
           exitOrder.push(id)
           runFork(
@@ -278,6 +343,7 @@ const layer = Layer.effect(
         active: false,
         detached: false,
         pending: [],
+        pendingLength: 0,
       }
       session.subscribers.set(token, subscriber)
       const end = session.cursor
@@ -288,7 +354,7 @@ const layer = Layer.effect(
             ? Math.max(0, input.cursor)
             : 0
       return {
-        replay: session.buffer.slice(Math.max(0, from - (end - session.buffer.length))),
+        replay: sliceBuffer(session, from),
         cursor: end,
         write: (data: string) => {
           if (session.info.status === "running") session.process.write(data)
@@ -299,6 +365,7 @@ const layer = Layer.effect(
           try {
             for (const chunk of subscriber.pending) subscriber.onData(chunk)
             subscriber.pending.length = 0
+            subscriber.pendingLength = 0
             if (subscriber.end) subscriber.onEnd(subscriber.end)
           } catch {
             session.subscribers.delete(token)
@@ -307,6 +374,7 @@ const layer = Layer.effect(
         detach: () => {
           subscriber.detached = true
           subscriber.pending.length = 0
+          subscriber.pendingLength = 0
           subscriber.end = undefined
           session.subscribers.delete(token)
         },
