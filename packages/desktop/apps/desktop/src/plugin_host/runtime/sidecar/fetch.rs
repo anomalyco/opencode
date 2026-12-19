@@ -10,16 +10,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
 use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
+use opencode_plugin_runtime::sources::Found;
 use opencode_plugin_spec::Manifest;
 use rune_psychoscript::LogLevel;
 
-use super::super::sources;
-use crate::plugin_host::{Origin, Tier, console, tasks};
+use super::super::sources_host::PluginSourcesEnv;
+use crate::plugin_host::{Origin, Tier, tasks};
 
 #[derive(Clone)]
 pub(super) struct FetchedPackage {
     pub(super) entry: SidecarGuiEntry,
-    pub(super) found: sources::Found,
+    pub(super) found: Found,
 }
 
 pub(super) enum FetchOutcome {
@@ -54,8 +55,8 @@ pub(super) struct PackageSnapshot {
 }
 
 impl PackageSnapshot {
-    pub(super) fn into_found(&self) -> sources::Found {
-        sources::Found {
+    pub(super) fn into_found(&self) -> Found {
+        Found {
             manifest: self.manifest.clone(),
             origin: self.origin.clone(),
             tier: Tier::Package,
@@ -107,7 +108,7 @@ pub(super) fn has_pending_outcomes() -> bool {
     PENDING_FLAG.load(Ordering::Acquire)
 }
 
-fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>) {
+fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>, wake_all_windows: fn()) {
     {
         let mut q = outcomes_queue().lock().unwrap_or_else(|e| e.into_inner());
         q.push(outcome);
@@ -116,7 +117,7 @@ fn push_outcome(outcome: FetchOutcome, waker: Option<&rune::Waker>) {
     if let Some(w) = waker {
         w();
     }
-    crate::windows::wake_all_windows();
+    wake_all_windows();
 }
 
 pub(super) fn take_outcomes() -> Vec<FetchOutcome> {
@@ -132,8 +133,8 @@ pub(super) fn take_outcomes() -> Vec<FetchOutcome> {
 /// Resolves a required absolute user home directory for global-only sidecar discovery.
 /// Returns `None` if unavailable so discovery never falls back to an unscoped `dir: None`
 /// request that could leak an adopted daemon's working-directory `.opencode/opencode.json`.
-pub(super) fn require_home_dir() -> Option<String> {
-    let home = crate::dirs::home();
+pub(super) fn require_home_dir(env: PluginSourcesEnv) -> Option<String> {
+    let home = (env.home_dir)();
     let trimmed = home.trim();
     if trimmed.is_empty() || !Path::new(trimmed).is_absolute() {
         return None;
@@ -148,10 +149,11 @@ pub(super) fn spawn_fetch(
     attempt: u64,
     sidecar_gen: u64,
     waker: Option<rune::Waker>,
+    wake_all_windows: fn(),
 ) {
     tasks::run_async(async move {
         let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, attempt, sidecar_gen).await;
-        push_outcome(outcome, waker.as_ref());
+        push_outcome(outcome, waker.as_ref(), wake_all_windows);
     });
 }
 
@@ -309,7 +311,7 @@ fn read_package_folder(
     provenance: &str,
     dir: &Path,
     options: &serde_json::Value,
-) -> sources::Found {
+) -> Found {
     if let Some(mut found) = opencode_plugin_runtime::sources::read(Tier::Package, dir) {
         if found.error.is_none() && found.tier.needs_trust() {
             found.hash = Some(found.origin.content_hash());
@@ -318,7 +320,7 @@ fn read_package_folder(
         found.provenance = Some(provenance.to_owned());
         return found;
     }
-    sources::Found {
+    Found {
         manifest: opencode_plugin_runtime::sources::placeholder_manifest(
             &sanitize_id(server_id),
             server_id,
@@ -358,6 +360,7 @@ fn alloc_refusal_id(
     server_id: &str,
     claimed_real: &BTreeMap<String, String>,
     reserved_refusals: &mut BTreeSet<String>,
+    is_builtin_id: fn(&str) -> bool,
 ) -> String {
     let prefix = "pkg-conflict-";
     let slug = sanitize_id(server_id);
@@ -377,7 +380,7 @@ fn alloc_refusal_id(
         !real.contains_key(cand)
             && !refused.contains(cand)
             && cand != "opencode"
-            && !sources::builtin_ids().any(|b| b == cand)
+            && !is_builtin_id(cand)
     };
     if is_free(&base, claimed_real, reserved_refusals) {
         reserved_refusals.insert(base.clone());
@@ -411,6 +414,7 @@ fn alloc_refusal_id(
 pub(super) fn resolve_packages(
     fetched: &BTreeMap<String, FetchedPackage>,
     log_conflicts: bool,
+    env: PluginSourcesEnv,
 ) -> BTreeMap<String, PackageSnapshot> {
     // Pass 1: reserve every valid, non-builtin real manifest ID across the entire set.
     let mut claimed_real: BTreeMap<String, String> = BTreeMap::new();
@@ -419,7 +423,7 @@ pub(super) fn resolve_packages(
             continue;
         }
         let raw_id = pkg.found.manifest.id.as_str();
-        if raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id) {
+        if raw_id == "opencode" || (env.is_builtin_id)(raw_id) {
             continue;
         }
         claimed_real
@@ -435,21 +439,31 @@ pub(super) fn resolve_packages(
         let found = &pkg.found;
         let entry = &pkg.entry;
         let raw_id = found.manifest.id.as_str();
-        let is_builtin = raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id);
+        let is_builtin = raw_id == "opencode" || (env.is_builtin_id)(raw_id);
 
         let (plugin_id, manifest, error, hash) = if let Some(ref read_err) = found.error {
-            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let cid = alloc_refusal_id(
+                server_id,
+                &claimed_real,
+                &mut reserved_refusals,
+                env.is_builtin_id,
+            );
             let mut m = found.manifest.clone();
             m.id = cid.clone();
             (cid, m, Some(read_err.clone()), None)
         } else if is_builtin {
-            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let cid = alloc_refusal_id(
+                server_id,
+                &claimed_real,
+                &mut reserved_refusals,
+                env.is_builtin_id,
+            );
             let msg = format!(
                 "Package {} declared id {:?}, which conflicts with a built-in plugin",
                 entry.provenance, raw_id
             );
             if log_conflicts {
-                console::push(&cid, LogLevel::Error, &msg);
+                (env.console_push)(&cid, LogLevel::Error, &msg);
             }
             let mut m = found.manifest.clone();
             m.id = cid.clone();
@@ -458,13 +472,18 @@ pub(super) fn resolve_packages(
             .get(raw_id)
             .filter(|owner| owner.as_str() != server_id.as_str())
         {
-            let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
+            let cid = alloc_refusal_id(
+                server_id,
+                &claimed_real,
+                &mut reserved_refusals,
+                env.is_builtin_id,
+            );
             let msg = format!(
                 "Package {} declared duplicate id {:?} (already claimed by {owner})",
                 entry.provenance, raw_id
             );
             if log_conflicts {
-                console::push(&cid, LogLevel::Error, &msg);
+                (env.console_push)(&cid, LogLevel::Error, &msg);
             }
             let mut m = found.manifest.clone();
             m.id = cid.clone();
