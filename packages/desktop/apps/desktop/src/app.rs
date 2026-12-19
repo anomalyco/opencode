@@ -690,10 +690,22 @@ impl App {
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
-        // Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
-        // arrives, while never treating an idle server session's uncompleted assistant turn as busy.
+        self.prompt_in_flight(id)
+    }
+
+    /// Keep optimistic busy for a freshly submitted prompt before `session.execution.started`
+    /// arrives, while never treating an idle server session's uncompleted assistant turn as busy.
+    fn prompt_in_flight(&self, id: &str) -> bool {
         matches!(self.last_settled_for(id), Some(Message::User { id, .. })
             if matches!(self.unsent.state(id), Some(send_failed::State::Sending | send_failed::State::Accepted)))
+    }
+
+    /// Whether `id` is about to run though the server hasn't said so yet: a new session still
+    /// being created, or a prompt sent that hasn't started. Lists count it as running from Send
+    /// instead of showing it idle until `session.execution.started` lands.
+    pub(crate) fn run_expected(&self, id: &str) -> bool {
+        if self.stops.pending(id) { return false; }
+        self.queue.starts.has_rollback(id) || (!self.stops.confirmed(id) && self.prompt_in_flight(id))
     }
 
     /// Whether `id` or any descendant sub-agent is busy (running, waiting on inbox/compaction
