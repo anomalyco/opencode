@@ -1,11 +1,11 @@
 //! A session's first screen in a compact binary form: the messages the timeline draws when the
 //! session opens, as the app parsed them, with what its user messages keep beside them (files,
-//! path cards, comments, mentions, when each was sent). The app's database keeps one per open
+//! path cards, comments, mentions, when each was sent, the selected agent). The app's database keeps one per open
 //! session and hands the shown one to the first frame, so a restored session paints its
 //! messages before any server answers, with no `serde_json::Value` trees built on boot.
 //!
 //! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
-//! compatible versions decode cleanly while writes emit [`VERSION`] (`[8, count, codec, payload]`,
+//! compatible versions decode cleanly while writes emit [`VERSION`] (`[9, count, codec, payload]`,
 //! `codec`: `0` raw, `1` `zstd --fast=1` native, `2` raw deflate `wasm32`); unknown versions decode as
 //! none, and the session waits for the server as it would without a preview.
 
@@ -18,12 +18,12 @@ use extras::{read_user_extras, skip_extras, user_extras};
 mod search;
 pub use search::for_each_search_body;
 
-/// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`, `8` catalog mentions).
+/// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`, `8` catalog mentions, `9` agent).
 pub const MIN_VERSION: u8 = 2;
 /// First layout version that writes the 1-byte compression codec tag after `count`.
 const FIRST_CODEC_VERSION: u8 = 7;
 /// Current layout version written by [`encode`].
-pub const VERSION: u8 = 8;
+pub const VERSION: u8 = 9;
 const HEADER_FIXED: usize = 2; // version byte + codec byte (excludes count varint)
 const CODEC_RAW: u8 = 0;
 #[cfg(not(target_arch = "wasm32"))]
@@ -609,7 +609,7 @@ fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
                 Extras::Restore => ProseText::settled(raw),
                 Extras::Skip => ProseText::live(raw.to_owned()),
             };
-            match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
+            match extras { Extras::Restore => read_user_extras(r, &id, version)?, Extras::Skip => skip_extras(r, version)? }
             Message::User { id, text }
         }
         1 => Message::Assistant(read_assistant_core(r, Some(version), matches!(extras, Extras::Restore))?),

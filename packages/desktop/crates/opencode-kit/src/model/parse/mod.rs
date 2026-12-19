@@ -129,6 +129,9 @@ pub fn parse_message(m: &Value) -> Option<Message> {
         "user" => {
             inbox::forget_inbox_payload(&id);
             super::attachment::record_user_files(&id, &m["files"]);
+            if let Some(agent) = m["metadata"]["agent"].as_str().filter(|a| !a.is_empty()) {
+                super::set_user_agent(&id, agent);
+            }
             let text = s(&m["text"]);
             // The mentions' offsets count from the user's own words (`request.ts`), which quotes
             // lead since opencode#66247.

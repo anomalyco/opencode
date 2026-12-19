@@ -36,18 +36,22 @@ pub(super) fn user_extras(w: &mut W, id: &str) {
         w.push(tag);
     }
     w.oi(super::super::user_created(id));
+    w.s(super::super::user_agent(id).as_deref().unwrap_or(""));
 }
 
-pub(super) fn skip_extras(r: &mut R<'_>) -> Option<()> {
+pub(super) fn skip_extras(r: &mut R<'_>, version: u8) -> Option<()> {
     for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; if r.b()? { r.raw()?; } }
     for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; }
     r.raw()?;
     for _ in 0..r.n()? { r.n()?; r.n()?; if r.u8()? == 6 { r.raw()?; } }
     r.oi()?;
+    if version >= 9 {
+        r.raw()?;
+    }
     Some(())
 }
 
-pub(super) fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
+pub(super) fn read_user_extras(r: &mut R<'_>, id: &str, version: u8) -> Option<()> {
     let files = read_files(r)?;
     if !files.is_empty() {
         super::super::attachment::restore_user_files(id, files);
@@ -82,6 +86,12 @@ pub(super) fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
     }
     if let Some(at) = r.oi()? {
         super::super::restore_user_created(id, at);
+    }
+    if version >= 9 {
+        let agent = r.s()?;
+        if !agent.is_empty() {
+            super::super::set_user_agent(id, &agent);
+        }
     }
     Some(())
 }
