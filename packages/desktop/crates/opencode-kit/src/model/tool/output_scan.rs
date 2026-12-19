@@ -97,8 +97,39 @@ fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {
         .is_some_and(|r| r.starts_with(" is still running;"))
 }
 
+/// Counts `b'\n'` bytes in one branchless SIMD-friendly pass, returning `None` if any `b'\r'`
+/// appears so the caller can collapse `\r\n` pairs.
+fn count_lf_if_no_cr(bytes: &[u8]) -> Option<usize> {
+    let mut total = 0usize;
+    let (chunks, tail) = bytes.as_chunks::<16>();
+    for group in chunks.chunks(255) {
+        let mut lf = [0u8; 16];
+        let mut cr = [0u8; 16];
+        for lane in group {
+            for ((a, c), &b) in lf.iter_mut().zip(&mut cr).zip(lane) {
+                *a += u8::from(b == b'\n');
+                *c |= u8::from(b == b'\r');
+            }
+        }
+        if cr.iter().any(|&c| c != 0) {
+            return None;
+        }
+        total += lf.iter().map(|&c| usize::from(c)).sum::<usize>();
+    }
+    for &b in tail {
+        if b == b'\r' {
+            return None;
+        }
+        total += usize::from(b == b'\n');
+    }
+    Some(total)
+}
+
 fn count_clean_lines(s: &str) -> u32 {
     let bytes = s.as_bytes();
+    if let Some(breaks) = count_lf_if_no_cr(bytes) {
+        return breaks.saturating_add(1).min(u32::MAX as usize) as u32;
+    }
     let mut breaks = 0usize;
     let mut i = 0;
     while let Some(off) = memchr::memchr2(b'\n', b'\r', &bytes[i..]) {
