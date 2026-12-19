@@ -1,0 +1,94 @@
+---
+title: "OpenClaw"
+description: "Χρησιμοποιήστε μοντέλα Console και Go από το OpenClaw."
+---
+
+Το [OpenClaw](https://openclaw.ai) περιλαμβάνει παρόχους OpenCode για pay-as-you-go και Go. Επιλέγει το σωστό API για κάθε
+επί πληρωμή ή Go μοντέλο και στέλνει ένα session ID με κάθε αίτημα Go. Τα δωρεάν μοντέλα συνομιλίας απαιτούν το OpenCode και επιστρέφουν HTTP
+`403` από το OpenClaw.
+
+<Callout>
+  Το [Console CLI](/console/harnesses#console-cli) ρυθμίζει το OpenClaw με μία εντολή, συμπεριλαμβανομένων των πολιτικών,
+  των MCP servers, των skills και των οδηγιών του χώρου εργασίας. Εκτελέστε `npx @opencode/console setup openclaw` και έπειτα `openclaw gateway
+  restart`. Τα παρακάτω βήματα το ρυθμίζουν χειροκίνητα.
+</Callout>
+
+| Πάροχος       | Πρόγραμμα     | Πρόθεμα μοντέλου  |
+| ------------- | ------------- | ----------------- |
+| `opencode`    | Pay-as-you-go | `opencode/...`    |
+| `opencode-go` | Go            | `opencode-go/...` |
+
+Ο πάροχος Go περιλαμβάνεται στο OpenClaw. Ο πάροχος pay-as-you-go είναι plugin· εγκαταστήστε το αν το `openclaw models list`
+δεν το εμφανίζει.
+
+```bash
+openclaw plugins install @openclaw/opencode-provider
+```
+
+## Σύνδεση
+
+Συνδεθείτε από το πρόγραμμα περιήγησης αντί να επικολλήσετε ένα κλειδί. Απαιτεί OpenClaw 2026.11.7 ή νεότερο.
+
+```bash
+openclaw models auth login --provider opencode-go --method oauth
+```
+
+Ανοίξτε τον σύνδεσμο που εκτυπώνει το OpenClaw, επιβεβαιώστε τον κωδικό στην Console και επιλέξτε έναν χώρο εργασίας με συνδρομή [Go](/console/go).
+Το OpenClaw διατηρεί και ανανεώνει τη σύνδεση μόνο του.
+
+Κάθε πάροχος συνδέεται ξεχωριστά. Συνδεθείτε και στο `opencode` για μοντέλα pay-as-you-go.
+
+```bash
+openclaw models auth login --provider opencode --method oauth
+```
+
+Μπορείτε επίσης να επιλέξετε **OpenCode Go (browser sign-in)** κατά τη διάρκεια του `openclaw onboard`, με `/login` στη συνομιλία ή από το
+**Settings › Models › Add account**.
+
+## Χρήση κλειδιού API
+
+Και οι δύο πάροχοι διαβάζουν το ίδιο κλειδί από το `OPENCODE_API_KEY`. Δημιουργήστε ένα [προσωπικό κλειδί API](/console/harnesses#get-an-api-key)
+και περάστε το στο onboarding.
+
+```bash
+openclaw onboard --opencode-go-api-key "$OPENCODE_API_KEY"
+```
+
+Ή ορίστε το στο `~/.openclaw/openclaw.json`.
+
+```json5 title="~/.openclaw/openclaw.json"
+{
+  env: { vars: { OPENCODE_API_KEY: "oc_sk_..." } },
+  agents: { defaults: { model: { primary: "opencode-go/kimi-k3" } } },
+}
+```
+
+Ένα κλειδί από έναν χώρο εργασίας χωρίς Go εξακολουθεί να εμφανίζει τα μοντέλα του Go, αλλά τα αιτήματα προς αυτά αποτυγχάνουν μέχρι ο χώρος εργασίας να εγγραφεί σε συνδρομή.
+
+## Μοντέλα
+
+Επιλέξτε ένα μοντέλο ως `<provider>/<model-id>`, χρησιμοποιώντας IDs από τον πίνακα [Console](/console/models#endpoints) ή
+[Go](/console/go#endpoints). Το OpenClaw διαβάζει τη λίστα μοντέλων από την Console, ώστε τα νέα μοντέλα να εμφανίζονται χωρίς ενημέρωση.
+
+```bash
+openclaw models list --provider opencode-go
+```
+
+Ορίστε το προεπιλεγμένο μοντέλο για τους agents σας.
+
+```bash
+openclaw config set agents.defaults.model.primary "opencode-go/kimi-k3"
+```
+
+## Console MCP
+
+Προσθέστε τον server [Console MCP](/console/harnesses#console-mcp) με OAuth. Η εντολή `openclaw mcp login` εκτελείται μόνο όσο το
+Gateway είναι σταματημένο, οπότε σταματήστε το πρώτα και ξεκινήστε το ξανά στη συνέχεια. Μπορείτε επίσης να συνδεθείτε από το **Settings › MCP** όσο
+τρέχει το Gateway.
+
+```bash
+openclaw mcp set opencode-console '{"url":"https://opencode.ai/console/mcp","transport":"streamable-http","auth":"oauth"}'
+openclaw gateway stop
+openclaw mcp login opencode-console
+openclaw gateway start
+```

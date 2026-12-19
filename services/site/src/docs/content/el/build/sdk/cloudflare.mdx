@@ -1,0 +1,96 @@
+---
+title: "Cloudflare"
+description: "Εκτελέστε το OpenCode μέσα σε ένα Cloudflare Durable Object με το @opencode/sdk/workerd, υποστηριζόμενο από τον χώρο αποθήκευσης SQLite του αντικειμένου."
+---
+
+Χρησιμοποιήστε το `@opencode/sdk/workerd` μέσα σε ένα Cloudflare Durable Object. Αυτό το προφίλ χρησιμοποιεί τον χώρο αποθήκευσης SQLite του αντικειμένου, διατηρεί μόνιμα συμβάντα για ανάκτηση μετά από eviction και αντικαθιστά τις μη διαθέσιμες υπηρεσίες τοπικού συστήματος αρχείων και διεργασιών.
+
+```sh
+bun add @opencode/sdk
+```
+
+Διατηρήστε έναν host για όλη τη διάρκεια ζωής του στιγμιότυπου Durable Object αντί να δημιουργείτε έναν για κάθε αίτημα.
+
+```ts
+import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
+import myPlugin from "./my-plugin"
+
+export class OpenCodeDO {
+  private readonly opencode: Promise<OpenCodeWorkerd.Interface>
+
+  constructor(state: DurableObjectState) {
+    this.opencode = state.blockConcurrencyWhile(() =>
+      OpenCodeWorkerd.create({
+        storage: state.storage,
+        config: { default_agent: "build" },
+        plugins: [myPlugin],
+      }),
+    )
+  }
+
+  async fetch() {
+    const opencode = await this.opencode
+    return Response.json(await opencode.server.info())
+  }
+}
+```
+
+Η `blockConcurrencyWhile` κρατά κάθε συμβάν Durable Object εκτός μέχρι να είναι έτοιμος ο host και επαναφέρει το αντικείμενο εάν αποτύχει η αρχικοποίηση. Η διατηρούμενη Promise δίνει στους handlers αιτημάτων άμεση πρόσβαση στον ίδιο host μετά την εκκίνηση.
+
+```ts
+constructor(state: DurableObjectState) {
+  this.opencode = state.blockConcurrencyWhile(() =>
+    OpenCodeWorkerd.create({ storage: state.storage }),
+  )
+}
+```
+
+Το Wrangler επιλέγει τις ασφαλείς για Workerd υλοποιήσεις του OpenCode μέσω της συνθήκης πακέτου `workerd`. Η Cloudflare ενδέχεται να εκκενώσει (evict) ένα Durable Object χωρίς να εκτελέσει εκκαθάριση, οπότε η ορθότητα δεν εξαρτάται από την κλήση της `close()`.
+
+```jsonc title="wrangler.jsonc"
+{
+  "compatibility_flags": ["nodejs_compat"]
+}
+```
+
+## Δρομολόγηση εξερχόμενων αιτημάτων
+
+Περάστε το `fetch` για να δρομολογήσετε τα εξερχόμενα αιτήματα HTTP του OpenCode (ρύθμιση OpenCode Console, αιτήματα μοντέλων, ανάκτηση και αναζήτηση ιστού, ρύθμιση well-known και απομακρυσμένους MCP servers) μέσω ενός προσαρμοσμένου handler όπως ένα Service Binding. Ο κώδικας agent στο Code Mode συνεχίζει να χρησιμοποιεί το `globalThis.fetch`.
+
+```ts
+OpenCodeWorkerd.create({
+  storage: state.storage,
+  fetch: (input, init) => {
+    const request = new Request(input, init)
+    return new URL(request.url).hostname === "console.example.com" ? env.CONSOLE.fetch(request) : fetch(request)
+  },
+})
+```
+
+## Προσαρμογή
+
+Προσαρμόστε το στιγμιότυπο του OpenCode καταχωρίζοντας plugins που περιλαμβάνονται στο πακέτο του Worker σας. Περάστε plugins στο `OpenCodeWorkerd.create()` για να προσαρμόσετε agents, μοντέλα, εργαλεία και άλλη συμπεριφορά:
+
+```ts
+import { Plugin } from "@opencode/plugin"
+import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
+
+const plugin = Plugin.define({
+  id: "customize-agent",
+  async setup(ctx) {
+    await ctx.agent.transform((agents) => {
+      agents.update("build", (agent) => {
+        agent.description = "Builds features and fixes bugs for our team"
+      })
+    })
+  },
+})
+
+await OpenCodeWorkerd.create({
+  storage: state.storage,
+  config: { default_agent: "build" },
+  plugins: [plugin],
+})
+```
+
+Δείτε την [πλήρη τεκμηρίωση plugins](/build/plugins/server) για plugin hooks, transforms, εργαλεία και το πλήρες plugin context.

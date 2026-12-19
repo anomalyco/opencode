@@ -17,6 +17,7 @@ export const LOCALES = [
   "br",
   "th",
   "tr",
+  "el",
 ] as const
 
 export type Locale = (typeof LOCALES)[number]
@@ -43,6 +44,7 @@ const LABEL = {
   br: "Português (Brasil)",
   th: "ไทย",
   tr: "Türkçe",
+  el: "Ελληνικά",
 } satisfies Record<Locale, string>
 
 const TAG = {
@@ -64,6 +66,7 @@ const TAG = {
   br: "pt-BR",
   th: "th",
   tr: "tr",
+  el: "el",
 } satisfies Record<Locale, string>
 
 export function fix(pathname: string) {
@@ -126,6 +129,7 @@ function match(input: string): Locale | null {
   if (value.startsWith("ar")) return "ar"
   if (value.startsWith("tr")) return "tr"
   if (value.startsWith("th")) return "th"
+  if (value.startsWith("el")) return "el"
   if (value.startsWith("pt")) return "br"
   if (value.startsWith("no") || value.startsWith("nb") || value.startsWith("nn")) return "no"
   if (value.startsWith("en")) return "en"

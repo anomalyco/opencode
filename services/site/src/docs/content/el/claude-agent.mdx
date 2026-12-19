@@ -1,0 +1,179 @@
+---
+title: "Claude Agent"
+description: "Χρησιμοποιήστε ένα πλάνο Claude ή σύνδεση Claude Code στο OpenCode μέσω του Claude Agent, το οποίο εκτελεί το Claude Code στον υπολογιστή σας."
+noindex: true
+---
+
+Χρησιμοποιήστε το πλάνο Claude ή μια άλλη σύνδεση Claude Code. Το Claude Agent εκτελεί το Claude Code στον υπολογιστή σας, οπότε εγκαταστήστε το Claude Code
+2.1.248 ή νεότερο και συνδεθείτε πρώτα.
+
+```bash
+claude auth login
+```
+
+Στη συνέχεια συνδέστε το **Claude Agent** και επιλέξτε ένα μοντέλο. Η λίστα μοντέλων προέρχεται από το Claude Code. Τα επίπεδα προσπάθειας είναι παραλλαγές, όπως
+`claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Μπορείτε επίσης να συνδεθείτε από το CLI με `auth login claude-agent`.
+
+Το OpenCode βρίσκει το `claude` στο `PATH` σας. Για να χρησιμοποιήσετε άλλο αντίγραφο, ορίστε `OPENCODE_CLAUDE_PATH` στον διακομιστή.
+
+```bash
+opencode service set env OPENCODE_CLAUDE_PATH /opt/claude/bin/claude
+```
+
+## Πώς λειτουργεί
+
+Το Claude Code καλεί το μοντέλο και το OpenCode κάνει όλα τα υπόλοιπα.
+
+- Το Claude λαμβάνει το system prompt του Claude Code, συν το prompt του agent σας, τα αρχεία `AGENTS.md`, τα skills και τις οδηγίες MCP.
+- Το Claude χρησιμοποιεί τα εργαλεία και τα δικαιώματα του OpenCode αντί για τα ενσωματωμένα εργαλεία του Claude Code.
+- Οι ρυθμίσεις σας του Claude Code, τα αρχεία `CLAUDE.md`, τα hooks, οι διακομιστές MCP, τα skills και η μνήμη δεν φορτώνονται.
+- Το OpenCode εκτελεί τη συμπύκνωση και τους subagents.
+- Μπορείτε να αλλάζετε μεταξύ του Claude Agent και άλλων μοντέλων στην ίδια συνεδρία.
+
+## Κόστος
+
+Το κόστος εξαρτάται από τον τρόπο σύνδεσης του Claude Code.
+
+| Σύνδεση | Εμφανιζόμενο κόστος |
+| --- | --- |
+| Συνδρομή Claude | Κανένα, καλύπτεται από το πλάνο σας |
+| Κλειδί API Anthropic, ή Claude Platform σε AWS ή Google Cloud | Τιμές Anthropic |
+| Amazon Bedrock | Τιμές Bedrock, ή τιμές Anthropic στο Bedrock Mantle |
+| Google Vertex | Τιμές Vertex |
+| Microsoft Foundry | Τιμές Azure |
+| Προσαρμοσμένο βασικό URL | Κανένα |
+
+## Διαμόρφωση
+
+Οι ρυθμίσεις σύνδεσης στον πάροχο `claude-agent` μεταβιβάζονται στο Claude Code. Παρακάμπτουν τις ίδιες μεταβλητές που έχουν οριστεί στο
+shell σας.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "claude-agent": {
+      "settings": {
+        "baseURL": "https://llm-proxy.example.com/anthropic",
+      },
+      "headers": {
+        "X-Gateway-Tenant": "engineering",
+      },
+    },
+  },
+}
+```
+
+| Ρύθμιση | Μεταβλητή Claude Code |
+| --- | --- |
+| `settings.baseURL` | `ANTHROPIC_BASE_URL` |
+| `settings.apiKey` | `ANTHROPIC_API_KEY` |
+| `settings.authToken` | `ANTHROPIC_AUTH_TOKEN` |
+| `settings.headerTimeout` | `API_TIMEOUT_MS` |
+| `settings.chunkTimeout` | `CLAUDE_STREAM_IDLE_TIMEOUT_MS` |
+| `settings.configDir` | `CLAUDE_CONFIG_DIR` |
+| `headers` | `ANTHROPIC_CUSTOM_HEADERS` |
+| `body` | `CLAUDE_CODE_EXTRA_BODY` |
+
+Ορίστε τις σε ένα μοντέλο για να παρακάμψετε τις τιμές του παρόχου για το συγκεκριμένο μοντέλο.
+
+## Χρήση δεύτερου λογαριασμού Claude
+
+Συνδεθείτε στον δεύτερο λογαριασμό στον δικό του φάκελο. Η συνήθης σύνδεσή σας παραμένει αμετάβλητη.
+
+```bash
+CLAUDE_CONFIG_DIR="$HOME/.claude-2" claude auth login
+```
+
+Στο PowerShell:
+
+```powershell
+$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login
+```
+
+Στη συνέχεια προσθέστε μοντέλα που χρησιμοποιούν αυτόν τον φάκελο:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "claude-agent": {
+      "models": {
+        "sonnet-2": {
+          "modelID": "sonnet",
+          "name": "Sonnet (Claude 2)",
+          "settings": { "configDir": "~/.claude-2" },
+        },
+      },
+    },
+  },
+}
+```
+
+Για να χρησιμοποιήσετε έναν λογαριασμό για κάθε μοντέλο σε ένα έργο, ορίστε `settings.configDir` στον πάροχο στη ρύθμιση αυτού του έργου.
+
+## Εναλλαγή μεταξύ λογαριασμών
+
+Αν έχετε πολλούς εναλλάξιμους λογαριασμούς, το OpenCode μπορεί να μεταβεί στον επόμενο όταν ένας λογαριασμός φτάσει το όριο χρήσης του.
+Συνδεθείτε σε κάθε επιπλέον λογαριασμό στον δικό του φάκελο. Η υπάρχουσα σύνδεσή σας στο `~/.claude` μπορεί να παραμείνει ως έχει:
+
+```bash
+CLAUDE_CONFIG_DIR="$HOME/.claude-1" claude auth login
+```
+
+Στη συνέχεια καταχωρίστε τους φακέλους:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "claude-agent": {
+      "settings": { "configDir": ["~/.claude", "~/.claude-1"] },
+    },
+  },
+}
+```
+
+Μια συνομιλία παραμένει στον λογαριασμό που απάντησε τελευταία, και οι νέες συνομιλίες ξεκινούν στον λογαριασμό που λειτούργησε τελευταίος. Η εναλλαγή ισχύει
+μόνο για συνδέσεις συνδρομής Claude, όχι για `apiKey` ή `authToken`.
+
+## Αναζήτηση ιστού
+
+Το Claude Agent μπορεί επίσης να εξυπηρετεί την αναζήτηση ιστού του OpenCode με το WebSearch του Claude Code, ώστε οι αναζητήσεις να προσμετρώνται στο πλάνο σας Claude
+αντί να χρειάζονται κλειδί API αναζήτησης. Κάθε μοντέλο μπορεί να τη χρησιμοποιήσει. Επιλέξτε την στο `opencode.jsonc`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "websearch": {
+    "provider": "claude-agent",
+  },
+}
+```
+
+Δείτε [Αναζήτηση ιστού](/websearch#claude-agent) για λεπτομέρειες.
+
+## Περιορισμοί
+
+- Το Claude Code πρέπει να είναι εγκατεστημένο στον ίδιο υπολογιστή με τον διακομιστή OpenCode. Το Claude Agent δεν είναι διαθέσιμο σε απομακρυσμένους
+  χώρους εργασίας.
+- Το system prompt του Claude Code αντικαθιστά το ενσωματωμένο prompt του OpenCode. Τα προσαρμοσμένα prompts των agents εξακολουθούν να ισχύουν.
+- Οι παράμετροι temperature, top-p, top-k, seed και stop sequences δεν υποστηρίζονται.
+- Τα plugin hooks `http.request` και `http.response` δεν εκτελούνται, επειδή το Claude Code κάνει τις κλήσεις API.
+- Λειτουργίες του Claude Code όπως `/usage`, `/loop`, auto mode και agent teams δεν είναι διαθέσιμες.
+
+## Σφάλματα
+
+| Σφάλμα ή σύμπτωμα | Έλεγχος |
+| --- | --- |
+| `Claude Code is not installed` | Εγκαταστήστε το Claude Code, ή ορίστε `OPENCODE_CLAUDE_PATH` στη διαδρομή του. |
+| `Claude Code is not logged in` | Εκτελέστε `claude auth login` και, στη συνέχεια, συνδέστε ξανά το Claude Agent. Με `configDir`, εκτελέστε την εντολή που εμφανίζει το σφάλμα για αυτόν τον φάκελο. |
+| `Claude Code ... is too old` | Εκτελέστε `claude update`. |

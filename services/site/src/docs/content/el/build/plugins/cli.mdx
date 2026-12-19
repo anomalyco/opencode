@@ -1,0 +1,680 @@
+---
+title: "Δημιουργία TUI plugins"
+description: "Δημιουργήστε το τμήμα TUI ενός plugin OpenCode για τη διεπαφή τερματικού χρησιμοποιώντας το @opencode/plugin/tui."
+---
+
+Τα TUI plugins επεκτείνουν τη διεπαφή τερματικού με εντολές, διαδρομές (routes), slots, renderers Markdown, ειδοποιήσεις και τοπική κατάσταση. Ένα
+TUI plugin είναι το τμήμα `./tui` ενός [πακέτου plugin](/build/plugins), συνήθως δίπλα σε ένα [τμήμα
+server](/build/plugins/server).
+
+```ts title="src/tui.tsx"
+import { Plugin } from "@opencode/plugin/tui"
+
+export default Plugin.define({
+  id: "acme.cli",
+  setup(context) {
+    context.ui.toast.show({ message: "TUI plugin loaded", variant: "success" })
+  },
+})
+```
+
+Εισαγάγετε απευθείας το `@opencode/plugin/tui`. Το OpenCode επιλύει αυτή την εισαγωγή κατά τον χρόνο εκτέλεσης, επομένως τα τοπικά TUI plugins δεν χρειάζονται
+απόλυτη διαδρομή προς ένα checkout του OpenCode.
+
+## Context
+
+Η `setup` λαμβάνει τη ρύθμιση, τα μεταδεδομένα εφαρμογής, την τρέχουσα τοποθεσία, τον OpenCode client, τα αποθηκευμένα δεδομένα (cached data), τα theme tokens, τον
+OpenTUI renderer και τα UI APIs που τεκμηριώνονται παρακάτω.
+
+```ts
+setup(context) {
+  const compact = context.options.compact === true
+  const location = context.location ?? context.data.location.default()
+  const version = context.app.version
+  const channel = context.app.channel
+  const client = context.client
+  const renderer = context.renderer
+  const theme = context.theme
+}
+```
+
+Επιστρέψτε μια συνάρτηση καθαρισμού για τους πόρους που ανήκουν στο plugin.
+
+```ts
+setup(context) {
+  const stop = context.data.on("session.execution.succeeded", () => {})
+  return () => stop()
+}
+```
+
+## Client
+
+Το `context.client` είναι ο παραγόμενος OpenCode client και μπορεί να καλέσει τον συνδεδεμένο server, συμπεριλαμβανομένου ενός απομακρυσμένου server.
+
+```ts
+const response = await context.client.plugin.list({
+  location: context.location ?? context.data.location.default(),
+})
+const plugins = response.data
+```
+
+## Συμβάντα
+
+Χρησιμοποιήστε το `data.on` για ένα τυποποιημένο συμβάν ή το `data.listen` για κάθε συμβάν server· και τα δύο επιστρέφουν μια συνάρτηση κατάργησης εγγραφής.
+
+```ts
+const stopPermission = context.data.on("permission.asked", (event) => {
+  context.ui.toast.show({ message: `Permission ${event.data.id}` })
+})
+const stopAll = context.data.listen(({ details }) => console.log(details.type))
+
+return () => {
+  stopPermission()
+  stopAll()
+}
+```
+
+## Συνεδρίες
+
+Τα δεδομένα συνεδρίας εκθέτουν λίστα, αναζήτηση, ιεραρχία, κόστος, κατάσταση, συγχρονισμό και ακύρωση cache (invalidation).
+
+```ts
+const sessions = context.data.session.list()
+const session = context.data.session.get(sessionID)
+const rootID = context.data.session.root(sessionID)
+const familyIDs = context.data.session.family(sessionID)
+const cost = context.data.session.cost(sessionID)
+const status = context.data.session.status(sessionID)
+await context.data.session.sync(sessionID)
+context.data.session.invalidate(sessionID)
+```
+
+Τα εκκρεμή στοιχεία εισερχομένων και τα μηνύματα διαθέτουν APIs για λίστα, αναζήτηση, συγχρονισμό και ακύρωση cache.
+
+```ts
+await context.data.session.pending.sync(sessionID)
+const pending = context.data.session.pending.list(sessionID)
+context.data.session.pending.invalidate(sessionID)
+
+await context.data.session.message.sync(sessionID)
+const messages = context.data.session.message.list(sessionID)
+const message = context.data.session.message.get(sessionID, messageID)
+context.data.session.message.invalidate(sessionID)
+```
+
+Τα αιτήματα δικαιωμάτων μπορούν να αναγνωστούν και να ανανεωθούν για μια συνεδρία.
+
+```ts
+await context.data.session.permission.sync(sessionID)
+const requests = context.data.session.permission.list(sessionID) ?? []
+context.data.session.permission.invalidate(sessionID)
+```
+
+Οι φόρμες μπορούν να παρατεθούν, να ανανεωθούν, να απαντηθούν ή να ακυρωθούν σε μια τοποθεσία.
+
+```ts
+import type { SessionFormCancelInput, SessionFormReplyInput } from "@opencode/client"
+
+async function handleForm(reply: SessionFormReplyInput, cancel: SessionFormCancelInput) {
+  const location = context.location
+  await context.data.session.form.sync(sessionID, location)
+  const forms = context.data.session.form.list(sessionID, location) ?? []
+  await context.data.session.form.reply(reply, location)
+  await context.data.session.form.cancel(cancel, location)
+  context.data.session.form.invalidate(sessionID, location)
+}
+```
+
+## Έργα και shells
+
+Τα έργα και τα αποθηκευμένα δικαιώματα υποστηρίζουν λειτουργίες λίστας, αναζήτησης, συγχρονισμού και ακύρωσης cache.
+
+```ts
+await context.data.project.sync()
+const projects = context.data.project.list()
+const project = context.data.project.get(projectID)
+context.data.project.invalidate()
+
+await context.data.project.permission.sync(projectID)
+const saved = context.data.project.permission.list(projectID) ?? []
+context.data.project.permission.invalidate(projectID)
+```
+
+Τα δεδομένα shell υποστηρίζουν λειτουργίες λίστας, αναζήτησης, συγχρονισμού και ακύρωσης cache εντός της εμβέλειας μιας τοποθεσίας.
+
+```ts
+await context.data.shell.sync(context.location)
+const shells = context.data.shell.list(context.location)
+const shell = context.data.shell.get(shellID)
+context.data.shell.invalidate(context.location)
+```
+
+## Δεδομένα τοποθεσίας
+
+Η κατάσταση τοποθεσίας εκθέτει την προεπιλεγμένη τοποθεσία και στοιχεία ελέγχου ανανέωσης.
+
+```ts
+const location = context.data.location.default()
+await context.data.location.sync(location)
+context.data.location.invalidate(location)
+```
+
+Η κατάσταση ελέγχου εκδόσεων εκθέτει πληροφορίες αποθετηρίου σε μια τοποθεσία.
+
+```ts
+await context.data.location.vcs.sync(context.location)
+const vcs = context.data.location.vcs.info(context.location)
+const branch = vcs?.branch.current
+context.data.location.vcs.invalidate(context.location)
+```
+
+Τα δεδομένα για agents, εντολές, ενσωματώσεις, μοντέλα, παρόχους, αναφορές, skills και MCP μοιράζονται τις μεθόδους `list`, `sync` και
+`invalidate`.
+
+```ts
+const location = context.location
+await Promise.all([
+  context.data.location.agent.sync(location),
+  context.data.location.command.sync(location),
+  context.data.location.integration.sync(location),
+  context.data.location.model.sync(location),
+  context.data.location.provider.sync(location),
+  context.data.location.reference.sync(location),
+  context.data.location.skill.sync(location),
+  context.data.location.mcp.server.sync(location),
+  context.data.location.mcp.resource.sync(location),
+])
+
+const agents = context.data.location.agent.list(location) ?? []
+const commands = context.data.location.command.list(location) ?? []
+const integrations = context.data.location.integration.list(location) ?? []
+const models = context.data.location.model.list(location) ?? []
+const providers = context.data.location.provider.list(location) ?? []
+const references = context.data.location.reference.list(location) ?? []
+const skills = context.data.location.skill.list(location) ?? []
+const servers = context.data.location.mcp.server.list(location) ?? []
+const resources = context.data.location.mcp.resource.list(location) ?? []
+
+context.data.location.model.invalidate(location)
+```
+
+## Ειδοποιήσεις
+
+Τα αιτήματα προσοχής (attention) μπορούν να εμφανίσουν μια ειδοποίηση συστήματος, να αναπαράγουν έναν διαμορφωμένο ήχο ή και τα δύο, ανάλογα με την εστίαση του τερματικού.
+
+```ts
+const result = await context.attention.notify({
+  title: "OpenCode",
+  message: "Session done",
+  notification: { when: "blurred" },
+  sound: { name: "done", volume: 0.5, when: "always" },
+})
+console.log(result.ok, result.notification, result.sound, result.skipped)
+```
+
+## Θέμα και renderer
+
+Χρησιμοποιήστε σημασιολογικά theme tokens με στοιχεία OpenTUI και περάστε το `context.renderer` σε βοηθούς ειδικούς για τον renderer.
+
+```tsx
+const Status = () => <text fg={context.theme.text.base}>Ready</text>
+const renderer = context.renderer
+```
+
+Ένας πόρος OpenTUI που σχεδιάζεται από τον renderer χρειάζεται το `context.renderer.nativeScene` ως κάτοχο (owner). Για παράδειγμα, τα `<markdown>`
+και `<code>` χρειάζονται ένα `SyntaxStyle`. Καταστρέψτε τον πόρο όταν ο renderer είναι σε αδράνεια, μετά το τελευταίο καρέ που τον σχεδιάζει.
+
+```tsx
+import { SyntaxStyle } from "@opentui/core"
+
+const style = SyntaxStyle.fromStyles({ default: { fg: context.theme.text.base } }, context.renderer.nativeScene)
+context.ui.slot({ append: "home.footer", render: () => <markdown content="Ready" syntaxStyle={style} /> })
+return () => context.renderer.idle().then(() => style.destroy())
+```
+
+Για να διαβάσετε το στυλ διάταξης ενός renderable, καλέστε τη μέθοδο με το όνομα του Yoga Node getter, όπως
+`box.getPadding(Yoga.Edge.Bottom)` ή `box.getMaxWidth()`. Τα host renderables δεν αποτελούν μέρος του plugin API. Η
+δομή και τα στυλ τους ενδέχεται να αλλάξουν σε οποιαδήποτε έκδοση.
+
+### Plugins κατασκευασμένα για το OpenTUI 0.5
+
+Το OpenCode εκτελεί plugins με το δικό του OpenTUI. Από το OpenTUI 0.6:
+
+- Τα `SyntaxStyle.create()`, `SyntaxStyle.fromStyles()`, `SyntaxStyle.fromTheme()`, `TextBuffer.create()` και
+  `EditBuffer.create()` δέχονται έναν κάτοχο (owner) ως τελευταίο όρισμα. Το `OptimizedBuffer.create()` τον δέχεται στην επιλογή `owner`.
+  Περάστε το `context.renderer.nativeScene`. Το OpenTUI 0.5 αγνοεί το επιπλέον όρισμα, επομένως το plugin εξακολουθεί να εκτελείται σε παλαιότερες
+  εκδόσεις του OpenCode.
+- Το `generateSyntax()` από το `@opencode/theme/tui` δέχεται τον κάτοχο ως δεύτερο όρισμα:
+  `generateSyntax(context.theme, context.renderer.nativeScene)`. Παλαιότερες εκδόσεις του `@opencode/theme` δημιουργούν το στυλ
+  χωρίς κάτοχο, επομένως ενημερώστε και το πακέτο.
+- Το `getLayoutNode()` έχει αφαιρεθεί. Αντικαταστήστε το `getLayoutNode().getMaxWidth()` και τους άλλους getters στυλ με τη
+  μέθοδο renderable του ίδιου ονόματος, στο OpenTUI 0.6.5 ή νεότερο. Αντικαταστήστε το `getComputedLayout()` και τους άλλους υπολογισμένους
+  getters θέσης και μεγέθους με το `getLayout()`, και το `markDirty()` με το `invalidateIntrinsicSize()`. Τα υπολογισμένα padding,
+  margin και border δεν έχουν αντικατάσταση, και το `getPadding(edge)` διαβάζει μόνο το padding που έχει οριστεί για εκείνη την ακμή. Για να επαναφέρετε ένα
+  στυλ που ένας getter αναφέρει ως μη ορισμένο (`Unit.Undefined`), αναθέστε `undefined` στην ιδιότητα, στο OpenTUI 0.6.6 ή
+  νεότερο.
+
+Οι [σημειώσεις έκδοσης του OpenTUI 0.6.0](https://opentui.com/docs/releases/0.6.0) παραθέτουν κάθε αλλαγή.
+
+## Solid components
+
+Χρησιμοποιήστε το `usePlugin` για πρόσβαση στο τρέχον context μέσα σε JSX που αποδίδεται από μια διαδρομή, διάλογο ή slot.
+
+```tsx
+import { usePlugin } from "@opencode/plugin/tui"
+
+function Status() {
+  const context = usePlugin()
+  return <text fg={context.theme.text.base}>{context.app.version}</text>
+}
+```
+
+## Markdown
+
+Καταχωρήστε έναν renderer για fenced-code ανά γλώσσα· η επιστρεφόμενη συνάρτηση καταργεί την καταχώρησή του.
+
+```ts
+const unregister = context.markdown.registerCodeBlockRenderer("acme", (_token, render) => render.defaultRender())
+return unregister
+```
+
+Καταχωρήστε έναν inline math renderer για να σχεδιάζετε `$…$` και `\(…\)` στο αποδομένο Markdown. Λαμβάνει το TeX χωρίς τους διαχωριστές του και επιστρέφει μία γραμμή κειμένου, ή `undefined` για να εμφανιστεί το TeX όπως πληκτρολογήθηκε. Με έναν καταχωρημένο renderer, τα `$$…$$` και `\[…\]` φτάνουν στον renderer μπλοκ κώδικα `math`. Το τελευταίο plugin που καταχωρείται υπερισχύει.
+
+```ts
+context.markdown.registerInlineMathRenderer((tex) => (tex === "\\pi" ? "π" : undefined))
+```
+
+## Εντολές και keymaps
+
+Καταχωρήστε εντολές παλέτας, slash και πληκτρολογίου σε ένα αντιδραστικό (reactive) επίπεδο keymap.
+
+```ts
+context.keymap.layer(() => ({
+  mode: "global",
+  priority: 10,
+  commands: [
+    {
+      id: "acme.status",
+      title: "Show Acme status",
+      group: "Acme",
+      bind: "ctrl+g",
+      palette: true,
+      slash: { name: "acme", aliases: ["status"], arguments: true },
+      enabled: () => true,
+      suggested: true,
+      run: async (input) => context.ui.toast.show({ message: input ?? "Ready" }),
+    },
+  ],
+  bindings: ["acme.status"],
+}))
+```
+
+Καλέστε το `layer` από τη `setup`, συμπεριλαμβανομένου μετά από ένα `await`, ή από ένα component. Κάθε επίπεδο αφαιρείται στο πρώτο από τα εξής:
+
+- Το plugin απενεργοποιείται, επαναφορτώνεται ή αποτυγχάνει στη `setup`.
+- Το component ή ο αντιδραστικός υπολογισμός που το δημιούργησε, όπως ένα slot, μια διαδρομή ή ένας διάλογος, απορρίπτεται (disposed).
+
+Το factory του επιπέδου πρέπει να είναι καθαρό (pure). Το OpenCode το αξιολογεί μία φορά χωρίς παρακολούθηση εξαρτήσεων για να επικυρώσει το αρχικό σχήμα εντολής και στη συνέχεια αντιδραστικά. Τα αρχικά σφάλματα σχήματος εντολής, όπως μια εντολή παλέτας χωρίς αναγνωριστικό, ρίχνουν εξαίρεση από τη `layer()`. Το OpenTUI χειρίζεται τα σφάλματα ανάλυσης συνδέσεων (binding-parse). Τα σφάλματα από μεταγενέστερες αντιδραστικές ενημερώσεις ακολουθούν τον χειρισμό σφαλμάτων του Solid.
+
+```ts
+async setup(context) {
+  const settings = await loadSettings()
+  context.keymap.layer(() => ({
+    mode: "global",
+    commands: [{ id: "acme.sync", title: "Sync Acme", palette: true, run: () => sync(settings) }],
+  }))
+}
+```
+
+Ένα επίπεδο μπορεί να στοχεύει ένα OpenTUI renderable και μπορεί να επιστρέψει `false` από μια εντολή για να συνεχίσει την αποστολή πληκτρολογίου.
+
+```ts
+context.keymap.layer(() => ({
+  target: () => panel,
+  commands: [{ bind: "escape", run: (_input, event) => (event ? false : undefined) }],
+}))
+```
+
+Εκτελέστε εντολές, ελέγξτε συντομεύσεις και κατάσταση εντολών ή προωθήστε μια προσωρινή λειτουργία εισόδου.
+
+```ts
+context.keymap.dispatch("acme.status", "verbose")
+const shortcuts = context.keymap.shortcuts("acme.status")
+const commands = context.keymap.commands()
+const pending = context.keymap.pending()
+const active = context.keymap.active()
+const currentMode = context.keymap.mode.current()
+const popMode = context.keymap.mode.push("acme-search")
+popMode()
+```
+
+## Αποθήκευση
+
+Η μόνιμη αποθήκευση διατηρεί JSON σε όλες τις επανεκκινήσεις και συγχρονίζεται μεταξύ παρουσιών TUI.
+
+```ts
+const [settings, updateSettings] = context.storage.store("settings", {
+  initial: { compact: false },
+})
+await updateSettings((draft) => {
+  draft.compact = true
+})
+```
+
+Η αποθήκευση μνήμης επιβιώνει από επαναφορτώσεις plugin, αλλά απορρίπτεται κατά την έξοδο από το TUI.
+
+```ts
+const [state, updateState] = context.storage.memory("state", {
+  initial: { count: 0 },
+})
+updateState((draft) => {
+  draft.count++
+})
+```
+
+## Διάλογοι και toasts
+
+Χρησιμοποιήστε διαλόγους βασισμένους σε promises για ειδοποιήσεις, επιβεβαιώσεις, εισαγωγή κειμένου και επιλογή.
+
+```ts
+await context.ui.dialog.alert({ title: "Acme", message: "Ready" })
+const confirmed = await context.ui.dialog.confirm({
+  title: "Continue?",
+  message: "Run the Acme action?",
+  label: { confirm: "Run", cancel: "Cancel" },
+})
+const name = await context.ui.dialog.prompt({ title: "Name", placeholder: "release" })
+const mode = await context.ui.dialog.select({
+  title: "Mode",
+  current: "safe",
+  options: [
+    { title: "Safe", value: "safe", description: "Ask before changes" },
+    { title: "Fast", value: "fast", disabled: false, category: "Advanced" },
+  ],
+})
+```
+
+### Αναζήτηση σε select
+
+Περάστε `search` για να ελέγχετε την αντιστοίχιση και τη σειρά αποτελεσμάτων. Εκτελείται για κάθε ερώτημα, συμπεριλαμβανομένου του κενού, και λαμβάνει μόνο τις ενεργοποιημένες επιλογές. Τα αποτελέσματα παρατίθενται με τη σειρά που επιστρέφονται, με κάθε κατηγορία να εμφανίζεται εντός της γραμμής.
+
+```ts
+const project = await context.ui.dialog.select({
+  title: "Projects",
+  options: [
+    { title: "Alpha", value: "alpha", category: "Recent" },
+    { title: "Beta", value: "beta", category: "Pinned" },
+  ],
+  search: (query, options) =>
+    options
+      .filter((option) => option.title.toLowerCase().includes(query.toLowerCase()))
+      .toSorted((left, right) => right.title.localeCompare(left.title)),
+})
+```
+
+### Ενέργειες σε select
+
+Οι ενέργειες εμφανίζονται στο υποσέλιδο και εκτελούνται από τη σύνδεση πληκτρολογίου τους, με κλικ ή με εστίαση Tab ακολουθούμενη από Enter. Από προεπιλογή λαμβάνουν την επιλεγμένη τιμή και δεν είναι διαθέσιμες χωρίς επιλογή. Χρησιμοποιήστε `selection: "none"` για ενέργειες που δεν χρειάζονται επιλογή.
+
+```ts
+await context.ui.dialog.select({
+  title: "Projects",
+  options: [{ title: "Alpha", value: "alpha" }],
+  actions: [
+    { bind: "ctrl+o", title: "Inspect", onTrigger: (value) => context.ui.toast.show({ message: value }) },
+    { bind: "ctrl+a", title: "Close", side: "right", selection: "none", onTrigger: () => context.ui.dialog.clear() },
+  ],
+})
+```
+
+- Μια ενέργεια δεν κλείνει τον διάλογο ούτε επιλύει το promise.
+- Το Enter ή το κλικ σε μια επιλογή επιλύει την επιλεγμένη τιμή.
+- Το Escape, η `clear()` ή η εμφάνιση άλλου διαλόγου επιλύει σε `undefined`.
+- Μην δεσμεύετε τα `ctrl+n` ή `ctrl+p`. Ο διάλογος τα δεσμεύει για πλοήγηση και οι δικές του συνδέσεις υπερισχύουν.
+
+Οι προσαρμοσμένοι διάλογοι JSX μπορούν να ορίσουν το μέγεθός τους και να κλείσουν οι ίδιοι. Καλέστε τη `set` μετά τη `show`: η εμφάνιση ενός διαλόγου τον επαναφέρει
+σε `medium` και μη κεντραρισμένο. Τα `medium`, `large` και `xlarge` έχουν πλάτος 60, 88 και 116 στήλες.
+
+```tsx
+context.ui.dialog.show(
+  () => (
+    <box>
+      <text>Acme</text>
+    </box>
+  ),
+  () => console.log("closed"),
+)
+context.ui.dialog.set({ size: "large", centered: true })
+context.ui.dialog.clear()
+```
+
+Τα toasts υποστηρίζουν τίτλο, μήνυμα, παραλλαγή και διάρκεια.
+
+```ts
+context.ui.toast.show({
+  title: "Acme",
+  message: "Saved",
+  variant: "success",
+  duration: 3000,
+})
+```
+
+## Διαδρομές και καρτέλες
+
+Καταχωρήστε μια διαδρομή JSX, ελέγξτε την τρέχουσα διαδρομή και πλοηγηθείτε στην αρχική σελίδα, σε μια συνεδρία ή στη σελίδα του plugin.
+
+```tsx
+const unregister = context.ui.router.register({
+  name: "dashboard",
+  render: ({ data }) => <text>{String(data?.title ?? "Acme")}</text>,
+})
+const current = context.ui.router.current()
+context.ui.router.navigate({ type: "plugin", name: "dashboard", data: { title: "Status" } })
+context.ui.router.navigate({ type: "session", sessionID })
+context.ui.router.navigate({ type: "home" })
+return unregister
+```
+
+Οι καρτέλες μπορούν να παρατεθούν, να ανοίξουν, να εστιαστούν, να μετακινηθούν και να κλείσουν όταν οι καρτέλες συνεδρίας είναι ενεργοποιημένες. Η `open` αφήνει την εστίαση αμετάβλητη·
+η `focus` ανοίγει την καρτέλα όταν χρειάζεται.
+
+```ts
+if (context.ui.tabs.enabled()) {
+  context.ui.tabs.open(backgroundSessionID)
+  context.ui.tabs.focus(sessionID)
+  const tabs = context.ui.tabs.list()
+  context.ui.tabs.move(backgroundSessionID, tabs.length - 1)
+  context.ui.tabs.close(sessionID)
+  context.ui.tabs.close()
+}
+```
+
+## Μοντέλο
+
+Διαβάστε το επιλεγμένο μοντέλο του prompt και αλλάξτε την παραλλαγή του. Οι `current()` και `variant.list()` είναι αντιδραστικές όταν διαβάζονται σε έναν
+υπολογισμό Solid. Ένα `variant` ίσο με `undefined` είναι η προεπιλογή του μοντέλου.
+
+```ts
+const selected = context.ui.model.current()
+const variants = context.ui.model.variant.list()
+context.ui.model.variant.set("high")
+context.ui.model.variant.set(undefined)
+```
+
+Η `variant.set` επιστρέφει `false` όταν δεν έχει επιλεγεί κανένα μοντέλο ή το μοντέλο δεν διαθέτει τέτοια παραλλαγή. Συνδέστε την σε μια εντολή για να
+αντικαταστήσετε τον ενσωματωμένο κύκλο παραλλαγών, για παράδειγμα για να παραλείψετε την προεπιλογή του μοντέλου:
+
+```ts
+context.keymap.layer(() => ({
+  commands: [
+    {
+      id: "acme.variant.cycle",
+      title: "Cycle variants",
+      bind: "tab",
+      run() {
+        const variants = context.ui.model.variant.list()
+        if (variants.length === 0) return
+        const index = variants.indexOf(context.ui.model.current()?.variant ?? "")
+        context.ui.model.variant.set(variants[(index + 1) % variants.length])
+      },
+    },
+  ],
+}))
+```
+
+## Slots
+
+Τα slots εισάγουν ή αντικαθιστούν JSX στα `app`, `home.footer`, `home.footer.status`, `prompt.footer`, `prompt.footer.status`,
+`prompt.footer.file`, `session.composer.top`, `sidebar.content` ή `sidebar.footer`.
+
+```tsx
+return context.ui.slot({
+  append: "sidebar.content",
+  render: ({ sessionID }) => <text>{context.data.session.get(sessionID)?.title}</text>,
+})
+```
+
+Χρησιμοποιήστε `prepend`, `append`, `before`, `after` ή `replace` για την τοποθέτηση.
+
+```tsx
+context.ui.slot({ prepend: "home.footer", render: () => <text>Before footer content</text> })
+context.ui.slot({ append: "home.footer", render: () => <text>After footer content</text> })
+context.ui.slot({ before: "home.footer", render: () => <text>Before footer slot</text> })
+context.ui.slot({ after: "home.footer", render: () => <text>After footer slot</text> })
+context.ui.slot({ replace: "home.footer", render: () => <text>New footer</text> })
+```
+
+Χρησιμοποιήστε το `home.footer.status` για να προσθέσετε περιεχόμενο στην ενσωματωμένη γραμμή υποσέλιδου χωρίς να την αντικαταστήσετε. Οι συνεισφορές κατάστασης εμφανίζονται
+μετά τους δείκτες υγείας του OpenCode και πριν από την έκδοση.
+
+```tsx
+context.ui.slot({ append: "home.footer.status", render: () => <text>SYNCED</text> })
+```
+
+### Πάνελ συνεδρίας
+
+Καταχωρήστε μια συνεισφορά στο `session.panel` και στη συνέχεια ανοίξτε το πάνελ από μια εντολή. Ο κεντρικός υπολογιστής (host) ελέγχει το μέγεθος, την εστίαση και την
+παρουσίαση πλήρους οθόνης· το plugin ελέγχει τα περιεχόμενά του. Το επιλεγμένο όνομα μεταβιβάζεται σε κάθε συνεισφορά ως
+`panel.name` και κάθε συνεισφορά αποφασίζει αν θα αποδοθεί.
+
+```tsx
+import { Show } from "solid-js"
+
+context.ui.slot({
+  append: "session.panel",
+  render: (panel) => (
+    <Show when={panel.name === "acme.review"}>
+      <ReviewPanel panel={panel} />
+    </Show>
+  ),
+})
+
+context.ui.slot({
+  append: "app",
+  render: () => {
+    context.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "acme.review",
+          title: "Open review",
+          slash: { name: "review" },
+          run: () => {
+            context.ui.panel.open("acme.review")
+          },
+        },
+      ],
+    }))
+    return null
+  },
+})
+```
+
+- Το άνοιγμα εκτός συνεδρίας επιστρέφει `false`.
+- Αυτό είναι ένα συνηθισμένο slot: ισχύουν και οι πέντε τοποθετήσεις καθώς και οι υπάρχοντες κανόνες σειράς αντικατάστασης.
+- Χρησιμοποιήστε `append` για ανεξάρτητα επιλέξιμες συνεισφορές ώστε να μπορούν να συνυπάρχουν. Το `replace` εξακολουθεί να αναλαμβάνει το slot.
+- Τα ονόματα είναι κοινόχρηστες τιμές επιλογής, όχι καταχωρημένες διεκδικήσεις. Χρησιμοποιήστε ένα όνομα με πρόθεμα plugin, όπως `acme.review`, για να αποφύγετε συγκρούσεις. Το άνοιγμα ενός ονόματος χωρίς αντίστοιχο renderer αφήνει το slot κενό.
+- Η αλλαγή παρουσίασης διατηρεί τις προσαρτημένες (mounted) συνεισφορές. Το κλείσιμο του πάνελ τις απορρίπτει (disposes)· η απενεργοποίηση ενός plugin αφαιρεί τις συνεισφορές του μέσω του κανονικού καθαρισμού slot.
+- Τα επίπεδα πληκτρολογίου και οι λειτουργίες εισόδου του είναι ενεργά μόνο όσο το πάνελ έχει τον έλεγχο της εισόδου.
+
+Το slot λαμβάνει τις αντιδραστικές ιδιότητες `name`, `sessionID`, `width`, `presentation` και `focused`, συν τις ενέργειες `focus`,
+`close` και `toggleFullscreen`. Ο κεντρικός υπολογιστής διατηρεί τα στενά τερματικά σε πλήρη οθόνη· η `toggleFullscreen` δεν έχει αποτέλεσμα
+μέχρι να υπάρχει αρκετός χώρος για ένα πλαϊνό πάνελ.
+
+```tsx
+import type { PanelInput } from "@opencode/plugin/tui/context"
+import { usePlugin } from "@opencode/plugin/tui"
+
+function ReviewPanel(props: { panel: PanelInput }) {
+  const context = usePlugin()
+  context.keymap.layer(() => ({
+    commands: [
+      {
+        id: "acme.review.fullscreen",
+        bind: "f",
+        run: props.panel.toggleFullscreen,
+      },
+    ],
+  }))
+  return <text>Reviewing {props.panel.sessionID}</text>
+}
+```
+
+Μπορείτε να ζητήσετε παρουσίαση πλήρους οθόνης αρχικά, να ελέγξετε το ενεργό πάνελ σας ή να το κλείσετε χωρίς να επηρεάσετε το πάνελ
+κάποιου άλλου plugin.
+
+```ts
+context.ui.panel.open("acme.review", { presentation: "fullscreen" })
+const current = context.ui.panel.current()
+context.ui.panel.close()
+```
+
+## Μορφοποίηση
+
+Μορφοποιήστε διαδρομές συστήματος αρχείων για εμφάνιση, συμπεριλαμβανομένης της συντομογραφίας του αρχικού καταλόγου (home directory).
+
+```ts
+const displayPath = context.ui.format.path(context.location?.directory ?? "/home/me/project")
+```
+
+## Δημοσίευση και φόρτωση
+
+Εκθέστε το TUI plugin μέσω του `./tui`· προσθέστε OpenTUI peers όταν το plugin αποδίδει JSX.
+
+```json title="package.json"
+{
+  "name": "opencode-acme-plugin",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  }
+}
+```
+
+Εξαγάγετε το `./tui` δίπλα σε ένα [τμήμα server](/build/plugins/server) ή [τμήμα GUI](/build/plugins/gui) για αυτόματη φόρτωση.
+
+```ts title="src/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "acme.server",
+  setup() {},
+})
+```
+
+Διαμορφώστε ένα πακέτο μόνο για TUI στο [`cli.json`](/cli/plugins) ώστε να παραμένει ενεργό έναντι απομακρυσμένων servers.
+
+```json title="cli.json"
+{
+  "plugins": ["opencode-acme-plugin"]
+}
+```

@@ -1,0 +1,251 @@
+---
+title: "Plugin RPC"
+description: "Εκθέστε τις προσαρμοσμένες μεθόδους και τα συμβάντα ενός plugin σε άλλα plugins και πελάτες."
+---
+
+Τα plugins μπορούν να εκθέτουν προσαρμοσμένες μεθόδους και συμβάντα που εκτελούνται στον server και μπορούν να κληθούν από άλλα plugins ή πελάτες.
+
+## Ορισμός
+
+Χρησιμοποιήστε το `Rpc.define` για να καταχωρίσετε τις μεθόδους, τα σφάλματα και τα συμβάντα του RPC.
+
+```ts title="src/rpc.ts"
+import { Rpc } from "@opencode/plugin/rpc"
+
+export const Acme = Rpc.define({
+  id: "acme",
+  methods: {
+    search: {
+      input: {
+        type: "object",
+        properties: { query: { type: "string" } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { text: { type: "string" } },
+        required: ["text"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      },
+    },
+  },
+  events: {
+    updated: {
+      schema: {
+        type: "object",
+        properties: {
+          itemID: { type: "string" },
+          text: { type: "string" },
+        },
+        required: ["itemID", "text"],
+        additionalProperties: false,
+      },
+    },
+  },
+})
+```
+
+### Επικύρωση
+
+Ένας ορισμός RPC περιγράφει τις μορφές εισόδου και εξόδου των μεθόδων, των συμβάντων και των σφαλμάτων. Υποστηρίζει δύο μορφές schema:
+
+- JSON Schema, απλό και δεν απαιτεί εξαρτήσεις.
+- Οποιονδήποτε validator συμβατό με Standard Schema
+  - Zod
+  - Valibot
+  - ArkType
+
+### Είσοδος και έξοδος
+
+Κάθε μέθοδος χρειάζεται ένα schema `input` για το όρισμά της και ένα schema `output` για την τιμή επιστροφής της. Όταν μια μέθοδος δεν δέχεται ή δεν επιστρέφει τίποτα, χρησιμοποιήστε ένα κενό schema αντικειμένου, καλέστε την με `{}` και επιστρέψτε `{}`:
+
+```ts
+refresh: {
+  input: { type: "object", additionalProperties: false },
+  output: { type: "object", additionalProperties: false },
+}
+```
+
+Μια μέθοδος που επιστρέφει `undefined` αποτυγχάνει με `rpc.invalid_output`.
+
+```ts
+search: {
+  input: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+  },
+  output: {
+    type: "object",
+    properties: { text: { type: "string" } },
+    required: ["text"],
+  },
+}
+```
+
+Οι τιμές JSON Schema είναι `unknown` στην TypeScript, οπότε περιορίστε τες (narrow) πριν από τη χρήση. Το Standard Schema εξάγει αυτόματα τους τύπους εισόδου και εξόδου.
+
+### Σφάλματα
+
+Προσθέστε ένα map `errors` σε μια μέθοδο για αναμενόμενες αποτυχίες. Κάθε κλειδί γίνεται το `type` του σφάλματος και το schema του ορίζει το `data` του σφάλματος.
+
+```ts
+errors: {
+  not_found: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+    additionalProperties: false,
+  },
+}
+```
+
+Τα ονόματα σφαλμάτων που ξεκινούν με `rpc.` είναι δεσμευμένα από το OpenCode.
+
+### Συμβάντα
+
+Προσθέστε συμβάντα στο κορυφαίο map `events`. Κάθε συμβάν έχει ένα schema για τα δεδομένα που αποστέλλονται στους συνδρομητές. Το map είναι υποχρεωτικό· χρησιμοποιήστε `events: {}` όταν το RPC δεν έχει συμβάντα.
+
+Τα δεδομένα συμβάντος πρέπει να είναι αντικείμενο. Χρησιμοποιήστε ένα κενό schema αντικειμένου όταν δεν υπάρχουν δεδομένα:
+
+```ts
+events: {
+  refreshed: {
+    schema: { type: "object", additionalProperties: false },
+  },
+}
+```
+
+Scalars, πίνακες, `null` και `undefined` δεν είναι έγκυρα δεδομένα συμβάντος.
+
+## Υλοποίηση
+
+Καταχωρίστε την υλοποίηση μέσα στο `setup`:
+
+```ts title="src/index.ts"
+import { Plugin } from "@opencode/plugin"
+import { Acme } from "./rpc.js"
+
+export default Plugin.define({
+  id: "acme-plugin",
+  async setup(ctx) {
+    const registration = await ctx.rpc.register(Acme, {
+      search: async (input, context) => {
+        const { query } = input as { query: string }
+        const text = await findText(query, { signal: context.signal })
+        if (!text) return context.error("not_found", "Result not found", { query })
+        return { text }
+      },
+    })
+
+    const acme = ctx.rpc(Acme)
+    const result = await acme.search({ query: "hello" })
+
+    await registration.events.emit("updated", { itemID: "item-1", text: "ready" })
+  },
+})
+```
+
+Μετά την καταχώριση του RPC, το ίδιο plugin μπορεί να το καλέσει μέσω του `ctx.rpc(Acme)`.
+
+Το δεύτερο όρισμα περιλαμβάνει `signal` για ακύρωση και `context.error(...)` για δηλωμένα σφάλματα. Μπορείτε να επιστρέψετε ή να κάνετε throw το σφάλμα.
+
+Ένα plugin μπορεί να καταχωρίσει περισσότερα από ένα RPC. Η αποδέσμευση (dispose) της καταχώρισης το αφαιρεί.
+
+## Κλήση
+
+Μόλις καταχωριστεί το RPC, μπορεί να κληθεί μέσω HTTP ή από άλλο plugin.
+
+### HTTP
+
+Δημιουργήστε έναν πελάτη OpenCode και στη συνέχεια χρησιμοποιήστε το `client.rpc` για να δημιουργήσετε έναν υποπελάτη για το RPC:
+
+```ts
+import { OpenCode } from "@opencode/client"
+import { Acme } from "opencode-acme-plugin/rpc"
+
+const client = OpenCode.make({
+  baseUrl: "http://localhost:4096",
+})
+
+const acme = client.rpc(Acme)
+const result = await acme.search({ query: "hello" })
+```
+
+### Plugin
+
+Τα plugins έχουν ήδη έναν πελάτη OpenCode. Για παράδειγμα, ένα TUI plugin μπορεί να δημιουργήσει τον ίδιο υποπελάτη RPC από το `context.client`:
+
+```ts title="src/tui.ts"
+import { Plugin } from "@opencode/plugin/tui"
+import { Acme } from "opencode-acme-plugin/rpc"
+
+export default Plugin.define({
+  id: "acme-tui",
+  async setup(context) {
+    const acme = context.client.rpc(Acme)
+    const result = await acme.search({ query: "hello" })
+    console.log(result)
+  },
+})
+```
+
+Ένα [GUI plugin](/build/plugins/gui) διαβάζει τον πελάτη του ίδιου του server της εφαρμογής desktop από το `ctx.client`:
+
+```tsx title="src/gui.tsx"
+import { Command, Plugin } from "@opencode/plugin/gui"
+import { Acme } from "opencode-acme-plugin/rpc"
+
+export default Plugin.define({
+  setup(ctx) {
+    ctx.add(Command, {
+      id: "search",
+      title: "Search Acme",
+      run: async () => {
+        const result = await ctx.client.rpc(Acme).search({ query: "hello" })
+        console.log(result)
+      },
+    })
+  },
+})
+```
+
+Διαβάστε το `ctx.client` εκεί όπου το καλείτε: αλλάζει μετά από επανεκκίνηση του server. Όσο ο server είναι απρόσιτος, κάθε κλήση απορρίπτεται.
+
+### Συνδρομή
+
+Χρησιμοποιήστε το `events.on` για ένα callback και διαγραφείτε όταν ο ακροατής δεν χρειάζεται πλέον:
+
+```ts
+const unsubscribe = acme.events.on("updated", (event) => {
+  console.log(event.type, event.location.directory, event.data.text)
+})
+
+unsubscribe()
+```
+
+Για ένα async iterable, χρησιμοποιήστε το `events.subscribe("updated")`:
+
+```ts
+for await (const event of acme.events.subscribe("updated")) {
+  console.log(event.data.text)
+}
+```
+
+Οι συνδρομές συμβάντων είναι μόνο ζωντανές, οπότε οι αποσυνδεδεμένοι συνδρομητές χάνουν συμβάντα.
+
+- Εγγραφείτε με το τοπικό όνομα, όπως `updated`.
+- Ο τύπος που λαμβάνεται έχει πρόθεμα, όπως `rpc.acme.updated`.
+- Κάθε συμβάν περιλαμβάνει `data` και `location`.
+- Η αποφόρτωση του plugin κλείνει τις συνδρομές του.
+
+Οι εξωτερικοί πελάτες λαμβάνουν συμβάντα από κάθε τοποθεσία, οπότε ελέγξτε το `event.location` όταν χρειάζεται. Το server plugin εξακολουθεί να πρέπει να είναι ρυθμισμένο και να εκτελείται.

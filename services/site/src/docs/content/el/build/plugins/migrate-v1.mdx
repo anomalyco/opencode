@@ -1,0 +1,365 @@
+---
+title: "Μετάβαση plugins από V1"
+description: "Μεταφέρετε τα εργαλεία και τα hooks ενός V1 plugin στο V2 plugin API."
+---
+
+Η ρύθμιση του plugin μπορεί να κανονικοποιηθεί αυτόματα, αλλά ο κώδικας υλοποίησης του plugin πρέπει να μεταφερθεί. Οι συναρτήσεις των V1 plugins επιστρέφουν ένα αντικείμενο που περιέχει εργαλεία και hooks. Ένα V2 plugin κάνει default-export έναν ορισμό με `id` και `setup(ctx)`· το `setup` καταχωρίζει hooks, transforms, εργαλεία και συνδρομές (subscriptions) μέσω του context.
+
+<Callout type="warning">
+  Οι υλοποιήσεις V1 plugins δεν εκτελούνται στη V2. Η μετακίνηση ενός αρχείου ή η μετονομασία της καταχώρισής του στη ρύθμιση δεν αρκεί.
+</Callout>
+
+## Μετάβαση ρύθμισης plugin
+
+Μετονομάστε το `plugin` σε `plugins`. Αντικαταστήστε την πλειάδα πακέτου-και-επιλογών με ένα αντικείμενο:
+
+```jsonc
+// V1
+{
+  "plugin": [
+    "opencode-example-plugin",
+    ["./plugin/local.ts", { "enabled": true }]
+  ]
+}
+
+// V2
+{
+  "plugins": [
+    "opencode-example-plugin",
+    {
+      "package": "./plugin/local",
+      "options": { "enabled": true }
+    }
+  ]
+}
+```
+
+Η V2 εντοπίζει τοπικά plugins τόσο από το `.opencode/plugin/` όσο και από το `.opencode/plugins/`· χρησιμοποιήστε το `.opencode/plugins/` για αρχεία V2.
+Οι ρυθμισμένες τοπικές διαδρομές πρέπει να ονομάζουν καταλόγους. Για το παραπάνω παράδειγμα, μετακινήστε τη μεταφερμένη υλοποίηση στο
+`./plugin/local/index.ts`· ένα ρυθμισμένο αρχείο `./plugin/local.ts` παραλείπεται με προειδοποίηση στο αρχείο καταγραφής.
+Κρατήστε τα υποστηρικτικά modules δίπλα στο plugin κατά τη μετακίνησή του. Τα τοπικά plugins και τα plugins πακέτων χρησιμοποιούν το ίδιο API υλοποίησης.
+
+## Αντικατάσταση του entrypoint
+
+Αλλάξτε το import του πακέτου, αντικαταστήστε την εξαγόμενη συνάρτηση plugin με το `Plugin.define` και μετακινήστε την αρχικοποίηση στο `setup`.
+
+```ts title="V1"
+import type { Plugin } from "@opencode-ai/plugin"
+
+export const ExamplePlugin: Plugin = async ({ directory, project, client }) => {
+  await client.app.log({
+    body: { service: "example", level: "info", message: `Loaded for ${project.id}` },
+  })
+
+  return {
+    // V1 tools and hooks
+  }
+}
+```
+
+```ts title="V2"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "example",
+  async setup(ctx) {
+    await ctx.storage.set("last-project", ctx.location.project.id)
+    console.log(`Loaded for ${ctx.location.directory}`)
+  },
+})
+```
+
+Κάθε V2 plugin χρειάζεται ένα σταθερό `id`. Ο χώρος αποθήκευσης του plugin οριοθετείται από αυτό το ID, και το ID προσδιορίζει επίσης το plugin στην κατάσταση και στα διαγνωστικά. Τα δημοσιευμένα plugins θα πρέπει να εξαρτώνται από μια έκδοση του `@opencode/plugin` συμβατή με την έκδοση του OpenCode που στοχεύουν.
+
+## Μετάβαση του context
+
+Το V2 context είναι ταυτόχρονα πελάτης OpenCode και το plugin API. Οι περισσότερες λειτουργίες ομαδοποιούνται ανά τομέα (domain) αντί να βρίσκονται σε μια ξεχωριστή ιδιότητα `client`.
+
+| V1                                      | V2                                                                  |
+| --------------------------------------- | ------------------------------------------------------------------- |
+| `directory`                             | `ctx.location.directory`                                            |
+| `project`                               | `ctx.location.project`                                              |
+| `client`                                | Μέθοδοι τομέα όπως `ctx.session`, `ctx.permission`, `ctx.agent`     |
+| όρισμα επιλογών plugin                  | `ctx.options`                                                       |
+| επιστρεφόμενο `dispose()` hook          | συνάρτηση εκκαθάρισης που επιστρέφει το `setup`                     |
+| επιστρεφόμενο `event` hook              | `ctx.event.subscribe()`                                             |
+| επιστρεφόμενες αλλαγές config, model ή tool | ένα `transform(...)` τομέα                                      |
+| `$` Bun shell helper                    | κάντε import και διαχειριστείτε το process API που χρησιμοποιεί το plugin σας |
+
+Το `ctx.location` περιγράφει την τοποθεσία όπου φορτώθηκε αυτό το στιγμιότυπο του plugin. Δεν είναι η τοποθεσία κάθε συνεδρίας ή συμβάντος που μπορεί να παρατηρήσει το plugin. Διαβάστε τα δεδομένα της συνεδρίας ή του συμβάντος όταν αυτή η διάκριση έχει σημασία.
+
+Το context εκθέτει πολύ περισσότερους τομείς από αυτούς που αναφέρει ο πίνακας, συμπεριλαμβανομένων εντολών, ενσωματώσεων, MCP servers, αναφορών, skills, αποθήκευσης, VCS, worktrees και αναζήτησης ιστού. Δείτε το [πλήρες plugin context](/build/plugins/server#api).
+
+### Μετάβαση του τομέα catalog
+
+Προηγούμενες εκδόσεις plugin δημοσίευαν παρόχους και μοντέλα μέσω του `ctx.catalog`. Το OpenCode πλέον εκθέτει τα `ctx.provider` και `ctx.model` ως ξεχωριστούς τομείς, οπότε ένα plugin που καλεί το `ctx.catalog.transform` αποτυγχάνει να φορτωθεί.
+
+| Προηγούμενο catalog API                       | Τρέχον αντίστοιχο                                                            |
+| --------------------------------------------- | ---------------------------------------------------------------------------- |
+| `ctx.catalog.transform(draft => …)`           | `ctx.provider.transform(editor => …)` και `ctx.model.transform(editor => …)` |
+| `draft.provider.update(id, fn)`               | `editor.update(id, fn)` στο `ctx.provider`                                   |
+| `draft.model.update(providerID, modelID, fn)` | `editor.update(providerID, modelID, fn)` στο `ctx.model`                     |
+| `ctx.catalog.reload()`                        | `ctx.provider.reload()` και `ctx.model.reload()`                             |
+
+```ts
+await ctx.provider.transform((editor) => {
+  editor.update("acme", (provider) => {
+    provider.headers = { ...provider.headers, "x-company": "engineering" }
+  })
+  editor.models.update("acme", "reasoner", (model) => {
+    model.name = "Acme Reasoner"
+  })
+})
+```
+
+Δείτε [Πάροχοι](/build/plugins/server#providers) και [Μοντέλα](/build/plugins/server#models) για τα πλήρη editor APIs.
+
+## Καταχώριση hooks στο `setup`
+
+Η V1 επιστρέφει hooks με string κλειδιά. Η V2 καταχωρίζει κάθε hook στον τομέα στον οποίο ανήκει η λειτουργία. Το callback λαμβάνει ένα τροποποιήσιμο συμβάν (mutable event) αντί για ξεχωριστά αντικείμενα `input` και `output`.
+
+```ts title="V1"
+import type { Plugin } from "@opencode-ai/plugin"
+
+export const GuardPlugin: Plugin = async () => ({
+  "tool.execute.before": async (input, output) => {
+    if (input.tool === "read" && output.args.filePath.includes(".env")) {
+      throw new Error("Do not read .env files")
+    }
+  },
+  "shell.env": async (_input, output) => {
+    output.env.COMPANY_ENV = "development"
+  },
+})
+```
+
+```ts title="V2"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "company.guard",
+  async setup(ctx) {
+    await ctx.tool.hook("execute.before", (event) => {
+      const input = event.input as { filePath?: string }
+      if (event.tool === "read" && input.filePath?.includes(".env")) {
+        throw new Error("Do not read .env files")
+      }
+    })
+
+    await ctx.shell.hook("create.before", (event) => {
+      event.env.COMPANY_ENV = "development"
+    })
+  },
+})
+```
+
+Οι καταχωρίσεις παραμένουν ενεργές καθ' όλη τη διάρκεια ζωής του plugin και αποδεσμεύονται (disposed) όταν αυτό αποφορτώνεται. Διατηρήστε την επιστρεφόμενη καταχώριση μόνο όταν το plugin χρειάζεται να αφαιρέσει το συγκεκριμένο hook ή transform νωρίτερα με `registration.dispose()`.
+
+Χρησιμοποιήστε αυτόν τον πίνακα για να βρείτε το πλησιέστερο V2 API για κάθε V1 hook:
+
+| V1 hook                                | V2 API                                                       |
+| -------------------------------------- | ------------------------------------------------------------ |
+| `event`                                | `ctx.event.subscribe()`                                      |
+| `dispose`                              | συνάρτηση εκκαθάρισης που επιστρέφει το `setup`              |
+| `config`                               | transforms στους επηρεαζόμενους τομείς                       |
+| `tool` map                             | `ctx.tool.transform(...)`                                    |
+| `auth`                                 | `ctx.integration.transform(...)` και integration APIs        |
+| `provider`                             | `ctx.provider.transform(...)` και `ctx.model.transform(...)` |
+| `chat.message`                         | `ctx.session.hook("prompt", ...)`                            |
+| `chat.params`                          | `ctx.session.hook("context", ...)`                           |
+| `chat.headers`                         | `ctx.session.hook("model.request", ...)` ή `"http.request"`  |
+| `permission.ask`                       | `ctx.permission.hook("evaluate", ...)`                       |
+| `command.execute.before`               | command transforms ή το prompt hook, ανάλογα με τον σκοπό    |
+| `tool.execute.before`                  | `ctx.tool.hook("execute.before", ...)`                       |
+| `tool.execute.after`                   | `ctx.tool.hook("execute.after", ...)`                        |
+| `shell.env`                            | `ctx.shell.hook("create.before", ...)`                       |
+| `tool.definition`                      | `ctx.tool.transform(...)`                                    |
+| `experimental.chat.system.transform`   | `ctx.session.hook("context", ...)` και επεξεργασία του `event.system` |
+| `experimental.chat.messages.transform` | `ctx.session.hook("context", ...)` και επεξεργασία του `event.messages` |
+| `experimental.session.compacting`      | `ctx.session.hook("compaction", ...)`                        |
+
+Αυτοί είναι προορισμοί μετάβασης, όχι πάντα ακριβείς μετονομασίες. Συγκεκριμένα, το V2 `prompt` hook εκτελείται πριν από τη μόνιμη αποδοχή του prompt, ενώ το `context` εκτελείται αμέσως πριν από ένα αίτημα μοντέλου agent. Καταχωρίστε τα `context`, `compaction`, `generate` και `title` ξεχωριστά εάν ένας μετασχηματισμός πρέπει να εφαρμόζεται σε κάθε είδος αιτήματος μοντέλου.
+
+Δεν υπάρχει άμεσο V2 hook που να αντιστοιχεί σε κάθε πειραματικό V1 hook. Επαναξιολογήστε τα plugins που χρησιμοποιούν `experimental.compaction.autocontinue`, `experimental.provider.small_model` ή `experimental.text.complete` σε σχέση με τα V2 APIs συνεδρίας, παρόχου, μοντέλου και συμβάντων, αντί να διατηρείτε μια εσωτερική παραδοχή κύκλου ζωής.
+
+Το `command.execute.before` επίσης δεν έχει ένα-προς-ένα καθολικό hook. Καταχωρίστε μια εντολή με `ctx.command.transform` όταν η εντολή ανήκει στο plugin. Χρησιμοποιήστε το prompt hook όταν ο πραγματικός σκοπός είναι η τροποποίηση prompts που υποβάλλονται από εντολές και άλλες πηγές prompts.
+
+## Μετάβαση request hooks
+
+Η V2 διαχωρίζει την αποδοχή prompt, το context που είναι ορατό στο μοντέλο, τις σημασιολογικές επιλογές μοντέλου και το εγγενές HTTP. Επιλέξτε το στενότερο επίπεδο που χρειάζεται το plugin σας.
+
+```ts title="V1"
+import type { Plugin } from "@opencode-ai/plugin"
+
+export const RequestPlugin: Plugin = async () => ({
+  "chat.params": async (_input, output) => {
+    output.temperature = 0.2
+    output.maxOutputTokens = 8_000
+  },
+  "chat.headers": async (_input, output) => {
+    output.headers["x-plugin"] = "review"
+  },
+  "experimental.chat.system.transform": async (_input, output) => {
+    output.system.push("Focus on correctness.")
+  },
+})
+```
+
+```ts title="V2"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "review-request",
+  async setup(ctx) {
+    await ctx.session.hook("context", (event) => {
+      event.system.push({ type: "text", text: "Focus on correctness." })
+      event.options.temperature = 0.2
+      event.options.maxTokens = 8_000
+    })
+
+    await ctx.session.hook("model.request", (event) => {
+      event.headers["x-plugin"] = "review"
+    })
+  },
+})
+```
+
+Χρησιμοποιήστε σημασιολογικές επιλογές παρόχου στο `event.options`. Χρησιμοποιήστε το `model.request` για κεφαλίδες αιτημάτων μοντέλου και ακατέργαστες ρυθμίσεις αιτήματος, και χρησιμοποιήστε το `http.request` ή `http.response` μόνο όταν το plugin χρειάζεται την εγγενή ανταλλαγή HTTP του παρόχου. Τα hooks που αφορούν συγκεκριμένο πάροχο μπορούν να περάσουν `{ providerID: "..." }` ως τρίτο όρισμα στο `ctx.session.hook`.
+
+## Μετάβαση προσαρμοσμένων εργαλείων
+
+Η V1 επιστρέφει ένα map `tool` που κατασκευάζεται με το παλιό helper `tool()`. Η V2 καταχωρίζει ορισμούς εργαλείων μέσω ενός σύγχρονου editor `ctx.tool.transform`. Τα schemas εργαλείων χρησιμοποιούν JSON Schema και η εκτέλεση επιστρέφει δομημένο περιεχόμενο.
+
+```ts title="V1"
+import { tool } from "@opencode-ai/plugin"
+
+export const ToolsPlugin = async () => ({
+  tool: {
+    greeting: tool({
+      description: "Create a greeting",
+      args: { name: tool.schema.string() },
+      async execute(args) {
+        return `Hello ${args.name}!`
+      },
+    }),
+  },
+})
+```
+
+```ts title="V2"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "greeting",
+  async setup(ctx) {
+    await ctx.tool.transform((editor) => {
+      editor.add({
+        name: "greeting",
+        description: "Create a greeting",
+        input: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+        async execute(input) {
+          return { content: `Hello ${(input as { name: string }).name}!` }
+        },
+      })
+    })
+  },
+})
+```
+
+Τα transforms είναι επαναλήψιμες (replayable) επεξεργασίες κατάστασης. Κρατήστε το callback τους σύγχρονο, ελαφρύ και χωρίς παρενέργειες μίας εκτέλεσης. Φορτώστε εξωτερικά δεδομένα πριν από την καταχώριση, δεσμεύστε τα στο callback και καλέστε τη μέθοδο `reload()` του τομέα όταν αλλάξουν αυτά τα δεδομένα. Ένα μεταγενέστερο transform plugin βλέπει τις προηγούμενες αλλαγές και μπορεί να τις ενημερώσει, να τις αντικαταστήσει ή να τις αφαιρέσει.
+
+Το ίδιο μοτίβο transform αντικαθιστά τα V1 hooks `config` και `provider`, αλλά η V2 δεν εκθέτει ένα ενιαίο τροποποιήσιμο καθολικό αντικείμενο ρύθμισης. Καταχωρίστε την αλλαγή στον τομέα στον οποίο ανήκει: `ctx.agent`, `ctx.provider`, `ctx.model`, `ctx.command`, `ctx.integration`, `ctx.mcp`, `ctx.reference`, `ctx.skill`, `ctx.tool`, `ctx.vcs`, `ctx.websearch` ή `ctx.worktree`. Οι μέθοδοι ελέγχου ταυτότητας ανήκουν στις ενσωματώσεις· τα provider transforms συνεισφέρουν ορισμούς πηγών και ρυθμίσεις παρόχου, ενώ τα model transforms εφαρμόζουν περιορισμούς και παρακάμψεις στην πλήρη συλλογή μοντέλων ενεργών παρόχων.
+
+```ts
+await ctx.provider.transform((editor) => {
+  editor.update("anthropic", (provider) => {
+    provider.headers = { ...provider.headers, "x-company": "engineering" }
+  })
+})
+
+await ctx.model.transform((editor) => {
+  editor.list("anthropic").forEach((model) => {
+    if (!model.capabilities.tools) editor.remove(model.providerID, model.id)
+  })
+})
+```
+
+## Μετάβαση συμβάντων και εκκαθάρισης
+
+Το callback `event` της V1 γίνεται μια ασύγχρονη συνδρομή στη δημόσια ροή συμβάντων του server. Ακυρώστε την από τη συνάρτηση εκκαθάρισης που επιστρέφει το `setup`.
+
+```ts title="V2"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "notifications",
+  setup(ctx) {
+    const controller = new AbortController()
+
+    void (async () => {
+      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+        if (event.type === "session.idle") console.log("Session completed")
+      }
+    })()
+
+    return () => controller.abort()
+  },
+})
+```
+
+Χρησιμοποιήστε τη συνάρτηση εκκαθάρισης για timers, υποδιεργασίες, sockets και άλλους πόρους που ανήκουν στο plugin. Οι καταχωρίσεις hook και transform οριοθετούνται στο plugin και εκκαθαρίζονται αυτόματα.
+
+## Μετάβαση επιλογών και μόνιμης κατάστασης
+
+Διαβάστε τις επιλογές από το `ctx.options`. Χρησιμοποιήστε το `ctx.storage` αντί να επινοείτε ένα καθολικό αρχείο όταν η κατάσταση ανήκει σε ένα plugin· οι τιμές JSON του είναι μόνιμες και οριοθετημένες στο plugin.
+
+```ts
+const strict = ctx.options.strict === true
+await ctx.storage.set("settings", { strict })
+const settings = await ctx.storage.get("settings")
+```
+
+## Υποστήριξη V1 και V2 από ένα πακέτο
+
+Ένα πακέτο μπορεί προσωρινά να εκθέτει και τις δύο υλοποιήσεις από ένα default export. Η V1 καλεί το `server()` και η V2 καλεί το `setup()`. Τα APIs παραμένουν ξεχωριστά· αυτή η μορφή δεν μεταφράζει αυτόματα τα hooks.
+
+```ts title="src/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default {
+  ...Plugin.define({
+    id: "example",
+    async setup(ctx) {
+      await ctx.tool.hook("execute.before", () => {
+        console.log("A tool is about to run")
+      })
+    },
+  }),
+  async server() {
+    return {
+      "tool.execute.before": async () => {
+        console.log("A tool is about to run")
+      },
+    }
+  },
+}
+```
+
+Τα V1 object entrypoints υποστηρίζονται στο OpenCode `1.18.29` και νεότερο. Εάν υποστηρίζετε παλαιότερες εκδόσεις V1, χρησιμοποιήστε ξεχωριστές εκδόσεις πακέτου ή entrypoints και δοκιμάστε την παλαιότερη έκδοση που δηλώνετε ότι υποστηρίζετε. Αφαιρέστε την υλοποίηση V1 αφού λήξει το παράθυρο υποστήριξής σας.
+
+## Επαλήθευση μεταφερμένου plugin
+
+Για κάθε plugin:
+
+1. Επιβεβαιώστε ότι το ID και η πηγή του εμφανίζονται στη λίστα ενεργών plugins.
+2. Δοκιμάστε κάθε καταχωρισμένο hook, transform, εργαλείο, εντολή και συνδρομή συμβάντων.
+3. Επαληθεύστε την εκκαθάριση επαναφορτώνοντας ή αφαιρώντας το plugin.
+4. Δοκιμάστε τις επιλογές του plugin και τη μόνιμη κατάσταση σε ένα καθαρό έργο.
+5. Για ένα δημοσιευμένο πακέτο, δοκιμάστε το εγκατεστημένο πακέτο αντί μόνο για ένα workspace-linked αντίγραφο.
+
+Δείτε [Server](/build/plugins/server) για το πλήρες Promise API, [Effect plugins](/build/plugins/effect) για το Effect entrypoint, [plugin RPC](/build/plugins/rpc) για προσαρμοσμένες μεθόδους και συμβάντα, και [TUI plugins](/build/plugins/cli) για το terminal UI.

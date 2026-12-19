@@ -1,0 +1,64 @@
+---
+title: "Hermes"
+description: "Χρησιμοποιήστε μοντέλα Console και Go από το Hermes Agent."
+---
+
+Το [Hermes Agent](https://hermes-agent.nousresearch.com) περιλαμβάνει παρόχους OpenCode για pay-as-you-go και Go. Επιλέγει το
+σωστό API για κάθε μοντέλο επί πληρωμή ή Go. Τα δωρεάν μοντέλα συνομιλίας απαιτούν OpenCode και επιστρέφουν HTTP `403` από το Hermes.
+
+<Callout>
+  Το [Console CLI](/console/harnesses#console-cli) ρυθμίζει το Hermes με μία εντολή, συμπεριλαμβανομένων των πολιτικών,
+  των διακομιστών MCP, των skills και των οδηγιών του χώρου εργασίας. Απαιτεί Hermes v0.22.6 ή νεότερο. Εκτελέστε `npx @opencode/console setup hermes` και στη συνέχεια
+  `hermes gateway restart`. Τα παρακάτω βήματα το ρυθμίζουν χειροκίνητα.
+</Callout>
+
+| Πάροχος        | Πρόγραμμα     | Μεταβλητή κλειδιού     |
+| -------------- | ------------- | ---------------------- |
+| `opencode-zen` | Pay-as-you-go | `OPENCODE_ZEN_API_KEY` |
+| `opencode-go`  | Go            | `OPENCODE_GO_API_KEY`  |
+
+## Διαμόρφωση
+
+Εκτελέστε τη ρύθμιση μοντέλου και επιλέξτε **OpenCode Zen** για pay-as-you-go ή **OpenCode Go** για Go.
+
+```bash
+hermes model
+```
+
+Επικολλήστε ένα [προσωπικό κλειδί API](/console/harnesses#get-an-api-key) και στη συνέχεια επιλέξτε ένα μοντέλο. Το Hermes αποθηκεύει το
+κλειδί στο `~/.hermes/.env` και την επιλογή στο `~/.hermes/config.yaml`.
+
+```yaml title="~/.hermes/config.yaml"
+model:
+  provider: opencode-go
+  default: kimi-k3
+```
+
+<Callout>Το Go απαιτεί αναγνωριστικό συνεδρίας σε κάθε αίτημα. Οι εκδόσεις Hermes v0.21.6 και νεότερες το στέλνουν αυτόματα.</Callout>
+
+## Μοντέλα
+
+Χρησιμοποιήστε model IDs από τον πίνακα [Console](/console/models#endpoints) ή [Go](/console/go#endpoints) χωρίς πρόθεμα.
+Αλλάξτε μοντέλα σε μια συνεδρία με `/model`, ή επιλέξτε ένα για μία μόνο εκτέλεση.
+
+```bash
+hermes chat --provider opencode-zen --model claude-sonnet-5-5
+```
+
+## Console MCP
+
+Προσθέστε τον διακομιστή [Console MCP](/console/harnesses#console-mcp) με OAuth και στη συνέχεια συνδεθείτε από τον browser.
+
+```bash
+hermes mcp add opencode-console --url https://opencode.ai/console/mcp --auth oauth
+hermes mcp login opencode-console
+```
+
+Ή προσθέστε τον στο `~/.hermes/config.yaml` και εκτελέστε `/reload-mcp` σε μια συνεδρία.
+
+```yaml title="~/.hermes/config.yaml"
+mcp_servers:
+  opencode-console:
+    url: https://opencode.ai/console/mcp
+    auth: oauth
+```

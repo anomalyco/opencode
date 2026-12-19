@@ -1,0 +1,201 @@
+---
+title: "Formatters"
+description: "Μορφοποιήστε αρχεία αφού τα επεξεργαστεί το OpenCode, με ενσωματωμένους formatters όπως Prettier, Biome, gofmt και Ruff, ή με δικές σας εντολές."
+---
+
+Το OpenCode μπορεί να μορφοποιεί αρχεία αφού τα αλλάξουν τα εργαλεία `write`, `edit` ή `patch`. Οι formatters είναι απενεργοποιημένοι από προεπιλογή, οπότε ενεργοποιήστε τους στη διαμόρφωσή σας:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": true,
+}
+```
+
+## Ενεργοποίηση
+
+Ορίστε το `formatter` σε `true` για να ενεργοποιήσετε κάθε ενσωματωμένο formatter. Το OpenCode εκτελεί έναν
+ενσωματωμένο formatter μόνο όταν είναι διαθέσιμα το εκτελέσιμο αρχείο του και τυχόν απαιτήσεις του έργου.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": true,
+}
+```
+
+Ένα αντικείμενο ενεργοποιεί επίσης τους ενσωματωμένους formatters και σας επιτρέπει να τους παρακάμψετε ή να προσθέσετε προσαρμοσμένους
+formatters. Ένα κενό αντικείμενο διατηρεί τις κληρονομημένες ρυθμίσεις formatter, ενώ το `true`
+τις επαναφέρει στους ενσωματωμένους.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": {},
+}
+```
+
+## Ενσωματωμένοι formatters
+
+Το OpenCode περιλαμβάνει αυτούς τους ορισμούς formatter. Οι περισσότεροι απαιτούν να είναι διαθέσιμη η αντίστοιχη εντολή·
+οι ορισμοί με επιπλέον κανόνες εντοπισμού αναφέρονται παρακάτω.
+
+| Formatter | Επεκτάσεις | Απαίτηση |
+| --- | --- | --- |
+| `gofmt` | `.go` | εντολή `gofmt` |
+| `mix` | `.ex`, `.exs`, `.eex`, `.heex`, `.leex`, `.neex`, `.sface` | εντολή `mix` |
+| `oxfmt` | `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` | εξάρτηση `oxfmt` στο `package.json` |
+| `prettier` | `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.html`, `.htm`, `.css`, `.scss`, `.sass`, `.less`, `.vue`, `.svelte`, `.json`, `.jsonc`, `.yaml`, `.yml`, `.toml`, `.xml`, `.md`, `.mdx`, `.graphql`, `.gql` | εξάρτηση `prettier` στο `package.json` |
+| `biome` | Ίδιες επεκτάσεις με το `prettier` παραπάνω | `biome.json` ή `biome.jsonc` και εγκατεστημένο δυαδικό `@biomejs/biome` |
+| `zig` | `.zig`, `.zon` | εντολή `zig` |
+| `clang-format` | `.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.ino`, `.C`, `.H` | εντολή `clang-format` και `.clang-format` |
+| `ktlint` | `.kt`, `.kts` | εντολή `ktlint` |
+| `ruff` | `.py`, `.pyi` | εντολή `ruff` και ρύθμιση Ruff ή δήλωση εξάρτησης |
+| `air` | `.R` | εντολή `air` που αυτοπροσδιορίζεται ως ο formatter της R |
+| `uv` | `.py`, `.pyi` | εντολή `uv` με υποστήριξη `uv format` |
+| `rubocop` | `.rb`, `.rake`, `.gemspec`, `.ru` | εντολή `rubocop` |
+| `standardrb` | `.rb`, `.rake`, `.gemspec`, `.ru` | εντολή `standardrb` |
+| `htmlbeautifier` | `.erb` | εντολή `htmlbeautifier` |
+| `dart` | `.dart` | εντολή `dart` |
+| `ocamlformat` | `.ml`, `.mli` | εντολή `ocamlformat` και `.ocamlformat` |
+| `terraform` | `.tf`, `.tfvars` | εντολή `terraform` |
+| `latexindent` | `.tex` | εντολή `latexindent` |
+| `gleam` | `.gleam` | εντολή `gleam` |
+| `shfmt` | `.sh`, `.bash` | εντολή `shfmt` |
+| `nixfmt` | `.nix` | εντολή `nixfmt` |
+| `rustfmt` | `.rs` | εντολή `rustfmt` |
+| `pint` | `.php` | `laravel/pint` στο `composer.json` |
+| `ormolu` | `.hs` | εντολή `ormolu` |
+| `cljfmt` | `.clj`, `.cljs`, `.cljc`, `.edn` | εντολή `cljfmt` |
+| `dfmt` | `.d` | εντολή `dfmt` |
+
+Για παράδειγμα, η ενεργοποίηση των ενσωματωμένων επιτρέπει στο OpenCode να ανακαλύψει και να εκτελέσει μια τοπική στο έργο
+εξάρτηση Prettier για αντίστοιχα αρχεία:
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": true,
+}
+```
+
+## Προσαρμογή
+
+Προσθέστε μια επώνυμη καταχώριση για να αλλάξετε έναν ενσωματωμένο ή να ορίσετε έναν προσαρμοσμένο formatter. Ένας προσαρμοσμένος
+formatter χρειάζεται τόσο `command` όσο και `extensions` για να εκτελεστεί.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": {
+    "prettier": {
+      "environment": {
+        "NODE_ENV": "development",
+      },
+      "extensions": [".js", ".ts"],
+    },
+    "deno-markdown": {
+      "command": ["deno", "fmt", "$FILE"],
+      "extensions": [".md"],
+    },
+  },
+}
+```
+
+| Πεδίο | Τύπος | Συμπεριφορά |
+| --- | --- | --- |
+| `disabled` | `boolean` | Αφαιρεί τον επώνυμο formatter όταν είναι `true`. |
+| `command` | `string[]` | Αντικαθιστά την ενσωματωμένη εντολή ή ορίζει μια προσαρμοσμένη εντολή. |
+| `environment` | `Record<string, string>` | Προσθέτει μεταβλητές περιβάλλοντος διατηρώντας το γονικό περιβάλλον. |
+| `extensions` | `string[]` | Αντικαθιστά την ενσωματωμένη λίστα επεκτάσεων ή ορίζει την προσαρμοσμένη λίστα. Συμπεριλάβετε την αρχική τελεία. |
+
+Όλα τα πεδία είναι προαιρετικά. Μια ενσωματωμένη καταχώριση κληρονομεί τις παραλειπόμενες τιμές, ενώ μια νέα
+καταχώριση χωρίς εντολή ή επεκτάσεις δεν μπορεί να εκτελεστεί.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "prettier": {
+      "extensions": [".md", ".mdx"],
+    },
+  },
+}
+```
+
+## Εντολές
+
+Το `command` είναι ένας πίνακας ορισμάτων και όχι μια συμβολοσειρά εντολής shell. Το OpenCode αντικαθιστά
+το `$FILE` με την απόλυτη διαδρομή του αρχείου και εκτελεί την εντολή από τον ενεργό
+κατάλογο του έργου.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "custom": {
+      "command": ["custom-fmt", "--write", "$FILE"],
+      "extensions": [".custom"],
+    },
+  },
+}
+```
+
+## Αντιστοίχιση
+
+Το OpenCode συγκρίνει την τελική επέκταση του αρχείου με το `extensions`. Η αντιστοίχιση κάνει
+διάκριση πεζών-κεφαλαίων και σύνθετες καταχωρίσεις όπως `.part.md` δεν αντιστοιχίζονται με
+το `notes.part.md` επειδή η τελική του επέκταση είναι `.md`.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "markdown": {
+      "command": ["deno", "fmt", "$FILE"],
+      "extensions": [".md"],
+    },
+  },
+}
+```
+
+Όταν αντιστοιχίζονται πολλοί formatters, το OpenCode τούς δοκιμάζει με τη σειρά καταχώρισης και
+σταματά μετά την πρώτη επιτυχή εντολή. Οι ενσωματωμένοι διατηρούν την ενσωματωμένη τους
+σειρά· οι προσαρμοσμένες καταχωρίσεις ακολουθούν με τη σειρά του αντικειμένου. Εάν κάποιος τερματίσει ανεπιτυχώς,
+το OpenCode καταγράφει την αποτυχία και δοκιμάζει την επόμενη αντιστοίχιση.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "preferred": {
+      "command": ["preferred-fmt", "$FILE"],
+      "extensions": [".foo"],
+    },
+    "fallback": {
+      "command": ["fallback-fmt", "$FILE"],
+      "extensions": [".foo"],
+    },
+  },
+}
+```
+
+## Απενεργοποίηση
+
+Η μορφοποίηση είναι απενεργοποιημένη όταν κανένα αρχείο ρύθμισης δεν ορίζει `formatter`. Για να απενεργοποιήσετε
+μορφοποίηση που ενεργοποίησε ένα αρχείο χαμηλότερης προτεραιότητας, ορίστε το σε `false`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "formatter": false,
+}
+```
+
+Για να απενεργοποιήσετε έναν ενσωματωμένο formatter αφήνοντας τους υπόλοιπους ενεργοποιημένους, σημειώστε την επώνυμη καταχώρισή του
+ως απενεργοποιημένη.
+
+```jsonc title="opencode.jsonc"
+{
+  "formatter": {
+    "prettier": {
+      "disabled": true,
+    },
+  },
+}
+```

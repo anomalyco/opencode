@@ -1,0 +1,90 @@
+---
+title: "Codex"
+description: "Χρησιμοποιήστε μοντέλα Console και Go από το Codex."
+---
+
+Το Codex χρησιμοποιεί το OpenAI Responses API. Συνδέστε το στην Console και χρησιμοποιήστε οποιοδήποτε μοντέλο επί πληρωμή ή Go, συμπεριλαμβανομένων των Claude, Gemini και ανοιχτών μοντέλων. Η Console μεταφράζει το αίτημα για μοντέλα που δεν δέχονται Responses.
+
+<Callout>
+  Το [Console CLI](/console/harnesses#console-cli) ρυθμίζει το Codex με μία εντολή, συμπεριλαμβανομένων των πολιτικών,
+  των διακομιστών MCP, των skills και των οδηγιών του χώρου εργασίας. Εκτελέστε `npx @opencode/console setup codex`. Τα παρακάτω βήματα το ρυθμίζουν χειροκίνητα.
+</Callout>
+
+## Διαμόρφωση
+
+Προσθέστε την Console ως πάροχο μοντέλων στο `~/.codex/config.toml` και ορίστε την ως προεπιλογή.
+
+```toml title="~/.codex/config.toml"
+model = "gpt-6.1-sol"
+model_provider = "opencode"
+
+[model_providers.opencode]
+name = "OpenCode Console"
+base_url = "https://opencode.ai/inference/openai/v1"
+env_key = "OPENCODE_API_KEY"
+wire_api = "responses"
+```
+
+Το Codex προσαρτά το `/responses` στο βασικό URL και διαβάζει το κλειδί από το `env_key`. Δημιουργήστε ένα
+[προσωπικό κλειδί API](/console/harnesses#get-an-api-key) και στη συνέχεια εξαγάγετέ το.
+
+```bash
+export OPENCODE_API_KEY="oc_sk_..."
+codex
+```
+
+<Callout>
+  Το Codex διαβάζει παρόχους μοντέλων μόνο από το `~/.codex/config.toml`. Το αρχείο `.codex/config.toml` ενός έργου δεν μπορεί να τους ορίσει.
+</Callout>
+
+## Go
+
+Χρησιμοποιήστε το βασικό URL του Go και ένα κλειδί από έναν χώρο εργασίας με συνδρομή [Go](/console/go).
+
+```toml title="~/.codex/config.toml"
+model = "kimi-k3"
+model_provider = "opencode-go"
+
+[model_providers.opencode-go]
+name = "OpenCode Go"
+base_url = "https://opencode.ai/inference/go/openai/v1"
+env_key = "OPENCODE_API_KEY"
+wire_api = "responses"
+```
+
+## Μοντέλα
+
+Ορίστε το `model` σε οποιοδήποτε model ID από τον πίνακα [Console](/console/models#endpoints) ή [Go](/console/go#endpoints). Παρακάμψτε το για μία εκτέλεση με `--model`.
+
+```bash
+codex --model claude-sonnet-5-5
+```
+
+Το Codex δεν γνωρίζει το παράθυρο context ή τις ρυθμίσεις συλλογισμού (reasoning) μοντέλων εκτός του δικού του καταλόγου. Χρησιμοποιεί γενικές προεπιλογές για αυτά και εμφανίζει μια προειδοποίηση, την οποία μπορείτε να αγνοήσετε.
+
+## Προφίλ
+
+Διατηρήστε το pay-as-you-go και το Go παράλληλα με ένα προφίλ. Ορίστε και τους δύο παρόχους στο `~/.codex/config.toml` και στη συνέχεια προσθέστε ένα αρχείο προφίλ που μεταβαίνει στο Go.
+
+```toml title="~/.codex/go.config.toml"
+model = "kimi-k3"
+model_provider = "opencode-go"
+```
+
+```bash
+codex --profile go
+```
+
+## Console MCP
+
+Προσθέστε τον διακομιστή [Console MCP](/console/harnesses#console-mcp) και συνδεθείτε από τον browser.
+
+```bash
+codex mcp add opencode-console --url https://opencode.ai/console/mcp
+```
+
+Εάν η σύνδεση δεν ξεκινήσει αυτόματα, εκτελέστε την οι ίδιοι.
+
+```bash
+codex mcp login opencode-console
+```

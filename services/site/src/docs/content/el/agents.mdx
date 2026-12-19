@@ -1,0 +1,346 @@
+---
+title: "Agents"
+description: "Ορίστε επαναχρησιμοποιήσιμους agents σε Markdown ή config, καθέναν με το δικό του system prompt, μοντέλο, δικαιώματα και λειτουργία."
+---
+
+Δημιουργήστε ένα αρχείο Markdown για να προσθέσετε έναν επαναχρησιμοποιήσιμο agent. Αυτό το παράδειγμα προσθέτει έναν reviewer μόνο για ανάγνωση, τον οποίο ο κύριος agent μπορεί να εκκινήσει για ελέγχους κώδικα:
+
+```md title=".opencode/agents/reviewer.md"
+---
+description: Reviews changes for correctness and regressions
+mode: subagent
+model: anthropic/claude-sonnet-5-5#high
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
+---
+
+Review the current changes. List findings in severity order with file and line references.
+```
+
+Ζητήστε από τον κύριο (primary) agent σας να τον χρησιμοποιήσει:
+
+```text
+Use the reviewer subagent to review my current changes.
+```
+
+Ένας agent συνδυάζει ένα system prompt, προτίμηση μοντέλου, δικαιώματα και λεπτομέρειες εμφάνισης σε ένα επώνυμο προφίλ βοηθού.
+
+## Τοποθεσίες
+
+Αποθηκεύστε agents σε Markdown καθολικά για όλα τα έργα ή μέσα σε ένα έργο:
+
+```text
+~/.config/opencode/agents/<name>.md
+.opencode/agents/<name>.md
+```
+
+Το OpenCode εντοπίζει τους καταλόγους `.opencode` του έργου από τον τρέχοντα κατάλογο έως τη ρίζα του συστήματος αρχείων. Μια εμφωλευμένη διαδρομή γίνεται μέρος του αναγνωριστικού του agent:
+
+```text
+.opencode/agents/team/reviewer.md  →  team/reviewer
+```
+
+Για να ορίσετε ρητά το αναγνωριστικό του agent αντί να προκύπτει από τη διαδρομή του αρχείου, προσθέστε ένα πεδίο συμβολοσειράς `name` στο frontmatter του Markdown. Οποιαδήποτε καταχώρηση `agents.<id>` στο `opencode.jsonc` πρέπει να ταιριάζει με αυτό το ίδιο αναγνωριστικό για να συγχωνευθεί με το αρχείο, ή παραλείψτε το `name` για να διατηρήσετε το αναγνωριστικό που προκύπτει από τη διαδρομή.
+
+## Μορφές
+
+### Markdown
+
+Το frontmatter δέχεται τα ίδια πεδία με μια καταχώρηση ρύθμισης `agents`, συν ένα προαιρετικό `name` (συμβολοσειρά) που παρακάμπτει το αναγνωριστικό agent που προκύπτει από τη διαδρομή. Το σώμα του Markdown γίνεται το `system` prompt του agent:
+
+```md title=".opencode/agents/explainer.md"
+---
+description: Explains code without changing it
+mode: subagent
+---
+
+Explain the relevant code with short examples. Do not edit files.
+```
+
+Τα πεδία frontmatter της V1 έχουν καταργηθεί. Δείτε τα [αρχεία agent](/migrate-v1#agent-files) για τον τρόπο ανάγνωσης αρχείων που εξακολουθούν να τα χρησιμοποιούν.
+
+### JSONC
+
+Ορίστε agents κάτω από το `agents` σε οποιοδήποτε [αρχείο ρύθμισης του OpenCode](/config):
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "reviewer": {
+      "description": "Reviews current changes",
+      "mode": "subagent",
+      "system": "Report findings in severity order.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+      ],
+    },
+  },
+}
+```
+
+## Επιλογή
+
+Ορίστε τον primary agent που χρησιμοποιείται όταν μια συνεδρία δεν έχει επιλέξει κάποιον:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "writer",
+  "agents": {
+    "writer": { "mode": "primary" },
+  },
+}
+```
+
+Η επιλεγμένη προεπιλογή πρέπει να υπάρχει, να είναι ορατή και να υποστηρίζει χρήση ως primary. Διαφορετικά, το OpenCode χρησιμοποιεί το `build` και έπειτα τον πρώτο ορατό agent με δυνατότητα primary. Η αλλαγή αυτής της ρύθμισης δεν αντικαθιστά τον agent που είναι αποθηκευμένος σε μια υπάρχουσα συνεδρία.
+
+## Λειτουργίες
+
+Ορίστε το `mode` ανάλογα με το πού πρέπει να εκτελείται ο agent:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": { "mode": "subagent" },
+  },
+}
+```
+
+| Λειτουργία | Συμπεριφορά |
+| --- | --- |
+| `primary` | Εκτελείται ως ο κύριος agent για μια συνεδρία. Αυτή είναι η προεπιλογή για έναν νέο προσαρμοσμένο agent. |
+| `subagent` | Εκτελείται μόνο σε θυγατρική συνεδρία μέσω του εργαλείου `subagent`. |
+| `all` | Εκτελείται είτε ως primary agent είτε ως subagent. |
+
+Οι subagents εκτελούνται με καθαρό context στις δικές τους θυγατρικές συνεδρίες. Εκτελούνται πάντα στο παρασκήνιο: ο γονέας λαμβάνει αναφορά όταν ένα παιδί περάσει σε αδράνεια και ξανά μετά από κάθε επόμενο γύρο εργασίας. Τα δικαιώματα `subagent` του γονικού agent ελέγχουν ποιους agents μπορεί να εκκινήσει· το παιδί χρησιμοποιεί τα δικά του διαμορφωμένα δικαιώματα.
+
+```jsonc
+{
+  "agents": {
+    "orchestrator": {
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+      ],
+    },
+  },
+}
+```
+
+## Ενσωματωμένοι agents
+
+Το OpenCode περιλαμβάνει αυτούς τους ορατούς agents:
+
+| Agent | Λειτουργία | Σκοπός |
+| --- | --- | --- |
+| **Build** (`build`) | `primary` | Προεπιλεγμένος coding agent. Τα εργαλεία και η πρόσβαση εκτός του χώρου εργασίας επιτρέπονται από προεπιλογή· οι αναγνώσεις ευαίσθητων αρχείων περιβάλλοντος ζητούν έγκριση. |
+| **Plan** (`plan`) | `primary` | Εξερευνά και σχεδιάζει χωρίς να επεξεργάζεται κανονικά αρχεία έργου. Μπορεί να γράφει αρχεία σχεδίου του OpenCode όταν του ζητηθεί, ενώ οι εντολές shell παραμένουν υπό τον έλεγχο δικαιωμάτων. |
+| **General** (`general`) | `subagent` | Χειρίζεται έρευνα και εργασίες πολλαπλών βημάτων με ευρεία πρόσβαση σε εργαλεία, αλλά δεν μπορεί να εκκινήσει άλλους subagents. |
+| **Explore** (`explore`) | `subagent` | Αναζητά και διαβάζει κώδικα ή πηγές ιστού χωρίς να επεξεργάζεται αρχεία. |
+
+Παρακάμψτε έναν ενσωματωμένο agent χρησιμοποιώντας το ίδιο αναγνωριστικό:
+
+```jsonc
+{
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "git push *", "effect": "ask" },
+      ],
+    },
+  },
+}
+```
+
+Οι κρυφοί agents `compaction`, `title` και `summary` εκτελούν εργασίες συντήρησης και δεν μπορούν να επιλεγούν άμεσα. Η V2 δεν διαθέτει ενσωματωμένο agent `scout`.
+
+## Συγχώνευση
+
+Οι ορισμοί των agents συγχωνεύονται με τη σειρά ρύθμισης. Οι μεταγενέστερες βαθμωτές τιμές αντικαθιστούν τις προηγούμενες, οι χάρτες αιτημάτων συγχωνεύονται ανά κλειδί και οι κανόνες δικαιωμάτων προσαρτώνται στο τέλος:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+  ],
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "git status", "effect": "allow" },
+      ],
+    },
+  },
+}
+```
+
+Τα καθολικά `permissions` εφαρμόζονται πριν από τους κανόνες που αφορούν συγκεκριμένο agent, ώστε οι μεταγενέστεροι κανόνες του agent να μπορούν να τους εξειδικεύσουν.
+
+## Επιλογές
+
+### Περιγραφή
+
+Το `description` εξηγεί τον σκοπό του agent. Προσθέστε το στους subagents, επειδή το OpenCode το εμφανίζει στο μοντέλο που επιλέγει ποιον agent να εκκινήσει:
+
+```yaml
+description: Reviews database migrations for safety
+```
+
+### Λειτουργία
+
+Το `mode` δέχεται `primary`, `subagent` ή `all`. Όταν παραλείπεται σε έναν νέο προσαρμοσμένο agent, η προεπιλογή είναι `primary`:
+
+```yaml
+mode: all
+```
+
+### Μοντέλο
+
+Το `model` χρησιμοποιεί `provider/model` με ένα προαιρετικό `#variant`:
+
+```yaml
+model: anthropic/claude-sonnet-5-5#high
+```
+
+Η ρύθμιση JSON δέχεται επίσης την εκτεταμένη μορφή:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "model": {
+        "providerID": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "variant": "high",
+      },
+    },
+  },
+}
+```
+
+- Ένας subagent χρησιμοποιεί το διαμορφωμένο μοντέλο του ή κληρονομεί το μοντέλο της γονικής συνεδρίας όταν δεν έχει διαμορφωθεί κανένα.
+- Μια συνεδρία αποθηκεύει το επιλεγμένο μοντέλο της ξεχωριστά. Η επιλογή ενός primary agent βάσει αναγνωριστικού δεν αλλάζει αυτό το μοντέλο.
+
+### System
+
+Το `system` ορίζει το system prompt του agent. Μια μη κενή τιμή αντικαθιστά το βασικό prompt του παρόχου για αυτόν τον agent:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": { "system": "Review only. Do not modify files." },
+  },
+}
+```
+
+Οι οδηγίες έργου, τα skills, οι αναφορές και άλλες πηγές οδηγιών εξακολουθούν να προστίθενται. Σε έναν agent σε Markdown, τοποθετήστε αυτό το κείμενο στο σώμα του εγγράφου αντί για πεδίο `system` στο frontmatter.
+
+### Δικαιώματα
+
+Το `permissions` είναι μια ταξινομημένη λίστα κανόνων αντιστοίχισης:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "src/**", "effect": "allow" },
+      ],
+    },
+  },
+}
+```
+
+| Πεδίο | Σημασία |
+| --- | --- |
+| `action` | Ενέργεια εργαλείου ή δικαιώματος. Υποστηρίζονται wildcards. |
+| `resource` | Διαδρομή, εντολή, αναγνωριστικό agent ή άλλη τιμή που αντιστοιχίζεται από την ενέργεια. Υποστηρίζονται wildcards. |
+| `effect` | `allow`, `ask` ή `deny`. |
+
+Ο τελευταίος κανόνας που ταιριάζει υπερισχύει, επομένως τοποθετήστε τους γενικούς κανόνες πριν από τις εξαιρέσεις. Οι συνήθεις ενέργειες περιλαμβάνουν:
+
+| Ενέργεια | Καλύπτει |
+| --- | --- |
+| `shell` | Εντολές shell |
+| `edit` | Εργαλεία επεξεργασίας, εγγραφής και patch |
+| `subagent` | Θυγατρικούς agents |
+| `read`, `glob`, `grep` | Τοπικά εργαλεία εντοπισμού |
+| `webfetch`, `websearch` | Εργαλεία ιστού |
+| `skill` | Φόρτωση skill |
+
+Για τους πόρους `read`, `edit` και `external_directory`, το OpenCode επεκτείνει τα `~` και `$HOME`:
+
+```jsonc
+{ "action": "read", "resource": "~/notes/**", "effect": "allow" }
+```
+
+Οι πόροι shell παραμένουν ακατέργαστο κείμενο εντολής και δεν επεκτείνουν αυτές τις τιμές.
+
+### Βήματα
+
+Το `steps` ορίζει έναν θετικό μέγιστο αριθμό βημάτων μοντέλου:
+
+```yaml
+steps: 8
+```
+
+Στο τελευταίο βήμα, το OpenCode αφαιρεί τα εργαλεία και ζητά από το μοντέλο να συνοψίσει σε κείμενο. Η νέα είσοδος χρήστη επαναφέρει το όριο.
+
+### Κρυφός
+
+Το `hidden` αφαιρεί έναν agent από τις κανονικές λίστες, τη διαδραστική ανακάλυψη και τον κατάλογο των subagents:
+
+```yaml
+hidden: true
+```
+
+Αυτό ελέγχει την ορατότητα, όχι την ασφάλεια. Χρησιμοποιήστε δικαιώματα για να περιορίσετε τη συμπεριφορά.
+
+### Χρώμα
+
+Το `color` ορίζει το χρώμα διεπαφής χρήστη του agent χρησιμοποιώντας μια εξαψήφια δεκαεξαδική τιμή:
+
+```yaml
+color: "#ff6b6b"
+```
+
+### Απενεργοποιημένος
+
+Το `disabled` αφαιρεί έναν ενσωματωμένο ή προσαρμοσμένο agent σε εκείνο το σημείο της φόρτωσης της ρύθμισης:
+
+```jsonc
+{
+  "agents": {
+    "plan": { "disabled": true },
+  },
+}
+```
+
+### Αίτημα
+
+Το `request` δέχεται επικαλύψεις κεφαλίδων και σώματος JSON ανά agent:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "request": {
+        "headers": { "x-agent": "reviewer" },
+        "body": { "temperature": 0.1 },
+      },
+    },
+  },
+}
+```
+
+<Callout type="warning">
+  Ο εκτελεστής συνεδριών της V2 διατηρεί αυτές τις τιμές, αλλά δεν τις αποστέλλει ακόμα με τα αιτήματα μοντέλου. Διαμορφώστε τις ενεργές ρυθμίσεις αιτήματος στον πάροχο, στο μοντέλο ή στην παραλλαγή μοντέλου.
+</Callout>
+
+Μην χρησιμοποιείτε παρωχημένα πεδία ανώτατου επιπέδου όπως `temperature`, `top_p`, `prompt`, `permission`, `tools`, `disable` ή `maxSteps` στη νέα ρύθμιση agent της V2.

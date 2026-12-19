@@ -1,0 +1,396 @@
+---
+title: "ACP"
+description: "Χρησιμοποιήστε το OpenCode με έναν Agent Client Protocol client."
+---
+
+Η εντολή `opencode acp` εκτελεί το OpenCode ως [Agent Client Protocol](https://agentclientprotocol.com) agent, ώστε να μπορείτε να το χρησιμοποιείτε
+από έναν ACP client όπως το Zed. Αυτό το παράδειγμα προσθέτει το OpenCode στο Zed:
+
+```json title="~/.config/zed/settings.json"
+{
+  "agent_servers": {
+    "OpenCode": {
+      "command": "opencode",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Άλλοι ACP clients χρησιμοποιούν την ίδια εντολή και το όρισμα `acp`, αλλά το αρχείο ρύθμισης και τα ονόματα πεδίων τους ενδέχεται να διαφέρουν. Αν
+ένας γραφικός client δεν μπορεί να βρει το `opencode`, ορίστε το `command` στην απόλυτη διαδρομή που εκτυπώνει η εντολή `which opencode`.
+
+## Έλεγχος ταυτότητας
+
+Το OpenCode χρησιμοποιεί τα διαπιστευτήρια παρόχου που έχει ήδη. Συνδεθείτε από ένα τερματικό πριν εκκινήσετε τον ACP client:
+
+```bash
+opencode auth login
+```
+
+Το OpenCode προσφέρει μία μέθοδο ελέγχου ταυτότητας, την `opencode-login`. Από προεπιλογή είναι μια μέθοδος agent auth. Το αίτημα `authenticate`
+δέχεται μόνο αυτή τη μέθοδο και δεν συλλέγει διαπιστευτήρια. Αν ένα prompt αποτύχει επειδή ένας πάροχος χρειάζεται έλεγχο ταυτότητας,
+το OpenCode επιστρέφει το σφάλμα `auth_required` του ACP.
+
+Αν ο client ορίσει το `clientCapabilities.auth.terminal` σε `true`, η μέθοδος ελέγχου ταυτότητας είναι μια μέθοδος terminal auth:
+
+```json
+{
+  "id": "opencode-login",
+  "name": "Login with opencode",
+  "description": "Run `opencode auth login` in the terminal",
+  "type": "terminal",
+  "args": ["--login"]
+}
+```
+
+Ο client δεν πρέπει να στείλει αυτή τη μέθοδο στο `authenticate`. Αντίθετα, προσθέτει `--login` στην εντολή που εκκινεί το OpenCode,
+για παράδειγμα `opencode acp --login`, και την εκτελεί σε ένα τερματικό. Το OpenCode εκτελεί τη ροή `opencode auth login` και τερματίζει.
+Κωδικός εξόδου 0 σημαίνει ότι η σύνδεση πέτυχε. Ο client στη συνέχεια επανασυνδέεται και στέλνει ξανά `initialize`.
+
+Αν ο client ορίσει το `clientCapabilities._meta["terminal-auth"]` σε `true`, η μέθοδος ελέγχου ταυτότητας περιλαμβάνει την εντολή σύνδεσης:
+
+```json
+{
+  "id": "opencode-login",
+  "name": "Login with opencode",
+  "description": "Run `opencode auth login` in the terminal",
+  "_meta": { "terminal-auth": { "command": "opencode", "args": ["auth", "login"], "label": "OpenCode Login" } }
+}
+```
+
+## Αντιμετώπιση προβλημάτων
+
+Η `opencode acp` περιμένει μηνύματα ACP στο stdin, οπότε φαίνεται κολλημένη όταν την εκτελείτε απευθείας σε τερματικό. Εκκινήστε την από
+έναν ACP client αντ' αυτού.
+
+Αν ο client αναφέρει ότι η διεργασία τερματίστηκε ή έγραψε μη έγκυρη έξοδο πρωτοκόλλου, προσθέστε `--print-logs` πριν από το `acp` στα
+ορίσματα του client. Τότε το OpenCode γράφει τα αρχεία καταγραφής ACP και του ιδιωτικού διακομιστή στο stderr. Το stdout μεταφέρει μόνο μηνύματα ACP.
+
+```bash
+opencode --print-logs acp
+```
+
+## Αναφορά πρωτοκόλλου
+
+Αυτή η ενότητα απευθύνεται σε δημιουργούς ACP clients. Παραθέτει τα μέρη του ACP που υποστηρίζει το OpenCode και τα κλειδιά `_meta` που
+προσθέτει το OpenCode. Οι clients που δεν αναγνωρίζουν αυτά τα κλειδιά μπορούν να τα αγνοήσουν. Η
+[τεκμηρίωση ACP](https://agentclientprotocol.com) ορίζει τα μηνύματα.
+
+### Μεταφορά
+
+Ο client εκκινεί το `opencode acp` ως θυγατρική διεργασία. Οι δύο ανταλλάσσουν μηνύματα JSON-RPC οριοθετημένα με νέα γραμμή μέσω stdin και
+stdout, χρησιμοποιώντας την έκδοση 1 του πρωτοκόλλου ACP.
+
+Η `opencode acp` εκκινεί έναν ιδιωτικό διακομιστή OpenCode για δική της χρήση. Δεν συνδέεται στην κοινόχρηστη υπηρεσία παρασκηνίου,
+και δεν ανοίγει θύρα δικτύου για το ACP. Μία διεργασία μπορεί να εξυπηρετήσει πολλές συνεδρίες ACP. Τερματίζεται όταν ο client κλείσει
+το stdin.
+
+### Δυνατότητες
+
+Η απάντηση `initialize` του OpenCode περιλαμβάνει αυτές τις δυνατότητες agent:
+
+```json
+{
+  "loadSession": true,
+  "mcpCapabilities": { "http": true, "sse": false },
+  "promptCapabilities": { "embeddedContext": true, "image": true },
+  "sessionCapabilities": {
+    "additionalDirectories": {},
+    "close": {},
+    "delete": {},
+    "fork": {},
+    "list": {},
+    "resume": {}
+  }
+}
+```
+
+Το OpenCode διαβάζει αυτές τις δυνατότητες client:
+
+| Δυνατότητα                             | Αποτέλεσμα                                                               |
+| -------------------------------------- | ------------------------------------------------------------------------ |
+| `auth.terminal` ορισμένο σε `true`     | Η μέθοδος ελέγχου ταυτότητας είναι [terminal auth method](#authentication). |
+| `elicitation.form`                     | Το OpenCode υποβάλλει [ερωτήσεις](#questions) ως φόρμες.                |
+| `session.compaction`                   | Το OpenCode αναφέρει τη [συμπύκνωση](#compaction) με τις ενημερώσεις ACP. |
+| `_meta["terminal-auth"]` ορισμένο σε `true` | Η μέθοδος ελέγχου ταυτότητας περιλαμβάνει την [εντολή σύνδεσης](#authentication). |
+
+### Συνεδρίες
+
+Ο client ορίζει τον κατάλογο εργασίας όταν δημιουργεί μια συνεδρία. Το OpenCode χρησιμοποιεί τη ρύθμιση αυτού του καταλόγου,
+συμπεριλαμβανομένων των μοντέλων, agents, εντολών, skills, οδηγιών, plugins και διακομιστών MCP του.
+
+- Το `cwd` πρέπει να είναι απόλυτη διαδρομή. Το OpenCode απορρίπτει ένα σχετικό `cwd` με σφάλμα invalid params.
+- Το `session/load` αναπαράγει τα αποθηκευμένα μηνύματα. Τα `session/resume` και `session/fork` δεν τα αναπαράγουν.
+- Για φόρτωση, συνέχιση ή fork μιας συνεδρίας, ο client πρέπει να περάσει τον κατάλογο αυτής της συνεδρίας ως `cwd`, ή έναν άλλο κατάλογο του
+  ίδιου έργου, όπως το κύριο checkout μιας συνεδρίας που μετακινήθηκε σε worktree. Το OpenCode απορρίπτει οποιοδήποτε άλλο
+  `cwd` με σφάλμα invalid params του οποίου το `data.directory` είναι ο κατάλογος της συνεδρίας.
+- Το `session/list` επιστρέφει έως 100 συνεδρίες ανά σελίδα. Δέχεται ένα φίλτρο `cwd` και έναν `cursor`. Κάθε συνεδρία subagent
+  φέρει `_meta["opencode/child-session"]` με τα `id`, `parentID` και `title` της.
+- Όταν το OpenCode μετονομάζει μια συνεδρία, για παράδειγμα αφού δημιουργήσει έναν τίτλο, στέλνει `session_info_update` με το νέο
+  `title`.
+- Το `session/close` διακόπτει την ενεργή εργασία και αποσυνδέει τη συνεδρία από τη διεργασία ACP. Το OpenCode διατηρεί την αποθηκευμένη
+  συνεδρία.
+- Το `session/delete` τερματίζει ένα ενεργό prompt όπως το `session/cancel` και στη συνέχεια αφαιρεί τη συνεδρία. Η διαγραφή μιας συνεδρίας που
+  δεν υπάρχει επιτυγχάνει.
+- Μια συνεδρία εκτελεί ένα prompt τη φορά. Το OpenCode επιστρέφει σφάλμα για ένα δεύτερο `session/prompt` ενώ το πρώτο είναι
+  ενεργό.
+- Αν ένα prompt αποτύχει, το `data` του σφάλματος έχει το `errorName` της αποτυχίας. Έχει επίσης `status` και `retryAfterMs` όταν
+  τα έστειλε ο πάροχος.
+
+### Ακύρωση
+
+Το `session/cancel` τερματίζει το ενεργό prompt με `stopReason: "cancelled"`. Ένα `$/cancel_request` για το αίτημα prompt κάνει
+το ίδιο. Το OpenCode απορρίπτει εκκρεμή αιτήματα δικαιωμάτων. Αναφέρει τις κλήσεις εργαλείων που δεν ολοκληρώνονται μετά από ακύρωση ως
+`failed`.
+
+### Επιπλέον κατάλογοι
+
+Ο client μπορεί να περάσει `additionalDirectories` στα `session/new`, `session/load`, `session/resume` και `session/fork`:
+
+```json
+{ "cwd": "/work/app", "additionalDirectories": ["/work/shared"], "mcpServers": [] }
+```
+
+- Κάθε καταχώριση πρέπει να είναι απόλυτη διαδρομή χωρίς `*` ή `?`.
+- Το OpenCode επιτρέπει πρόσβαση σε εξωτερικούς καταλόγους μέσα σε κάθε ρίζα. Οι κανόνες δικαιωμάτων ανάγνωσης, επεξεργασίας και shell εξακολουθούν να ισχύουν.
+- Η λίστα κάθε αιτήματος αντικαθιστά την προηγούμενη λίστα της συνεδρίας, όπως ορίζει το
+  [additional directories RFD](https://agentclientprotocol.com/rfds/additional-directories).
+- Το OpenCode αποθηκεύει τις χορηγήσεις στη συνεδρία, ώστε να ισχύουν και όταν ένας άλλος client OpenCode χρησιμοποιεί τη συνεδρία. Οι θυγατρικές
+  συνεδρίες αντιγράφουν τις χορηγήσεις όταν τις δημιουργεί το OpenCode.
+
+Το `session/list` επιστρέφει την αποθηκευμένη λίστα κάθε συνεδρίας στο `additionalDirectories`.
+
+### Επιλογές ρύθμισης
+
+Οι νέες συνεδρίες χρησιμοποιούν το προεπιλεγμένο μοντέλο και τον κύριο agent του καταλόγου. Οι απαντήσεις στα `session/new`, `session/load`,
+`session/resume` και `session/fork` περιλαμβάνουν αυτές τις επιλογές ρύθμισης:
+
+| ID       | Κατηγορία       | Τιμές                                                                         |
+| -------- | --------------- | ----------------------------------------------------------------------------- |
+| `model`  | `model`         | Ενεργοποιημένα μοντέλα ως `provider/model`. Ένα επίθημα `/variant` ορίζει επίσης την προσπάθεια. |
+| `effort` | `thought_level` | Οι παραλλαγές του μοντέλου και `default`. Υπάρχει μόνο για μοντέλα με παραλλαγές. |
+| `mode`   | `mode`          | Ορατοί κύριοι agents.                                                         |
+
+Κάθε επιλογή `model` ονομάζεται από το εμφανιζόμενο όνομα του παρόχου και το όνομα του μοντέλου, όπως
+`Anthropic / Claude Sonnet 5.5`. Το `session/set_config_option` δέχεται τιμές συμβολοσειράς:
+
+```json
+{ "sessionId": "ses_123", "configId": "model", "value": "anthropic/claude-sonnet-5-5" }
+```
+
+Το `session/set_mode` ορίζει επίσης τον agent. Το OpenCode στέλνει `config_option_update` όταν αλλάζουν τα διαθέσιμα μοντέλα ή agents.
+Στέλνει επίσης ένα όταν ένας άλλος client αλλάζει το μοντέλο ή τον agent της συνεδρίας.
+
+### Περιεχόμενο prompt
+
+Τα prompts μπορούν να περιέχουν κείμενο, εικόνες, ενσωματωμένους πόρους και συνδέσμους πόρων. Το OpenCode αγνοεί τα μπλοκ ήχου. Χειρίζεται τα
+άλλα μπλοκ ως εξής:
+
+| Μπλοκ                                                 | Τι κάνει το OpenCode                                                                   |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `text`                                                | Το στέλνει στο μοντέλο.                                                                |
+| `text` μόνο με κοινό `assistant`                      | Το στέλνει στο μοντέλο ως ξεχωριστό context, εκτός του μηνύματος του χρήστη.           |
+| `text` μόνο με κοινό `user`                           | Το αφήνει εκτός της εισόδου του μοντέλου.                                              |
+| `image` με `data`                                     | Το επισυνάπτει στο prompt.                                                             |
+| `image` μόνο με `uri`                                 | Το χειρίζεται ως σύνδεσμο πόρου.                                                       |
+| `resource` με `text`                                  | Ενσωματώνει το κείμενο μετά τη διαδρομή ή το URI του πόρου.                            |
+| `resource` με `blob`                                  | Το επισυνάπτει. Χωρίς `mimeType`, το συνάγει από το όνομα αρχείου του URI.            |
+| `resource_link` σε `file:` URI                        | Επισυνάπτει το αρχείο. Στέλνει σύνδεσμο Markdown αν το αρχείο λείπει ή δεν διαβάζεται. |
+| `resource_link` σε `zed://` URI με ερώτημα `path`     | Επισυνάπτει το αρχείο στο `path`.                                                      |
+| `resource_link` σε άλλο URI                           | Στέλνει έναν σύνδεσμο Markdown όπως `[spec](https://example.com/spec.md)`.              |
+
+Το κοινό προέρχεται από τα `annotations` του μπλοκ. Το OpenCode απορρίπτει ένα μπλοκ `image` που δεν έχει ούτε `data` ούτε `uri`.
+Αυτό το μπλοκ είναι context μόνο για το μοντέλο:
+
+```json
+{ "type": "text", "text": "Open file: src/app.ts", "annotations": { "audience": ["assistant"] } }
+```
+
+### Εντολές
+
+Μετά από `session/new`, `session/load`, `session/resume` ή `session/fork`, το OpenCode στέλνει `available_commands_update`
+με τις εντολές του καταλόγου, την ενσωματωμένη εντολή `compact` και τα skills του καταλόγου. Στέλνει άλλη ενημέρωση
+όταν αλλάζουν οι εντολές ή τα skills.
+
+```json
+{
+  "sessionUpdate": "available_commands_update",
+  "availableCommands": [{ "name": "compact", "description": "Compact the session" }]
+}
+```
+
+Αν ένα prompt ξεκινά με `/` και το όνομα μιας διαθέσιμης εντολής, το OpenCode εκτελεί αυτή την εντολή με το υπόλοιπο κείμενο
+ως ορίσματα. Αν ξεκινά με `/` και το ID ενός skill, το OpenCode στέλνει το prompt με αυτό το skill συνημμένο. Το OpenCode στέλνει
+άλλο κείμενο που ξεκινά με `/` ως κανονικό prompt. Το `/compact` εκτελεί [συμπύκνωση](/compaction). Ένα skill
+του οποίου το ID ταιριάζει με μια εντολή δεν εμφανίζεται στη λίστα.
+
+Αν μια εντολή αποτύχει, το prompt αποτυγχάνει με το ίδιο το μήνυμα της εντολής, όπως η χρήση της, και το `data.service` ορισμένο σε
+`command`.
+
+### Διακομιστές MCP
+
+Ο client μπορεί να περάσει stdio και HTTP διακομιστές MCP στα `session/new`, `session/load`, `session/resume` και `session/fork`.
+Το OpenCode τους προσθέτει στον κατάλογο της συνεδρίας για όσο διαρκεί η διεργασία `opencode acp`, ώστε να μπορούν να τους χρησιμοποιούν και άλλες συνεδρίες σε αυτόν τον
+κατάλογο. Αν το OpenCode εκφορτώσει έναν ανενεργό κατάλογο, τους προσθέτει ξανά πριν από το επόμενο prompt της συνεδρίας.
+Το OpenCode περνά τις κεφαλίδες HTTP αυτούσιες και δεν χρησιμοποιεί OAuth για αυτούς τους διακομιστές. Δεν
+διαφημίζει MCP over SSE και δεν υποστηρίζει MCP over ACP.
+
+| Περίπτωση                             | Συμπεριφορά                                                        |
+| ------------------------------------- | ------------------------------------------------------------------ |
+| Ίδιο όνομα με ρυθμισμένο διακομιστή   | Ο διακομιστής του client αντικαθιστά τον ρυθμισμένο στον κατάλογο. |
+| [Πολιτικές](/policies)                | Οι κανόνες `integration.use` εξακολουθούν να ισχύουν.             |
+
+```json
+{ "type": "http", "name": "docs", "url": "https://mcp.example.com", "headers": [] }
+```
+
+### Δικαιώματα
+
+Τα αιτήματα δικαιωμάτων προσφέρουν τρεις επιλογές:
+
+```json
+[
+  { "optionId": "once", "kind": "allow_once", "name": "Allow once" },
+  { "optionId": "always", "kind": "allow_always", "name": "Always allow" },
+  { "optionId": "reject", "kind": "reject_once", "name": "Reject" }
+]
+```
+
+Όταν ένα αίτημα αλλάζει αρχεία, το OpenCode περιλαμβάνει περιεχόμενο `diff` αν μπορεί να δημιουργήσει προεπισκόπηση της αλλαγής.
+
+### Ερωτήσεις
+
+Αν ο client διαφημίζει `elicitation.form`, το OpenCode υποβάλλει ερωτήσεις με `elicitation/create` σε λειτουργία φόρμας. Το αίτημα
+περιλαμβάνει `toolCallId` όταν το OpenCode έστειλε αυτή την κλήση εργαλείου ως `session/update` για αυτή τη συνεδρία.
+
+```json
+{
+  "mode": "form",
+  "sessionId": "ses_123",
+  "toolCallId": "call_1",
+  "message": "Which package manager?",
+  "requestedSchema": {
+    "type": "object",
+    "properties": { "pm": { "type": "string", "oneOf": [{ "const": "bun", "title": "Bun" }] } },
+    "required": ["pm"]
+  }
+}
+```
+
+- Το OpenCode δεν στέλνει ποτέ φόρμες που ενδέχεται να συλλέξουν μυστικά. Μια επιλογή διατυπωμένη σαν τέτοια, όπως «Which API token should I
+  use?», εξακολουθεί να αποστέλλεται, χωρίς την πληκτρολογημένη απάντησή της.
+- Αν ένα πεδίο δέχεται πληκτρολογημένη απάντηση δίπλα στις επιλογές του, το σχήμα προσθέτει μια προαιρετική ιδιότητα συμβολοσειράς `<key>_custom`.
+  Για απλή επιλογή, μια μη κενή προσαρμοσμένη απάντηση αντικαθιστά την επιλεγμένη επιλογή. Για πολλαπλή επιλογή, το OpenCode την προσθέτει
+  στις επιλεγμένες επιλογές.
+- Αν ο χρήστης απορρίψει ή ακυρώσει τη φόρμα, το OpenCode ακυρώνει την ερώτηση.
+
+Αν το OpenCode δεν μπορεί να εμφανίσει μια ερώτηση, ακυρώνει την ερώτηση και λέει στο μοντέλο να συνεχίσει χωρίς απάντηση.
+
+### Συμπύκνωση
+
+Αν ο client διαφημίζει `session.compaction`, το OpenCode αναφέρει τη συμπύκνωση με τις ενημερώσεις `compaction_update` και
+`compaction_summary_chunk` από το [session compaction](https://agentclientprotocol.com/rfds/session-compaction)
+RFD του ACP, το οποίο βρίσκεται σε Preview. Όταν ο client φορτώνει μια συνεδρία, το OpenCode αναπαράγει κάθε ολοκληρωμένη ή αποτυχημένη συμπύκνωση ως μία
+ενημέρωση.
+
+```json
+{
+  "sessionUpdate": "compaction_update",
+  "compactionId": "msg_123",
+  "status": "completed",
+  "summary": [{ "type": "text", "text": "..." }]
+}
+```
+
+Οι άλλοι clients λαμβάνουν αντ' αυτού τον [δείκτη συμπύκνωσης](#compaction-marker). Το ίδιο ισχύει και για τις συμπυκνώσεις θυγατρικών συνεδριών.
+
+### Χρήση
+
+Η απάντηση prompt περιλαμβάνει `usage` από το [end-turn usage](https://agentclientprotocol.com/rfds/end-turn-token-usage)
+RFD, το οποίο είναι προσχέδιο. Το `usage` αθροίζει τις κλήσεις μοντέλου του prompt σε αυτή τη συνεδρία. Δεν περιλαμβάνει θυγατρικές συνεδρίες.
+
+```json
+{ "stopReason": "end_turn", "usage": { "inputTokens": 1200, "outputTokens": 340, "totalTokens": 1540 }, "_meta": {} }
+```
+
+Πριν από την απάντηση, το OpenCode στέλνει `usage_update` από το
+[session usage](https://agentclientprotocol.com/rfds/session-usage) RFD. Το στέλνει μόνο αν το prompt χρησιμοποίησε tokens και
+το OpenCode γνωρίζει το μέγεθος context του μοντέλου. Το `cost` είναι το συνολικό κόστος σε USD της συνεδρίας και των θυγατρικών της συνεδριών.
+
+```json
+{ "sessionUpdate": "usage_update", "used": 1540, "size": 200000, "cost": { "amount": 0.012, "currency": "USD" } }
+```
+
+### Θυγατρικές συνεδρίες
+
+Ενώ εκτελείται ένα prompt, το OpenCode στέλνει ενημερώσεις από τις θυγατρικές του συνεδρίες ως ειδοποιήσεις `session/update` στη συνεδρία του
+prompt. Κάθε ενημέρωση φέρει `_meta["opencode/child-session"]`. Το OpenCode προτάσσει στα IDs κλήσεων εργαλείων το
+`<childSessionId>:`. Προτάσσει στους τίτλους κλήσεων εργαλείων τον τίτλο της θυγατρικής συνεδρίας αν αυτή έχει τίτλο.
+
+```json
+{
+  "sessionUpdate": "tool_call",
+  "toolCallId": "ses_child:call_1",
+  "title": "Explore the codebase: src/app.ts",
+  "_meta": {
+    "opencode/child-session": { "id": "ses_child", "parentID": "ses_123", "depth": 1, "title": "Explore the codebase" }
+  }
+}
+```
+
+| Πεδίο      | Τύπος    | Περιγραφή                                                                              |
+| ---------- | -------- | -------------------------------------------------------------------------------------- |
+| `id`       | `string` | Το ID της θυγατρικής συνεδρίας.                                                        |
+| `parentID` | `string` | Το ID της γονικής συνεδρίας της θυγατρικής συνεδρίας.                                  |
+| `depth`    | `number` | 1 για θυγατρική της συνεδρίας του prompt, 2 για θυγατρική αυτής της θυγατρικής κ.ο.κ.  |
+| `title`    | `string` | Ο τίτλος της θυγατρικής συνεδρίας. Το OpenCode τον παραλείπει όταν δεν υπάρχει τίτλος. |
+
+Τα αιτήματα δικαιωμάτων από μια θυγατρική συνεδρία φέρουν το ίδιο κλειδί στο `toolCall._meta`. Αφού τελειώσει το prompt, το OpenCode σταματά
+να στέλνει ενημερώσεις θυγατρικής συνεδρίας. Τα αιτήματα δικαιωμάτων και οι ερωτήσεις από θυγατρικές συνεδρίες εξακολουθούν να φτάνουν στον client.
+
+### Κατάσταση επανάληψης
+
+Όταν μια κλήση μοντέλου αποτυγχάνει και το OpenCode προγραμματίζει επανάληψη, στέλνει `session_info_update` με `_meta["opencode/retry"]`.
+Όταν ξεκινά η επανάληψη, το OpenCode στέλνει `"opencode/retry": null`. Εκκαθαρίστε κάθε κατάσταση επανάληψης όταν φτάσει η απάντηση prompt.
+
+```json
+{
+  "sessionUpdate": "session_info_update",
+  "_meta": {
+    "opencode/retry": {
+      "attempt": 1,
+      "nextRetryAt": "2026-10-02T12:00:05.000Z",
+      "error": { "type": "provider.rate-limit", "message": "Rate limit exceeded", "status": 429 }
+    }
+  }
+}
+```
+
+| Πεδίο         | Τύπος    | Περιγραφή                                                                                  |
+| ------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `attempt`     | `number` | Ο αριθμός προσπάθειας επανάληψης.                                                          |
+| `nextRetryAt` | `string` | Η ώρα της επόμενης προσπάθειας, σε μορφή ISO 8601.                                         |
+| `error`       | `object` | Έχει `type` και `message`. Έχει επίσης `status` και `response.body` αν τα έστειλε ο πάροχος. |
+
+### Δείκτης συμπύκνωσης
+
+Αν ο client δεν διαφημίζει `session.compaction`, το OpenCode αναφέρει την πρόοδο συμπύκνωσης ως `session_info_update` με
+`_meta["opencode/compaction"]`. Το OpenCode χρησιμοποιεί πάντα τον δείκτη για συμπυκνώσεις θυγατρικών συνεδριών.
+
+```json
+{
+  "sessionUpdate": "session_info_update",
+  "_meta": { "opencode/compaction": { "status": "started", "messageId": "msg_123", "reason": "auto" } }
+}
+```
+
+| Πεδίο       | Τύπος    | Περιγραφή                                                                              |
+| ----------- | -------- | -------------------------------------------------------------------------------------- |
+| `status`    | `string` | `started`, `completed` ή `failed`. Μια ακυρωμένη συμπύκνωση είναι `failed`.           |
+| `messageId` | `string` | Συνδέει την έναρξη μιας συμπύκνωσης με το τέλος της. Αντιμετωπίστε το ως αδιαφανές κλειδί. |
+| `reason`    | `string` | `auto` ή `manual`.                                                                     |
+| `error`     | `object` | Υπάρχει όταν το `status` είναι `failed`. Ίδια δομή με το `error` της [επανάληψης](#retry-status). |
+
+Ο δείκτης δεν περιλαμβάνει σύνοψη. Μια αυτόματη συμπύκνωση μπορεί να αποτύχει χωρίς δείκτη `started`. Όταν ο client
+φορτώνει μια συνεδρία, το OpenCode αναπαράγει κάθε ολοκληρωμένη ή αποτυχημένη συμπύκνωση ως έναν δείκτη.

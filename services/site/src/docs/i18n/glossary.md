@@ -40,3 +40,4 @@ These are not shared rules; every other language follows its own glossary.
 | br | Portuguese, Brazil | [`glossary/br.md`](glossary/br.md) |
 | th | Thai | [`glossary/th.md`](glossary/th.md) |
 | tr | Turkish | [`glossary/tr.md`](glossary/tr.md) |
+| el | Greek | [`glossary/el.md`](glossary/el.md) |

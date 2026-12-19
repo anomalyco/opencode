@@ -1,0 +1,554 @@
+---
+title: "Μοντέλα Console"
+description: "Επιλεγμένα μοντέλα προγραμματισμού, τιμολόγηση pay-as-you-go και πρόσβαση API μέσω της OpenCode Console."
+---
+
+Η OpenCode Console παρέχει μια λίστα μοντέλων που έχουν δοκιμαστεί και επαληθευτεί από την ομάδα του OpenCode. Συνδεθείτε και προσθέστε πίστωση για να τα χρησιμοποιήσετε
+με το OpenCode, ή δημιουργήστε ένα κλειδί API για ένα άλλο coding agent.
+
+Η Console λειτουργεί όπως κάθε άλλος πάροχος στο OpenCode. Είναι **εντελώς προαιρετική** και μπορείτε να χρησιμοποιήσετε οποιονδήποτε άλλον πάροχο
+αντ' αυτής. Για συνδρομή με συμπεριλαμβανόμενη χρήση, δείτε το [OpenCode Go](/console/go).
+
+## Πώς λειτουργεί
+
+1. Συνδεθείτε στην [Console](https://opencode.ai/console) και προσθέστε τα στοιχεία χρέωσης και την πίστωσή σας.
+2. Εκτελέστε `/connect` στο TUI, επιλέξτε **OpenCode** και συνδεθείτε με τον λογαριασμό σας OpenCode.
+
+   ```text
+   /connect
+   ```
+
+3. Εκτελέστε `/models` για να δείτε τα διαθέσιμα μοντέλα και επιλέξτε ένα.
+
+   ```text
+   /models
+   ```
+
+Χρεώνεστε ανά αίτημα και μπορείτε να προσθέσετε πίστωση στον λογαριασμό σας.
+
+## Endpoints
+
+Μπορείτε επίσης να έχετε πρόσβαση στα μοντέλα απευθείας μέσω των παρακάτω API endpoints. Τα δωρεάν μοντέλα συνομιλίας απαιτούν το OpenCode·
+χρησιμοποιήστε επί πληρωμή μοντέλα ή το [Go](/console/go) από άλλους clients.
+
+Κάθε μοντέλο παρατίθεται με το εγγενές του API, αλλά κάθε μοντέλο κειμένου λειτουργεί επίσης μέσω των άλλων APIs, τα οποία η Console
+μεταφράζει. Δείτε [Βασικά URLs](/console/harnesses#base-urls) για το πλήρες σύνολο.
+
+<div class="docs-table-scroll" role="region" aria-label="Console model endpoints" tabIndex={0}>
+
+| Μοντέλο                     | Model ID                    | Endpoint                                                                                    | Πακέτο AI SDK               |
+| --------------------------- | --------------------------- | ------------------------------------------------------------------------------------------- | --------------------------- |
+| GPT 6.2 Astra               | gpt-6.2-astra               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 6.2 Sol                 | gpt-6.2-sol                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 6 Astra                 | gpt-6-astra                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 6 Sol                   | gpt-6-sol                   | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 6.1 Sol                 | gpt-6.1-sol                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 6 Luna                  | gpt-6-luna                  | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.6 Sol                 | gpt-5.6-sol                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.6 Terra               | gpt-5.6-terra               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.6 Luna                | gpt-5.6-luna                | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.5                     | gpt-5.5                     | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.5 Pro                 | gpt-5.5-pro                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.4                     | gpt-5.4                     | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.4 Pro                 | gpt-5.4-pro                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.4 Mini                | gpt-5.4-mini                | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.4 Nano                | gpt-5.4-nano                | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.3 Codex               | gpt-5.3-codex               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.3 Codex Spark         | gpt-5.3-codex-spark         | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.2                     | gpt-5.2                     | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.2 Codex               | gpt-5.2-codex               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.1                     | gpt-5.1                     | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.1 Codex               | gpt-5.1-codex               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.1 Codex Max           | gpt-5.1-codex-max           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5.1 Codex Mini          | gpt-5.1-codex-mini          | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5                       | gpt-5                       | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5 Codex                 | gpt-5-codex                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| GPT 5 Nano                  | gpt-5-nano                  | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Claude Fable 5.2            | claude-fable-5-2            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Fable 5.1            | claude-fable-5-1            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Fable 5              | claude-fable-5              | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Opus 5.5             | claude-opus-5-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Opus 5               | claude-opus-5               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Opus 4.8             | claude-opus-4-8             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Opus 4.7             | claude-opus-4-7             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Opus 4.6             | claude-opus-4-6             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Opus 4.5             | claude-opus-4-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
+| Gemini 4 Carbon             | gemini-4-carbon             | `https://opencode.ai/inference/google/v1beta/models/gemini-4-carbon`                        | `@ai-sdk/google`            |
+| Gemini 4 Argon              | gemini-4-argon              | `https://opencode.ai/inference/google/v1beta/models/gemini-4-argon`                         | `@ai-sdk/google`            |
+| Gemini 4 Hydrogen           | gemini-4-hydrogen           | `https://opencode.ai/inference/google/v1beta/models/gemini-4-hydrogen`                      | `@ai-sdk/google`            |
+| Gemini 3.8 Flash            | gemini-3.8-flash            | `https://opencode.ai/inference/google/v1beta/models/gemini-3.8-flash`                       | `@ai-sdk/google`            |
+| Gemini 3.7 Flash            | gemini-3.7-flash            | `https://opencode.ai/inference/google/v1beta/models/gemini-3.7-flash`                       | `@ai-sdk/google`            |
+| Gemini 3.6 Flash            | gemini-3.6-flash            | `https://opencode.ai/inference/google/v1beta/models/gemini-3.6-flash`                       | `@ai-sdk/google`            |
+| Gemini 3.5 Flash            | gemini-3.5-flash            | `https://opencode.ai/inference/google/v1beta/models/gemini-3.5-flash`                       | `@ai-sdk/google`            |
+| Gemini 3.5 Flash Lite       | gemini-3.5-flash-lite       | `https://opencode.ai/inference/google/v1beta/models/gemini-3.5-flash-lite`                  | `@ai-sdk/google`            |
+| Grok 4.7                    | grok-4.7                    | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Grok 4.6                    | grok-4.6                    | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Grok 4.5                    | grok-4.5                    | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Grok Build 0.1              | grok-build-0.1              | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Muse Ember 1.0              | muse-ember-1.0              | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Muse Wonder 1.0             | muse-wonder-1.0             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Muse Spark 1.3              | muse-spark-1.3              | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Muse Spark 1.2              | muse-spark-1.2              | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Qwen3.8 Max                 | qwen3.8-max                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| MiniMax M2.7                | minimax-m2.7                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| MiniMax M2.5                | minimax-m2.5                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| GLM 5.3 Flash               | glm-5.3-flash               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| GLM 5.3                     | glm-5.3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Kimi K2.5                   | kimi-k2.5                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Kimi K2.6                   | kimi-k2.6                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Kimi K3                     | kimi-k3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Kimi K3.1 Pro               | kimi-k3.1-pro               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
+| Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
+| Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
+| Jev 1.13                    | jev-1.13                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
+| Jev 1.13 Free               | jev-1.13-free               | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
+| GPT Image 2.5 Sunburst      | gpt-image-2.5-sunburst      | `https://opencode.ai/inference/openai/v1/images/generations`                                | `@ai-sdk/openai`            |
+| Nano Banana 2.1             | gemini-nano-banana-2.1      | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-2.1:generateContent` | `@ai-sdk/google`            |
+| Grok Imagine Image 2.0      | grok-imagine-image-2.0      | `https://opencode.ai/inference/xai/v1/images/generations`                                   | `@ai-sdk/xai`               |
+| text-embedding-3-small      | text-embedding-3-small      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| text-embedding-3-large      | text-embedding-3-large      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Gemini Embedding 2          | gemini-embedding-2          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Gemini Embedding 001        | gemini-embedding-001        | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Codestral Embed             | codestral-embed             | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Mistral Embed               | mistral-embed               | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Embed 5 Pro                 | cohere-embed-v5-pro         | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Embed 5 Fast                | cohere-embed-v5-fast        | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| voyage-4                    | voyage-4                    | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| voyage-code-4               | voyage-code-4               | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
+| Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Flint 40B Free              | flint-40b-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Nemotron 3.5 Super VL Free  | nemotron-3.5-super-vl-free  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| SubQ Savant 1.4 Free        | subq-savant-1.4-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+
+</div>
+
+Αυτά τα πακέτα AI SDK προορίζονται για εφαρμογές που καλούν τα endpoints απευθείας. Για να επιλέξετε ένα [μοντέλο](/models) στο OpenCode,
+χρησιμοποιήστε τη μορφή `opencode/<model-id>`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode/gpt-6.1-sol",
+}
+```
+
+### Λίστα μοντέλων
+
+Ανακτήστε την πλήρη λίστα των διαθέσιμων μοντέλων και των μεταδεδομένων τους από το endpoint μοντέλων:
+
+```bash
+curl https://opencode.ai/inference/v1/models
+```
+
+Δείτε το [API λίστας μοντέλων](/console/api/models) για κάθε πεδίο στην απάντηση και για τη λίστα της Console που
+περιλαμβάνει επίσης τους παρόχους που συνέδεσε ο χώρος εργασίας σας.
+
+### Jev
+
+Το Jev είναι ένα μοντέλο System One από την TypeSafe AI για γρήγορες, δομημένες αποφάσεις. Αντί να παράγει κείμενο, αξιολογεί μια κατάσταση (`state`) έναντι τυποποιημένων ερωτήσεων και επιστρέφει τιμές και πιθανότητες που μπορεί να χρησιμοποιήσει απευθείας ο κώδικάς σας. Υποστηρίζει ερωτήσεις ναι/όχι (`noul`), πολλαπλής επιλογής (`choice`) και βάσει κριτηρίων βαθμολόγησης (`score`).
+
+Χρησιμοποιήστε το κλειδί API της OpenCode Console με το endpoint `https://opencode.ai/inference/systemone/v1/systemone`. Αυτό το παράδειγμα ελέγχει αν ένα αίτημα υποστήριξης είναι επείγον:
+
+```bash
+curl https://opencode.ai/inference/systemone/v1/systemone \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "jev-1.14",
+    "state": "My payments have failed for three days and I am losing sales. Please help now.",
+    "questions": {
+      "is_urgent": {
+        "type": "noul",
+        "instructions": "Does this request require urgent attention?"
+      }
+    }
+  }'
+```
+
+Μπορείτε να υποβάλετε πολλές ερωτήσεις σε ένα αίτημα. Το Jev τις αξιολογεί παράλληλα και επιστρέφει κάθε απάντηση κάτω από το αντίστοιχο ID ερώτησης:
+
+```bash
+curl https://opencode.ai/inference/systemone/v1/systemone \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "jev-1.14",
+    "state": "My order arrived late and the item is damaged. I want a refund.",
+    "questions": {
+      "department": {
+        "type": "choice",
+        "instructions": "Which team should handle this request?",
+        "criteria": {
+          "returns": "Refunds, exchanges, or damaged items",
+          "shipping": "Delivery delays or lost packages",
+          "billing": "Charges, invoices, or payment problems"
+        }
+      },
+      "frustration": {
+        "type": "score",
+        "instructions": "How frustrated is the customer?",
+        "criteria": ["Calm", "Frustrated", "Very angry"]
+      }
+    }
+  }'
+```
+
+Χρησιμοποιήστε το `jev-1.13-free` για να χρησιμοποιήσετε το δωρεάν μοντέλο περιορισμένου χρόνου, το οποίο εκτελεί το Jev 1.13. Δείτε την [τεκμηρίωση της TypeSafe AI](https://docs.typesafe.ai/) για λεπτομέρειες σχετικά με τους τύπους ερωτήσεων και τα πεδία απάντησης.
+
+### GPT 6 Luna Decision και Gemini Decision 1
+
+Τα `gpt-6-luna-decision` και `gemini-decision-1` δέχονται το ίδιο αίτημα System One με το Jev, στο ίδιο endpoint. Περάστε εικόνες, ήχο, βίντεο και αρχεία PDF στο `state` ως μέρη τύπου συνομιλίας (`image_url`, `input_audio`, `video_url`, `file`). Το GPT 6 Luna Decision δέχεται κείμενο και εικόνες· το Gemini Decision 1 δέχεται επίσης ήχο, βίντεο και PDF.
+
+```bash
+curl https://opencode.ai/inference/systemone/v1/systemone \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-decision-1",
+    "state": "I was charged twice for my order.",
+    "questions": {
+      "refund": {
+        "type": "noul",
+        "instructions": "Is this a refund request?"
+      }
+    }
+  }'
+```
+
+### Μοντέλα εικόνας
+
+Τα `gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1` και `grok-imagine-image-2.0` παράγουν και επεξεργάζονται εικόνες. Δεν είναι μοντέλα συνομιλίας, οπότε δεν εμφανίζονται ποτέ στο `/models` ή στο endpoint μοντέλων,
+και η μορφή `opencode/<model-id>` δεν τα επιλέγει. Καλέστε τα στο εγγενές τους API με ένα κλειδί Console, ή αφήστε το εργαλείο
+[`generate_image`](/tools#image-generate) του OpenCode να χρησιμοποιήσει ένα μοντέλο εικόνας ορίζοντας το
+`experimental.image_generate.model`, για παράδειγμα `opencode/gpt-image-2.5-sunburst`.
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A mountain at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+Το Google δέχεται τα εγγενή του `contents` και `generationConfig`, και το xAI τις εγγενείς του επιλογές όπως `resolution` και
+`quality`. Τα OpenAI Images και xAI Images δέχονται επίσης επεξεργασίες στο `/images/edits`.
+
+### Μοντέλα embedding
+
+Τα `text-embedding-3-small`, `qwen3-embedding-8b` και τα υπόλοιπα μοντέλα embedding στον παραπάνω πίνακα μετατρέπουν κείμενο σε
+διανύσματα. Το OpenCode δεν τα χρησιμοποιεί για συνομιλία, οπότε δεν εμφανίζονται ποτέ στο `/models` και το δωρεάν επίπεδο δεν τα περιλαμβάνει.
+Το [Go](/console/go#embedding-models) περιλαμβάνει μερικά από αυτά. Καλέστε τα στο Embeddings API της OpenAI με ένα κλειδί Console.
+
+```bash
+curl https://opencode.ai/inference/openai/v1/embeddings \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "text-embedding-3-small",
+    "input": ["hello world", "goodbye"]
+  }'
+```
+
+- Το `input` δέχεται μια συμβολοσειρά ή έναν πίνακα συμβολοσειρών. Το `data` επιστρέφει ένα διάνυσμα ανά είσοδο, με την ίδια σειρά.
+- Το `dimensions` συντομεύει τα διανύσματα σε μοντέλα που το υποστηρίζουν, όπως το `text-embedding-3-small`.
+- Το `encoding_format: "base64"` επιστρέφει τα διανύσματα κωδικοποιημένα σε base64 αντί για αριθμούς κινητής υποδιαστολής.
+- Κάθε είσοδος πρέπει να χωράει στο παράθυρο context του μοντέλου.
+- Η απάντηση αναφέρει `usage.cost` όπως κάθε αίτημα inference. Δείτε [Κόστος](/console/api/inference#cost).
+
+Τα διανύσματα από διαφορετικά μοντέλα δεν είναι συγκρίσιμα, οπότε δημιουργήστε embeddings για τα έγγραφα και τα ερωτήματά σας με το ίδιο μοντέλο. Ένας
+[συνδεδεμένος πάροχος](/console/api/providers#endpoints) εξυπηρετεί τα δικά του μοντέλα embedding στο `/embeddings`.
+
+## Τιμολόγηση
+
+Η Console χρησιμοποιεί τιμολόγηση pay-as-you-go. Παρακάτω είναι οι τιμές **ανά 1M tokens**, με τα μοντέλα εικόνας να τιμολογούνται ανά εικόνα όπου
+σημειώνεται.
+
+<div class="docs-table-scroll" role="region" aria-label="Console model pricing" tabIndex={0}>
+
+| Μοντέλο                             | Input           | Output            | Cached Read        | Cached Write |
+| ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
+| Big Pickle                          | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Tinsel Alpha Free                   | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Tidepool Alpha Free                 | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Seaglass Alpha Free                 | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Iceman Free                         | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| DeepSeek V4.1 Flash Free            | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Flint 40B Free                      | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Hy4 flash Free                      | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| MiMo-V2.6-Flash Free                | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Nemotron 3.5 Lightning Free         | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Nemotron 3.5 Super VL Free          | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| SubQ Savant 1.4 Free                | Δωρεάν          | Δωρεάν            | Δωρεάν             | -            |
+| Jev 1.13 Free                       | Δωρεάν          | Δωρεάν            | -                  | -            |
+| Jev 1.14                            | $0.042          | Δωρεάν            | -                  | -            |
+| Jev 1.13                            | $0.042          | Δωρεάν            | -                  | -            |
+| Gemini Decision 1                   | $0.10           | Δωρεάν            | -                  | -            |
+| GPT 6 Luna Decision (≤ 272K tokens) | $0.10           | Δωρεάν            | $0.01              | $0.125       |
+| GPT 6 Luna Decision (> 272K tokens) | $0.20           | Δωρεάν            | $0.02              | $0.25        |
+| MiniMax M3                          | $0.30           | $1.20             | $0.06              | -            |
+| MiniMax M2.7                        | $0.30           | $1.20             | $0.06              | -            |
+| MiniMax M2.5                        | $0.30           | $1.20             | $0.06              | -            |
+| GLM 5.3 Flash                       | $0.15           | $0.50             | $0.03              | -            |
+| GLM 5.3 (60% έκπτωση)               | ~~$1.40~~ $0.56 | ~~$4.40~~ $1.76   | ~~$0.26~~ $0.104   | -            |
+| Kimi K3.1 Pro                       | $2.00           | $10.00            | $0.20              | $2.00        |
+| Kimi K3                             | $3.00           | $15.00            | $0.30              | $3.00        |
+| Kimi K2.6                           | $0.95           | $4.00             | $0.16              | -            |
+| Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
+| Mistral Large 4 (50% έκπτωση)       | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
+| Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
+| Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
+| Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
+| Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
+| DeepSeek V4.1 Flash (60% έκπτωση)   | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
+| DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
+| Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
+| Claude Fable 5.1                    | $10.00          | $50.00            | $0.25              | $12.50       |
+| Claude Fable 5                      | $10.00          | $50.00            | $1.00              | $12.50       |
+| Claude Opus 5.5                     | $4.00           | $20.00            | $0.20              | $5.00        |
+| Claude Opus 5                       | $5.00           | $25.00            | $0.50              | $6.25        |
+| Claude Opus 4.8                     | $5.00           | $25.00            | $0.50              | $6.25        |
+| Claude Opus 4.7                     | $5.00           | $25.00            | $0.50              | $6.25        |
+| Claude Opus 4.6                     | $5.00           | $25.00            | $0.50              | $6.25        |
+| Claude Opus 4.5                     | $5.00           | $25.00            | $0.50              | $6.25        |
+| Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
+| Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
+| Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
+| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
+| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
+| Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
+| Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
+| Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
+| Gemini 4 Neon                       | $3.00           | $15.00            | $0.15              | -            |
+| Gemini 4 Carbon                     | $4.00           | $20.00            | $0.20              | -            |
+| Gemini 4 Argon                      | $4.00           | $20.00            | $0.20              | -            |
+| Gemini 4 Hydrogen                   | $1.50           | $7.50             | $0.075             | -            |
+| Gemini 3.8 Flash (50% έκπτωση)      | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
+| Gemini 3.7 Flash (50% έκπτωση)      | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
+| Gemini 3.6 Flash (50% έκπτωση)      | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
+| Gemini 3.5 Flash                    | $1.50           | $9.00             | $0.15              | -            |
+| Gemini 3.5 Flash Lite               | $0.30           | $2.50             | $0.03              | -            |
+| Grok 4.7 (≤ 200K tokens)            | $2.00           | $6.00             | $0.50              | -            |
+| Grok 4.7 (> 200K tokens)            | $4.00           | $12.00            | $1.00              | -            |
+| Grok 4.6 (≤ 200K tokens)            | $2.00           | $6.00             | $0.50              | -            |
+| Grok 4.6 (> 200K tokens)            | $4.00           | $12.00            | $1.00              | -            |
+| Grok 4.5 (≤ 200K tokens)            | $2.00           | $6.00             | $0.30              | -            |
+| Grok 4.5 (> 200K tokens)            | $4.00           | $12.00            | $0.60              | -            |
+| Grok Build 0.1                      | $1.00           | $2.00             | $0.20              | -            |
+| Muse Ember 1.0 (≤ 200K tokens)      | $0.10           | $0.50             | $0.004             | -            |
+| Muse Ember 1.0 (> 200K tokens)      | $0.30           | $1.50             | $0.012             | -            |
+| Muse Wonder 1.0                     | $4.00           | $20.00            | $0.20              | -            |
+| Muse Spark 1.3                      | $1.25           | $4.25             | $0.15              | -            |
+| Muse Spark 1.2                      | $1.25           | $4.25             | $0.15              | -            |
+| GPT 6.2 Astra (≤ 272K tokens)       | $8.00           | $40.00            | $0.40              | $10.00       |
+| GPT 6.2 Astra (> 272K tokens)       | $16.00          | $60.00            | $0.80              | $20.00       |
+| GPT 6.2 Sol (≤ 272K tokens)         | $2.00           | $10.00            | $0.10              | $2.50        |
+| GPT 6.2 Sol (> 272K tokens)         | $4.00           | $15.00            | $0.20              | $5.00        |
+| GPT 6 Astra (≤ 272K tokens)         | $10.00          | $50.00            | $1.00              | $12.50       |
+| GPT 6 Astra (> 272K tokens)         | $20.00          | $75.00            | $2.00              | $25.00       |
+| GPT 6 Sol (≤ 272K tokens)           | $2.00           | $10.00            | $0.20              | $2.50        |
+| GPT 6 Sol (> 272K tokens)           | $4.00           | $15.00            | $0.40              | $5.00        |
+| GPT 6.1 Sol (≤ 272K tokens)         | $2.00           | $10.00            | $0.10              | $2.50        |
+| GPT 6.1 Sol (> 272K tokens)         | $4.00           | $15.00            | $0.20              | $5.00        |
+| GPT 6 Luna (≤ 272K tokens)          | $0.10           | $0.50             | $0.01              | $0.125       |
+| GPT 6 Luna (> 272K tokens)          | $0.20           | $0.75             | $0.02              | $0.25        |
+| GPT 5.6 Sol (≤ 272K tokens)         | $4.00           | $20.00            | $0.40              | $5.00        |
+| GPT 5.6 Sol (> 272K tokens)         | $8.00           | $30.00            | $0.80              | $10.00       |
+| GPT 5.6 Terra (≤ 272K tokens)       | $2.00           | $12.00            | $0.20              | $2.50        |
+| GPT 5.6 Terra (> 272K tokens)       | $4.00           | $18.00            | $0.40              | $5.00        |
+| GPT 5.6 Luna (≤ 272K tokens)        | $0.20           | $1.20             | $0.02              | $0.25        |
+| GPT 5.6 Luna (> 272K tokens)        | $0.40           | $1.80             | $0.04              | $0.50        |
+| GPT 5.5 (≤ 272K tokens)             | $5.00           | $30.00            | $0.50              | -            |
+| GPT 5.5 (> 272K tokens)             | $10.00          | $45.00            | $1.00              | -            |
+| GPT 5.5 Pro                         | $30.00          | $180.00           | $30.00             | -            |
+| GPT 5.4 (≤ 272K tokens)             | $2.50           | $15.00            | $0.25              | -            |
+| GPT 5.4 (> 272K tokens)             | $5.00           | $22.50            | $0.50              | -            |
+| GPT 5.4 Pro                         | $30.00          | $180.00           | $30.00             | -            |
+| GPT 5.4 Mini                        | $0.75           | $4.50             | $0.075             | -            |
+| GPT 5.4 Nano                        | $0.20           | $1.25             | $0.02              | -            |
+| GPT 5.3 Codex Spark                 | $1.75           | $14.00            | $0.175             | -            |
+| GPT 5.3 Codex                       | $1.75           | $14.00            | $0.175             | -            |
+| GPT 5.2                             | $1.75           | $14.00            | $0.175             | -            |
+| GPT 5.2 Codex                       | $1.75           | $14.00            | $0.175             | -            |
+| GPT 5.1                             | $1.07           | $8.50             | $0.107             | -            |
+| GPT 5.1 Codex                       | $1.07           | $8.50             | $0.107             | -            |
+| GPT 5.1 Codex Max                   | $1.25           | $10.00            | $0.125             | -            |
+| GPT 5.1 Codex Mini                  | $0.25           | $2.00             | $0.025             | -            |
+| GPT 5                               | $1.07           | $8.50             | $0.107             | -            |
+| GPT 5 Codex                         | $1.07           | $8.50             | $0.107             | -            |
+| GPT 5 Nano                          | $0.05           | $0.40             | $0.005             | -            |
+
+</div>
+
+**Gemini 3.8 Flash, Gemini 3.7 Flash και Gemini 3.6 Flash:** Η έκπτωση 50% ισχύει έως τις 31 Δεκεμβρίου 2026.
+
+**DeepSeek V4.1 Flash Ultra Fast:** Αυτή η εξαιρετικά γρήγορη έκδοση είναι προσωρινή και διατίθεται μόνο για περιορισμένο χρονικό διάστημα.
+
+Ενδέχεται να παρατηρήσετε [μοντέλα χαμηλού κόστους](/models), όπως Haiku, Nano ή Flash, στο ιστορικό χρήσης σας. Το OpenCode χρησιμοποιεί αυτά τα
+μοντέλα για τη δημιουργία τίτλων συνεδριών.
+
+<Callout>
+  Μια χρέωση επεξεργασίας 4,6% + $0,31 προστίθεται σε κάθε αγορά πίστωσης για την κάλυψη του κόστους πληρωμής· δεν χρεώνουμε τίποτα επιπλέον πέρα από αυτό.
+</Callout>
+
+### Τιμολόγηση εικόνων
+
+| Μοντέλο                | Τιμή                                 | Σημειώσεις                                                                                          |
+| ---------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| GPT Image 2.5 Sunburst | $1.00 / εικόνα                       | Συν $8 / $30 ανά 1M input / output tokens, και $2 ανά 1M cached input tokens.                       |
+| Nano Banana 2.1        | $1.50 / $7.50 / $30.00 ανά 1M tokens | Είσοδος / έξοδος κειμένου / έξοδος εικόνας. Περίπου $0.034 ανά εικόνα 1K, $0.050 ανά 2K, $0.113 ανά 4K. |
+| Grok Imagine Image 2.0 | $0.04 / εικόνα                       | $0.01 ανά εικόνα εισόδου· η ποιότητα και η ανάλυση μπορούν να αυξήσουν την τιμή εξόδου σε $0.05–$0.08. |
+
+### Τιμολόγηση embeddings
+
+Τα μοντέλα embedding χρεώνουν μόνο για input tokens. Οι τιμές είναι **ανά 1M tokens**.
+
+| Μοντέλο                | Input |
+| ---------------------- | ----- |
+| text-embedding-3-small | $0.02 |
+| text-embedding-3-large | $0.13 |
+| Gemini Embedding 2     | $0.20 |
+| Gemini Embedding 001   | $0.15 |
+| Codestral Embed        | $0.15 |
+| Mistral Embed          | $0.10 |
+| Embed 5 Pro            | $0.12 |
+| Embed 5 Fast           | $0.08 |
+| voyage-4               | $0.06 |
+| voyage-code-4          | $0.12 |
+| Qwen3 Embedding 8B     | $0.01 |
+| BGE M3                 | $0.01 |
+
+### Δωρεάν μοντέλα
+
+- Το DeepSeek V4.1 Flash Free είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Ο πάροχός του ακολουθεί πολιτική μηδενικής διατήρησης και δεν χρησιμοποιεί τα δεδομένα σας για εκπαίδευση μοντέλων.
+- Το MiMo-V2.6-Flash Free είναι διαθέσιμο στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων.
+- Το Nemotron 3.5 Lightning Free είναι διαθέσιμο στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το Nemotron 3.5 Super VL Free είναι διαθέσιμο στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το Big Pickle είναι ένα stealth μοντέλο που είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το Tinsel Alpha Free είναι ένα stealth μοντέλο που είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου. Διατίθεται μόνο σε ορισμένες περιοχές.
+- Το Tidepool Alpha Free είναι ένα stealth μοντέλο που είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το Seaglass Alpha Free είναι ένα stealth μοντέλο που είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το Iceman Free είναι ένα stealth μοντέλο που είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το Flint 40B Free είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα. Η ομάδα αξιοποιεί αυτό το διάστημα για τη συλλογή σχολίων και τη βελτίωση του μοντέλου.
+- Το SubQ Savant 1.4 Free είναι δωρεάν στο OpenCode για περιορισμένο χρονικό διάστημα, με το δικό του ημερήσιο όριο αιτημάτων. Ο πάροχός του δεν χρησιμοποιεί τα δεδομένα σας για εκπαίδευση μοντέλων.
+- Το Jev 1.13 Free είναι διαθέσιμο στο OpenCode για περιορισμένο χρονικό διάστημα.
+
+Για να αποκρύψετε τα δωρεάν μοντέλα στο OpenCode, ορίστε `OPENCODE_DISABLE_FREE_MODELS=1`. Δείτε [δωρεάν μοντέλα](/models#free-models).
+
+[Επικοινωνήστε μαζί μας](mailto:help@anoma.ly) αν έχετε οποιεσδήποτε ερωτήσεις.
+
+### Αυτόματη ανανέωση και προϋπολογισμοί
+
+Η [αυτόματη ανανέωση](/console/billing#auto-recharge) αγοράζει πίστωση όταν το υπόλοιπό σας πέφτει χαμηλά, και οι
+[προϋπολογισμοί](/console/budgets) θέτουν ανώτατο όριο μηνιαίας δαπάνης για τον χώρο εργασίας και κάθε μέλος.
+
+### Υπό κατάργηση μοντέλα
+
+| Μοντέλο                 | Ημερομηνία κατάργησης |
+| ----------------------- | --------------------- |
+| Kimi K2.7 Code          | 1 Δεκεμβρίου 2026     |
+| LongCat-2.0             | 22 Νοεμβρίου 2026     |
+| GLM 5.2                 | 19 Νοεμβρίου 2026     |
+| GLM 5.1                 | 19 Νοεμβρίου 2026     |
+| Gemini 3.1 Pro          | 17 Νοεμβρίου 2026     |
+| Gemini 3 Flash          | 17 Νοεμβρίου 2026     |
+| DeepSeek V4 Flash       | 26 Οκτωβρίου 2026     |
+| GPT 5.2 Codex           | 23 Ιουλίου 2026       |
+| GPT 5.1 Codex           | 23 Ιουλίου 2026       |
+| GPT 5.1 Codex Max       | 23 Ιουλίου 2026       |
+| GPT 5.1 Codex Mini      | 23 Ιουλίου 2026       |
+| GPT 5 Codex             | 23 Ιουλίου 2026       |
+| Claude Opus 4.1         | 5 Αυγούστου 2026      |
+| Claude Sonnet 4         | 15 Ιουνίου 2026       |
+| Claude Haiku 3.5        | 16 Φεβρουαρίου 2026   |
+| Gemini 3 Pro            | 9 Μαρτίου 2026        |
+| MiniMax M2.5            | 5 Αυγούστου 2026      |
+| MiniMax M2.1            | 15 Μαρτίου 2026       |
+| GLM 5                   | 14 Μαΐου 2026         |
+| GLM 4.7                 | 15 Μαρτίου 2026       |
+| GLM 4.6                 | 15 Μαρτίου 2026       |
+| Kimi K2.5               | 5 Αυγούστου 2026      |
+| Kimi K2 Thinking        | 6 Μαρτίου 2026        |
+| Kimi K2                 | 6 Μαρτίου 2026        |
+| Qwen3 Coder 480B        | 6 Φεβρουαρίου 2026    |
+
+## Απόρρητο
+
+Όλα τα μοντέλα μας φιλοξενούνται στις ΗΠΑ και την ΕΕ. Οι πάροχοί μας ακολουθούν πολιτική μηδενικής διατήρησης και δεν χρησιμοποιούν τα δεδομένα σας για εκπαίδευση μοντέλων, με τις ακόλουθες εξαιρέσεις:
+
+- Big Pickle: Κατά τη διάρκεια της δωρεάν περιόδου του, τα δεδομένα που συλλέγονται ενδέχεται να χρησιμοποιηθούν για τη βελτίωση του μοντέλου.
+- Tinsel Alpha Free: Δεν χρησιμοποιείται για εκπαίδευση μοντέλων. Τα δεδομένα διατηρούνται για 30 ημέρες.
+- Tidepool Alpha Free: Κατά τη διάρκεια της δωρεάν περιόδου του, τα δεδομένα που συλλέγονται διατηρούνται και χρησιμοποιούνται για τη βελτίωση του μοντέλου.
+- Seaglass Alpha Free: Κατά τη διάρκεια της δωρεάν περιόδου του, τα δεδομένα που συλλέγονται διατηρούνται και χρησιμοποιούνται για τη βελτίωση του μοντέλου.
+- Iceman Free: Κατά τη διάρκεια της δωρεάν περιόδου του, τα δεδομένα που συλλέγονται διατηρούνται και χρησιμοποιούνται για τη βελτίωση του μοντέλου.
+- Flint 40B Free: Κατά τη διάρκεια της δωρεάν περιόδου του, τα δεδομένα που συλλέγονται ενδέχεται να χρησιμοποιηθούν για τη βελτίωση του μοντέλου. Τα δεδομένα διατηρούνται για 30 ημέρες.
+- SubQ Savant 1.4 Free: Δεν χρησιμοποιείται για εκπαίδευση μοντέλων, αλλά τα αιτήματα διατηρούνται και ενδέχεται να ελεγχθούν από τον πάροχο για τον εντοπισμό κατάχρησης.
+- Nemotron 3.5 Lightning Free (δωρεάν endpoints της NVIDIA): Μόνο για δοκιμαστική χρήση — μην υποβάλλετε προσωπικά ή εμπιστευτικά δεδομένα. Η χρήση σας καταγράφεται για λόγους ασφαλείας και για τη βελτίωση των προϊόντων και υπηρεσιών της NVIDIA. Τα καταγεγραμμένα δεδομένα συνεδρίας για σκοπούς βελτίωσης δεν συνδέονται με την ταυτότητά σας ή με οποιοδήποτε μόνιμο αναγνωριστικό. Για περισσότερες πληροφορίες σχετικά με τις πρακτικές επεξεργασίας δεδομένων μας, ανατρέξτε στην [Πολιτική Απορρήτου](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf) μας. Αλληλεπιδρώντας με αυτό το endpoint, συναινείτε στη συλλογή, καταγραφή και χρήση αυτών των πληροφοριών και στους [Όρους Παροχής Υπηρεσιών Δοκιμαστικής Χρήσης NVIDIA API](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
+- Nemotron 3.5 Super VL Free (δωρεάν endpoints της NVIDIA): Μόνο για δοκιμαστική χρήση — μην υποβάλλετε προσωπικά ή εμπιστευτικά δεδομένα. Η χρήση σας καταγράφεται για λόγους ασφαλείας και για τη βελτίωση των προϊόντων και υπηρεσιών της NVIDIA. Τα καταγεγραμμένα δεδομένα συνεδρίας για σκοπούς βελτίωσης δεν συνδέονται με την ταυτότητά σας ή με οποιοδήποτε μόνιμο αναγνωριστικό. Για περισσότερες πληροφορίες σχετικά με τις πρακτικές επεξεργασίας δεδομένων μας, ανατρέξτε στην [Πολιτική Απορρήτου](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf) μας. Αλληλεπιδρώντας με αυτό το endpoint, συναινείτε στη συλλογή, καταγραφή και χρήση αυτών των πληροφοριών και στους [Όρους Παροχής Υπηρεσιών Δοκιμαστικής Χρήσης NVIDIA API](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
+- OpenAI APIs: Τα αιτήματα διατηρούνται για 30 ημέρες σύμφωνα με τις [Πολιτικές Δεδομένων της OpenAI](https://platform.openai.com/docs/guides/your-data).
+- Anthropic APIs: Τα αιτήματα διατηρούνται για 30 ημέρες σύμφωνα με τις [Πολιτικές Δεδομένων της Anthropic](https://docs.anthropic.com/en/docs/claude-code/data-usage).
+- Mistral APIs: Τα prompts και άλλες είσοδοι δεν χρησιμοποιούνται για εκπαίδευση. Τα δεδομένα διατηρούνται σύμφωνα με την [Πολιτική Διατήρησης Δεδομένων της Mistral](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
+- Google APIs: Τα αιτήματα διατηρούνται για έως 55 ημέρες για παρακολούθηση κατάχρησης σύμφωνα με τους [Όρους Gemini API της Google](https://ai.google.dev/gemini-api/terms).
+- xAI APIs: Τα αιτήματα διατηρούνται για 30 ημέρες σύμφωνα με την [Πολιτική Απορρήτου της xAI](https://x.ai/legal/privacy-policy).
+- Batches: Ο πάροχος που εκτελεί ένα batch διατηρεί τα αιτήματα και τα αποτελέσματά του για έως περίπου 30 ημέρες, ακόμη και για μοντέλα των οποίων τα κανονικά αιτήματα έχουν μηδενική διατήρηση. Δείτε [Διατήρηση δεδομένων Batch API](/console/api/batches#data-retention).
+
+Για μοντέλα συνδρομής, δείτε [Απόρρητο Go](/console/go#privacy).
+
+## Για ομάδες
+
+Μοιραστείτε τα μοντέλα Console με την ομάδα σας από έναν [χώρο εργασίας](/console/workspaces). Οι κάτοχοι και οι διαχειριστές μπορούν να
+[προσκαλέσουν μέλη](/console/members), να επιλέξουν ποια μοντέλα είναι ενεργοποιημένα από την καρτέλα **Models**, να ορίσουν
+[προϋπολογισμούς](/console/budgets) και να συνδέσουν [τους δικούς τους παρόχους](/console/providers).
+
+## Ιστορικό
+
+Υπάρχουν πολλά διαθέσιμα μοντέλα, αλλά μόνο λίγα λειτουργούν καλά ως coding agents. Οι πάροχοι διαφέρουν επίσης σε διαμόρφωση,
+απόδοση και ποιότητα, οπότε ένα μοντέλο που προσπελαύνεται μέσω ενός gateway όπως το OpenRouter ενδέχεται να αποδίδει διαφορετικά.
+
+<Callout type="tip">Δοκιμάσαμε μια επιλεγμένη ομάδα μοντέλων και παρόχων που λειτουργούν καλά με το OpenCode.</Callout>
+
+Για να δημιουργήσουμε αυτόν τον κατάλογο:
+
+1. Δοκιμάσαμε μια επιλεγμένη ομάδα μοντέλων και μιλήσαμε με τις ομάδες τους για τον καλύτερο τρόπο λειτουργίας τους.
+2. Συνεργαστήκαμε με παρόχους ώστε να βεβαιωθούμε ότι τα μοντέλα εξυπηρετούνται σωστά.
+3. Αξιολογήσαμε κάθε συνδυασμό μοντέλου/παρόχου για να συντάξουμε μια λίστα που νιώθουμε άνετα να προτείνουμε.
+
+Η Console είναι ένα AI gateway που σας δίνει πρόσβαση σε αυτά τα μοντέλα.
+
+## Στόχοι
+
+Δημιουργήσαμε την Console για να:
+
+1. **Αξιολογούμε** τα καλύτερα μοντέλα και παρόχους για coding agents.
+2. Παρέχουμε τις **υψηλότερης ποιότητας** επιλογές χωρίς υποβάθμιση της απόδοσης ή δρομολόγηση σε φθηνότερους παρόχους.
+3. Μετακυλίουμε τις **μειώσεις τιμών** πουλώντας στο κόστος, με περιθώριο μόνο για την κάλυψη των εξόδων επεξεργασίας.
+4. Έχουμε **μηδενικό εγκλωβισμό**: χρησιμοποιήστε την Console με οποιοδήποτε coding agent, ή χρησιμοποιήστε έναν άλλον πάροχο με το OpenCode.
