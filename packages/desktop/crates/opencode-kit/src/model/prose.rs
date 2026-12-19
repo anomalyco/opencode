@@ -5,7 +5,7 @@
 //! streaming borrow `&str` directly with zero extra heap indirection. On settle
 //! (`Parts::shrink_settled`, wire-loaded completed turns, or settled user turns), bodies
 //! `>= 512 B` transition to `Settled`: precomputing `(flags, content_hash)` and compressing via
-//! [`super::tool::ColdStr`] (`zstd -1` on native, fast deflate on `wasm32`, `Incompressible` on
+//! [`super::tool::ColdStr`] (`zstd --fast=1` on native, fast deflate on `wasm32`, `Incompressible` on
 //! misses). Unmounted scans, `transcript_refs_stamp`, structural hashes, and memory breakdowns
 //! read precomputed length/flags/hash in O(1) with zero bytes decompressed.
 

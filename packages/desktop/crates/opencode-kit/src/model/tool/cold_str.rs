@@ -294,8 +294,8 @@ fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
     utf8_prefix(out)
 }
 
-/// Native zstd compression level (`--fast=1`): produces standard RFC 8878 frames while cutting
-/// large-transcript `ColdStr` compression CPU roughly in half at a small footprint tradeoff.
+/// Native zstd compression level (`--fast=1`): produces standard RFC 8878 frames while reducing
+/// large-transcript `ColdStr` compression wall time at a small footprint tradeoff.
 #[cfg(not(target_arch = "wasm32"))]
 const COLD_STR_ZSTD_LEVEL: i32 = -1;
 

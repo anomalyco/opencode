@@ -2,7 +2,7 @@
 //!
 //! Open tabs keep their hot tail (`Transcript::messages`) uncompressed in RAM for `0.00 ms`
 //! instant tab switching. Older **complete turns** (cut strictly on `Message::User` boundaries)
-//! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd -1` on
+//! transition explicitly via [`Packing`] into `~64 KiB` compressed [`ColdChunk`]s (`zstd --fast=1` on
 //! native, `rune-deflate` fast deflate on `wasm32`, falling back to uncompressed bytes when a chunk does
 //! not shrink).
 //!
@@ -38,7 +38,7 @@ use self::codec::{encode_exact_prefix, encode_turns_prefix, hash_exact_prefix, p
 use super::preview::{R, W, compress_smaller};
 use super::{Message, Transcript};
 
-/// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd -1` decompress on native).
+/// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd --fast=1` decompress on native).
 pub const COLD_CHUNK_TARGET_BYTES: usize = 64 * 1024;
 /// Soft cap when appending a 2nd+ turn so single chunks stay sub-millisecond to unpack.
 const COLD_CHUNK_MAX_MULTI_BYTES: usize = COLD_CHUNK_TARGET_BYTES * 2;
@@ -187,7 +187,7 @@ impl PreparedColdPack {
     #[inline] pub fn last_id(&self) -> &str { &self.last_id }
     #[inline] pub fn raw_hash(&self) -> u64 { self.raw_hash }
 
-    /// Pure CPU compression (`zstd -1` on native, `rune-deflate` on `wasm32`) producing a live
+    /// Pure CPU compression (`zstd --fast=1` on native, `rune-deflate` on `wasm32`) producing a live
     /// [`ColdChunk`]; registers `user_ids` atomically with `ColdChunkInner` ownership.
     pub fn compress(mut self) -> ColdChunk { let p = compress_or_raw(std::mem::take(&mut self.raw)); self.finish(p) }
 
