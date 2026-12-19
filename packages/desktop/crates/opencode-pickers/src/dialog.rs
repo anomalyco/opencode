@@ -216,12 +216,13 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let flyout_model = pk.hover.flyout_model();
     let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
     let total_h = exact_list_height(&items, ws_header.is_some());
-    let window = pop::ViewportWindow::read("picker-scroll", "picker-options", max_vp_h).clamped(total_h, max_vp_h);
     let mut list = pop::List::new("picker-options", LIST)
         .role("listbox")
         .label(opencode_i18n::t!("dialog.model.select.title"))
-        .stuck_headers(p)
-        .windowed(window);
+        .stuck_headers(p);
+    if let Some(window) = pop::ViewportWindow::read_if_overflow("picker-scroll", "picker-options", total_h, max_vp_h) {
+        list = list.windowed(window);
+    }
     let mut group = "";
     for item in &items {
         let mut is_first_in_group = false;
