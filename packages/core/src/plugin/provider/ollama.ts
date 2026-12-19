@@ -8,6 +8,7 @@ const Details = Schema.Struct({
   families: Schema.Array(Schema.String).pipe(Schema.optional),
   parameter_size: Schema.String,
   quantization_level: Schema.String,
+  runner: Schema.String.pipe(Schema.optional),
 })
 
 const RemoteModel = Schema.Struct({
@@ -83,10 +84,23 @@ export const make = createLocalProviderPlugin({
     family: item.show.details?.family || item.details.family,
     tools: item.show.capabilities?.includes("tools"),
     vision: item.show.capabilities?.includes("vision"),
-    context: Object.entries(item.show.model_info ?? {}).flatMap(([key, value]) =>
-      key.endsWith(".context_length") && typeof value === "number" && value > 0 ? [value] : [],
-    )[0],
+    context: configuredContext(item.show),
   }),
 })
 
 export const OllamaPlugin = make()
+
+/**
+ * Ollama runs the model with the Modelfile's `num_ctx`, capped at the trained `context_length`, and silently drops the
+ * oldest messages beyond it. The MLX runner is the exception: it treats `num_ctx` as a memory hint and accepts prompts
+ * up to `context_length`.
+ */
+function configuredContext(show: typeof ShowResponse.Type) {
+  const trained = Object.entries(show.model_info ?? {}).flatMap(([key, value]) =>
+    key.endsWith(".context_length") && typeof value === "number" && value > 0 ? [value] : [],
+  )[0]
+  if (show.details?.runner === "mlx") return trained
+  const requested = Number(show.parameters?.match(/^num_ctx\s+(\d+)\s*$/m)?.[1])
+  if (!requested) return trained
+  return trained ? Math.min(requested, trained) : requested
+}
