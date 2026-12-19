@@ -435,9 +435,74 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function decodePercent(s) {
-        return s.replace(/%([0-9a-fA-F]{2})/g, (match, hex) => {
-            const byte = parseInt(hex, 16);
-            return Number.isFinite(byte) && byte >= 32 ? String.fromCharCode(byte) : match;
+        if (!s.includes("%")) {
+            return s;
+        }
+        return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+            const bytes = [];
+            for (let i = 0; i < run.length; i += 3) {
+                bytes.push(parseInt(run.slice(i + 1, i + 3), 16));
+            }
+            let out = "";
+            let i = 0;
+            while (i < bytes.length) {
+                const b0 = bytes[i];
+                if (b0 < 0x80) {
+                    out += b0 >= 32 ? String.fromCharCode(b0) : run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xe0) === 0xc0 &&
+                    i + 1 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80
+                ) {
+                    const cp = ((b0 & 0x1f) << 6) | (bytes[i + 1] & 0x3f);
+                    if (cp >= 0x80) {
+                        out += String.fromCodePoint(cp);
+                        i += 2;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xf0) === 0xe0 &&
+                    i + 2 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80 &&
+                    (bytes[i + 2] & 0xc0) === 0x80
+                ) {
+                    const cp =
+                        ((b0 & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f);
+                    if (cp >= 0x800 && (cp < 0xd800 || cp > 0xdfff)) {
+                        out += String.fromCodePoint(cp);
+                        i += 3;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else if (
+                    (b0 & 0xf8) === 0xf0 &&
+                    i + 3 < bytes.length &&
+                    (bytes[i + 1] & 0xc0) === 0x80 &&
+                    (bytes[i + 2] & 0xc0) === 0x80 &&
+                    (bytes[i + 3] & 0xc0) === 0x80
+                ) {
+                    const cp =
+                        ((b0 & 0x07) << 18) |
+                        ((bytes[i + 1] & 0x3f) << 12) |
+                        ((bytes[i + 2] & 0x3f) << 6) |
+                        (bytes[i + 3] & 0x3f);
+                    if (cp >= 0x10000 && cp <= 0x10ffff) {
+                        out += String.fromCodePoint(cp);
+                        i += 4;
+                        continue;
+                    }
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                } else {
+                    out += run.slice(i * 3, i * 3 + 3);
+                    i += 1;
+                }
+            }
+            return out;
         });
     }
 
