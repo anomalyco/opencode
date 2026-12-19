@@ -451,50 +451,47 @@ export function createPromptState(input: PromptInput): PromptState {
       },
     }))
   })
-  const [fileResults] = createResource(
-    query,
-    async (value) => {
-      if (!visible() || mode() !== "mention") {
-        return []
+  const fileQuery = createMemo(() => parseFileLineRange(query()))
+  const [filePaths] = createResource(
+    () => fileQuery().base,
+    (base) => (mode() === "mention" ? input.findFiles(base) : []),
+    { initialValue: [] as string[] },
+  )
+  const fileResults = createMemo(() =>
+    (filePaths.loading ? [] : filePaths()).map((item): Auto => {
+      const next = fileQuery()
+      const url = pathToFileURL(path.resolve(input.directory(), item))
+      let filename = item
+      if (next.lineRange && !item.endsWith("/")) {
+        filename = `${item}#${next.lineRange.startLine}${next.lineRange.endLine === undefined ? "-" : next.lineRange.endLine !== next.lineRange.startLine ? `-${next.lineRange.endLine}` : ""}`
+        url.searchParams.set("start", String(next.lineRange.startLine))
+        if (next.lineRange.endLine !== undefined) {
+          url.searchParams.set("end", String(next.lineRange.endLine))
+        }
       }
 
-      const next = parseFileLineRange(value)
-      const list = await input.findFiles(next.base)
-      return list.map((item): Auto => {
-        const url = pathToFileURL(path.resolve(input.directory(), item))
-        let filename = item
-        if (next.lineRange && !item.endsWith("/")) {
-          filename = `${item}#${next.lineRange.startLine}${next.lineRange.endLine === undefined ? "-" : next.lineRange.endLine !== next.lineRange.startLine ? `-${next.lineRange.endLine}` : ""}`
-          url.searchParams.set("start", String(next.lineRange.startLine))
-          if (next.lineRange.endLine !== undefined) {
-            url.searchParams.set("end", String(next.lineRange.endLine))
-          }
-        }
-
-        return {
-          kind: "mention",
-          display: "@" + filename,
-          value: filename,
-          directory: item.endsWith("/"),
-          part: {
+      return {
+        kind: "mention",
+        display: "@" + filename,
+        value: filename,
+        directory: item.endsWith("/"),
+        part: {
+          type: "file",
+          mime: item.endsWith("/") ? "application/x-directory" : "text/plain",
+          filename,
+          url: url.href,
+          source: {
             type: "file",
-            mime: item.endsWith("/") ? "application/x-directory" : "text/plain",
-            filename,
-            url: url.href,
-            source: {
-              type: "file",
-              path: item,
-              text: {
-                start: 0,
-                end: 0,
-                value: "",
-              },
+            path: item,
+            text: {
+              start: 0,
+              end: 0,
+              value: "",
             },
           },
-        }
-      })
-    },
-    { initialValue: [] as Auto[] },
+        },
+      }
+    }),
   )
   const files = createMemo(() =>
     fileResults().map((item) => {
