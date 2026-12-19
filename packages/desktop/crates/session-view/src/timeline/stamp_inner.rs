@@ -536,6 +536,21 @@ pub(super) fn footer_reply_model(
     (started, model)
 }
 
+#[inline(never)]
+pub(super) fn footer_reply_agent(t: &Transcript, ri: usize, narrow: bool) -> Option<&str> {
+    if narrow {
+        return None;
+    }
+    let from = t.prev_turn_boundary_before(ri).map_or(0, |i| i + 1);
+    t.messages[from..=ri]
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::Assistant(a) => a.agent.as_deref().filter(|a| !a.is_empty()),
+            _ => None,
+        })
+}
+
 pub(super) struct TurnTailHashInputs<'a> {
     pub(super) ctx: &'a TimelineRowCtx,
     pub(super) base: BaseStamp<'a>,
