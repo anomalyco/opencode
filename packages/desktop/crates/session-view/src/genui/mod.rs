@@ -315,6 +315,21 @@ fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static
     session: Option<&str>,
     f: F,
 ) -> Option<u32> {
+    if let Some(held_w) = crate::timeline::held_width() {
+        if !crate::timeline::keep_layout_rect("timeline-area") {
+            match s.timeline_frame() {
+                Some(frame) => {
+                    let _ = crate::timeline::keep_layout_rect(frame);
+                }
+                None => {
+                    if let Some(id) = session.or_else(|| s.active_session_id()) {
+                        let _ = with_prefixed_key("scroll-", id, crate::timeline::keep_layout_rect);
+                    }
+                }
+            }
+        }
+        return Some(f([0.0, 0.0, held_w, 0.0]));
+    }
     rune::memo::layout_with("timeline-area", f).or_else(|| match s.timeline_frame() {
         Some(frame) => rune::memo::layout_with(frame, f),
         None => session
