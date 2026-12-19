@@ -250,7 +250,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         split::key_scrub(s, ev, tx);
         return true;
     }
-    if !is_chord(ev, tx) {
+    if crate::keys::is_bare_escape(ev, tx) || !is_chord(ev, tx) {
         return false;
     }
     if !s.diag.glitch.is_attached() {
