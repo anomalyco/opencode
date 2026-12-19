@@ -379,6 +379,8 @@ export interface ParserState {
   readonly reasoningEmitted: boolean
   readonly latestToolIndex?: number
   readonly nextToolIndex: number
+  /** A null entry reserves a synthetic slot until the provider sends that index. */
+  readonly toolIndexAliases: Partial<Record<number, number | null>>
   readonly requireFinishReason: boolean
 }
 
@@ -1085,6 +1087,8 @@ const mapUsage = (usage: OpenAIChatEvent["usage"], metadataKey: string, frame: O
   })
 }
 
+const decodeToolObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))
+
 const toolIndexByID = (
   tools: ParserState["tools"],
   pendingTools: ParserState["pendingTools"],
@@ -1243,6 +1247,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     let customCalls = state.customCalls
     let latestToolIndex = state.latestToolIndex
     let nextToolIndex = state.nextToolIndex
+    let toolIndexAliases = state.toolIndexAliases
 
     let lifecycle = state.lifecycle
 
@@ -1306,14 +1311,34 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
 
-    // Compatible providers may omit indexes. Prefer durable identity, then use
-    // batch position for parallel deltas or the latest call for sparse chunks.
     for (const [position, tool] of toolDeltas.entries()) {
-      const matched = toolIndexByID(tools, pendingTools, tool.id || undefined)
-      const fallback = toolDeltas.length > 1 ? position : (latestToolIndex ?? position)
-      const fallbackTool = tools[fallback] ?? pendingTools[fallback]
-      const index =
-        tool.index ?? matched ?? (tool.id && fallbackTool?.id && fallbackTool.id !== tool.id ? nextToolIndex : fallback)
+      const provided = tool.index
+      let index: number
+      if (provided == null) {
+        const matched = toolIndexByID(tools, pendingTools, tool.id || undefined)
+        const fallback = toolDeltas.length > 1 ? position : (latestToolIndex ?? position)
+        const previous = tools[fallback] ?? pendingTools[fallback]
+        index = matched ?? (tool.id && previous?.id && previous.id !== tool.id ? nextToolIndex : fallback)
+      } else {
+        const slot = toolIndexAliases[provided]
+        index = slot ?? provided
+        const previous = tools[index]
+        // A changed id alone can be a continuation. Split only at a named start after a complete object.
+        const args = tool.function?.arguments?.trimStart() ?? ""
+        if (
+          slot === null ||
+          (previous &&
+            tool.id?.trim() &&
+            tool.id !== previous.id &&
+            tool.function?.name?.trim() &&
+            !customCalls.has(index) &&
+            (args === "" || args.startsWith("{")) &&
+            Option.isSome(decodeToolObject(previous.input)))
+        ) {
+          index = nextToolIndex
+          toolIndexAliases = { ...toolIndexAliases, [provided]: index, [index]: null }
+        }
+      }
       const current = tools[index]
       const pending = pendingTools[index]
       const id = current?.id ?? pending?.id ?? (tool.id || undefined)
@@ -1398,6 +1423,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         reasoningEmitted,
         latestToolIndex,
         nextToolIndex,
+        toolIndexAliases,
         requireFinishReason: state.requireFinishReason,
       },
       events,
@@ -1487,6 +1513,7 @@ export const protocol = Protocol.make({
       reasoningDetailsObserved: false,
       reasoningEmitted: false,
       nextToolIndex: 0,
+      toolIndexAliases: {},
       requireFinishReason: request.model.compatibility?.requireFinishReason ?? true,
     }),
     step: (state: ParserState, event) => (event === DONE ? Effect.succeed([state, []] as const) : step(state, event)),

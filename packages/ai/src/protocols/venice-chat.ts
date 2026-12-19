@@ -250,9 +250,10 @@ const step = Effect.fnUntraced(function* (state: State, event: typeof Event.Type
   const tools = { ...state.tools }
   for (const call of delta?.tool_calls ?? []) {
     if (!call.thought_signature) continue
-    const index = call.index ?? result[0].latestToolIndex
+    const index =
+      call.index == null ? result[0].latestToolIndex : (result[0].toolIndexAliases[call.index] ?? call.index)
     const id =
-      call.id ?? (index === undefined ? undefined : (result[0].tools[index]?.id ?? result[0].pendingTools[index]?.id))
+      call.id || (index === undefined ? undefined : (result[0].tools[index]?.id ?? result[0].pendingTools[index]?.id))
     if (id) tools[id] = call.thought_signature
   }
   return [

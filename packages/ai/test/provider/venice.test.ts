@@ -425,3 +425,27 @@ it.effect("Venice sends the typed promptCacheKey option and omits it when cachin
     expect(disabled.body.prompt_cache_key).toBeUndefined()
   }),
 )
+
+it.effect("Venice attaches an id-less signature to the new call at a reused index", () =>
+  Effect.gen(function* () {
+    const response = yield* generateResponse(ai.request({ model, prompt: "Lookup" })).pipe(
+      Effect.provide(
+        fixedResponse(
+          sseEvents(
+            frame({
+              tool_calls: [
+                { index: 0, id: "call_0", function: { name: "lookup", arguments: '{"key":"A"}' } },
+                { index: 0, id: "call_1", function: { name: "lookup", arguments: '{"key":"B"}' } },
+              ],
+            }),
+            frame({ tool_calls: [{ index: 0, thought_signature: "signed-second-call" }] }),
+            frame({}, "tool_calls"),
+          ),
+        ),
+      ),
+    )
+    expect(response.toolCalls).toHaveLength(2)
+    expect(response.toolCalls[0].native?.venice?.thoughtSignature).toBeUndefined()
+    expect(response.toolCalls[1].native?.venice?.thoughtSignature).toBe("signed-second-call")
+  }),
+)
