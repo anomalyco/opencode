@@ -163,10 +163,10 @@ fn parse_flags_bytes(bytes: &[u8]) -> Result<RawFlags, String> {
 }
 
 impl Server {
-    /// `GET /api/plugin` (`plugin.list`).
+    /// `GET /api/plugin` (`plugin.list`), waiting out startup 503 while plugins load.
     pub async fn list_plugins(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
         let path = format!("/api/plugin{}", location_query(dir));
-        match self.get_json_with(&path, PluginInfo::parse_plugins_bytes).await {
+        match self.get_ready_json_with(&path, PluginInfo::parse_plugins_bytes).await {
             Ok(plugins) => Ok(PluginEndpoint::Supported(plugins)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
@@ -186,7 +186,7 @@ impl Server {
     ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
         let base = format!("/api/plugin/gui?id={}", encode_component(id));
         let path = with_location_query(&base, dir);
-        match self.get(&path).await {
+        match self.get_ready(&path).await {
             Ok(v) => match parse_plugin_gui(&v) {
                 Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
                 None => Err(WireError::new(

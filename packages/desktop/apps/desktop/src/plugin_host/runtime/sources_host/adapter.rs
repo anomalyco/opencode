@@ -72,11 +72,27 @@ pub(super) fn sources_env() -> PluginSourcesEnv {
         #[cfg(not(target_arch = "wasm32"))]
         invalidate_local_options: crate::plugin_host::services::app_meta::invalidate_local_options,
         #[cfg(not(target_arch = "wasm32"))]
-        sidecar_stamp: crate::servers::runtime::sidecar_stamp,
+        sidecar_stamp: || {
+            let base = crate::servers::runtime::sidecar_stamp();
+            if crate::servers::sidecar::managed() {
+                let published = crate::servers::sidecar::published_version();
+                base.rotate_left(32) ^ published.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            } else {
+                base
+            }
+        },
         #[cfg(not(target_arch = "wasm32"))]
         is_local_sidecar: crate::servers::runtime::is_local_sidecar,
         #[cfg(not(target_arch = "wasm32"))]
-        own_server: crate::servers::runtime::own_server,
+        is_managed_sidecar: crate::servers::sidecar::managed,
+        #[cfg(not(target_arch = "wasm32"))]
+        own_server: || {
+            if crate::servers::sidecar::managed() {
+                crate::servers::sidecar::current()
+            } else {
+                crate::servers::runtime::own_server()
+            }
+        },
     }
 }
 
