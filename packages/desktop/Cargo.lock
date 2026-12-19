@@ -1774,6 +1774,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "tungstenite",
+ "twox-hash",
  "ureq",
  "ureq-web",
  "wasm-bindgen",
