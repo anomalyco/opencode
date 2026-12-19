@@ -132,11 +132,18 @@ so a plugin that always admits input must bound its own loop.
 the Session's own shells or subagents finishes, its notice wakes the Session and the hook runs again, so a plugin that
 waits for that work can return. Work a descendant owns, such as a shell a subagent left running, wakes that
 descendant instead, so it is listed for information only. Notices admitted with `resume: false`, such as those
-recovered after a restart, wait for the next wake instead:
+recovered after a restart, wait for the next wake instead.
+
+Given a `targetSessionID`, this hook requests one test run after that Session's own subagents finish. The test
+run can reach the same hook again, so mark it as requested before submitting the follow-up. The guard lasts
+for the lifetime of this registration.
 
 ```ts
+let requested = false
 await ctx.session.hook("experimental.idle", async (event) => {
+  if (event.sessionID !== targetSessionID || requested) return
   if (event.background.some((work) => work.kind === "subagent" && work.sessionID === event.sessionID)) return
+  requested = true
   await ctx.session.synthetic({ sessionID: event.sessionID, text: "Run the tests and fix any failures." })
 })
 ```
