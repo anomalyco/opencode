@@ -205,6 +205,9 @@ pub struct StreamPartLifecycle {
     /// `true` when the wire frame carried `text` but the SSE worker skipped cloning it because
     /// the session was unwatched and no consumer requested raw part-lifecycle payloads.
     pub text_omitted: bool,
+    /// `true` when the wire frame carried `native` but the SSE worker omitted `raw_native`
+    /// because no consumer requested raw part-lifecycle payloads.
+    pub native_omitted: bool,
     pub text_phase: Option<model::TextPhase>,
     pub raw_native: Option<Arc<str>>,
     pub location: Option<EventLocation>,

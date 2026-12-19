@@ -372,16 +372,17 @@ fn prepare_part_lifecycle(
 ) -> Incoming {
     let wants_data = filter.is_none_or(SseStreamFilter::wants_part_lifecycle_data);
     let watched = filter.is_none_or(|f| f.is_watched(&lc.session_id));
-    let (text_phase, raw_native) = match lc.raw_native {
+    let (text_phase, raw_native, native_omitted) = match lc.raw_native {
         Some(raw) if wants_data || (watched && lc.kind.is_text()) => {
             let clean = crate::json::sanitize_str(raw);
             let phase = (watched && lc.kind.is_text())
                 .then(|| serde_json::from_str::<WireNativePhase>(&clean).ok().and_then(|p| p.0))
                 .flatten();
             let raw_native = wants_data.then(|| Arc::from(clean.as_ref()));
-            (phase, raw_native)
+            (phase, raw_native, !wants_data)
         }
-        _ => (None, None),
+        Some(_) => (None, None, true),
+        None => (None, None, false),
     };
     let (text, text_omitted) = if watched || wants_data {
         (lc.text.map(Cow::into_owned), false)
@@ -396,6 +397,7 @@ fn prepare_part_lifecycle(
         part_id: lc.part_id.map(Cow::into_owned),
         text,
         text_omitted,
+        native_omitted,
         text_phase,
         raw_native,
         location: lc.location.map(owned_location),

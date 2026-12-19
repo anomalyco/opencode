@@ -49,7 +49,7 @@ impl App {
         if missed_text && !self.pages.is_fetching_newest(&lc.session_id) {
             self.reload_session(&lc.session_id);
         }
-        let (session_id, raw_part_lifecycle) = if keep_data {
+        let (session_id, raw_part_lifecycle) = if keep_data && !lc.text_omitted && !lc.native_omitted {
             (Box::from(lc.session_id.as_str()), Some(Box::new(lc)))
         } else {
             let StreamPartLifecycle {

@@ -155,12 +155,12 @@ fn raw_stream_wants_for_server(app: &App, server: &ServerKey, source: &Source) -
     mask
 }
 
-fn sync_parked_member_wants(peer: &ServerPeer, token: u64, mask: u8) {
+fn sync_parked_member_wants(peer: &ServerPeer, token: u64, mask: u8) -> bool {
     let Some(stream_filter) = peer.stream.hub.stream_filter() else {
-        return;
+        return true;
     };
     let Ok(mut members) = peer.members.try_borrow_mut() else {
-        return;
+        return false;
     };
     let mut dirty = false;
     if let Some(member) = members.iter_mut().find(|m| m.token == token)
@@ -173,9 +173,10 @@ fn sync_parked_member_wants(peer: &ServerPeer, token: u64, mask: u8) {
         let combined = members.iter().fold(0u8, |acc, m| acc | m.filter.wants_mask);
         stream_filter.set_wants_mask(combined);
     }
+    true
 }
 
-fn sync_parked_wants(s: &mut App) {
+pub(super) fn sync_parked_wants(s: &mut App) {
     let stamp = (
         PluginWantsStamp::capture(s),
         crate::servers::runtime::version(),
@@ -188,11 +189,6 @@ fn sync_parked_wants(s: &mut App) {
     {
         return;
     }
-    s.kernel
-        .slots
-        .get_or_default_untracked(&PARKED_WANTS_CACHE)
-        .entry
-        .set(Some(stamp));
     let mut updates: Vec<(Rc<ServerPeer>, u64, u8)> = Vec::new();
     let app: &App = s;
     crate::servers::runtime::visit_parked_stores(app, |key, source, link| {
@@ -201,8 +197,16 @@ fn sync_parked_wants(s: &mut App) {
             updates.push((peer, token, mask));
         }
     });
+    let mut all_ok = true;
     for (peer, token, mask) in updates {
-        sync_parked_member_wants(&peer, token, mask);
+        all_ok &= sync_parked_member_wants(&peer, token, mask);
+    }
+    if all_ok {
+        s.kernel
+            .slots
+            .get_or_default_untracked(&PARKED_WANTS_CACHE)
+            .entry
+            .set(Some(stamp));
     }
 }
 
@@ -231,6 +235,7 @@ pub(super) fn watch_session(s: &App, sid: &str) {
 /// `peer::join` and `peer::leave`).
 pub(super) fn sync_checked_out(s: &mut App, peer: &ServerPeer, token: u64) {
     let Some(stream_filter) = peer.stream.hub.stream_filter() else {
+        sync_parked_wants(s);
         return;
     };
     let wants_mask = s.event_data_wants_cached().raw_stream_mask();
@@ -289,9 +294,15 @@ pub(super) fn sync_on_member_leave(peer: &ServerPeer) {
     let combined = members.iter().fold(0u8, |acc, m| acc | m.filter.wants_mask);
     stream_filter.set_wants_mask(combined);
     let Ok(vault) = peer.vault.try_borrow() else {
+        if let Ok(mut state) = peer.filter_state.try_borrow_mut() {
+            state.shared_synced = false;
+        }
         return;
     };
     if vault.at != At::Home {
+        if let Ok(mut state) = peer.filter_state.try_borrow_mut() {
+            state.shared_synced = false;
+        }
         return;
     }
     let t_stamp = transcripts_stamp(&vault.data.transcripts, &vault.data.transcript_edits);

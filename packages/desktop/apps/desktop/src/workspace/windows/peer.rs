@@ -510,10 +510,10 @@ pub fn enter(s: &mut App) {
 /// `App::turn_scope`: the turn ends; the copy goes back, and if the turn changed it from what
 /// only it heard, the server's other windows draw it.
 pub fn leave(s: &mut App) {
-    let (peer, token) = {
-        let link = Tracked::untracked(&s.store);
-        let Some(peer) = link.peer.clone() else { return };
-        (peer, link.token)
+    let entry = { let link = Tracked::untracked(&s.store); link.peer.clone().map(|p| (p, link.token)) };
+    let Some((peer, token)) = entry else {
+        #[cfg(not(target_arch = "wasm32"))] if !std::thread::panicking() { filter::sync_parked_wants(s); }
+        return;
     };
     #[cfg(not(target_arch = "wasm32"))] let is_out = !std::thread::panicking() && peer.vault.borrow().at == (At::Out { token });
     #[cfg(not(target_arch = "wasm32"))] if is_out { filter::sync_checked_out(s, &peer, token); }

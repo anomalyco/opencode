@@ -63,12 +63,6 @@ impl SseStreamFilter {
         }
     }
 
-    /// Current raw-data demand bitmask.
-    #[inline]
-    pub fn wants_mask(&self) -> u8 {
-        self.wants_mask.load(Ordering::Acquire)
-    }
-
     #[inline]
     pub fn wants_tool_progress_meta(&self) -> bool {
         (self.wants_mask.load(Ordering::Acquire) & Self::TOOL_PROGRESS_META) != 0
@@ -107,19 +101,6 @@ impl SseStreamFilter {
                 self.watch_mode.load(Ordering::Acquire) == WATCH_ALL || set.contains(sid)
             }
         }
-    }
-
-    /// Switches back to permissive mode (all sessions watched) and drops any retained IDs.
-    pub fn watch_all(&self) {
-        if self.watch_mode.load(Ordering::Acquire) == WATCH_ALL {
-            return;
-        }
-        let mut set = self.watched.write().unwrap_or_else(PoisonError::into_inner);
-        set.clear();
-        if set.capacity() > WATCHED_SHRINK_TRIGGER {
-            set.shrink_to(WATCHED_SHRINK_FLOOR);
-        }
-        self.watch_mode.store(WATCH_ALL, Ordering::Release);
     }
 
     /// Replaces the watched-session set from `ids`, transitioning into filtered mode
