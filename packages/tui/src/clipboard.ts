@@ -18,7 +18,11 @@ export type ClipboardRepresentation = Readonly<{ mimeType: string; bytes: Uint8A
  * Nix, where OpenTUI cannot load `libxcb.so.1` for its X11 fallback.
  */
 export type ClipboardTools = Readonly<{
-  read(preferredTypes: readonly string[]): Promise<ClipboardRepresentation | undefined>
+  /**
+   * Returns undefined when a helper ran and the clipboard had no matching
+   * content, or false when no helper could run; rejects on a failed read.
+   */
+  read(preferredTypes: readonly string[]): Promise<ClipboardRepresentation | undefined | false>
   /** Returns false when no system helper is available; rejects on a failed write. */
   write(text: string): Promise<boolean>
 }>
@@ -50,8 +54,10 @@ export function createClipboardAdapter(
       })
       if (result.status === "unsupported" && options.tools) {
         // A native backend can be missing even though the desktop serves the
-        // clipboard over its own tools. Treat their empty clipboard as empty.
+        // clipboard over its own tools. Treat their empty clipboard as empty,
+        // but keep the unsupported error when no helper could run at all.
         const representation = await options.tools.read(["image/png", "text/plain"])
+        if (representation === false) throw new Error("Clipboard read is not supported on this system")
         return representation ? toClipboardContent(representation) : undefined
       }
       if (result.status !== "read") {
@@ -113,29 +119,40 @@ const LINUX_MAX_READ_BYTES = 8 * 1024 * 1024
 
 type LinuxClipboardRead = Readonly<{ command: string[]; mimeType: string }>
 
-function linuxClipboardTools(): ClipboardTools | undefined {
+export function linuxClipboardTools(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): ClipboardTools | undefined {
   if (process.platform !== "linux") return undefined
   return {
-    read: readLinuxClipboard,
-    write: writeLinuxClipboard,
+    read: (preferredTypes) => readLinuxClipboard(preferredTypes, env),
+    write: (text) => writeLinuxClipboard(text, env),
   }
 }
 
-async function readLinuxClipboard(preferredTypes: readonly string[]): Promise<ClipboardRepresentation | undefined> {
-  for (const read of linuxClipboardReads(preferredTypes)) {
+async function readLinuxClipboard(
+  preferredTypes: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<ClipboardRepresentation | undefined | false> {
+  let ranHelper = false
+  for (const read of linuxClipboardReads(preferredTypes, env)) {
+    if (!Bun.which(read.command[0]!)) continue
+    ranHelper = true
     const result = await runLinuxClipboard(read.command, {
       timeoutMs: LINUX_READ_TIMEOUT_MS,
       maxBytes: LINUX_MAX_READ_BYTES,
     })
     if (result && result.bytes.byteLength > 0) return { mimeType: read.mimeType, bytes: result.bytes }
   }
-  return undefined
+  return ranHelper ? undefined : false
 }
 
-function linuxClipboardReads(preferredTypes: readonly string[]): LinuxClipboardRead[] {
+function linuxClipboardReads(
+  preferredTypes: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): LinuxClipboardRead[] {
   const reads: LinuxClipboardRead[] = []
-  const wayland = Boolean(process.env.WAYLAND_DISPLAY)
-  const x11 = Boolean(process.env.DISPLAY)
+  const wayland = Boolean(env.WAYLAND_DISPLAY)
+  const x11 = Boolean(env.DISPLAY)
   for (const mimeType of preferredTypes) {
     // wl-paste appends a newline to text reads unless asked not to; xclip does not.
     if (wayland) {
@@ -157,8 +174,8 @@ function linuxClipboardReads(preferredTypes: readonly string[]): LinuxClipboardR
 
 let linuxClipboardWriteQueue: Promise<void> = Promise.resolve()
 
-function writeLinuxClipboard(text: string): Promise<boolean> {
-  const write = linuxClipboardWriteQueue.then(() => writeLinuxClipboardRaw(text))
+function writeLinuxClipboard(text: string, env: Readonly<Record<string, string | undefined>>): Promise<boolean> {
+  const write = linuxClipboardWriteQueue.then(() => writeLinuxClipboardRaw(text, env))
   linuxClipboardWriteQueue = write.then(
     () => {},
     () => {},
@@ -166,10 +183,19 @@ function writeLinuxClipboard(text: string): Promise<boolean> {
   return write
 }
 
-async function writeLinuxClipboardRaw(text: string): Promise<boolean> {
+export function linuxClipboardWriteCommands(env: Readonly<Record<string, string | undefined>>): string[][] {
   const writes: string[][] = []
-  if (process.env.WAYLAND_DISPLAY) writes.push(["wl-copy"])
-  if (process.env.DISPLAY) writes.push(["xclip", "-selection", "clipboard", "-i"])
+  // wl-copy otherwise guesses the MIME type with xdg-mime, which can misclassify text.
+  if (env.WAYLAND_DISPLAY) writes.push(["wl-copy", "--type", "text/plain;charset=utf-8"])
+  if (env.DISPLAY) writes.push(["xclip", "-selection", "clipboard", "-i"])
+  return writes
+}
+
+async function writeLinuxClipboardRaw(
+  text: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<boolean> {
+  const writes = linuxClipboardWriteCommands(env)
   let failure: unknown
   for (const command of writes) {
     if (!Bun.which(command[0]!)) continue
@@ -266,7 +292,9 @@ async function runLinuxClipboard(
     }
 
     const exit = await child.exited
-    if (timedOut || overflow || exit !== 0) return undefined
+    if (timedOut) throw new Error(`${command[0]} timed out reading from the clipboard`)
+    if (overflow) throw new RangeError("Clipboard content exceeded configured read limits")
+    if (exit !== 0) return undefined
 
     const bytes = new Uint8Array(total)
     let offset = 0

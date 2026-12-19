@@ -8,7 +8,7 @@ import {
   type ClipboardWriteResult,
   type HostClipboardService,
 } from "@opentui/core"
-import { createClipboardAdapter } from "../src/clipboard"
+import { createClipboardAdapter, linuxClipboardTools, linuxClipboardWriteCommands } from "../src/clipboard"
 
 function coreClipboard(options: {
   read?: ClipboardReadResult
@@ -180,6 +180,50 @@ test("treats an empty system clipboard as nothing to paste", async () => {
   })
 
   expect(await clipboard.read()).toBeUndefined()
+})
+
+test("keeps the unsupported read error when no system helper can run", async () => {
+  const clipboard = createClipboardAdapter(coreClipboard({ read: { status: "unsupported" } }), {
+    tools: {
+      async read() {
+        return false
+      },
+      async write() {
+        return false
+      },
+    },
+  })
+
+  await expect(clipboard.read()).rejects.toThrow("Clipboard read is not supported on this system")
+})
+
+test("surfaces a system tool read failure", async () => {
+  const clipboard = createClipboardAdapter(coreClipboard({ read: { status: "unsupported" } }), {
+    tools: {
+      async read() {
+        throw new Error("wl-paste timed out reading from the clipboard")
+      },
+      async write() {
+        return false
+      },
+    },
+  })
+
+  await expect(clipboard.read()).rejects.toThrow("wl-paste timed out reading from the clipboard")
+})
+
+test.skipIf(process.platform !== "linux")("reports that no Linux clipboard helper can run", async () => {
+  const tools = linuxClipboardTools({})
+  expect(tools).toBeDefined()
+  expect(await tools!.read(["image/png", "text/plain"])).toBe(false)
+})
+
+test("passes an explicit text type to wl-copy", () => {
+  expect(linuxClipboardWriteCommands({ WAYLAND_DISPLAY: "wayland-0" })).toEqual([
+    ["wl-copy", "--type", "text/plain;charset=utf-8"],
+  ])
+  expect(linuxClipboardWriteCommands({ DISPLAY: ":0" })).toEqual([["xclip", "-selection", "clipboard", "-i"]])
+  expect(linuxClipboardWriteCommands({})).toEqual([])
 })
 
 test("writes through the system tools when the native host has no backend", async () => {
