@@ -274,55 +274,92 @@ fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool) -> Option<f3
 enum InlineMode { Text { prev_space: bool }, LinkDest { depth: usize }, BracketSkip { depth: usize }, HtmlTag }
 impl Default for InlineMode { fn default() -> Self { Self::Text { prev_space: true } } }
 
+const ASCII_PROSE_TENTHS: [u8; 128] = {
+    let mut t = [0u8; 128];
+    let mut b = 0x20usize;
+    while b <= 0x7E {
+        t[b] = match b as u8 {
+            b' ' | b'i' | b'l' | b'I' | b'j' | b't' | b'f' | b'r' | b'.' | b',' | b':' | b';'
+            | b'!' | b'|' | b'\'' | b'"' | b'`' | b'(' | b')' | b'[' | b']' | b'{' | b'}'
+            | b'/' | b'\\' | b'-' | b'^' => 25,
+            _ => 50,
+        };
+        b += 1;
+    }
+    t
+};
+
+#[inline]
+fn next_char_end(s: &str, i: usize) -> usize {
+    match s.as_bytes().get(i) {
+        Some(&b) if b < 0x80 => i + 1,
+        Some(_) => i + s[i..].chars().next().map_or(1, char::len_utf8),
+        None => i,
+    }
+}
+
 fn prose_visible_tenths(line: &str, mode: &mut InlineMode) -> usize {
     let trimmed = line.trim();
     if let InlineMode::Text { prev_space } = mode { *prev_space = true; }
-    let (mut tenths, mut chars) = (0usize, trimmed.char_indices().peekable());
-    while let Some((idx, c)) = chars.next() {
-        match mode {
-            InlineMode::LinkDest { depth } => match c {
-                '\\' => { let _ = chars.next(); }
-                '(' => *depth = depth.saturating_add(1),
-                ')' => { *depth = depth.saturating_sub(1); if *depth == 0 { *mode = InlineMode::Text { prev_space: false }; } }
-                _ => {}
-            },
-            InlineMode::BracketSkip { depth } => match c {
-                '\\' => { let _ = chars.next(); }
-                '[' => *depth = depth.saturating_add(1),
-                ']' => {
-                    *depth = depth.saturating_sub(1);
-                    if *depth == 0 {
-                        *mode = match chars.peek().map(|&(_, n)| n) {
-                            Some('(') => { let _ = chars.next(); InlineMode::LinkDest { depth: 1 } }
-                            Some('[') => { let _ = chars.next(); InlineMode::BracketSkip { depth: 1 } }
-                            _ => InlineMode::Text { prev_space: false },
-                        };
+    let bytes = trimmed.as_bytes();
+    let (mut tenths, mut i) = (0usize, 0usize);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x80 {
+            let idx = i;
+            i += 1;
+            match mode {
+                InlineMode::LinkDest { depth } => match b {
+                    b'\\' => i = next_char_end(trimmed, i),
+                    b'(' => *depth = depth.saturating_add(1),
+                    b')' => { *depth = depth.saturating_sub(1); if *depth == 0 { *mode = InlineMode::Text { prev_space: false }; } }
+                    _ => {}
+                },
+                InlineMode::BracketSkip { depth } => match b {
+                    b'\\' => i = next_char_end(trimmed, i),
+                    b'[' => *depth = depth.saturating_add(1),
+                    b']' => {
+                        *depth = depth.saturating_sub(1);
+                        if *depth == 0 {
+                            *mode = match bytes.get(i) {
+                                Some(b'(') => { i += 1; InlineMode::LinkDest { depth: 1 } }
+                                Some(b'[') => { i += 1; InlineMode::BracketSkip { depth: 1 } }
+                                _ => InlineMode::Text { prev_space: false },
+                            };
+                        }
                     }
-                }
-                _ => {}
-            },
-            InlineMode::HtmlTag => if c == '>' { *mode = InlineMode::Text { prev_space: false }; },
-            InlineMode::Text { prev_space } => match c {
-                '!' | ']' if chars.peek().is_some_and(|&(_, n)| n == '[') => { let _ = chars.next(); *mode = InlineMode::BracketSkip { depth: 1 }; }
-                ']' if chars.peek().is_some_and(|&(_, n)| n == '(') => { let _ = chars.next(); *mode = InlineMode::LinkDest { depth: 1 }; }
-                '<' if chars.peek().is_some_and(|&(_, n)| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?')) => *mode = InlineMode::HtmlTag,
-                '&' => {
-                    let rest = &trimmed[idx + 1..];
-                    if let Some(semi) = rest.bytes().take(32).position(|b| b == b';')
-                        && semi > 0 && rest[..semi].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#')
-                    {
-                        while chars.peek().is_some_and(|&(j, _)| j <= idx + 1 + semi) { let _ = chars.next(); }
-                    } else { *prev_space = false; tenths = tenths.saturating_add(50); }
-                }
-                's' if trimmed[idx..].starts_with("ses_") && trimmed.as_bytes().get(idx + 4).is_some_and(u8::is_ascii_alphanumeric) => {
-                    let end = idx + 4 + trimmed.as_bytes()[idx + 4..].iter().take_while(|b| b.is_ascii_alphanumeric()).count();
-                    while chars.peek().is_some_and(|&(j, _)| j < end) { let _ = chars.next(); }
-                }
-                '*' | '_' | '~' | '`' | '\\' | '[' | ']' => {}
-                ' ' | '\t' => if !*prev_space { tenths = tenths.saturating_add(25); *prev_space = true; },
-                _ if c.is_ascii_whitespace() => {}
-                _ => { *prev_space = false; tenths = tenths.saturating_add(glyph_min_tenths(c, false)); }
-            },
+                    _ => {}
+                },
+                InlineMode::HtmlTag => if b == b'>' { *mode = InlineMode::Text { prev_space: false }; },
+                InlineMode::Text { prev_space } => match b {
+                    b'!' | b']' if bytes.get(i) == Some(&b'[') => { i += 1; *mode = InlineMode::BracketSkip { depth: 1 }; }
+                    b']' if bytes.get(i) == Some(&b'(') => { i += 1; *mode = InlineMode::LinkDest { depth: 1 }; }
+                    b'<' if bytes.get(i).is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, b'/' | b'!' | b'?')) => *mode = InlineMode::HtmlTag,
+                    b'&' => {
+                        let rest = &bytes[i..];
+                        if let Some(semi) = rest.iter().take(32).position(|&x| x == b';')
+                            && semi > 0 && rest[..semi].iter().all(|x| x.is_ascii_alphanumeric() || *x == b'#')
+                        {
+                            i += semi + 1;
+                        } else { *prev_space = false; tenths = tenths.saturating_add(50); }
+                    }
+                    b's' if bytes[idx..].starts_with(b"ses_") && bytes.get(idx + 4).is_some_and(u8::is_ascii_alphanumeric) => {
+                        i = idx + 5;
+                        while bytes.get(i).is_some_and(u8::is_ascii_alphanumeric) { i += 1; }
+                    }
+                    b'*' | b'_' | b'~' | b'`' | b'\\' | b'[' | b']' => {}
+                    b' ' | b'\t' => if !*prev_space { tenths = tenths.saturating_add(25); *prev_space = true; },
+                    _ if b.is_ascii_whitespace() => {}
+                    _ => { *prev_space = false; tenths = tenths.saturating_add(ASCII_PROSE_TENTHS[b as usize] as usize); }
+                },
+            }
+        } else {
+            let Some(c) = trimmed[i..].chars().next() else { break };
+            i += c.len_utf8();
+            if let InlineMode::Text { prev_space } = mode {
+                *prev_space = false;
+                tenths = tenths.saturating_add(glyph_min_tenths(c, false));
+            }
         }
     }
     tenths
@@ -366,6 +403,7 @@ fn is_fence_close(line: &str, marker: u8, open_len: usize) -> bool {
 }
 
 fn strip_blockquote_max(mut line: &str, max: usize) -> (usize, &str) {
+    if max == 0 || !line.as_bytes().first().is_some_and(|&b| b == b'>' || b == b' ') { return (0, line); }
     let mut depth = 0usize;
     while depth < max && let Some(rest) = Some(line.trim_start_matches(' ')).filter(|t| line.len() - t.len() <= 3).and_then(|t| t.strip_prefix('>')) {
         depth = depth.saturating_add(1);
@@ -448,7 +486,11 @@ fn table_separator_cells(trimmed: &str) -> usize {
 
 #[inline]
 fn code_line_tenths(body: &str) -> usize {
-    body.trim_end().chars().fold(0usize, |a, c| a.saturating_add(glyph_min_tenths(c, true)))
+    let s = body.trim_end();
+    if s.is_ascii() {
+        return s.bytes().filter(|&b| (0x21..=0x7E).contains(&b)).count().saturating_mul(60);
+    }
+    s.chars().fold(0usize, |a, c| a.saturating_add(glyph_min_tenths(c, true)))
 }
 
 #[derive(Default)]
@@ -512,61 +554,79 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
         ScanMode::HtmlBlock => { if rest.trim().is_empty() { *mode = ScanMode::Idle; } else if rest.contains("```") || rest.contains("~~~") { return ScanEffect::Bail; } return ScanEffect::Continue; }
         ScanMode::Idle | ScanMode::Prose(_) | ScanMode::Table | ScanMode::Fence { .. } => {}
     }
-    let trimmed = rest.trim();
+    let (lead_i, indent) = leading_indent(rest);
+    if lead_i == rest.len() { flush_mode(mode, sink); return ScanEffect::Continue; }
+    let rest_bytes = rest.as_bytes();
+    let first_non_tab = rest_bytes[lead_i];
+    let last_byte = rest_bytes[rest_bytes.len() - 1];
+    let trimmed = if first_non_tab > b' ' && first_non_tab < 0x80 && last_byte > b' ' && last_byte < 0x80 {
+        &rest[lead_i..]
+    } else {
+        rest[lead_i..].trim()
+    };
     if trimmed.is_empty() { flush_mode(mode, sink); return ScanEffect::Continue; }
-    let (_, indent) = leading_indent(rest);
+    let tbytes = trimmed.as_bytes();
+    let first = tbytes[0];
     // Bail on 4-space/tab indented blocks when `Idle` (indented code vs loose-list continuation).
     if matches!(mode, ScanMode::Idle) && indent >= 4 { return ScanEffect::Bail; }
-    match parse_fence_open(rest) {
-        FenceOpen::Bail => return ScanEffect::Bail,
-        FenceOpen::Code { marker, len, wrappable } => {
-            flush_mode(mode, sink);
-            *mode = ScanMode::Fence { marker, len, wrappable, quote_depth };
-            return ScanEffect::Continue;
+    if matches!(first_non_tab, b'`' | b'~') {
+        match parse_fence_open(rest) {
+            FenceOpen::Bail => return ScanEffect::Bail,
+            FenceOpen::Code { marker, len, wrappable } => {
+                flush_mode(mode, sink);
+                *mode = ScanMode::Fence { marker, len, wrappable, quote_depth };
+                return ScanEffect::Continue;
+            }
+            FenceOpen::None => {}
         }
-        FenceOpen::None => {}
     }
     // Bail on list-indented fence openers (`indent >= 4` inside a list continuation).
-    if indent >= 4 && matches!(mode, ScanMode::Prose(acc) if acc.in_list) && !matches!(parse_fence_open(trimmed), FenceOpen::None) {
+    if indent >= 4 && matches!(first, b'`' | b'~') && matches!(mode, ScanMode::Prose(acc) if acc.in_list) && !matches!(parse_fence_open(trimmed), FenceOpen::None) {
         return ScanEffect::Bail;
     }
-    if let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
+    if tbytes.contains(&b'<') && let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
         flush_mode(mode, sink); *mode = ScanMode::HtmlComment; return ScanEffect::Continue;
     }
-    if is_unbounded_html_open(trimmed) { return ScanEffect::Bail; }
-    if trimmed.starts_with('<') && trimmed.as_bytes().get(1).is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?')) {
-        flush_mode(mode, sink); *mode = ScanMode::HtmlBlock; return ScanEffect::Continue;
+    if first == b'<' {
+        if is_unbounded_html_open(trimmed) { return ScanEffect::Bail; }
+        if tbytes.get(1).is_some_and(|&b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?')) {
+            flush_mode(mode, sink); *mode = ScanMode::HtmlBlock; return ScanEffect::Continue;
+        }
     }
-    if trimmed == "$" || trimmed.starts_with("\\[") { return ScanEffect::Bail; }
-    if let Some(after) = trimmed.strip_prefix("$$") {
-        flush_mode(mode, sink); if !after.contains("$$") { *mode = ScanMode::MathBlock; } return ScanEffect::Continue;
+    if first == b'$' || first == b'\\' {
+        if trimmed == "$" || trimmed.starts_with("\\[") { return ScanEffect::Bail; }
+        if let Some(after) = trimmed.strip_prefix("$$") {
+            flush_mode(mode, sink); if !after.contains("$$") { *mode = ScanMode::MathBlock; } return ScanEffect::Continue;
+        }
     }
-    if quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && table_separator_cells(trimmed) == acc.last_table_cells {
+    if quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && tbytes.contains(&b'|') && table_separator_cells(trimmed) == acc.last_table_cells {
         sink.push_prose(acc.prev_tenths);
         sink.push_table_row();
         *mode = ScanMode::Table;
         return ScanEffect::Continue;
     }
-    if is_thematic_break(trimmed) || (matches!(mode, ScanMode::Prose(_)) && trimmed.bytes().all(|b| b == b'=')) {
+    if (matches!(first, b'-' | b'*' | b'_') && is_thematic_break(trimmed))
+        || (first == b'=' && matches!(mode, ScanMode::Prose(_)) && tbytes.iter().all(|&b| b == b'='))
+    {
         flush_mode(mode, sink); return ScanEffect::Continue;
     }
-    if let Some(heading) = parse_atx_heading(trimmed) {
+    if first == b'#' && let Some(heading) = parse_atx_heading(trimmed) {
         flush_mode(mode, sink);
         sink.push_prose(prose_visible_tenths(heading, &mut InlineMode::default()));
         return ScanEffect::Continue;
     }
     // Bail on link reference definitions (`[id]: url` can hide multi-line invisible titles).
-    if trimmed.starts_with('[') && !trimmed.starts_with("![") && trimmed.contains("]:") { return ScanEffect::Bail; }
+    if first == b'[' && trimmed.contains("]:") { return ScanEffect::Bail; }
     if matches!(mode, ScanMode::Table) {
-        if quote_depth == 0 && trimmed.contains('|') && parse_list_item(trimmed, true).is_none() {
+        if quote_depth == 0 && tbytes.contains(&b'|') && (!matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') || parse_list_item(trimmed, true).is_none()) {
             if table_separator_cells(trimmed) == 0 { sink.push_table_row(); }
             return ScanEffect::Continue;
         }
         *mode = ScanMode::Idle;
     }
     let can_interrupt_ordered = match mode { ScanMode::Prose(acc) => acc.in_list, _ => true };
-    if let Some(item) = parse_list_item(trimmed, can_interrupt_ordered) {
-        if !matches!(parse_fence_open(item), FenceOpen::None) { return ScanEffect::Bail; }
+    if matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') && let Some(item) = parse_list_item(trimmed, can_interrupt_ordered) {
+        if item.as_bytes().first().is_some_and(|&b| matches!(b, b' ' | b'\t' | b'`' | b'~')) && !matches!(parse_fence_open(item), FenceOpen::None) { return ScanEffect::Bail; }
         flush_mode(mode, sink);
         let mut inline = InlineMode::default();
         let last_tenths = prose_visible_tenths(item, &mut inline);
@@ -577,14 +637,14 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
         let tenths = prose_visible_tenths(trimmed, &mut acc.inline);
         acc.prev_tenths = ProseAcc::join(acc.prev_tenths, acc.last_tenths);
         acc.last_tenths = tenths;
-        acc.last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(acc.inline, InlineMode::Text { .. }) { table_cell_count(trimmed) } else { 0 };
+        acc.last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(acc.inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
         acc.quote_depth = quote_depth;
         return ScanEffect::Continue;
     }
     flush_mode(mode, sink);
     let mut inline = InlineMode::default();
     let last_tenths = prose_visible_tenths(trimmed, &mut inline);
-    let last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) { table_cell_count(trimmed) } else { 0 };
+    let last_table_cells = if quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
     *mode = ScanMode::Prose(ProseAcc { last_tenths, last_table_cells, inline, quote_depth, ..ProseAcc::default() });
     ScanEffect::Continue
 }
