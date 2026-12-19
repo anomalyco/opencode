@@ -65,5 +65,18 @@
   "zoom.percent": "{{percent}}%",
   "link.copy": "Sao chép liên kết",
   "history.clear": "Xóa lịch sử",
-  "extensions.compat.feature.management": "Quản lý các tiện ích mở rộng khác"
+  "extensions.compat.feature.management": "Quản lý các tiện ích mở rộng khác",
+  "settings.title": "Trình duyệt",
+  "settings.links.title": "Mở liên kết bằng",
+  "settings.links.description": "Giữ phím Shift rồi nhấp vào liên kết để mở bằng trình duyệt còn lại",
+  "settings.import.title": "Nhập từ trình duyệt khác",
+  "settings.import.none": "Không tìm thấy trình duyệt nào khác trên máy tính này",
+  "settings.import.open": "Nhập",
+  "settings.extensions.title": "Tiện ích mở rộng",
+  "settings.extensions.note": "Một số tiện ích mở rộng có thể chưa hoạt động trong trình duyệt này",
+  "settings.extensions.add.title": "Thêm tiện ích mở rộng",
+  "settings.extensions.add.description": "Cài đặt từ Chrome Web Store, Edge Add-ons hoặc các trình duyệt khác của bạn",
+  "settings.extensions.add": "Thêm",
+  "settings.advanced": "Nâng cao",
+  "settings.advanced.summary": "Máy chủ từ xa, quyền của trang web, dữ liệu duyệt web, tệp cookie"
 }
