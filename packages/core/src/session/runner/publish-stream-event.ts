@@ -6,6 +6,7 @@ import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
 import type { TokenUsage } from "@opencode/schema/token-usage"
+import type { ToolSettlement } from "@opencode/plugin/effect"
 import { Effect, Fiber, Iterable } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { Bus } from "../../bus.js"
@@ -22,6 +23,7 @@ import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
+  readonly deliveryFailed?: () => void
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
@@ -115,6 +117,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     called: boolean
     settled: boolean
     providerExecuted: boolean
+    settle?: (result: ToolSettlement) => void
     progress?: Tool.Metadata
     input?: InputExcerpt
     /** Whether input deltas arrived, so a repeated start is no longer just a relay duplicate. */
@@ -122,6 +125,18 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     malformed?: boolean
   }
   const tools = new Map<string, ToolState>()
+  const settlement = (event: object) => {
+    const callback: unknown = Object.getOwnPropertyDescriptor(
+      event,
+      Symbol.for("@opencode/plugin/tool-settlement"),
+    )?.value
+    if (typeof callback !== "function") return
+    // Delivery follows the durable write. Never let provider code prevent other
+    // calls from settling, or wait on a provider that is itself waiting on us.
+    return (result: ToolSettlement) => {
+      void Promise.try(() => callback(structuredClone(result))).catch(() => input.deliveryFailed?.())
+    }
+  }
   const failureSnapshot = (tool: { readonly progress?: Tool.Metadata }, metadata?: Tool.Metadata) => {
     if (tool.progress === undefined) return metadata === undefined ? {} : { metadata }
     if (metadata === undefined) return { metadata: tool.progress }
@@ -375,6 +390,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     // The parser's final raw input may differ from streamed deltas; use it for the recovery excerpt.
     tool.input = inputExcerpt(event.raw)
     tool.malformed = true
+    tool.settle = settlement(event)
+    if (tool.settle) yield* failToolInput(event.id, tool, "malformed")
   })
 
   const failToolInput = (id: string, tool: ToolState, reason: Exclude<InputFailureReason, "length">) =>
@@ -406,6 +423,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       ...failureSnapshot(tool, metadata),
       executed: tool.providerExecuted,
     })
+    tool.settle?.(error.type === "aborted" ? { status: "interrupted" } : { status: "error", message: error.message })
     return true
   })
 
@@ -524,6 +542,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         if (tool.called) return yield* Effect.die(new Error(`Duplicate tool call: ${event.id}`))
         tool.called = true
         tool.providerExecuted = event.providerExecuted === true
+        if (!tool.providerExecuted) tool.settle = settlement(event)
         yield* bus.publish(SessionEvent.Tool.Called, {
           sessionID: input.sessionID,
           assistantMessageID,
@@ -626,6 +645,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
       executed: tool.providerExecuted,
     })
+    tool.settle?.({ status: "completed", content, metadata: result.metadata })
   })
 
   return {
@@ -649,7 +669,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       finish: stepSettlement,
       needsContinuation: Iterable.some(
         tools.values(),
-        (tool) => !tool.providerExecuted && (tool.called || tool.settled),
+        (tool) => !tool.providerExecuted && !tool.settle && (tool.called || tool.settled),
       ),
     }),
     startAssistant,

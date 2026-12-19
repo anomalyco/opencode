@@ -26,7 +26,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { ShellParse } from "@opencode/core/shell/parse"
 import { Tool } from "@opencode/core/tool"
 import { Wildcard } from "@opencode/core/util/wildcard"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { location } from "./fixture/location"
 import { makeWorker } from "./fixture/machine-worker"
 import { testEffect } from "./lib/effect"
@@ -112,7 +112,7 @@ function assertion(input: Partial<Permission.AssertInput> = {}) {
   } satisfies Permission.AssertInput
 }
 
-function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
+function waitForRequest(input: Partial<Permission.AssertInput> = {}, signal?: AbortSignal) {
   return Effect.gen(function* () {
     const value = assertion(input)
     const service = yield* Permission.Service
@@ -124,11 +124,113 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
       return request.id === value.id ? Deferred.succeed(asked, request).pipe(Effect.asVoid) : Effect.void
     })
     yield* Effect.addFinalizer(() => unsubscribe)
-    const fiber = yield* service.assert(value).pipe(Effect.forkScoped)
+    const fiber = yield* service
+      .assert(value)
+      .pipe(Effect.provideService(Permission.Withdrawal, signal), Effect.forkScoped)
     const request = yield* Deferred.await(asked)
     return { service, fiber, request }
   })
 }
+
+it.effect("withdraws a pending permission and rejects late approval", () =>
+  Effect.gen(function* () {
+    yield* setup()
+    const controller = new AbortController()
+    const bus = yield* Bus.Service
+    const replied = yield* Deferred.make<string>()
+    const unsubscribe = yield* bus.listen((event) =>
+      event.type === Permission.Event.Replied.type
+        ? Deferred.succeed(replied, (event.data as { reply: string }).reply).pipe(Effect.asVoid)
+        : Effect.void,
+    )
+    yield* Effect.addFinalizer(() => unsubscribe)
+    const { service, fiber, request } = yield* waitForRequest({ save: ["*"] }, controller.signal)
+    controller.abort()
+    expect(yield* service.get(request.id)).toBeUndefined()
+    expect(yield* Deferred.await(replied)).toBe("withdrawn")
+    const reply = yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.flip)
+    expect(reply).toBeInstanceOf(Permission.NotFoundError)
+    const exit = yield* Fiber.await(fiber)
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure") expect(Cause.hasInterrupts(exit.cause)).toBe(true)
+  }),
+)
+
+for (const action of ["interrupt", "withdraw", "once", "reject", "close"] as const)
+  it.effect(`publishes one dismissal when a pending assertion ends by ${action}`, () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const replies: string[] = []
+      const bus = yield* Bus.Service
+      const unsubscribe = yield* bus.listen((event) =>
+        Effect.sync(() => {
+          if (event.type === Permission.Event.Replied.type) replies.push((event.data as { reply: string }).reply)
+        }),
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const controller = new AbortController()
+      const { service, fiber, request } = yield* waitForRequest({}, controller.signal)
+      if (action === "interrupt") yield* Fiber.interrupt(fiber)
+      if (action === "withdraw") controller.abort()
+      if (action === "once" || action === "reject") yield* service.reply({ requestID: request.id, reply: action })
+      if (action === "close") yield* service.close
+      yield* Fiber.await(fiber)
+      expect(yield* service.get(request.id)).toBeUndefined()
+      expect(replies).toEqual([action === "interrupt" || action === "withdraw" ? "withdrawn" : action === "close" ? "reject" : action])
+    }),
+  )
+
+it.effect("interrupts a pre-withdrawn permission without asking", () =>
+  Effect.gen(function* () {
+    yield* setup()
+    const controller = new AbortController()
+    controller.abort()
+    const service = yield* Permission.Service
+    const exit = yield* service
+      .assert(assertion())
+      .pipe(Effect.provideService(Permission.Withdrawal, controller.signal), Effect.exit)
+    expect(exit._tag).toBe("Failure")
+    if (exit._tag === "Failure") expect(Cause.hasInterrupts(exit.cause)).toBe(true)
+    expect(yield* service.list()).toEqual([])
+  }),
+)
+
+for (const withdraw of [false, true])
+  it.effect(`settles a claimed permission when saving fails, withdrawal=${withdraw}`, () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const controller = new AbortController()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["*"] }, controller.signal)
+      const { db } = yield* Database.Service
+      yield* db
+        .run(
+          sql`CREATE TRIGGER fail_permission_save BEFORE INSERT ON permission BEGIN SELECT RAISE(FAIL, 'save failed'); END`,
+        )
+        .pipe(Effect.orDie)
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const bus = yield* Bus.Service
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type) return Effect.void
+        return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const reply = yield* service
+        .reply({ requestID: request.id, reply: "always" })
+        .pipe(Effect.exit, Effect.forkScoped)
+      yield* Deferred.await(entered)
+      if (withdraw) controller.abort()
+      expect(yield* service.get(request.id)).toBeUndefined()
+      yield* Deferred.succeed(release, undefined)
+      expect((yield* Fiber.join(reply))._tag).toBe("Failure")
+      const exit = yield* Fiber.await(fiber)
+      expect(exit._tag).toBe("Failure")
+      if (exit._tag === "Failure") expect(exit.cause.reasons.some(Cause.isDieReason)).toBe(true)
+      expect(yield* service.list()).toEqual([])
+      const saved = yield* PermissionSaved.Service
+      expect(yield* saved.list()).toEqual([])
+    }),
+  )
 
 test("Permission.site saves a web URL's site as written, and only the URL itself when its site isn't plain", () => {
   expect(Permission.site("https://opencode.ai/docs/x?y#z")).toEqual(["https://opencode.ai", "https://opencode.ai/*"])

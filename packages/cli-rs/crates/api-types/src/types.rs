@@ -8993,13 +8993,40 @@ pub struct PermissionAsked {
     pub data: PermissionAskedData,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum PermissionRepliedDataReply {
+    Reply(PermissionReply),
+    String(String),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for PermissionRepliedDataReply {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl PermissionRepliedDataReply {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Reply(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionRepliedData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
     #[serde(rename = "requestID")]
     pub request_id: PermissionID,
-    pub reply: PermissionReply,
+    pub reply: PermissionRepliedDataReply,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
