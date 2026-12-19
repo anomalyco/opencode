@@ -2,13 +2,13 @@
 // One-command, cross-platform (macOS + Windows) pre-release performance regression runner for
 // OpenCode (Rune). Coordinates Strobe comparisons locally or across dedicated bare-metal machines
 // in parallel (never run Strobe on shared CI runners: only bare-metal devices give consistent
-// timing). Never invokes cargo/rustc; it compares two already-built binaries or release tags.
+// timing). Never invokes cargo/rustc; compares two already-built binaries or release tags.
 //
 // Exit codes:
-//   0  SHIP          all executed series passed (better / same / no_worse)
+//   0  SHIP          all executed series passed (better / same / no_worse), no unallowed skips
 //   1  BLOCK         at least one regression (worse / slower / leak) or execution failure
-//   2  INCONCLUSIVE  zero regressions, but at least one series was unclear, underpowered, or refused
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync } from "node:fs"
+//   2  INCONCLUSIVE  zero regressions, but at least one series was unclear, refused, or skipped
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statfsSync, statSync } from "node:fs"
 import { cpus, homedir, release, tmpdir, totalmem } from "node:os"
 import path from "node:path"
 
@@ -21,23 +21,37 @@ export const ENVELOPE_BEGIN = "PRE_RELEASE_REPORT_BEGIN"
 export const ENVELOPE_END = "PRE_RELEASE_REPORT_END"
 export const PR_COMMENT_MARKER = "<!-- opencode-pre-release-perf -->"
 
+const CLI_SUITES = new Set<string>(HEADLESS_SUITE)
+const NATIVE_SUITES = new Set<string>(["launch", "interactions", "streaming", "content"])
 const BUSY_COMPILERS = new Set(["cargo", "rustc", "lld-link", "lld", "ld64.lld", "rust-lld"])
+const EXCLUDED_MAC_BINARIES = new Set(["opencode-cli", "opencode-pty", "opencode-browser-engine", "opencode-office-engine"])
+const PREFERRED_MAC_BINARIES = ["opencode-desktop", "OpenCode", "OpenCode Dev", "opencode-dev", "opencode-rune"]
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000
 const MEMORY_PROBE_TARGETS: ReadonlyArray<{ suite: string; filter?: string }> = [
   { suite: "interactions", filter: "scroll-busy" },
   { suite: "streaming" },
 ]
-const TAG_RE = /^[0-9A-Za-z._-]+$/
-const REPO_RE = /^[0-9A-Za-z_.-]+\/[0-9A-Za-z_.-]+$/
+const HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._@-]*[A-Za-z0-9])?$/
+const SUITE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+const TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const KEY_COUNTERS: ReadonlyArray<{ match: RegExp; label: string }> = [
   { match: /(?:^|[._])full_dll_hashes$/i, label: "update.full_dll_hashes" },
   { match: /(?:^|[._])alloc_per_frame$/i, label: "alloc_per_frame" },
-  { match: /(?:^|[._])shaped$/i, label: "shaped" },
+  { match: /(?:^|[._])shaped(?:_total)?$/i, label: "shaped_total" },
   { match: /(?:^|[._])dll_bytes$/i, label: "dll_bytes" },
 ]
 
 export type Preset = "quick" | "standard" | "thorough"
+export type TargetKind = "cli" | "native"
+export type RemoteShell = "auto" | "posix" | "pwsh" | "cmd" | "argv"
+export type ResolvedShell = Exclude<RemoteShell, "auto">
 export type SeriesStatus = "better" | "pass" | "worse" | "inconclusive" | "refused" | "failed" | "skipped"
 export type OverallVerdict = "SHIP" | "BLOCK" | "INCONCLUSIVE"
+
+const REMOTE_SHELLS = new Set<string>(["auto", "posix", "pwsh", "cmd", "argv"])
+const SERIES_STATUSES = new Set<string>(["better", "pass", "worse", "inconclusive", "refused", "failed", "skipped"])
+const ROW_KINDS = new Set<string>(["compare", "check", "memory", "aa"])
 
 const PRESETS: Record<Preset, { pairs: number; noworse: string; memoryProbe: boolean; whyOnRegress: boolean }> = {
   quick: { pairs: 8, noworse: "5%", memoryProbe: false, whyOnRegress: false },
@@ -53,10 +67,16 @@ export type Options = {
   headTag?: string
   repo: string
   filesBase?: string
+  filesBaseExplicit: boolean
   cacheDir: string
   machines: string[]
   remoteCmd?: string
+  remoteRepo?: string
+  remoteRepoByHost: Record<string, string>
   remoteScript: string
+  remoteScriptByHost: Record<string, string>
+  remoteShell: RemoteShell
+  remoteShellByHost: Record<string, RemoteShell>
   preset: Preset
   pairs: number
   noworse: string
@@ -80,6 +100,12 @@ export type Options = {
   strobe?: string
 }
 
+export type StrobeRefusal = {
+  validator?: string
+  summary?: string
+  fix?: string
+}
+
 export type StrobeMetricResult = {
   metric?: string
   base?: number | null
@@ -93,13 +119,8 @@ export type StrobeMetricResult = {
   verdict_kind?: string
   n?: number
   needed_pairs?: number | null
+  refusal?: StrobeRefusal | null
   shift?: { estimate?: number; unit?: string } | null
-}
-
-export type StrobeRefusal = {
-  validator?: string
-  summary?: string
-  fix?: string
 }
 
 export type StrobeWarning = {
@@ -118,9 +139,10 @@ export type StrobeSeries = {
   decided?: boolean
   pairs?: number
   primary?: StrobeMetricResult | null
+  base?: { error?: string | null; passed?: boolean; refusal?: StrobeRefusal | null } | null
   secondaries?: StrobeMetricResult[]
   descriptive?: StrobeMetricResult[]
-  noworse?: Record<string, StrobeMetricResult | string>
+  noworse?: Record<string, number | StrobeMetricResult | string | null>
   refused?: Record<string, StrobeRefusal | string> | unknown[] | null
   refusal?: StrobeRefusal | null
   error?: string | null
@@ -151,6 +173,7 @@ export type SeriesRow = {
   suite: string
   caseName: string
   label: string
+  target: string | null
   kind: "compare" | "check" | "memory" | "aa"
   metric: string
   unit: string
@@ -177,6 +200,7 @@ export type Preflight = {
   ramGiB: number
   freeDiskGiB: number | null
   strobeVersion: string | null
+  strobeValid: boolean | null
   strobeDaemonRunning: boolean | null
   strobeWarnings: string[]
   compilerWaitSecs: number
@@ -200,6 +224,7 @@ export type MachineReport = {
 export type Summary = {
   verdict: OverallVerdict
   exitCode: 0 | 1 | 2
+  allowMissing: boolean
   regressions: Array<{ machine: string; row: SeriesRow }>
   failures: Array<{ machine: string; suite: string; detail: string }>
   inconclusive: Array<{ machine: string; row: SeriesRow }>
@@ -215,6 +240,7 @@ export type CombinedReport = {
   generatedAt: string
   preset: Preset
   checkOnly: boolean
+  allowMissing: boolean
   baseLabel: string
   headLabel: string
   repo: string
@@ -224,17 +250,10 @@ export type CombinedReport = {
   summary: Summary
 }
 
-type ExecOutput = {
-  exitCode: number
-  stdout: string
-  stderr: string
-  signal?: string | null
-}
-
-type ScrubContext = {
-  home: string
-  extra: Array<{ from: string; to: string }>
-}
+type ExecOutput = { exitCode: number; stdout: string; stderr: string; signal?: string | null }
+type ScrubContext = { home: string; extra: Array<{ from: string; to: string }> }
+type VariantPair = { baseArg: string; headArg: string; env?: Record<string, string> }
+type RemotePlanOptions = { shell?: RemoteShell; repoDir?: string }
 
 const PERF_DIR = import.meta.dir
 const DESKTOP_DIR = path.resolve(PERF_DIR, "..")
@@ -250,7 +269,9 @@ export function usageText(): string {
     "  bun run packages/desktop/perf/pre-release.ts --base <path> --head <path> [options]",
     "  bun run packages/desktop/perf/pre-release.ts --base-tag <tag> --head-tag <tag> [options]",
     "  bun run packages/desktop/perf/pre-release.ts --base-tag <tag> --head-tag <tag> \\",
-    '    --machines <win,mac> --remote-cmd "ssh {host} --" [options]',
+    '    --machines <win,mac> --remote-cmd "ssh {host} --" \\',
+    '    --remote-repo "win=C:\\work\\opencode" --remote-shell win=pwsh \\',
+    '    --remote-repo "mac=~/opencode" --remote-shell mac=posix [options]',
     "",
     "Variants (one --base* and one --head* required):",
     "  --base <path>              Local base binary, folder, or macOS .app bundle",
@@ -258,14 +279,16 @@ export function usageText(): string {
     "  --base-tag <tag>           Base release tag (e.g. v2.6.4)",
     "  --head-tag <tag>           Head release tag (e.g. v2.6.5)",
     `  --repo <owner/name>        GitHub repository for tags (default: ${DEFAULT_REPO})`,
-    `  --files-base <url>         Release-archive fallback URL (default: ${DEFAULT_FILES_BASE} for ${DEFAULT_REPO})`,
+    `  --files-base <https-url>   Release-archive HTTPS fallback (default: ${DEFAULT_FILES_BASE} for ${DEFAULT_REPO})`,
     "  --cache-dir <dir>          Download/extract cache dir (default: <tmpdir>/opencode-pre-release-cache)",
     "",
     "Multi-machine orchestration:",
     "  --machines <h1,h2>         Comma-separated remote hosts to run in parallel (serialized per host)",
     "  --remote-cmd <template>    Remote exec template with {host} and optional {cmd}",
     '                             e.g. "ssh {host} --" or "mesh exec --no-stall {host} -c"',
-    `  --remote-script <path>     Path to pre-release.ts on remotes (default: ${DEFAULT_REMOTE_SCRIPT})`,
+    "  --remote-repo [host=]<dir> Remote repo checkout to cd into before running (repeatable)",
+    `  --remote-script [host=]<p> Path to pre-release.ts on remotes (default: ${DEFAULT_REMOTE_SCRIPT}; repeatable)`,
+    "  --remote-shell [host=]<s>  Remote quoting mode: auto|posix|pwsh|cmd|argv (default: auto; repeatable)",
     "",
     "Rigor presets:",
     "  --quick                    8 pairs, --noworse 5%, skip memory probe & --why (dev releases)",
@@ -273,14 +296,14 @@ export function usageText(): string {
     "  --thorough                 16 pairs, --noworse 2%, memory probe on scroll-busy + streaming, --why",
     "  --pairs <n>                Override pair count",
     "  --noworse <margin>         Override non-inferiority margin (e.g. 2%)",
-    "  --why-on-regress           Capture --why always attribution on worse series",
-    "  --no-why-on-regress        Skip --why always attribution on worse series",
+    "  --why-on-regress           Capture --why always attribution on worse native() series",
+    "  --no-why-on-regress        Skip --why always attribution on worse native() series",
     "  --aa                       Also run A/A sanity check on --head",
     "  --max-time <duration>      Pass --max-time to strobe bench (e.g. 30m)",
     "",
     "Selection & execution:",
     `  --suite <list>             Comma-separated benches (default: ${DEFAULT_SUITE.join(",")})`,
-    "  --allow-missing            Record missing explicit .bench.ts files as SKIP instead of failing",
+    "  --allow-missing            Allow SHIP when suites are missing (still reported in banner/table)",
     "  --check-only               Run strobe --check only (no timed pairs)",
     `  --headless-only            Run cli() benches only (${HEADLESS_SUITE.join(",")})`,
     "  --wait-idle <secs>         Wait up to N s if cargo/rustc/lld-link is active (default: 300)",
@@ -289,19 +312,15 @@ export function usageText(): string {
     "",
     "Output:",
     "  --out <dir>                Output dir for report.{md,html,json} (default: <tmpdir>/opencode-pre-release-<ts>)",
-    "  --save-html                Also save per-experiment strobe HTML reports into --out",
+    "  --save-html                Save per-experiment strobe HTML reports (local single-machine mode only)",
     "  --post-pr <n>              Post or update unified Markdown comment on PR #<n> via gh",
     "  --json-out <file>          Write JSON report to <file>",
     "  --worker                   Worker mode: run locally and emit bounded JSON envelope on stdout",
     "  --label <name>             Machine label shown in reports (default: <platform>-<arch>)",
     "  -h, --help                 Show this help",
     "",
-    "Exit codes: 0 = SHIP, 1 = BLOCK (regression or failure), 2 = INCONCLUSIVE (undecided or refused).",
+    "Exit codes: 0 = SHIP, 1 = BLOCK (regression or failure), 2 = INCONCLUSIVE (undecided, refused, or skipped).",
   ].join("\n")
-}
-
-function timestampSlug(): string {
-  return new Date().toISOString().replace(/[:.]/g, "-")
 }
 
 function parsePositiveInt(flag: string, raw: string, allowZero = false): number {
@@ -317,6 +336,26 @@ function requireValue(argv: string[], index: number, flag: string): string {
   return next
 }
 
+function assertSingleLine(flag: string, value: string): void {
+  if (/[\0\r\n]/.test(value)) throw new Error(`${flag} must not contain NUL or newline characters`)
+}
+
+function splitHostOverride(raw: string): { host?: string; value: string } {
+  const eq = raw.indexOf("=")
+  if (eq <= 0) return { value: raw }
+  const left = raw.slice(0, eq)
+  if (!HOST_RE.test(left)) return { value: raw }
+  return { host: left, value: raw.slice(eq + 1) }
+}
+
+function parseRemoteShell(flag: string, raw: string): RemoteShell {
+  const normalized = raw.trim().toLowerCase()
+  if (!REMOTE_SHELLS.has(normalized)) {
+    throw new Error(`${flag} expects one of auto|posix|pwsh|cmd|argv, got: ${raw}`)
+  }
+  return normalized as RemoteShell
+}
+
 export function parseArgs(argv: string[]): Options {
   let help = false
   let base: string | undefined
@@ -325,10 +364,16 @@ export function parseArgs(argv: string[]): Options {
   let headTag: string | undefined
   let repo = DEFAULT_REPO
   let filesBase: string | undefined
+  let filesBaseExplicit = false
   let cacheDir = path.join(tmpdir(), "opencode-pre-release-cache")
   let machines: string[] = []
   let remoteCmd: string | undefined
+  let remoteRepo: string | undefined
+  const remoteRepoByHost: Record<string, string> = {}
   let remoteScript = DEFAULT_REMOTE_SCRIPT
+  const remoteScriptByHost: Record<string, string> = {}
+  let remoteShell: RemoteShell = "auto"
+  const remoteShellByHost: Record<string, RemoteShell> = {}
   let preset: Preset = "standard"
   let pairsOverride: number | undefined
   let noworseOverride: string | undefined
@@ -339,7 +384,7 @@ export function parseArgs(argv: string[]): Options {
   let allowMissing = false
   let checkOnly = false
   let headlessOnly = false
-  let outDir = path.join(tmpdir(), `opencode-pre-release-${timestampSlug()}`)
+  let outDir = path.join(tmpdir(), `opencode-pre-release-${new Date().toISOString().replace(/[:.]/g, "-")}`)
   let saveHtml = false
   let postPr: number | undefined
   let waitIdle = 300
@@ -351,23 +396,46 @@ export function parseArgs(argv: string[]): Options {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
-    if (arg === "-h" || arg === "--help") {
-      help = true
-      continue
-    }
+    if (arg === "-h" || arg === "--help") { help = true; continue }
     if (arg === "--base") { base = requireValue(argv, i++, arg); continue }
     if (arg === "--head") { head = requireValue(argv, i++, arg); continue }
     if (arg === "--base-tag") { baseTag = requireValue(argv, i++, arg); continue }
     if (arg === "--head-tag") { headTag = requireValue(argv, i++, arg); continue }
     if (arg === "--repo") { repo = requireValue(argv, i++, arg); continue }
-    if (arg === "--files-base") { filesBase = requireValue(argv, i++, arg).replace(/\/+$/, ""); continue }
+    if (arg === "--files-base") {
+      filesBase = requireValue(argv, i++, arg).replace(/\/+$/, "")
+      filesBaseExplicit = true
+      continue
+    }
     if (arg === "--cache-dir") { cacheDir = requireValue(argv, i++, arg); continue }
     if (arg === "--machines") {
       machines = requireValue(argv, i++, arg).split(",").map((s) => s.trim()).filter(Boolean)
       continue
     }
     if (arg === "--remote-cmd") { remoteCmd = requireValue(argv, i++, arg); continue }
-    if (arg === "--remote-script") { remoteScript = requireValue(argv, i++, arg); continue }
+    if (arg === "--remote-repo") {
+      const parsed = splitHostOverride(requireValue(argv, i++, arg))
+      if (!parsed.value) throw new Error("--remote-repo value cannot be empty")
+      assertSingleLine(arg, parsed.value)
+      if (parsed.host) remoteRepoByHost[parsed.host] = parsed.value
+      else remoteRepo = parsed.value
+      continue
+    }
+    if (arg === "--remote-script") {
+      const parsed = splitHostOverride(requireValue(argv, i++, arg))
+      if (!parsed.value) throw new Error("--remote-script value cannot be empty")
+      assertSingleLine(arg, parsed.value)
+      if (parsed.host) remoteScriptByHost[parsed.host] = parsed.value
+      else remoteScript = parsed.value
+      continue
+    }
+    if (arg === "--remote-shell") {
+      const parsed = splitHostOverride(requireValue(argv, i++, arg))
+      const mode = parseRemoteShell(arg, parsed.value)
+      if (parsed.host) remoteShellByHost[parsed.host] = mode
+      else remoteShell = mode
+      continue
+    }
     if (arg === "--quick") { preset = "quick"; continue }
     if (arg === "--standard") { preset = "standard"; continue }
     if (arg === "--thorough") { preset = "thorough"; continue }
@@ -400,9 +468,8 @@ export function parseArgs(argv: string[]): Options {
   }
 
   const presetConfig = PRESETS[preset]
-  const headlessSet = new Set<string>(HEADLESS_SUITE)
   const baseSuite = suiteOverride ?? (headlessOnly ? [...HEADLESS_SUITE] : [...DEFAULT_SUITE])
-  const suite = suiteOverride && headlessOnly ? baseSuite.filter((s) => headlessSet.has(s)) : baseSuite
+  const suite = suiteOverride && headlessOnly ? baseSuite.filter((s) => CLI_SUITES.has(s)) : baseSuite
 
   const options: Options = {
     help,
@@ -411,11 +478,17 @@ export function parseArgs(argv: string[]): Options {
     baseTag,
     headTag,
     repo,
-    filesBase: filesBase ?? (repo === DEFAULT_REPO ? DEFAULT_FILES_BASE : undefined),
+    filesBase: filesBaseExplicit ? filesBase : repo === DEFAULT_REPO ? DEFAULT_FILES_BASE : undefined,
+    filesBaseExplicit,
     cacheDir,
     machines,
     remoteCmd,
+    remoteRepo,
+    remoteRepoByHost,
     remoteScript,
+    remoteScriptByHost,
+    remoteShell,
+    remoteShellByHost,
     preset,
     pairs: pairsOverride ?? presetConfig.pairs,
     noworse: noworseOverride ?? presetConfig.noworse,
@@ -450,17 +523,37 @@ function validateOptions(options: Options): void {
   if (Boolean(options.head) === Boolean(options.headTag)) {
     throw new Error("specify exactly one of --head <path> or --head-tag <tag>")
   }
-  if (!REPO_RE.test(options.repo)) throw new Error(`invalid --repo value: ${options.repo}`)
+  if (options.base) assertSingleLine("--base", options.base)
+  if (options.head) assertSingleLine("--head", options.head)
+  if (options.strobe) assertSingleLine("--strobe", options.strobe)
+  if (options.maxTime) assertSingleLine("--max-time", options.maxTime)
+  assertSingleLine("--noworse", options.noworse)
+  if (options.label) assertSingleLine("--label", options.label)
+  if (!REPO_RE.test(options.repo) || options.repo.includes("..")) {
+    throw new Error(`invalid --repo value: ${options.repo}`)
+  }
   if (options.baseTag && (!TAG_RE.test(options.baseTag) || options.baseTag.includes(".."))) {
     throw new Error(`invalid --base-tag value: ${options.baseTag}`)
   }
   if (options.headTag && (!TAG_RE.test(options.headTag) || options.headTag.includes(".."))) {
     throw new Error(`invalid --head-tag value: ${options.headTag}`)
   }
-  if (options.filesBase && !/^https?:\/\//.test(options.filesBase)) {
-    throw new Error(`--files-base must start with http:// or https://: ${options.filesBase}`)
+  if (options.filesBase !== undefined) {
+    assertSingleLine("--files-base", options.filesBase)
+    if (!/^https:\/\/[^/\s]+/i.test(options.filesBase)) {
+      throw new Error(`--files-base must be an https:// URL: ${options.filesBase}`)
+    }
   }
   if (options.suite.length === 0) throw new Error("no benchmark suites selected")
+  for (const name of options.suite) {
+    if (!SUITE_RE.test(name)) throw new Error(`invalid suite name: ${name}`)
+  }
+  const seenHosts = new Set<string>()
+  for (const host of options.machines) {
+    if (!HOST_RE.test(host)) throw new Error(`invalid machine host: ${host}`)
+    if (seenHosts.has(host)) throw new Error(`duplicate machine host: ${host}`)
+    seenHosts.add(host)
+  }
   if (options.worker && options.machines.length > 0) {
     throw new Error("--worker cannot be combined with --machines")
   }
@@ -472,6 +565,8 @@ function validateOptions(options: Options): void {
   }
 }
 
+// Backslashes remain literal inside both quote styles so Windows UNC paths ("\\server\share\tool.exe")
+// and trailing-backslash paths ("C:\dir\") are never corrupted; use single quotes to wrap literal `"`.
 export function splitCommandTemplate(template: string): string[] {
   const tokens: string[] = []
   let current = ""
@@ -480,17 +575,8 @@ export function splitCommandTemplate(template: string): string[] {
 
   for (let i = 0; i < template.length; i++) {
     const ch = template[i]!
-    if (quote === '"') {
-      if (ch === "\\" && (template[i + 1] === '"' || template[i + 1] === "\\")) {
-        current += template[++i]!
-        continue
-      }
-      if (ch === '"') { quote = ""; continue }
-      current += ch
-      continue
-    }
-    if (quote === "'") {
-      if (ch === "'") { quote = ""; continue }
+    if (quote) {
+      if (ch === quote) { quote = ""; continue }
       current += ch
       continue
     }
@@ -516,19 +602,72 @@ export function splitCommandTemplate(template: string): string[] {
   return tokens
 }
 
-export function quoteRemoteArg(arg: string): string {
-  if (/^[A-Za-z0-9_./:=+%,@-]+$/.test(arg)) return arg
-  return `"${arg.replace(/"/g, '\\"')}"`
+export function quoteForShell(arg: string, shell: ResolvedShell): string {
+  if (/[\0\r\n]/.test(arg)) throw new Error("remote argument must not contain NUL or newline characters")
+  if (shell === "argv") return arg
+  if (shell === "posix") {
+    if (/^[A-Za-z0-9_./:=+%,@-]+$/.test(arg)) return arg
+    return `'${arg.replaceAll("'", "'\\''")}'`
+  }
+  if (shell === "pwsh") {
+    // Omit `,` (array operator) and `@` (splatting) so PowerShell passes a single string.
+    if (/^[A-Za-z0-9_./:=+%-]+$/.test(arg)) return arg
+    return `'${arg.replaceAll("'", "''")}'`
+  }
+  if (/^[A-Za-z0-9_./:\\+,-]+$/.test(arg)) return arg
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")
+  return `"${escaped.replaceAll("%", '"^%"')}"`
+}
+
+export function detectRemoteShell(tokens: string[], requested: RemoteShell = "auto"): ResolvedShell {
+  if (requested !== "auto") return requested
+  const exe = path.basename((tokens[0] ?? "").replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/, "")
+  const tail = tokens[tokens.length - 1]?.toLowerCase() ?? ""
+  if (tail === "-command" || tail === "-encodedcommand" || tail === "-enc") return "pwsh"
+  if (tail === "-c" && (exe === "pwsh" || exe === "powershell")) return "pwsh"
+  if (tail === "/c" || tail === "/k") return "cmd"
+  if (exe === "ssh") return "posix"
+  if (tail === "-c") return "posix"
+  if (tokens.some((token) => token.includes("{cmd}"))) return "posix"
+  return "argv"
+}
+
+function joinRemoteScript(repoDir: string, scriptPath: string): string {
+  if (/^(?:[A-Za-z]:[\\/]|\/|\\)/.test(scriptPath)) return scriptPath
+  const sep = repoDir.includes("\\") ? "\\" : "/"
+  const normalizedScript = sep === "\\" ? scriptPath.replaceAll("/", "\\") : scriptPath
+  return `${repoDir.replace(/[\\/]+$/, "")}${sep}${normalizedScript}`
+}
+
+function wrapCommandWithRepo(command: string, repoDir: string | undefined, shell: ResolvedShell): string {
+  if (!repoDir) return shell === "pwsh" ? `${command}; exit $LASTEXITCODE` : command
+  if (shell === "posix") {
+    const target =
+      repoDir === "~" ? "~" : repoDir.startsWith("~/") ? `~/${quoteForShell(repoDir.slice(2), "posix")}` : quoteForShell(repoDir, "posix")
+    return `cd ${target} && ${command}`
+  }
+  if (shell === "pwsh") {
+    return `Set-Location -LiteralPath ${quoteForShell(repoDir, "pwsh")}; if (-not $?) { exit 1 }; ${command}; exit $LASTEXITCODE`
+  }
+  if (shell === "cmd") {
+    return `cd /d ${quoteForShell(repoDir, "cmd")} && ${command}`
+  }
+  return command
+}
+
+function substituteTemplate(token: string, host: string, cmd: string): string {
+  return token.replace(/\{(host|cmd)\}/g, (_, key: string) => (key === "host" ? host : cmd))
 }
 
 export function buildWorkerArgs(options: Options, host: string): string[] {
-  const args = ["bun", "run", options.remoteScript, "--worker", "--label", host, `--${options.preset}`]
+  const script = options.remoteScriptByHost[host] ?? options.remoteScript
+  const args = ["bun", "run", script, "--worker", "--label", host, `--${options.preset}`]
   if (options.base) args.push("--base", options.base)
   if (options.head) args.push("--head", options.head)
   if (options.baseTag) args.push("--base-tag", options.baseTag)
   if (options.headTag) args.push("--head-tag", options.headTag)
   if (options.repo !== DEFAULT_REPO) args.push("--repo", options.repo)
-  if (options.filesBase && options.filesBase !== DEFAULT_FILES_BASE) args.push("--files-base", options.filesBase)
+  if (options.filesBaseExplicit && options.filesBase) args.push("--files-base", options.filesBase)
   if (options.pairs !== PRESETS[options.preset].pairs) args.push("--pairs", String(options.pairs))
   if (options.noworse !== PRESETS[options.preset].noworse) args.push("--noworse", options.noworse)
   if (options.whyOnRegress !== PRESETS[options.preset].whyOnRegress) {
@@ -545,22 +684,49 @@ export function buildWorkerArgs(options: Options, host: string): string[] {
   return args
 }
 
-export function buildRemoteInvocation(template: string, host: string, workerArgs: string[]): string[] {
-  const tokens = splitCommandTemplate(template).map((token) => token.replaceAll("{host}", host))
-  const quoted = workerArgs.map(quoteRemoteArg)
-  const commandString = quoted.join(" ")
-  if (tokens.some((token) => token.includes("{cmd}"))) {
-    return tokens.map((token) => token.replaceAll("{cmd}", commandString))
+export function buildRemoteInvocation(
+  template: string,
+  host: string,
+  workerArgs: string[],
+  plan: RemotePlanOptions = {},
+): string[] {
+  if (!HOST_RE.test(host)) throw new Error(`invalid machine host: ${host}`)
+  const tokens = splitCommandTemplate(template)
+  const shell = detectRemoteShell(tokens, plan.shell ?? "auto")
+  const hasCmdPlaceholder = tokens.some((token) => token.includes("{cmd}"))
+  const tail = tokens[tokens.length - 1]?.toLowerCase() ?? ""
+  const expectsSingleArg = tail === "-c" || tail === "/c" || tail === "/k" || tail === "-command" || tail === "-encodedcommand" || tail === "-enc"
+
+  if (shell === "argv" && !hasCmdPlaceholder && !expectsSingleArg) {
+    const resolvedTokens = tokens.map((token) => substituteTemplate(token, host, ""))
+    const adjusted = [...workerArgs]
+    if (plan.repoDir && adjusted[0] === "bun" && adjusted[1] === "run" && adjusted[2]) {
+      adjusted[2] = joinRemoteScript(plan.repoDir, adjusted[2])
+    }
+    return [...resolvedTokens, ...adjusted]
   }
-  const tail = tokens[tokens.length - 1]?.toLowerCase()
-  if (tail === "-c" || tail === "/c" || tail === "-command") {
-    return [...tokens, commandString]
+
+  const effectiveShell: ResolvedShell = shell === "argv" ? "posix" : shell
+  const quotedArgs = workerArgs.map((arg) => quoteForShell(arg, effectiveShell))
+  const fullCommand = wrapCommandWithRepo(quotedArgs.join(" "), plan.repoDir, effectiveShell)
+
+  if (tail === "-encodedcommand" || tail === "-enc") {
+    const encoded = Buffer.from(fullCommand, "utf16le").toString("base64")
+    return [...tokens.map((token) => substituteTemplate(token, host, "")), encoded]
   }
-  return [...tokens, ...quoted]
+  if (hasCmdPlaceholder) {
+    return tokens.map((token) => substituteTemplate(token, host, fullCommand))
+  }
+  const resolvedTokens = tokens.map((token) => substituteTemplate(token, host, ""))
+  if (expectsSingleArg) return [...resolvedTokens, fullCommand]
+  if (plan.repoDir || effectiveShell === "pwsh") return [...resolvedTokens, fullCommand]
+  return [...resolvedTokens, ...quotedArgs]
 }
 
 export function formatCommand(argv: string[]): string {
-  return argv.map(quoteRemoteArg).join(" ")
+  return argv
+    .map((arg) => (/^[A-Za-z0-9_./:=+%,@-]+$/.test(arg) ? arg : `"${arg.replaceAll('"', '\\"')}"`))
+    .join(" ")
 }
 
 export function defaultScrubContext(extra: Array<{ from: string; to: string }> = []): ScrubContext {
@@ -581,10 +747,9 @@ export function scrubText(text: string, ctx: ScrubContext = defaultScrubContext(
   out = out.replace(/[A-Za-z]:\\+[Uu]sers\\+[^\\\s"'`,;)\]]+/g, "<home>")
   out = out.replace(/[A-Za-z]:\/+[Uu]sers\/+[^/\s"'`,;)\]]+/g, "<home>")
   out = out.replace(/(?<![A-Za-z0-9_.-])\/(?:Users|home)\/[^/\s"'`,;)\]]+/g, "<home>")
-  out = out.replace(/\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net\b/gi, (match) => {
-    if (/(?:^|\.)example\.ts\.net$/i.test(match)) return match
-    return "<tailnet-host>"
-  })
+  out = out.replace(/\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.ts\.net\b/gi, (match) =>
+    /(?:^|\.)example\.ts\.net$/i.test(match) ? match : "<tailnet-host>",
+  )
   out = out.replace(
     /(?<![.\d])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![.\d]|\/10\b)/g,
     "<tailnet-ip>",
@@ -656,8 +821,7 @@ async function waitForIdleCompilers(maxSecs: number): Promise<{ waitedSecs: numb
     busy = await listBusyCompilers()
     const now = Date.now()
     if (busy.length > 0 && now - lastLog >= 30_000) {
-      const elapsed = Math.round((now - start) / 1000)
-      console.error(`[pre-release] still busy after ${elapsed}s: ${busy.join(", ")}`)
+      console.error(`[pre-release] still busy after ${Math.round((now - start) / 1000)}s: ${busy.join(", ")}`)
       lastLog = now
     }
   }
@@ -674,6 +838,43 @@ function readFreeDiskGiB(targetDir: string): number | null {
   }
 }
 
+export function parseStrobeStatus(
+  statusJson: Record<string, unknown> | null,
+  scrub: ScrubContext = defaultScrubContext(),
+): { valid: boolean | null; daemonRunning: boolean | null; warnings: string[] } {
+  const warnings: string[] = []
+  let valid: boolean | null = null
+  let daemonRunning: boolean | null = null
+  if (!statusJson) return { valid, daemonRunning, warnings }
+  if (typeof statusJson.valid === "boolean") valid = statusJson.valid
+  if (isRecord(statusJson.daemon) && typeof statusJson.daemon.running === "boolean") {
+    daemonRunning = statusJson.daemon.running
+  }
+  if (Array.isArray(statusJson.problems)) {
+    for (const item of statusJson.problems) {
+      if (typeof item === "string" && item.trim()) warnings.push(scrubText(item.trim(), scrub))
+    }
+  }
+  if (statusJson.background_priority !== null && statusJson.background_priority !== undefined && statusJson.background_priority !== false) {
+    warnings.push(`background_priority: ${scrubText(String(statusJson.background_priority), scrub)}`)
+  }
+  if (statusJson.timer_coalescing !== null && statusJson.timer_coalescing !== undefined && statusJson.timer_coalescing !== false) {
+    const detail = isRecord(statusJson.timer_coalescing)
+      ? JSON.stringify(statusJson.timer_coalescing)
+      : String(statusJson.timer_coalescing)
+    warnings.push(`timer_coalescing: ${scrubText(detail, scrub)}`)
+  }
+  if (
+    isRecord(statusJson.deep) &&
+    isRecord(statusJson.deep.access) &&
+    statusJson.deep.access.helper === false &&
+    !warnings.some((w) => /present events|deep helper/i.test(w))
+  ) {
+    warnings.push("strobe deep helper not installed (user-space sampler only)")
+  }
+  return { valid, daemonRunning, warnings }
+}
+
 async function collectPreflight(strobeCmd: string[], options: Options, scrub: ScrubContext): Promise<Preflight> {
   const cpuList = cpus()
   const [verRes, statusRes, idle] = await Promise.all([
@@ -682,25 +883,8 @@ async function collectPreflight(strobeCmd: string[], options: Options, scrub: Sc
     waitForIdleCompilers(options.waitIdle),
   ])
   const strobeVersion = verRes.exitCode === 0 ? scrubText(verRes.stdout.trim().split(/\r?\n/)[0] ?? "", scrub) : null
-  let strobeDaemonRunning: boolean | null = null
-  const strobeWarnings: string[] = []
-  const statusJson = parseJsonObject(statusRes.stdout)
-  if (statusJson) {
-    const daemon = statusJson.daemon
-    if (isRecord(daemon) && typeof daemon.running === "boolean") strobeDaemonRunning = daemon.running
-    if (statusJson.background_priority) {
-      strobeWarnings.push(`background_priority: ${scrubText(String(statusJson.background_priority), scrub)}`)
-    }
-    if (isRecord(statusJson.timers) && statusJson.timers.coalesced) {
-      strobeWarnings.push("timer coalescing active (macOS remote shell without ProcessType)")
-    }
-    if (isRecord(statusJson.deep) && isRecord(statusJson.deep.access) && statusJson.deep.access.helper === false) {
-      strobeWarnings.push("strobe deep helper not installed (user-space sampler only)")
-    }
-  }
-  if (verRes.exitCode !== 0) {
-    strobeWarnings.push(`strobe --version failed (exit ${verRes.exitCode})`)
-  }
+  const parsedStatus = parseStrobeStatus(parseJsonObject(statusRes.stdout), scrub)
+  if (verRes.exitCode !== 0) parsedStatus.warnings.push(`strobe --version failed (exit ${verRes.exitCode})`)
   return {
     platform: process.platform,
     arch: process.arch,
@@ -710,11 +894,29 @@ async function collectPreflight(strobeCmd: string[], options: Options, scrub: Sc
     ramGiB: Math.round((totalmem() / 1024 ** 3) * 10) / 10,
     freeDiskGiB: readFreeDiskGiB(options.cacheDir),
     strobeVersion,
-    strobeDaemonRunning,
-    strobeWarnings,
+    strobeValid: parsedStatus.valid,
+    strobeDaemonRunning: parsedStatus.daemonRunning,
+    strobeWarnings: parsedStatus.warnings,
     compilerWaitSecs: idle.waitedSecs,
     compilerStillBusy: idle.stillBusy,
   }
+}
+
+export function isInsideDir(candidate: string, root: string): boolean {
+  const resolvedCandidate = path.resolve(candidate)
+  const resolvedRoot = path.resolve(root)
+  if (process.platform === "win32") {
+    const c = resolvedCandidate.toLowerCase()
+    const r = resolvedRoot.toLowerCase()
+    return c.startsWith(r.endsWith(path.sep) ? r : r + path.sep)
+  }
+  return resolvedCandidate.startsWith(resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep)
+}
+
+function sameFsPath(a: string, b: string): boolean {
+  const ra = path.resolve(a)
+  const rb = path.resolve(b)
+  return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb
 }
 
 export function candidateAssetsForPlatform(platform: string, arch: string): string[] {
@@ -733,45 +935,59 @@ export function candidateAssetsForPlatform(platform: string, arch: string): stri
 }
 
 function resolveMacAppExecutable(appDir: string): string {
+  const macosDir = path.resolve(appDir, "Contents", "MacOS")
+  if (!existsSync(macosDir)) throw new Error(`macOS app bundle missing Contents/MacOS: ${appDir}`)
+  const realMacosDir = realpathSync(macosDir)
   const plistPath = path.join(appDir, "Contents", "Info.plist")
   if (existsSync(plistPath)) {
-    const plist = readFileSync(plistPath, "utf8")
-    const match = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/.exec(plist)
-    if (match) {
-      const candidate = path.join(appDir, "Contents", "MacOS", match[1]!.trim())
-      if (existsSync(candidate)) return candidate
+    const match = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/.exec(readFileSync(plistPath, "utf8"))
+    const name = match?.[1]?.trim()
+    if (name) {
+      if (name.includes("/") || name.includes("\\") || name === "." || name === ".." || name.includes("..")) {
+        throw new Error(`unsafe CFBundleExecutable in ${appDir}: ${name}`)
+      }
+      const candidate = path.resolve(macosDir, name)
+      if (!isInsideDir(candidate, macosDir)) throw new Error(`CFBundleExecutable escapes Contents/MacOS: ${name}`)
+      if (existsSync(candidate)) {
+        const realCandidate = realpathSync(candidate)
+        if (!isInsideDir(realCandidate, realMacosDir)) {
+          throw new Error(`CFBundleExecutable symlink escapes Contents/MacOS: ${name}`)
+        }
+        return candidate
+      }
     }
   }
-  const preferred = path.join(appDir, "Contents", "MacOS", "opencode-desktop")
-  if (existsSync(preferred)) return preferred
-  const macosDir = path.join(appDir, "Contents", "MacOS")
-  if (existsSync(macosDir)) {
-    const first = readdirSync(macosDir).find((entry) => !entry.startsWith("."))
-    if (first) return path.join(macosDir, first)
+  for (const name of PREFERRED_MAC_BINARIES) {
+    const candidate = path.join(macosDir, name)
+    if (existsSync(candidate) && statSync(candidate).isFile() && isInsideDir(realpathSync(candidate), realMacosDir)) {
+      return candidate
+    }
   }
+  const first = readdirSync(macosDir, { withFileTypes: true })
+    .filter((e) => !e.name.startsWith(".") && !EXCLUDED_MAC_BINARIES.has(e.name) && e.isFile() && !e.isSymbolicLink())
+    .sort((a, b) => a.name.localeCompare(b.name))[0]
+  if (first) return path.join(macosDir, first.name)
   throw new Error(`could not find executable inside macOS app bundle: ${appDir}`)
 }
 
 function findDesktopBinary(rootDir: string, depth = 0): string | null {
   if (depth > 3 || !existsSync(rootDir)) return null
-  if (process.platform === "darwin" && rootDir.endsWith(".app")) {
-    return resolveMacAppExecutable(rootDir)
-  }
+  if (process.platform === "darwin" && rootDir.endsWith(".app")) return resolveMacAppExecutable(rootDir)
   if (process.platform === "win32") {
     const direct = path.join(rootDir, "opencode-desktop.exe")
-    if (existsSync(direct)) return direct
+    if (existsSync(direct) && statSync(direct).isFile()) return direct
   }
   if (process.platform === "linux") {
     const direct = path.join(rootDir, "opencode-desktop")
-    if (existsSync(direct)) return direct
+    if (existsSync(direct) && statSync(direct).isFile()) return direct
   }
   const entries = readdirSync(rootDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
   if (process.platform === "darwin") {
-    const appEntry = entries.find((e) => e.isDirectory() && /^OpenCode.*\.app$/i.test(e.name))
+    const appEntry = entries.find((e) => e.isDirectory() && !e.isSymbolicLink() && /^OpenCode.*\.app$/i.test(e.name))
     if (appEntry) return resolveMacAppExecutable(path.join(rootDir, appEntry.name))
   }
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue
     const nested = findDesktopBinary(path.join(rootDir, entry.name), depth + 1)
     if (nested) return nested
   }
@@ -787,8 +1003,31 @@ function resolveLocalBinary(rawPath: string): string {
   return found
 }
 
+export function variantFolderForCli(exePath: string): string {
+  const full = path.resolve(exePath)
+  if (full.endsWith(".app")) return path.dirname(full)
+  const macos = path.dirname(full)
+  const contents = path.dirname(macos)
+  const bundle = path.dirname(contents)
+  if (path.basename(macos) === "MacOS" && path.basename(contents) === "Contents" && bundle.endsWith(".app")) {
+    return path.dirname(bundle)
+  }
+  return macos
+}
+
+export function suiteTargetKind(suite: string, perfDir = PERF_DIR): TargetKind {
+  if (CLI_SUITES.has(suite)) return "cli"
+  if (NATIVE_SUITES.has(suite)) return "native"
+  const file = path.join(perfDir, `${suite}.bench.ts`)
+  if (existsSync(file)) {
+    const source = readFileSync(file, "utf8")
+    if (/\bcli\s*\(/.test(source) && !/\bnative\s*\(/.test(source)) return "cli"
+  }
+  return "native"
+}
+
 async function downloadFile(url: string, destPath: string): Promise<boolean> {
-  const response = await fetch(url, { redirect: "follow" })
+  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
   if (!response.ok) return false
   const tmpPath = `${destPath}.tmp-${process.pid}`
   try {
@@ -815,20 +1054,29 @@ async function extractArchive(archivePath: string, extractDir: string): Promise<
   if (process.platform === "darwin" && lower.endsWith(".dmg")) {
     const mountDir = mkdtempSync(path.join(tmpdir(), "opencode-dmg-"))
     let attached = false
+    let detached = false
     try {
       const attach = await execCmd(["hdiutil", "attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", mountDir, archivePath])
       if (attach.exitCode !== 0) throw new Error(`hdiutil attach failed: ${attach.stderr.trim()}`)
       attached = true
-      const app = readdirSync(mountDir).find((name) => name.endsWith(".app"))
-      if (!app) throw new Error(`no .app bundle found inside ${path.basename(archivePath)}`)
-      const copy = await execCmd(["/usr/bin/ditto", path.join(mountDir, app), path.join(extractDir, app)])
+      const app = readdirSync(mountDir, { withFileTypes: true }).find(
+        (entry) => entry.name.endsWith(".app") && entry.isDirectory() && !entry.isSymbolicLink(),
+      )
+      if (!app) throw new Error(`no real .app directory found inside ${path.basename(archivePath)}`)
+      const copy = await execCmd(["/usr/bin/ditto", path.join(mountDir, app.name), path.join(extractDir, app.name)])
       if (copy.exitCode !== 0) throw new Error(`ditto copy from dmg failed: ${copy.stderr.trim()}`)
     } finally {
       if (attached) {
-        const detach = await execCmd(["hdiutil", "detach", "-quiet", mountDir])
-        if (detach.exitCode !== 0) await execCmd(["hdiutil", "detach", "-force", "-quiet", mountDir])
+        const d1 = await execCmd(["hdiutil", "detach", "-quiet", mountDir])
+        if (d1.exitCode === 0) {
+          detached = true
+        } else {
+          const d2 = await execCmd(["hdiutil", "detach", "-force", "-quiet", mountDir])
+          detached = d2.exitCode === 0
+        }
       }
-      rmSync(mountDir, { recursive: true, force: true })
+      if (!attached || detached) rmSync(mountDir, { recursive: true, force: true })
+      else console.error(`[pre-release] warning: leaving dmg mountpoint intact because hdiutil detach failed`)
     }
     return
   }
@@ -860,15 +1108,15 @@ async function resolveTagBinary(tag: string, options: Options): Promise<string> 
   const candidates = candidateAssetsForPlatform(process.platform, process.arch)
   if (candidates.length === 0) throw new Error(`unsupported platform/arch for tag download: ${process.platform}/${process.arch}`)
   const safeRepo = options.repo.replace(/[^0-9A-Za-z._-]/g, "_")
-  const slotDir = path.join(options.cacheDir, safeRepo, tag, `${process.platform}-${process.arch}`)
+  const slotDir = path.resolve(options.cacheDir, safeRepo, tag, `${process.platform}-${process.arch}`)
   const downloadDir = path.join(slotDir, "dl")
-  const extractDir = path.join(slotDir, "app")
+  const extractDir = path.resolve(slotDir, "app")
   const readyFile = path.join(slotDir, ".ready")
 
   if (existsSync(readyFile)) {
     const rel = readFileSync(readyFile, "utf8").trim()
     const cached = path.resolve(extractDir, rel)
-    if (rel && cached.startsWith(extractDir + path.sep) && existsSync(cached)) return cached
+    if (rel && isInsideDir(cached, extractDir) && existsSync(cached)) return cached
   }
 
   mkdirSync(downloadDir, { recursive: true })
@@ -888,6 +1136,7 @@ async function resolveTagBinary(tag: string, options: Options): Promise<string> 
       archivePath = target
       break
     }
+    rmSync(target, { force: true })
     if (!options.filesBase) continue
     const url = `${options.filesBase}/${encodeURIComponent(version)}/${asset}`
     tried.push(url)
@@ -896,6 +1145,7 @@ async function resolveTagBinary(tag: string, options: Options): Promise<string> 
       archivePath = target
       break
     }
+    rmSync(target, { force: true })
   }
 
   if (!archivePath) {
@@ -932,18 +1182,115 @@ export function parseJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-export function extractEnvelope(stdout: string): MachineReport {
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+function sanitizeCounter(raw: unknown, scrub: ScrubContext): CounterDelta | null {
+  if (!isRecord(raw) || typeof raw.key !== "string" || typeof raw.label !== "string") return null
+  return {
+    key: scrubText(raw.key, scrub),
+    label: scrubText(raw.label, scrub),
+    base: finiteOrNull(raw.base),
+    head: finiteOrNull(raw.head),
+    verdictKind: typeof raw.verdictKind === "string" ? scrubText(raw.verdictKind, scrub) : null,
+  }
+}
+
+function sanitizeRow(raw: unknown, scrub: ScrubContext): SeriesRow {
+  if (!isRecord(raw)) throw new Error("worker envelope row is not an object")
+  if (typeof raw.suite !== "string" || typeof raw.caseName !== "string" || typeof raw.label !== "string") {
+    throw new Error("worker envelope row missing required string fields")
+  }
+  const kind = typeof raw.kind === "string" && ROW_KINDS.has(raw.kind) ? (raw.kind as SeriesRow["kind"]) : "compare"
+  const status = typeof raw.status === "string" && SERIES_STATUSES.has(raw.status) ? (raw.status as SeriesStatus) : "inconclusive"
+  return {
+    suite: scrubText(raw.suite, scrub),
+    caseName: scrubText(raw.caseName, scrub),
+    label: scrubText(raw.label, scrub),
+    target: typeof raw.target === "string" ? scrubText(raw.target, scrub) : null,
+    kind,
+    metric: typeof raw.metric === "string" ? scrubText(raw.metric, scrub) : "—",
+    unit: typeof raw.unit === "string" ? scrubText(raw.unit, scrub) : "",
+    base: finiteOrNull(raw.base),
+    head: finiteOrNull(raw.head),
+    deltaPct: finiteOrNull(raw.deltaPct),
+    verdictKind: typeof raw.verdictKind === "string" ? scrubText(raw.verdictKind, scrub) : status,
+    status,
+    pairs: finiteOrNull(raw.pairs),
+    expId: typeof raw.expId === "string" ? scrubText(raw.expId, scrub) : null,
+    triageExpId: typeof raw.triageExpId === "string" ? scrubText(raw.triageExpId, scrub) : null,
+    counters: Array.isArray(raw.counters) ? raw.counters.map((c) => sanitizeCounter(c, scrub)).filter((c): c is CounterDelta => c !== null) : [],
+    detail: typeof raw.detail === "string" ? scrubText(raw.detail, scrub) : null,
+    hotspots: Array.isArray(raw.hotspots) ? raw.hotspots.filter((s): s is string => typeof s === "string").map((s) => scrubText(s, scrub)) : [],
+    warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((s): s is string => typeof s === "string").map((s) => scrubText(s, scrub)) : [],
+  }
+}
+
+function sanitizePreflight(raw: unknown, scrub: ScrubContext): Preflight | null {
+  if (raw === null || raw === undefined) return null
+  if (!isRecord(raw)) throw new Error("worker envelope preflight is not an object")
+  return {
+    platform: typeof raw.platform === "string" ? scrubText(raw.platform, scrub) : "unknown",
+    arch: typeof raw.arch === "string" ? scrubText(raw.arch, scrub) : "unknown",
+    osRelease: typeof raw.osRelease === "string" ? scrubText(raw.osRelease, scrub) : "unknown",
+    cpuModel: typeof raw.cpuModel === "string" ? scrubText(raw.cpuModel, scrub) : "unknown",
+    cpuCount: finiteOrNull(raw.cpuCount) ?? 0,
+    ramGiB: finiteOrNull(raw.ramGiB) ?? 0,
+    freeDiskGiB: finiteOrNull(raw.freeDiskGiB),
+    strobeVersion: typeof raw.strobeVersion === "string" ? scrubText(raw.strobeVersion, scrub) : null,
+    strobeValid: typeof raw.strobeValid === "boolean" ? raw.strobeValid : null,
+    strobeDaemonRunning: typeof raw.strobeDaemonRunning === "boolean" ? raw.strobeDaemonRunning : null,
+    strobeWarnings: Array.isArray(raw.strobeWarnings)
+      ? raw.strobeWarnings.filter((s): s is string => typeof s === "string").map((s) => scrubText(s, scrub))
+      : [],
+    compilerWaitSecs: finiteOrNull(raw.compilerWaitSecs) ?? 0,
+    compilerStillBusy: Array.isArray(raw.compilerStillBusy)
+      ? raw.compilerStillBusy.filter((s): s is string => typeof s === "string").map((s) => scrubText(s, scrub))
+      : [],
+  }
+}
+
+export function extractEnvelope(stdout: string, scrub: ScrubContext = defaultScrubContext()): MachineReport {
   const lines = stdout.split(/\r?\n/)
   const beginIdx = lines.lastIndexOf(ENVELOPE_BEGIN)
   if (beginIdx === -1) throw new Error(`missing ${ENVELOPE_BEGIN} marker in worker output`)
   const endIdx = lines.indexOf(ENVELOPE_END, beginIdx + 1)
   if (endIdx === -1) throw new Error(`missing ${ENVELOPE_END} marker in worker output`)
-  const payload = lines.slice(beginIdx + 1, endIdx).join("\n").trim()
-  const parsed: unknown = JSON.parse(payload)
-  if (!isRecord(parsed) || typeof parsed.label !== "string" || !Array.isArray(parsed.rows)) {
+  const parsed: unknown = JSON.parse(lines.slice(beginIdx + 1, endIdx).join("\n").trim())
+  if (
+    !isRecord(parsed) ||
+    typeof parsed.label !== "string" ||
+    typeof parsed.ok !== "boolean" ||
+    typeof parsed.baseLabel !== "string" ||
+    typeof parsed.headLabel !== "string" ||
+    !Array.isArray(parsed.rows)
+  ) {
     throw new Error("worker JSON envelope did not match MachineReport shape")
   }
-  return parsed as MachineReport
+  const skippedSuites = Array.isArray(parsed.skippedSuites)
+    ? parsed.skippedSuites
+        .filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.suite === "string")
+        .map((item) => ({
+          suite: scrubText(String(item.suite), scrub),
+          reason: typeof item.reason === "string" ? scrubText(item.reason, scrub) : "skipped",
+        }))
+    : []
+  return {
+    label: scrubText(parsed.label, scrub),
+    ok: parsed.ok,
+    error: typeof parsed.error === "string" ? scrubText(parsed.error, scrub) : null,
+    preflight: sanitizePreflight(parsed.preflight, scrub),
+    baseLabel: scrubText(parsed.baseLabel, scrub),
+    headLabel: scrubText(parsed.headLabel, scrub),
+    rows: parsed.rows.map((row) => sanitizeRow(row, scrub)),
+    skippedSuites,
+    savedHtmlFiles: Array.isArray(parsed.savedHtmlFiles)
+      ? parsed.savedHtmlFiles.filter((s): s is string => typeof s === "string").map((s) => scrubText(s, scrub))
+      : [],
+    elapsedMs: finiteOrNull(parsed.elapsedMs) ?? 0,
+    finishedAt: typeof parsed.finishedAt === "string" ? scrubText(parsed.finishedAt, scrub) : new Date().toISOString(),
+  }
 }
 
 export function classifyVerdictKind(raw: string | undefined | null): SeriesStatus {
@@ -978,8 +1325,8 @@ function collectCounters(series: StrobeSeries): CounterDelta[] {
     out.push({
       key: name,
       label: descriptor.label,
-      base: typeof item.base === "number" ? item.base : null,
-      head: typeof item.head === "number" ? item.head : null,
+      base: finiteOrNull(item.base),
+      head: finiteOrNull(item.head),
       verdictKind: typeof item.verdict_kind === "string" ? item.verdict_kind : null,
     })
   }
@@ -998,18 +1345,23 @@ function computeDeltaPct(metric: StrobeMetricResult | null | undefined): number 
 }
 
 function formatRefusal(refusal: StrobeRefusal | null | undefined, scrub: ScrubContext): string | null {
-  if (!refusal) return null
-  const parts = [refusal.validator, refusal.summary].filter((s): s is string => Boolean(s && s.trim()))
-  if (parts.length === 0) return null
-  return scrubText(parts.join(": "), scrub)
+  if (!isRecord(refusal)) return null
+  const parts = [refusal.validator, refusal.summary].filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+  return parts.length > 0 ? scrubText(parts.join(": "), scrub) : null
 }
 
 function parseSeriesWarnings(warnings: StrobeWarning[] | undefined, scrub: ScrubContext): string[] {
   if (!Array.isArray(warnings)) return []
   return warnings
-    .map((w) => [w.id, w.text].filter(Boolean).join(": "))
+    .filter((w): w is StrobeWarning => isRecord(w))
+    .map((w) => [w.id, w.text].filter((s): s is string => typeof s === "string" && s.trim().length > 0).join(": "))
     .filter(Boolean)
     .map((s) => scrubText(s, scrub))
+}
+
+function pushUnique(target: string[], value: string | null | undefined): void {
+  if (!value) return
+  if (!target.includes(value)) target.push(value)
 }
 
 export function extractSeriesRows(
@@ -1024,9 +1376,9 @@ export function extractSeriesRows(
   const list = Array.isArray(result?.series) ? result.series : []
   if (list.length === 0) {
     const status: SeriesStatus =
-      exitCode === 4 ? "refused" : exitCode === 124 || exitCode === 130 ? "inconclusive" : "failed"
+      exitCode === 4 ? "refused" : exitCode === 5 || exitCode === 124 || exitCode === 130 ? "inconclusive" : "failed"
     const detail = scrubText(
-      result?.error ?? (fallbackError.trim() || `strobe exited ${exitCode} with no series output`),
+      typeof result?.error === "string" ? result.error : fallbackError.trim() || `strobe exited ${exitCode} with no series output`,
       scrub,
     )
     return [
@@ -1034,6 +1386,7 @@ export function extractSeriesRows(
         suite,
         caseName: suite,
         label: suite,
+        target: null,
         kind,
         metric: "—",
         unit: "",
@@ -1053,38 +1406,51 @@ export function extractSeriesRows(
     ]
   }
 
-  return list.map((series) => {
+  const rows: SeriesRow[] = list.map((series) => {
     const caseName = series.case ?? series.label ?? suite
     const label = series.label ?? caseName
-    const primary = series.primary ?? null
+    const primary = isRecord(series.primary) ? series.primary : null
+    const baseSide = isRecord(series.base) ? series.base : null
     const counters = collectCounters(series)
     const warnings = parseSeriesWarnings(series.warnings, scrub)
     const details: string[] = []
 
-    const refusalText = formatRefusal(series.refusal, scrub)
-    if (refusalText) details.push(refusalText)
-    if (series.error) details.push(scrubText(series.error, scrub))
+    const errors: string[] = []
+    if (typeof series.error === "string" && series.error.trim()) pushUnique(errors, scrubText(series.error.trim(), scrub))
+    if (typeof baseSide?.error === "string" && baseSide.error.trim()) pushUnique(errors, `base: ${scrubText(baseSide.error.trim(), scrub)}`)
 
-    let verdictKind = primary?.verdict_kind ?? ""
+    const refusals: string[] = []
+    pushUnique(refusals, formatRefusal(series.refusal, scrub))
+    pushUnique(refusals, formatRefusal(primary?.refusal, scrub))
+    const baseRefusal = formatRefusal(baseSide?.refusal, scrub)
+    if (baseRefusal) pushUnique(refusals, `base: ${baseRefusal}`)
+
+    for (const r of refusals) pushUnique(details, r)
+    for (const e of errors) pushUnique(details, e)
+
+    const hasError = errors.length > 0
+    const hasRefusal = refusals.length > 0
+    let verdictKind = typeof primary?.verdict_kind === "string" ? primary.verdict_kind : ""
     let status: SeriesStatus
 
-    if (kind === "check") {
-      if (series.state === "refused" || (!series.passed && refusalText && !series.error)) {
+    // Check explicit failure state before downgrading on refusal (e.g. RunIncomplete sets both).
+    if (series.state === "fail" || hasError) {
+      verdictKind = verdictKind || "failed"
+      status = "failed"
+    } else if (kind === "check") {
+      if (series.state === "refused" || (series.passed === false && hasRefusal)) {
         verdictKind = verdictKind || "refused"
         status = "refused"
-      } else if (series.passed === false || series.state === "fail" || series.error) {
+      } else if (series.passed === false || baseSide?.passed === false) {
         verdictKind = verdictKind || "failed"
         status = "failed"
       } else {
         verdictKind = verdictKind || "pass"
         status = "pass"
       }
-    } else if (series.state === "refused" || (refusalText && !verdictKind)) {
+    } else if (series.state === "refused" || (hasRefusal && !verdictKind)) {
       verdictKind = "refused"
       status = "refused"
-    } else if (series.state === "fail" || (series.error && !verdictKind)) {
-      verdictKind = "failed"
-      status = "failed"
     } else if (!verdictKind) {
       verdictKind = exitCode === 4 ? "refused" : "unclear"
       status = classifyVerdictKind(verdictKind)
@@ -1095,34 +1461,34 @@ export function extractSeriesRows(
     if (kind === "compare" && exitCode === 5 && status === "pass" && series.decided === false) {
       status = "inconclusive"
       verdictKind = "unclear"
-      details.push("marked undecided under --require-verdict")
+      pushUnique(details, "marked undecided under --require-verdict")
     }
 
     if (kind === "compare") {
-      const secondaryList = Array.isArray(series.secondaries) ? series.secondaries : []
-      for (const sec of secondaryList) {
-        if (classifyVerdictKind(sec.verdict_kind) === "worse") {
+      for (const sec of Array.isArray(series.secondaries) ? series.secondaries : []) {
+        if (isRecord(sec) && classifyVerdictKind(sec.verdict_kind) === "worse") {
           status = "worse"
           verdictKind = "worse"
-          details.push(`secondary regression: ${sec.metric ?? "metric"} (${sec.verdict_kind})`)
+          pushUnique(details, `secondary regression: ${sec.metric ?? "metric"} (${sec.verdict_kind})`)
         }
       }
       if (isRecord(series.noworse)) {
         for (const [metricName, entry] of Object.entries(series.noworse)) {
-          const vk = typeof entry === "string" ? entry : entry.verdict_kind
+          if (!isRecord(entry)) continue
+          const vk = typeof entry.verdict_kind === "string" ? entry.verdict_kind : undefined
           if (classifyVerdictKind(vk) === "worse") {
             status = "worse"
             verdictKind = "worse"
-            details.push(`noworse violation: ${metricName} (${vk})`)
+            pushUnique(details, `noworse violation: ${metricName} (${vk})`)
           }
         }
       }
       if (suite === "update-restart") {
         for (const counter of counters) {
-          if (counter.label === "update.full_dll_hashes" && counter.head !== null && counter.head > (counter.base ?? 0)) {
+          if (counter.label === "update.full_dll_hashes" && counter.head !== null && counter.head > 0) {
             status = "worse"
             verdictKind = "worse"
-            details.push(`new full-DLL hash (${counter.base ?? 0} -> ${counter.head})`)
+            pushUnique(details, `full-DLL hash detected on head (${counter.base ?? "—"} -> ${counter.head})`)
           }
         }
       }
@@ -1132,15 +1498,16 @@ export function extractSeriesRows(
       suite,
       caseName,
       label,
+      target: typeof series.target === "string" ? series.target : null,
       kind,
-      metric: primary?.metric ?? "—",
-      unit: primary?.shift?.unit ?? "",
-      base: typeof primary?.base === "number" ? primary.base : null,
-      head: typeof primary?.head === "number" ? primary.head : null,
+      metric: typeof primary?.metric === "string" ? primary.metric : "—",
+      unit: isRecord(primary?.shift) && typeof primary.shift.unit === "string" ? primary.shift.unit : "",
+      base: finiteOrNull(primary?.base),
+      head: finiteOrNull(primary?.head),
       deltaPct: computeDeltaPct(primary),
       verdictKind: verdictKind || status,
       status,
-      pairs: typeof series.pairs === "number" ? series.pairs : typeof primary?.n === "number" ? primary.n : null,
+      pairs: finiteOrNull(series.pairs) ?? finiteOrNull(primary?.n),
       expId,
       triageExpId: null,
       counters,
@@ -1149,26 +1516,67 @@ export function extractSeriesRows(
       warnings,
     }
   })
+
+  if ((kind === "compare" || kind === "memory") && exitCode === 5) {
+    const hasBlockingOrUndecided = rows.some(
+      (r) => r.status === "worse" || r.status === "failed" || r.status === "refused" || r.status === "inconclusive",
+    )
+    if (!hasBlockingOrUndecided) {
+      let downgraded = false
+      for (const row of rows) {
+        if (row.status === "pass" && row.warnings.length > 0) {
+          row.status = "inconclusive"
+          row.verdictKind = "unclear"
+          row.detail = row.detail ? `${row.detail}; strobe exited 5 under --require-verdict` : "strobe exited 5 under --require-verdict"
+          downgraded = true
+        }
+      }
+      if (!downgraded) {
+        rows.push({
+          suite,
+          caseName: "require-verdict",
+          label: `${suite} · require-verdict`,
+          target: null,
+          kind,
+          metric: "—",
+          unit: "",
+          base: null,
+          head: null,
+          deltaPct: null,
+          verdictKind: "unclear",
+          status: "inconclusive",
+          pairs: null,
+          expId,
+          triageExpId: null,
+          counters: [],
+          detail: "strobe exited 5 under --require-verdict (warned or undecided series)",
+          hotspots: [],
+          warnings: parseSeriesWarnings(result?.warnings, scrub),
+        })
+      }
+    }
+  }
+
+  return rows
 }
 
-function noworseArgForSuite(suite: string, baseMargin: string): string {
-  if (suite === "update-restart") return `${baseMargin},metric.update_full_dll_hashes=0`
-  return baseMargin
+export function noworseArgForSuite(suite: string, baseMargin: string): string {
+  return suite === "update-restart" ? `${baseMargin},metric.update.full_dll_hashes=0%` : baseMargin
 }
 
-function buildCheckArgs(strobeCmd: string[], suite: string, basePath: string, headPath: string): string[] {
-  return [...strobeCmd, "bench", `perf/${suite}.bench.ts`, "--base", `exe:${basePath}`, "--head", `exe:${headPath}`, "--check", "--json", "--progress", "stderr"]
+function buildCheckArgs(strobeCmd: string[], suite: string, variants: VariantPair): string[] {
+  return [...strobeCmd, "bench", `perf/${suite}.bench.ts`, "--base", variants.baseArg, "--head", variants.headArg, "--check", "--json", "--progress", "stderr"]
 }
 
-function buildCompareArgs(strobeCmd: string[], suite: string, basePath: string, headPath: string, options: Options): string[] {
+function buildCompareArgs(strobeCmd: string[], suite: string, variants: VariantPair, options: Options): string[] {
   const args = [
     ...strobeCmd,
     "bench",
     `perf/${suite}.bench.ts`,
     "--base",
-    `exe:${basePath}`,
+    variants.baseArg,
     "--head",
-    `exe:${headPath}`,
+    variants.headArg,
     "--pairs",
     String(options.pairs),
     "--noworse",
@@ -1184,89 +1592,51 @@ function buildCompareArgs(strobeCmd: string[], suite: string, basePath: string, 
   return args
 }
 
-function buildWhyArgs(strobeCmd: string[], suite: string, caseName: string, basePath: string, headPath: string): string[] {
-  return [
-    ...strobeCmd,
-    "bench",
-    `perf/${suite}.bench.ts`,
-    "--filter",
-    caseName,
-    "--base",
-    `exe:${basePath}`,
-    "--head",
-    `exe:${headPath}`,
-    "--check",
-    "--why",
-    "always",
-    "--json",
-    "--progress",
-    "stderr",
-  ]
-}
-
-function buildMemoryProbeArgs(strobeCmd: string[], suite: string, filter: string | undefined, headPath: string): string[] {
-  const args = [...strobeCmd, "bench", `perf/${suite}.bench.ts`]
-  if (filter) args.push("--filter", filter)
-  args.push("--head", `exe:${headPath}`, "--probes", "memory", "--repeat", "10", "--json", "--progress", "stderr")
+function buildWhyArgs(strobeCmd: string[], suite: string, caseName: string, target: string | null, variants: VariantPair): string[] {
+  const args = [...strobeCmd, "bench", `perf/${suite}.bench.ts`, "--filter", caseName]
+  if (target) args.push("--target", target)
+  args.push("--base", variants.baseArg, "--head", variants.headArg, "--check", "--why", "always", "--json", "--progress", "stderr")
   return args
 }
 
-function buildAaArgs(strobeCmd: string[], suite: string, headPath: string, options: Options): string[] {
-  return [
-    ...strobeCmd,
-    "bench",
-    `perf/${suite}.bench.ts`,
-    "--aa",
-    "--head",
-    `exe:${headPath}`,
-    "--pairs",
-    String(options.pairs),
-    "--unit",
-    "ms",
-    "--json",
-    "--progress",
-    "stderr",
-  ]
+function buildMemoryProbeArgs(strobeCmd: string[], suite: string, filter: string | undefined, headArg: string): string[] {
+  const args = [...strobeCmd, "bench", `perf/${suite}.bench.ts`]
+  if (filter) args.push("--filter", filter)
+  args.push("--head", headArg, "--probes", "memory", "--repeat", "10", "--json", "--progress", "stderr")
+  return args
+}
+
+function buildAaArgs(strobeCmd: string[], suite: string, headArg: string, options: Options): string[] {
+  return [...strobeCmd, "bench", `perf/${suite}.bench.ts`, "--aa", "--head", headArg, "--pairs", String(options.pairs), "--unit", "ms", "--json", "--progress", "stderr"]
 }
 
 async function captureHotspots(
   strobeCmd: string[],
   row: SeriesRow,
-  basePath: string,
-  headPath: string,
+  variants: VariantPair,
   scrub: ScrubContext,
 ): Promise<{ triageExpId: string | null; lines: string[] }> {
-  const why = await execCmd(buildWhyArgs(strobeCmd, row.suite, row.caseName, basePath, headPath), DESKTOP_DIR)
+  const why = await execCmd(buildWhyArgs(strobeCmd, row.suite, row.caseName, row.target, variants), DESKTOP_DIR, variants.env)
   const parsed = parseJsonObject(why.stdout) as StrobeResult | null
   const triageExpId = typeof parsed?.id === "string" ? parsed.id : null
   const handle = triageExpId ?? row.expId
   if (handle) {
     const query = await execCmd([...strobeCmd, "query", handle, "hotspots", "--top", "10"], DESKTOP_DIR)
     if (query.exitCode === 0 && query.stdout.trim()) {
-      const lines = query.stdout
-        .split(/\r?\n/)
-        .map((line) => scrubText(line.trimEnd(), scrub))
-        .filter((line) => line.trim().length > 0)
-        .slice(0, 14)
-      return { triageExpId, lines }
+      return {
+        triageExpId,
+        lines: query.stdout.split(/\r?\n/).map((line) => scrubText(line.trimEnd(), scrub)).filter((line) => line.trim().length > 0).slice(0, 14),
+      }
     }
   }
   const fallback = typeof parsed?.text === "string" ? parsed.text : why.stderr
-  const lines = fallback
-    .split(/\r?\n/)
-    .map((line) => scrubText(line.trimEnd(), scrub))
-    .filter((line) => line.trim().length > 0)
-    .slice(0, 10)
-  return { triageExpId, lines }
+  return {
+    triageExpId,
+    lines: fallback.split(/\r?\n/).map((line) => scrubText(line.trimEnd(), scrub)).filter((line) => line.trim().length > 0).slice(0, 10),
+  }
 }
 
-async function maybeSaveStrobeHtml(
-  strobeCmd: string[],
-  expId: string | null,
-  outDir: string,
-  fileName: string,
-  saved: string[],
-): Promise<void> {
+async function maybeSaveStrobeHtml(strobeCmd: string[], expId: string | null, outDir: string, fileName: string, saved: string[]): Promise<void> {
   if (!expId) return
   mkdirSync(outDir, { recursive: true })
   const dest = path.join(outDir, fileName)
@@ -1277,13 +1647,30 @@ async function maybeSaveStrobeHtml(
 function variantLabel(localPath: string | undefined, tag: string | undefined): string {
   if (tag) return tag
   if (!localPath) return "unknown"
-  const normalized = path.basename(localPath.replace(/[\\/]+$/, ""))
-  return normalized || "local"
+  return path.basename(localPath.replace(/[\\/]+$/, "")) || "local"
+}
+
+export function variantPairForSuite(
+  suite: string,
+  basePath: string,
+  headPath: string,
+  scratchRoot?: { baseDir: string; headDir: string },
+): VariantPair {
+  if (suiteTargetKind(suite) === "cli") {
+    const baseDir = scratchRoot?.baseDir ?? variantFolderForCli(basePath)
+    const headDir = scratchRoot?.headDir ?? variantFolderForCli(headPath)
+    return {
+      baseArg: baseDir,
+      headArg: headDir,
+      env: { OPENCODE_PERF_BASE_EXE: basePath, OPENCODE_PERF_HEAD_EXE: headPath },
+    }
+  }
+  return { baseArg: `exe:${basePath}`, headArg: `exe:${headPath}` }
 }
 
 async function runWorker(options: Options): Promise<MachineReport> {
   const started = Date.now()
-  const label = options.label ?? `${process.platform}-${process.arch}`
+  const label = scrubText(options.label ?? `${process.platform}-${process.arch}`)
   const baseLabel = variantLabel(options.base, options.baseTag)
   const headLabel = variantLabel(options.head, options.headTag)
   const strobeCmd = resolveStrobeCommand(options.strobe)
@@ -1298,6 +1685,7 @@ async function runWorker(options: Options): Promise<MachineReport> {
       suite: "preflight",
       caseName: "wait-idle",
       label: "preflight · wait-idle",
+      target: null,
       kind: "compare",
       metric: "—",
       unit: "",
@@ -1314,19 +1702,7 @@ async function runWorker(options: Options): Promise<MachineReport> {
       hotspots: [],
       warnings: [],
     })
-    return {
-      label,
-      ok: true,
-      error: null,
-      preflight,
-      baseLabel,
-      headLabel,
-      rows,
-      skippedSuites,
-      savedHtmlFiles,
-      elapsedMs: Date.now() - started,
-      finishedAt: new Date().toISOString(),
-    }
+    return { label, ok: true, error: null, preflight, baseLabel, headLabel, rows, skippedSuites, savedHtmlFiles, elapsedMs: Date.now() - started, finishedAt: new Date().toISOString() }
   }
 
   const basePath = options.base ? resolveLocalBinary(options.base) : await resolveTagBinary(options.baseTag!, options)
@@ -1338,8 +1714,7 @@ async function runWorker(options: Options): Promise<MachineReport> {
 
   const presentSuites: string[] = []
   for (const suite of options.suite) {
-    const file = path.join(PERF_DIR, `${suite}.bench.ts`)
-    if (existsSync(file)) {
+    if (existsSync(path.join(PERF_DIR, `${suite}.bench.ts`))) {
       presentSuites.push(suite)
       continue
     }
@@ -1350,84 +1725,89 @@ async function runWorker(options: Options): Promise<MachineReport> {
     throw new Error(`requested benchmark file not found: perf/${suite}.bench.ts (pass --allow-missing to skip)`)
   }
 
-  const rawDir = options.worker ? undefined : path.join(options.outDir, "raw")
-  if (rawDir) mkdirSync(rawDir, { recursive: true })
-  const safeLabel = label.replace(/[^0-9A-Za-z._-]/g, "_")
+  // If both binaries share a parent directory (e.g. two .app bundles side by side), give strobe's
+  // cli() target distinct empty folders while resolveVariantExe reads OPENCODE_PERF_*_EXE.
+  let cliScratchParent: string | null = null
+  let cliScratch: { baseDir: string; headDir: string } | undefined
+  if (presentSuites.some((s) => suiteTargetKind(s) === "cli") && sameFsPath(variantFolderForCli(basePath), variantFolderForCli(headPath))) {
+    cliScratchParent = mkdtempSync(path.join(tmpdir(), "opencode-cli-variants-"))
+    cliScratch = { baseDir: path.join(cliScratchParent, "base"), headDir: path.join(cliScratchParent, "head") }
+    mkdirSync(cliScratch.baseDir, { recursive: true })
+    mkdirSync(cliScratch.headDir, { recursive: true })
+  }
 
-  for (const suite of presentSuites) {
-    console.error(`[pre-release] [${label}] check: ${suite}`)
-    const check = await execCmd(buildCheckArgs(strobeCmd, suite, basePath, headPath), DESKTOP_DIR)
-    const checkJson = parseJsonObject(check.stdout) as StrobeResult | null
-    if (rawDir && check.stdout.trim()) await Bun.write(path.join(rawDir, `${safeLabel}-${suite}-check.json`), check.stdout)
-    const checkRows = extractSeriesRows(suite, "check", checkJson, check.exitCode, check.stderr || check.stdout, scrub)
+  try {
+    const rawDir = options.worker ? undefined : path.join(options.outDir, "raw")
+    if (rawDir) mkdirSync(rawDir, { recursive: true })
+    const safeLabel = label.replace(/[^0-9A-Za-z._-]/g, "_")
 
-    if (options.checkOnly || check.exitCode === 1 || check.exitCode === 2 || check.exitCode === 3 || check.exitCode === 4 || check.exitCode === 255) {
-      rows.push(...checkRows)
-      if (!options.checkOnly) console.error(`[pre-release] [${label}] skipping timed run for ${suite} (check exit ${check.exitCode})`)
-      continue
-    }
+    for (const suite of presentSuites) {
+      const targetKind = suiteTargetKind(suite)
+      const variants = variantPairForSuite(suite, basePath, headPath, targetKind === "cli" ? cliScratch : undefined)
+      console.error(`[pre-release] [${label}] check: ${suite} (${targetKind})`)
+      const check = await execCmd(buildCheckArgs(strobeCmd, suite, variants), DESKTOP_DIR, variants.env)
+      const checkJson = parseJsonObject(check.stdout) as StrobeResult | null
+      if (rawDir && check.stdout.trim()) await Bun.write(path.join(rawDir, `${safeLabel}-${suite}-check.json`), check.stdout)
+      const checkRows = extractSeriesRows(suite, "check", checkJson, check.exitCode, check.stderr || check.stdout, scrub)
 
-    console.error(`[pre-release] [${label}] bench: ${suite} (${options.pairs} pairs, noworse ${noworseArgForSuite(suite, options.noworse)})`)
-    const compare = await execCmd(buildCompareArgs(strobeCmd, suite, basePath, headPath, options), DESKTOP_DIR)
-    const compareJson = parseJsonObject(compare.stdout) as StrobeResult | null
-    if (rawDir && compare.stdout.trim()) await Bun.write(path.join(rawDir, `${safeLabel}-${suite}.json`), compare.stdout)
-    const compareRows = extractSeriesRows(suite, "compare", compareJson, compare.exitCode, compare.stderr || compare.stdout, scrub)
-    rows.push(...compareRows)
+      if (options.checkOnly || check.exitCode !== 0) {
+        rows.push(...checkRows)
+        if (!options.checkOnly) console.error(`[pre-release] [${label}] skipping timed run for ${suite} (check exit ${check.exitCode})`)
+        continue
+      }
 
-    if (options.saveHtml && !options.worker) {
-      const expId = typeof compareJson?.id === "string" ? compareJson.id : null
-      await maybeSaveStrobeHtml(strobeCmd, expId, options.outDir, `${safeLabel}-${suite}.html`, savedHtmlFiles)
-    }
+      console.error(`[pre-release] [${label}] bench: ${suite} (${options.pairs} pairs, noworse ${noworseArgForSuite(suite, options.noworse)})`)
+      const compare = await execCmd(buildCompareArgs(strobeCmd, suite, variants, options), DESKTOP_DIR, variants.env)
+      const compareJson = parseJsonObject(compare.stdout) as StrobeResult | null
+      if (rawDir && compare.stdout.trim()) await Bun.write(path.join(rawDir, `${safeLabel}-${suite}.json`), compare.stdout)
+      const compareRows = extractSeriesRows(suite, "compare", compareJson, compare.exitCode, compare.stderr || compare.stdout, scrub)
+      rows.push(...compareRows)
 
-    if (options.whyOnRegress) {
-      for (const row of compareRows) {
-        if (row.status !== "worse") continue
-        console.error(`[pre-release] [${label}] triage (--why always): ${suite}#${row.caseName}`)
-        const triage = await captureHotspots(strobeCmd, row, basePath, headPath, scrub)
-        row.triageExpId = triage.triageExpId
-        row.hotspots = triage.lines
+      if (options.saveHtml && !options.worker) {
+        const expId = typeof compareJson?.id === "string" ? compareJson.id : null
+        await maybeSaveStrobeHtml(strobeCmd, expId, options.outDir, `${safeLabel}-${suite}.html`, savedHtmlFiles)
+      }
+
+      if (options.whyOnRegress && targetKind === "native") {
+        for (const row of compareRows) {
+          if (row.status !== "worse") continue
+          console.error(`[pre-release] [${label}] triage (--why always): ${suite}#${row.caseName}`)
+          const triage = await captureHotspots(strobeCmd, row, variants, scrub)
+          row.triageExpId = triage.triageExpId
+          row.hotspots = triage.lines
+        }
+      }
+
+      if (options.aa) {
+        console.error(`[pre-release] [${label}] A/A: ${suite}`)
+        const aaEnv = targetKind === "cli" ? { OPENCODE_PERF_EXE: headPath, OPENCODE_PERF_HEAD_EXE: headPath } : undefined
+        const aa = await execCmd(buildAaArgs(strobeCmd, suite, variants.headArg, options), DESKTOP_DIR, aaEnv)
+        const aaJson = parseJsonObject(aa.stdout) as StrobeResult | null
+        rows.push(...extractSeriesRows(suite, "aa", aaJson, aa.exitCode, aa.stderr || aa.stdout, scrub))
       }
     }
 
-    if (options.aa) {
-      console.error(`[pre-release] [${label}] A/A: ${suite}`)
-      const aa = await execCmd(buildAaArgs(strobeCmd, suite, headPath, options), DESKTOP_DIR)
-      const aaJson = parseJsonObject(aa.stdout) as StrobeResult | null
-      rows.push(...extractSeriesRows(suite, "aa", aaJson, aa.exitCode, aa.stderr || aa.stdout, scrub))
-    }
-  }
-
-  if (options.memoryProbe) {
-    const presentSet = new Set(presentSuites)
-    for (const target of MEMORY_PROBE_TARGETS) {
-      if (!presentSet.has(target.suite)) continue
-      const tag = target.filter ? `${target.suite}#${target.filter}` : target.suite
-      console.error(`[pre-release] [${label}] memory probe: ${tag}`)
-      const mem = await execCmd(buildMemoryProbeArgs(strobeCmd, target.suite, target.filter, headPath), DESKTOP_DIR)
-      const memJson = parseJsonObject(mem.stdout) as StrobeResult | null
-      if (rawDir && mem.stdout.trim()) {
-        await Bun.write(path.join(rawDir, `${safeLabel}-${target.suite}-memory.json`), mem.stdout)
+    if (options.memoryProbe) {
+      const presentSet = new Set(presentSuites)
+      for (const target of MEMORY_PROBE_TARGETS) {
+        if (!presentSet.has(target.suite)) continue
+        const headArg = suiteTargetKind(target.suite) === "cli" ? variantFolderForCli(headPath) : `exe:${headPath}`
+        const tag = target.filter ? `${target.suite}#${target.filter}` : target.suite
+        console.error(`[pre-release] [${label}] memory probe: ${tag}`)
+        const mem = await execCmd(buildMemoryProbeArgs(strobeCmd, target.suite, target.filter, headArg), DESKTOP_DIR)
+        const memJson = parseJsonObject(mem.stdout) as StrobeResult | null
+        if (rawDir && mem.stdout.trim()) await Bun.write(path.join(rawDir, `${safeLabel}-${target.suite}-memory.json`), mem.stdout)
+        rows.push(...extractSeriesRows(target.suite, "memory", memJson, mem.exitCode, mem.stderr || mem.stdout, scrub))
       }
-      rows.push(...extractSeriesRows(target.suite, "memory", memJson, mem.exitCode, mem.stderr || mem.stdout, scrub))
     }
+  } finally {
+    if (cliScratchParent) rmSync(cliScratchParent, { recursive: true, force: true })
   }
 
-  return {
-    label,
-    ok: true,
-    error: null,
-    preflight,
-    baseLabel,
-    headLabel,
-    rows,
-    skippedSuites,
-    savedHtmlFiles,
-    elapsedMs: Date.now() - started,
-    finishedAt: new Date().toISOString(),
-  }
+  return { label, ok: true, error: null, preflight, baseLabel, headLabel, rows, skippedSuites, savedHtmlFiles, elapsedMs: Date.now() - started, finishedAt: new Date().toISOString() }
 }
 
-export function summarizeRun(machines: MachineReport[]): Summary {
+export function summarizeRun(machines: MachineReport[], allowMissing = false): Summary {
   const regressions: Summary["regressions"] = []
   const failures: Summary["failures"] = []
   const inconclusive: Summary["inconclusive"] = []
@@ -1438,12 +1818,8 @@ export function summarizeRun(machines: MachineReport[]): Summary {
   let totalEvaluated = 0
 
   for (const machine of machines) {
-    if (!machine.ok) {
-      failures.push({ machine: machine.label, suite: "worker", detail: machine.error ?? "worker failed" })
-    }
-    for (const item of machine.skippedSuites) {
-      skipped.push({ machine: machine.label, suite: item.suite, reason: item.reason })
-    }
+    if (!machine.ok) failures.push({ machine: machine.label, suite: "worker", detail: machine.error ?? "worker failed" })
+    for (const item of machine.skippedSuites) skipped.push({ machine: machine.label, suite: item.suite, reason: item.reason })
     for (const row of machine.rows) {
       if (row.kind === "aa") continue
       totalEvaluated++
@@ -1457,16 +1833,16 @@ export function summarizeRun(machines: MachineReport[]): Summary {
   }
 
   if (regressions.length > 0 || failures.length > 0) {
-    return { verdict: "BLOCK", exitCode: 1, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
+    return { verdict: "BLOCK", exitCode: 1, allowMissing, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
   }
   if (totalEvaluated === 0) {
     failures.push({ machine: "coordinator", suite: "suite", detail: "no benchmark series were executed" })
-    return { verdict: "BLOCK", exitCode: 1, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
+    return { verdict: "BLOCK", exitCode: 1, allowMissing, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
   }
-  if (inconclusive.length > 0 || refused.length > 0) {
-    return { verdict: "INCONCLUSIVE", exitCode: 2, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
+  if (inconclusive.length > 0 || refused.length > 0 || (skipped.length > 0 && !allowMissing)) {
+    return { verdict: "INCONCLUSIVE", exitCode: 2, allowMissing, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
   }
-  return { verdict: "SHIP", exitCode: 0, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
+  return { verdict: "SHIP", exitCode: 0, allowMissing, regressions, failures, inconclusive, refused, skipped, passed, better, totalEvaluated }
 }
 
 function formatNumber(value: number | null, unit: string): string {
@@ -1478,16 +1854,12 @@ function formatNumber(value: number | null, unit: string): string {
 
 function formatDelta(deltaPct: number | null): string {
   if (deltaPct === null || !Number.isFinite(deltaPct)) return "—"
-  const sign = deltaPct > 0 ? "+" : ""
-  return `${sign}${deltaPct.toFixed(2)}%`
+  return `${deltaPct > 0 ? "+" : ""}${deltaPct.toFixed(2)}%`
 }
 
 function formatDuration(ms: number): string {
   const secs = Math.round(ms / 1000)
-  if (secs < 60) return `${secs}s`
-  const mins = Math.floor(secs / 60)
-  const rem = secs % 60
-  return `${mins}m ${rem}s`
+  return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`
 }
 
 function statusTag(row: SeriesRow): string {
@@ -1500,17 +1872,20 @@ function statusTag(row: SeriesRow): string {
 
 function bannerText(report: CombinedReport): string {
   const s = report.summary
+  const skipSuffix = s.skipped.length > 0 ? `, ${s.skipped.length} skipped` : ""
   if (s.verdict === "SHIP") {
-    if (report.checkOnly) return `SHIP (check-only) — ${s.totalEvaluated} passed`
-    return `SHIP — ${s.better} better, ${s.passed} pass, 0 regressions`
+    if (report.checkOnly) return `SHIP (check-only) — ${s.totalEvaluated} passed${skipSuffix}`
+    return `SHIP — ${s.better} better, ${s.passed} pass, 0 regressions${skipSuffix}`
   }
   if (s.verdict === "BLOCK") {
     const parts: string[] = []
     if (s.regressions.length > 0) parts.push(`${s.regressions.length} REGRESSION${s.regressions.length === 1 ? "" : "S"}`)
     if (s.failures.length > 0) parts.push(`${s.failures.length} FAILURE${s.failures.length === 1 ? "" : "S"}`)
-    return `BLOCK — ${parts.join(", ")}`
+    return `BLOCK — ${parts.join(", ")}${s.skipped.length > 0 ? `, ${s.skipped.length} SKIPPED` : ""}`
   }
-  return `INCONCLUSIVE — ${s.inconclusive.length} UNDECIDED, ${s.refused.length} REFUSED`
+  const parts = [`${s.inconclusive.length} UNDECIDED`, `${s.refused.length} REFUSED`]
+  if (s.skipped.length > 0) parts.push(`${s.skipped.length} SKIPPED`)
+  return `INCONCLUSIVE — ${parts.join(", ")}`
 }
 
 function escapeMd(text: string): string {
@@ -1541,8 +1916,8 @@ export function renderMarkdown(report: CombinedReport): string {
     `## ${bannerText(report)}`,
     "",
     `- **Compare:** \`${report.baseLabel}\` -> \`${report.headLabel}\` (${report.repo})`,
-    `- **Rigor:** \`${report.preset}\` (${report.pairs} pairs, \`--noworse ${report.noworse}\`${report.checkOnly ? ", check-only" : ""})`,
-    `- **Machines:** ${report.machines.map((m) => `\`${m.label}\``).join(", ")} (local bare-metal only; never run on shared CI runners)`,
+    `- **Rigor:** \`${report.preset}\` (${report.pairs} pairs, \`--noworse ${report.noworse}\`${report.checkOnly ? ", check-only" : ""}${report.allowMissing ? ", allow-missing" : ""})`,
+    `- **Machines:** ${report.machines.map((m) => `\`${scrubText(m.label)}\``).join(", ")} (local bare-metal only; never run on shared CI runners)`,
     `- **Generated:** ${report.generatedAt}`,
     "",
   ]
@@ -1550,17 +1925,14 @@ export function renderMarkdown(report: CombinedReport): string {
   const matrix = buildMatrix(report.machines)
   if (matrix.length > 0) {
     lines.push("### Comparison matrix", "")
-    const headers = ["Workload", "Metric", ...report.machines.map((m) => m.label)]
-    lines.push(`| ${headers.map(escapeMd).join(" | ")} |`)
-    lines.push(`| ${headers.map(() => "---").join(" | ")} |`)
+    const headers = ["Workload", "Metric", ...report.machines.map((m) => scrubText(m.label))]
+    lines.push(`| ${headers.map(escapeMd).join(" | ")} |`, `| ${headers.map(() => "---").join(" | ")} |`)
     for (const item of matrix) {
       const cells = report.machines.map((m) => {
         const row = item.cells.get(m.label)
         if (!row) return "—"
         const values = `${formatNumber(row.base, row.unit)} -> ${formatNumber(row.head, row.unit)} (${formatDelta(row.deltaPct)})`
-        const counterText = row.counters
-          .map((c) => `${c.label}: ${formatNumber(c.base, "")}->${formatNumber(c.head, "")}`)
-          .join(", ")
+        const counterText = row.counters.map((c) => `${c.label}: ${formatNumber(c.base, "")}->${formatNumber(c.head, "")}`).join(", ")
         return escapeMd(counterText ? `${values} · ${statusTag(row)} · ${counterText}` : `${values} · ${statusTag(row)}`)
       })
       lines.push(`| ${escapeMd(item.workload)} | \`${escapeMd(item.metric)}\` | ${cells.join(" | ")} |`)
@@ -1568,18 +1940,11 @@ export function renderMarkdown(report: CombinedReport): string {
     lines.push("")
   }
 
-  const counterRows: Array<{ machine: string; workload: string; counter: CounterDelta }> = []
-  for (const machine of report.machines) {
-    for (const row of machine.rows) {
-      for (const counter of row.counters) {
-        counterRows.push({ machine: machine.label, workload: `${row.suite} / ${row.caseName}`, counter })
-      }
-    }
-  }
+  const counterRows = report.machines.flatMap((m) =>
+    m.rows.flatMap((row) => row.counters.map((counter) => ({ machine: scrubText(m.label), workload: `${row.suite} / ${row.caseName}`, counter }))),
+  )
   if (counterRows.length > 0) {
-    lines.push("### Key exact counters", "")
-    lines.push("| Machine | Workload | Counter | Base | Head | Verdict |")
-    lines.push("| --- | --- | --- | --- | --- | --- |")
+    lines.push("### Key exact counters", "", "| Machine | Workload | Counter | Base | Head | Verdict |", "| --- | --- | --- | --- | --- | --- |")
     for (const item of counterRows) {
       lines.push(
         `| ${escapeMd(item.machine)} | ${escapeMd(item.workload)} | \`${escapeMd(item.counter.label)}\` | ${formatNumber(item.counter.base, "")} | ${formatNumber(item.counter.head, "")} | ${escapeMd(item.counter.verdictKind ?? "—")} |`,
@@ -1592,7 +1957,7 @@ export function renderMarkdown(report: CombinedReport): string {
     lines.push("### Regressions", "")
     for (const { machine, row } of report.summary.regressions) {
       lines.push(
-        `- **${escapeMd(machine)} — ${escapeMd(row.suite)} / ${escapeMd(row.label)}** (\`${escapeMd(row.metric)}\`): ${formatNumber(row.base, row.unit)} -> ${formatNumber(row.head, row.unit)} (${formatDelta(row.deltaPct)}) · \`${row.verdictKind}\``,
+        `- **${escapeMd(scrubText(machine))} — ${escapeMd(row.suite)} / ${escapeMd(row.label)}** (\`${escapeMd(row.metric)}\`): ${formatNumber(row.base, row.unit)} -> ${formatNumber(row.head, row.unit)} (${formatDelta(row.deltaPct)}) · \`${row.verdictKind}\``,
       )
       if (row.detail) lines.push(`  - Detail: ${escapeMd(row.detail)}`)
       const drillId = row.triageExpId ?? row.expId
@@ -1600,9 +1965,7 @@ export function renderMarkdown(report: CombinedReport): string {
         const cmds = [`strobe query ${drillId} insights`, `strobe query ${drillId} hotspots --top 20`, `strobe open ${drillId}/head`]
         lines.push(`  - Drill down: ${cmds.map((c) => `\`${c}\``).join(" · ")}`)
       }
-      if (row.hotspots.length > 0) {
-        lines.push("  ```text", ...row.hotspots.map((line) => `  ${line}`), "  ```")
-      }
+      if (row.hotspots.length > 0) lines.push("  ```text", ...row.hotspots.map((line) => `  ${line}`), "  ```")
     }
     lines.push("")
   }
@@ -1610,16 +1973,14 @@ export function renderMarkdown(report: CombinedReport): string {
   if (report.summary.failures.length > 0) {
     lines.push("### Failures", "")
     for (const fail of report.summary.failures) {
-      lines.push(`- **${escapeMd(fail.machine)} — ${escapeMd(fail.suite)}:** ${escapeMd(fail.detail)}`)
+      lines.push(`- **${escapeMd(scrubText(fail.machine))} — ${escapeMd(fail.suite)}:** ${escapeMd(fail.detail)}`)
     }
     lines.push("")
   }
 
-  const memoryRows = report.machines.flatMap((m) => m.rows.filter((r) => r.kind === "memory").map((row) => ({ machine: m.label, row })))
+  const memoryRows = report.machines.flatMap((m) => m.rows.filter((r) => r.kind === "memory").map((row) => ({ machine: scrubText(m.label), row })))
   if (memoryRows.length > 0) {
-    lines.push("### Memory leak checks (`--probes memory`)", "")
-    lines.push("| Machine | Workload | Metric | Head | Verdict | Detail |")
-    lines.push("| --- | --- | --- | --- | --- | --- |")
+    lines.push("### Memory leak checks (`--probes memory`)", "", "| Machine | Workload | Metric | Head | Verdict | Detail |", "| --- | --- | --- | --- | --- | --- |")
     for (const { machine, row } of memoryRows) {
       lines.push(
         `| ${escapeMd(machine)} | ${escapeMd(row.suite)} / ${escapeMd(row.label)} | \`${escapeMd(row.metric)}\` | ${formatNumber(row.head, row.unit)} | ${statusTag(row)} | ${escapeMd(row.detail ?? "—")} |`,
@@ -1630,46 +1991,43 @@ export function renderMarkdown(report: CombinedReport): string {
 
   const { refused, inconclusive, skipped } = report.summary
   if (refused.length > 0 || inconclusive.length > 0 || skipped.length > 0) {
-    lines.push("### Refused / inconclusive / skipped", "")
-    lines.push("| Machine | Workload | State | Reason |")
-    lines.push("| --- | --- | --- | --- |")
+    lines.push("### Refused / inconclusive / skipped", "", "| Machine | Workload | State | Reason |", "| --- | --- | --- | --- |")
     for (const { machine, row } of refused) {
-      lines.push(`| ${escapeMd(machine)} | ${escapeMd(row.suite)} / ${escapeMd(row.label)} | refused | ${escapeMd(row.detail ?? "refused")} |`)
+      lines.push(`| ${escapeMd(scrubText(machine))} | ${escapeMd(row.suite)} / ${escapeMd(row.label)} | refused | ${escapeMd(row.detail ?? "refused")} |`)
     }
     for (const { machine, row } of inconclusive) {
-      lines.push(`| ${escapeMd(machine)} | ${escapeMd(row.suite)} / ${escapeMd(row.label)} | ${escapeMd(row.verdictKind)} | ${escapeMd(row.detail ?? "undecided — re-run quieter or increase --pairs")} |`)
+      lines.push(`| ${escapeMd(scrubText(machine))} | ${escapeMd(row.suite)} / ${escapeMd(row.label)} | ${escapeMd(row.verdictKind)} | ${escapeMd(row.detail ?? "undecided — re-run quieter or increase --pairs")} |`)
     }
     for (const item of skipped) {
-      lines.push(`| ${escapeMd(item.machine)} | ${escapeMd(item.suite)} | skipped | ${escapeMd(item.reason)} |`)
+      lines.push(`| ${escapeMd(scrubText(item.machine))} | ${escapeMd(item.suite)} | skipped | ${escapeMd(item.reason)} |`)
     }
     lines.push("")
   }
 
-  const aaRows = report.machines.flatMap((m) => m.rows.filter((r) => r.kind === "aa").map((row) => ({ machine: m.label, row })))
+  const aaRows = report.machines.flatMap((m) => m.rows.filter((r) => r.kind === "aa").map((row) => ({ machine: scrubText(m.label), row })))
   if (aaRows.length > 0) {
-    lines.push("### A/A sanity checks", "")
-    lines.push("| Machine | Workload | Metric | Delta | Verdict |")
-    lines.push("| --- | --- | --- | --- | --- |")
+    lines.push("### A/A sanity checks", "", "| Machine | Workload | Metric | Delta | Verdict |", "| --- | --- | --- | --- | --- |")
     for (const { machine, row } of aaRows) {
       lines.push(`| ${escapeMd(machine)} | ${escapeMd(row.suite)} / ${escapeMd(row.label)} | \`${escapeMd(row.metric)}\` | ${formatDelta(row.deltaPct)} | ${escapeMd(row.verdictKind)} |`)
     }
     lines.push("")
   }
 
-  lines.push("<details>", "<summary>Machines &amp; preflight</summary>", "")
-  lines.push("| Machine | OS / Arch | CPU | RAM | Free disk | Strobe | Elapsed | Notes |")
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |")
+  lines.push("<details>", "<summary>Machines &amp; preflight</summary>", "", "| Machine | OS / Arch | CPU | RAM | Free disk | Strobe | Elapsed | Notes |", "| --- | --- | --- | --- | --- | --- | --- | --- |")
   for (const m of report.machines) {
     const p = m.preflight
+    const mLabel = escapeMd(scrubText(m.label))
     if (!p) {
-      lines.push(`| ${escapeMd(m.label)} | — | — | — | — | — | ${formatDuration(m.elapsedMs)} | ${escapeMd(m.error ?? "no preflight")} |`)
+      lines.push(`| ${mLabel} | — | — | — | — | — | ${formatDuration(m.elapsedMs)} | ${escapeMd(m.error ?? "no preflight")} |`)
       continue
     }
-    const notes: string[] = [...p.strobeWarnings]
+    const notes: string[] = []
+    if (p.strobeValid === false) notes.push("status valid=false")
+    notes.push(...p.strobeWarnings)
     if (p.compilerWaitSecs > 0) notes.push(`waited ${p.compilerWaitSecs}s for compiler`)
     if (p.compilerStillBusy.length > 0) notes.push(`busy: ${p.compilerStillBusy.join(", ")}`)
     lines.push(
-      `| ${escapeMd(m.label)} | ${p.platform}/${p.arch} (${escapeMd(p.osRelease)}) | ${escapeMd(p.cpuModel)} (${p.cpuCount}) | ${p.ramGiB} GiB | ${p.freeDiskGiB === null ? "—" : `${p.freeDiskGiB} GiB`} | ${escapeMd(p.strobeVersion ?? "unknown")} | ${formatDuration(m.elapsedMs)} | ${escapeMd(notes.join("; ") || "ok")} |`,
+      `| ${mLabel} | ${p.platform}/${p.arch} (${escapeMd(p.osRelease)}) | ${escapeMd(p.cpuModel)} (${p.cpuCount}) | ${p.ramGiB} GiB | ${p.freeDiskGiB === null ? "—" : `${p.freeDiskGiB} GiB`} | ${escapeMd(p.strobeVersion ?? "unknown")} | ${formatDuration(m.elapsedMs)} | ${escapeMd(notes.join("; ") || "ok")} |`,
     )
   }
   lines.push("", "</details>", "")
@@ -1677,12 +2035,11 @@ export function renderMarkdown(report: CombinedReport): string {
 }
 
 function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;")
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;")
+}
+
+function escNum(value: number | null): string {
+  return value === null ? "—" : escapeHtml(String(value))
 }
 
 function pillClass(status: SeriesStatus): string {
@@ -1721,7 +2078,7 @@ export function renderHtml(report: CombinedReport): string {
         : ""
       const pre = row.hotspots.length > 0 ? `<pre>${escapeHtml(row.hotspots.join("\n"))}</pre>` : ""
       const detail = row.detail ? `<p class="sub">${escapeHtml(row.detail)}</p>` : ""
-      return `<article class="card"><h4>${escapeHtml(machine)} — ${escapeHtml(row.suite)} / ${escapeHtml(row.label)} <code>${escapeHtml(row.metric)}</code></h4><p>${escapeHtml(formatNumber(row.base, row.unit))} → ${escapeHtml(formatNumber(row.head, row.unit))} (<strong>${escapeHtml(formatDelta(row.deltaPct))}</strong>) <span class="${pillClass(row.status)}">${escapeHtml(row.verdictKind)}</span></p>${detail}${drill}${pre}</article>`
+      return `<article class="card"><h4>${escapeHtml(scrubText(machine))} — ${escapeHtml(row.suite)} / ${escapeHtml(row.label)} <code>${escapeHtml(row.metric)}</code></h4><p>${escapeHtml(formatNumber(row.base, row.unit))} → ${escapeHtml(formatNumber(row.head, row.unit))} (<strong>${escapeHtml(formatDelta(row.deltaPct))}</strong>) <span class="${pillClass(row.status)}">${escapeHtml(row.verdictKind)}</span></p>${detail}${drill}${pre}</article>`
     })
     .join("")
 
@@ -1731,24 +2088,30 @@ export function renderHtml(report: CombinedReport): string {
         .filter((r) => r.kind === "memory")
         .map(
           (row) =>
-            `<tr><td>${escapeHtml(m.label)}</td><td>${escapeHtml(row.suite)} / ${escapeHtml(row.label)}</td><td><code>${escapeHtml(row.metric)}</code></td><td>${escapeHtml(formatNumber(row.head, row.unit))}</td><td><span class="${pillClass(row.status)}">${escapeHtml(row.verdictKind)}</span></td><td>${escapeHtml(row.detail ?? "—")}</td></tr>`,
+            `<tr><td>${escapeHtml(scrubText(m.label))}</td><td>${escapeHtml(row.suite)} / ${escapeHtml(row.label)}</td><td><code>${escapeHtml(row.metric)}</code></td><td>${escapeHtml(formatNumber(row.head, row.unit))}</td><td><span class="${pillClass(row.status)}">${escapeHtml(row.verdictKind)}</span></td><td>${escapeHtml(row.detail ?? "—")}</td></tr>`,
         ),
     )
     .join("")
 
   const caveats = [
-    ...report.summary.failures.map((f) => `<tr><td>${escapeHtml(f.machine)}</td><td>${escapeHtml(f.suite)}</td><td><span class="pill worse">failed</span></td><td>${escapeHtml(f.detail)}</td></tr>`),
-    ...report.summary.refused.map(({ machine, row }) => `<tr><td>${escapeHtml(machine)}</td><td>${escapeHtml(row.suite)} / ${escapeHtml(row.label)}</td><td><span class="pill warn">refused</span></td><td>${escapeHtml(row.detail ?? "refused")}</td></tr>`),
-    ...report.summary.inconclusive.map(({ machine, row }) => `<tr><td>${escapeHtml(machine)}</td><td>${escapeHtml(row.suite)} / ${escapeHtml(row.label)}</td><td><span class="pill warn">${escapeHtml(row.verdictKind)}</span></td><td>${escapeHtml(row.detail ?? "undecided")}</td></tr>`),
-    ...report.summary.skipped.map((s) => `<tr><td>${escapeHtml(s.machine)}</td><td>${escapeHtml(s.suite)}</td><td><span class="pill skip">skipped</span></td><td>${escapeHtml(s.reason)}</td></tr>`),
+    ...report.summary.failures.map((f) => `<tr><td>${escapeHtml(scrubText(f.machine))}</td><td>${escapeHtml(f.suite)}</td><td><span class="pill worse">failed</span></td><td>${escapeHtml(f.detail)}</td></tr>`),
+    ...report.summary.refused.map(({ machine, row }) => `<tr><td>${escapeHtml(scrubText(machine))}</td><td>${escapeHtml(row.suite)} / ${escapeHtml(row.label)}</td><td><span class="pill warn">refused</span></td><td>${escapeHtml(row.detail ?? "refused")}</td></tr>`),
+    ...report.summary.inconclusive.map(({ machine, row }) => `<tr><td>${escapeHtml(scrubText(machine))}</td><td>${escapeHtml(row.suite)} / ${escapeHtml(row.label)}</td><td><span class="pill warn">${escapeHtml(row.verdictKind)}</span></td><td>${escapeHtml(row.detail ?? "undecided")}</td></tr>`),
+    ...report.summary.skipped.map((s) => `<tr><td>${escapeHtml(scrubText(s.machine))}</td><td>${escapeHtml(s.suite)}</td><td><span class="pill skip">skipped</span></td><td>${escapeHtml(s.reason)}</td></tr>`),
   ].join("")
 
   const preflightRows = report.machines
     .map((m) => {
       const p = m.preflight
-      if (!p) return `<tr><td>${escapeHtml(m.label)}</td><td colspan="5">${escapeHtml(m.error ?? "no preflight")}</td><td>${escapeHtml(formatDuration(m.elapsedMs))}</td></tr>`
-      const notes = [...p.strobeWarnings, ...(p.compilerWaitSecs > 0 ? [`waited ${p.compilerWaitSecs}s`] : [])].join("; ") || "ok"
-      return `<tr><td>${escapeHtml(m.label)}</td><td>${escapeHtml(`${p.platform}/${p.arch}`)}</td><td>${escapeHtml(p.cpuModel)} (${p.cpuCount})</td><td>${p.ramGiB} GiB</td><td>${p.freeDiskGiB === null ? "—" : `${p.freeDiskGiB} GiB`}</td><td>${escapeHtml(p.strobeVersion ?? "unknown")}</td><td>${escapeHtml(formatDuration(m.elapsedMs))} · ${escapeHtml(notes)}</td></tr>`
+      const mLabel = escapeHtml(scrubText(m.label))
+      if (!p) return `<tr><td>${mLabel}</td><td colspan="5">${escapeHtml(m.error ?? "no preflight")}</td><td>${escapeHtml(formatDuration(m.elapsedMs))}</td></tr>`
+      const notes = [
+        ...(p.strobeValid === false ? ["status valid=false"] : []),
+        ...p.strobeWarnings,
+        ...(p.compilerWaitSecs > 0 ? [`waited ${p.compilerWaitSecs}s`] : []),
+      ].join("; ") || "ok"
+      const disk = p.freeDiskGiB === null ? "—" : `${escapeHtml(String(p.freeDiskGiB))} GiB`
+      return `<tr><td>${mLabel}</td><td>${escapeHtml(`${p.platform}/${p.arch}`)}</td><td>${escapeHtml(p.cpuModel)} (${escapeHtml(String(p.cpuCount))})</td><td>${escapeHtml(String(p.ramGiB))} GiB</td><td>${disk}</td><td>${escapeHtml(p.strobeVersion ?? "unknown")}</td><td>${escapeHtml(formatDuration(m.elapsedMs))} · ${escapeHtml(notes)}</td></tr>`
     })
     .join("")
 
@@ -1789,18 +2152,18 @@ export function renderHtml(report: CombinedReport): string {
 <main>
   <section class="banner ${bannerClass}">
     <h1>${escapeHtml(bannerText(report))}</h1>
-    <p>${escapeHtml(report.baseLabel)} → ${escapeHtml(report.headLabel)} · ${escapeHtml(report.repo)} · ${escapeHtml(report.preset)} (${report.pairs} pairs, --noworse ${escapeHtml(report.noworse)}) · local bare-metal only · ${escapeHtml(report.generatedAt)}</p>
+    <p>${escapeHtml(report.baseLabel)} → ${escapeHtml(report.headLabel)} · ${escapeHtml(report.repo)} · ${escapeHtml(report.preset)} (${escNum(report.pairs)} pairs, --noworse ${escapeHtml(report.noworse)}) · local bare-metal only · ${escapeHtml(report.generatedAt)}</p>
   </section>
   <section class="chips">
-    <div class="chip"><strong>${report.summary.better}</strong> better</div>
-    <div class="chip"><strong>${report.summary.passed}</strong> pass</div>
-    <div class="chip"><strong>${report.summary.regressions.length}</strong> regressions</div>
-    <div class="chip"><strong>${report.summary.failures.length}</strong> failures</div>
-    <div class="chip"><strong>${report.summary.inconclusive.length}</strong> undecided</div>
-    <div class="chip"><strong>${report.summary.refused.length}</strong> refused</div>
-    <div class="chip"><strong>${report.summary.skipped.length}</strong> skipped</div>
+    <div class="chip"><strong>${escNum(report.summary.better)}</strong> better</div>
+    <div class="chip"><strong>${escNum(report.summary.passed)}</strong> pass</div>
+    <div class="chip"><strong>${escNum(report.summary.regressions.length)}</strong> regressions</div>
+    <div class="chip"><strong>${escNum(report.summary.failures.length)}</strong> failures</div>
+    <div class="chip"><strong>${escNum(report.summary.inconclusive.length)}</strong> undecided</div>
+    <div class="chip"><strong>${escNum(report.summary.refused.length)}</strong> refused</div>
+    <div class="chip"><strong>${escNum(report.summary.skipped.length)}</strong> skipped</div>
   </section>
-  ${matrixHtml ? `<h2>Comparison matrix</h2><table><thead><tr><th>Workload</th><th>Metric</th>${report.machines.map((m) => `<th>${escapeHtml(m.label)}</th>`).join("")}</tr></thead><tbody>${matrixHtml}</tbody></table>` : ""}
+  ${matrixHtml ? `<h2>Comparison matrix</h2><table><thead><tr><th>Workload</th><th>Metric</th>${report.machines.map((m) => `<th>${escapeHtml(scrubText(m.label))}</th>`).join("")}</tr></thead><tbody>${matrixHtml}</tbody></table>` : ""}
   ${regressionsHtml ? `<h2>Regressions</h2>${regressionsHtml}` : ""}
   ${memoryHtml ? `<h2>Memory leak checks</h2><table><thead><tr><th>Machine</th><th>Workload</th><th>Metric</th><th>Head</th><th>Verdict</th><th>Detail</th></tr></thead><tbody>${memoryHtml}</tbody></table>` : ""}
   ${caveats ? `<h2>Failures / refused / inconclusive / skipped</h2><table><thead><tr><th>Machine</th><th>Workload</th><th>State</th><th>Detail</th></tr></thead><tbody>${caveats}</tbody></table>` : ""}
@@ -1812,10 +2175,16 @@ export function renderHtml(report: CombinedReport): string {
 `
 }
 
+function remotePlanForHost(options: Options, host: string): RemotePlanOptions {
+  return {
+    shell: options.remoteShellByHost[host] ?? options.remoteShell,
+    repoDir: options.remoteRepoByHost[host] ?? options.remoteRepo,
+  }
+}
+
 async function runRemoteMachine(host: string, options: Options): Promise<MachineReport> {
   const started = Date.now()
-  const workerArgs = buildWorkerArgs(options, host)
-  const invocation = buildRemoteInvocation(options.remoteCmd!, host, workerArgs)
+  const invocation = buildRemoteInvocation(options.remoteCmd!, host, buildWorkerArgs(options, host), remotePlanForHost(options, host))
   console.error(`[pre-release] launching ${host}: ${formatCommand(invocation)}`)
   const res = await execCmd(invocation)
   if (res.stderr.trim()) {
@@ -1825,10 +2194,10 @@ async function runRemoteMachine(host: string, options: Options): Promise<Machine
   }
   const scrub = defaultScrubContext()
   try {
-    return extractEnvelope(res.stdout)
+    return extractEnvelope(res.stdout, scrub)
   } catch (error) {
     return {
-      label: host,
+      label: scrubText(host, scrub),
       ok: false,
       error: scrubText(`remote exit ${res.exitCode}: ${error instanceof Error ? error.message : String(error)}`, scrub),
       preflight: null,
@@ -1844,6 +2213,9 @@ async function runRemoteMachine(host: string, options: Options): Promise<Machine
 }
 
 async function postPrComment(repo: string, prNumber: number, markdownPath: string): Promise<void> {
+  const scrubbedBody = scrubText(readFileSync(markdownPath, "utf8"))
+  const tmpBody = path.join(path.dirname(markdownPath), "report-pr.md")
+  await Bun.write(tmpBody, scrubbedBody)
   const list = await execCmd(["gh", "api", `repos/${repo}/issues/${prNumber}/comments`, "--paginate", "--slurp", "--jq", "add"])
   let existingId: number | null = null
   if (list.exitCode === 0) {
@@ -1861,12 +2233,12 @@ async function postPrComment(repo: string, prNumber: number, markdownPath: strin
     }
   }
   if (existingId !== null) {
-    const update = await execCmd(["gh", "api", "-X", "PATCH", `repos/${repo}/issues/comments/${existingId}`, "-F", `body=@${markdownPath}`])
+    const update = await execCmd(["gh", "api", "-X", "PATCH", `repos/${repo}/issues/comments/${existingId}`, "-F", `body=@${tmpBody}`])
     if (update.exitCode !== 0) throw new Error(`failed to update PR comment #${existingId}: ${update.stderr.trim()}`)
     console.error(`[pre-release] updated PR #${prNumber} comment ${existingId}`)
     return
   }
-  const create = await execCmd(["gh", "pr", "comment", String(prNumber), "--repo", repo, "--body-file", markdownPath])
+  const create = await execCmd(["gh", "pr", "comment", String(prNumber), "--repo", repo, "--body-file", tmpBody])
   if (create.exitCode !== 0) throw new Error(`failed to post PR #${prNumber} comment: ${create.stderr.trim()}`)
   console.error(`[pre-release] posted comment on PR #${prNumber}`)
 }
@@ -1876,7 +2248,7 @@ function printDryRun(options: Options): void {
   const headLabel = variantLabel(options.head, options.headTag)
   console.log("Pre-release performance regression plan (dry run)")
   console.log(`  compare:  ${baseLabel} -> ${headLabel} (${options.repo})`)
-  console.log(`  rigor:    ${options.preset} (pairs=${options.pairs}, noworse=${options.noworse}, why=${options.whyOnRegress}, memoryProbe=${options.memoryProbe}, aa=${options.aa}, checkOnly=${options.checkOnly})`)
+  console.log(`  rigor:    ${options.preset} (pairs=${options.pairs}, noworse=${options.noworse}, why=${options.whyOnRegress}, memoryProbe=${options.memoryProbe}, aa=${options.aa}, checkOnly=${options.checkOnly}, allowMissing=${options.allowMissing})`)
   console.log(`  out:      ${options.outDir}`)
   console.log(`  waitIdle: ${options.waitIdle}s`)
   console.log("  note:     dedicated local bare-metal machines only (never run Strobe on shared CI runners)")
@@ -1885,15 +2257,20 @@ function printDryRun(options: Options): void {
   if (options.machines.length > 0 && !options.worker) {
     console.log(`Machines (${options.machines.length}, parallel coordinator):`)
     for (const host of options.machines) {
-      const invocation = buildRemoteInvocation(options.remoteCmd!, host, buildWorkerArgs(options, host))
-      console.log(`  [${host}] ${formatCommand(invocation)}`)
+      const plan = remotePlanForHost(options, host)
+      const shell = detectRemoteShell(splitCommandTemplate(options.remoteCmd!), plan.shell ?? "auto")
+      const invocation = buildRemoteInvocation(options.remoteCmd!, host, buildWorkerArgs(options, host), plan)
+      console.log(`  [${host} (${shell})] ${formatCommand(invocation)}`)
     }
+    if (options.saveHtml) console.log("  [note] --save-html applies to local single-machine runs only (ignored in --machines mode)")
     console.log("")
   }
 
   const strobeCmd = resolveStrobeCommand(options.strobe)
-  const basePlaceholder = options.base ?? `<cache>/${options.baseTag}/opencode-desktop`
-  const headPlaceholder = options.head ?? `<cache>/${options.headTag}/opencode-desktop`
+  const baseExe = options.base ?? `<cache>/${options.baseTag}/opencode-desktop`
+  const headExe = options.head ?? `<cache>/${options.headTag}/opencode-desktop`
+  const baseDir = options.base ? variantFolderForCli(options.base) : `<cache>/${options.baseTag}`
+  const headDir = options.head ? variantFolderForCli(options.head) : `<cache>/${options.headTag}`
   const label = options.label ?? `${process.platform}-${process.arch}`
   console.log(`Per-worker commands (example on ${label}, cwd=packages/desktop):`)
   if (options.baseTag || options.headTag) {
@@ -1902,37 +2279,45 @@ function printDryRun(options: Options): void {
   }
   const present: string[] = []
   for (const suite of options.suite) {
+    const kind = suiteTargetKind(suite)
+    const variants: VariantPair =
+      kind === "cli"
+        ? { baseArg: baseDir, headArg: headDir }
+        : { baseArg: `exe:${baseExe}`, headArg: `exe:${headExe}` }
     const exists = existsSync(path.join(PERF_DIR, `${suite}.bench.ts`))
     if (!exists) {
-      const note = !options.suiteExplicit || options.allowMissing ? "missing — would skip" : "missing — would fail without --allow-missing"
-      console.log(`  [skip]     perf/${suite}.bench.ts (${note})`)
+      const note = options.allowMissing
+        ? "missing — would skip (allowed)"
+        : options.suiteExplicit
+          ? "missing — would fail without --allow-missing"
+          : "missing — would skip, exit 2 without --allow-missing"
+      console.log(`  [skip]     perf/${suite}.bench.ts [${kind}] (${note})`)
       continue
     }
     present.push(suite)
-    console.log(`  [check]    ${formatCommand(buildCheckArgs(strobeCmd, suite, basePlaceholder, headPlaceholder))}`)
+    console.log(`  [check]    ${formatCommand(buildCheckArgs(strobeCmd, suite, variants))}`)
     if (!options.checkOnly) {
-      console.log(`  [compare]  ${formatCommand(buildCompareArgs(strobeCmd, suite, basePlaceholder, headPlaceholder, options))}`)
-      if (options.whyOnRegress) {
-        console.log(`  [triage]   ${formatCommand(buildWhyArgs(strobeCmd, suite, "<worse-case>", basePlaceholder, headPlaceholder))}`)
+      console.log(`  [compare]  ${formatCommand(buildCompareArgs(strobeCmd, suite, variants, options))}`)
+      if (options.whyOnRegress && kind === "native") {
+        console.log(`  [triage]   ${formatCommand(buildWhyArgs(strobeCmd, suite, "<worse-case>", null, variants))}`)
       }
-      if (options.aa) {
-        console.log(`  [aa]       ${formatCommand(buildAaArgs(strobeCmd, suite, headPlaceholder, options))}`)
-      }
+      if (options.aa) console.log(`  [aa]       ${formatCommand(buildAaArgs(strobeCmd, suite, variants.headArg, options))}`)
     }
   }
   if (options.suite.includes("update-restart") && !options.checkOnly) {
-    console.log(`  [note]     update-restart enforces --noworse ${noworseArgForSuite("update-restart", options.noworse)} (0 new full-DLL hashes)`)
+    console.log(`  [note]     update-restart enforces --noworse ${noworseArgForSuite("update-restart", options.noworse)} (blocks on update.full_dll_hashes > 0)`)
+  }
+  if (options.suite.some((s) => suiteTargetKind(s) === "cli")) {
+    console.log("  [note]     cli() suites use folder variants (+ OPENCODE_PERF_BASE_EXE / OPENCODE_PERF_HEAD_EXE) and skip --why always")
   }
   if (options.memoryProbe) {
     for (const target of MEMORY_PROBE_TARGETS) {
       if (!options.suite.includes(target.suite)) continue
       const marker = present.includes(target.suite) ? "" : " (when present)"
-      console.log(`  [memory]   ${formatCommand(buildMemoryProbeArgs(strobeCmd, target.suite, target.filter, headPlaceholder))}${marker}`)
+      console.log(`  [memory]   ${formatCommand(buildMemoryProbeArgs(strobeCmd, target.suite, target.filter, `exe:${headExe}`))}${marker}`)
     }
   }
-  if (options.postPr) {
-    console.log(`  [post-pr]  would post/update comment on ${options.repo}#${options.postPr}`)
-  }
+  if (options.postPr) console.log(`  [post-pr]  would post/update comment on ${options.repo}#${options.postPr}`)
 }
 
 async function main(): Promise<number> {
@@ -1952,7 +2337,7 @@ async function main(): Promise<number> {
       report = await runWorker(options)
     } catch (error) {
       report = {
-        label: options.label ?? `${process.platform}-${process.arch}`,
+        label: scrubText(options.label ?? `${process.platform}-${process.arch}`),
         ok: false,
         error: scrubText(error instanceof Error ? error.message : String(error)),
         preflight: null,
@@ -1973,7 +2358,7 @@ async function main(): Promise<number> {
     console.log(ENVELOPE_BEGIN)
     console.log(serialized)
     console.log(ENVELOPE_END)
-    return summarizeRun([report]).exitCode
+    return summarizeRun([report], options.allowMissing).exitCode
   }
 
   let machines: MachineReport[]
@@ -1982,7 +2367,7 @@ async function main(): Promise<number> {
     machines = settled.map((entry, idx) => {
       if (entry.status === "fulfilled") return entry.value
       return {
-        label: options.machines[idx]!,
+        label: scrubText(options.machines[idx]!),
         ok: false,
         error: scrubText(String(entry.reason)),
         preflight: null,
@@ -2001,7 +2386,7 @@ async function main(): Promise<number> {
     } catch (error) {
       machines = [
         {
-          label: options.label ?? `${process.platform}-${process.arch}`,
+          label: scrubText(options.label ?? `${process.platform}-${process.arch}`),
           ok: false,
           error: scrubText(error instanceof Error ? error.message : String(error)),
           preflight: null,
@@ -2022,13 +2407,14 @@ async function main(): Promise<number> {
     generatedAt: new Date().toISOString(),
     preset: options.preset,
     checkOnly: options.checkOnly,
+    allowMissing: options.allowMissing,
     baseLabel: variantLabel(options.base, options.baseTag),
     headLabel: variantLabel(options.head, options.headTag),
     repo: options.repo,
     pairs: options.pairs,
     noworse: options.noworse,
     machines,
-    summary: summarizeRun(machines),
+    summary: summarizeRun(machines, options.allowMissing),
   }
 
   mkdirSync(options.outDir, { recursive: true })
