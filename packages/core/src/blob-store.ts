@@ -248,7 +248,7 @@ const layer = Layer.effect(
 
     // In one write transaction with the check, so a write of the same bytes can't land between them and lose its file.
     const remove = Effect.fn("BlobStore.remove")(function* (id: ID) {
-      yield* db
+      const removedHash = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
             const shown = yield* tx
@@ -265,13 +265,7 @@ const layer = Layer.effect(
               .returning({ hash: BlobV2Table.hash })
               .get()
             if (removed === undefined) return yield* missing(id)
-            const shared = yield* tx
-              .select({ id: BlobV2Table.id })
-              .from(BlobV2Table)
-              .where(eq(BlobV2Table.hash, removed.hash))
-              .limit(1)
-              .get()
-            if (shared === undefined) yield* unlink(file(removed.hash))
+            return removed.hash
           }),
         )
         .pipe(
@@ -279,6 +273,16 @@ const layer = Layer.effect(
             error instanceof NotFoundError || error instanceof InUseError ? Effect.fail(error) : Effect.die(error),
           ),
         )
+      // Unlink only after the delete transaction commits, and recheck the hash
+      // in a separate transaction so a failed commit never orphans blob bytes.
+      const stillReferenced = yield* db
+        .select({ id: BlobV2Table.id })
+        .from(BlobV2Table)
+        .where(eq(BlobV2Table.hash, removedHash))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (stillReferenced === undefined) yield* unlink(file(removedHash))
     })
 
     const store = Effect.fnUntraced(function* <E>(id: ID, stream: Stream.Stream<Uint8Array, E>, options: WriteOptions) {
