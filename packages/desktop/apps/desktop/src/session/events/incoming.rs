@@ -720,12 +720,15 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::surfaces::browser::rpc::hold_start_gate(s, &session, &directory, release);
             return false;
         }
-        Incoming::Created(mut info) => {
+        Incoming::Created(mut info, req_id) => {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();
             // A command sent from a draft started it: the draft's tab becomes its tab.
             if let Some(draft) = s.promote_draft(&id, &info.directory, tx) {
-                s.promote_pending_exec(&draft, &id);
+                if let Some(req) = req_id.as_deref() {
+                    s.promote_pending_exec(req, &draft, &id);
+                }
+                s.promote_draft_composer(&draft, &id);
                 s.composer_ext.pickers.promote_draft(&draft, &id);
                 crate::pickers::saved::save(s, &draft);
                 crate::pickers::saved::save(s, &id);

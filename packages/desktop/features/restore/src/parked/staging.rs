@@ -179,3 +179,103 @@ pub(crate) fn parked_attachments_only(window_id: &str, server: &ServerKey, key: 
     if uploads.is_empty() && inlines.is_empty() { return None; }
     Some(merge_parked_attachments(Parked::default(), uploads, inlines))
 }
+
+/// Outcome of migrating composer state from a promoted draft tab to its newly created session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftPromotion {
+    /// `from` owned the live composer and `to` had no stored draft state; `shown` was rebound to `to`.
+    KeptShown,
+    /// `from` was parked and `to` had no stored draft state; stored state moved from `from` to `to`.
+    MovedParked,
+    /// `to` already held non-empty stored draft state; `to` was preserved and `from` was dropped.
+    TargetOccupied,
+}
+
+/// Transfers live or parked composer state (text, chips, undo editor, blobs, and staged
+/// attachments) from promoted draft `from` to session `to` on `server` without overwriting any
+/// existing non-empty state under `to`, and clears obsolete `from` entries so nothing leaks.
+pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, server: &ServerKey) -> DraftPromotion {
+    if from == to {
+        return DraftPromotion::KeptShown;
+    }
+    let window_id = host.window_id().to_owned();
+    let (was_shown, shown_none, target_occupied) = {
+        let r = host.restore();
+        let occupied = r.drafts.get(to).is_some_and(|d| !d.is_empty())
+            || r.parked.get(to).is_some_and(|p| !p.is_empty())
+            || r.edits.get(to).is_some_and(|e| !e.text.is_empty());
+        (r.shown.as_deref() == Some(from), r.shown.is_none(), occupied)
+    };
+    let live_non_empty = shown_none
+        && (!host.composer().text.is_empty()
+            || !host.attach_files().is_empty()
+            || !host.attach_paths().is_empty()
+            || !host.attach_context().is_empty()
+            || host.quote_any());
+    let uploads = take_parked_uploads(&window_id, server, from);
+    let inlines = take_parked_inlines(&window_id, server, from);
+    if target_occupied {
+        if was_shown {
+            super::drop_shown_draft(host);
+        }
+        host.restore_mut().clear_draft_memory(from);
+        return DraftPromotion::TargetOccupied;
+    }
+    if was_shown || live_non_empty {
+        let r = host.restore_mut();
+        r.drafts.remove(from);
+        r.parked.remove(from);
+        r.edits.remove(from);
+        r.draft_owners.remove(from);
+        r.blobs.promote_draft(from, to);
+        r.shown = Some(to.to_owned());
+        r.shown_server = Some(server.clone());
+        if r.shown_unhydrated.as_deref() == Some(from) {
+            r.shown_unhydrated = None;
+        }
+        r.reset_draft_debounce();
+        r.note_parked_drafts_changed();
+        for f in inlines {
+            let _ = host.add_attach_file(f);
+        }
+        for p in uploads {
+            host.add_attach_path(p);
+        }
+        return DraftPromotion::KeptShown;
+    }
+    {
+        let r = host.restore_mut();
+        let src_text = r.drafts.remove(from);
+        let src_parked = r.parked.remove(from);
+        let src_edit = r.edits.remove(from);
+        r.draft_owners.remove(from);
+        r.blobs.promote_draft(from, to);
+        if r.shown_unhydrated.as_deref() == Some(from) {
+            r.shown_unhydrated = None;
+        }
+        let has_text = src_text.as_ref().is_some_and(|d| !d.is_empty());
+        let keep_parked = src_parked
+            .as_ref()
+            .is_some_and(|p| !p.is_empty() || (has_text && (!p.pills.is_empty() || p.caret.is_some())));
+        if let Some(t) = src_text.filter(|d| !d.is_empty()) {
+            r.drafts.insert(to.to_owned(), t);
+        }
+        if keep_parked && let Some(p) = src_parked {
+            r.parked.insert(to.to_owned(), p);
+        }
+        if let Some(e) = src_edit.filter(|e| !e.text.is_empty()) {
+            r.edits.insert(to.to_owned(), e);
+        }
+        if has_text || keep_parked {
+            r.set_draft_owner(to.to_owned(), server.clone());
+        }
+        r.note_parked_drafts_changed();
+    }
+    for f in inlines {
+        push_parked_inline(&window_id, server, to, f);
+    }
+    for p in uploads {
+        push_parked_upload(&window_id, server, to, p);
+    }
+    DraftPromotion::MovedParked
+}

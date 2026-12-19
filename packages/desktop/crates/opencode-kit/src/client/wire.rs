@@ -99,8 +99,8 @@ pub enum Incoming {
         permissions: Result<Vec<Pending>, WireError>,
         forms: Result<Vec<Pending>, WireError>,
     },
-    /// A session this app just created (its first prompt is already sent).
-    Created(SessionInfo),
+    /// A session this app just created, paired with its initiating prompt id on `Write::Start`.
+    Created(SessionInfo, Option<String>),
     /// The event stream is back after a drop: anything may have changed in the gap.
     Reconnected,
     /// The event stream opened for the first time (`server.connected`): the server is alive for as

@@ -23,6 +23,8 @@ use rune::{Mark, MarkRange, TextEdit};
 
 mod staging;
 
+pub use staging::{DraftPromotion, promote_draft_state};
+
 pub(crate) use staging::{
     all_parked_inlines, has_staged_attachments, merged_inactive_parked, parked_attachment_keys,
     parked_attachments_only,

@@ -36,25 +36,51 @@ impl App {
         self.kernel.slots.get_mut(&ADD_MENU).pending_exec.remove(pos).map(|(_, entry)| entry)
     }
 
-    /// Re-targets any in-flight `/command` snapshot belonging to `draft` on the active server once
-    /// `Incoming::Created` promotes that draft tab to `session`, so a subsequent command rejection
-    /// (for example HTTP 400 on `POST /api/session/{id}/command`) restores into `session` instead
-    /// of dropping because the draft tab no longer exists.
-    pub(crate) fn promote_pending_exec(&mut self, draft: &str, session: &str) {
-        let active = crate::servers::runtime::active(self).clone();
-        let has_match = self.kernel.slots.try_untracked(&ADD_MENU).is_some_and(|slot| {
-            slot.pending_exec
-                .iter()
-                .any(|(_, e)| e.target == draft && crate::servers::runtime::same_peer_key(&e.server, &active))
+    /// Re-targets the in-flight `/command` snapshot matching `(active_server, req_id, draft)`
+    /// once `Incoming::Created` promotes that draft tab to `session`, leaving any other command
+    /// queued from the same draft untouched so each restores to its own session on failure.
+    pub(crate) fn promote_pending_exec(&mut self, req_id: &str, draft: &str, session: &str) {
+        let active = crate::servers::runtime::active(self);
+        let pos = self.kernel.slots.try_untracked(&ADD_MENU).and_then(|slot| {
+            slot.pending_exec.iter().position(|(id, e)| {
+                id == req_id && e.target == draft && crate::servers::runtime::same_peer_key(&e.server, active)
+            })
         });
-        if !has_match {
+        let Some(pos) = pos else {
+            return;
+        };
+        if let Some((_, entry)) = self.kernel.slots.get_mut(&ADD_MENU).pending_exec.get_mut(pos) {
+            entry.target.clear();
+            entry.target.push_str(session);
+        }
+    }
+
+    /// Migrates live or parked composer state (and parked shell mode) from `draft` to `session`
+    /// before `App::open` runs `show_draft`, so waiting chips and newly typed text are not parked
+    /// under the obsolete `draft_` key.
+    pub(crate) fn promote_draft_composer(&mut self, draft: &str, session: &str) {
+        let server = crate::servers::runtime::active(self).clone();
+        let outcome = crate::restore::promote_draft_state(self, draft, session, &server);
+        let has_parked = self
+            .kernel
+            .slots
+            .try_untracked(&ADD_MENU)
+            .is_some_and(|slot| slot.parked().any(|(k, _)| k == draft || k == session));
+        if !has_parked {
             return;
         }
-        for (_, entry) in &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec {
-            if entry.target == draft && crate::servers::runtime::same_peer_key(&entry.server, &active) {
-                entry.target.clear();
-                entry.target.push_str(session);
+        let add = self.kernel.slots.get_mut(&ADD_MENU);
+        let src = add.parked.remove(draft);
+        match outcome {
+            crate::restore::DraftPromotion::KeptShown => {
+                add.parked.remove(session);
             }
+            crate::restore::DraftPromotion::MovedParked => {
+                if let Some(mode) = src && !add.parked.contains_key(session) {
+                    add.park(session.to_owned(), mode);
+                }
+            }
+            crate::restore::DraftPromotion::TargetOccupied => {}
         }
     }
 
@@ -92,14 +118,10 @@ impl App {
             && !session.is_empty()
             && same_srv(crate::servers::runtime::active(self))
         {
-            let draft_shown = self
-                .kernel
-                .slots
-                .get(&crate::restore::RESTORE)
-                .shown
-                .as_deref()
-                .is_some_and(|s| s == exec.target.as_str())
-                || matches!(&*self.route, Route::Draft(d) if *d == exec.target);
+            let draft_shown = {
+                let r = self.kernel.slots.get(&crate::restore::RESTORE);
+                r.shown.as_deref() == Some(exec.target.as_str()) && r.shown_server().is_none_or(same_srv)
+            } || matches!(&*self.route, Route::Draft(d) if *d == exec.target);
             let draft_open = self
                 .tabs
                 .iter()
@@ -146,8 +168,9 @@ impl App {
                 && files_ok
                 && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
             if composer_empty {
-                if exec.shell {
-                    self.composer_mode(Event::Shell);
+                let target_mode = if exec.shell { Mode::Shell } else { Mode::Normal };
+                if exec.shell || self.kernel.slots.get(&ADD_MENU).mode != target_mode {
+                    self.composer_mode(if exec.shell { Event::Shell } else { Event::Normal });
                 }
                 let caret = exec.draft.text.len();
                 exec.draft.put(&mut self.composer, caret);
@@ -186,8 +209,9 @@ impl App {
                 }
                 && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
             if can_park {
-                if exec.shell {
-                    self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), Mode::Shell);
+                let target_mode = if exec.shell { Mode::Shell } else { Mode::Normal };
+                if exec.shell || self.kernel.slots.get(&ADD_MENU).parked().any(|(k, _)| k == exec.target.as_str()) {
+                    self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), target_mode);
                 }
                 let caret = exec.draft.text.len();
                 let mut parked = self
