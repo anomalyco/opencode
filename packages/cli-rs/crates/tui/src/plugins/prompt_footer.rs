@@ -4,7 +4,7 @@ use opencode_plugin::abi::interact::{Event, Handled};
 use opencode_plugin::abi::v2::{ContentRef, MountId, Node, Place, Source, Surface, SurfaceInput};
 use opencode_plugin::abi::{self, Absolute, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap};
 use opencode_plugin::slot;
-use opencode_tui_ui::locale::{format_percent, string_width, truncate_width};
+use opencode_tui_ui::locale::{string_width, truncate_width};
 use unicode_width::UnicodeWidthStr;
 
 use super::goal::{self, Goal, Goals};
@@ -40,6 +40,14 @@ const COST: &str = "session.footer_cost";
 const INDICATOR: &str = "indicator";
 /// What the host answers with the surface a subagent's strip draws on, where the footer mounts on a child.
 pub(crate) const STRIP_SURFACE: &str = "session.child_strip_surface";
+/// What the host answers with whether Quiet's live line counts the background work above the prompt.
+pub(crate) const QUIET: &str = "session.quiet";
+/// What the host answers, `session.away.<id>`, with whether the reader scrolled the session's transcript up from Quiet's
+/// live line, so the footer shows the pill in its place.
+pub(crate) const AWAY: &str = "session.away.";
+/// What the host answers, `session.quiet_status.<id>`, with Quiet's settled action label when running with no
+/// background work, so the footer reserves width for the host-rendered pill while scrolled away.
+pub(crate) const STATUS: &str = "session.quiet_status.";
 /// The section in the sidebar that shows the usage the indicator would repeat.
 const CONTEXT: &str = "opencode.sidebar.context";
 
@@ -131,6 +139,13 @@ struct Footer {
     printed: sidebar_context::Model,
     width: u16,
     hints: bool,
+    quiet: bool,
+    /// The session is a subagent's, once its info is read.
+    child: Option<bool>,
+    /// What the host answers whether the reader scrolled Quiet's line away under, `session.away.<id>`.
+    away: String,
+    /// What the host answers Quiet's settled running label under, `session.quiet_status.<id>`.
+    status_key: String,
     shown: Option<Model>,
 }
 
@@ -147,6 +162,12 @@ struct Model {
     keys: Keys,
     /// `prompt.hints`: whether the agent and command shortcuts show.
     hints: bool,
+    /// Quiet's own prompt: reserve the pill's width while the host renders it with Living 3×3.
+    quiet: bool,
+    /// Quiet's live line counts the background work above the prompt, so the footer leaves out its pill.
+    hidden: bool,
+    /// Quiet's settled running label when scrolled away with no background work (width reservation only).
+    status_label: Option<String>,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
     /// The prompt is the home screen's, whose hints show by the terminal's width alone.
@@ -231,12 +252,30 @@ impl Footer {
         }
         if fresh || changed.local {
             self.hints = read.setting("prompt.hints").and_then(|value| value.as_bool()) != Some(false);
+            self.quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
         }
+        // A session's parent never changes, so its info is read once it is there.
+        if self.child.is_none() {
+            let session = input.session_id.as_deref().and_then(|session| read.session(session));
+            self.child = session.map(|session| session.info.parent_id.is_some());
+        }
+        let child = self.child.unwrap_or(false);
+        // In Quiet (Low verbosity), root prompts and child strips host the pill natively so it can fade and hand off
+        // with Quiet's live line; Medium and High have no live line and keep the inline pill below.
+        let quiet = self.quiet;
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
             self.printed = last.update(read, changed, fresh);
         }
         let last = self.last.as_ref();
+        let hidden = if quiet && let Some(session) = input.session_id.as_deref() {
+            if self.away.is_empty() {
+                self.away = format!("{AWAY}{session}");
+            }
+            read.setting(&self.away) != Some(serde_json::Value::Bool(true))
+        } else {
+            false
+        };
         let model = Model {
             prompt: input.prompt.unwrap_or(PromptInput { shell: false, show_details: true }),
             width: self.width,
@@ -248,12 +287,22 @@ impl Footer {
             // A key read costs, and the footer reads them with each change batch.
             keys: Keys { agents: read.shortcut("agent.cycle"), commands: read.shortcut("command.palette.show") },
             // A read-only child's strip keeps only its numbers; its keys sit beside them.
-            hints: self.hints
-                && !input
-                    .session_id
-                    .as_deref()
-                    .and_then(|session| read.session(session))
-                    .is_some_and(|session| session.info.parent_id.is_some()),
+            hints: self.hints && !child,
+            quiet,
+            // In Quiet the pill shows only while scrolled away (on both root prompts and child strips).
+            hidden,
+            status_label: if quiet
+                && !hidden
+                && last.is_none_or(|last| last.running + last.scripts + last.shells == 0)
+                && let Some(session) = input.session_id.as_deref()
+            {
+                if self.status_key.is_empty() {
+                    self.status_key = format!("{STATUS}{session}");
+                }
+                read.setting(&self.status_key).and_then(|value| value.as_str().map(str::to_owned))
+            } else {
+                None
+            },
             interactive: read.interactive(),
             home: input.session_id.is_none(),
             sidebar: input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
@@ -301,9 +350,11 @@ fn view(model: &Model, session: &str) -> Node {
     }
     let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     // One pill for the most pressing live work, which opens the session popup on its tab:
-    // subagents (`⠋ 3 working`), else scripts, else shells. The popup's tabs count the rest.
+    // subagents (`⠋ 3 agents`, every one working below), else scripts, else shells. The popup's tabs count the rest.
+    // In Quiet the live line above the prompt counts them instead, while the reader has it in view.
     let pill = match (model.subagents, model.scripts, model.shells) {
-        (1.., _, _) => Some((format!("{} working", model.subagents), "subagents")),
+        _ if model.hidden => None,
+        (1.., _, _) => Some((plural(model.subagents, "agent"), "subagents")),
         (0, 1.., _) => Some((plural(model.scripts, "script"), "scripts")),
         (0, 0, 1..) => Some((plural(model.shells, "shell"), "shell")),
         _ => None,
@@ -316,7 +367,11 @@ fn view(model: &Model, session: &str) -> Node {
     let commands = model.keys.commands.as_ref().filter(|_| model.hints);
     let hint_width = commands.map_or(0, |key| format!("{key} commands").width());
     // The pill: the spinner's cell and the one-cell gap its empty label keeps, then the label.
-    let live_width = pill.as_ref().map_or(0, |(label, _)| 2 + label.width());
+    let live_width = pill
+        .as_ref()
+        .map(|(label, _)| 2 + string_width(label))
+        .or_else(|| model.status_label.as_ref().map(|label| 2 + string_width(label)))
+        .unwrap_or(0);
     let budget = room(model.width).saturating_sub(if live_width > 0 { live_width + 2 } else { 0 });
     let hint_fits = commands.is_some() && hint_width <= budget;
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
@@ -333,7 +388,7 @@ fn view(model: &Model, session: &str) -> Node {
             text(vec![span])
         }
     };
-    let busy = model.goal.is_some() || pill.is_some() || usage;
+    let busy = model.goal.is_some() || pill.is_some() || model.status_label.is_some() || usage;
     // The agents hint shows while nothing else does, and goes before the palette hint.
     let agents = model.keys.agents.as_ref();
     let agents_width = agents.map_or(0, |key| format!("{key} agents").width());
@@ -342,11 +397,10 @@ fn view(model: &Model, session: &str) -> Node {
     let shrink = !busy || !(details && usage);
     if busy {
         let mut status = Vec::new();
-        if let Some((label, tab)) = &pill {
-            // The glyph is the host's spinner, in the low frames the host gives this footer (`Host::spinner_frames`). It
-            // turns on the standard cadence while it shows, holds still with the thread's animations switch, and goes
-            // once nothing runs, so an idle footer keeps no timer. Its empty label keeps exactly one cell after the
-            // glyph, the gap before `3 working`. A click opens the popup on the pill's tab; `↓` opens it too.
+        // In Quiet (Low verbosity), the host (`prompt::editor` or `subagents::chrome`) renders the scrolled-away pill
+        // natively right before this slot, so skip the inline node here while keeping its `live_width` reservation.
+        let inline_pill = pill.as_ref().filter(|_| !model.quiet);
+        if let Some((label, tab)) = inline_pill {
             let label = text(vec![Span::new(label.clone())]).fg("text.muted").hover_fg("text.base");
             status.push(
                 Node::row(vec![Node::spinner(""), label])
@@ -355,12 +409,12 @@ fn view(model: &Model, session: &str) -> Node {
             );
         }
         if let Some(goal) = &model.goal {
-            if pill.is_some() {
+            if inline_pill.is_some() {
                 status.push(text(vec![Span::new(separator).fg("text.muted")]));
             }
             status.push(goal::status(session, goal));
         }
-        let lead = if pill.is_some() || model.goal.is_some() { separator } else { "" };
+        let lead = if inline_pill.is_some() || model.goal.is_some() { separator } else { "" };
         if details && usage {
             if !lead.is_empty() {
                 status.push(text(vec![Span::new(lead).fg("text.muted")]));
@@ -395,14 +449,16 @@ fn view(model: &Model, session: &str) -> Node {
                 status.push(tip(words(snapshot), model.width));
             }
         }
-        children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
+        if !status.is_empty() {
+            children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
+        }
     } else if let Some(key) = agents.filter(|_| details && if model.home { shortcuts } else { agents_fit }) {
         children.push(hint(key, "agents"));
     }
     if let Some(key) = commands.filter(|_| details && shortcuts) {
         children.push(hint(key, "commands"));
     }
-    root(busy && shrink, children)
+    if children.is_empty() && model.quiet { hidden(ROOT) } else { root(busy && shrink, children) }
 }
 
 /// How much the indicator shows: each level adds to the ones before it.
@@ -413,14 +469,12 @@ enum Detail {
     Percent,
     Tokens,
     Cost,
-    /// Warm prompt cache hit percentage (`99.5% cache`); suppressed on cold start.
-    Cache,
     /// Root session's descendant spend breakdown (`$0.45 sub`), gated with [`COST`].
     Sub,
 }
 
-/// The indicator in `room` cells: extras go first (subagent breakdown, then cache hit %), then the cost (and both
-/// cost parts below [`NARROW`] columns), then the tokens, then the percent and the ring, leaving nothing.
+/// The indicator in `room` cells: the subagent breakdown goes first, then the cost (and both cost parts below
+/// [`NARROW`] columns), then the tokens, then the percent and the ring, leaving nothing.
 fn fitted_in(snapshot: Snapshot, width: u16, room: usize, sidebar: bool, show_cost: bool, glyphs: Glyphs) -> Vec<Span> {
     let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
     let allow_cost = show_cost && width >= NARROW;
@@ -431,7 +485,7 @@ fn fitted_in(snapshot: Snapshot, width: u16, room: usize, sidebar: bool, show_co
         0.0
     };
     let first = if sidebar { Detail::Ring } else { Detail::Sub };
-    [Detail::Sub, Detail::Cache, Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
+    [Detail::Sub, Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
         .into_iter()
         .filter(|detail| *detail <= first && (!sidebar || *detail == Detail::Ring))
         .map(|detail| indicator(snapshot.usage, cost, subagent_cost, detail, glyphs))
@@ -445,8 +499,8 @@ fn room(width: u16) -> usize {
     (width - (width / 2).min(28)) as usize
 }
 
-/// The usage up to `detail`: the ring, then `429k $3.1k  99.5% cache  $0.45 sub`, with the percent before them once
-/// the context nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
+/// The usage up to `detail`: the ring, then `429k $3.1k  $0.45 sub`, with the percent before them once the context
+/// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
 fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
     let ring = percent.map(|percent| glyphs.ring(percent));
@@ -460,10 +514,6 @@ fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail
             .flatten()
             .collect();
     let figures = (!figures.is_empty()).then(|| Span::new(figures.join(" ")));
-    let cache = usage
-        .filter(|usage| detail >= Detail::Cache && !usage.cold_start)
-        .and_then(|usage| usage.cache_hit_percent)
-        .map(|hit| Span::new(format!("{} cache", format_percent(hit))));
     let sub = (detail >= Detail::Sub && subagent_cost.is_finite() && subagent_cost > 0.0)
         .then(|| Span::new(format!("{} sub", short_money(subagent_cost))));
     let mut spans = Vec::new();
@@ -477,7 +527,6 @@ fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail
     push(ring, " ");
     push(lead, " ");
     push(figures, " ");
-    push(cache, "  ");
     push(sub, "  ");
     spans
 }
@@ -789,26 +838,23 @@ mod tests {
             };
             let snapshot = Snapshot { usage: Some(usage), cost, subagent_cost: sub };
             for show in [false, true] {
-                let mut wider = (false, false, false, false);
+                let mut wider = (false, false, false);
                 for room in 0..=60 {
                     let text = plain(fitted_in(snapshot, 200, room, false, show, Glyphs::Quarters));
                     let has_tokens = text.contains(&compact(usage.tokens));
                     let has_sub = text.contains(" sub");
-                    let has_cache = text.contains("99.5% cache");
                     let has_cost = text.contains(&short_money(cost));
                     assert!(text.width() <= room, "{room}: {text}");
+                    assert!(!text.contains("cache"), "{room}: cache shown inline: {text}");
                     assert!(has_tokens || !has_cost || cost == 0.0, "{room}: cost went after tokens: {text}");
-                    assert!(has_tokens || !has_cache, "{room}: cache went after tokens: {text}");
-                    assert!(has_cache || !has_sub, "{room}: sub went after cache: {text}");
                     if show && cost > 0.0 {
-                        assert!(has_cost || !has_cache, "{room}: cache outlived cost: {text}");
                         assert!(has_cost || !has_sub, "{room}: sub outlived cost: {text}");
                     } else {
                         assert!(!text.contains('$'), "{room}: a cost not chosen: {text}");
                     }
-                    let shown = (has_tokens, show && cost > 0.0 && has_cost, has_cache, has_sub);
+                    let shown = (has_tokens, show && cost > 0.0 && has_cost, has_sub);
                     assert!(
-                        shown.0 >= wider.0 && shown.1 >= wider.1 && shown.2 >= wider.2 && shown.3 >= wider.3,
+                        shown.0 >= wider.0 && shown.1 >= wider.1 && shown.2 >= wider.2,
                         "{room}: more room shows less: {text}"
                     );
                     wider = shown;
@@ -818,7 +864,7 @@ mod tests {
                 assert!(!narrow.contains(" sub"), "{narrow}");
             }
         }
-        // Warm cache + subagent breakdown match TS labels (no leading `+`), and cold start is hidden in the footer.
+        // Subagent breakdown matches TS labels (no leading `+`), and cache rate stays out of the inline footer.
         let warm = Snapshot {
             usage: Some(Usage {
                 tokens: 100_100.0,
@@ -832,7 +878,7 @@ mod tests {
         };
         let text = plain(fitted_in(warm, 100, 60, false, true, Glyphs::Quarters));
         assert!(text.contains("$1.45"), "{text}");
-        assert!(text.contains("99.5% cache"), "{text}");
+        assert!(!text.contains("cache"), "{text}");
         assert!(text.contains("$0.45 sub"), "{text}");
         assert!(!text.contains("+$0.45 sub"), "{text}");
         let cold = Snapshot {

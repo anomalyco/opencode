@@ -183,7 +183,7 @@ fn mount_routes(endpoint: Option<Endpoint>, routes: Vec<MemoryRoute>) -> Harness
         None => Arc::new(memory.clone()),
     };
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false}"#)),
+        config: support::config(support::decode(r#"{"animations":false,"session":{"verbosity":"medium"}}"#)),
         roots: support::roots(paths, CHANNEL),
         events: true,
         ..support::deps(transport)
@@ -424,9 +424,10 @@ fn space_folds_a_branch_and_ctrl_d_twice_stops_it_and_its_children() {
     let footer = |harness: &Harness| harness.app.text().lines().find(|line| line.contains("ctrl+a")).map(str::to_owned);
     let shown = footer(&harness).unwrap_or_default();
     assert!(shown.contains("ctrl+f failed  ctrl+a all") && shown.contains("space fold  ctrl+d stop"), "{shown}");
-    assert!(harness.app.text().contains("▾ "), "{}", harness.app.text());
+    assert!(!harness.app.text().contains("▾ ") && !harness.app.text().contains("▸ "), "{}", harness.app.text());
     harness.app.press("space");
-    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("▸ ")));
+    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("1 agent")));
+    assert!(footer(&harness).unwrap_or_default().contains("space expand"), "{:?}", footer(&harness));
     harness.app.press("space");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Test"]));
     harness.app.press("ctrl+f");
@@ -463,7 +464,11 @@ impl support::Mounted for Harness {
 /// its tab and the terminal its connection, and each cell equals them mounted in the new theme.
 #[test]
 fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
-    support::assert_restyles_in_place(mount, |_| {}, |screen| screen.contains("1 queued"));
+    support::assert_restyles_in_place(
+        mount,
+        |_| {},
+        |screen| screen.contains("1 queued") && screen.contains("1 agent"),
+    );
     support::assert_restyles_in_place(
         mount,
         |harness| {
@@ -480,7 +485,7 @@ fn a_theme_switch_restyles_the_dock_the_composer_and_the_terminal_in_place() {
             assert!(harness.wait(|harness| harness.selection()["sessions"]["ses_a"] == "pty_1"));
             support::wait_for(&harness.app, TERMINAL_TEXT);
         },
-        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal"),
+        |screen| screen.contains(TERMINAL_TEXT) && !screen.contains("+ New terminal") && screen.contains("1 agent"),
     );
 }
 
@@ -495,7 +500,7 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
     assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
     let text = harness.app.text();
     let pill = text.lines().find(|line| line.contains("1 shell")).unwrap();
-    assert!(!pill.contains("working") && !pill.contains('↓'), "{pill}");
+    assert!(!pill.contains("agent") && !pill.contains('↓'), "{pill}");
     let (x, y) = harness.at("1 shell").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
@@ -508,7 +513,7 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
 fn down_opens_the_subagents_and_the_arrows_and_tab_switch_tabs() {
     let harness = mount_family();
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 working")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 agents")), "{}", harness.app.text());
     assert!(!harness.app.text().contains("1 shell"));
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
@@ -703,16 +708,16 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
         assert!(harness.wait(|harness| harness.app.text().contains(expected)), "{}", harness.app.text());
     };
     let reads = listed(0);
-    count("2 working");
+    count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 working");
+    count("1 agent");
     // Resumed, the child runs a new job under the same ID, which the reconnect lists.
     harness.emit("session.execution.started", "ses_c");
     harness.memory.emit(&json!({ "id": "evt_again", "type": "server.connected", "data": {} }));
     listed(reads);
-    count("2 working");
+    count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 working");
+    count("1 agent");
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
 }
@@ -824,4 +829,78 @@ fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
         },
     }));
     assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
+}
+
+/// The pill and Quiet count every agent working below as the session popup does: an agent whose own session is not
+/// loaded yet counts once through its job, a child that only left a background command running does not, and only
+/// running shells count.
+#[test]
+fn quiet_counts_the_work_as_the_popup_and_the_pill_matches() {
+    let job = |kind: &str, id: &str, session: &str, extra: Value| {
+        let mut job =
+            json!({ "kind": kind, "id": id, "sessionID": session, "status": "running", "time": { "started": 1 } });
+        job.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        job
+    };
+    let jobs = [
+        job("shell", "job_sh", "ses_c", json!({ "shellID": "sh_9", "command": "make watch" })),
+        job(
+            "subagent",
+            "job_g",
+            "ses_d",
+            json!({ "childSessionID": "ses_g", "agent": "explore", "description": "Dig" }),
+        ),
+    ];
+    let sessions = [
+        session("ses_a", None, "Fix the parser", 3),
+        session("ses_c", Some("ses_a"), "Scan (@explore subagent)", 2),
+        session("ses_d", Some("ses_a"), "Lint (@explore subagent)", 2),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    shell_started(&harness);
+    let mut exited = shell();
+    (exited["id"], exited["status"]) = (json!("sh_2"), json!("exited"));
+    harness.memory.emit(&json!({
+        "id": "evt_exited", "created": 2, "type": "shell.created",
+        "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
+        "data": { "info": exited },
+    }));
+    assert!(harness.wait(|harness| harness.app.text().contains("1 agent")), "{}", harness.app.text());
+    let id = opencode_api::generated::SessionID("ses_a".into());
+    let busy = |harness: &Harness| harness.tui.data.read(|state| opencode_tui::subagents::Busy::read(state, &id));
+    let expected = opencode_tui::subagents::Busy { agents: 1, scripts: 0, shells: 1 };
+    assert!(harness.wait(|harness| busy(harness) == expected), "{:?}", busy(&harness));
+}
+
+/// Folding a completed branch in the All view counts every hidden descendant, not only direct children.
+#[test]
+fn folded_completed_chain_counts_all_hidden_descendants() {
+    let sessions = [
+        session("ses_a", None, "Root", 4),
+        session("ses_1", Some("ses_a"), "Scan (@explore subagent)", 3),
+        session("ses_2", Some("ses_1"), "Lint (@explore subagent)", 2),
+        session("ses_3", Some("ses_2"), "Test (@explore subagent)", 1),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({})),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    // With nothing active, the popup opens directly in the All view.
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
+    harness.app.press("space");
+    assert!(
+        harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("2 agents")),
+        "{}",
+        harness.app.text()
+    );
+    harness.app.press("escape");
 }
