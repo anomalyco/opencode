@@ -7,7 +7,7 @@ import { Effect, Schema } from "effect"
 import { Environment } from "../environment/index.js"
 import type { Files } from "../environment/index.js"
 import { Mime } from "../mime.js"
-import { AbsolutePath, NonNegativeInt, PositiveInt } from "../schema.js"
+import { AbsolutePath, PositiveInt } from "../schema.js"
 
 export const MAX_READ_LINES = 2_000
 export const MAX_READ_BYTES = 50 * 1024
@@ -67,7 +67,7 @@ export type ReadError =
 
 export const PageInput = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int),
-  limit: Schema.optionalKey(NonNegativeInt),
+  limit: Schema.optionalKey(PositiveInt),
 })
 export type PageInput = typeof PageInput.Type
 
