@@ -183,39 +183,72 @@ fn fire_disposing_script(app: &App, half: &plugin::Half, script: &Script, reason
     let _ = fire_signal_on(app, half, script, signal, |ctx, vals| vals.push(ctx.new_str(reason_str)));
 }
 
+/// Arms the bounded `NEXT_WAIT_TIMEOUT` timer for an in-flight native `Life::Loading` precompile;
+/// returns `true` only when worker completion or timeout will resume startup asynchronously.
+#[cfg(not(target_arch = "wasm32"))]
+fn arm_native_loading_wait(app: &App, id: &str, origin_key: &app_half::OriginKey, now: rune::time::Instant) -> bool {
+    match precompile::arm_loading_wait(app, id, origin_key, now) {
+        precompile::LoadingWaitAction::StartNow => false,
+        precompile::LoadingWaitAction::AlreadyArmed => true,
+        precompile::LoadingWaitAction::ArmTimer { token, remaining } => {
+            let (deliver, pid, key) = (App::deliverer(app), id.to_owned(), origin_key.clone());
+            if rune::task::spawn_after("plugin-precompile-wait", remaining, move || {
+                deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
+                    if precompile::take_armed_in_flight(app, &pid, token, &key) {
+                        super::start::on_native_store_loaded(app, &pid, tx);
+                    }
+                }));
+            })
+            .is_ok()
+            {
+                return true;
+            }
+            let _ = precompile::take_armed_in_flight(app, id, token, origin_key);
+            false
+        }
+    }
+}
+
+/// Routes a native live `!needs_store` `Life::Loading` wake without ready bytecode through
+/// `precompile::start_for_loading` + `on_native_loading_ready` (with `NEXT_WAIT_TIMEOUT` fallback).
+#[cfg(not(target_arch = "wasm32"))]
+fn try_precompile_native_loading(app: &App, index: usize) -> bool {
+    if crate::headless() || Tracked::untracked(&app.waker).is_none() { return false; }
+    let (id, origin_key) = {
+        let plugins = plugins_untracked(app);
+        let Some(p) = plugins.list.get(index) else { return false };
+        let id = p.manifest.id.as_str();
+        if !matches!(p.life, Life::Loading)
+            || plugins.find(id) != Some(index)
+            || plugins.disabled.contains(id)
+            || sync::has_pending_teardown(id)
+            || !p.trust.allows()
+            || p.precompiled.is_some()
+            || app_half::compiled_for(id, &p.origin).is_some()
+        {
+            return false;
+        }
+        (id.to_owned(), app_half::OriginKey::from_origin(&p.origin))
+    };
+    let now = rune::time::now();
+    precompile::start_for_loading(app, &id, now);
+    arm_native_loading_wait(app, &id, &origin_key, now)
+}
+
 /// Resumes native `Life::Loading` startup once `stores::load` and any overlapped precompile settle,
 /// waiting up to `precompile`'s bounded `NEXT_WAIT_TIMEOUT` if the worker is still running.
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::plugin_host::runtime) fn on_native_loading_ready(app: &mut App, id: &str, origin_key: &app_half::OriginKey, tx: &mut Tx) {
-    let plugins = plugins_untracked(app);
-    let Some(i) = plugins.find(id) else { return };
-    let p = &plugins.list[i];
-    if !matches!(p.life, Life::Loading) || !origin_key.matches(&p.origin) { return; }
-    let can_start = !plugins.disabled.contains(id)
-        && !sync::has_pending_teardown(id)
-        && p.trust.allows()
-        && (p.manifest.stores.is_empty() || stores::answers_for(id));
-    if can_start {
-        match precompile::arm_loading_wait(app, id, origin_key, rune::time::now()) {
-            precompile::LoadingWaitAction::StartNow => {}
-            precompile::LoadingWaitAction::AlreadyArmed => return,
-            precompile::LoadingWaitAction::ArmTimer { token, remaining } => {
-                let (deliver, pid, key) = (App::deliverer(app), id.to_owned(), origin_key.clone());
-                if rune::task::spawn_after("plugin-precompile-wait", remaining, move || {
-                    deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                        if precompile::take_armed_in_flight(app, &pid, token, &key) {
-                            super::start::on_native_store_loaded(app, &pid, tx);
-                        }
-                    }));
-                })
-                .is_ok()
-                {
-                    return;
-                }
-                let _ = precompile::take_armed_in_flight(app, id, token, origin_key);
-            }
-        }
-    }
+    let can_start = {
+        let plugins = plugins_untracked(app);
+        let Some(p) = plugins.find(id).map(|i| &plugins.list[i]) else { return };
+        if !matches!(p.life, Life::Loading) || !origin_key.matches(&p.origin) { return; }
+        !plugins.disabled.contains(id)
+            && !sync::has_pending_teardown(id)
+            && p.trust.allows()
+            && (p.manifest.stores.is_empty() || stores::answers_for(id))
+    };
+    if can_start && arm_native_loading_wait(app, id, origin_key, rune::time::now()) { return; }
     super::start::on_native_store_loaded(app, id, tx);
 }
 
@@ -329,7 +362,10 @@ impl PluginLifecycleHost for App {
             A::RequestPackageReloadAt(i) => { let p = &self.plugins.list[i]; let (id, dir) = (p.manifest.id.clone(), p.origin.dir().map(Path::to_path_buf)); sidecar::request_package_reload(self, &id, dir); }
             #[cfg(target_arch = "wasm32")] A::RequestEngineLoad => engine::request_load(self, None),
             #[cfg(target_arch = "wasm32")] A::StartLoadedIfReady(i) => if let Some(eng) = engine::ready(self) { (eng.start_loaded)(self, i); },
-            #[cfg(not(target_arch = "wasm32"))] A::EnsureEngineAndStartLoaded { index, tx } => if let Some(eng) = engine::ensure_ready(self, tx) { (eng.start_loaded)(self, index); },
+            #[cfg(not(target_arch = "wasm32"))] A::EnsureEngineAndStartLoaded { index, tx } => {
+                if tx.is_none() && try_precompile_native_loading(self, index) { return; }
+                if let Some(eng) = engine::ensure_ready(self, tx) { (eng.start_loaded)(self, index); }
+            }
         }
     }
     fn run_bool(&mut self, action: B<'_>) -> bool {
