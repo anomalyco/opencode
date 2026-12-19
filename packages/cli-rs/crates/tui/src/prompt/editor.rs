@@ -838,7 +838,10 @@ impl Inner {
     pub(crate) fn refresh(&self, tui: &Tui) {
         let theme = tui.page();
         let catalog = self.catalog.borrow().clone();
-        let selection = catalog.as_ref().and_then(|_| crate::dialogs::model::prompt_selection(tui));
+        let selection = catalog
+            .as_ref()
+            .and_then(|_| crate::dialogs::model::prompt_selection(tui))
+            .filter(|selection| selection.model.is_some());
         let agent_color =
             selection.as_ref().and_then(|selection| catalog.as_ref()?.color(&theme, selection.agent.id.as_str()));
         let mode = self.mode.get();
