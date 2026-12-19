@@ -169,6 +169,7 @@
     "vite@8.2.4": "patches/vite@8.2.4.patch",
     "@modelcontextprotocol/client@2.4.0": "patches/@modelcontextprotocol%2Fclient@2.4.0.patch",
     "@kobalte/core@0.13.13": "patches/@kobalte%2Fcore@0.13.13.patch",
+    "@opentunnel/client@0.6.2": "patches/@opentunnel%2Fclient@0.6.2.patch",
     "bun-pty@0.4.11": "patches/bun-pty@0.4.11.patch"
   }
 }

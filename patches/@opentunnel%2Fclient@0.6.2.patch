@@ -1,0 +1,16 @@
+diff --git a/dist/effect/client.js b/dist/effect/client.js
+--- a/dist/effect/client.js
++++ b/dist/effect/client.js
+@@ -40,9 +40,11 @@ const tunnelError = (message, cause) => {
+ };
+ /** A failure that may pass on its own: the API unreachable, rate limited, or failing on the server side. */
+-const isTransient = (cause) => HttpClientError.isHttpClientError(cause) &&
+-    (cause.reason._tag === "TransportError" ||
+-        (cause.response !== undefined && ApiRetry.retryableStatus(cause.response.status, "idempotent")));
++const isTransient = (cause) =>
++    // The API's own 503 arrives decoded as a typed error, not an HttpClientError.
++    cause?._tag === "ServiceUnavailableError" ||
++    (HttpClientError.isHttpClientError(cause) &&
++        (cause.reason._tag === "TransportError" ||
++            (cause.response !== undefined && ApiRetry.retryableStatus(cause.response.status, "idempotent"))));
+ const privateKeyPem = (buffer) => {
