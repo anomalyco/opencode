@@ -6,6 +6,7 @@ import type { LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
+import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
@@ -749,14 +750,18 @@ describe("llm()", () => {
       expect(calls).toHaveLength(2)
       expect(calls[0]?.system.map((part) => part.text)).toEqual(["Classify the issue."])
       expect(calls[1]?.system).toEqual([])
+      const ids = calls.map((call) => call.http?.headers?.["x-opencode-session"])
+      expect(ids).not.toContain(h.parent.id)
+      expect(ids[0]).not.toBe(ids[1])
       for (const call of calls) {
         expect(call.messages).toHaveLength(1)
         expect(call.tools).toEqual([])
         expect(call.affinity).toBeUndefined()
+        expect(call.http?.headers?.["User-Agent"]).toBe(App.useragent(App.make()))
         expect(call.http?.headers?.["x-opencode-project"]).toBe(h.parent.projectID)
         expect(call.http?.headers?.["x-opencode-client"]).toBe("opencode")
         expect(call.http?.headers?.["x-opencode-session-id"]).toBeUndefined()
-        expect(call.http?.headers?.["x-opencode-session"]).toBeDefined()
+        expect(call.http?.headers?.["x-opencode-session"]).toStartWith("ses_")
       }
       expect((yield* h.sessions.get(h.parent.id)).tokens.input).toBe(42)
     }),
