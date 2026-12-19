@@ -46,6 +46,12 @@ ObjC.registerSubclass({
         emit('changed')
       },
     },
+    'observeValueForKeyPath:ofObject:change:context:': {
+      types: ['void', ['id', 'id', 'id', 'void*']],
+      implementation: function () {
+        emit('changed')
+      },
+    },
   },
 })
 const observer = $.ThemeObserver.alloc.init
@@ -55,6 +61,8 @@ $.NSDistributedNotificationCenter.defaultCenter.addObserverSelectorNameObject(
   'AppleInterfaceThemeChangedNotification',
   undefined,
 )
+// Switching in System Settings changes this preference without posting the notification above.
+$.NSUserDefaults.standardUserDefaults.addObserverForKeyPathOptionsContext(observer, 'AppleInterfaceStyle', 0, null)
 while (true) {
   $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(5))
   emit('tick')
