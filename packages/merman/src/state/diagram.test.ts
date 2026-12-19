@@ -1245,6 +1245,30 @@ stateDiagram-v2
     expect(output).toContain("close")
   })
 
+  test("renders a cross-composite transition whose endpoints share a row", () => {
+    const drawing = createStateDiagramDrawing(
+      parseMermaidStateDiagram(`stateDiagram-v2
+  direction TB
+  A --> B
+  A --> C
+  state D {
+    state E {
+      B --> F
+    }
+    B --> C
+  }`),
+      { layoutMaxWidth: 120 },
+    )
+    const route = drawing.transitionPlans.find(
+      (plan) => plan.route.transition.from === "B" && plan.route.transition.to === "C",
+    )!
+
+    expect(route.route.kind).toBe("side-parallel")
+    // A zero-length rail segment used to grow this route without bound.
+    expect(route.path.length).toBeLessThan(50)
+    expect(route.cells.length).toBeLessThan(50)
+  })
+
   test("renders notes attached to states", () => {
     const output = renderStateDiagram(`
 stateDiagram-v2
