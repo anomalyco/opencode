@@ -378,6 +378,36 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
+  it.effect("explains configuration errors instead of the generic query failure", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const tools = yield* fixture.registry.snapshot()
+      const failure = (id: string) =>
+        tools
+          .execute({
+            sessionID,
+            ...toolIdentity,
+            call: { type: "tool-call", id, name: "websearch", input: { query: "effect" } },
+          })
+          .pipe(Effect.flip, Effect.map(toSessionError))
+
+      yield* fixture.websearch.select(false)
+      expect(yield* failure("call-disabled")).toEqual({
+        type: "tool.execution",
+        message: "Web search is disabled. Re-enable it by setting websearch.provider in opencode.jsonc.",
+      })
+
+      yield* fixture.kv.remove(WebSearch.ProviderKey)
+      yield* fixture.websearch.transform((editor) => providers.forEach((provider) => editor.remove(provider.id)))
+      expect(yield* failure("call-no-provider")).toEqual({
+        type: "tool.execution",
+        message:
+          "No web search provider is available. Connect one with /connect or set its API key environment variable.",
+      })
+      expect(fixture.formRequests).toEqual([])
+    }),
+  )
+
   it.effect("keeps provider progress, output, and metadata accurate across automatic failover", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
