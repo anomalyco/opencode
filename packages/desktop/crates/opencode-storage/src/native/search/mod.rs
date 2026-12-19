@@ -123,6 +123,11 @@ pub(crate) enum Origin {
     Found,
 }
 
+/// Re-registers the connection-local FTS5 tokenizer on a reopened SQLite connection.
+pub(crate) fn register_tokenizer(c: &Connection) -> rusqlite::Result<()> {
+    tokenizer::register(c)
+}
+
 /// Registers the tokenizer and brings the file to schema 2; false when it stays at 1 (a profile
 /// from before the journal, the switch off: `schema::upgrade_existing`).
 pub(crate) fn initialize(c: &mut Connection, now: i64, origin: Origin) -> rusqlite::Result<bool> {

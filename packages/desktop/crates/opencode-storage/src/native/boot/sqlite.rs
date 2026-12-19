@@ -311,6 +311,23 @@ fn connect(path: &Path) -> rusqlite::Result<(Connection, bool)> {
     }
 }
 
+/// Reopens an existing database without creating a new empty file, reapplies connection PRAGMAs
+/// (including `locking_mode = EXCLUSIVE` and `PERSIST_WAL`), and performs the initial header read
+/// so SQLite re-acquires the exclusive lock and validates the schema version before returning.
+pub(in crate::native) fn reopen_existing(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_EXRESCODE;
+    let conn = Connection::open_with_flags(path, flags)?;
+    sql::persist_wal(&conn);
+    configure(&conn, true)?;
+    let version = schema::user_version(&conn)?;
+    if version == 0 || version >> FLAG_BITS > SCHEMA_VERSION {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(conn)
+}
+
 /// The connection's own settings (none touch the file). `journal_mode = WAL` is stored in the
 /// file and set once, with the schema.
 ///

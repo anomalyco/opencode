@@ -14,9 +14,10 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 static FILE: OnceLock<(PathBuf, File)> = OnceLock::new();
+static INIT: Mutex<()> = Mutex::new(());
 
 /// The descriptor on the database, opened (read and write) at `path` the first time it's asked
 /// for. This process has one database: later calls get the same descriptor whatever spelling of
@@ -25,9 +26,13 @@ pub(crate) fn get(path: &Path) -> io::Result<&'static File> {
     if let Some((_, file)) = FILE.get() {
         return Ok(file);
     }
+    // Serialize the first open so two callers can never both open the database and drop the
+    // losing descriptor (which would clear every POSIX advisory lock on the file).
+    let _guard = INIT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, file)) = FILE.get() {
+        return Ok(file);
+    }
     let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
-    // Its first callers (the journal's reservation and attach) both run on the open's thread, so
-    // no second first open can race this one and be dropped.
     FILE.set((path.to_path_buf(), file)).ok();
     FILE.get().map(|(_, f)| f).ok_or_else(|| io::Error::other("the database's descriptor"))
 }

@@ -303,18 +303,22 @@ pub(super) fn query_sqlite_memory_estimate(conn: &Connection) -> usize {
     usize::try_from(db_bytes.min(cache_cap)).unwrap_or(usize::MAX)
 }
 
-/// A write's outcome for `write_trouble`: SQLite's own `SQLITE_FULL`, or the OS saying the disk
-/// has no space (Windows' ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL, ENOSPC) under an I/O error.
+/// Whether `e` signals an out-of-space failure: SQLite's own `SQLITE_FULL`, or the OS reporting
+/// no space left (Windows `ERROR_DISK_FULL` / `ERROR_HANDLE_DISK_FULL`, POSIX `ENOSPC`) under an
+/// I/O error.
+pub(super) fn is_disk_full(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull)
+        || {
+            let lower = e.to_string().to_lowercase();
+            lower.contains("disk is full")
+                || lower.contains("not enough space")
+                || lower.contains("no space left")
+                || lower.contains("os error 112")
+                || lower.contains("os error 39")
+        }
+}
+
+/// A write's outcome for `write_trouble`.
 pub(super) fn note<T>(result: &rusqlite::Result<T>) {
-    crate::note_write(result.as_ref().err().map(|e| {
-        let why = e.to_string();
-        let lower = why.to_lowercase();
-        let full = matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DiskFull)
-            || lower.contains("disk is full")
-            || lower.contains("not enough space")
-            || lower.contains("no space left")
-            || lower.contains("os error 112")
-            || lower.contains("os error 39");
-        (why, full)
-    }));
+    crate::note_write(result.as_ref().err().map(|e| (e.to_string(), is_disk_full(e))));
 }

@@ -89,22 +89,27 @@ impl Writer {
                             self.search.promote();
                             self.timers.insert("search", None);
                         }
-                        match &self.search {
-                            search::State::Ready(_) => {
-                                use search::query::Completion;
-                                match query.run(&mut self.conn, &urgent, admitted, self.search.has_work()) {
-                                    Completion::Done => {},
-                                    Completion::Yield(q) => lock_queue(&queue).queries.replace(q),
-                                    Completion::AwaitIndex(q) => lock_queue(&queue).queries.wait(q),
+                        let search_ready = matches!(self.search, search::State::Ready(_));
+                        if search_ready && self.ensure_connected().is_err() {
+                            query.unavailable("disk I/O error".into());
+                        } else {
+                            match &self.search {
+                                search::State::Ready(_) => {
+                                    use search::query::Completion;
+                                    match query.run(&mut self.conn, &urgent, admitted, self.search.has_work()) {
+                                        Completion::Done => {},
+                                        Completion::Yield(q) => lock_queue(&queue).queries.replace(q),
+                                        Completion::AwaitIndex(q) => lock_queue(&queue).queries.wait(q),
+                                    }
                                 }
+                                search::State::Unavailable(why) => query.unavailable(why.clone()),
+                                search::State::BeforeFrame => unreachable!(),
                             }
-                            search::State::Unavailable(why) => query.unavailable(why.clone()),
-                            search::State::BeforeFrame => unreachable!(),
                         }
                         let _ = self.fire_due();
                         continue;
                     }
-                    if matches!(self.search, search::State::Ready(search::Work::Pending)) {
+                    if matches!(self.search, search::State::Ready(search::Work::Pending)) && !self.is_detached() {
                         use search::index::Step;
                         let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                         // Derived data: unsynced like every commit here (`commit`).
@@ -125,6 +130,7 @@ impl Writer {
                                 self.conn.execute_batch("PRAGMA shrink_memory").ok();
                                 opencode_kit::model::release_tls_zstd_contexts();
                             }
+                            Err(e) if super::reopen::is_recoverable_io(&e) && self.recover_io_error() => continue,
                             Err(e) => self.search = search::State::Unavailable(e.to_string()),
                         }
                         // A still-open query whose answer was partial gets a final answer (or
@@ -378,6 +384,14 @@ impl Writer {
     }
 
     fn first_frame(&mut self, done: Option<Loaded>) {
+        drop(self.ensure_connected());
+        if self.is_detached() {
+            if matches!(self.search, search::State::BeforeFrame) {
+                self.search = search::State::Unavailable("disk I/O error".into());
+            }
+            ran(done);
+            return;
+        }
         if self.reservation == Reservation::Unsynced {
             self.sync_reservation();
         }
