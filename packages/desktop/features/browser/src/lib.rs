@@ -65,14 +65,32 @@ mod state {
     /// Maximum buffered mutations while `history.sqlite` opens or loads off the UI thread.
     const MAX_PENDING_HISTORY_OPS: usize = 4_096;
 
-    /// One history write buffered while `HistoryStore` is opening or loading its index off-UI.
+    /// Outcome produced by the background history open/prepare worker.
+    pub type HistoryOpenResult = Result<Box<browser_pane::history::HistoryStore>, String>;
+
+    /// Explicit state inside [`HistoryOpenWaiter`] so waiters distinguish still-running from
+    /// already-claimed results without spinning.
+    #[derive(Default)]
+    pub enum HistoryOpenWaitState {
+        #[default]
+        Running,
+        Done(Option<HistoryOpenResult>),
+    }
+
+    /// One-shot handoff shared between [`PendingHistory`] and its background worker so explicit
+    /// synchronous operations (`Clear`, `Forget`, `Import`) can await the in-flight open instead
+    /// of returning early.
+    #[derive(Default)]
+    pub struct HistoryOpenWaiter {
+        pub state: std::sync::Mutex<HistoryOpenWaitState>,
+        pub ready: std::sync::Condvar,
+    }
+
+    /// One background history write buffered while `HistoryStore` is opening or loading off-UI.
     pub enum PendingHistoryOp {
         Visit { url: String, title: String, typed: bool },
         Retitle { url: String, title: String },
         Adopt(Vec<(String, String)>),
-        Remove(String),
-        Clear,
-        Add(Vec<browser_pane::history::PageVisit>),
     }
 
     /// What work the in-flight background history worker is executing (and whether to prepare next).
@@ -91,39 +109,14 @@ mod state {
         pub id: u64,
         pub mode: HistoryLoadMode,
         pub ops: Vec<PendingHistoryOp>,
-        pub notify_search: bool,
+        pub waiter: std::sync::Arc<HistoryOpenWaiter>,
     }
 
     impl PendingHistory {
-        /// Appends `op` in arrival order. `Clear` drops superseded non-`Adopt` writes so a user's
-        /// clear request is never lost even when the queue is full (keeping `Adopt` so the one-time
-        /// migration marker still commits before `DELETE FROM pages`); `Add` (explicit browser
-        /// import) is preserved up to 8 queued batches.
-        pub fn push(&mut self, op: PendingHistoryOp) -> bool {
-            match op {
-                PendingHistoryOp::Clear => {
-                    self.ops.retain(|item| matches!(item, PendingHistoryOp::Adopt(_)));
-                    self.ops.push(PendingHistoryOp::Clear);
-                    true
-                }
-                PendingHistoryOp::Add(pages) => {
-                    let queued_adds = self
-                        .ops
-                        .iter()
-                        .filter(|item| matches!(item, PendingHistoryOp::Add(_)))
-                        .count();
-                    if queued_adds < 8 {
-                        self.ops.push(PendingHistoryOp::Add(pages));
-                        true
-                    } else {
-                        false
-                    }
-                }
-                other if self.ops.len() < MAX_PENDING_HISTORY_OPS => {
-                    self.ops.push(other);
-                    true
-                }
-                _ => false,
+        /// Appends `op` in arrival order while below [`MAX_PENDING_HISTORY_OPS`].
+        pub fn push(&mut self, op: PendingHistoryOp) {
+            if self.ops.len() < MAX_PENDING_HISTORY_OPS {
+                self.ops.push(op);
             }
         }
     }
@@ -233,4 +226,7 @@ mod state {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use state::{BrowserPane, HistoryLoadMode, HistorySlot, PendingDevtools, PendingHistory, PendingHistoryOp};
+pub use state::{
+    BrowserPane, HistoryLoadMode, HistoryOpenResult, HistoryOpenWaitState, HistoryOpenWaiter,
+    HistorySlot, PendingDevtools, PendingHistory, PendingHistoryOp,
+};
