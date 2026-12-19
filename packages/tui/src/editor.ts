@@ -38,8 +38,14 @@ export async function openEditor(input: { value: string; renderer: CliRenderer; 
   }
 }
 
-export function discoverEditorConnection(directory: string) {
-  const root = path.join(os.homedir(), ".claude", "ide")
+export function editorIntegrationDisabled() {
+  const value = process.env.OPENCODE_DISABLE_CLAUDE_CODE
+  return value === "1" || value?.toLowerCase() === "true"
+}
+
+export function discoverEditorConnection(directory: string, home: string = os.homedir()) {
+  if (editorIntegrationDisabled()) return undefined
+  const root = path.join(home, ".claude", "ide")
   const contains = (parent: string) => {
     const resolved = path.resolve(parent)
     const relative = path.relative(resolved, path.resolve(directory))
