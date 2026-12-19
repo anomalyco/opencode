@@ -21,6 +21,7 @@ import { useData } from "../../context/data"
 import { SplitBorder } from "../../ui/border"
 import { useSessionLinks } from "../../ui/session-link"
 import { useInlineMath } from "../../ui/inline-math"
+import { useWikiLinks } from "../../ui/wiki-link"
 import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
@@ -2658,6 +2659,7 @@ function CompactionBody(props: { messageID: string; content: string; streaming: 
   const plugins = usePlugin()
   const links = useSessionLinks()
   const math = useInlineMath()
+  const vault = useWikiLinks()
   const find = useFindHighlight(() => ({ messageID: props.messageID, partID: "message", text: props.content }))
   return (
     <box visible={props.visible} paddingTop={1} paddingLeft={3}>
@@ -2665,6 +2667,7 @@ function CompactionBody(props: { messageID: string; content: string; streaming: 
         ref={(renderable) => {
           links(renderable)
           math(renderable)
+          vault(renderable)
           find(renderable)
         }}
         syntaxStyle={syntax()}

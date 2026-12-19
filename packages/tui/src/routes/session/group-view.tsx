@@ -14,6 +14,7 @@ import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./m
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
 import { useRichMedia } from "../../config/flag"
+import { useWikiLinks } from "../../ui/wiki-link"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 
@@ -371,6 +372,7 @@ function Children(props: GroupProps & { nodes: readonly SessionNode[]; mode: "no
 
 function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"] }) {
   const theme = useTheme()
+  const vault = useWikiLinks()
   const message = createMemo(() => {
     if (props.entry.type !== "part") return
     const item = props.message(props.entry.ref.messageID)
@@ -396,7 +398,7 @@ function ThoughtEntry(props: { entry: SessionEntry; message: Renderers["message"
           borderColor={theme.decrease(theme.background.raised.base)}
           paddingLeft={1}
         >
-          <ReasoningBody content={content()} streaming={streaming()} sourceStreaming={streaming()} />
+          <ReasoningBody content={content()} streaming={streaming()} sourceStreaming={streaming()} vault={vault} />
         </box>
       </EntryAnchor>
     </Show>
