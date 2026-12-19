@@ -126,7 +126,6 @@ impl PickerHost for App {
     }
     fn picker_model_opening(&mut self, tx: &mut Tx) {
         crate::model_prefs::ensure_loaded(self);
-        crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir().to_owned()).filter(|d| !d.is_empty()),
@@ -145,6 +144,7 @@ impl PickerHost for App {
         if !self.live() {
             return;
         }
+        crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         // A valid list can still be incomplete while a provider starts or after upstream catalog
         // additions in a long-running desktop session. Route all picker-open refreshes (including
         // missing Integrations) through `picker_reads` so in-flight and failure cooldowns apply
