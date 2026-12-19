@@ -533,7 +533,6 @@ impl ProseText {
         }
     }
 
-    /// Precomputed first-line Markdown kind (`O(1)` when settled, zero decompression).
     /// Returns the precomputed canonical-width lower-bound Markdown line count (`Some(None)` on
     /// bailout, `None` when unsettled or outside the cached width range) in O(1) without
     /// decompressing the body.
@@ -551,6 +550,8 @@ impl ProseText {
         }
     }
 
+    /// Precomputed first-line Markdown kind (`O(1)` when settled, zero decompression).
+    #[inline]
     pub fn top_kind(&self) -> ProseTopKind {
         match &self.0 {
             ProseStorage::Empty => ProseTopKind::Body,
