@@ -118,7 +118,7 @@ describe("OrchestratorPlugin", () => {
       const agent = yield* agents.get(orchestrator)
       if (agent === undefined) return yield* Effect.die("expected Orchestrator agent")
       expect(String(agent.name)).toBe("Orchestrator")
-      expect(agent.description).toBe("Plans and reviews with your main model, hands the work to subagents.")
+      expect(agent.description).toBe("Coordinates the work and hands most of it to subagents.")
       expect(agent.mode).toBe("primary")
       expect(agent.model).toEqual(Model.Ref.parse("opencode-go/kimi-k3.1-pro"))
       expect(agent.experimental?.subagent_model).toEqual(Model.Ref.parse("opencode-go/deepseek-v4.1-flash"))

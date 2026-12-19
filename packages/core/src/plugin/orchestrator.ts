@@ -83,7 +83,7 @@ export const Plugin = define({
       if (!state.enabled) return
       editor.update(orchestratorID, (agent) => {
         agent.name = Agent.Name.make("Orchestrator")
-        agent.description = "Plans and reviews with your main model, hands the work to subagents."
+        agent.description = "Coordinates the work and hands most of it to subagents."
         agent.mode = "primary"
         agent.instructions = PROMPT
         agent.permissions.push({ action: "question", resource: "*", effect: "allow" })

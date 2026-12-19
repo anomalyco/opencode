@@ -23,7 +23,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   }),
   orchestrator: Schema.Boolean.pipe(optional).annotate({
     description:
-      "Enable the built-in Orchestrator agent. Omit to enable it only for OpenCode Go subscribers; false disables it in every build.",
+      "Enable the built-in Orchestrator agent, which coordinates and reviews the work, does quick work itself, and hands the rest to subagents. Omit to enable it only for OpenCode Go subscribers; false disables it in every build.",
   }),
   ...Record.map(ConfigFlag.registry, (description, key) =>
     Schema.Boolean.pipe(optional).annotate({
