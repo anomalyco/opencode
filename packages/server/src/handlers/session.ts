@@ -1,3 +1,4 @@
+import { Agent } from "@opencode/core/agent"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
@@ -20,6 +21,7 @@ import { SessionMediaInboxResponse } from "@opencode/protocol/groups/session"
 import { Api } from "../api"
 import { wantsMediaRefs } from "../media-uri"
 import {
+  AgentNotFoundError,
   ConflictError,
   CommandExecutionError,
   CommandNotFoundError,
@@ -277,9 +279,27 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.switchAgent",
         Effect.fnUntraced(function* (ctx) {
-          yield* session
-            .switchAgent({ sessionID: ctx.params.sessionID, agent: ctx.payload.agent })
-            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          // The endpoint's session-location middleware provides this session's Location services,
+          // so resolving the agent here is deterministic: unknown agents get the typed 404 and
+          // hidden agents are not selectable over the API. Internal callers (commands) use the
+          // core layer, which only rejects unknown agents.
+          const target = yield* Agent.Service.use((service) => service.get(ctx.payload.agent))
+          if (target === undefined)
+            return yield* new AgentNotFoundError({
+              agentID: ctx.payload.agent,
+              message: `Agent not found: ${ctx.payload.agent}`,
+            })
+          if (target.hidden)
+            return yield* new InvalidRequestError({
+              message: `Agent "${ctx.payload.agent}" is hidden`,
+              field: "agent",
+            })
+          yield* session.switchAgent({ sessionID: ctx.params.sessionID, agent: ctx.payload.agent }).pipe(
+            Effect.catchTag("Session.NotFoundError", missingSession),
+            Effect.catchTag("Session.AgentNotFoundError", (error) =>
+              Effect.fail(new AgentNotFoundError({ agentID: error.agent, message: error.message })),
+            ),
+          )
           return HttpApiSchema.NoContent.make()
         }),
       )

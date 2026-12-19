@@ -1,3 +1,4 @@
+import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
@@ -31,6 +32,9 @@ const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
 const isMissingSession = Schema.is(
   Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
+)
+const isMissingAgent = Schema.is(
+  Schema.Struct({ _tag: Schema.Literal("Session.AgentNotFoundError"), agent: Agent.ID }),
 )
 
 interface HostRpcCallContext {
@@ -223,13 +227,14 @@ export function fromPromise(plugin: Plugin) {
     id: plugin.id,
     effect: (host) =>
       Effect.gen(function* () {
-        const [{ ClientApi }, { OpenCodeEvent }, { SessionNotFoundError }] = yield* Effect.promise(() =>
-          Promise.all([
-            import("@opencode/protocol/client"),
-            import("@opencode/protocol/groups/event"),
-            import("@opencode/protocol/errors"),
-          ]),
-        )
+        const [{ ClientApi }, { OpenCodeEvent }, { AgentNotFoundError, SessionNotFoundError }] =
+          yield* Effect.promise(() =>
+            Promise.all([
+              import("@opencode/protocol/client"),
+              import("@opencode/protocol/groups/event"),
+              import("@opencode/protocol/errors"),
+            ]),
+          )
         const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
         const CommandEndpoints = ClientApi.groups["server.command"].endpoints
@@ -326,7 +331,12 @@ export function fromPromise(plugin: Plugin) {
                           sessionID: error.sessionID,
                           message: `Session not found: ${error.sessionID}`,
                         })
-                      : error,
+                      : isMissingAgent(error)
+                        ? new AgentNotFoundError({
+                            agentID: error.agent,
+                            message: `Agent not found: ${error.agent}`,
+                          })
+                        : error,
                   ),
                 )
                 if (compiled.noContent) return undefined
