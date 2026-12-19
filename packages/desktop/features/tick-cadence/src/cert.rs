@@ -100,6 +100,42 @@ impl PreambleCache {
             None => None,
         }
     }
+
+    /// True when the cached wrapped wakers are already installed for `(launch_ver, browser_ver)`,
+    /// letting steady polls skip cloning the atomic wake-sequence `Arc`s.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub const fn wakers_current(self, launch_ver: u64, browser_ver: u64) -> bool {
+        self.inbox_wake_wrap.0 != 0
+            && self.inbox_wake_wrap.1 == launch_ver
+            && self.browser_wake_wrap.0 != 0
+            && self.browser_wake_wrap.1 == browser_ver
+    }
+
+    /// True when the cached inbox waker wrapper is already installed for `launch_ver`.
+    #[cfg(target_arch = "wasm32")]
+    #[inline]
+    pub const fn wakers_current(self, launch_ver: u64, _browser_ver: u64) -> bool {
+        self.inbox_wake_wrap.0 != 0 && self.inbox_wake_wrap.1 == launch_ver
+    }
+
+    /// Runs `host.sync_preamble` without re-checking or cloning wrapped wakers.
+    /// Call only when [`Self::wakers_current`] returned `true`.
+    #[inline]
+    pub fn sync_without_wakers(
+        &mut self,
+        host: &mut dyn TickCadenceHost,
+        now: f64,
+        tx: &Tx,
+    ) -> bool {
+        host.sync_preamble(
+            now,
+            tx,
+            &mut self.scale,
+            &mut self.history,
+            &mut self.last_clock_sec,
+        )
+    }
 }
 
 /// Wraps `orig` in a [`Waker`] that bumps `seq` (`Ordering::Release`) before invoking `orig`,

@@ -81,7 +81,8 @@ use crate::shell::tick_cadence::{
     DockFaceSnap, FastExitState, PollCadenceDecision, PollMode, PreambleCache,
     QUIET_DYNAMIC_CLEAR_MASK, WakeEffect, apply_wake, capture_bg_ui_stamp,
     ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble, step_bg_server_cadence,
-    system_skip_flags, try_certify_fast_exit, try_fast_exit, want_wake,
+    sync_preamble, system_skip_flags, try_certify_fast_exit, try_fast_exit, wakers_current,
+    want_wake,
 };
 
 thread_local! {
@@ -633,9 +634,9 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         b.begin_poll(crate::shell::perf::spans::POLL_INGEST_OTHER);
     }
     let second_ticked = {
-        let tf = ensure_tick_frame(s);
-        let (mut pre, pseq, bseq) = (tf.preamble.get(), Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq));
-        let ticked = run_preamble(&mut pre, s, now, tx, &pseq, &bseq);
+        let mut pre = ensure_tick_frame(s).preamble.get();
+        let ticked = if wakers_current(pre, s) { sync_preamble(&mut pre, s, now, tx) }
+        else { let tf = s.kernel.slots.untracked(&TICK_FRAME); let (p, b) = (Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq)); run_preamble(&mut pre, s, now, tx, &p, &b) };
         s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
         ticked
     };

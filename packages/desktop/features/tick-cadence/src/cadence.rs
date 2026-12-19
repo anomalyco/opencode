@@ -29,7 +29,7 @@ pub const QUIET_BG_SRV_INTERVAL_SECS: f64 = 0.10;
 /// Trailing single-shot flush delay (seconds) armed when a same-clock follow-up defers work.
 pub const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
 /// Maximum interval (seconds) covered by `tick::poll`'s pre-`SpanBatch` fast exit on certified quiet ticks.
-pub const FAST_EXIT_INTERVAL_SECS: f64 = 0.016;
+pub const FAST_EXIT_INTERVAL_SECS: f64 = QUIET_FULL_INTERVAL_SECS;
 /// Maximum interval (seconds) between live `perf::poll` shared-feed / OS-sample passes (`4 Hz`).
 #[cfg(feature = "perf-monitor")]
 pub const PERF_POLL_CADENCE_SECS: f64 = 0.25;
@@ -257,6 +257,12 @@ impl CadenceCells {
     #[inline]
     pub fn certified_quiet_due_and_key(&self) -> Option<(f64, cert::CadenceCertKey, u64)> {
         self.cert.get().certified_quiet_due_and_key()
+    }
+
+    /// Clears any cached clean-frame cadence certificate without reading the full cell.
+    #[inline]
+    pub fn invalidate_cert(&self) {
+        self.cert.set(CadenceCertState::Uncertified);
     }
 
     /// Advances `PollCadence::Active::last_poll_at` to `now` on a pre-`SpanBatch` fast-exit hit so
