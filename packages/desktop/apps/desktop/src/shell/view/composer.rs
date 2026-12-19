@@ -61,6 +61,73 @@ fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
     }
 }
 
+pub(super) fn composer_submit_flags(s: &App) -> (bool, bool) {
+    let text = rune::Tracked::untracked(&s.composer).text.as_str();
+    (text.is_empty(), text.trim().is_empty())
+}
+
+pub(super) fn multiline_fade_cell(s: &App, session: bool) -> Option<&std::cell::Cell<bool>> {
+    let slot = s.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)?;
+    Some(if session { &slot.last_multiline_fade } else { &slot.last_draft_multiline_fade })
+}
+
+pub(super) fn composer_body_submit_flags(s: &App, session: bool, outer: bool) -> Option<(bool, bool)> {
+    let fade = !outer && multiline_fade_cell(s, session).is_some_and(std::cell::Cell::get);
+    (outer || fade).then(|| composer_submit_flags(s))
+}
+
+pub(super) fn note_submit_rendered(s: &App) {
+    let Some(slot) = s.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION) else { return };
+    let flags = Some(composer_submit_flags(s));
+    match rune::Tracked::untracked(&s.route) {
+        Route::Session { .. } => slot.last_submit_flags.set(flags),
+        Route::Draft(_) => slot.last_draft_submit_flags.set(flags),
+        _ => {}
+    }
+}
+
+pub(super) fn record_session_chrome_stamp(s: &App, stamp: Option<u64>) {
+    let Some(slot) = s.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION) else { return };
+    slot.last_chrome_stamp.set(stamp);
+    if stamp.is_none() {
+        slot.last_submit_flags.set(None);
+        slot.last_multiline_fade.set(false);
+    }
+}
+
+fn resolve_retained_change(
+    s: &App,
+    slot: &dock::ComposerEditorRegion,
+) -> Option<(rune::RegionToken, Option<rune::RegionToken>, Option<rune::RegionToken>)> {
+    let stamp = Some(dock::composer_chrome_stamp_hash(s));
+    let next = composer_submit_flags(s);
+    let shell = s.kernel.slots.untracked(&crate::add_menu::ADD_MENU).shell();
+    let (editor, submit, prev, outer, fade, sidebar) = match rune::Tracked::untracked(&s.route) {
+        Route::Session { id, .. } if slot.last_chrome_stamp.get() == stamp => (
+            &slot.region, &slot.submit_region, slot.last_submit_flags.get()?,
+            shell || s.busy(id) || queue_editing_for_session(s, id), slot.last_multiline_fade.get(), None,
+        ),
+        Route::Draft(_) if !super::draft::egg_live(s) && slot.last_draft_chrome_stamp.get() == stamp => {
+            let sidebar = (sidebar_shows_draft_title(s)
+                && slot.last_draft_title_hash.get() != Some(dock::draft_title_hash(s)))
+                .then_some(&slot.sidebar_draft_region);
+            (
+                &slot.draft_region, &slot.draft_submit_region, slot.last_draft_submit_flags.get()?,
+                shell, slot.last_draft_multiline_fade.get(), sidebar,
+            )
+        }
+        _ => return None,
+    };
+    let submit_tok = if prev != next {
+        if outer || (prev.0 != next.0 && fade) { return None; }
+        Some(submit.mount_token()?)
+    } else {
+        None
+    };
+    let sidebar_tok = match sidebar { Some(r) => Some(r.mount_token()?), None => None };
+    Some((editor.mount_token()?, submit_tok, sidebar_tok))
+}
+
 /// Inserts an inline `@<label>` mention for a pasted image attachment immediately after any
 /// active selection instead of replacing it, so pasting an image (via keyboard or context menu)
 /// preserves selected composer text.
@@ -578,46 +645,41 @@ impl ComposerHost for App {
         crate::quote::typed(self, tx);
         self.suggest_input(tx);
         if !self.composer_docked_actions()
+            && !self.settings_open()
             && composer_on_change_guards(self) == before
             && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
-            && let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)
+            && let Some((editor, submit, sidebar)) = self
+                .kernel
+                .slots
+                .try_untracked(&dock::COMPOSER_EDITOR_REGION)
+                .and_then(|slot| resolve_retained_change(self, slot))
         {
-            let (token, sidebar_token) = match rune::Tracked::untracked(&self.route) {
-                Route::Session { .. }
-                    if slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self)) =>
-                {
-                    (slot.region.mount_token(), None)
-                }
-                Route::Draft(_)
-                    if !self.settings_open()
-                        && !super::draft::egg_live(self)
-                        && slot.last_draft_chrome_stamp.get()
-                            == Some(dock::composer_chrome_stamp_hash(self)) =>
-                {
-                    if sidebar_shows_draft_title(self)
-                        && slot.last_draft_title_hash.get() != Some(dock::draft_title_hash(self))
-                    {
-                        match (slot.draft_region.mount_token(), slot.sidebar_draft_region.mount_token()) {
-                            (Some(draft), Some(sidebar)) => (Some(draft), Some(sidebar)),
-                            _ => (None, None),
-                        }
-                    } else {
-                        (slot.draft_region.mount_token(), None)
-                    }
-                }
-                _ => (None, None),
-            };
-            if let Some(token) = token {
-                tx.retained_only(token);
-                if let Some(sidebar) = sidebar_token {
-                    tx.invalidate_region(sidebar);
-                }
-                self.arm_composer_draft_persist(tx);
-                if crate::plugin_host::services::composer_state::has_composer_text_observers(self) {
-                    tx.request_poll();
-                }
+            tx.retained_only(editor);
+            if let Some(tok) = submit { tx.invalidate_region(tok); }
+            if let Some(tok) = sidebar { tx.invalidate_region(tok); }
+            self.arm_composer_draft_persist(tx);
+            if crate::plugin_host::services::composer_state::has_composer_text_observers(self) {
+                tx.request_poll();
             }
         }
+    }
+    fn composer_on_selection(&mut self, tx: &mut Tx) {
+        if self.composer_docked_actions()
+            || self.settings_open()
+            || self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
+        {
+            return;
+        }
+        let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION) else { return };
+        let stamp = Some(dock::composer_chrome_stamp_hash(self));
+        let token = match rune::Tracked::untracked(&self.route) {
+            Route::Session { .. } if slot.last_chrome_stamp.get() == stamp => slot.region.mount_token(),
+            Route::Draft(_) if !super::draft::egg_live(self) && slot.last_draft_chrome_stamp.get() == stamp => {
+                slot.draft_region.mount_token()
+            }
+            _ => None,
+        };
+        if let Some(token) = token { tx.retained_only(token); }
     }
     fn composer_set_hovered(&mut self, hovered: bool) {
         if self.composer_ext.pickers.composer_hovered != hovered {
