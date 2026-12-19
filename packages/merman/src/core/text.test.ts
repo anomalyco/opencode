@@ -6,6 +6,18 @@ describe("diagram text helpers", () => {
     expect(splitDiagramLines("one<br/> two <br>three")).toEqual(["one", "two", "three"])
   })
 
+  test("splits escaped newlines and raw newlines like <br> line breaks", () => {
+    expect(splitDiagramLines("Service A\\nLine 2<BR />Line 3")).toEqual(["Service A", "Line 2", "Line 3"])
+    expect(splitDiagramLines("one\r\ntwo\nthree")).toEqual(["one", "two", "three"])
+  })
+
+  test("keeps emphasis runs across escaped newline breaks", () => {
+    expect(parseDiagramTextLines("<b>Service A</b>\\n<strong>Line 2</strong>")).toEqual([
+      { text: "Service A", runs: [{ text: "Service A", italic: false, bold: true }] },
+      { text: "Line 2", runs: [{ text: "Line 2", italic: false, bold: true }] },
+    ])
+  })
+
   test("extracts Mermaid italic markup from visible text", () => {
     expect(parseDiagramTextLines("plain <i>italic</i><br/><em>again</em>")).toEqual([
       {
