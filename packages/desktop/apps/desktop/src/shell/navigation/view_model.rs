@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
+use opencode_kit::servers::ServerKey;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use super::nav_key_in;
@@ -39,12 +40,24 @@ struct SessionEntry {
 enum SpecEntries {
     Drafts(Vec<DraftRow>),
     Sessions(Vec<SessionEntry>),
+    DraftsAndSessions { drafts: Vec<DraftRow>, sessions: Vec<SessionEntry> },
 }
 
 impl SpecEntries {
     fn is_empty(&self) -> bool {
-        match self { Self::Drafts(v) => v.is_empty(), Self::Sessions(v) => v.is_empty() }
+        match self {
+            Self::Drafts(v) => v.is_empty(),
+            Self::Sessions(v) => v.is_empty(),
+            Self::DraftsAndSessions { drafts, sessions } => drafts.is_empty() && sessions.is_empty(),
+        }
     }
+}
+
+struct ProjectDraftBucket {
+    server: ServerKey,
+    project_id: String,
+    name: String,
+    drafts: Vec<DraftRow>,
 }
 
 struct Spec {
@@ -293,7 +306,37 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let pinned_entries = flatten.flatten_roots(pinned_roots);
     let hidden_entries = build_entries(hidden_list, &cmp_recent);
 
-    let draft_rows = build_draft_rows(&input.drafts);
+    let group_by = settings.group_by.effective(input.servers.len());
+    let mut draft_rows = build_draft_rows(&input.drafts);
+    let mut draft_buckets: FxHashMap<String, ProjectDraftBucket> = FxHashMap::default();
+    let top_draft_rows = if group_by == GroupBy::Project {
+        let mut top = Vec::new();
+        for row in draft_rows.drain(..) {
+            let project = row
+                .draft
+                .project_id
+                .as_deref()
+                .and_then(|pid| input.projects.iter().find(|p| p.server == row.draft.server && &*p.id == pid));
+            if let (Some(pid), Some(project)) = (row.draft.project_id.as_deref(), project) {
+                let id = format!("project:{}\0{}", row.draft.server.as_str(), pid);
+                draft_buckets
+                    .entry(id)
+                    .or_insert_with(|| ProjectDraftBucket {
+                        server: row.draft.server.clone(),
+                        project_id: pid.to_owned(),
+                        name: project.name.to_string(),
+                        drafts: Vec::new(),
+                    })
+                    .drafts
+                    .push(row);
+            } else {
+                top.push(row);
+            }
+        }
+        top
+    } else {
+        std::mem::take(&mut draft_rows)
+    };
 
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
     let mut shelf_list: Vec<usize> = Vec::new();
@@ -307,7 +350,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let shelf_entries = build_entries(shelf_list, &cmp_started);
 
     let mut specs = vec![
-        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
+        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(top_draft_rows) },
         Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
     ];
 
@@ -330,7 +373,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
     }
 
-    match settings.group_by.effective(input.servers.len()) {
+    match group_by {
         GroupBy::None => specs.push(Spec::sessions(
             "main",
             SectionKind::Main,
@@ -365,10 +408,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         GroupBy::Project => {
             struct ProjectBucket {
                 rank: usize,
-                server: Option<opencode_kit::servers::ServerKey>,
+                server: Option<ServerKey>,
                 project_id: Option<String>,
                 name: String,
                 list: Vec<usize>,
+                drafts: Vec<DraftRow>,
                 shelf: Option<RunningLink>,
             }
             // Buckets borrow `(server, project)`: the section id, server key, owned project id and
@@ -387,9 +431,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
                                 .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
+                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), drafts: Vec::new(), shelf: None }
                         }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), drafts: Vec::new(), shelf: None },
                     });
                 if on_shelf {
                     bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
@@ -407,6 +451,24 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                     (id, bucket)
                 })
                 .collect();
+            for (id, bucket) in draft_buckets {
+                if let Some((_, existing)) = ordered.iter_mut().find(|(bucket_id, _)| *bucket_id == id) {
+                    existing.drafts = bucket.drafts;
+                } else {
+                    ordered.push((
+                        id,
+                        ProjectBucket {
+                            rank: 0,
+                            server: Some(bucket.server),
+                            project_id: Some(bucket.project_id),
+                            name: bucket.name,
+                            list: Vec::new(),
+                            drafts: bucket.drafts,
+                            shelf: None,
+                        },
+                    ));
+                }
+            }
             // Where they were dragged to (`group_drag`), then by name, no project last: a group
             // keeps its place as its sessions update. Manual's groups share the order, and its
             // no-project group is `GROUP` alone.
@@ -427,7 +489,13 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             });
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+                let sessions = build_entries(b.list, &cmp_recent);
+                let entries = match (b.drafts.is_empty(), sessions.is_empty()) {
+                    (true, _) => SpecEntries::Sessions(sessions),
+                    (false, true) => SpecEntries::Drafts(b.drafts),
+                    (false, false) => SpecEntries::DraftsAndSessions { drafts: b.drafts, sessions },
+                };
+                specs.push(Spec { id, kind: SectionKind::Group, heading: Some(heading), entries });
             }
         }
         GroupBy::Server => {
