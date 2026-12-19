@@ -200,7 +200,8 @@ impl App {
     }
 
     pub(crate) fn draft_location_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        opencode_feature_workspace_tools::new_worktree::draft_location_key(self, ev, tx)
+        !crate::keys::is_bare_escape(ev, tx)
+            && opencode_feature_workspace_tools::new_worktree::draft_location_key(self, ev, tx)
     }
 
     pub(crate) fn note_existing_worktree(&mut self, project: &str, dir: String) {

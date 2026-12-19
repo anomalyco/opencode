@@ -3,7 +3,7 @@
 use opencode_code_view::KeyMatch;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::popup::Menu;
 use rune::{DragItem, El, KeyEvent, PopupAnchor, Tx};
 use rune_kit::diff::FileStatus;
@@ -18,11 +18,11 @@ pub struct FilesKeyMatch;
 
 impl KeyMatch for FilesKeyMatch {
     fn is_find(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::Find.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::Find.matches_tx(ev, tx)
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::CopySelection.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::CopySelection.matches_tx(ev, tx)
     }
 }
 

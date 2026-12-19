@@ -324,7 +324,10 @@ impl App {
             }
             return true;
         }
-        if crate::keymap::Bind::Attach.matches_tx(ev, tx) && self.has_composer() {
+        if !crate::keys::is_bare_escape(ev, tx)
+            && crate::keymap::Bind::Attach.matches_tx(ev, tx)
+            && self.has_composer()
+        {
             if !self.kernel.slots.get(&ADD_MENU).shell() {
                 self.pick_attachment(tx);
             }

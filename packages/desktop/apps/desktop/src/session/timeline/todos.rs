@@ -179,7 +179,7 @@ impl Feature<App> for TimelineExtrasFeature {
             EscapeLayer::<App>::new(
                 "escape.permission",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| session_view::dock::permission::rendered_id(s).is_some(),
+                crate::escape::permission_waiting,
                 |s, ev, tx| {
                     if !crate::keys::is_bare_escape(ev, tx) {
                         return;

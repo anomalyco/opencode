@@ -16,7 +16,7 @@ pub mod overrides;
 pub mod sequence;
 pub mod view;
 
-pub use base::{KeybindRef, caps, label, sentence, types_plain_text_in_field};
+pub use base::{KeybindRef, caps, is_bare_escape, label, sentence, types_plain_text_in_field};
 pub use rune::Chord;
 pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 pub use view::{LABEL, chips, keycaps};
