@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   comparablePathKey,
+  containsDirectory,
   encodeFilePath,
   getDirectory,
   getFilename,
@@ -8,6 +9,7 @@ import {
   isMachinePath,
   machineFileURL,
   parseMachinePath,
+  sameDirectory,
   truncateMiddle,
 } from "./path.js"
 import machinePaths from "../test/fixtures/machine-paths.json" with { type: "json" }
@@ -106,6 +108,26 @@ describe("comparablePathKey", () => {
     expect(comparablePathKey("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo")
     expect(comparablePathKey("/Users/Example/Repo/")).toBe("/Users/Example/Repo")
     expect(comparablePathKey("/")).toBe("/")
+  })
+})
+
+describe("containsDirectory", () => {
+  test("returns false when either path is empty", () => {
+    expect(containsDirectory("", "/etc/passwd")).toBe(false)
+    expect(containsDirectory("", "\\\\server\\share\\file")).toBe(false)
+    expect(containsDirectory("/repo", "")).toBe(false)
+    expect(containsDirectory("", "")).toBe(false)
+    expect(sameDirectory("", "")).toBe(false)
+  })
+
+  test("matches equal and nested directories across POSIX, Windows, and UNC paths", () => {
+    expect(containsDirectory("/", "/etc/passwd")).toBe(true)
+    expect(containsDirectory("/repo", "/repo")).toBe(true)
+    expect(containsDirectory("/repo", "/repo/sub")).toBe(true)
+    expect(containsDirectory("/repo", "/repo2")).toBe(false)
+    expect(containsDirectory("C:\\Repo\\", "c:/repo/sub")).toBe(true)
+    expect(containsDirectory("\\\\Server\\Share", "//server/share/dir")).toBe(true)
+    expect(sameDirectory("C:\\Repo\\", "c:/repo")).toBe(true)
   })
 })
 

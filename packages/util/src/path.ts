@@ -66,6 +66,7 @@ export function comparablePathKey(path: string) {
 export function containsDirectory(parent: string, child: string) {
   const root = comparablePathKey(parent)
   const target = comparablePathKey(child)
+  if (!root || !target) return false
   return target === root || target.startsWith(root.endsWith("/") ? root : `${root}/`)
 }
 
