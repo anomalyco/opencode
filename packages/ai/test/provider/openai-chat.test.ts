@@ -1288,6 +1288,29 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("merges adjacent user messages for Mistral-family models", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({ ...model, id: "devstral-small-2" }),
+          messages: [
+            Message.user("Before."),
+            Message.assistant([{ type: "reasoning", text: "hidden" }]),
+            Message.user("Retry."),
+            Message.assistant("Done."),
+            Message.user("Next."),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: "Before.\n\nRetry." },
+        { role: "assistant", content: "Done." },
+        { role: "user", content: "Next." },
+      ])
+    }),
+  )
+
   it.effect("preserves normal assistant messages with reasoning alongside text or tool calls", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
