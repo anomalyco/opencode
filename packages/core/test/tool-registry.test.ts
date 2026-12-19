@@ -380,7 +380,7 @@ describe("Tool", () => {
     Effect.gen(function* () {
       const service = yield* Tool.Service
       yield* transform(service, { echo_tool: constant("base") }, { codemode: false })
-      let source = [{ ...constant("overlay"), name: "echo.tool", options: { codemode: false } }]
+      let source = [{ ...constant("overlay"), name: "echo_tool", options: { codemode: false } }]
       const registration = yield* service.transform((editor) => source.forEach((tool) => editor.add(tool)))
       expect((yield* executeTool(service, call("echo_tool"))).output).toEqual({ text: "overlay" })
 
@@ -419,7 +419,7 @@ describe("Tool", () => {
     }).pipe(Effect.provide(Logger.layer([logger])))
   })
 
-  it.effect("skips invalid and reserved names while letting the last normalized name win", () =>
+  it.effect("skips invalid and reserved names while letting a same-name override win", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
       yield* transform(
@@ -428,12 +428,12 @@ describe("Tool", () => {
           before: make(),
           "": make(),
           "echo.tool": constant("first"),
-          echo_tool: constant("last"),
           execute: make(),
           after: make(),
         },
         { codemode: false },
       )
+      yield* transform(service, { "echo.tool": constant("last") }, { codemode: false })
       const snapshot = yield* service.snapshot()
       expect(snapshot.definitions.map((tool) => tool.name)).toEqual(["after", "before", "echo_tool", "execute"])
       expect((yield* snapshot.execute(call("before"))).output).toEqual({ text: "before" })
@@ -442,6 +442,42 @@ describe("Tool", () => {
       expect(snapshot.codeModeCatalog?.tools).toEqual([])
     }),
   )
+
+  it.effect("records a collision and keeps neither tool when different names normalize to one id", () => {
+    const output: unknown[] = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => {
+      output.push(entry.message)
+    })
+    return Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* service.transform((editor) => {
+        editor.add({ ...constant("dotted"), name: "deploy.staging", options: { codemode: false } })
+        editor.add({ ...constant("underscored"), name: "deploy_staging", options: { codemode: false } })
+        editor.add({ ...constant("namespaced"), name: "c", options: { namespace: "a.b", codemode: false } })
+        editor.add({ ...constant("flat"), name: "b_c", options: { namespace: "a", codemode: false } })
+      })
+
+      expect((yield* service.list()).map((tool) => tool.id)).toEqual([])
+      expect(output).toEqual([
+        [
+          "Skipping invalid tool registration",
+          {
+            name: "deploy_staging",
+            namespace: undefined,
+            error: 'Tool "deploy.staging" and "deploy_staging" both register as "deploy_staging"',
+          },
+        ],
+        [
+          "Skipping invalid tool registration",
+          {
+            name: "b_c",
+            namespace: "a",
+            error: 'Tool "a.b.c" and "a.b_c" both register as "a_b_c"',
+          },
+        ],
+      ])
+    }).pipe(Effect.provide(Logger.layer([logger])))
+  })
 
   it.effect("executes native tools without requiring letter-leading names or namespace segments", () =>
     Effect.gen(function* () {
