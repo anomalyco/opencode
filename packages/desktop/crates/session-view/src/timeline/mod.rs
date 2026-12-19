@@ -39,7 +39,7 @@ pub use parts::*;
 pub use pose::{NEAR_TOP_PT, pose_layer_id};
 pub use projection::{
     Projection, TurnMeta, is_climbing as projection_climbing, poll as projection_poll, rows,
-    wanted as projection_wanted,
+    wanted_for as projection_wanted_for,
 };
 pub(crate) use row_height::{
     held_width, hold_layout_rects, keep_layout_rect, math_version_tracked, note_math_changed,
@@ -55,7 +55,6 @@ pub(crate) use turn_of::{forget_turn_of, rest_turn_of, turn_of_cache_bytes};
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> = std::cell::RefCell::new(lru::SessionLru::new());
 }
 
 /// Updates visible-row recall state and requests a commit on sticky-clamp flips or when a
@@ -82,13 +81,8 @@ fn handle_visible_rows<S: TimelineHost>(
 /// Used to gate `at_end` in `timeline_fx_stamp` so scrolling 1 px off/onto bottom on a settled,
 /// already-projected transcript invalidates zero `fade_inputs` bits.
 pub fn is_fully_projected<S: TimelineHost>(s: &S, session: &str) -> bool {
-    if projection::is_climbing() {
-        return false;
-    }
-    if s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true) {
-        return true;
-    }
-    chrome::is_fully_projected_cached(s.transcript_source_id(), session)
+    projection::cached_fully_projected(s.transcript_source_id(), session)
+        .unwrap_or_else(|| s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true))
 }
 
 /// Logical input ranges visited by reply discovery, not Markdown parser bytes.
@@ -389,9 +383,6 @@ fn timeline_inner<S: TimelineHost>(
     let (word_fade, growth_spec) =
         chrome::stream_growth_spec(s.knobs(), s.software_decorative_reduced());
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
-    if let Some(t) = t {
-        chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
-    }
     let eager = EAGER_ROWS.get();
     let assistive = s.assistive();
     // Keep keep-mounted disabled on `wasm32`, where `assistive_technology()` is always true.

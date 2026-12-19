@@ -149,6 +149,8 @@ pub(super) struct Session {
     fork_at: Option<usize>,
     pub(super) rows: Rc<Projection>,
     heights_generation: u64,
+    /// Global [`WANTED`] stamp when this session was last built or completed.
+    wanted_gen: u64,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
     pub(super) fill: Fill,
 }
@@ -203,6 +205,17 @@ thread_local! {
 #[inline]
 fn sync_climbing_count(m: &SessionLru<OwnedSessionKey, Session, KEPT>) {
     CLIMBING_COUNT.set(m.iter().filter(|(_, s)| s.needs_fill()).count());
+}
+
+#[inline]
+fn bump_wanted() -> u64 { let n = WANTED.get().wrapping_add(1); WANTED.set(n); n }
+
+#[inline]
+fn insert_session(m: &mut SessionLru<OwnedSessionKey, Session, KEPT>, key: OwnedSessionKey, session: Session) {
+    let expected = CLIMBING_COUNT.get() + usize::from(session.needs_fill());
+    m.insert_or_evict(key, session);
+    sync_climbing_count(m);
+    if CLIMBING_COUNT.get() < expected { bump_wanted(); }
 }
 
 fn lookup_cached(source_id: u64, session: &str, global: &GlobalRef<'_>, version: u64, tail: &TailRef<'_>, fork_at: Option<usize>) -> Option<Rc<Projection>> {
@@ -330,18 +343,18 @@ fn rebuild_projection_miss_cold(
 ) -> Rc<Projection> {
     let source_id = host.source_id;
     let kept = take_session(source_id, &t.session);
-    let session = match kept {
+    let was_climbing = kept.as_ref().is_some_and(Session::needs_fill);
+    let wanted_gen = kept.as_ref().map_or_else(|| WANTED.get(), |k| k.wanted_gen);
+    let mut session = match kept {
         Some(k) if k.global.matches(&global) => update(host, t, inp, k, version, tail, change_since)
             .unwrap_or_else(|g| first(host, t, inp, g, version, tail.into_owned(), false)),
         Some(_) => first(host, t, inp, global.into_owned(), version, tail.into_owned(), false),
         None => first(host, t, inp, global.into_owned(), version, tail.into_owned(), partial),
     };
+    session.wanted_gen = if was_climbing && !session.needs_fill() { bump_wanted() } else { wanted_gen };
     let rows = session.rows.clone();
     super::lru::ensure_rest_hook();
-    SESSIONS.with_borrow_mut(|m| {
-        m.insert_or_evict(OwnedSessionKey(source_id, t.session.clone()), session);
-        sync_climbing_count(m);
-    });
+    SESSIONS.with_borrow_mut(|m| insert_session(m, OwnedSessionKey(source_id, t.session.clone()), session));
     rows
 }
 
@@ -364,7 +377,7 @@ fn first(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, global: Globa
     let top = messages.get(top).map(|m| m.id().to_owned());
     let mut newest_shapes = Vec::new();
     refresh_shapes(t, inp, start..inp.shown(), 0, &mut newest_shapes);
-    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, fork_at: inp.fork_at(), rows: Rc::default(), heights_generation: next_heights_generation(), fill: Fill::Idle })
+    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, fork_at: inp.fork_at(), rows: Rc::default(), heights_generation: next_heights_generation(), wanted_gen: 0, fill: Fill::Idle })
 }
 
 /// The transcript or the newest span's inputs changed: the spans above whose messages didn't
@@ -704,16 +717,20 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
 
 pub(super) fn rest_trim_for(keep_sessions: Option<&[&str]>) -> Option<Vec<(u64, String)>> {
     SESSIONS.with(|c| c.try_borrow_mut().ok().map(|mut m| {
+        let prev = CLIMBING_COUNT.get();
         match keep_sessions { Some([]) => m.trim_to(0), Some(ids) => m.retain_and_shrink(|k, _| ids.contains(&k.1.as_str())), None => m.trim_to(REST_KEPT) }
         sync_climbing_count(&m);
+        if CLIMBING_COUNT.get() < prev { bump_wanted(); }
         m.keys().map(|k| (k.0, k.1.clone())).collect()
     }))
 }
 pub(super) fn forget_sessions(ids: &[String]) {
     SESSIONS.with(|c| {
         if let Ok(mut m) = c.try_borrow_mut() {
+            let prev = CLIMBING_COUNT.get();
             m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
             sync_climbing_count(&m);
+            if CLIMBING_COUNT.get() < prev { bump_wanted(); }
         }
     });
 }
@@ -721,13 +738,25 @@ pub(super) fn cache_bytes(seen_rc: &mut std::collections::HashSet<usize>) -> usi
     SESSIONS.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes().saturating_add(m.iter().fold(0, |a, (k, s)| a.saturating_add(k.1.capacity()).saturating_add(super::tls::session_bytes(s, seen_rc))))))
 }
 
-/// Where the timeline's region learns a partial projection was filled in: an input of the
-/// region that moves when it is.
-pub fn wanted() -> u64 { WANTED.get() }
+/// Where a timeline's region learns its own partial projection was filled in: an input of the
+/// region that moves when this session lands (without invalidating other cached sessions).
+#[inline]
+pub fn wanted_for(source_id: u64, session: Option<&str>) -> u64 {
+    let Some(id) = session else { return 0 };
+    let lookup = (source_id, id);
+    SESSIONS.with_borrow(|m| m.get(&lookup as &dyn SessionKey).map_or_else(|| WANTED.get(), |k| k.wanted_gen))
+}
 
 /// True while any cached session has partial older spans left to climb (`CLIMBING_COUNT > 0`).
 #[inline]
 pub fn is_climbing() -> bool { CLIMBING_COUNT.get() > 0 }
+
+/// Returns `Some(!needs_fill)` when `session` is cached, or `None` when absent.
+#[inline]
+pub(super) fn cached_fully_projected(source_id: u64, session: &str) -> Option<bool> {
+    let lookup = (source_id, session);
+    SESSIONS.with_borrow(|m| m.get(&lookup as &dyn SessionKey).map(|k| !k.needs_fill()))
+}
 
 fn is_climbing_at(source_id: u64, session: &str, version: Option<u64>) -> bool {
     let lookup = (source_id, session);
@@ -736,11 +765,9 @@ fn is_climbing_at(source_id: u64, session: &str, version: Option<u64>) -> bool {
 
 #[inline(never)]
 fn finish_poll(host: &ProjectHost<'_>, t: &Transcript, inp: &Inputs<'_>, k: Session, id: &str) -> bool {
-    let (k, landed) = fill(host, t, inp, k);
-    SESSIONS.with_borrow_mut(|m| {
-        m.insert_or_evict(OwnedSessionKey(host.source_id, id.to_owned()), k);
-        sync_climbing_count(m);
-    });
+    let (mut k, landed) = fill(host, t, inp, k);
+    if landed { k.wanted_gen = bump_wanted(); }
+    SESSIONS.with_borrow_mut(|m| insert_session(m, OwnedSessionKey(host.source_id, id.to_owned()), k));
     landed
 }
 
@@ -762,12 +789,10 @@ fn poll_ops(s: &dyn ops::ProjectionOps, tx: &mut rune::Tx) -> bool {
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.
     tx.wake_after(std::time::Duration::ZERO);
-    if !filled { return false; }
-    WANTED.set(WANTED.get() + 1);
-    true
+    filled
 }
 
 /// Has the open session's partial projection project the rest, and asks for the next frame,
-/// whose build of the timeline shows it ([`wanted`]).
+/// whose build of the timeline shows it ([`wanted_for`]).
 #[inline]
 pub fn poll<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool { CLIMBING_COUNT.get() != 0 && poll_ops(s, tx) }
