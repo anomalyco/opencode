@@ -10,7 +10,7 @@
 //! syntax and `metadata` without mutating global state and return [`RawEnvelope::DeferredUser`].
 //! The calling thread merges slots in input order: [`decode_str_slice`] returns `None` if any
 //! element fails (before hydrating any user) so `parse_wire_page` falls back to `PageVisitor` for
-//! exact document-relative diagnostics, while [`BatchPool::decode_batch`] stops at the first error
+//! exact document-relative diagnostics, while [`BatchPool::finish_batch`] stops at the first error
 //! in input order so duplicate-ID last-writer-wins ordering and error precedence are preserved.
 
 use super::envelope::{ParsedEnvelope, parse_envelope_str};
@@ -22,9 +22,16 @@ pub(super) const PARALLEL_MIN_BYTES: usize = 256 * 1024;
 /// allocations (including preallocated and worker-local vectors) stay bounded to a fixed small
 /// count even on dense tiny-element arrays (e.g. `[null, ...]`).
 pub(super) const MAX_PARALLEL_PAGE_ITEMS: usize = 4_096;
-pub(super) const PARALLEL_BATCH_BYTES: usize = 8 * 1024 * 1024;
+/// Per-buffer flush threshold (`3.75 MiB`), leaving `256 KiB` of headroom below
+/// `MAX_RETAINED_BATCH` (`4 MiB`) so typical messages (`<= 256 KiB`) do not push a retained buffer
+/// past `4 MiB` and trigger power-of-two doubling. Because [`BatchPool`] double-buffers one
+/// in-flight batch against the caller's next batch, normal retained capacity stays `<= 8 MiB`
+/// across both buffers (a single oversized element may transiently exceed the threshold).
+pub(super) const PARALLEL_BATCH_BYTES: usize = 4 * 1024 * 1024 - 256 * 1024;
 pub(super) const PARALLEL_BATCH_ITEMS: usize = 128;
-pub(super) const MAX_RETAINED_BATCH: usize = 16 * 1024 * 1024;
+pub(super) const MAX_RETAINED_BATCH: usize = 4 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_RETAINED_SCRATCH: usize = 128 * 1024;
 
 #[inline]
 pub(super) fn parse_envelope_bytes(
@@ -44,7 +51,7 @@ impl BatchPool {
         Self { _private: () }
     }
 
-    pub(super) fn decode_batch(
+    pub(super) fn submit_batch(
         &mut self,
         buf: &mut Vec<u8>,
         ranges: &mut Vec<(usize, usize)>,
@@ -53,6 +60,18 @@ impl BatchPool {
         let res = decode_bytes_seq(buf, ranges, &mut emit);
         reset_batch(buf, ranges);
         res
+    }
+
+    pub(super) fn flush_batch(
+        &mut self,
+        buf: &mut Vec<u8>,
+        ranges: &mut Vec<(usize, usize)>,
+        emit: impl FnMut(Option<ParsedEnvelope>),
+    ) -> Result<(), serde_json::Error> {
+        if ranges.is_empty() {
+            return Ok(());
+        }
+        self.submit_batch(buf, ranges, emit)
     }
 }
 
@@ -73,7 +92,7 @@ fn decode_bytes_seq(
 fn reset_batch(buf: &mut Vec<u8>, ranges: &mut Vec<(usize, usize)>) {
     buf.clear();
     if buf.capacity() > MAX_RETAINED_BATCH {
-        buf.shrink_to(PARALLEL_BATCH_BYTES);
+        buf.shrink_to(MAX_RETAINED_BATCH);
     }
     ranges.clear();
 }
@@ -88,7 +107,7 @@ mod native {
     use super::super::envelope::{
         ParsedEnvelope, RawEnvelope, parse_envelope_parallel, parse_envelope_str,
     };
-    use super::{PARALLEL_MIN_BYTES, decode_bytes_seq, parse_envelope_bytes, reset_batch};
+    use super::{MAX_RETAINED_SCRATCH, PARALLEL_MIN_BYTES, decode_bytes_seq, parse_envelope_bytes, reset_batch};
 
     /// Caps total decoding threads (calling thread + spawned workers) for a single call, and
     /// bounds concurrent spawned workers across all in-flight fixture and live-page decodes to
@@ -293,10 +312,15 @@ mod native {
         collected: Mutex<Vec<(usize, SlotResult)>>,
     }
 
-    fn drain_batch_job(job: &BatchJob) {
+    fn trim_scratch(buf: &mut Vec<u8>) {
+        buf.clear();
+        if buf.capacity() > MAX_RETAINED_SCRATCH {
+            buf.shrink_to(MAX_RETAINED_SCRATCH);
+        }
+    }
+
+    fn drain_batch_job(job: &BatchJob, scratch: &mut Vec<u8>, header_buf: &mut Vec<u8>) {
         let mut local = Vec::new();
-        let mut scratch = Vec::new();
-        let mut header_buf = Vec::new();
         loop {
             let pos = job.next.fetch_add(1, Ordering::Relaxed);
             let Some(&idx) = job.order.get(pos) else {
@@ -305,13 +329,13 @@ mod native {
             let (start, end) = job.ranges[idx];
             let slice = &job.buf[start..end];
             let res = super::super::fast_env::try_parse_assistant_envelope(
-                slice,
-                &mut scratch,
-                &mut header_buf,
+                slice, scratch, header_buf,
             )
             .unwrap_or_else(|| crate::json::parse_utf8_with(slice, parse_envelope_parallel));
             local.push((idx, res));
         }
+        trim_scratch(scratch);
+        trim_scratch(header_buf);
         if !local.is_empty() {
             job.collected.lock().unwrap_or_else(PoisonError::into_inner).extend(local);
         }
@@ -347,6 +371,8 @@ mod native {
     }
 
     fn worker_loop(shared: Arc<PoolShared>, mut seen: u64) {
+        let mut scratch = Vec::new();
+        let mut header_buf = Vec::new();
         loop {
             let job = {
                 let mut st = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -361,7 +387,7 @@ mod native {
             };
             let _guard = WorkerJobGuard(&shared);
             if let Some(job) = job {
-                drain_batch_job(&job);
+                drain_batch_job(&job, &mut scratch, &mut header_buf);
                 // Drop `job` before `_guard` decrements `active` so `Arc::try_unwrap` succeeds.
                 drop(job);
             }
@@ -375,6 +401,11 @@ mod native {
         handles: Vec<JoinHandle<()>>,
         permits: WorkerPermits,
         order: Vec<usize>,
+        spare_buf: Vec<u8>,
+        spare_ranges: Vec<(usize, usize)>,
+        scratch: Vec<u8>,
+        header_buf: Vec<u8>,
+        in_flight: Option<(Arc<BatchJob>, usize)>,
         target_workers: usize,
         spawn_failed: bool,
     }
@@ -396,6 +427,11 @@ mod native {
                 handles: Vec::new(),
                 permits: WorkerPermits(0),
                 order: Vec::new(),
+                spare_buf: Vec::new(),
+                spare_ranges: Vec::new(),
+                scratch: Vec::new(),
+                header_buf: Vec::new(),
+                in_flight: None,
                 target_workers: thread_budget(MAX_THREADS).saturating_sub(1),
                 spawn_failed: false,
             }
@@ -429,12 +465,79 @@ mod native {
             self.permits.absorb(batch_permits);
         }
 
-        pub(crate) fn decode_batch(
+        /// Waits for any previously submitted in-flight batch (helping drain remaining items on
+        /// the calling thread), reclaims its buffers into `spare_*`, and emits its results in
+        /// strict input order, stopping at the first error.
+        pub(crate) fn finish_batch(
+            &mut self,
+            mut emit: impl FnMut(Option<ParsedEnvelope>),
+        ) -> Result<(), serde_json::Error> {
+            let Some((job, count)) = self.in_flight.take() else {
+                return Ok(());
+            };
+            drain_batch_job(&job, &mut self.scratch, &mut self.header_buf);
+            drop(job);
+
+            let finished = {
+                let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+                while st.active > 0 {
+                    st = self.shared.done.wait(st).unwrap_or_else(PoisonError::into_inner);
+                }
+                st.job.take()
+            };
+
+            let collected = match finished.and_then(|arc| Arc::try_unwrap(arc).ok()) {
+                Some(inner) => {
+                    self.spare_buf = inner.buf;
+                    self.spare_ranges = inner.ranges;
+                    self.order = inner.order;
+                    inner.collected.into_inner().unwrap_or_else(PoisonError::into_inner)
+                }
+                None => panic!("wire decode batch handle still held after worker join"),
+            };
+
+            let ordered = scatter_results(count, collected);
+            let mut outcome = Ok(());
+            for (idx, slot) in ordered.into_iter().enumerate() {
+                let Some(res) = slot else {
+                    panic!("wire decode worker panicked");
+                };
+                match res {
+                    Ok(RawEnvelope::Ready(opt)) => emit(opt),
+                    Ok(RawEnvelope::DeferredUser) => {
+                        let (start, end) = self.spare_ranges[idx];
+                        match parse_envelope_bytes(&self.spare_buf[start..end]) {
+                            Ok(opt) => emit(opt),
+                            Err(err) => {
+                                outcome = Err(err);
+                                break;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        outcome = Err(err);
+                        break;
+                    }
+                }
+            }
+            reset_batch(&mut self.spare_buf, &mut self.spare_ranges);
+            outcome
+        }
+
+        /// Finishes and emits any prior in-flight batch, then dispatches `(buf, ranges)` to the
+        /// worker pool asynchronously (swapping cleared `spare_*` back into `(buf, ranges)` so the
+        /// caller can immediately read and split the next batch in parallel). Falls back to inline
+        /// sequential decoding when the batch is small or no workers are available.
+        pub(crate) fn submit_batch(
             &mut self,
             buf: &mut Vec<u8>,
             ranges: &mut Vec<(usize, usize)>,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
+            if let Err(err) = self.finish_batch(&mut emit) {
+                reset_batch(buf, ranges);
+                return Err(err);
+            }
             if ranges.len() < 2 || buf.len() < PARALLEL_MIN_BYTES || self.target_workers == 0 {
                 let res = decode_bytes_seq(buf, ranges, &mut emit);
                 reset_batch(buf, ranges);
@@ -453,9 +556,11 @@ mod native {
 
             let count = ranges.len();
             build_lpt_order(ranges, &mut self.order);
+            let job_buf = std::mem::replace(buf, std::mem::take(&mut self.spare_buf));
+            let job_ranges = std::mem::replace(ranges, std::mem::take(&mut self.spare_ranges));
             let job = Arc::new(BatchJob {
-                buf: std::mem::take(buf),
-                ranges: std::mem::take(ranges),
+                buf: job_buf,
+                ranges: job_ranges,
                 order: std::mem::take(&mut self.order),
                 next: AtomicUsize::new(0),
                 collected: Mutex::new(Vec::with_capacity(count)),
@@ -468,59 +573,42 @@ mod native {
                 st.epoch += 1;
                 self.shared.wake.notify_all();
             }
+            self.in_flight = Some((job, count));
+            Ok(())
+        }
 
-            drain_batch_job(&job);
-            drop(job);
-
-            let finished = {
-                let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-                while st.active > 0 {
-                    st = self.shared.done.wait(st).unwrap_or_else(PoisonError::into_inner);
-                }
-                st.job.take()
-            };
-
-            let collected = match finished.and_then(|arc| Arc::try_unwrap(arc).ok()) {
-                Some(inner) => {
-                    *buf = inner.buf;
-                    *ranges = inner.ranges;
-                    self.order = inner.order;
-                    inner.collected.into_inner().unwrap_or_else(PoisonError::into_inner)
-                }
-                None => panic!("wire decode batch handle still held after worker join"),
-            };
-
-            let ordered = scatter_results(count, collected);
-            let mut outcome = Ok(());
-            for (idx, slot) in ordered.into_iter().enumerate() {
-                let Some(res) = slot else {
-                    panic!("wire decode worker panicked");
-                };
-                match res {
-                    Ok(RawEnvelope::Ready(opt)) => emit(opt),
-                    Ok(RawEnvelope::DeferredUser) => {
-                        let (start, end) = ranges[idx];
-                        match parse_envelope_bytes(&buf[start..end]) {
-                            Ok(opt) => emit(opt),
-                            Err(err) => {
-                                outcome = Err(err);
-                                break;
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        outcome = Err(err);
-                        break;
-                    }
-                }
+        /// Finishes any prior in-flight batch and synchronously decodes any trailing `(buf, ranges)`
+        /// items, returning the warmed `spare_*` buffer back into `buf` when `buf` is empty so
+        /// single-batch sessions keep reusing one buffer without allocating a second.
+        pub(crate) fn flush_batch(
+            &mut self,
+            buf: &mut Vec<u8>,
+            ranges: &mut Vec<(usize, usize)>,
+            mut emit: impl FnMut(Option<ParsedEnvelope>),
+        ) -> Result<(), serde_json::Error> {
+            if let Err(err) = self.finish_batch(&mut emit) {
+                reset_batch(buf, ranges);
+                return Err(err);
             }
-            reset_batch(buf, ranges);
+            let outcome = if ranges.is_empty() {
+                Ok(())
+            } else {
+                self.submit_batch(buf, ranges, &mut emit)?;
+                self.finish_batch(&mut emit)
+            };
+            if buf.capacity() == 0 && self.spare_buf.capacity() > 0 {
+                std::mem::swap(buf, &mut self.spare_buf);
+                std::mem::swap(ranges, &mut self.spare_ranges);
+            }
             outcome
         }
     }
 
     impl Drop for BatchPool {
         fn drop(&mut self) {
+            if let Some((job, count)) = self.in_flight.take() {
+                job.next.fetch_max(count, Ordering::Relaxed);
+            }
             if self.handles.is_empty() {
                 return;
             }

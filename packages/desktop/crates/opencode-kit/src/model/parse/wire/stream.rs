@@ -7,8 +7,11 @@
 //! reusable `scratch` `Vec<u8>` only when straddling a buffer boundary. Message-array elements are
 //! scanned via SIMD `memchr(b'"')` and copied into a reusable batch buffer that flushes into
 //! [`super::parallel::BatchPool`] after appending a complete element once the batch reaches
-//! `8 MiB` or `128` elements (so a single oversized element may transiently exceed `8 MiB`;
-//! retained capacity is trimmed back to `8 MiB` whenever it grows past `16 MiB`). On `wasm32`,
+//! `3.75 MiB` (`4 MiB - 256 KiB`) or `128` elements. Because [`super::parallel::BatchPool`]
+//! double-buffers one in-flight batch against the caller's next batch, a single oversized element
+//! may transiently exceed `3.75 MiB`, and each buffer's retained capacity is trimmed back to
+//! `4 MiB` whenever it grows past `4 MiB` (keeping `256 KiB` of headroom above the flush
+//! threshold and `<= 8 MiB` retained across both buffers). On `wasm32`,
 //! each element flushes immediately so no extra batch is queued. Completed buffered envelopes are
 //! always flushed before returning a later delimiter, EOF, or I/O error so earlier decode errors
 //! and user-message side effects keep sequential precedence.
@@ -168,7 +171,7 @@ fn read_session_messages<R: BufRead>(
                     || batch_buf.len() >= PARALLEL_BATCH_BYTES
                     || ranges.len() >= PARALLEL_BATCH_ITEMS
                 {
-                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                    submit_pending_messages(pool, batch_buf, ranges, &mut items)?;
                 }
             }
             None => {
@@ -179,7 +182,18 @@ fn read_session_messages<R: BufRead>(
     }
 }
 
-fn flush_pending_messages(
+fn push_decoded(
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+    env: Option<super::envelope::ParsedEnvelope>,
+) {
+    if let Some(env) = env
+        && let Some(m) = env.message
+    {
+        items.push((env.sort_created, env.sort_id, m));
+    }
+}
+
+fn submit_pending_messages(
     pool: &mut BatchPool,
     batch_buf: &mut Vec<u8>,
     ranges: &mut Vec<(usize, usize)>,
@@ -188,13 +202,16 @@ fn flush_pending_messages(
     if ranges.is_empty() {
         return Ok(());
     }
-    pool.decode_batch(batch_buf, ranges, |env| {
-        if let Some(env) = env
-            && let Some(m) = env.message
-        {
-            items.push((env.sort_created, env.sort_id, m));
-        }
-    })
+    pool.submit_batch(batch_buf, ranges, |env| push_decoded(items, env))
+}
+
+fn flush_pending_messages(
+    pool: &mut BatchPool,
+    batch_buf: &mut Vec<u8>,
+    ranges: &mut Vec<(usize, usize)>,
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+) -> Result<(), serde_json::Error> {
+    pool.flush_batch(batch_buf, ranges, |env| push_decoded(items, env))
 }
 
 fn append_raw_value<R: BufRead>(
