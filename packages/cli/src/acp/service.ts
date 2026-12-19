@@ -167,7 +167,7 @@ export function make(input: {
       const created = yield* input.client.session
         .create({ location: { directory: AbsolutePath.make(params.cwd) }, ...ACPDirectories.grant(directories) })
         .pipe(Effect.catch(ACPClient.classify))
-      const attachment = yield* input.sessions.attach(created, params.cwd, mcpServers)
+      const attachment = yield* input.sessions.attach(created, params.cwd, mcpServers, "new")
       unprompted.add(attachment.attached.id)
       return { sessionId: attachment.attached.id, configOptions: attachment.configOptions }
     }),
