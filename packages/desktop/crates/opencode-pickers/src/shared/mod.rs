@@ -7,7 +7,7 @@ mod accumulate;
 mod views;
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use opencode_kit::model::{Model, ModelPromotion, ModelRef, ModelSpeed};
@@ -28,9 +28,9 @@ pub(super) trait Shrinkable {
 
 #[derive(Clone, Default)]
 pub(super) struct ParsedProviders {
-    pub(super) providers: HashMap<String, String>,
+    pub(super) providers: FxHashMap<String, String>,
     pub(super) provider_order: Box<[String]>,
-    pub(super) provider_integrations: HashMap<String, String>,
+    pub(super) provider_integrations: FxHashMap<String, String>,
 }
 
 impl Shrinkable for ParsedProviders {
@@ -335,7 +335,7 @@ impl Shrinkable for ParsedModels {
 #[derive(Clone, Default)]
 pub(super) struct ParsedAgents {
     pub(super) agents: Box<[String]>,
-    pub(super) agent_models: HashMap<String, ModelRef>,
+    pub(super) agent_models: FxHashMap<String, ModelRef>,
 }
 
 impl Shrinkable for ParsedAgents {
@@ -377,7 +377,7 @@ fn model_heap_bytes(m: &Model, seen_ptrs: &mut HashSet<usize>) -> usize {
         .saturating_add(variants_bytes)
 }
 
-fn str_map_bytes(map: &HashMap<String, String>) -> usize {
+fn str_map_bytes(map: &FxHashMap<String, String>) -> usize {
     map.iter().fold(
         map.capacity().saturating_mul(std::mem::size_of::<(String, String)>()),
         |a, (k, v)| a.saturating_add(k.capacity()).saturating_add(v.capacity()),

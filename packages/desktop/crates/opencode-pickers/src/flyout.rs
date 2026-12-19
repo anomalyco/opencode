@@ -9,11 +9,12 @@ use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::UI;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, Color, El, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::hover::ModelHover;
-use super::{Kind, PickerHost};
+use super::{Kind, PickerHost, Pickers};
 
 /// `FLYOUT_WIDTH_PX` floor; expands up to `MAX_W` so longer localized labels fit cleanly.
 const W: f32 = 160.0;
@@ -52,11 +53,8 @@ pub fn anchor<S: PickerHost>(s: &S, key: &str) -> Option<El> {
     Some(el().key("effort-anchor").pin(Some(0.0), Some(-MENU.inset), Some(0.0), None).h(0.0).transition(Transition::none()))
 }
 
-/// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
-/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#picker-search`
-/// so VoiceOver and UI Automation announce flyout navigation while focus remains in the search box.
-pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
-    let pk = s.pickers();
+#[inline(never)]
+fn active_option_key_in(pk: &Pickers) -> Option<String> {
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
     let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
@@ -64,6 +62,14 @@ pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
         0 => "effort-default".to_owned(),
         i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
     })
+}
+
+/// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
+/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#picker-search`
+/// so VoiceOver and UI Automation announce flyout navigation while focus remains in the search box.
+#[inline]
+pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
+    active_option_key_in(s.pickers())
 }
 
 /// The flyout, when one is open.
@@ -179,7 +185,7 @@ fn item<S: PickerHost>(
     if let Some(c) = checked {
         r = r.checked(c);
     }
-    row().key(format!("{id}-inset")).w_full().px(MENU.inset).child(r)
+    with_prefixed_key(id, "-inset", |k| row().key(k)).w_full().px(MENU.inset).child(r)
 }
 
 /// Full-width single-device-pixel hairline with 4 pt breathing room above and below so an

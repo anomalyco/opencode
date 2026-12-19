@@ -1,10 +1,10 @@
 //! Zero-copy `Arc`-backed view wrappers over the parsed picker catalog slices.
 
-use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
 use opencode_kit::model::{Model, ModelPromotion, ModelRef, ModelSpeed};
+use rustc_hash::FxHashMap;
 
 use super::{
     META_HAS_INPUT_COST, META_HAS_LIMIT, META_PAID, ParsedAgents, ParsedModels, ParsedProviders,
@@ -159,9 +159,9 @@ impl Default for SharedProviders {
 }
 
 impl Deref for SharedProviders {
-    type Target = HashMap<String, String>;
+    type Target = FxHashMap<String, String>;
     #[inline]
-    fn deref(&self) -> &HashMap<String, String> { &self.0.providers }
+    fn deref(&self) -> &FxHashMap<String, String> { &self.0.providers }
 }
 
 /// Shared read-only view of connected provider ids in server order.
@@ -187,9 +187,9 @@ impl Default for SharedProviderIntegrations {
 }
 
 impl Deref for SharedProviderIntegrations {
-    type Target = HashMap<String, String>;
+    type Target = FxHashMap<String, String>;
     #[inline]
-    fn deref(&self) -> &HashMap<String, String> { &self.0.provider_integrations }
+    fn deref(&self) -> &FxHashMap<String, String> { &self.0.provider_integrations }
 }
 
 /// Shared read-only view of selectable primary agent ids.
@@ -215,7 +215,7 @@ impl Default for SharedAgentModels {
 }
 
 impl Deref for SharedAgentModels {
-    type Target = HashMap<String, ModelRef>;
+    type Target = FxHashMap<String, ModelRef>;
     #[inline]
-    fn deref(&self) -> &HashMap<String, ModelRef> { &self.0.agent_models }
+    fn deref(&self) -> &FxHashMap<String, ModelRef> { &self.0.agent_models }
 }

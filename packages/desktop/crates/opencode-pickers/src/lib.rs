@@ -46,7 +46,7 @@ pub use opencode_kit::model::{AttachmentInput, Model};
 use opencode_kit::model::ModelRef;
 use opencode_ui::popover::Highlight;
 use rune::{TextEdit, Tracked};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 pub use choices::{Choice, CommitTarget, DRAFT, SelectedEvent, SelectedKind, Selection, Selections};
@@ -212,7 +212,7 @@ pub struct PickersState {
     /// chip without lighting on prompt keyboard focus, `editor.css:87`).
     pub composer_hovered: bool,
     /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
-    pub collapsed_providers: HashSet<String>,
+    pub collapsed_providers: FxHashSet<String>,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
     pub(crate) items_cache: items_cache::ModelItemsCache,
 }
@@ -390,9 +390,9 @@ impl Pickers {
 
     pub(crate) fn install_uncached_providers(
         &mut self,
-        names: HashMap<String, String>,
+        names: FxHashMap<String, String>,
         order: Box<[String]>,
-        integrations: HashMap<String, String>,
+        integrations: FxHashMap<String, String>,
     ) {
         let empty = names.is_empty();
         let cat = &mut *self.catalog;
@@ -736,7 +736,7 @@ pub(crate) fn intern_group<S: BuildHasher>(
     shared
 }
 
-fn intern_model_groups(models: &mut [Model], names: &HashMap<String, String>) {
+fn intern_model_groups(models: &mut [Model], names: &FxHashMap<String, String>) {
     let mut cache: FxHashMap<String, opencode_kit::model::ModelGroupName> =
         FxHashMap::with_capacity_and_hasher(names.len().max(8), Default::default());
     for m in models {

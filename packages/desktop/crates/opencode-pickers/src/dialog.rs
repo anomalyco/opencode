@@ -14,6 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::{effort_label, is_default_effort};
+use opencode_search::case_fold::lower_query;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
@@ -319,12 +320,16 @@ fn search_match(name: &str, query: &str) -> Option<std::ops::Range<usize>> {
         }
         return hay.windows(needle.len()).position(|w| w.eq_ignore_ascii_case(needle)).map(|at| at..at + needle.len());
     }
-    let needle = query.to_lowercase();
-    let hay = name.to_lowercase();
-    if needle.is_empty() || hay.len() != name.len() {
+    let needle = lower_query(query);
+    if needle.is_empty() {
         return None;
     }
-    hay.find(&needle).map(|at| at..at + needle.len())
+    let hay = name.to_lowercase();
+    if hay.len() != name.len() {
+        return None;
+    }
+    let needle: &str = &needle;
+    hay.find(needle).map(|at| at..at + needle.len())
 }
 
 /// A `ghost-muted` button at the search's end (`select-dialog.tsx:1010-1034`): it closes the
