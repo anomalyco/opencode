@@ -5,6 +5,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 import {
+  childCreated,
   delivered,
   fileDiff,
   ephemeralEvent,
@@ -98,6 +99,67 @@ describe("acp permissions over the wire", () => {
     ])
   })
 
+  test.each([false, true])(
+    "tells nested MCP approvals apart under the parent execute call (child=%s)",
+    async (child) => {
+      const mcp = { server: "probe", tool: "echo.with.dot" }
+      const calls = [
+        { id: "perm_inner_one", input: { value: "first" } },
+        { id: "perm_inner_two", input: { value: "second" } },
+      ]
+      await using acp = await startSession({
+        onPrompt: ({ sessionID, id }) => {
+          const sourceSessionID = child ? "ses_child" : sessionID
+          return turn(
+            sessionID,
+            id,
+            ...(child ? [childCreated(sourceSessionID, sessionID, "Explore")] : []),
+            toolStarted(sourceSessionID, "outer_execute", "execute"),
+            toolCalled(sourceSessionID, "outer_execute", { code: "return await Promise.all(calls);" }),
+            ...calls.map((call) =>
+              permissionAsked(sourceSessionID, call.id, {
+                action: "probe_echo_with_dot",
+                metadata: { input: call.input, mcp },
+                source: { type: "tool", messageID: "msg_tools", id: "outer_execute" },
+              }),
+            ),
+          )
+        },
+        permission: (request) =>
+          JSON.stringify(request.toolCall._meta).includes(calls[0].id)
+            ? allowOnce()
+            : { outcome: { outcome: "selected", optionId: "reject" } },
+      })
+
+      expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+      for (const [index, call] of calls.entries()) {
+        expect(acp.permissions[index]?.toolCall).toMatchObject({
+          toolCallId: child ? "ses_child:outer_execute" : "outer_execute",
+          name: "execute",
+          title: child ? "Explore" : "execute",
+          rawInput: { code: "return await Promise.all(calls);" },
+          content: [
+            {
+              type: "content",
+              content: { type: "text", text: `probe_echo_with_dot\n${JSON.stringify(call.input, null, 2)}` },
+            },
+          ],
+          _meta: {
+            "opencode/codemode-permission": {
+              requestID: call.id,
+              action: "probe_echo_with_dot",
+              input: call.input,
+              mcp,
+            },
+          },
+        })
+      }
+      expect(decisions(acp)).toEqual([
+        [calls[0].id, "once"],
+        [calls[1].id, "reject"],
+      ])
+    },
+  )
   test("omits Always allow when a permission request has no save patterns", async () => {
     await using acp = await startSession({
       onPrompt: ({ sessionID, id }) =>

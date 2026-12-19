@@ -4,6 +4,7 @@ import { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
 import type { Session } from "@opencode/schema/session"
 import { Patch } from "@opencode/util/patch"
+import { isRecord } from "@opencode/util/record"
 import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
 import { ACPChild } from "./child"
@@ -47,6 +48,13 @@ const decodeFiles = Schema.decodeUnknownOption(Schema.Array(FileDiff.Info))
 export const ask = Effect.fnUntraced(function* (input: Input) {
   const toolName = input.tool?.name ?? input.event.data.action
   const toolInput = input.tool?.input ?? input.event.data.metadata ?? {}
+  const metadata = input.event.data.metadata ?? {}
+  const nested =
+    input.tool && canonicalName(input.tool.name) === "execute"
+      ? isRecord(metadata.mcp) && isRecord(metadata.input)
+        ? metadata.input
+        : metadata
+      : undefined
   const previews = yield* permissionPreviews(toolName, toolInput, input.event.data.metadata, input.cwd).pipe(
     Effect.orElseSucceed((): Preview[] => []),
   )
@@ -64,8 +72,38 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
       name: input.tool?.name,
       rawInput: input.tool ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
-      ...(previews.length > 0 ? { content: previews } : {}),
-      ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
+      ...(previews.length > 0
+        ? { content: previews }
+        : nested
+          ? {
+              content: [
+                {
+                  type: "content" as const,
+                  content: {
+                    type: "text" as const,
+                    text: `${input.event.data.action}\n${JSON.stringify(nested, null, 2)}`,
+                  },
+                },
+              ],
+            }
+          : {}),
+      ...(input.child || nested
+        ? {
+            _meta: {
+              ...(input.child ? ACPChild.meta(input.child) : {}),
+              ...(nested
+                ? {
+                    "opencode/codemode-permission": {
+                      requestID: input.event.data.id,
+                      action: input.event.data.action,
+                      input: nested,
+                      ...(metadata.mcp === undefined ? {} : { mcp: metadata.mcp }),
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
     },
     options: input.event.data.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
   })
