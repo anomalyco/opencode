@@ -193,7 +193,7 @@ export const Plugin = {
         editor.namespace({
           name: "machine",
           description:
-            "The other computers this server can work on. See which machines exist and which are connected, to pick one or to run the same thing on several. Use a machine by naming it in a path, such as `gpu:~/project`, for the file tools or as the shell tool's workdir. Copy or move a file between two machines, or between a machine and this server (an unprefixed path, or `local:...`), or map a port on one to a port on another. Two machines connect to each other directly for a transfer; a transfer with this server streams through the server.",
+            "The other computers this server can work on. See which machines exist and which are connected, to pick one or to run the same thing on several. Use a machine by naming it in a path, such as `gpu:~/project`, for the file tools or as the shell tool's workdir. If the workdir names a machine, commands run in that machine's shell, or `sh` when none is named; keep commands POSIX-compatible unless the shell is known. Copy or move a file between two machines, or between a machine and this server (an unprefixed path, or `local:...`), or map a port on one to a port on another. Two machines connect to each other directly for a transfer; a transfer with this server streams through the server.",
         })
         editor.add({
           name: "list",
