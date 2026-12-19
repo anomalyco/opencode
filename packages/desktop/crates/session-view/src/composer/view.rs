@@ -422,11 +422,12 @@ pub fn request_dock<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
 }
 
 fn prompt_multiline(edit: &TextEdit, scope: &str, min_editor_h: f32) -> bool {
-    edit.text.contains('\n')
-        || (scope.is_empty()
-            && !edit.text.is_empty()
-            && rune::memo::layout_with("prompt", move |r| r[3] > min_editor_h + 0.5)
-                .unwrap_or(false))
+    if edit.text.contains('\n') {
+        return true;
+    }
+    let tall = scope.is_empty()
+        && rune::memo::layout_with("prompt", move |r| r[3] > min_editor_h + 0.5).unwrap_or(false);
+    !edit.text.is_empty() && tall
 }
 
 struct PromptPadPrep<'a> {
