@@ -651,6 +651,41 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("normalizes Mistral-family tool call IDs without collapsing them", () =>
+    Effect.gen(function* () {
+      const mistral = languageModel({
+        id: "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+        provider: "custom",
+        api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+      })
+      const ids = [
+        "call_2264b64f270293af8482b58b9c215020_0",
+        "call_2264b64f270293af8482b58b9c215020_1",
+        "call_2264b64f270293af8482b58b9c215020_2",
+      ]
+      const request = ai.request({
+        model: mistral,
+        messages: [
+          Message.assistant(ids.map((id) => ToolCallPart.make({ id, name: "lookup", input: { id } }))),
+          ...ids.map((id) => Message.tool({ id, name: "lookup", result: "Sunny" })),
+        ],
+      })
+      const first = yield* compileRequest(request)
+      const second = yield* compileRequest(request)
+      type Messages = typeof first.body.messages
+      const calls = (messages: Messages) =>
+        messages.flatMap((message) => (message.role === "assistant" ? (message.tool_calls ?? []) : []))
+      const results = (messages: Messages) =>
+        messages.flatMap((message) => (message.role === "tool" ? [message.tool_call_id] : []))
+      const expected = ["rw1loyjve", "gv1lyy5kd", "5u1l4zchg"]
+
+      expect(calls(first.body.messages).map((call) => call.id)).toEqual(expected)
+      expect(results(first.body.messages)).toEqual(expected)
+      expect(calls(second.body.messages).map((call) => call.id)).toEqual(expected)
+      expect(results(second.body.messages)).toEqual(expected)
+    }),
+  )
+
   it.effect("replays Gemini thought signatures as tool call extra content", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(

@@ -23,9 +23,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, MistralIdNormalizer, apply_openai_request_ttl, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -592,17 +592,10 @@ fn lower_messages(
     let is_openai_id = request.model.provider() == "openai"
         || request.model.provider() == "azure"
         || model_lower.starts_with("openai/");
-    let normalize_id = |id: &str| -> String {
-        if is_mistral {
-            let mut cleaned: String = id
-                .chars()
-                .filter(char::is_ascii_alphanumeric)
-                .take(9)
-                .collect();
-            while cleaned.len() < 9 {
-                cleaned.push('0');
-            }
-            return cleaned;
+    let mut mistral_ids = is_mistral.then(|| MistralIdNormalizer::from_messages(&request.messages));
+    let mut normalize_id = |id: &str| -> String {
+        if let Some(normalizer) = mistral_ids.as_mut() {
+            return normalizer.normalize(id);
         }
         if is_claude {
             return id
@@ -864,7 +857,7 @@ fn lower_messages(
                                 call,
                                 metadata_key,
                                 custom_tools.get(&call.name),
-                                &normalize_id,
+                                &mut normalize_id,
                             ));
                         }
                         _ => {
@@ -977,7 +970,7 @@ fn lower_messages(
                     pending_tool_calls.remove(&part.id);
                     lower_tool_result(
                         part,
-                        &normalize_id,
+                        &mut normalize_id,
                         cache_budget.as_deref_mut(),
                         &mut out,
                         &mut pending_attachments,
@@ -1007,7 +1000,7 @@ fn lower_tool_call(
     call: &ToolCallPart,
     metadata_key: &str,
     custom: Option<&CustomToolSpec>,
-    normalize_id: &dyn Fn(&str) -> String,
+    normalize_id: &mut dyn FnMut(&str) -> String,
 ) -> Value {
     let id = normalize_id(&call.id);
     if let Some(spec) = custom {
@@ -1063,7 +1056,7 @@ fn tool_message_value(tool_call_id: String, text: String, cache_ctrl: Option<Val
 
 fn lower_tool_result(
     part: &ToolResultPart,
-    normalize_id: &dyn Fn(&str) -> String,
+    normalize_id: &mut dyn FnMut(&str) -> String,
     cache_budget: Option<&mut CacheControlBudget>,
     out: &mut Vec<Value>,
     attachments: &mut Vec<Value>,
@@ -2887,6 +2880,62 @@ mod tests {
             .try_model("gpt-4.1-mini")
             .unwrap();
         ParserState::from_request(&Request::prompt(model, "hi"))
+    }
+
+    #[test]
+    fn normalizes_mistral_family_tool_call_ids_without_collapsing_them() {
+        let model = Provider::builder("custom")
+            .base_url("https://api.custom.test/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("mistralai/NemoChonk-Nano-95B-A7B-Preview")
+            .unwrap();
+        let ids = [
+            "call_2264b64f270293af8482b58b9c215020_0",
+            "call_2264b64f270293af8482b58b9c215020_1",
+            "call_2264b64f270293af8482b58b9c215020_2",
+        ];
+        let request =
+            Request::messages(
+                model,
+                vec![
+                    Message::assistant_parts(ids.iter().map(|id| {
+                        AssistantContentPart::ToolCall(ToolCallPart::new(
+                            *id,
+                            "lookup",
+                            json!({"id": id}),
+                        ))
+                    })),
+                    Message::tool_results(ids.iter().map(|id| {
+                        ToolResultPart::new(*id, "lookup", ToolResultValue::text("Sunny"))
+                    })),
+                ],
+            );
+        let expected = ["rw1loyjve", "gv1lyy5kd", "5u1l4zchg"];
+
+        for _ in 0..2 {
+            let body = encode_request_with_hooks(&request, &LoweringHooks::default()).unwrap();
+            let messages = body.get("messages").and_then(Value::as_array).unwrap();
+            let calls: Vec<&str> = messages
+                .iter()
+                .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                .flat_map(|m| {
+                    m.get("tool_calls")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                })
+                .filter_map(|c| c.get("id").and_then(Value::as_str))
+                .collect();
+            let results: Vec<&str> = messages
+                .iter()
+                .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+                .filter_map(|m| m.get("tool_call_id").and_then(Value::as_str))
+                .collect();
+
+            assert_eq!(calls, expected);
+            assert_eq!(results, expected);
+        }
     }
 
     #[test]
