@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { withPackedArchive } from "./pack.js"
+import root from "../../../package.json"
 
 const run = async (command: ReadonlyArray<string>, cwd: string) => {
   const process = Bun.spawn(command, { cwd, env: globalThis.process.env, stdout: "inherit", stderr: "inherit" })
@@ -75,7 +76,7 @@ if (JSON.stringify(namespace) !== JSON.stringify(["hasCassetteSync", "layer", "l
           moduleResolution: "NodeNext",
           strict: true,
           noEmit: true,
-          // Required by effect@4.0.0-beta.83: its declarations currently contain unresolved internal symbols.
+          // Effect's declarations can contain unresolved internal symbols.
           skipLibCheck: true,
           lib: ["ES2022", "DOM", "ESNext.Disposable"],
         },
@@ -93,8 +94,8 @@ if (JSON.stringify(namespace) !== JSON.stringify(["hasCassetteSync", "layer", "l
         "--package-lock=false",
         archive,
         "typescript@5.8.2",
-        "effect@4.0.0-beta.83",
-        "@effect/platform-node@4.0.0-beta.83",
+        `effect@${root.workspaces.catalog.effect}`,
+        `@effect/platform-node@${root.workspaces.catalog["@effect/platform-node"]}`,
       ],
       directory,
     )
