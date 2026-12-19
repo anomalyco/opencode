@@ -169,6 +169,13 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
   // Core lists its resolved default agent first, the same one a new session runs.
   const defaultAgent = agents[0]
   if (!defaultAgent) return yield* new ACPError.CatalogNotReadyError({ reason: "agents" })
+  // A model reference pinned on the default agent carries the variant a new session runs.
+  const pinnedVariant =
+    defaultAgent.model &&
+    defaultAgent.model.providerID === defaultModel.providerID &&
+    defaultAgent.model.id === defaultModel.id
+      ? defaultAgent.model.variant
+      : undefined
   const commands = commandResult.data.filter((command) => !builtinCommands.has(command.name))
   const commandNames = new Set(commands.map((command) => command.name))
   return {
@@ -176,7 +183,7 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
     defaultModel: {
       providerID: defaultModel.providerID,
       id: defaultModel.id,
-      variant: defaultModel.variants.find((variant) => variant.id === "default")?.id,
+      variant: pinnedVariant ?? defaultModel.variants.find((variant) => variant.id === "default")?.id,
     },
     modes: agents.map((agent) => ({ id: agent.id, name: agent.name, description: agent.description })),
     defaultModeID: defaultAgent.id,
