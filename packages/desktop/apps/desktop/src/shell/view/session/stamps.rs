@@ -351,7 +351,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                                     if tail.contains("ses_") {
                                                         // Fence-independent scan so a fence/backtick opening before `win` cannot hide a new ID.
                                                         for (_, sid) in opencode_kit::mention::session_tokens(tail) { push_id(ids, overflow, shown, sid); }
-                                                        for (_, sid) in opencode_kit::mention::plain_session_ids(tail) { push_id(ids, overflow, shown, sid); }
+                                                        for (_, sid) in opencode_kit::mention::plain_session_mentions(tail) { push_id(ids, overflow, shown, sid); }
                                                     }
                                                 }
                                             } else {
