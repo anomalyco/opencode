@@ -150,8 +150,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let label = title;
         let has_leading = leading.is_some();
         let running_group = tray || matches!(heading, SectionHeading::Status(StatusBucket::Running));
-        let title_el = section_head::heading(label.clone(), p.faint, (sec.collapsible && !tray).then_some(p.muted), has_leading);
-        let inline_chev = (is_proj && sec.collapsible).then(|| section_head::inline_chevron(p, sec.collapsed));
+        let hover_none = session_view::style::hover_none();
+        let title_el = section_head::heading(label.clone(), section_head::heading_ink(p), (sec.collapsible && !tray).then_some(p.muted), has_leading);
+        let inline_chev = (is_proj && sec.collapsible).then(|| section_head::inline_chevron(p, sec.collapsed, hover_none));
         // Collapsed project groups show their count badge beside the inline chevron, and their
         // rolled-up status in the end slot, matching Manual's headers (`sections::header`).
         // Collapsed, Group by Status's Running keeps its name with only a spinner on the right.

@@ -334,7 +334,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
         } else {
             0.0_f32
-        } + crate::view::sidebar::section_head::H + 8.0;
+        } + crate::view::sidebar::section_head::H + crate::view::sidebar::section_head::LIST_HEADER_GAP;
         // The list's Sessions header holds List options, below the pins, as side tabs' does.
         let mut first_block = true;
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);

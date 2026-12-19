@@ -1,6 +1,6 @@
 //! A side tab in the sections list: pixel-identical to vertical `TabStrip` (`tab_strip/tab.rs`):
-//! 28 pt tall, `px(8) gap(8)`, a 16 pt avatar, `text-[13px] font-medium` in `p.faint` (`p.muted`
-//! when picked, `p.text` when open) running the full pill width at rest, and an out-of-flow 20 pt status/close
+//! 28 pt tall, `px(8) gap(8)`, a 16 pt avatar, `section_head::row_font` (`13 pt / 440`, `400` when
+//! open or picked in dark mode) in `p.muted` (`p.text` when open, picked, or hovered) running the full pill width at rest, and an out-of-flow 20 pt status/close
 //! slot pinned 4 pt from the pill's end so inactive titles lose zero width.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -405,11 +405,12 @@ fn build_pill(
     let draft_in_slot = show_draft && !has_status && !hover_none && !preview_only;
     let has_mark = has_status || draft_in_slot;
     let show_draft = show_draft && !draft_in_slot;
-    let font = super::super::section_head::row_font(p, m.active);
-    let ink = super::super::section_head::row_ink(p, m.active);
+    let highlighted = m.active || m.picked;
+    let font = super::super::section_head::row_font(p, highlighted);
+    let ink = super::super::section_head::row_ink(p, highlighted);
     let make_label = || {
         let t = text(m.face.title.clone()).font(font).color(ink);
-        let t = if !m.active { t.group_color(p.text) } else { t };
+        let t = if !highlighted { t.group_color(p.text) } else { t };
         t.grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto)
     };
     // Actions (Recent's `inline_actions`) show on hover left of the slot's ✕; with none turned on,

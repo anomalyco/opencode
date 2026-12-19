@@ -324,9 +324,17 @@ fn render_session_row(
             // A draft takes the status column when there's no mark, as side tabs' rows do.
             let draft_beside = has_draft && mark.is_some();
             let trail = 16.0 + if draft_beside { 22.0 } else { 0.0 };
-            let end_clear = (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0);
             let always_show_actions = act_count > 0 && (marked || hover_none);
             let hover_actions = act_count > 0 && !always_show_actions;
+            // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
+            // instead of hiding it, since inactive titles share `p.muted`.
+            let keep_status = hover_none && act_count > 0 && mark.is_some();
+            let actions_span = if keep_status { actions_clear(act_count) - STATUS_OVERHANG } else { 0.0 };
+            let end_clear = if keep_status {
+                0.0
+            } else {
+                (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0)
+            };
             let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
             let highlighted = selected || multi_selected;
             // Active rows use text ink; inactive rows stay calm muted ink.
@@ -375,13 +383,14 @@ fn render_session_row(
                         .key("trail")
                         .gap(6.0)
                         .center_y()
-                        .children(draft_beside.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
+                        .children((draft_beside && !keep_status).then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
                         .child(el().key("nav-row-status").size(16.0, 16.0).center().children(match mark {
                             Some(mark) => Some(mark),
                             None if has_draft => Some(crate::view::sidebar::pins::draft_mark(p)),
                             None => None,
                         }));
                     match () {
+                        _ if keep_status => trail.mr(actions_span),
                         _ if always_show_actions => trail.opacity(0.0),
                         _ if hover_actions => trail.group_opacity(1.0, 0.0),
                         _ => trail,

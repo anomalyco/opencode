@@ -11,6 +11,8 @@ pub(crate) const H: f32 = 24.0;
 pub(crate) const RADIUS: f32 = 4.0;
 /// Whitespace separating global nav actions from `Sessions` (wider than `GROUP_GAP`).
 pub(crate) const NAV_GAP: f32 = 20.0;
+/// Space below the `Sessions` header (`list_header`), shared with Recent's virtualization offset.
+pub(crate) const LIST_HEADER_GAP: f32 = 8.0;
 /// Space above every section after the first (matching `opencode_runtime::sections::model::SECTION_GAP`).
 pub(crate) const GROUP_GAP: f32 = 18.0;
 /// Tight gap between a project header and its first session (9:1 proximity against `GROUP_GAP`).
@@ -81,6 +83,28 @@ pub(crate) fn row_ink(p: &Pal, active: bool) -> Color {
     if active { p.text } else { p.muted }
 }
 
+/// Heading ink on `p.bg_deep`: `p.faint` in dark mode (`5.07:1`), darkened toward `p.muted` in
+/// light mode when `p.faint` (`#808080`, `3.78:1`) falls below WCAG AA (`4.5:1`), yielding
+/// `#737373` (`4.54:1`) on the default light theme while staying hue-true on tinted light themes.
+pub(crate) fn heading_ink(p: &Pal) -> Color {
+    if p.dark || p.forced {
+        return p.faint;
+    }
+    let target = (p.bg_deep.luminance() + 0.05) / 4.55 - 0.05;
+    let l_faint = p.faint.luminance();
+    let l_muted = p.muted.luminance();
+    if l_faint <= target || l_muted >= l_faint {
+        return p.faint;
+    }
+    let t = ((l_faint - target) / (l_faint - l_muted)).clamp(0.0, 1.0);
+    Color {
+        r: p.faint.r + (p.muted.r - p.faint.r) * t,
+        g: p.faint.g + (p.muted.g - p.faint.g) * t,
+        b: p.faint.b + (p.muted.b - p.faint.b) * t,
+        a: p.faint.a,
+    }
+}
+
 /// Collapsible section headers stay pill-free (badge lifts, label steps to `p.muted`, chevron fades in).
 pub(crate) fn header_hover() -> Color {
     Color::TRANSPARENT
@@ -92,15 +116,17 @@ pub(crate) fn project_badge_slot(glyph: El) -> El {
     el().key("avatar").size(16.0, 16.0).center().child(glyph).group_opacity(0.75, 1.0)
 }
 
-/// Inline 12 pt disclosure chevron placed right after a project name (visible on hover or while `collapsed`).
-pub(crate) fn inline_chevron(p: &Pal, collapsed: bool) -> El {
+/// Inline 12 pt disclosure chevron placed right after a project name (visible on hover, while
+/// `collapsed`, or at rest on touch devices where `hover_none` is true).
+pub(crate) fn inline_chevron(p: &Pal, collapsed: bool, hover_none: bool) -> El {
     icon(&ic::CHEVRON_DOWN, 12.0)
         .key("inline-chev")
+        .a11y_hidden()
         .color(p.icon_faint)
         .group_color(p.icon_muted)
         .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
         .mirror_in_rtl()
-        .group_opacity(if collapsed { 1.0 } else { 0.0 }, 1.0)
+        .group_opacity(if collapsed || hover_none { 1.0 } else { 0.0 }, 1.0)
 }
 
 /// `t` on one line, fading out over `FADE` where it runs past its box.
@@ -146,11 +172,11 @@ pub(crate) fn list_header(s: &App, p: &Pal) -> El {
         .key("list-header")
         .w_full()
         .h(H)
-        .mb(8.0)
+        .mb(LIST_HEADER_GAP)
         .pl(PAD_START)
         .pr(2.0)
         .center_y()
-        .child(label(opencode_i18n::t!("navigation.view.sessions").to_owned(), p.faint, false))
+        .child(label(opencode_i18n::t!("navigation.view.sessions").to_owned(), heading_ink(p), false))
         .child(el().grow(1.0))
         .child(crate::shell::navigation::customize::button(s, p))
 }
