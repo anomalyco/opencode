@@ -76,7 +76,7 @@ export const ModelsDevPlugin = define({
       loaded.data = latest
       return ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload()))
     }
-    yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
+    yield* bus.subscribe(ModelsDev.Event.Refreshed, { overflow: "slide" }).pipe(
       Stream.runForEach(() => get.pipe(Effect.flatMap(apply))),
       Effect.forkScoped({ startImmediately: true }),
     )

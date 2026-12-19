@@ -47,7 +47,7 @@ export const track = Effect.fnUntraced(function* (
       return reload
     }),
   )
-  yield* bus.subscribe(ModelsDev.Event.Refreshed).pipe(
+  yield* bus.subscribe(ModelsDev.Event.Refreshed, { overflow: "slide" }).pipe(
     Stream.runForEach(() => update),
     Effect.forkScoped({ startImmediately: true }),
   )

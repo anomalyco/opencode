@@ -326,7 +326,9 @@ const layer = Layer.effect(
       }
     })
 
-    yield* bus.subscribe([SessionEvent.Deleted]).pipe(
+    // A dropped delete would leave bells for a session that no longer exists; the handler is a quick DB cleanup,
+    // so hold the publisher briefly instead of sliding.
+    yield* bus.subscribe([SessionEvent.Deleted], { overflow: "backpressure" }).pipe(
       Stream.runForEach((event) =>
         lock
           .withPermit(forgetSession(event.data.sessionID))

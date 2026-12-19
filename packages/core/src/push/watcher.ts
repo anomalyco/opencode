@@ -242,7 +242,9 @@ const layer = Layer.effectDiscard(
       })
     })
 
-    yield* bus.subscribe([Form.Event.Created, Permission.Event.Asked]).pipe(
+    // Notifications are best effort and the handler talks to push services: slide rather than block publishers,
+    // and keep the stream alive instead of ending it on one overflow.
+    yield* bus.subscribe([Form.Event.Created, Permission.Event.Asked], { overflow: "slide" }).pipe(
       Stream.runForEach((event) => {
         const notify =
           event.type === "form.created"
@@ -256,15 +258,18 @@ const layer = Layer.effectDiscard(
     // An answer on any client makes the notification stale, and so does a new prompt or a view for a finished turn.
     // A deleted session has nothing left to open, and an archived one has been dealt with.
     yield* bus
-      .subscribe([
-        Permission.Event.Replied,
-        Form.Event.Replied,
-        Form.Event.Cancelled,
-        SessionEvent.InboxEnqueued,
-        SessionEvent.Viewed,
-        SessionEvent.Deleted,
-        SessionEvent.Archived,
-      ])
+      .subscribe(
+        [
+          Permission.Event.Replied,
+          Form.Event.Replied,
+          Form.Event.Cancelled,
+          SessionEvent.InboxEnqueued,
+          SessionEvent.Viewed,
+          SessionEvent.Deleted,
+          SessionEvent.Archived,
+        ],
+        { overflow: "slide" },
+      )
       .pipe(
         Stream.runForEach((event) => {
           if (event.type === "session.archived") return clearSession(event.data.sessionID, event.created)
@@ -290,12 +295,15 @@ const layer = Layer.effectDiscard(
 
     // A busy period without a model step (a move, a revert, a manual compaction) is not a finished turn.
     yield* bus
-      .subscribe([
-        SessionEvent.Step.Started,
-        SessionEvent.Execution.Succeeded,
-        SessionEvent.Execution.Failed,
-        SessionEvent.Execution.Interrupted,
-      ])
+      .subscribe(
+        [
+          SessionEvent.Step.Started,
+          SessionEvent.Execution.Succeeded,
+          SessionEvent.Execution.Failed,
+          SessionEvent.Execution.Interrupted,
+        ],
+        { overflow: "slide" },
+      )
       .pipe(
         Stream.runForEach((event) => {
           const sessionID = event.data.sessionID
