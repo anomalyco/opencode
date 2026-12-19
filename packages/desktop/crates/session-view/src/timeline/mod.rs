@@ -59,8 +59,8 @@ thread_local! {
 }
 
 /// Updates visible-row recall state and requests a commit on sticky-clamp flips or when a
-/// subagent row enters the viewport while tile timers are active for a running subagent (so a row
-/// already mounted in overscan refreshes immediately and re-arms `run_clock`).
+/// *running* subagent row enters the viewport (even if a completed subagent row was already in
+/// view), refreshing cached drawn state and re-arming any disarmed timer for overscan rows.
 fn handle_visible_rows<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -69,10 +69,13 @@ fn handle_visible_rows<S: TimelineHost>(
     shown: std::ops::Range<usize>,
 ) -> bool {
     let check_subagent = s.timeline_tiles() && s.has_running_subagent(session);
-    let had_subagent = check_subagent && marks.has_drawn_subagent_row();
+    let had_running = check_subagent
+        && s.drawn_running_subagent(session, false).unwrap_or_else(|| marks.has_drawn_subagent_row());
     chrome::update_visible_rows(marks, specs, shown);
     let sticky = marks.sync_clamped_sticky_for_commit();
-    sticky || (check_subagent && !had_subagent && marks.has_drawn_subagent_row())
+    let now_running = check_subagent
+        && s.drawn_running_subagent(session, !had_running).unwrap_or_else(|| marks.has_drawn_subagent_row());
+    sticky || (!had_running && now_running)
 }
 
 /// Whether `session`'s transcript is already fully projected (no unprojected tail slicing pending).

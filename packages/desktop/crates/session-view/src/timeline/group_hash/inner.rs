@@ -506,12 +506,12 @@ pub(super) fn events_tile_stamp(
     Some(h.finish())
 }
 
-fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>) -> u64 {
-    if error.is_none() && model.is_none() {
+fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>, live_id: u64) -> u64 {
+    if error.is_none() && model.is_none() && live_id == 0 {
         return 0;
     }
     let mut h = DefaultHasher::new();
-    (error, model.map(|m| (&m.provider, &m.id))).hash(&mut h);
+    (error, model.map(|m| (&m.provider, &m.id)), live_id).hash(&mut h);
     h.finish()
 }
 
@@ -535,7 +535,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         return (
             can_open.then_some(resolved).flatten(),
             can_open,
-            subagent_detail(err.as_deref(), None),
+            subagent_detail(err.as_deref(), None, 0),
             None,
         );
     }
@@ -555,11 +555,16 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         let live = event.as_ref().is_some_and(|e| {
             crate::activity::event_row::subagent_timer_live(e, run.state, waiting)
         });
-        let ms = crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live);
+        let (live_id, ms) = if live && run.live_time.is_some() {
+            // Negative sentinel distinguishes LiveText width tiers (0..=3) from non-negative stamp_ms.
+            (run.live_time_id, run.ms.filter(|&ms| ms >= 0).map(|ms| -1 - i64::from(crate::activity::tiles::time_slot_tier(ms))))
+        } else {
+            (0, crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live))
+        };
         (
             resolved,
             can_open,
-            subagent_detail(run.error.as_deref(), model),
+            subagent_detail(run.error.as_deref(), model, live_id),
             Some((tag, ms, waiting)),
         )
     } else {
@@ -571,7 +576,7 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         (
             resolved,
             can_open,
-            subagent_detail(None, model),
+            subagent_detail(None, model, 0),
             Some((0, ms, false)),
         )
     }
