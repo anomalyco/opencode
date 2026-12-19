@@ -5,7 +5,7 @@
 
 mod classify;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use opencode_kit::model::Message;
@@ -142,7 +142,7 @@ fn sync_cached_links(session_key: &str, messages: &[Message], opts: &Options<'_>
         None => cold_slice(messages),
     };
     let mut order: Vec<String> = Vec::new();
-    let mut map_links: FxHashMap<String, CachedLink> = FxHashMap::default();
+    let mut map_links: HashMap<String, CachedLink> = HashMap::new();
     let mut upsert = |raw: &str, label: Option<String>| {
         let Some(c) = classify_session_link(raw, opts) else { return };
         let prev_label = map_links.remove(&c.key).and_then(|p| p.label);
@@ -265,7 +265,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                 tab_icon: Option<String>,
             }
             let mut order: Vec<String> = Vec::new();
-            let mut cands: FxHashMap<String, Cand> = FxHashMap::default();
+            let mut cands: HashMap<String, Cand> = HashMap::new();
             let mut record = |raw: &str, label: Option<String>, tab_title: Option<String>, tab_icon: Option<String>| {
                 let Some(c) = classify_session_link(raw, &opts) else { return };
                 let prev = cands.remove(&c.key);
@@ -306,8 +306,8 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
                     }
                 }
             }
-            let mut visit_by_key: FxHashMap<String, &VisitInput> = FxHashMap::default();
-            let mut icon_by_origin: FxHashMap<String, String> = FxHashMap::default();
+            let mut visit_by_key: HashMap<String, &VisitInput> = HashMap::new();
+            let mut icon_by_origin: HashMap<String, String> = HashMap::new();
             for v in &visits {
                 let k = session_link_key(&v.url, opts.server_url);
                 visit_by_key.entry(k).or_insert(v);
