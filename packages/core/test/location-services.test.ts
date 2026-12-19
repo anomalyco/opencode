@@ -311,6 +311,7 @@ describe("location services", () => {
       // Sweep fiber must still be alive: advance past TTL and verify idleRef evicts while healthy retained sibling stays.
       yield* TestClock.adjust("10 minutes")
       expect(yield* locations.has(idleRef)).toBe(false)
+      expect(yield* locations.has(sharedRef)).toBe(true)
       expect(yield* privates.has(sharedRef, "healthy")).toBe(true)
       yield* Scope.close(hold, Exit.void)
     }),
@@ -341,6 +342,147 @@ describe("location services", () => {
       const locations = Context.get(context, LocationServiceMap.Service)
       yield* boot(locations.get(ref)).pipe(Effect.withSpan("first-request"))
       expect(Option.isNone(seen)).toBe(true)
+    }),
+  )
+
+  it.live("clears active refcount in has() after a sole private build fails", () =>
+    Effect.gen(function* () {
+      const ref = yield* locationAt()
+      const fixture = host()
+      const locations = Context.get(yield* Layer.build(fixture.layer), LocationServiceMap.Service)
+      const privates = yield* register(locations, () => Layer.unwrap(Effect.die(new Error("boom"))))
+      const exit = yield* Effect.exit(boot(privates.get(ref, "broken")))
+      expect(Exit.isFailure(exit)).toBe(true)
+      expect(yield* locations.has(ref)).toBe(false)
+      expect(yield* privates.has(ref, "broken")).toBe(false)
+    }),
+  )
+
+  it.live("shares one Bus listener across loaded Locations and unsubscribes once all close", () =>
+    Effect.gen(function* () {
+      const [first, second] = [yield* locationAt(), yield* locationAt()]
+      const counts = { active: 0, subscribed: 0 }
+      const trackedBus = Bus.node.mapLayer((layer) =>
+        Layer.effect(
+          Bus.Service,
+          Effect.gen(function* () {
+            const inner = yield* Bus.Service
+            return Bus.Service.of({
+              ...inner,
+              listen: (listener) =>
+                Effect.map(inner.listen(listener), (unsubscribe) => {
+                  counts.active++
+                  counts.subscribed++
+                  return Effect.tap(unsubscribe, () =>
+                    Effect.sync(() => {
+                      counts.active--
+                    }),
+                  )
+                }),
+            })
+          }),
+        ).pipe(Layer.provide(layer)),
+      )
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LocationServiceMap.node, [
+          Global.node.replace(tempGlobalLayer),
+          Watcher.node.replace(Watcher.configured({ enabled: false })),
+          offlineModels,
+          Bus.node.replace(trackedBus),
+        ]),
+      )
+      const locations = Context.get(context, LocationServiceMap.Service)
+      const privates = yield* register(locations, plain)
+      yield* boot(locations.get(first))
+      const afterFirst = counts.active
+      yield* boot(privates.get(first, "p"))
+      yield* boot(locations.get(second))
+      expect(counts.active).toBe(afterFirst)
+
+      yield* locations.invalidate(first)
+      expect(counts.active).toBe(afterFirst)
+      yield* locations.invalidate(second)
+      expect(counts.active).toBe(afterFirst - 1)
+
+      // Booting a fresh Location re-subscribes the shared dispatcher cleanly.
+      const beforeReopen = counts.subscribed
+      yield* boot(locations.get(first))
+      expect(counts.subscribed).toBe(beforeReopen + 1)
+      expect(counts.active).toBe(afterFirst)
+    }),
+  )
+
+  it.live("unsubscribes duplicate Bus listener when Locations subscribe concurrently", () =>
+    Effect.gen(function* () {
+      const [first, second] = [yield* locationAt(), yield* locationAt()]
+      const counts = { active: 0, subscribed: 0, unsubscribed: 0 }
+      let gate: { readonly both: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void>; waiting: number } | undefined
+      const trackedBus = Bus.node.mapLayer((layer) =>
+        Layer.effect(
+          Bus.Service,
+          Effect.gen(function* () {
+            const inner = yield* Bus.Service
+            return Bus.Service.of({
+              ...inner,
+              listen: (listener) =>
+                Effect.gen(function* () {
+                  if (gate) {
+                    const current = gate
+                    current.waiting++
+                    if (current.waiting === 2) yield* Deferred.succeed(current.both, undefined)
+                    yield* Deferred.await(current.release)
+                  }
+                  const unsubscribe = yield* inner.listen(listener)
+                  counts.active++
+                  counts.subscribed++
+                  return Effect.tap(unsubscribe, () =>
+                    Effect.sync(() => {
+                      counts.active--
+                      counts.unsubscribed++
+                    }),
+                  )
+                }),
+            })
+          }),
+        ).pipe(Layer.provide(layer)),
+      )
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LocationServiceMap.node, [
+          Global.node.replace(tempGlobalLayer),
+          Watcher.node.replace(Watcher.configured({ enabled: false })),
+          offlineModels,
+          Bus.node.replace(trackedBus),
+        ]),
+      )
+      const locations = Context.get(context, LocationServiceMap.Service)
+      // Establish baseline and release the shared dispatcher so both concurrent boots race to subscribe.
+      yield* boot(locations.get(first))
+      const afterFirst = counts.active
+      yield* locations.invalidate(first)
+      expect(counts.active).toBe(afterFirst - 1)
+
+      const both = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      gate = { both, release, waiting: 0 }
+      const beforeSub = counts.subscribed
+      const beforeUnsub = counts.unsubscribed
+
+      const fiberA = yield* Effect.forkChild(boot(locations.get(first)))
+      const fiberB = yield* Effect.forkChild(boot(locations.get(second)))
+      yield* Deferred.await(both)
+      gate = undefined
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(fiberA)
+      yield* Fiber.join(fiberB)
+
+      expect(counts.subscribed).toBe(beforeSub + 2)
+      expect(counts.unsubscribed).toBe(beforeUnsub + 1)
+      expect(counts.active).toBe(afterFirst)
+
+      yield* locations.invalidate(first)
+      expect(counts.active).toBe(afterFirst)
+      yield* locations.invalidate(second)
+      expect(counts.active).toBe(afterFirst - 1)
     }),
   )
 })
