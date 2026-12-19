@@ -521,7 +521,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 const memoVersion = `${changed.Version()}:${previewKey}:${load.status}:${minuteBucket}:${Theme.Current().id}:${Theme.IsDark()}:${I18n.Locale().id}`;
 
                 const usageUrl =
-                    load.status === "ready" || load.status === "refreshing"
+                    (load.status === "ready" || load.status === "refreshing") && load.info.workspace != null
                         ? load.info.workspace.usageUrl
                         : "";
 

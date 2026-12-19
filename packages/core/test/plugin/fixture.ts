@@ -12,6 +12,7 @@ import { aiHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
+import { FreeUsage } from "@opencode/core/free-usage"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { AppProcess } from "@opencode/util/process"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -127,6 +128,7 @@ export const makePluginTestLayer = (
       Credential.node,
       Config.node,
       Flag.node,
+      FreeUsage.node,
       Database.node,
       Environment.node,
       FileAccess.node,

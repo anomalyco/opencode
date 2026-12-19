@@ -270,8 +270,12 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
         );
     };
     let resets = listed.borrow().iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
+    let workspace = match info.workspace.as_ref() {
+        Some(workspace) => workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
+        None => Some("Not signed in to OpenCode Console".into()),
+    };
     let description = [
-        info.workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
+        workspace,
         (!listed.borrow().is_empty()).then(|| {
             let label = if info.go.is_some() { "Console limits reset" } else { "Resets" };
             format!("{label} {}", format_reset(resets))
@@ -329,8 +333,10 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
 
 /// The workspace's Go allowance, then what the Console limits leave each model.
 fn options(local: &Local, rows: &[Row], active: &Option<String>, error: Color) -> Vec<SelectOption<String>> {
-    let go = local.usage().flatten().and_then(|info| info.go.clone());
-    let category = go.is_some().then(|| "Console limits".to_owned());
+    let info = local.usage().flatten();
+    let go = info.as_ref().and_then(|info| info.go.clone());
+    let free = info.and_then(|info| info.free);
+    let category = (go.is_some() || free.is_some()).then(|| "Console limits".to_owned());
     let mut options = go.map_or_else(Vec::new, |go| {
         [("5-hour", go.rolling), ("Weekly", go.weekly), ("Monthly", go.monthly)]
             .map(|(title, meter)| {
@@ -358,6 +364,14 @@ fn options(local: &Local, rows: &[Row], active: &Option<String>, error: Color) -
         }
         option
     }));
+    if let Some(free) = free {
+        options.push(
+            SelectOption::new("Free messages today", "free".into())
+                .category("Free tier")
+                .description(format!("resets {}", format_reset(free.resets_at)))
+                .footer(format!("{} used", free.used)),
+        );
+    }
     options
 }
 

@@ -339,36 +339,46 @@ function actionRow(I18n, dir, a, onSwitch) {
 }
 
 function footerRow(I18n, dir, v, onDetails) {
+    if (v.footer.kind === "none") {
+        return null;
+    }
     let words;
     if (v.footer.kind === "credits-only") {
         const workspace = v.workspace || I18n.T("usage.workspace.fallback");
         words = I18n.T("usage.footer.creditsOnly", { workspace });
     } else if (v.footer.kind === "budgets-reset") {
         words = I18n.T("usage.footer.budgetsReset", { time: formatTime(I18n, v.footer.at) });
+    } else if (v.footer.kind === "free-reset") {
+        words = I18n.T("usage.footer.freeResets", { time: formatTime(I18n, v.footer.at) });
     } else {
         words = I18n.T("usage.footer.resets", { time: formatTime(I18n, v.footer.at) });
     }
-    const detailsLabel = I18n.T("usage.footer.details");
-    return ui.row({ key: "usage-footer", w: "full", pad: 16, gap: 8, align: "center" }, [
+    const children = [
         ui.row({ grow: 1, shrink: true, minW: 0, h: 28, align: "center" }, [
             line(dir, words, LINE, "text-faint"),
         ]),
-        ui.row(
-            {
-                key: "usage-details",
-                role: "button",
-                label: detailsLabel,
-                h: 28,
-                px: 11,
-                radius: 6,
-                center: true,
-                hover: "surface-hover",
-                press: "surface-press",
-                onPress: onDetails,
-            },
-            [ui.text(detailsLabel, { ...BODY_MED, color: "text-muted", dir })]
-        ),
-    ]);
+    ];
+    if (v.detailsUrl != null) {
+        const detailsLabel = I18n.T("usage.footer.details");
+        children.push(
+            ui.row(
+                {
+                    key: "usage-details",
+                    role: "button",
+                    label: detailsLabel,
+                    h: 28,
+                    px: 11,
+                    radius: 6,
+                    center: true,
+                    hover: "surface-hover",
+                    press: "surface-press",
+                    onPress: onDetails,
+                },
+                [ui.text(detailsLabel, { ...BODY_MED, color: "text-muted", dir })]
+            )
+        );
+    }
+    return ui.row({ key: "usage-footer", w: "full", pad: 16, gap: 8, align: "center" }, children);
 }
 
 function contentNode(I18n, dir, v, nowMs, onSwitch) {
@@ -409,8 +419,29 @@ function contentNode(I18n, dir, v, nowMs, onSwitch) {
         children.push(section(dir, I18n.T("usage.section.go"), null, false, panel(16, goChildren)));
     }
 
+    if (v.free != null) {
+        const freeNode = ui.col(ITEM, [
+            ui.row({ w: "full", align: "center" }, [
+                line(dir, I18n.T("usage.free.today"), LINE_MED, "text-chrome", { grow: 1 }),
+                ui.text(I18n.T("usage.free.used", { used: v.free.used }), {
+                    ...LINE_MED,
+                    tabular: true,
+                    truncate: true,
+                    shrink: true,
+                    minW: 0,
+                    color: "text-chrome",
+                    dir,
+                }),
+            ]),
+            line(dir, I18n.T("usage.free.resets", { time: formatTime(I18n, v.free.resetsAt) }), LINE, "text-muted"),
+        ]);
+        children.push(section(dir, I18n.T("usage.section.free"), null, false, panel(16, [freeNode])));
+    }
+
     let budgetsNode;
-    if (v.budgets.length === 0) {
+    if (v.workspace == null) {
+        budgetsNode = message(dir, I18n.T("usage.signedOut.title"), I18n.T("usage.signedOut.body"));
+    } else if (v.budgets.length === 0) {
         budgetsNode = message(
             dir,
             I18n.T("usage.empty.title"),
