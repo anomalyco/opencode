@@ -431,7 +431,8 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
     const roots = rootAliases(doc);
     if (roots.length > 0) {
         const viewPrefs = env.expand.Get();
-        const rootsMode = viewPrefs.rootsMode || "expand";
+        const tree = doc.Tree();
+        const rootsMode = tree.RootsMode ? tree.RootsMode() : (viewPrefs.rootsMode || "expand");
         const rootSort = viewPrefs.rootSort || "main-first";
         headerEnd.push(
             ui.segmented({
@@ -455,7 +456,6 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
                 onChange: (event) => {
                     const mode = event.value === "expand" ? "expand" : "collapse";
                     env.expand.Set({ ...env.expand.Get(), rootsMode: mode });
-                    const tree = doc.Tree();
                     for (const alias of roots) {
                         if (mode === "expand") tree.Expand(alias);
                         else tree.Collapse(alias);

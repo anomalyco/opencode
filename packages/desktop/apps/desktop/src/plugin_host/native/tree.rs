@@ -232,6 +232,24 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         Ok(Val::UNDEFINED)
     });
 
+    // Whether the review tree's root folders are all expanded ("expand") or not ("collapse"),
+    // so the panel's expand/collapse-all control reflects the panel state on open.
+    let k_mode = kind.clone();
+    method(ctx, obj, "RootsMode", move |ctx, _| {
+        let mode = match &k_mode {
+            TreeKind::Diff { sid } => with_app("FileTreeModel.RootsMode", |app| {
+                cx::read(Dep::DiffTree(sid.clone()));
+                let expanded = session_review(app, sid).is_some_and(|sr| {
+                    let roots: Vec<&str> = sr.tree.children(None).filter(|id| id.starts_with('@')).collect();
+                    roots.is_empty() || roots.iter().all(|id| sr.tree.is_expanded(id))
+                });
+                Ok(if expanded { "expand" } else { "collapse" }.to_owned())
+            })?,
+            TreeKind::Workspace { .. } | TreeKind::CustomDiff { .. } => "expand".to_owned(),
+        };
+        Ok(ctx.new_str(&mode))
+    });
+
     let k_rev = kind.clone();
     method(ctx, obj, "Reveal", move |ctx, args| {
         let path = arg_str(ctx, args, 0)?;
