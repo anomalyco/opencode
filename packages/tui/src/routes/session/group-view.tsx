@@ -101,6 +101,22 @@ function GroupContent(props: GroupProps) {
       return total + (start === undefined || end === undefined ? 0 : Math.max(0, end - start))
     }, 0),
   )
+  const startedLabel = createMemo(() => {
+    if (!ctx.config.session.timestamps || !props.completed) return undefined
+    const start = thoughts().reduce<number | undefined>((earliest, item) => {
+      const at = item.part.time?.created ?? item.message.time.created
+      return earliest === undefined || at < earliest ? at : earliest
+    }, undefined)
+    return start === undefined ? undefined : Locale.todayTimeOrDateTime(start)
+  })
+  const doneLabel = createMemo(() => {
+    if (!ctx.config.session.timestamps || !props.completed) return undefined
+    const end = thoughts().reduce<number | undefined>((latest, item) => {
+      const at = item.part.time?.completed
+      return at !== undefined && (latest === undefined || at > latest) ? at : latest
+    }, undefined)
+    return end === undefined ? undefined : Locale.todayTimeOrDateTime(end)
+  })
   const grouped = () => (props.node.kind === "reasoning" ? ctx.thinkingMode() === "hide" : ctx.groupExploration())
   const completed = () =>
     props.node.kind === "reasoning"
@@ -180,6 +196,8 @@ function GroupContent(props: GroupProps) {
               <Show when={props.completed && !expanded() && latest()}>: {latest()}</Show>
               <Show when={props.completed && thoughts().length > 1}> · {thoughts().length} steps</Show>
               <Show when={props.completed && duration()}> · {Locale.duration(duration())}</Show>
+              <Show when={startedLabel()}>{(label) => <span> · started {label()}</span>}</Show>
+              <Show when={doneLabel()}>{(label) => <span> · done {label()}</span>}</Show>
             </InlineToolRow>
             <Show when={expanded()}>
               <box paddingLeft={3}>{children("thought")}</box>
@@ -194,11 +212,17 @@ function GroupContent(props: GroupProps) {
 
 /** Low verbosity: one summary for a run of tools, thoughts and instruction loads. */
 function ActivityGroup(props: GroupProps) {
+  const ctx = use()
   const theme = useTheme()
   const disclosure = useDisclosure(props)
   const [hover, setHover] = createSignal(false)
   const entries = createMemo(() => descendants(props.node))
   const summary = createMemo(() => summarizeActivity(props.node, props.message, props.pending, props.completed))
+  const startedSuffix = createMemo(() => {
+    const at = summary().startedAt
+    if (!ctx.config.session.timestamps || at === undefined) return ""
+    return ` · started ${Locale.todayTimeOrDateTime(at)}`
+  })
   const richMedia = useRichMedia()
   // A collapsed summary shows its tools' media; once expanded, each tool shows its own.
   const tools = createMemo(() =>
@@ -221,6 +245,7 @@ function ActivityGroup(props: GroupProps) {
           onMouseUp={(event) => disclosure.toggle(event.currentTarget)}
         >
           {summary().label}
+          {startedSuffix()}
         </InlineToolRow>
         <Show when={disclosure.expanded()}>
           <box flexDirection="column" gap={1} marginTop={1}>

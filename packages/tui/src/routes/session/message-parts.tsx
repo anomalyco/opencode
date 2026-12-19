@@ -69,6 +69,15 @@ export function ReasoningPart(props: {
     const start = props.part.time?.created ?? props.message.time.created
     return end === undefined ? 0 : Math.max(0, end - start)
   })
+  const startedLabel = createMemo(() => {
+    if (!ctx.config.session.timestamps || !isDone()) return undefined
+    return Locale.todayTimeOrDateTime(props.part.time?.created ?? props.message.time.created)
+  })
+  const doneLabel = createMemo(() => {
+    if (!ctx.config.session.timestamps || !isDone()) return undefined
+    const end = props.part.time?.completed ?? props.message.time.completed
+    return end === undefined ? undefined : Locale.todayTimeOrDateTime(end)
+  })
   const summary = createMemo(() => reasoningSummary(content()))
   const toggle = () => {
     if (!inMinimal()) return
@@ -91,6 +100,8 @@ export function ReasoningPart(props: {
               done={isDone()}
               title={inMinimal() && !expanded() ? summary().title : null}
               duration={isDone() ? Locale.duration(duration()) : undefined}
+              startedAt={startedLabel()}
+              doneAt={doneLabel()}
             />
           </box>
         </box>
@@ -161,6 +172,8 @@ function ReasoningHeader(props: {
   done: boolean
   title: string | null
   duration?: string
+  startedAt?: string
+  doneAt?: string
 }) {
   const theme = useTheme()
   const fg = () =>
@@ -197,6 +210,12 @@ function ReasoningHeader(props: {
               {props.title ? " · " : ""}
               {props.duration}
             </span>
+          </Show>
+          <Show when={props.startedAt}>
+            <span> · started {props.startedAt}</span>
+          </Show>
+          <Show when={props.doneAt}>
+            <span> · done {props.doneAt}</span>
           </Show>
         </text>
       </Match>
