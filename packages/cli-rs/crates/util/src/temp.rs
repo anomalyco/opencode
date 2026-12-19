@@ -20,6 +20,11 @@ impl TempDir {
     /// A new directory under `base`. Made absolute first, as `tempfile` does, so a later `chdir` cannot redirect the
     /// removal.
     pub fn new_in(base: &Path) -> io::Result<Self> {
+        Self::with_prefix(base, ".tmp-")
+    }
+
+    /// [`TempDir::new_in`], with a name that starts with `prefix`.
+    pub fn with_prefix(base: &Path, prefix: &str) -> io::Result<Self> {
         let base = std::path::absolute(base)?;
         static COUNT: AtomicU64 = AtomicU64::new(0);
         #[cfg_attr(not(unix), allow(unused_mut))]
@@ -29,7 +34,7 @@ impl TempDir {
         loop {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
             let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_nanos());
-            let path = base.join(format!(".tmp-{}-{count}-{nanos:x}", std::process::id()));
+            let path = base.join(format!("{prefix}{}-{count}-{nanos:x}", std::process::id()));
             match builder.create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,

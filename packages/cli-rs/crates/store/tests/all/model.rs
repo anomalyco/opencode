@@ -38,14 +38,22 @@ const BURST: u32 = 600;
 /// A read the model can hold, by kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Read {
+    /// What waits at the location ([`PROJECT`]), as `Forms` and `Shell`; held under session 0, since it has no session.
     Permissions,
     Forms,
     Head,
     Older,
     /// The single-message refetch after `session.model.selected`.
     One,
-    /// The location's running shells (`Catalog::Shell`); held under session 0, since it has no session.
+    /// The location's running shells (`Catalog::Shell`).
     Shell,
+}
+
+impl Read {
+    /// Covers the location, not one session.
+    fn located(self) -> bool {
+        matches!(self, Read::Permissions | Read::Forms | Read::Shell)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,8 +83,8 @@ enum Op {
     /// The stream drops: queued events are lost; a new stream sends `server.connected`.
     Reconnect,
     /// The view opens or syncs a read.
-    SyncPermissions(u8),
-    SyncForms(u8),
+    SyncPermissions,
+    SyncForms,
     SyncMessages(u8),
     /// The view loads the next older page.
     LoadOlder(u8),
@@ -127,7 +135,7 @@ fn generate(rng: &mut SplitMix64, mix: Mix, len: usize) -> Vec<Op> {
         let s = rng.below(SESSIONS as u64) as u8;
         let k = rng.below(4) as u8;
         let read = reads[rng.below(reads.len() as u64) as usize];
-        let held = if read == Read::Shell { 0 } else { s };
+        let held = if read.located() { 0 } else { s };
         let arms: [(bool, u64, Op); 21] = [
             (mix.permissions, 6, Op::Ask(s)),
             (mix.permissions, 4, Op::Answer(s, k)),
@@ -141,8 +149,8 @@ fn generate(rng: &mut SplitMix64, mix: Mix, len: usize) -> Vec<Op> {
             (true, 2, Op::Delete(s)),
             (true, 10, Op::Deliver(1 + k)),
             (true, 3, Op::Reconnect),
-            (mix.permissions, 5, Op::SyncPermissions(s)),
-            (mix.forms, 5, Op::SyncForms(s)),
+            (mix.permissions, 5, Op::SyncPermissions),
+            (mix.forms, 5, Op::SyncForms),
             (mix.messages, 5, Op::SyncMessages(s)),
             (mix.messages, 4, Op::LoadOlder(s)),
             (true, 12, Op::Release(read, held)),
@@ -268,15 +276,23 @@ impl Server {
     fn answer(&self, req: &Req) -> Option<(Read, u8, Reply)> {
         if req.path == "/api/shell" {
             let data: Vec<Value> = self.shells.iter().map(|n| shell(*n)).collect();
-            return Some((Read::Shell, 0, ok(json!({ "location": { "directory": PROJECT }, "data": data }))));
+            return Some((Read::Shell, 0, listed(data)));
+        }
+        let every = |lists: &[Vec<u32>], item: fn(&str, u32) -> Value| {
+            let of = |(s, list): (usize, &Vec<u32>)| list.iter().map(move |n| item(&format!("ses_{s}"), *n)).collect();
+            listed(lists.iter().enumerate().flat_map::<Vec<Value>, _>(of).collect())
+        };
+        if req.path == "/api/permission/request" {
+            return Some((Read::Permissions, 0, every(&self.permissions, permission)));
+        }
+        if req.path == "/api/form" {
+            return Some((Read::Forms, 0, every(&self.forms, form)));
         }
         let rest = req.path.strip_prefix("/api/session/ses_")?;
         let (s, kind) = rest.split_once('/')?;
         let s: usize = s.parse().ok()?;
         let session = format!("ses_{s}");
         let read = match kind {
-            "permission" => Read::Permissions,
-            "form" => Read::Forms,
             "message" if req.param("cursor").is_some() => Read::Older,
             "message" => Read::Head,
             _ if kind.starts_with("message/") => Read::One,
@@ -286,10 +302,6 @@ impl Server {
             return Some((read, s as u8, missing(&session)));
         }
         let reply = match read {
-            Read::Permissions => {
-                ok(json!({ "data": self.permissions[s].iter().map(|n| permission(&session, *n)).collect::<Vec<_>>() }))
-            }
-            Read::Forms => ok(json!({ "data": self.forms[s].iter().map(|n| form(&session, *n)).collect::<Vec<_>>() })),
             Read::One => {
                 let id = &kind["message/".len()..];
                 match self.messages[s].iter().find(|message| message.id == id) {
@@ -300,7 +312,7 @@ impl Server {
                     ),
                 }
             }
-            Read::Shell => unreachable!("answered above"),
+            Read::Permissions | Read::Forms | Read::Shell => unreachable!("answered above"),
             Read::Head | Read::Older => {
                 let limit: usize = req.param("limit").and_then(|v| v.parse().ok()).unwrap_or(20);
                 let all = &self.messages[s];
@@ -320,6 +332,10 @@ impl Server {
         };
         Some((read, s as u8, reply))
     }
+}
+
+fn listed(data: Vec<Value>) -> Reply {
+    ok(json!({ "location": { "directory": PROJECT }, "data": data }))
 }
 
 fn permission(session: &str, n: u32) -> Value {
@@ -411,8 +427,8 @@ fn immediate(req: &Req, deleted: &[bool], unexpected: &mut Vec<String>) -> Reply
 /// What a user can see of one session.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Seen {
-    permissions: Option<Vec<(String, String)>>,
-    forms: Option<Vec<(String, String)>>,
+    permissions: Vec<(String, String)>,
+    forms: Vec<(String, String)>,
     /// Rows as (ID, text of the text parts joined; `None` for a row without text).
     messages: Option<Vec<(String, Option<String>)>>,
     more: bool,
@@ -440,23 +456,21 @@ enum Mutant {
 
 fn observe(state: &opencode_store::State, s: u8, mutant: Mutant, sticky: &HashMap<u8, Vec<(String, String)>>) -> Seen {
     let session = SessionID(format!("ses_{s}"));
-    let mut permissions: Option<Vec<(String, String)>> = state
-        .permissions(&session)
-        .map(|list| list.iter().map(|request| (request.id.0.clone(), request.action.clone())).collect());
+    let mut permissions: Vec<(String, String)> =
+        state.permissions(&session).iter().map(|request| (request.id.0.clone(), request.action.clone())).collect();
     if mutant == Mutant::Reversed {
-        permissions = permissions.map(|mut list| {
-            list.reverse();
-            list
-        });
+        permissions.reverse();
     }
     if mutant == Mutant::Sticky
         && let Some(extra) = sticky.get(&s)
     {
-        permissions.get_or_insert_default().extend(extra.iter().cloned());
+        permissions.extend(extra.iter().cloned());
     }
     let forms = state
         .forms(&format!("ses_{s}"), None)
-        .map(|list| list.iter().map(|form| (form.info.id.0.clone(), form.info.title.clone())).collect());
+        .iter()
+        .map(|form| (form.info.id.0.clone(), form.info.title.clone()))
+        .collect();
     let messages = state.transcript(&session).map(|transcript| {
         transcript
             .items()
@@ -602,13 +616,13 @@ impl Run {
     fn sync(&mut self, read: Read, s: u8) {
         // A view closes once its session is gone: deleted by an event, or found missing by a read.
         let gone = || self.deleted.contains(&s) || self.data.read(|state| state.is_missing(&Self::id(s)));
-        if read != Read::Shell && gone() {
+        if !read.located() && gone() {
             return;
         }
         self.viewed.insert((read, s));
         let task = match read {
-            Read::Permissions => self.data.permission_sync(&Self::id(s)),
-            Read::Forms => self.data.form_sync(&format!("ses_{s}"), None),
+            Read::Permissions => self.data.permission_sync(&project()),
+            Read::Forms => self.data.form_sync(&project()),
             Read::Head => self.data.message_sync(&Self::id(s)),
             Read::Shell => self.data.shell_sync(Some(&project())),
             Read::Older | Read::One => return,
@@ -622,7 +636,7 @@ impl Run {
             Op::Ask(s) => self.change(s, |server, n| {
                 server.permissions[s as usize].push(n);
                 vec![json!({ "id": format!("evt_{n}"), "created": n, "type": "permission.asked",
-                    "data": permission(&format!("ses_{s}"), n) })]
+                    "location": { "directory": PROJECT }, "data": permission(&format!("ses_{s}"), n) })]
             }),
             Op::Burst(s) => self.change(s, |server, _| {
                 (0..BURST)
@@ -630,7 +644,7 @@ impl Run {
                         let n = server.id();
                         server.permissions[s as usize].push(n);
                         json!({ "id": format!("evt_{n}"), "created": n, "type": "permission.asked",
-                            "data": permission(&format!("ses_{s}"), n) })
+                            "location": { "directory": PROJECT }, "data": permission(&format!("ses_{s}"), n) })
                     })
                     .collect()
             }),
@@ -753,8 +767,8 @@ impl Run {
                 }
             }
             Op::SyncShells => self.sync(Read::Shell, 0),
-            Op::SyncPermissions(s) => self.sync(Read::Permissions, s),
-            Op::SyncForms(s) => self.sync(Read::Forms, s),
+            Op::SyncPermissions => self.sync(Read::Permissions, 0),
+            Op::SyncForms => self.sync(Read::Forms, 0),
             Op::SyncMessages(s) => self.sync(Read::Head, s),
             Op::LoadOlder(s) => {
                 if self.seen[s as usize].more {
@@ -790,8 +804,7 @@ impl Run {
                         (false, true, true) => "response: across a delete, after its event",
                     };
                     *self.counts.entry(replaced).or_default() += 1;
-                    // A shell read belongs to no session.
-                    if read != Read::Shell {
+                    if !read.located() {
                         *self.counts.entry(delete).or_default() += 1;
                     }
                     if std::env::var("MODEL_TRACE").is_ok() {
@@ -927,18 +940,16 @@ impl Run {
                 }
             }
             if self.deleted.contains(&s)
-                && (after.permissions.is_some() || after.forms.is_some() || after.messages.is_some() || after.more)
+                && (!after.permissions.is_empty() || !after.forms.is_empty() || after.messages.is_some() || after.more)
             {
                 fail(format!("deleted ses_{s}"), format!("ses_{s} is deleted, the store keeps {after:?}"))?;
             }
             let missing = self.data.read(|state| state.is_missing(&session));
-            if missing && (after.permissions.is_some() || after.forms.is_some() || after.messages.is_some()) {
+            if missing && (!after.permissions.is_empty() || !after.forms.is_empty() || after.messages.is_some()) {
                 fail(format!("missing ses_{s}"), format!("the store found ses_{s} missing and keeps {after:?}"))?;
             }
             let settled = |id: &String| self.settled.contains(id);
-            if let Some((id, _)) =
-                after.permissions.iter().flatten().chain(after.forms.iter().flatten()).find(|(id, _)| settled(id))
-            {
+            if let Some((id, _)) = after.permissions.iter().chain(&after.forms).find(|(id, _)| settled(id)) {
                 fail(format!("settled ses_{s}"), format!("{id} of ses_{s} shows after its settlement arrived"))?;
             }
             let positions: HashMap<&str, u64> =
@@ -1040,21 +1051,21 @@ impl Run {
             let want: Vec<(String, String)> =
                 server.permissions[s as usize].iter().map(|n| (format!("per_{n}"), format!("bash {n}"))).collect();
             // Only a read the view opened must converge: events lost in a reconnect are unknowable otherwise.
-            let viewed = |read| self.viewed.contains(&(read, s));
-            let shown = seen.permissions.clone().unwrap_or_default();
-            if viewed(Read::Permissions) && shown != want {
+            let viewed = |read| self.viewed.contains(&(read, 0));
+            let shown = &seen.permissions;
+            if viewed(Read::Permissions) && *shown != want {
                 fail(
                     format!("permissions {session}"),
-                    format!("permissions of {session}: store {:?}, server {:?}", ids(&shown), ids(&want)),
+                    format!("permissions of {session}: store {:?}, server {:?}", ids(shown), ids(&want)),
                 )?;
             }
             let want: Vec<(String, String)> =
                 server.forms[s as usize].iter().map(|n| (format!("frm_{n}"), format!("Ask {n}"))).collect();
-            let shown = seen.forms.clone().unwrap_or_default();
-            if viewed(Read::Forms) && shown != want {
+            let shown = &seen.forms;
+            if viewed(Read::Forms) && *shown != want {
                 fail(
                     format!("forms {session}"),
-                    format!("forms of {session}: store {:?}, server {:?}", ids(&shown), ids(&want)),
+                    format!("forms of {session}: store {:?}, server {:?}", ids(shown), ids(&want)),
                 )?;
             }
             if !self.confirmed.contains(&s) {
@@ -1109,8 +1120,8 @@ fn name(op: Op) -> &'static str {
         Op::Delete(_) => "Delete",
         Op::Deliver(_) => "Deliver",
         Op::Reconnect => "Reconnect",
-        Op::SyncPermissions(_) => "SyncPermissions",
-        Op::SyncForms(_) => "SyncForms",
+        Op::SyncPermissions => "SyncPermissions",
+        Op::SyncForms => "SyncForms",
         Op::SyncMessages(_) => "SyncMessages",
         Op::LoadOlder(_) => "LoadOlder",
         Op::Release(..) => "Release",
@@ -1376,8 +1387,8 @@ fn the_shrinker_keeps_the_failure_class() {
         Op::Release(Read::Head, 0),
         Op::Ask(1),
         Op::Ask(1),
-        Op::SyncPermissions(1),
-        Op::Release(Read::Permissions, 1),
+        Op::SyncPermissions,
+        Op::Release(Read::Permissions, 0),
     ];
     let first = run(&ops, Mutant::Reversed).expect("fails");
     assert_eq!(first.class, "order ses_0");
@@ -1418,13 +1429,9 @@ fn shrink_any(mut ops: Vec<Op>, mutant: Mutant) -> (Vec<Op>, Failure) {
 /// Shrunk sequences of defects, each with the class it fails with. `KNOWN` must pass; `OPEN` lists defects of the
 /// current tip, each asserted to still fail the same way so a fix moves it to `KNOWN`.
 const KNOWN: &[(&str, &str, &[Op])] = &[
-    ("permission ask overtakes the list", "permissions ses_0", &[Op::SyncPermissions(0), Op::Ask(0)]),
-    (
-        "permission answer overtakes the list",
-        "permissions ses_0",
-        &[Op::Ask(0), Op::SyncPermissions(0), Op::Answer(0, 0)],
-    ),
-    ("form cancel overtakes the list", "forms ses_1", &[Op::Open(1), Op::SyncForms(1), Op::Cancel(1, 0)]),
+    ("permission ask overtakes the list", "permissions ses_0", &[Op::SyncPermissions, Op::Ask(0)]),
+    ("permission answer overtakes the list", "permissions ses_0", &[Op::Ask(0), Op::SyncPermissions, Op::Answer(0, 0)]),
+    ("form cancel overtakes the list", "forms ses_1", &[Op::Open(1), Op::SyncForms, Op::Cancel(1, 0)]),
     ("step overtakes the newest page", "transcript ses_0", &[Op::SyncMessages(0), Op::Step(0)]),
     (
         "older page after a head refresh",
@@ -1448,19 +1455,19 @@ const KNOWN: &[(&str, &str, &[Op])] = &[
     ),
     ("delete keeps forms", "deleted ses_0", &[Op::Open(0), Op::Deliver(1), Op::Delete(0), Op::Deliver(1)]),
     // A burst of events overtakes an outstanding list read.
-    ("burst in the same session", "permissions ses_1", &[Op::SyncPermissions(1), Op::Burst(1)]),
-    ("burst in another session", "permissions ses_0", &[Op::SyncPermissions(0), Op::Ask(0), Op::Burst(1)]),
+    ("burst in the same session", "permissions ses_1", &[Op::SyncPermissions, Op::Burst(1)]),
+    ("burst in another session", "permissions ses_0", &[Op::SyncPermissions, Op::Ask(0), Op::Burst(1)]),
     // O9, permission half: a late ask for a session the store found missing recreated its permissions.
     (
         "late ask for a missing session",
         "missing ses_1",
-        &[Op::Ask(1), Op::Delete(1), Op::SyncPermissions(1), Op::Release(Read::Permissions, 1)],
+        &[Op::Ask(1), Op::Delete(1), Op::SyncPermissions, Op::Release(Read::Permissions, 0)],
     ),
     // A form read returns after its session disappears.
     (
         "late form for a missing session",
         "missing ses_0",
-        &[Op::Open(0), Op::Delete(0), Op::SyncForms(0), Op::Release(Read::Forms, 0)],
+        &[Op::Open(0), Op::Delete(0), Op::SyncForms, Op::Release(Read::Forms, 0)],
     ),
     // Shell creation and exit both overtake a shell snapshot.
     ("shell created during the shell read", "shells", &[Op::SyncShells, Op::ShellCreate]),

@@ -1,15 +1,24 @@
 //! Finds the bundled server beside the real client executable, following symlinks on `PATH`.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::path::realpath;
 
 /// The bundled TypeScript binary's file name.
 pub const SERVER: &str = if cfg!(windows) { "opencode.exe" } else { "opencode" };
 
+/// This executable's real path, as it was when first asked (at startup). An upgrade moves the running file away, and
+/// Linux's `current_exe` follows it there, so a client already open keeps the folder it was installed in.
+pub fn executable() -> Option<&'static Path> {
+    static EXECUTABLE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let executable = || std::env::current_exe().ok().map(|exe| realpath(&exe).unwrap_or(exe));
+    EXECUTABLE.get_or_init(executable).as_deref()
+}
+
 /// The TypeScript binary beside this executable, when there is one ([`beside`]).
 pub fn server() -> Option<PathBuf> {
-    beside(&std::env::current_exe().ok()?)
+    beside(executable()?)
 }
 
 /// Returns the sibling server's real path, without a Windows verbatim prefix. Rejects the client executable itself.

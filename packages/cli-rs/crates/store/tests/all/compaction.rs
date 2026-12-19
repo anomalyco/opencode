@@ -254,14 +254,14 @@ async fn does_not_resurrect(kind: &str) {
             }),
         ),
     );
-    // The live fold carries the provider window and request usage, as a reloaded session does.
+    // The live fold carries request usage and whether the provider kept a window, as a reloaded session does.
     let messages = fixture.messages();
     assert_eq!(messages.as_array().unwrap().len(), 1);
     let row = &messages[0];
     assert_eq!(row["status"], "completed");
     assert_eq!(row["summary"], "Summary");
     assert_eq!(row["model"], model);
-    assert_eq!(row["native"], json!({ "messages": [] }));
+    assert_eq!(row["native"], json!({ "messages": true }));
     assert_eq!(row["cost"], 0.01);
     assert_eq!(row["tokens"], tokens);
 }

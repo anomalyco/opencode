@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test"
-import { catalogIdentity } from "./catalog-identity"
+import { catalogIdentity, publicZenModels } from "./catalog-identity"
+
+describe("public Zen models", () => {
+  test("keeps exact offering IDs independently of lab attribution", () => {
+    expect(publicZenModels({ data: [{ id: "model-a:global" }, { id: "model-b-free" }] })).toEqual([
+      "model-a:global",
+      "model-b-free",
+    ])
+  })
+
+  test("rejects empty or partially invalid listings", () => {
+    expect(() => publicZenModels({ data: [] })).toThrow()
+    expect(() => publicZenModels({ data: [{ id: "model-a" }, { id: " " }] })).toThrow()
+    expect(() => publicZenModels({ data: [{ id: 1 }] })).toThrow()
+  })
+})
 
 describe("stats catalog identity", () => {
   test("resolves OpenCode offerings to canonical labs", () => {

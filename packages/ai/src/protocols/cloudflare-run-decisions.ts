@@ -1,6 +1,5 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { SystemOne } from "./system-one.js"
 
@@ -16,33 +15,34 @@ const Envelope = Schema.Struct({
   ]),
 })
 
-const decodeEnvelope = MediaProtocol.identity({ id: ID, name: NAME, provider: "cloudflare-workers-ai" }).decodeJson(
-  Envelope,
-)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "cloudflare-workers-ai" })
+const decodeEnvelope = route.decodeJson(Envelope)
 
 /** Posts `{ model, input }` to Cloudflare's `/ai/run` with the System One body as `input`; media defaults to Clef's top-level lists. */
-export const protocol = DecisionRoute.protocol({
-  id: ID,
-  name: NAME,
-  inlineMedia: true,
-  body: {
-    from: (request) =>
-      SystemOne.encodeBody(request, "root").pipe(Effect.map((input) => ({ model: request.model.id, input }))),
-  },
-  response: {
-    decode: (response, context) =>
-      decodeEnvelope(response).pipe(
-        Effect.flatMap((output) =>
-          SystemOne.toResponse(
-            "answers" in output.value.result ? output.value.result : output.value.result.result,
-            context.request,
-            context.metadataKey,
-            output.invalid,
+export const protocol: Api.Decision["protocol"] = {
+  ...MediaProtocol.inline(route, {
+    body: {
+      from: (request) =>
+        SystemOne.encodeBody(request, "root").pipe(
+          Effect.map((input) => MediaProtocol.json({ model: request.model.id, input })),
+        ),
+    },
+    response: {
+      decode: (response, context) =>
+        decodeEnvelope(response).pipe(
+          Effect.flatMap((output) =>
+            SystemOne.toResponse(
+              "answers" in output.value.result ? output.value.result : output.value.result.result,
+              context.request,
+              MediaProtocol.metadataKey(context.request.model),
+              output.invalid,
+            ),
           ),
         ),
-      ),
-  },
-})
+    },
+  }),
+  inlineMedia: true,
+}
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({

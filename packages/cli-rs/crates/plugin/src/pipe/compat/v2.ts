@@ -1170,9 +1170,10 @@ export function context(base: Base, carrier: Carrier) {
           ? new Response(null, { status: 204 })
           : new Response(JSON.stringify(result.Ok), { status: 200, headers: { "content-type": "application/json" } })
       const error = String(result?.Err ?? "Transport")
-      const status = /^UnexpectedStatus: (\d+)/.exec(error)?.[1]
-      if (error.startsWith("Transport")) throw new Error(error)
-      return new Response(JSON.stringify({ _tag: "Error", message: error }), {
+      // Only hosts with text-only replies need the legacy status fallback.
+      const status = result?.status ?? /^UnexpectedStatus: (\d+)/.exec(error)?.[1]
+      if (status === undefined && error.startsWith("Transport")) throw new Error(error)
+      return new Response(JSON.stringify(result?.body ?? { _tag: "Error", message: error }), {
         status: status ? Number(status) : 500,
         headers: { "content-type": "application/json" },
       })

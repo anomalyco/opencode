@@ -9,7 +9,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::pty::{self, Incoming, Remote};
 use opencode_plugin::abi;
 use opencode_tui::{Args, Deps};
-use opencode_ui::toast::{ToastOptions, Variant};
+use opencode_tui_ui::toast::{ToastOptions, Variant};
 use opentui::AppOptions;
 use opentui::prelude::*;
 use opentui::testing::TestApp;

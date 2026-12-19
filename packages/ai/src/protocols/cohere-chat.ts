@@ -1,8 +1,10 @@
-import { Effect, Schema, SchemaGetter } from "effect"
+import { Effect, Schema, SchemaAST, SchemaGetter } from "effect"
 import { Api } from "../api.js"
+import { Media } from "../media.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { AIError, StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -46,29 +48,7 @@ const NativeUsage = Schema.Struct({
   billed_units: Schema.optional(TokenCounts),
   cached_tokens: Schema.optional(Schema.Number),
 })
-const KNOWN_EVENT_TYPES = new Set([
-  "message-start",
-  "content-start",
-  "content-delta",
-  "content-end",
-  "tool-plan-delta",
-  "tool-call-start",
-  "tool-call-delta",
-  "tool-call-end",
-  "message-end",
-  "citation-start",
-  "citation-end",
-])
-// Cohere may add stream event types. Unknown types are ignored, while a malformed known type still fails decoding.
-const UnknownEvent = Schema.Struct({
-  type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_EVENT_TYPES.has(type))),
-}).pipe(
-  Schema.decodeTo(Schema.Struct({ type: Schema.Literal("unknown") }), {
-    decode: SchemaGetter.transform(() => ({ type: "unknown" as const })),
-    encode: SchemaGetter.forbidden(() => "Unknown Cohere stream events are decode-only"),
-  }),
-)
-const Event = Schema.Union([
+const KnownEvents = [
   Schema.Struct({ type: Schema.Literal("message-start") }),
   Schema.Struct({
     type: Schema.Literals(["content-start", "content-delta"]),
@@ -103,8 +83,24 @@ const Event = Schema.Union([
   }),
   // Citation output is outside this basic chat surface.
   Schema.Struct({ type: Schema.Literals(["citation-start", "citation-end"]) }),
-  UnknownEvent,
-])
+] as const
+const literalStrings = (ast: SchemaAST.AST): ReadonlyArray<string> =>
+  ast._tag === "Literal" && typeof ast.literal === "string"
+    ? [ast.literal]
+    : ast._tag === "Union"
+      ? ast.types.flatMap(literalStrings)
+      : []
+const KNOWN_EVENT_TYPES = new Set(KnownEvents.flatMap((member) => literalStrings(member.fields.type.ast)))
+// Cohere may add stream event types. Unknown types are ignored, while a malformed known type still fails decoding.
+const UnknownEvent = Schema.Struct({
+  type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_EVENT_TYPES.has(type))),
+}).pipe(
+  Schema.decodeTo(Schema.Struct({ type: Schema.Literal("unknown") }), {
+    decode: SchemaGetter.transform(() => ({ type: "unknown" as const })),
+    encode: SchemaGetter.forbidden(() => "Unknown Cohere stream events are decode-only"),
+  }),
+)
+const Event = Schema.Union([...KnownEvents, UnknownEvent])
 type Event = typeof Event.Type
 type State = {
   readonly lifecycle: Lifecycle.State
@@ -113,6 +109,13 @@ type State = {
 }
 
 const TOOL_CHOICE = { auto: undefined, none: "NONE", required: "REQUIRED", tool: "REQUIRED" } as const
+
+const lowerImage = Effect.fnUntraced(function* (media: Media.Asset) {
+  if (media.kind !== "image")
+    return yield* ProviderShared.invalidRequest(`Cohere Chat does not support media type ${media.mediaType}`)
+  const url = ProviderShared.mediaUrl(media) ?? (yield* ProviderShared.requireInlineMedia("Cohere Chat", media)).dataUrl
+  return { type: "image_url" as const, image_url: { url } }
+})
 
 const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
@@ -137,9 +140,18 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
       for (const part of message.content) {
         if (part.type !== "tool-result")
           return yield* ProviderShared.unsupportedContent("Cohere Chat", "tool", ["tool-result"])
-        if (part.result.type === "content" && part.result.value.some((item) => item.type === "file"))
-          return yield* ProviderShared.invalidRequest("Cohere Chat does not support file content in tool results")
-        messages.push({ role: "tool", tool_call_id: part.id, content: ProviderShared.toolResultText(part) })
+        if (part.result.type !== "content" || !part.result.value.some((item) => item.type === "file")) {
+          messages.push({ role: "tool", tool_call_id: part.id, content: ProviderShared.toolResultText(part) })
+          continue
+        }
+        // Command A+ accepts image_url in tool messages, even though the v2 schema only lists text and documents.
+        const content: Content[] = []
+        for (const item of part.result.value) {
+          content.push(
+            item.type === "text" ? { type: "text", text: item.text } : yield* lowerImage(Media.fromToolFile(item)),
+          )
+        }
+        messages.push({ role: "tool", tool_call_id: part.id, content })
       }
       continue
     }
@@ -157,15 +169,12 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         continue
       }
       if (message.role === "assistant" && part.type === "tool-call") {
-        const args = ProviderShared.encodeJson(part.input)
+        const args = ProviderShared.encodeJson(part.input === undefined ? {} : part.input)
         calls.push({ id: part.id, type: "function", function: { name: part.name, arguments: args } })
         continue
       }
-      if (message.role === "user" && part.type === "media" && part.media.mediaType.startsWith("image/")) {
-        const url =
-          ProviderShared.mediaUrl(part.media) ??
-          (yield* ProviderShared.requireInlineMedia("Cohere Chat", part.media)).dataUrl
-        content.push({ type: "image_url", image_url: { url } })
+      if (message.role === "user" && part.type === "media") {
+        content.push(yield* lowerImage(part.media))
         continue
       }
       return yield* ProviderShared.unsupportedContent(
@@ -290,10 +299,22 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
       return [{ ...state, tools: result.tools }, result.events ?? []] as const
     }
     case "message-end": {
+      const finish = finishDetails(event.delta.finish_reason)
+      if (finish.reason === "error") {
+        const body = ProviderShared.encodeJson(event)
+        return yield* new AIError({
+          reason: new AIError.Provider({
+            message: `Cohere Chat stopped with ${finish.raw}`,
+            body,
+            code: reportedCode(body, undefined),
+            problem: finish.raw === "TIMEOUT" ? "internal" : "unknown",
+          }),
+        })
+      }
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        ...finishDetails(event.delta.finish_reason),
+        ...finish,
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
       return [{ tools: pending.tools, lifecycle, finished: true }, events] as const
@@ -306,6 +327,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys: Object.keys(Options.fields),
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (): State => ({ lifecycle: Lifecycle.initial(), tools: ToolStream.empty(), finished: false }),

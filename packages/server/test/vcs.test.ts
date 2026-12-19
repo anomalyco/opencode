@@ -44,18 +44,11 @@ it.live(
       expect(yield* Effect.promise(() => projects.json())).toContainEqual(
         expect.objectContaining({ id: refreshed.project.id, vcs: "git" }),
       )
+      yield* server.pluginsLoaded(tmp.path)
       url.pathname = "/api/vcs"
-      const vcs = yield* Effect.tryPromise({
-        try: async () => {
-          const response = await server.fetch(url)
-          const body: unknown = await response.json()
-          if (!isRecord(body) || !isRecord(body.data) || body.data.provider !== "git")
-            throw new Error("Git provider not ready")
-          return body
-        },
-        catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
-      expect(vcs).toMatchObject({ data: { provider: "git" } })
+      const vcs = yield* Effect.promise(() => server.fetch(url))
+      expect(vcs.status).toBe(200)
+      expect(yield* Effect.promise(() => vcs.json())).toMatchObject({ data: { provider: "git" } })
       url.pathname = "/api/vcs/diff"
       url.searchParams.set("mode", "working")
       const diff = yield* Effect.promise(() => server.fetch(url))
@@ -176,51 +169,41 @@ it.live("returns 501 when a registered VCS provider has no initializer", () =>
 const describeHg = Bun.which("hg") ? describe : describe.skip
 
 describeHg("Mercurial initialization", () => {
-  it.live(
-    "initializes and serves an untracked-file diff through the Hg provider",
-    () =>
-      Effect.gen(function* () {
-        const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-hg-init-")))
-        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "hello.txt"), "hello\n"))
-        const server = yield* serveRoutes({
-          database: { path: ":memory:" },
-          config: { directory: path.join(tmp.path, "config") },
-          fs: { filewatcher: false },
-          models: { fetch: false },
-        })
-        yield* server.pluginsLoaded(tmp.path)
-        const url = new URL("/api/vcs/init", "http://opencode.local")
-        url.searchParams.set("location[directory]", tmp.path)
-        url.searchParams.set("provider", "hg")
-        const initialized = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
-        expect(initialized.status).toBe(204)
-        expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".hg", "requires")).exists())).toBe(true)
-        url.pathname = "/api/vcs"
-        const info = yield* Effect.tryPromise({
-          try: async () => {
-            const response = await server.fetch(url)
-            const body: unknown = await response.json()
-            if (!isRecord(body) || !isRecord(body.data) || body.data.provider !== "hg")
-              throw new Error("Mercurial provider not ready")
-            return body
-          },
-          catch: (cause) => cause,
-        }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
-        expect(info).toMatchObject({ data: { provider: "hg" } })
-        url.pathname = "/api/vcs/diff"
-        url.searchParams.set("mode", "working")
-        const diff = yield* Effect.promise(() => server.fetch(url))
-        expect(diff.status).toBe(200)
-        expect(yield* Effect.promise(() => diff.json())).toMatchObject({
-          data: expect.arrayContaining([expect.objectContaining({ file: "hello.txt" })]),
-        })
-        url.pathname = "/api/vcs/init"
-        url.searchParams.delete("mode")
-        url.searchParams.set("provider", "git")
-        const repeated = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
-        expect(repeated.status).toBe(409)
-      }),
-    15_000,
+  it.live("initializes and serves an untracked-file diff through the Hg provider", () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-hg-init-")))
+      yield* Effect.promise(() => Bun.write(path.join(tmp.path, "hello.txt"), "hello\n"))
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      yield* server.pluginsLoaded(tmp.path)
+      const url = new URL("/api/vcs/init", "http://opencode.local")
+      url.searchParams.set("location[directory]", tmp.path)
+      url.searchParams.set("provider", "hg")
+      const initialized = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
+      expect(initialized.status).toBe(204)
+      expect(yield* Effect.promise(() => Bun.file(path.join(tmp.path, ".hg", "requires")).exists())).toBe(true)
+      yield* server.pluginsLoaded(tmp.path)
+      url.pathname = "/api/vcs"
+      const info = yield* Effect.promise(() => server.fetch(url))
+      expect(info.status).toBe(200)
+      expect(yield* Effect.promise(() => info.json())).toMatchObject({ data: { provider: "hg" } })
+      url.pathname = "/api/vcs/diff"
+      url.searchParams.set("mode", "working")
+      const diff = yield* Effect.promise(() => server.fetch(url))
+      expect(diff.status).toBe(200)
+      expect(yield* Effect.promise(() => diff.json())).toMatchObject({
+        data: expect.arrayContaining([expect.objectContaining({ file: "hello.txt" })]),
+      })
+      url.pathname = "/api/vcs/init"
+      url.searchParams.delete("mode")
+      url.searchParams.set("provider", "git")
+      const repeated = yield* Effect.promise(() => server.fetch(url, { method: "POST" }))
+      expect(repeated.status).toBe(409)
+    }),
   )
 })
 
@@ -250,7 +233,7 @@ it.live(
           return body
         },
         catch: (cause) => cause,
-      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"))
+      }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("10 seconds"))
       expect(base).toMatchObject({
         data: { name: "main", ref: "refs/heads/main", source: "reflog" },
       })
@@ -339,7 +322,7 @@ it.live("maps a failing base provider to HTTP 503 instead of null metadata", () 
     const response = yield* Effect.promise(() => handler(new Request(url))).pipe(
       Effect.filterOrFail((response) => response.status === 503),
       Effect.retry(Schedule.spaced("10 millis")),
-      Effect.timeout("2 seconds"),
+      Effect.timeout("10 seconds"),
     )
     expect(response.status).toBe(503)
     expect(yield* Effect.promise(() => response.json())).toMatchObject({

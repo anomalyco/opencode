@@ -16,7 +16,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURES_DIR = path.resolve(__dirname, "fixtures", "recordings")
 
-type RecordedEnv = RequestExecutorService | AI.Service | Socket.WebSocketConstructor
+type RecordedEnv = RequestExecutorService | AI.Services | Socket.WebSocketConstructor
 
 type RecordedTestsOptions = RecordedGroupOptions & {
   readonly options?: HttpRecorder.RecorderOptions
@@ -69,21 +69,18 @@ export const recordedTests = (options: RecordedTestsOptions) =>
         ...metadata,
       }
       if (recording && process.env.CI !== undefined) throw new Error("Unset CI before recording cassettes")
-      const requestExecutor = RequestExecutor.layer.pipe(
-        Layer.provide(
-          HttpRecorder.layerFetch(cassette, {
-            ...recorderOptions,
-            directory: FIXTURES_DIR,
-            metadata: recorderMetadata,
-          }),
-        ),
-      )
+      const http = HttpRecorder.layerFetch(cassette, {
+        ...recorderOptions,
+        directory: FIXTURES_DIR,
+        metadata: recorderMetadata,
+      })
+      const requestExecutor = RequestExecutor.layer.pipe(Layer.provide(http))
       const webSocket = HttpRecorder.layerWebSocketConstructor(cassette, {
         ...recorderOptions,
         directory: FIXTURES_DIR,
         metadata: recorderMetadata,
       }).pipe(Layer.provide(NodeWS.layerWebSocketConstructor))
-      const layer = Layer.mergeAll(requestExecutor, AI.layer.pipe(Layer.provide(requestExecutor)), webSocket)
+      const layer = Layer.mergeAll(requestExecutor, AI.layerWith(http), webSocket)
       if (!recording) return layer
       // Remove the cassette when the test runs, not when it is registered, so tests filtered out by `-t` keep theirs.
       return Layer.unwrap(

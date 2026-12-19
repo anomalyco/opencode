@@ -79,7 +79,7 @@ testEffect(
     const error = yield* ai
       .generate(ai.request({ model: OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex"), prompt: "hello" }))
       .pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
     expect(error.reason.body).toContain("cmp_bad")
   }),
 )
@@ -115,7 +115,7 @@ for (const completed of [false, true]) {
         return
       }
       const error = yield* ai.generate(request).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Cannot recover a compaction checkpoint")
       expect(error.reason.body).toContain("response.completed")
       expect(error.reason.http?.status).toBe(200)

@@ -175,8 +175,8 @@ fn usage_errors_and_bare_plugin_never_start_the_binary() {
     assert!(!Path::new(&fake.dir.path().join("args")).exists());
 }
 
-// Expected (native-upgrade): `upgrade` runs nothing and exits 1, with an `opencode` beside it, on `PATH` or in
-// `OPENCODE_TS_BIN`: this source build says to rebuild it. Its flags keep their errors.
+// Expected (D01-upgrade): `upgrade` runs no `opencode`, beside it, on `PATH` or in `OPENCODE_TS_BIN`, and exits 1
+// here: it refuses `--method`, and this source build says to rebuild it. Its flags keep their errors.
 #[test]
 fn upgrade_runs_no_opencode() {
     let separate = Fake::new();
@@ -204,20 +204,25 @@ fn upgrade_runs_no_opencode() {
         assert_eq!(ran, [false, false], "an opencode ran for {args:?}");
         output
     };
-    let source = "This opencode-native is a source build; rebuild it to update it.\n\
-                  `opencode upgrade` updates a separate TypeScript install, not this one.\n";
-    let rows: [(&Path, &[&str], bool, bool); 4] = [
+    let method = "Error: opencode-native updates from its own releases and takes no --method; `opencode upgrade \
+                  --method` updates a separate TypeScript install\n";
+    let source = "Error: This opencode-native is a development build (local); rebuild it to update it\n";
+    let rows: [(&Path, &[&str], bool, bool, &str); 4] = [
         // Bundled, with a separate install in both lookups too.
-        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true),
-        (&client, &["update", "--method=brew"], true, true),
+        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true, method),
+        (&client, &["update", "--method=brew"], true, true, method),
         // `PATH` alone and `OPENCODE_TS_BIN` alone, with nothing beside the binary.
-        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], false, true),
-        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], true, false),
+        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], false, true, source),
+        (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], true, false, source),
     ];
-    for (client, args, ts_bin, path) in rows {
+    for (client, args, ts_bin, path, expected) in rows {
         let output = run(client, args, ts_bin, path);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
-        assert_eq!(String::from_utf8_lossy(&output.stderr), source, "{args:?}, OPENCODE_TS_BIN {ts_bin}, PATH {path}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            expected,
+            "{args:?}, OPENCODE_TS_BIN {ts_bin}, PATH {path}"
+        );
         assert!(output.stdout.is_empty(), "{output:?}");
     }
     // A flag's error comes first, as in TS.

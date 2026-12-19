@@ -4,48 +4,46 @@ pub mod checks;
 pub mod files;
 pub mod model;
 pub mod pip;
+pub mod scan;
 pub mod seek;
+mod stills;
 pub mod tile;
 pub mod viewer;
 pub mod zoom;
 
-use std::collections::HashSet;
 use std::time::Instant;
 
 use opencode_local::cli_config::Info;
-use opentui::app::TimerId;
 use opentui::native::{CapabilityFlags, ImageProtocol, KittyImageTransport, Multiplexer};
 use opentui::widget::WeakWidget;
 
 use opencode_api::generated::LocationRef;
 
 use self::model::MediaItem;
+pub use self::scan::{gallery, open_gallery};
 use crate::prelude::*;
 
-/// Each poster player holds a decoder of about 86 MB and a dozen threads.
-const POSTER_LIMIT: usize = 4;
-/// A tile that drops out keeps its player this long: opening one and seeking it to the poster blocks for about 70 ms
-/// on a 1080p clip, so a tile scrolled out and back would stall each time.
-const POSTER_GRACE: Duration = Duration::from_secs(2);
-
-/// `MediaProvider`: media coordination for the TUI. The viewer and the poster players of inline tiles.
+/// `MediaProvider`: media coordination for the TUI. The viewer, and the stills and the one player of inline tiles.
 pub struct Media {
     pub(crate) files: files::MediaFiles,
     /// The key of the one inline tile allowed to play.
     active: Cell<Option<u64>>,
     next_key: Cell<u64>,
     tracked: RefCell<HashMap<u64, Tracked>>,
-    /// The tiles keeping a player, each with when it dropped out of the ranking; `None` while it ranks.
-    players: RefCell<HashMap<u64, Option<Instant>>>,
-    shown: RefCell<HashSet<u64>>,
+    /// The tiles on or near the screen, with when each came there.
+    shown: RefCell<HashMap<u64, Instant>>,
+    stills: stills::Stills,
     measuring: Cell<bool>,
-    expiry: Cell<Option<TimerId>>,
     /// The scroll boxes tiles may sit in, by widget id: a tile's share counts only what they show.
     scrolls: RefCell<Vec<(u32, WeakWidget)>>,
     durations: RefCell<HashMap<String, Duration>>,
+    /// The last answer of [`has_media`]: for which session, at which store revision and with how many files found.
+    has_media: RefCell<Option<(SessionID, u64, usize, bool)>>,
     /// Whether the files replies name exist, by server path.
     pub(crate) checks: RefCell<HashMap<String, checks::Check>>,
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
+    /// The media of the last few sessions beyond their loaded messages.
+    pub(crate) scans: RefCell<Vec<scan::Scan>>,
     pub(crate) pip: RefCell<Option<Rc<pip::Pip>>>,
     /// Where each tracked tile was at the last placement, and whether it showed.
     placed: RefCell<HashMap<u64, (f64, f64, bool)>>,
@@ -57,7 +55,7 @@ pub struct Media {
 
 struct Tracked {
     view: View,
-    refresh: Weak<dyn Fn(&Tui)>,
+    tile: Weak<tile::TileInner>,
 }
 
 impl Media {
@@ -67,14 +65,15 @@ impl Media {
             active: Cell::new(None),
             next_key: Cell::new(0),
             tracked: RefCell::default(),
-            players: RefCell::default(),
             shown: RefCell::default(),
+            stills: stills::Stills::default(),
             measuring: Cell::new(false),
-            expiry: Cell::new(None),
             scrolls: RefCell::default(),
             durations: RefCell::default(),
+            has_media: RefCell::default(),
             checks: RefCell::default(),
             viewer: RefCell::default(),
+            scans: RefCell::default(),
             pip: RefCell::default(),
             placed: RefCell::default(),
             relaid: Cell::new(false),
@@ -94,20 +93,23 @@ impl Media {
 
     /// Whether the tile is on screen, or within half a scroll box of it, so it shows before it scrolls in.
     pub fn poster_shown(&self, key: u64) -> bool {
-        self.shown.borrow().contains(&key)
+        self.shown.borrow().contains_key(&key)
     }
 
-    /// Whether the tile keeps a player open for its poster frame: one of the [`POSTER_LIMIT`] tiles showing the most
-    /// of themselves, or one of up to as many more that dropped out of those less than [`POSTER_GRACE`] ago. Tiles
-    /// under the viewer rank no more. When several tiles rank at once, they get their players one per frame.
-    pub fn poster_open(&self, key: u64) -> bool {
-        self.players.borrow().contains_key(&key)
-    }
-
-    /// How many tiles keep a poster player.
+    /// How many decoders the inline tiles have open: the one playing, and the one reading a still.
     #[doc(hidden)]
-    pub fn poster_players(&self) -> usize {
-        self.players.borrow().len()
+    pub fn tile_decoders(&self) -> usize {
+        self.tiles().iter().filter(|tile| tile.playing()).count() + self.stills.reading()
+    }
+
+    /// How many tiles show a still.
+    #[doc(hidden)]
+    pub fn stills_shown(&self) -> usize {
+        self.tiles().iter().filter(|tile| tile.still()).count()
+    }
+
+    fn tiles(&self) -> Vec<Rc<tile::TileInner>> {
+        self.tracked.borrow().values().filter_map(|tracked| tracked.tile.upgrade()).collect()
     }
 
     /// How many tiles are on screen or near it.
@@ -132,17 +134,20 @@ impl Media {
 
     /// The duration of a video some player has opened, so a filmstrip card can show it without a decoder of its own.
     pub fn duration(&self, item: &MediaItem) -> Option<Duration> {
-        self.durations.borrow().get(&duration_key(item)).copied()
+        self.durations.borrow().get(&file_key(item)).copied()
     }
 
     pub fn note_duration(&self, item: &MediaItem, duration: Duration) {
-        self.durations.borrow_mut().insert(duration_key(item), duration);
+        self.durations.borrow_mut().insert(file_key(item), duration);
     }
 
     /// Lets tiles inside `scroll` count only what it shows, and measures them again as it scrolls.
     pub fn watch_scroll(tui: &Tui, scroll: &ScrollBox) {
         tui.media.scrolls.borrow_mut().push((scroll.id(), scroll.downgrade()));
-        scroll.on_scroll(bind!(tui, |tui, _, _| invalidate(&tui)));
+        scroll.on_scroll(bind!(tui, |tui, _, _| {
+            tui.media.stills.scrolled(tui.app.now());
+            invalidate(&tui);
+        }));
     }
 
     /// The protocol images draw with (`resolveImageRenderProtocol("auto", …)`).
@@ -188,6 +193,19 @@ impl Media {
             _ => 12,
         }
     }
+}
+
+/// The pixels a picture of `cells` keeps: twice those it is drawn at, so a terminal that scales it stays sharp.
+pub(crate) fn picture_pixels(tui: &Tui, (width, height): (u16, u16)) -> (u32, u32) {
+    let cell = Media::cell_pixels(tui);
+    let side = |cells: u16, aspect: f64| (f64::from(cells) * cell * aspect * 2.0).ceil() as u32;
+    (side(width, 1.0), side(height, Media::cell_aspect(tui)))
+}
+
+/// A decoded picture as an image of this app.
+pub(crate) fn image(tui: &Tui, pixels: &opencode_plugin::image::Pixels) -> Option<opentui::native::Image> {
+    let context = tui.app.session().context();
+    opentui::native::Image::from_rgba(context, pixels.width, pixels.height, &pixels.rgba).ok()
 }
 
 /// `resolveImageRenderProtocol("auto", …)`: a protocol the environment forces, else Kitty or Sixel as the terminal
@@ -244,8 +262,8 @@ fn moved(tui: &Tui) -> bool {
     })
 }
 
-/// Kitty frames pass through temporary files instead of base64 in the output while rich media is on, and the transport
-/// asked for before comes back when it turns off. OpenTUI keeps sending them inline until a probe shows the terminal
+/// Kitty frames pass through temporary files instead of base64 in the output while rich media is on or the transcript
+/// shows pictures, and the transport asked for before comes back when neither does. OpenTUI keeps sending them inline until a probe shows the terminal
 /// reads the files, and always in a remote session, a multiplexer, or on Windows.
 pub(crate) fn sync_transport(tui: &Tui) {
     let previous = match tui.media.transport.get() {
@@ -256,15 +274,24 @@ pub(crate) fn sync_transport(tui: &Tui) {
             requested
         }
     };
-    let next = if tui.rich_media() { KittyImageTransport::File } else { previous };
+    let next = if tui.rich_media() || tui.transcript_media() { KittyImageTransport::File } else { previous };
     if tui.app.kitty_image_transport_status().requested != next {
         tui.app.set_kitty_image_transport(next);
     }
 }
 
-/// Follows where an inline video tile is, until [`untrack`]. `refresh` runs when its poster state changes.
-pub(crate) fn track(tui: &Tui, key: u64, view: &View, refresh: Weak<dyn Fn(&Tui)>) {
-    tui.media.tracked.borrow_mut().insert(key, Tracked { view: view.clone(), refresh });
+/// Where media bytes come from in this TUI.
+pub(crate) fn sources(tui: &Tui) -> files::Sources {
+    files::Sources {
+        files: tui.media.files.clone(),
+        local_server: tui.startup.args.local,
+        client: tui.data.client().clone(),
+    }
+}
+
+/// Follows where an inline video tile is, until [`untrack`], and refreshes it when what it shows may change.
+fn track(tui: &Tui, key: u64, view: &View, tile: Weak<tile::TileInner>) {
+    tui.media.tracked.borrow_mut().insert(key, Tracked { view: view.clone(), tile });
     view.on_resize(bind!(tui, |tui, _, _| invalidate(&tui)));
     invalidate(tui);
 }
@@ -286,10 +313,16 @@ pub(crate) fn set_active(tui: &Tui, key: Option<u64>) {
         return;
     }
     for key in [before, key].into_iter().flatten() {
-        let refresh = tui.media.tracked.borrow().get(&key).and_then(|tracked| tracked.refresh.upgrade());
-        if let Some(refresh) = refresh {
-            refresh(tui);
+        let tile = tui.media.tracked.borrow().get(&key).and_then(|tracked| tracked.tile.upgrade());
+        if let Some(tile) = tile {
+            tile.refresh(tui);
         }
+    }
+}
+
+fn refresh_all(tui: &Tui) {
+    for tile in tui.media.tiles() {
+        tile.refresh(tui);
     }
 }
 
@@ -333,57 +366,28 @@ fn place(tui: &Tui) {
         })
         .collect();
     let mut near: Vec<&(u64, f64, bool)> = tiles.iter().filter(|tile| tile.2).collect();
-    // Fully visible tiles rank first, then those showing more of themselves. Tiles under the viewer do not rank.
+    // Fully visible tiles get their stills first, then those showing more of themselves.
     near.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let best: Vec<u64> =
-        if media.viewer_open() { Vec::new() } else { near.iter().take(POSTER_LIMIT).map(|tile| tile.0).collect() };
-    let players = media.players.borrow().clone();
-    let fresh: Vec<u64> = best.iter().copied().filter(|key| !players.contains_key(key)).collect();
-    // Each new player blocks its frame, so one opens per frame, the best ranked first.
-    let ranked: Vec<u64> =
-        best.iter().copied().filter(|key| players.contains_key(key) || fresh.first() == Some(key)).collect();
-    let tracked = media.tracked.borrow().keys().copied().collect::<HashSet<_>>();
-    let mut kept: Vec<(u64, Instant)> = players
+    let before = media.shown.take();
+    let shown: HashMap<u64, Instant> =
+        near.iter().map(|(key, ..)| (*key, before.get(key).copied().unwrap_or(now))).collect();
+    let ranked: Vec<(Rc<tile::TileInner>, Instant)> = near
         .iter()
-        .map(|(key, since)| (*key, since.map_or(now, |since| since.min(now))))
-        .filter(|(key, since)| tracked.contains(key) && now - *since < POSTER_GRACE && !ranked.contains(key))
+        .filter_map(|(key, ..)| Some((media.tracked.borrow().get(key)?.tile.upgrade()?, shown[key])))
         .collect();
-    kept.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    kept.truncate(POSTER_LIMIT);
-    let next: HashMap<u64, Option<Instant>> =
-        ranked.iter().map(|key| (*key, None)).chain(kept.iter().map(|(key, since)| (*key, Some(*since)))).collect();
-    let shown: HashSet<u64> = near.iter().map(|tile| tile.0).collect();
-    let changed: Vec<u64> = tracked
-        .iter()
-        .copied()
-        .filter(|key| {
-            players.contains_key(key) != next.contains_key(key)
-                || media.shown.borrow().contains(key) != shown.contains(key)
-        })
-        .collect();
-    *media.players.borrow_mut() = next;
     *media.shown.borrow_mut() = shown;
-    if fresh.len() > 1 {
-        invalidate(tui);
+    // A tile that left, or that the viewer covers, stops playing, and its file is looked at again once it is back.
+    let covered = media.viewer_open();
+    if media.active().is_some_and(|key| covered || !media.poster_shown(key)) {
+        set_active(tui, None);
     }
-    if let Some(timer) = media.expiry.take() {
-        tui.app.cancel_timer(timer);
+    for tile in media.tiles().iter().filter(|tile| covered || !media.poster_shown(tile.key)) {
+        tile.checked.set(false);
     }
-    if let Some(due) = kept.iter().map(|(_, since)| *since + POSTER_GRACE - now).min() {
-        let timer = tui.app.set_timeout(
-            due,
-            bind!(tui, |tui, _| {
-                tui.media.expiry.set(None);
-                invalidate(&tui);
-            }),
-        );
-        media.expiry.set(Some(timer));
-    }
-    for key in changed {
-        let refresh = media.tracked.borrow().get(&key).and_then(|tracked| tracked.refresh.upgrade());
-        if let Some(refresh) = refresh {
-            refresh(tui);
-        }
+    media.stills.keep(ranked.iter().map(|(tile, _)| tile.file_key()));
+    refresh_all(tui);
+    if !covered {
+        stills::next(tui, &ranked);
     }
 }
 
@@ -426,60 +430,31 @@ fn measure(view: &View, screen: Clip, scrolls: &[(u32, WeakWidget)]) -> (f64, bo
     (area(0.0) / if size > 0.0 { size } else { 1.0 }, area(0.5) > 0.0)
 }
 
-/// A file however its URL is encoded and its drive letter cased, or a hash of other URIs, so a data URI of many
-/// megabytes is not kept as a key.
-fn duration_key(item: &MediaItem) -> String {
-    model::media_file_key(item).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
+/// A file however its URL is encoded and its drive letter cased, the hash of an inline file's bytes, or a hash of other
+/// URIs, so a data URI of many megabytes is not kept as a key.
+fn file_key(item: &MediaItem) -> String {
+    let inline = || model::content_key(item).map(|key| key.to_string());
+    model::media_file_key(item).or_else(inline).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
 }
 
-/// Opens the viewer over the media of `session` at `item`: each file once, the session's media in transcript order.
-pub fn open_gallery(tui: &Rc<Tui>, session: &SessionID, item: Option<&MediaItem>) {
-    let gallery = gallery(tui, session);
-    let (items, index) = model::viewer_media(&gallery, item);
-    viewer::open(tui, items, index, viewer::Playback::default());
-}
-
-/// Every image and video of the session's loaded transcript, in order, without the reverted and queued messages it
-/// hides.
-pub fn gallery(tui: &Tui, session: &SessionID) -> Vec<MediaItem> {
-    collect(tui, session, usize::MAX)
-}
-
-/// Whether the session shows any media: what `session.media.view` needs. It stops at the first message with some.
+/// Whether the session may show any media: what `session.media.view` needs, which the keymap asks at every key. It
+/// looks again only once the store, the files found or a scan have changed.
 pub fn has_media(tui: &Tui, session: &SessionID) -> bool {
-    tui.rich_media() && !collect(tui, session, 1).is_empty()
-}
-
-/// The gallery up to its first `limit` messages with media.
-fn collect(tui: &Tui, session: &SessionID, limit: usize) -> Vec<MediaItem> {
-    let local = tui.startup.args.local;
-    tui.data.read(|state| {
-        let info = state.session(session);
-        let location = info.map(|info| LocationRef { directory: info.location.directory.clone(), workspace_id: None });
-        let boundary = info.and_then(|info| info.revert.as_ref()).map(|revert| revert.message_id.0.clone());
-        let queued = crate::routes::session::queued::queued_ids(state, session);
-        state
-            .messages(session)
-            .iter()
-            .filter(|message| {
-                let id = message.id();
-                !queued.contains(id) && boundary.as_ref().is_none_or(|boundary| id < boundary.as_str())
-            })
-            .map(|message| {
-                let mut items = model::message_media(message, location.as_ref(), local);
-                if let (SessionMessageInfo::Assistant(reply), Some(location)) = (message, location.as_ref()) {
-                    items.extend(model::reply_media(
-                        reply,
-                        location,
-                        &mentioned(tui, &|file, _| checks::found(tui, file)),
-                    ));
-                }
-                items
-            })
-            .filter(|items| !items.is_empty())
-            .take(limit)
-            .flatten()
-            .collect()
+    if !tui.rich_media() {
+        return false;
+    }
+    let key = (tui.data.revision(), checks::found_count(tui));
+    let cached = tui
+        .media
+        .has_media
+        .borrow()
+        .as_ref()
+        .filter(|known| known.0 == *session && (known.1, known.2) == key)
+        .map(|known| known.3);
+    cached.unwrap_or_else(|| {
+        let found = scan::has_media(tui, session);
+        *tui.media.has_media.borrow_mut() = Some((session.clone(), key.0, key.1, found));
+        found
     })
 }
 

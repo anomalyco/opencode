@@ -1,16 +1,8 @@
 import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
-import {
-  AIError,
-  InvalidRequestError,
-  StreamEvent,
-  LanguageModel,
-  Message,
-  SystemPart,
-  TransportError,
-  type LLMRequest,
-} from "@opencode/ai/effect"
-import { OpenAIChat, OpenAIResponses } from "@opencode/ai/internal/protocols"
+import { ai, AI, AIError, StreamEvent, Message, SystemPart, type LLMRequest } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -35,22 +27,24 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
-import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
-const model = LanguageModel.make({
+const model = languageModel({
   id: "title-model",
   provider: "test",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
-const smallModel = LanguageModel.make({
+const smallModel = languageModel({
   id: "title-small",
   provider: "test",
-  api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
 const cost = [
   {
@@ -63,7 +57,7 @@ const cost = [
   },
 ]
 const providerRejected = (input: { readonly message: string }) =>
-  new AIError({ reason: new InvalidRequestError(input) })
+  new AIError({ reason: new AIError.InvalidRequest(input) })
 
 const successfulTitle = () =>
   Stream.make(
@@ -242,30 +236,37 @@ for (const timing of ["start", "end"] as const)
       yield* insertSession(sessionID)
       yield* prompt(sessionID, "Investigate performance across four hosts without making changes")
       // Sanitized shape of a live Luna response: both messages are output_text, not reasoning.
+      const events = [
+        {
+          type: "response.output_item.added",
+          item: { type: "message", id: "commentary", ...(timing === "start" ? { phase: "commentary" } : {}) },
+        },
+        {
+          type: "response.output_text.delta",
+          item_id: "commentary",
+          delta: "We need title only. Need capture investigation four machines performance read-only. Title concise.",
+        },
+        {
+          type: "response.output_item.done",
+          item: { type: "message", id: "commentary", phase: "commentary" },
+        },
+        { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
+        { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
+        { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
+        { type: "response.completed", response: { id: "response_title" } },
+      ]
       titleStream = (request) =>
-        Stream.fromIterable([
-          {
-            type: "response.output_item.added",
-            item: { type: "message", id: "commentary", ...(timing === "start" ? { phase: "commentary" } : {}) },
-          },
-          {
-            type: "response.output_text.delta",
-            item_id: "commentary",
-            delta: "We need title only. Need capture investigation four machines performance read-only. Title concise.",
-          },
-          {
-            type: "response.output_item.done",
-            item: { type: "message", id: "commentary", phase: "commentary" },
-          },
-          { type: "response.output_item.added", item: { type: "message", id: "final", phase: "final_answer" } },
-          { type: "response.output_text.delta", item_id: "final", delta: "Read-only performance investigation" },
-          { type: "response.output_item.done", item: { type: "message", id: "final", phase: "final_answer" } },
-          { type: "response.completed", response: { id: "response_title" } },
-        ]).pipe(
-          Stream.map((event) => Schema.decodeUnknownSync(OpenAIResponses.protocol.stream.event)(JSON.stringify(event))),
-          Stream.mapAccumEffect(
-            () => OpenAIResponses.protocol.stream.initial(request),
-            OpenAIResponses.protocol.stream.step,
+        ai.stream({ ...request, model: openai({ apiKey: "test" }).model("title-model") }).pipe(
+          Stream.provide(AI.layerFetch),
+          Stream.provideService(
+            FetchHttpClient.Fetch,
+            Object.assign(
+              async () =>
+                new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+                  headers: { "content-type": "text/event-stream" },
+                }),
+              { preconnect: fetch.preconnect },
+            ),
           ),
         )
 
@@ -723,7 +724,7 @@ it.effect("does not rename after a failed title stream", () =>
     titleStream = () =>
       Stream.fail(
         new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
         }),
       )
 

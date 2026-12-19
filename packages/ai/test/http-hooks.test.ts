@@ -11,7 +11,7 @@ import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 // Every Promise method that talks to a provider must send its requests through the caller's `middleware`. The
-// Promise client runs the Effect API under `RequestExecutor.withMiddleware`, so this covers the Effect side too.
+// Promise client runs the Effect API under `AI.withMiddleware`, so this covers the Effect side too.
 // Adding a method to the client fails "lists every method" until it is listed here: as a provider call, with a way to
 // call it, or as a local helper.
 
@@ -33,7 +33,6 @@ type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | Asyn
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
   text: (ai, middleware) => ai.text(chat, { middleware }),
-  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>
@@ -147,7 +146,7 @@ describe("fetch middleware", () => {
       await ai.dispose()
       expect(unhooked).toEqual([])
       // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
-      if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
+      if (error instanceof AIError && error.reason._tag === "Unsupported") return
       expect(hooked.length).toBeGreaterThan(0)
     })
 
@@ -276,6 +275,29 @@ describe("Media fetch middleware", () => {
     await ai.dispose()
     // The second read is cached, so only one download happens.
     expect(headers).toEqual(["Bearer asset"])
+  })
+
+  test("client middleware wraps a url asset's own middleware", async () => {
+    const order: Array<string> = []
+    const ai = AI.make({
+      fetch: chatFetch(() => {
+        order.push("fetch")
+        return new Response(Uint8Array.from([1]))
+      }),
+      middleware: (request, next) => {
+        order.push("client")
+        return next(request)
+      },
+    })
+    const asset = Media.url("https://cdn.test/a.png", {
+      middleware: (request, next) => {
+        order.push("asset")
+        return next(request)
+      },
+    })
+    await ai.bytes(asset)
+    await ai.dispose()
+    expect(order).toEqual(["client", "asset", "fetch"])
   })
 
   test("streams a download through the middleware without buffering it", async () => {

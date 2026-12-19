@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, LanguageModel, StreamEvent } from "../../src/effect.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { DigitalOcean } from "../../src/providers/digitalocean.js"
 import { OpenRouter } from "../../src/providers/openrouter.js"
 import { Venice } from "../../src/providers/venice.js"
@@ -8,6 +8,7 @@ import { toDefinitions, tool } from "../../src/tool.js"
 import { expectWeatherToolLoop, runWeatherToolLoop, weatherToolLoopRequest } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const run = toDefinitions([
   tool({
@@ -80,7 +81,7 @@ for (const item of [
     Effect.gen(function* () {
       const response = yield* generateResponse(
         ai.request({
-          model: LanguageModel.update(item.model, { capabilities: { tools: { freeform: ["text"] } } }),
+          model: languageModel({ ...item.model, capabilities: { tools: { freeform: ["text"] } } }),
           prompt: "Use the run tool to execute exactly this code: print(1)",
           tools: run,
           toolChoice: "required",

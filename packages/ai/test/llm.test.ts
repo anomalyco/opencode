@@ -6,25 +6,27 @@ import {
   CacheHint,
   GenerationOptions,
   type LLMRequestInput,
+  Message,
   StreamEvent,
   ToolEntry,
+  ToolMessage,
   ToolNamespace,
+  ToolResultPart,
+  ToolResultValue,
 } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import * as OpenAIResponses from "../src/protocols/openai-responses.js"
 import {
-  Message,
-  LanguageModel,
+  type LanguageModel,
   SystemMessage,
   ToolCallPart,
   ToolDefinition,
-  ToolResultPart,
   UserMessage,
-  LLMResponse,
 } from "../src/schema/index.js"
 import { fixedResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 const chatApi = OpenAIChat.api
 const responsesApi = OpenAIResponses.api
@@ -32,7 +34,7 @@ const responsesApi = OpenAIResponses.api
 describe("llm constructors", () => {
   test("normalizes recursive tool namespaces", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: responsesApi }),
+      model: languageModel({ id: "fake-model", provider: "fake", api: responsesApi }),
       prompt: "Hello",
       tools: [
         {
@@ -79,7 +81,7 @@ describe("llm constructors", () => {
 
   test("normalizes ergonomic input into a plain request", () => {
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
+      model: languageModel({ id: "fake-model", provider: "fake", api: chatApi }),
       system: "You are concise.",
       prompt: "Say hello.",
     })
@@ -95,7 +97,7 @@ describe("llm constructors", () => {
 
   test("edits requests with a spread or by passing them back to ai.request", () => {
     const base = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
+      model: languageModel({ id: "fake-model", provider: "fake", api: chatApi }),
       prompt: "Say hello.",
     })
     const updated = {
@@ -134,7 +136,7 @@ describe("llm constructors", () => {
 
   test("keeps request options separate from route defaults", () => {
     const request = ai.request({
-      model: LanguageModel.make({
+      model: languageModel({
         id: "fake-model",
         provider: "fake",
         api: chatApi.with({
@@ -162,32 +164,8 @@ describe("llm constructors", () => {
     })
   })
 
-  test("updates canonical models from the model datatype", () => {
-    const base = LanguageModel.make({
-      id: "fake-model",
-      provider: "fake",
-      api: chatApi,
-    })
-    const updated = LanguageModel.update(base, {
-      api: responsesApi,
-      options: { maxTokens: 20 },
-      compatibility: { sanitizer: "gemini", requireFinishReason: false },
-    })
-    const updatedInput = LanguageModel.input(updated)
-
-    expect(updated.kind).toBe("language")
-    expect(String(updated.id)).toBe("fake-model")
-    expect(internal(updated.api)).toBe(responsesApi)
-    expect(updated.options?.maxTokens).toBe(20)
-    expect(updated.compatibility).toEqual({ sanitizer: "gemini", requireFinishReason: false })
-    expect(updatedInput.options).toBe(updated.options)
-    expect(updatedInput.compatibility).toBe(updated.compatibility)
-    expect(String(updatedInput.provider)).toBe("fake")
-    expect(LanguageModel.update(updated, {})).toBe(updated)
-  })
-
   test("carries model defaults and compatibility through route model selection", () => {
-    const model = LanguageModel.make({
+    const model = languageModel({
       id: "kimi-k2",
       provider: "openai",
       api: chatApi,
@@ -211,7 +189,7 @@ describe("llm constructors", () => {
   })
 
   test("reads tool choice strings only as modes", () => {
-    const model = LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi })
+    const model = languageModel({ id: "fake-model", provider: "fake", api: chatApi })
     const choose = (toolChoice: LLMRequestInput["toolChoice"]) =>
       ai.request({ model, prompt: "Use tools if needed.", toolChoice }).toolChoice
 
@@ -225,12 +203,34 @@ describe("llm constructors", () => {
 
   test("builds assistant tool calls and tool result messages", () => {
     const call = ToolCallPart.make({ id: "call_1", name: "lookup", input: { query: "weather" } })
-    const result = ToolResultPart.make({ id: "call_1", name: "lookup", result: { temperature: 72 } })
+    const objectResult = ToolResultPart.make({ id: "call_1", name: "lookup", result: { temperature: 72 } })
+    const textResult = ToolResultPart.make({ id: "call_2", name: "lookup", result: "22°C and clear" })
+    const jsonStringResult = ToolResultPart.make({
+      id: "call_3",
+      name: "lookup",
+      result: "22°C and clear",
+      resultType: "json",
+    })
 
     expect(Message.assistant([call]).content).toEqual([call])
-    expect(Message.tool(result).content).toEqual([
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 72 })).toEqual({ type: "json", value: { temperature: 72 } })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
+    expect(Message.tool(objectResult).content).toEqual([
       { type: "tool-result", id: "call_1", name: "lookup", result: { type: "json", value: { temperature: 72 } } },
     ])
+    expect(Message.tool({ id: "call_2", name: "lookup", result: "22°C and clear" }).content).toEqual([textResult])
+    expect(
+      Message.tool({ id: "call_3", name: "lookup", result: "22°C and clear", resultType: "json" }).content,
+    ).toEqual([jsonStringResult])
+
+    const grouped = Message.tool([
+      { id: "call_2", name: "lookup", result: "22°C and clear" },
+      objectResult,
+      { id: "call_3", name: "lookup", result: "22°C and clear", resultType: "json" },
+    ])
+    expect(grouped).toBeInstanceOf(ToolMessage)
+    expect(grouped.content).toEqual([textResult, objectResult, jsonStringResult])
   })
 
   test("builds chronological text-only system updates separately from the initial system prompt", () => {
@@ -238,7 +238,7 @@ describe("llm constructors", () => {
       { type: "text", text: "Use parameterized SQL.", cache: new CacheHint({ type: "ephemeral" }) },
     ])
     const request = ai.request({
-      model: LanguageModel.make({ id: "fake-model", provider: "fake", api: chatApi }),
+      model: languageModel({ id: "fake-model", provider: "fake", api: chatApi }),
       system: "Initial operator prompt.",
       messages: [Message.user("Review this."), update],
     })
@@ -272,16 +272,5 @@ describe("llm constructors", () => {
     )
     expect(Array.from(streamed).some((event) => event.type === "text-delta")).toBe(true)
     expect(streamedFromRequest).toEqual(streamed)
-  })
-
-  test("extracts output text from response events", () => {
-    expect(
-      LLMResponse.text({
-        events: [
-          { type: "text-delta", id: "text-0", text: "hi" },
-          { type: "finish", reason: "stop" },
-        ],
-      }),
-    ).toBe("hi")
   })
 })

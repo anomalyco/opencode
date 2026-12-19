@@ -67,9 +67,9 @@ test("the viewer follows a model of its keys, clicks and sizes, and keeps the ke
       const effects: Record<string, () => unknown> = {
         "[": () => go(model.index - 1),
         "]": () => go(model.index + 1),
-        // The arrows move between images at fit; they pan a zoomed one, and seek a video.
-        left: () => kind() === "image" && model.zoom === 1 && go(model.index - 1),
-        right: () => kind() === "image" && model.zoom === 1 && go(model.index + 1),
+        // The arrows move between items, videos too; with shift they pan a zoomed picture, and seek a video.
+        left: () => go(model.index - 1),
+        right: () => go(model.index + 1),
         up: () => volume(1),
         down: () => volume(-1),
         " ": () => {
@@ -102,8 +102,8 @@ test("the viewer follows a model of its keys, clicks and sizes, and keeps the ke
           await click(viewer.find("media-viewer")!.getChildren()[0]!.getChildren()[0]!)
           await viewer.app.renderOnce()
           const path = !panels.keys && mediaPath(items[model.index]!)
-          const menu = texts(viewer.app.renderer.root).filter((text) => /^(Copy path|Open folder) /.test(text))
-          expect(menu).toEqual(path ? [`Copy path ${path}`, "Open folder in system file manager"] : [])
+          const menu = texts(viewer.app.renderer.root).filter((text) => /^(Copy path|Reveal folder) /.test(text))
+          expect(menu).toEqual(path ? [`Copy path ${path}`, "Reveal folder in system file manager"] : [])
           if (path) viewer.app.mockInput.pressEnter()
           if (path) copied.push(path)
         } else if (typeof operation === "string") await viewer.press(operation)
@@ -211,8 +211,8 @@ test("the viewer follows a model of its keys, clicks and sizes, and keeps the ke
 
 // Each key, and where it seeks the 2 s, 10 fps clip from where the key before it aimed.
 const aims: Record<string, (time: number) => number> = {
-  left: (time) => time - 5,
-  right: (time) => time + 5,
+  "shift+left": (time) => time - 5,
+  "shift+right": (time) => time + 5,
   ".": (time) => (Math.round(time * 10) + 1) / 10,
   ",": (time) => (Math.round(time * 10) - 1) / 10,
   "0": () => 0,

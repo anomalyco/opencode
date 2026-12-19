@@ -13,6 +13,7 @@ import {
   PlatformError,
   Predicate,
   Redacted,
+  Result,
   Sink,
   Stream,
 } from "effect"
@@ -388,7 +389,14 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     Effect.callback<Spawned, PlatformError.PlatformError>((resume) => {
       const closed = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
-      const proc = launch(file, command.args.map(unwrap), opts)
+      // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
+      // which can't pass it on.
+      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      if (Result.isFailure(launched)) {
+        resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
+        return
+      }
+      const proc = launched.success
       let settle = () => {}
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined

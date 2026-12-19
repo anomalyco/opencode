@@ -9,8 +9,8 @@ Messages.
 
 <Callout>
   The [Console CLI](/console/harnesses#console-cli) sets up Claude Code with one command, including the workspace's
-  policies, MCP servers, skills and instructions. Run `npx @opencode/console setup claude-code`. The steps below set it
-  up by hand.
+  policies, MCP servers, skills and instructions. Run `npx @opencode/console setup claude-code`, adding `--go` on a Go
+  workspace so every alias stays in Go. The steps below set it up by hand.
 </Callout>
 
 ```bash
@@ -48,18 +48,26 @@ confirm the base URL and token are active.
 
 ## Go
 
-Use the Go base URL and a key from a workspace with a [Go](/console/go) subscription.
+Use the Go base URL and a key from a workspace with a [Go](/console/go) subscription, and keep every alias on
+[Go's models](/console/go#models). Claude Code runs background tasks on the `haiku` alias, so give it a Go model with a
+large allowance. Once a model's monthly Go allowance is spent, its requests are refused, or with
+[Use balance](/console/go) on they bill your balance.
 
 ```json title="~/.claude/settings.json"
 {
   "env": {
     "ANTHROPIC_BASE_URL": "https://opencode.ai/inference/go/anthropic",
     "ANTHROPIC_AUTH_TOKEN": "oc_sk_...",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL": "minimax-m3",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"
+    "ANTHROPIC_MODEL": "glm-5.3",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.3",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "kimi-k3.1-pro",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "hy4-flash"
   }
 }
 ```
+
+The [Console CLI](/console/harnesses#console-cli) sets the same aliases with
+`npx @opencode/console setup claude-code --go`.
 
 ## Models
 

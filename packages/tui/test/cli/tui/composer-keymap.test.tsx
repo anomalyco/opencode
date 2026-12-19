@@ -19,6 +19,7 @@ import { tmpdir } from "../../fixture/fixture"
 import { createApi, createEventStream, createFetch, directory, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
+import { until } from "../../fixture/turn"
 
 const sessions = {
   parent: session("parent", "Parent"),
@@ -367,10 +368,4 @@ function shell(id: string, command: string) {
   }
 }
 
-async function wait(fn: () => boolean, timeout = 2000) {
-  const start = Date.now()
-  while (!fn()) {
-    if (Date.now() - start > timeout) throw new Error("timed out waiting for condition")
-    await Bun.sleep(10)
-  }
-}
+const wait = until

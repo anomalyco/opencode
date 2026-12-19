@@ -36,7 +36,9 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
         caseInsensitive: () => undefined,
         configureRelays: () => {},
         transferPolicy: () => ({
+          relayed: () => false,
           chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+          gateRead: (effect) => effect,
           gateWrite: (effect) => effect,
         }),
       }),

@@ -23,7 +23,7 @@ export function needsPassword(bytes: Uint8Array) {
   const user = encrypt.get("U")
   if (typeof revision !== "number" || !Buffer.isBuffer(owner) || !Buffer.isBuffer(user)) return false
   if (revision >= 5) return !hardened(user.subarray(32, 40), revision).equals(user.subarray(0, 32))
-  const id = lastValue(text, "ID")
+  const id = lastValue(text, "ID", (value) => Array.isArray(value) && Buffer.isBuffer(value[0]))
   const first = Array.isArray(id) && Buffer.isBuffer(id[0]) ? id[0] : Buffer.alloc(0)
   const version = encrypt.get("V")
   const length = encrypt.get("Length")
@@ -122,9 +122,11 @@ function encryptDictionary(text: string) {
   return dictionary instanceof Map ? dictionary : undefined
 }
 
-function lastValue(text: string, key: string) {
-  const match = Array.from(text.matchAll(new RegExp(`/${key}(?![A-Za-z0-9#])`, "g"))).at(-1)
-  return match ? parse(text, match.index + match[0].length)?.value : undefined
+function lastValue(text: string, key: string, accept?: (value: Value) => boolean) {
+  for (const match of Array.from(text.matchAll(new RegExp(`/${key}(?![A-Za-z0-9#])`, "g"))).reverse()) {
+    const value = parse(text, match.index + match[0].length)?.value
+    if (!accept || accept(value)) return value
+  }
 }
 
 type Value =

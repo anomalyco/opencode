@@ -1,4 +1,4 @@
-import { expect } from "bun:test"
+import { expect, setDefaultTimeout } from "bun:test"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/schema/location"
@@ -9,6 +9,10 @@ import { testEffect } from "../../core/test/lib/effect"
 import { EmbeddedHost } from "../src/internal/host"
 
 const it = testEffect(Layer.empty)
+
+// The test boots an embedded host and builds an instance, activating its plugins: about 0.5s locally and past 5s on a
+// loaded CI runner, so it takes core's 30s budget instead of the SDK's 5s default.
+setDefaultTimeout(30_000)
 
 it.live("a cancelled borrower cannot strand a later failed instance construction", () =>
   Effect.gen(function* () {

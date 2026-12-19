@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import ts from "typescript"
 
 const root = fileURLToPath(new URL("../../..", import.meta.url))
 const names = [
@@ -244,14 +245,21 @@ for (const module of envModules) {
 
   const transpiler = new Bun.Transpiler({ loader: "js" })
   const bundled = await Bun.file(join(consumer, "dist/worker.js")).text()
-  // Quoted strings are skipped: an error message naming `Bun.write` isn't a reference to the global. One line at a
-  // time, because over the whole ~28 MB bundle the regex stops matching partway and leaves later strings in place.
-  const code = bundled
-    .split("\n")
-    .map((line) => line.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""'))
-    .join("\n")
-  const bunGlobals = Array.from(new Set(code.match(/\bBun\.[A-Za-z_$][\w$]*/g) ?? []))
-  if (bunGlobals.length > 0) throw new Error(`Packed workerd bundle references Bun globals: ${bunGlobals.join(", ")}`)
+  // Parsed rather than searched, so strings, templates and comments naming `Bun.write` aren't counted as uses.
+  const bunGlobals = new Set<string>()
+  const isBun = (node: ts.Expression): boolean =>
+    (ts.isIdentifier(node) && node.text === "Bun") ||
+    (ts.isPropertyAccessExpression(node) &&
+      node.name.text === "Bun" &&
+      ts.isIdentifier(node.expression) &&
+      ["globalThis", "self", "global"].includes(node.expression.text))
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(node) && isBun(node.expression)) bunGlobals.add(`Bun.${node.name.text}`)
+    ts.forEachChild(node, visit)
+  }
+  visit(ts.createSourceFile("worker.js", bundled, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS))
+  if (bunGlobals.size > 0)
+    throw new Error(`Packed workerd bundle references Bun globals: ${[...bunGlobals].join(", ")}`)
   const leaked = [
     ...transpiler
       .scanImports(bundled)

@@ -103,8 +103,8 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
   )
   const next: State = { ...GeminiGenerateContent.track(state, chunk), mimeType: state.mimeType ?? audio[0]?.mimeType }
   const events = audio.flatMap((part) => SpeechStream.delta(next, part.data)[1])
-  const withheld = next.chunks.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
-  if (withheld !== undefined) return yield* withheld
+  const stopped = GeminiGenerateContent.stopped(route.name, chunk, frame, "")
+  if (stopped !== undefined) return yield* stopped
   return [next, events] as const
 })
 

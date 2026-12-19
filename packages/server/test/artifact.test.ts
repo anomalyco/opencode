@@ -2,7 +2,11 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
-import { Effect } from "effect"
+import { Artifact } from "@opencode/core/artifact"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Location } from "@opencode/schema/location"
+import { AbsolutePath } from "@opencode/schema/schema"
+import { Context, Effect } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
@@ -97,7 +101,7 @@ export default {
     const api = client(handler)
     yield* server.pluginsLoaded(enabled)
 
-    yield* Effect.promise(async () => {
+    const remoteID = yield* Effect.promise(async () => {
       // Disabled location returns ForbiddenError
       await expect(
         api.experimental.artifacts.list({ location: { directory: disabled } }),
@@ -219,6 +223,38 @@ export default {
         api.experimental.artifacts.get({ artifactID: created.data.id, location: { directory: enabled } }),
       ).rejects.toMatchObject({
         _tag: "ArtifactNotFoundError",
+      })
+
+      return remote.data.id
+    })
+
+    // Updating an artifact whose provider is no longer registered returns 404 ProviderNotFoundError
+    yield* Effect.gen(function* () {
+      const artifacts = yield* Artifact.Service
+      yield* artifacts.transform((editor) => editor.remove(Artifact.ProviderID.make("s3")))
+    }).pipe(
+      Effect.provide(
+        Context.get(server.context, LocationServiceMap.Service).get(
+          Location.Ref.make({ directory: AbsolutePath.make(enabled) }),
+        ),
+      ),
+    )
+
+    yield* Effect.promise(async () => {
+      const missingProvider = await handler(
+        new Request(
+          `http://opencode.local/api/experimental/artifacts/${encodeURIComponent(remoteID)}?location%5Bdirectory%5D=${encodeURIComponent(enabled)}`,
+          {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ files: { "index.html": "<p>v2</p>" } }),
+          },
+        ),
+      )
+      expect(missingProvider.status).toBe(404)
+      expect(await missingProvider.json()).toMatchObject({
+        _tag: "ProviderNotFoundError",
+        providerID: "s3",
       })
     })
   }),

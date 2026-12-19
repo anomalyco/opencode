@@ -1,0 +1,12 @@
+[package]
+name = "authenticode"
+version = "0.0.1"
+description = "Windows Authenticode verification and Anomaly publisher allowlist over rune-update"
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-update = { workspace = true, features = ["authenticode"] }
+
+[lints]
+workspace = true

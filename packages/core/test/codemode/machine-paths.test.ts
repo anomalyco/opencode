@@ -30,13 +30,13 @@ const create = (
   provided: Context.Context<CodeModeTool.Services>,
   permission: Permission.Interface = permissionService({ assert: () => Effect.void }),
 ) =>
-  CodeModeTool.create(
-    { tools: new Map() },
-    { full: true, agents: false },
-    () => Effect.die("no tools"),
+  CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: true, agents: false },
+    executeTool: () => Effect.die("no tools"),
     permission,
-    provided,
-  )
+    services: provided,
+  })
 
 const run = async (
   codeMode: ReturnType<typeof create>,

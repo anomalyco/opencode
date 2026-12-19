@@ -1,5 +1,6 @@
 import type { MouseEvent } from "@opentui/core"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { batch, createEffect, createSignal, Match, on, Show, Switch } from "solid-js"
 import { Keymap } from "../../context/keymap"
 import { MEDIA_PIP_Z_INDEX, useMedia, type MediaPipRequest } from "../../context/media"

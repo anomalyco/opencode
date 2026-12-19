@@ -25,7 +25,8 @@ const rpcError = (id: unknown, code: number, message: string, status = 200) =>
 const untouched = () => () => undefined
 const sse = (events: string) => new Response(events, { headers: { "content-type": "text/event-stream" } })
 
-// Servers in the wild that bend the protocol, each against one Location connected over HTTP.
+// Servers in the wild that bend the protocol, each against one Location connected over HTTP. They connect
+// directly: a pooled first attempt would add the pool's own handshake to the counts.
 const quirks: ReadonlyArray<{
   readonly name: string
   readonly server: Spec & { readonly era: Era }
@@ -349,11 +350,28 @@ describe("MCP protocol quirks", () => {
       Effect.gen(function* () {
         const server = yield* serve(row.server)
         server.intercept(row.intercept(server))
-        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, row.config) } })
+        const place = yield* (yield* world).open({
+          servers: { fixture: remote(server.url, { pool: false, ...row.config }) },
+        })
         yield* place.settled("fixture")
         yield* row.check(place, server)
       }),
     )
+
+  it.live("retries a resource read after a transient HTTP failure", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      let reads = 0
+      server.intercept((_, body) => {
+        if (body?.method === "resources/read" && ++reads === 1) return new Response(null, { status: 503 })
+      })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+      yield* place.settled("fixture")
+      const result = yield* place.mcp.readResource({ server: "fixture", uri: README.uri })
+      expect(result?.contents[0]).toEqual({ type: "text", ...README })
+      expect(reads).toBe(2)
+    }),
+  )
 
   // Overloaded or restarting servers usually recover within a second; nothing else is worth a second try.
   for (const [status, attempts] of [
@@ -364,7 +382,7 @@ describe("MCP protocol quirks", () => {
       Effect.gen(function* () {
         const server = yield* serve({ era: "modern" })
         server.intercept(() => new Response(null, { status }))
-        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url) } })
+        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
         while ((yield* place.status("fixture"))?.status === "pending") {
           yield* Effect.promise(() => Bun.sleep(1))
           // Only between attempts, so the connect deadline can't run out under a slow reply.

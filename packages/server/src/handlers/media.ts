@@ -1,3 +1,4 @@
+import { BlobStore } from "@opencode/core/blob-store"
 import { Database } from "@opencode/core/database/database"
 import { SessionBlob } from "@opencode/core/session/blob"
 import { FileNotFoundError } from "@opencode/protocol/errors"
@@ -14,7 +15,7 @@ export const makeMediaGet = Effect.gen(function* () {
   return (hash: string, request: HttpServerRequest.HttpServerRequest) =>
     Effect.gen(function* () {
       const path = `/api/experimental/media/${hash}`
-      const blob = yield* SessionBlob.read(db, hash)
+      const blob = yield* SessionBlob.read(db, BlobStore.Hash.make(hash))
       if (!blob) return yield* new FileNotFoundError({ path, message: `Media blob not found: ${hash}` })
       const etag = `"${hash}"`
       const inline = INLINE_IMAGE_MIMES.has(blob.mime)

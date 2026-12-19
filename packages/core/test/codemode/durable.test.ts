@@ -42,16 +42,13 @@ const context = {
 }
 
 const codeMode = (info: Info, durable: CodeModeTool.Durable) =>
-  CodeModeTool.create(
-    { tools: new Map([[info.name, info]]) },
-    CodeModeTool.plain,
-    () => Effect.die("The runtime runs tool calls through Run."),
-    allowAll,
-    undefined,
-    undefined,
-    undefined,
+  CodeModeTool.create({
+    inventory: { tools: new Map([[info.name, info]]) },
+    mode: CodeModeTool.plain,
+    executeTool: () => Effect.die("The runtime runs tool calls through Run."),
+    permission: allowAll,
     durable,
-  )
+  })
 
 describe("durable calls", () => {
   test("cancels a start interrupted after the tool returned its data", async () => {

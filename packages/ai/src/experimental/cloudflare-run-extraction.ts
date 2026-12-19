@@ -7,13 +7,8 @@ import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { MediaRoute } from "../route/media.js"
-import {
-  ModelID,
-  Usage,
-  mergeJsonRecords,
-  type NativeOptions,
-  type TransportOptions,
-} from "../schema/index.js"
+import type { ApiKeyInput } from "../secret.js"
+import { ModelID, Usage, mergeJsonRecords, type ModelOptions } from "../schema/index.js"
 
 const route = MediaProtocol.identity({
   id: "cloudflare-run-extraction",
@@ -68,10 +63,8 @@ export const protocol = MediaProtocol.inline<ExtractionRequest, ExtractionRespon
       const answers = yield* Effect.forEach(Object.entries(context.request.fields), ([name, field]) => {
         if (!Object.hasOwn(result.answers, name))
           return Effect.fail(output.invalid(`${route.name} returned no answer for ${name}`))
-        if (!Object.hasOwn(ExtractionAnswers, field.type)) return Effect.succeed([name, result.answers[name]] as const)
-        return Schema.decodeUnknownEffect(ExtractionAnswers[field.type as keyof typeof ExtractionAnswers])(
-          result.answers[name],
-        ).pipe(
+        if (!isAnswerType(field.type)) return Effect.succeed([name, result.answers[name]] as const)
+        return Schema.decodeUnknownEffect(ExtractionAnswers[field.type])(result.answers[name]).pipe(
           Effect.map((answer) => [name, answer] as const),
           Effect.mapError((cause) => output.invalid(`${route.name} returned an invalid answer for ${name}`, cause)),
         )
@@ -108,26 +101,25 @@ export const model = (input: {
   readonly id: string
   readonly auth: Auth.Definition
   readonly baseURL?: Endpoint.BaseURL
-  readonly transport?: TransportOptions
-  readonly native?: NativeOptions
+  readonly options?: ModelOptions
 }): ExtractionModel => ({
-    kind: "extraction",
-    id: ModelID.make(input.id),
-    provider: route.provider,
-    transport: input.transport,
-    route: MediaRoute.inline({
-      protocol,
-      endpoint: Endpoint.path<MediaProtocol.Body, ExtractionRequest>(({ request }) => `/${request.model.id}`, {
-        baseURL: input.baseURL,
-      }),
-      auth: input.auth,
+  kind: "extraction",
+  id: ModelID.make(input.id),
+  provider: route.provider,
+  options: input.options,
+  route: MediaRoute.inline({
+    protocol,
+    endpoint: Endpoint.path<MediaProtocol.Body, ExtractionRequest>(({ request }) => `/${request.model.id}`, {
+      baseURL: input.baseURL,
     }),
-  })
+    auth: input.auth,
+  }),
+})
 
 /** Experimental: Clairic extraction on Cloudflare Workers AI's Run API, at `accountId` or a `baseURL` ending in `/ai/v1`. */
 export const cloudflareWorkersAIExtractionModel = (
   modelID: string,
-  settings: { readonly accountId?: string; readonly baseURL?: string; readonly apiKey?: string | false } = {},
+  settings: { readonly accountId?: string; readonly baseURL?: string; readonly apiKey?: ApiKeyInput | false } = {},
 ) =>
   model({
     id: modelID,
@@ -136,3 +128,5 @@ export const cloudflareWorkersAIExtractionModel = (
   })
 
 export const CloudflareRunExtraction = { protocol, model } as const
+
+const isAnswerType = (type: string): type is keyof typeof ExtractionAnswers => Object.hasOwn(ExtractionAnswers, type)

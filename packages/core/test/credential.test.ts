@@ -137,6 +137,35 @@ describe("Credential", () => {
     }),
   )
 
+  it.effect("publishes a refresh only when it leaves the credential without a token", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const bus = yield* Bus.Service
+      const integrationID = Integration.ID.make("acme")
+      const oauth = (access: string, refresh: string) =>
+        Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("oauth"),
+          access,
+          refresh,
+          expires: 1,
+        })
+      const created = yield* credentials.create({ integrationID, value: oauth("access-1", "refresh-1") })
+      const events = new Array<Event.Payload>()
+      yield* bus.listen((event) => Effect.sync(() => events.push(event)))
+      const refresh = (value: Credential.OAuth) =>
+        credentials.refresh(created.id, { stale: () => true, refresh: () => Effect.succeed(value) })
+
+      yield* refresh(oauth("access-2", "refresh-2"))
+      expect(events).toEqual([])
+      yield* refresh(oauth("", ""))
+      yield* refresh(oauth("", ""))
+      expect(events.map((event) => ({ type: event.type, data: event.data }))).toEqual([
+        { type: Credential.Event.Updated.type, data: { integrationID, credentialID: created.id } },
+      ])
+    }),
+  )
+
   it.effect("promotes the newest remaining legacy credential when the effective selection is removed", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service

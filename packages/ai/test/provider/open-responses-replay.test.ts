@@ -4,7 +4,7 @@ import { Effect } from "effect"
 import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAI } from "../../src/providers/openai.js"
-import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatible } from "../../src/providers/openai-compatible.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -13,9 +13,9 @@ import { generateResponse } from "../lib/response.js"
 
 for (const model of [
   OpenAI.openai({ apiKey: "test-key" }).model("example-model"),
-  openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-    "example-model",
-  ),
+  openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model", {
+    api: "responses",
+  }),
 ]) {
   describe(`${internal(model.api).protocol.id} message replay`, () => {
     const key = model.api.metadataKey ?? "openresponses"
@@ -125,7 +125,7 @@ for (const model of [
 }
 
 describe("Responses replay of commentary after a tool call in the same turn", () => {
-  const compatible = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
+  const compatible = openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
   const call = (key: string, id: string, input: Record<string, unknown>) => ({
     type: "tool-call" as const,
     id,
@@ -142,9 +142,9 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
   for (const [model, keepsPhase] of [
     [Meta.meta({ apiKey: "test-key" }).model("muse-ember-1.0", { api: "responses" }), false],
     [OpenAI.openai({ apiKey: "test-key" }).model("muse-ember-1.0"), false],
-    [compatible.model("meta/muse-spark-1.3"), false],
+    [compatible.model("meta/muse-spark-1.3", { api: "responses" }), false],
     [OpenAI.openai({ apiKey: "test-key" }).model("gpt-6.1"), true],
-    [compatible.model("example-model"), true],
+    [compatible.model("example-model", { api: "responses" }), true],
   ] as const) {
     it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${internal(model.api).protocol.id} ${model.id}`, () =>
       Effect.gen(function* () {
@@ -182,7 +182,14 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
             status: "completed",
             content: [{ type: "output_text", text: "Reading the schematic." }],
           },
-          { type: "function_call", id: "fc_call_a", call_id: "call_a", name: "execute", arguments: "{}" },
+          {
+            type: "function_call",
+            id: "fc_call_a",
+            call_id: "call_a",
+            name: "execute",
+            arguments: "{}",
+            status: "completed",
+          },
           {
             type: "message",
             role: "assistant",
@@ -191,7 +198,14 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
             status: "completed",
             content: [{ type: "output_text", text: "Checking the fillet." }],
           },
-          { type: "function_call", id: "fc_call_b", call_id: "call_b", name: "execute", arguments: '{"code":"1"}' },
+          {
+            type: "function_call",
+            id: "fc_call_b",
+            call_id: "call_b",
+            name: "execute",
+            arguments: '{"code":"1"}',
+            status: "completed",
+          },
           { type: "function_call_output", call_id: "call_a", output: "Bad input" },
           { type: "function_call_output", call_id: "call_b", output: "1" },
         ])

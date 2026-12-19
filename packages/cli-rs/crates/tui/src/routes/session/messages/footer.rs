@@ -3,8 +3,8 @@
 use opencode_api::generated::{
     ModelRef, SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantFinish,
 };
-use opencode_store::MessageKey;
-use opencode_ui::locale::{duration, titlecase};
+use opencode_store::{MessageKey, Transcript};
+use opencode_tui_ui::locale::{cache_hit_percent, duration, format_percent, titlecase};
 
 use super::errors::StepError;
 use super::list::{Context, Switch};
@@ -44,7 +44,8 @@ impl Footer {
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
         let index = cx.lookup.key(message.id.as_str()).and_then(|key| cx.lookup.position(key));
-        let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy);
+        let front = cx.state.transcript(cx.session).and_then(Transcript::front_start);
+        let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy, front);
         let width = cx.width;
         let agent = if message.error.is_some() { theme.text.muted } else { cx.agent_color(message.agent.as_str()) };
         let mut spans = vec![Span::styled(titlecase(message.agent.as_str()), Style::new().fg(agent))];
@@ -68,6 +69,21 @@ impl Footer {
         }
         let spaced = message.retry.is_some() || (message.error.is_some() && !interrupted);
         self.line_box.margin_edge(Edge::Top, if spaced { 1 } else { 0 });
+        // The turn is not over while background subagents it launched still work and will report
+        // back, so the last reply's footer waits for them.
+        // The last reply is the last visible message but the idle markers after it.
+        let last = cx
+            .lookup
+            .visible
+            .iter()
+            .rev()
+            .find(|visible| !matches!(visible, SessionMessageInfo::Idle(_)))
+            .is_some_and(|visible| visible.id() == message.id.as_str());
+        let waiting = last && {
+            let family = crate::subagents::Family::read(cx.state, cx.session);
+            family.active_children(cx.state, cx.session.as_str()) > 0
+        };
+        self.line_box.visible(!waiting);
     }
 }
 
@@ -91,6 +107,7 @@ struct Step {
     tools: Vec<(String, String)>,
     new_tokens: f64,
     cached: f64,
+    cache_hit: String,
     total: f64,
     reuse_drop: Option<f64>,
 }
@@ -184,6 +201,8 @@ impl TurnUsage {
                     },
                     new_tokens: total - tokens.cache.read,
                     cached: tokens.cache.read,
+                    cache_hit: cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
+                        .map_or_else(|| "—".to_owned(), format_percent),
                     total,
                     reuse_drop,
                 })
@@ -206,11 +225,15 @@ impl UsageInner {
         let latest = steps.last();
         let drops = steps.iter().filter(|step| step.reuse_drop.is_some()).count();
         // Keep the token label and counts plain to match the rendered spans.
+        let latest_hit = latest
+            .map(|step| step.cache_hit.as_str())
+            .filter(|hit| !hit.is_empty() && *hit != "—")
+            .map_or_else(String::new, |hit| format!(" ({hit})"));
         let mut spans = vec![
             Span::raw(if self.expanded.get() { "- " } else { "+ " }),
             Span::raw("Tokens"),
             Span::raw(format!(
-                ": {} {} · latest: {} new · {} cached · {} total",
+                ": {} {} · latest: {} new · {} cached{latest_hit} · {} total",
                 steps.len(),
                 if steps.len() == 1 { "step" } else { "steps" },
                 locale(latest.map_or(0.0, |step| step.new_tokens)),
@@ -238,19 +261,22 @@ impl UsageInner {
             width("Step", &|step| step.finish.clone()),
             width("New", &|step| locale(step.new_tokens)),
             width("Cached", &|step| locale(step.cached)),
+            width("Hit", &|step| step.cache_hit.clone()),
             width("Total", &|step| locale(step.total)),
         );
         let row = |app: &App| View::new(app).column().padding_edge(Edge::Left, 2);
         let header = format!(
-            "{:<step$}{:>new$}  {:>cached$}  {:>total$}",
+            "{:<step$}{:>new$}  {:>cached$}  {:>hit$}  {:>total$}",
             "Step",
             "New",
             "Cached",
+            "Hit",
             "Total",
             step = columns.0 + 2,
             new = columns.1,
             cached = columns.2,
-            total = columns.3,
+            hit = columns.3,
+            total = columns.4,
         );
         self.table.add(&row(&self.app).child(&Text::new(&self.app, header).fg(theme.text.muted).italic()));
         for step in steps.iter() {
@@ -266,11 +292,13 @@ impl UsageInner {
                     ),
                     Span::styled(
                         format!(
-                            "  {:>cached$}  {:>total$}",
+                            "  {:>cached$}  {:>hit$}  {:>total$}",
                             locale(step.cached),
+                            step.cache_hit,
                             locale(step.total),
                             cached = columns.2,
-                            total = columns.3,
+                            hit = columns.3,
+                            total = columns.4,
                         ),
                         Style::new().fg(fg),
                     ),
@@ -382,41 +410,75 @@ fn summarize(input: &[(&str, &serde_json::Value)]) -> String {
 }
 
 /// `SessionTurn.duration`: milliseconds from the prompt that started the turn until `message`
-/// completed, or 0 while it runs.
+/// completed, or 0 while it runs. `front` is when the turn of the oldest messages started, once a
+/// trim dropped its prompt.
 pub fn turn_duration(
     messages: &[SessionMessageInfo],
     message: &SessionMessageAssistant,
     index: Option<usize>,
     legacy: bool,
+    front: Option<f64>,
 ) -> f64 {
     let Some(completed) = message.time.completed else { return 0.0 };
-    let input = input_index(messages, index.unwrap_or(messages.len()), legacy);
-    let start = input.and_then(|input| messages.get(input)).map_or(message.time.created, created);
+    let end = index.unwrap_or(messages.len()).min(messages.len());
+    let input = input_index(messages, end, legacy).and_then(|input| messages.get(input)).map(created);
+    // The oldest turn is the one no idle marker precedes.
+    let front = front.filter(|_| !messages[..end].iter().any(|item| matches!(item, SessionMessageInfo::Idle(_))));
+    let start = input.into_iter().chain(front).reduce(f64::min).unwrap_or(message.time.created);
     (completed - start).max(0.0)
 }
 
+/// The fastest rate a step's first-token window is trusted to show. Providers can deliver tokens
+/// they generated before their first output event, such as a buffered tool call, in one burst.
+const MAX_DECODE_TOKENS_PER_SECOND: f64 = 3_000.0;
+
 /// `SessionTurn.tokensPerSecond`: output and reasoning tokens per second while the provider streamed
 /// them, across the turn's steps up to `message`, or none until every step has streamed. Each step
-/// counts from its first streamed token; steps recorded without one count from request dispatch.
+/// counts from its first streamed token. It counts from request dispatch instead when it was
+/// recorded without one, reasoned out of view, or has more tokens than that window could decode.
 pub fn tokens_per_second(messages: &[SessionMessageInfo], index: Option<usize>, legacy: bool) -> Option<f64> {
     let steps = turn_steps(messages, index, legacy);
     let durations: Vec<f64> = steps
         .iter()
         .filter_map(|step| {
-            let start = step.time.first_token.unwrap_or(step.time.created);
-            step.time.streamed.map(|streamed| (streamed - start).max(0.0))
+            let streamed = step.time.streamed?;
+            let request = (streamed - step.time.created).max(0.0);
+            let Some(first) = step.time.first_token.filter(|_| !hidden_reasoning(step)) else { return Some(request) };
+            let decode = (streamed - first).max(0.0);
+            Some(if step_tokens(step) > decode / 1000.0 * MAX_DECODE_TOKENS_PER_SECOND { request } else { decode })
         })
         .collect();
     if steps.is_empty() || durations.len() != steps.len() {
         return None;
     }
-    let output: f64 =
-        steps.iter().map(|step| step.tokens.as_ref().map_or(0.0, |tokens| tokens.output + tokens.reasoning)).sum();
+    let output: f64 = steps.iter().map(|step| step_tokens(step)).sum();
     let total: f64 = durations.iter().sum();
     if output <= 0.0 || total <= 0.0 {
         return None;
     }
     Some(output / (total / 1000.0))
+}
+
+/// Whether the step streamed less reasoning text than one UTF-16 unit per reported reasoning token,
+/// so the provider reasoned out of view (hidden or summarized thinking).
+fn hidden_reasoning(step: &SessionMessageAssistant) -> bool {
+    let reasoning = step.tokens.as_ref().map_or(0.0, |tokens| tokens.reasoning);
+    if reasoning <= 0.0 {
+        return false;
+    }
+    let streamed: usize = step
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            SessionMessageAssistantContentItem::Reasoning(part) => Some(part.text.encode_utf16().count()),
+            _ => None,
+        })
+        .sum();
+    (streamed as f64) < reasoning
+}
+
+fn step_tokens(step: &SessionMessageAssistant) -> f64 {
+    step.tokens.as_ref().map_or(0.0, |tokens| tokens.output + tokens.reasoning)
 }
 
 fn turn_steps(messages: &[SessionMessageInfo], index: Option<usize>, legacy: bool) -> Vec<&SessionMessageAssistant> {

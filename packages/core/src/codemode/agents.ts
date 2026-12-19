@@ -77,6 +77,11 @@ export function isOpenWorker(sessionID: string) {
   return openWorkers.has(sessionID)
 }
 
+/** Snapshots the worker sessions this process holds open handles for. */
+export function openWorkerIDs(): ReadonlySet<string> {
+  return new Set(openWorkers)
+}
+
 /** True when this worker session has been durably marked closed. */
 export function isClosedWorker(sessionID: string, metadata: Readonly<Record<string, unknown>> | undefined): boolean {
   return sessionMarker(sessionID, metadata)?.closed === true
@@ -137,7 +142,10 @@ export interface AgentInput {
   readonly retries?: number
 }
 
-/** What a durable agent() call keeps across a suspend: the child session its wait reconnects to. */
+/**
+ * What a durable agent() call keeps across a suspend: the child session its wait reconnects to.
+ * Saved in Code Mode snapshots: any change must bump `RUN_STATE_FORMAT` (codemode/tool.ts).
+ */
 export type AgentData = {
   readonly childSessionID: string
 }
@@ -149,7 +157,7 @@ export interface StartInput {
   readonly agent?: string
   readonly model?: string
   readonly label?: string
-  readonly gate?: TurnGate
+  readonly gate: TurnGate
   readonly onStart?: (worker: Worker) => Effect.Effect<void>
 }
 
@@ -214,7 +222,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/CodeModeAgents") {}
 
-export const layer = Layer.effect(
+const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const current = yield* Ref.make<Implementation | undefined>(undefined)
@@ -262,7 +270,10 @@ export const instructions = (enabled: boolean, canSpawnAgents = true): Instructi
     read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
     render: {
       initial: (text) => text,
-      changed: (previous, current) => (previous === current ? undefined : current),
+      changed: (previous, current) =>
+        current === llmOnlyGuide && previous.startsWith("## agent()")
+          ? `agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n${current}`
+          : current,
       removed: () => "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
     },
   })
@@ -475,11 +486,12 @@ const requireImplementation = Effect.gen(function* () {
   return yield* Effect.fail(new Error("agent() and llm() are not available in this session."))
 })
 
+const notStarted = (kind: "agent" | "llm", stopped: string) =>
+  `${kind}() was not started: an earlier call hit a limit (${stopped}).`
+
 /** The error a call fails with once an earlier call hit a usage or rate limit. */
 const stoppedError = (run: RunState) =>
-  run.stopped === undefined
-    ? undefined
-    : new Error(`agent() was not started: an earlier call hit a limit (${run.stopped}).`)
+  run.stopped === undefined ? undefined : new Error(notStarted("agent", run.stopped))
 
 const recordLimit =
   (run: RunState) =>
@@ -499,11 +511,7 @@ const toError = <A>(effect: Effect.Effect<A, CallError>) =>
 // stops the run from starting more calls of either kind: they would fail the same way.
 const gateCall = <A>(run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<A, CallError>) =>
   Effect.gen(function* () {
-    if (run.stopped !== undefined)
-      return yield* new CallError({
-        message: `${kind}() was not started: an earlier call hit a limit (${run.stopped}).`,
-        limit: true,
-      })
+    if (run.stopped !== undefined) return yield* new CallError({ message: notStarted(kind, run.stopped), limit: true })
     const attempt = Effect.suspend(() =>
       run.stopped === undefined
         ? call
