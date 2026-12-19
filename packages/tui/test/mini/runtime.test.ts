@@ -766,16 +766,24 @@ describe("agent model in the footer", () => {
       },
       waitForModel(selection: { providerID: string; modelID: string }) {
         if (modelEvent(events, selection)) return Promise.resolve()
-        return Promise.race([
-          new Promise<void>((resolve) => {
-            waiters.push({ selection, resolve })
-          }),
-          Bun.sleep(5000).then(() => {
-            throw new Error(
-              `footer never showed ${selection.providerID}/${selection.modelID}; got ${JSON.stringify(events.filter((event) => event.type === "model"))}`,
+        return new Promise<void>((resolve, reject) => {
+          // A clearable timer, not Bun.sleep: a settled race would leave the
+          // sleep pending for the full 5s after every successful wait.
+          const timer = setTimeout(() => {
+            reject(
+              new Error(
+                `footer never showed ${selection.providerID}/${selection.modelID}; got ${JSON.stringify(events.filter((event) => event.type === "model"))}`,
+              ),
             )
-          }),
-        ])
+          }, 5000)
+          waiters.push({
+            selection,
+            resolve: () => {
+              clearTimeout(timer)
+              resolve()
+            },
+          })
+        })
       },
       async submit(text = "hello") {
         await ui.promptReady
