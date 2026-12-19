@@ -428,6 +428,8 @@ trait MarkdownSink {
     fn push_table_row(&mut self);
 }
 
+const _: Option<&dyn MarkdownSink> = None;
+
 struct DirectTotals { col_w_tenths: usize, wrap_code: bool, prose_lines: usize, code_lines: usize, table_rows: usize }
 impl MarkdownSink for DirectTotals {
     #[inline]
@@ -443,13 +445,14 @@ impl MarkdownSink for DirectTotals {
     fn push_table_row(&mut self) { self.table_rows = self.table_rows.saturating_add(1); }
 }
 
-fn flush_mode<K: MarkdownSink>(mode: &mut ScanMode, sink: &mut K) {
+fn flush_mode(mode: &mut ScanMode, sink: &mut dyn MarkdownSink) {
     if let ScanMode::Prose(acc) = std::mem::replace(mode, ScanMode::Idle) {
         sink.push_prose(ProseAcc::join(acc.prev_tenths, acc.last_tenths));
     }
 }
 
-fn step_markdown_line<K: MarkdownSink>(mode: &mut ScanMode, sink: &mut K, raw: &str) -> ScanEffect {
+#[inline(never)]
+fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &str) -> ScanEffect {
     let line = raw.strip_suffix('\r').unwrap_or(raw);
     // Inside a fence, strip AT MOST the fence's own `quote_depth` so literal `> ``` ` cannot close it.
     if let ScanMode::Fence { marker, len, wrappable, quote_depth: qd } = *mode {
@@ -546,7 +549,8 @@ fn step_markdown_line<K: MarkdownSink>(mode: &mut ScanMode, sink: &mut K, raw: &
     ScanEffect::Continue
 }
 
-fn scan_markdown<K: MarkdownSink>(body: &str, sink: &mut K) -> bool {
+#[inline(never)]
+fn scan_markdown(body: &str, sink: &mut dyn MarkdownSink) -> bool {
     let mut mode = ScanMode::Idle;
     for raw in cap_utf8(body, ESTIMATE_MAX_BYTES).split('\n') {
         if matches!(step_markdown_line(&mut mode, sink, raw), ScanEffect::Bail) { return false; }
