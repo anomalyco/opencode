@@ -7,7 +7,7 @@
     </picture>
   </a>
 </p>
-<p align="center">Trợ lý lập trình AI mã nguồn mở.</p>
+<p align="center">AI coding agent mã nguồn mở.</p>
 <p align="center">
   <a href="https://opencode.ai/discord"><img alt="Discord" src="https://img.shields.io/discord/1391832426048651334?style=flat-square&label=discord" /></a>
   <a href="https://www.npmjs.com/package/@opencode/cli"><img alt="npm" src="https://img.shields.io/npm/v/@opencode/cli?style=flat-square" /></a>
@@ -52,7 +52,7 @@ curl -fsSL https://opencode.ai/v2/install | bash
 # Các trình quản lý gói (Package managers)
 npm i -g @opencode/cli@latest      # hoặc bun/pnpm/yarn
 brew install anomalyco/tap/opencode-v2 # macOS và Linux (khuyên dùng, luôn cập nhật)
-brew install opencode              # macOS và Linux (công thức brew chính thức, ít cập nhật hơn)
+brew install opencode              # macOS và Linux (brew formula chính thức, ít được cập nhật hơn)
 sudo pacman -S opencode            # Arch Linux (Bản ổn định)
 paru -S opencode-beta              # Arch Linux (Bản mới nhất từ AUR)
 mise use -g opencode               # Mọi hệ điều hành
@@ -71,29 +71,31 @@ OpenCode cũng có sẵn dưới dạng ứng dụng desktop. Tải từ [openco
 | macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
 | macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
 | Windows               | `opencode-desktop-win-x64.exe`     |
-| Linux                 | `.deb`, `.rpm`, hoặc AppImage      |
+| Linux                 | `.deb`, `.rpm`, hoặc `.AppImage`    |
 
 ```bash
 # macOS (Homebrew)
 brew install --cask opencode-desktop
 ```
 
+Để build OpenCode (Rune) từ mã nguồn hoặc dùng thử các bản build `dev` của ứng dụng desktop, xem [`packages/desktop`](./packages/desktop).
+
 #### Thư mục cài đặt
 
 Tập lệnh cài đặt sẽ cài OpenCode vào `$HOME/.opencode/bin`.
 
-### Agents (Đại diện)
+### Agents
 
 OpenCode bao gồm hai agent được tích hợp sẵn mà bạn có thể chuyển đổi bằng phím `Tab`.
 
 - **build** - Agent mặc định, có toàn quyền truy cập cho công việc lập trình
 - **plan** - Agent chỉ đọc dùng để phân tích và khám phá mã nguồn
   - Mặc định từ chối việc chỉnh sửa tệp
-  - Hỏi quyền trước khi chạy các lệnh bash
-  - Lý tưởng để khám phá các codebase lạ hoặc lên kế hoạch thay đổi
+  - Yêu cầu cấp quyền trước khi chạy các lệnh bash
+  - Lý tưởng để khám phá các codebase chưa quen thuộc hoặc lên kế hoạch thay đổi
 
-Ngoài ra còn có một subagent **general** dùng cho các tìm kiếm phức tạp và tác vụ nhiều bước.
-Agent này được sử dụng nội bộ và có thể gọi bằng cách dùng `@general` trong tin nhắn.
+Ngoài ra còn có một subagent **general** dùng cho việc tìm kiếm phức tạp và các tác vụ nhiều bước.
+Subagent này được sử dụng nội bộ và có thể được gọi bằng `@general` trong tin nhắn.
 
 Tìm hiểu thêm về [agents](https://opencode.ai/docs/agents).
 
