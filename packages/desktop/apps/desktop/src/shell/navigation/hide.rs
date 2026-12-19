@@ -1,8 +1,30 @@
 //! Hide-until-reply tracking and automatic resurfacing on reply
 //! (`packages/app/src/shell/navigation/hide.ts`, `opencode#67795`).
 
-use super::view_model::{NavSession, Status};
+use super::view_model::{NavSession, Row, SectionKind, Status};
 use crate::{App, Route};
+
+/// Whether `(server, id)` is currently placed in Recent's Hidden section (`Zone::Hidden`).
+pub(crate) fn is_hidden_pin(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
+    use crate::session_menu::preferences as prefs;
+    if s.nav_surface() != crate::tabs::actions::NavSurface::Sessions {
+        return false;
+    }
+    let _ = s.kernel.slots.get(&crate::session_menu::MENUS);
+    if !prefs::hidden(server, id)
+        && prefs::hidden_until(server, id).is_none()
+        && prefs::hidden_at(server, id).is_none()
+    {
+        return false;
+    }
+    let (_, view) = super::cached_view(s);
+    view.sections.iter().find(|sec| sec.kind == SectionKind::Hidden).is_some_and(|sec| {
+        sec.rows
+            .iter()
+            .any(|r| matches!(r, Row::Session(sr) if sr.session.server == *server && sr.session.id.as_str() == id))
+            || sec.hidden_sessions.iter().any(|(srv, sid)| srv == server && sid.as_str() == id)
+    })
+}
 
 /// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer
 /// working. Activity is the session's last idle time, which only advances when an execution
