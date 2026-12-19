@@ -118,6 +118,10 @@ For that entry, OpenCode downloads each file from `<base-url>/git-release/<file>
 
 Each downloaded skill directory becomes a source root named after the entry, so both `git-release.md` and `SKILL.md` have the ID `git-release`.
 
+This catalog format is specific to OpenCode. It is not compatible with the [Agent Skills Discovery RFC](https://github.com/cloudflare/agent-skills-discovery-rfc) 0.2.0 format, which uses `$schema`, `type`, `url`, and `digest` entries and discovery under `/.well-known/agent-skills/`. OpenCode reads `files` from the configured base URL and does not verify RFC digests.
+
+To use a draft-format catalog with OpenCode, publish a separate `index.json` in the format above and host the listed skill files under `<base-url>/<name>/`. Change the entry `version` whenever those files change.
+
 ## Frontmatter
 
 Use frontmatter to name the skill and control where it appears:
