@@ -486,8 +486,13 @@ fn prompt_pad_version<S: ComposerHost>(s: &S, p: &Pal, prep: &PromptPadPrep<'_>)
     use std::hash::{Hash, Hasher};
     let mut h = rustc_hash::FxHasher::default();
     let edit = prep.edit;
+    let plain = edit.is_plain();
     (
-        (edit.model_id(), edit.content_revision(), edit.text_fingerprint()),
+        (
+            edit.model_id(),
+            edit.content_revision(),
+            edit.text_fingerprint(),
+        ),
         (
             edit.anchor,
             edit.focus,
@@ -495,11 +500,32 @@ fn prompt_pad_version<S: ComposerHost>(s: &S, p: &Pal, prep: &PromptPadPrep<'_>)
             edit.focused,
             edit.is_secure(),
             edit.is_revealed(),
+            edit.is_single_line(),
+            edit.line_home_end(),
             edit.is_rich(),
+            plain,
         ),
-        (edit.return_inserts_newline(), edit.marks(), edit.soft_breaks(), edit.blocks().len()),
+        (
+            edit.return_inserts_newline(),
+            edit.forced_dir(),
+            edit.is_byte_order(),
+            edit.substitutions(),
+            edit.quote_style(),
+        ),
+        (
+            edit.marks(),
+            edit.soft_breaks(),
+            edit.blocks().len(),
+            edit.concealed(),
+            edit.replacements(),
+        ),
     )
         .hash(&mut h);
+    // Pending `typing` style is private and only arms at a collapsed caret; `is_plain()` covers
+    // the empty-marks transition from `Inherited`, and `active_marks()` covers the armed marks.
+    if !plain && edit.anchor == edit.focus {
+        edit.active_marks().hash(&mut h);
+    }
     let mut sec = 0usize;
     for (a, f, af) in edit.secondary_carets() {
         (a, f, std::mem::discriminant(&af)).hash(&mut h);
