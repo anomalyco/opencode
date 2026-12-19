@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use super::*;
 use crate::session_menu::Target;
-use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H};
+use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H, slot_age_el, slot_age_width};
 use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, action_bar, actions_clear, visible_action_count};
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
@@ -393,17 +393,23 @@ fn build_pill(
     let has_status = status.is_some();
     let is_editing = editing.is_some();
     let has_close = !is_editing && !preview_only && drag_count.is_none();
-    let tail_extra = if hover_none && has_close && has_status {
-        SLOT + SLOT_GAP
-    } else {
-        0.0
-    };
+    // Time alone on row: with no status (or draft, or muted bell) the age takes the end slot,
+    // right-aligned to its end and as wide as it reads, handing it to the ✕ under the pointer.
+    let meta = if m.active || m.picked { p.muted } else { p.faint };
+    let age = m.line2.age.map(AgeBucket::format);
+    let slot_age = if is_editing || drag_count.is_some() { None } else { m.line2.design.slot_age(age.as_deref(), has_status || m.has_draft || m.muted) };
+    // The age ends where a 16 pt status icon centred in the slot would, as on Recent's rows.
+    let age_inset = (SLOT - 16.0) * 0.5;
+    let mark_w = slot_age.map_or(SLOT, |a| slot_age_width(a).max(16.0) + age_inset);
+    let tail_extra = if hover_none && has_close && (has_status || slot_age.is_some()) { mark_w + SLOT_GAP } else { 0.0 };
+    // `end_clear` keeps the title off the ✕; `mark_clear` off whatever the slot shows at rest.
     let end_clear = END_CLEAR + tail_extra;
+    let mark_clear = end_clear.max(SLOT_END + mark_w);
     let show_draft = m.has_draft && !is_editing && drag_count.is_none();
     // With no status the draft takes the end slot, as Recent's rows do (#72857), handing it to
     // the ✕ under the pointer; beside a status, or with the ✕ always shown, it sits before the slot.
     let draft_in_slot = show_draft && !has_status && !hover_none && !preview_only;
-    let has_mark = has_status || draft_in_slot;
+    let has_mark = has_status || draft_in_slot || slot_age.is_some();
     let show_draft = show_draft && !draft_in_slot;
     let highlighted = m.active || m.picked;
     let font = super::super::section_head::row_font(p, highlighted);
@@ -438,11 +444,11 @@ fn build_pill(
             let in_flow = match (show_draft, m.heard.is_some()) {
                 (true, true) => 8.0 + 16.0 + 18.0 + tail_extra + 8.0 + 16.0,
                 (true, false) => 8.0 + 16.0 + 18.0 + tail_extra,
-                (false, true) => 8.0 + 16.0 + end_clear - 8.0,
+                (false, true) => 8.0 + 16.0 + mark_clear - 8.0,
                 (false, false) => 0.0,
             };
             let rest_clear = if in_flow == 0.0 && (m.active || has_mark || hover_none) {
-                end_clear
+                mark_clear
             } else {
                 0.0
             };
@@ -466,8 +472,8 @@ fn build_pill(
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
         None if m.active || has_mark || drag_count.is_some() || hover_none => {
-            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(end_clear)
-                .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-end_clear))
+            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(mark_clear)
+                .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-mark_clear))
         }
         None if preview_only => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
@@ -556,12 +562,10 @@ fn build_pill(
         _ if hover_acts => mark.group_opacity(1.0, 0.0),
         _ => mark,
     };
-    let speaker = m.heard.map(|id| give_way(super::super::pins::speaker_mark(p, id).mr(if show_draft { 0.0 } else { end_clear - 8.0 })));
+    let speaker = m.heard.map(|id| give_way(super::super::pins::speaker_mark(p, id).mr(if show_draft { 0.0 } else { mark_clear - 8.0 })));
     let draft_badge = show_draft.then(|| give_way(el().key("draft-badge").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 + tail_extra }).child(super::super::pins::draft_mark(p))));
     // Show on row's second line, under the title, as on Recent's rows.
     let design = m.line2.design;
-    let meta = if m.active || m.picked { p.muted } else { p.faint };
-    let age = m.line2.age.map(AgeBucket::format);
     let line2 = design.second_line(p, m.line2.project, m.line2.server.as_deref(), age.as_deref(), meta);
     let two = line2.is_some();
     let row_h = if two { TWO_LINE_H } else { super::ROW_H };
@@ -585,7 +589,18 @@ fn build_pill(
         let bar = bar.pin(None, Some((super::ROW_H - ACTION_BTN) * 0.5), Some(acts_end), None);
         if always_acts { bar } else { bar.group_opacity(0.0, 1.0) }
     });
-    let mut pill = pill.children(tail).children(acts);
+    // The age sits where the status would, or before the ✕ while it always shows.
+    let slot_age = slot_age.map(|a| {
+        let end = age_inset + if tail_extra > 0.0 { SLOT_END + SLOT + SLOT_GAP } else { SLOT_END };
+        let a = cut(slot_age_el(a, 16.0, meta).h(SLOT).pin(None, Some((super::ROW_H - SLOT) * 0.5), Some(end), None));
+        // Wider than the slot, it gives way to actions that always show, which start past the ✕.
+        match () {
+            _ if tail_extra > 0.0 || !has_close => a,
+            _ if always_acts => a.opacity(0.0),
+            _ => a.group_opacity(1.0, 0.0),
+        }
+    });
+    let mut pill = pill.children(tail).children(slot_age).children(acts);
     pill = if lifted {
         pill.motion(super::GLIDE).elevate(p.floating)
     } else {

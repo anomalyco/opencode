@@ -22,7 +22,7 @@ mod items;
 mod nesting;
 mod pinned;
 
-pub(crate) use design::{Design, LINE_GAP, Shown, TWO_LINE_H};
+pub(crate) use design::{Design, LINE_GAP, Shown, TWO_LINE_H, slot_age_el, slot_age_width};
 pub(crate) use pinned::{PinActions, PinDetails, PinTitle};
 use items::{SUB_META, session_project, status_mark};
 use nesting::{Nesting, guides, nesting_of, row_start, stem};
@@ -323,12 +323,17 @@ fn render_session_row(
             };
             // A draft takes the status column when there's no mark, as side tabs' rows do.
             let draft_beside = has_draft && mark.is_some();
-            let trail = 16.0 + if draft_beside { 22.0 } else { 0.0 };
+            // Time alone on row: with nothing in the status column the age takes it, right-aligned
+            // to its end and as wide as it reads, so the title stops before whichever is there.
+            let age_label = age.map(AgeBucket::format);
+            let slot_age = design.slot_age(age_label.as_deref(), mark.is_some() || has_draft);
+            let slot_w = slot_age.map_or(16.0, |a| slot_age_width(a).max(16.0));
+            let trail = slot_w + if draft_beside { 22.0 } else { 0.0 };
             let always_show_actions = act_count > 0 && (marked || hover_none);
             let hover_actions = act_count > 0 && !always_show_actions;
             // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
             // instead of hiding it, since inactive titles share `p.muted`.
-            let keep_status = hover_none && act_count > 0 && mark.is_some();
+            let keep_status = hover_none && act_count > 0 && (mark.is_some() || slot_age.is_some());
             let actions_span = if keep_status { actions_clear(act_count) - STATUS_OVERHANG } else { 0.0 };
             let end_clear = if keep_status {
                 0.0
@@ -353,7 +358,7 @@ fn render_session_row(
                 } else {
                     fade(label, title_font)
                 };
-                row().w_full().h(16.0).center_y().child(title_el)
+                row().h(16.0).center_y().child(title_el)
             };
             // The title's lane: the actions overlay its end, so the title fades out left of them while
             // the time and status columns stay put. On hover `rest` fades out under a copy inset by
@@ -361,12 +366,13 @@ fn render_session_row(
             let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(16.0);
             let space = if hover_actions && end_clear > 0.0 {
                 space
-                    .child(lane(false).key("rest").group_opacity(1.0, 0.0))
+                    .child(lane(false).key("rest").w_full().group_opacity(1.0, 0.0))
+                    // Not `w_full`: a full width would override the pin's end inset.
                     .child(lane(true).key("hovered").pin(Some(0.0), Some(0.0), Some(end_clear), Some(0.0)).a11y_hidden().group_opacity(0.0, 1.0))
             } else if always_show_actions && end_clear > 0.0 {
-                space.child(lane(true).pr(end_clear))
+                space.child(lane(true).w_full().pr(end_clear))
             } else {
-                space.child(lane(false))
+                space.child(lane(false).w_full())
             };
             // Status sits in one column at the row's end, on the first line: the activity ring while
             // working, a dot when unread (blue), waiting on you (yellow) or failed (red), or the muted
@@ -384,11 +390,14 @@ fn render_session_row(
                         .gap(6.0)
                         .center_y()
                         .children((draft_beside && !keep_status).then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
-                        .child(el().key("nav-row-status").size(16.0, 16.0).center().children(match mark {
-                            Some(mark) => Some(mark),
-                            None if has_draft => Some(crate::view::sidebar::pins::draft_mark(p)),
-                            None => None,
-                        }));
+                        .child(match slot_age {
+                            Some(a) => slot_age_el(a, 16.0, meta).key("nav-row-status"),
+                            None => el().key("nav-row-status").size(16.0, 16.0).center().children(match mark {
+                                Some(mark) => Some(mark),
+                                None if has_draft => Some(crate::view::sidebar::pins::draft_mark(p)),
+                                None => None,
+                            }),
+                        });
                     match () {
                         _ if keep_status => trail.mr(actions_span),
                         _ if always_show_actions => trail.opacity(0.0),
@@ -397,7 +406,6 @@ fn render_session_row(
                     }
                 })
                 .children(inline);
-            let age_label = age.map(AgeBucket::format);
             let line2 = design.second_line(p, &info.project_name, server_label.as_deref(), age_label.as_deref(), meta);
             let hidden = sr.hidden_until_reply.then(|| fade(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint), SUB_META));
             let stack = col().grow(1.0).shrink().min_w(0.0).gap(design.line_gap()).child(line1).children(line2).children(hidden);
