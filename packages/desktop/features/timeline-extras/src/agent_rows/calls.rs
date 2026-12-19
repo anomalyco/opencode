@@ -186,16 +186,18 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
         Some(s) => s,
         None => (child.and_then(|c| last_tool(host, c, from)).into_iter().collect(), 0),
     };
-    let ms = info.filter(|i| i.created > 0).map(|i| {
+    let ms = info.filter(|i| i.created > 0).and_then(|i| {
         let start = i.created.max(from.unwrap_or(0));
         if running {
-            return run_clock(host) - run_started(host, &i.id, None).max(start);
+            return host
+                .shows_run_clock()
+                .then(|| run_clock(host) - run_started(host, &i.id, None).max(start));
         }
         let end = match ended {
             Some((at, _)) => at,
             None => i.idle.unwrap_or(i.updated).max(i.created),
         };
-        (end - start).max(0)
+        Some((end - start).max(0))
     });
     let result = (state == State::Done).then(|| child.and_then(|c| answer(host, c, from, None))).flatten();
     let error = (state == State::Failed).then(|| ended.and_then(|(_, o)| o.error()).and_then(first_line)).flatten();

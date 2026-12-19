@@ -409,10 +409,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ids_ref.is_empty() && inbox_ids.is_empty() {
             return 0;
         }
-        let clock_visible = {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        };
+        let clock_visible = children::subagent_clock_visible(s, shown);
         let mut h = std::hash::DefaultHasher::new();
         false.hash(&mut h);
         for sid in ids_ref {
@@ -537,11 +534,8 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        let polled = ar.polled_ms().filter(|_| {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        });
-        (polled, ar.called.len())
+        let clock = children::subagent_clock_visible(s, shown).then(|| ar.polled_ms());
+        (clock, ar.called.len())
     });
 
     (

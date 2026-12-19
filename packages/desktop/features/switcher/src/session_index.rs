@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use opencode_kit::model::SessionInfo;
 use opencode_search::SearchArena;
 use opencode_search::case_fold::LowerQuery;
+use rustc_hash::FxHashMap;
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, project_label};
 use crate::search_index::{self, Scope};
@@ -81,9 +82,10 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         Listed::Both => Scope::Sessions,
     };
     let cached_hits = search_index::find_sessions_cached(host, scope, q, limit);
-    let mut loaded_by_id: HashMap<&str, LoadedSlot<'_>> = HashMap::new();
-    if !cached_hits.is_empty() && !sw.loaded.is_empty() {
-        loaded_by_id.reserve(sw.loaded.len());
+    let loaded_cap = if !cached_hits.is_empty() { sw.loaded.len() } else { 0 };
+    let mut loaded_by_id: FxHashMap<&str, LoadedSlot<'_>> =
+        FxHashMap::with_capacity_and_hasher(loaded_cap, Default::default());
+    if loaded_cap > 0 {
         for s in &sw.loaded {
             loaded_by_id.entry(s.id.as_str()).and_modify(|slot| slot.push(s)).or_insert(LoadedSlot::One(s));
         }
@@ -103,17 +105,31 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     // Match loaded and host-known sessions by session ID (including exact archived or subagent IDs,
     // `shell/commands/palette.ts:345,412-416`, `opencode#67779`).
     if !trimmed.is_empty() {
-        let query = LowerQuery::new(trimmed);
         let exact_id = crate::parse_session_id(q);
-        for s in sw.loaded.iter().chain(host.sessions().iter()) {
-            let exact = exact_id == Some(s.id.as_str());
-            if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && query.matches(&s.id))) {
-                continue;
+        // Session IDs are ASCII (`ses_<26 alnum>`, `ses_<id>_<run>`, UUIDs). Skip the linear
+        // substring scan for multi-word queries, paths, dots, and punctuation that cannot appear
+        // in an ID, while still resolving any exact parsed ID (such as `@session:ses_...`) via
+        // `sw.loaded` and the host's indexed `session(id)` lookup.
+        let can_match_id_substring = trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if can_match_id_substring {
+            let query = LowerQuery::new(trimmed);
+            for s in sw.loaded.iter().chain(host.sessions().iter()) {
+                let exact = exact_id == Some(s.id.as_str());
+                if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && query.matches(&s.id))) {
+                    continue;
+                }
+                if hit_ids.insert(s.id.as_str()) {
+                    let score = if exact { i32::MAX } else { 0 };
+                    hits.push((score, host.session_active_ms(s), s));
+                }
             }
-            if hit_ids.insert(s.id.as_str()) {
-                let score = if exact { i32::MAX } else { 0 };
-                hits.push((score, host.session_active_ms(s), s));
-            }
+        } else if let Some(id) = exact_id
+            && let Some(s) = sw.loaded.iter().find(|s| s.id.as_str() == id).or_else(|| host.session(id))
+            && hit_ids.insert(s.id.as_str())
+        {
+            hits.push((i32::MAX, host.session_active_ms(s), s));
         }
     }
     // The server's finds are few: ranked here, against the same scores.

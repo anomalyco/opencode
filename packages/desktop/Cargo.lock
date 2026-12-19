@@ -1614,6 +1614,7 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
+ "rustc-hash",
 ]
 
 [[package]]

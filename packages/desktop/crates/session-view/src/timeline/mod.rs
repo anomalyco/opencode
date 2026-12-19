@@ -56,6 +56,23 @@ thread_local! {
     static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> = std::cell::RefCell::new(lru::SessionLru::new());
 }
 
+/// Updates visible-row recall state and requests a commit on sticky-clamp flips or when a
+/// subagent row enters the viewport while tile timers are active for a running subagent (so a row
+/// already mounted in overscan refreshes immediately and re-arms `run_clock`).
+fn handle_visible_rows<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    marks: &crate::recall::Marks,
+    specs: &std::rc::Rc<Projection>,
+    shown: std::ops::Range<usize>,
+) -> bool {
+    let check_subagent = s.timeline_tiles() && s.has_running_subagent(session);
+    let had_subagent = check_subagent && marks.has_drawn_subagent_row();
+    chrome::update_visible_rows(marks, specs, shown);
+    let sticky = marks.sync_clamped_sticky_for_commit();
+    sticky || (check_subagent && !had_subagent && marks.has_drawn_subagent_row())
+}
+
 /// Whether `session`'s transcript is already fully projected (no unprojected tail slicing pending).
 /// Used to gate `at_end` in `timeline_fx_stamp` so scrolling 1 px off/onto bottom on a settled,
 /// already-projected transcript invalidates zero `fade_inputs` bits.
@@ -416,11 +433,14 @@ fn timeline_inner<S: TimelineHost>(
     // Eager construction is the benchmark/test reference.
     if eager && let Some(t) = t {
         let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
-        let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
+        let (vis_marks, vis_keys, vis_id) = (
+            std::rc::Rc::clone(&marks),
+            std::rc::Rc::clone(&specs),
+            std::rc::Rc::clone(&session_id),
+        );
         stack = stack
-            .on_visible_rows(move |_: &mut S, shown| {
-                chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
-                vis_marks.sync_clamped_sticky_for_commit()
+            .on_visible_rows(move |s: &mut S, shown| {
+                handle_visible_rows(s, &vis_id, &vis_marks, &vis_keys, shown)
             })
             .virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
@@ -468,9 +488,8 @@ fn timeline_inner<S: TimelineHost>(
             std::rc::Rc::clone(&env),
         );
         stack = stack
-            .on_visible_rows(move |_: &mut S, shown| {
-                chrome::update_visible_rows(&env_vis.marks, &env_vis.specs, shown);
-                env_vis.marks.sync_clamped_sticky_for_commit()
+            .on_visible_rows(move |s: &mut S, shown| {
+                handle_visible_rows(s, &env_vis.id, &env_vis.marks, &env_vis.specs, shown)
             })
             .virtual_rows_key_with(
                 n,
