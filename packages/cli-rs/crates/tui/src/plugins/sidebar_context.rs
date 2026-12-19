@@ -52,7 +52,8 @@ pub type Model = Option<Snapshot>;
 /// What the section last read for its session. It reads the session again only when its info or status changed,
 /// the models when its location changed, and the messages when their list changed or a message changed in place from
 /// the one the last usage came from on (or toggled earlier cache-token history). Its family also counts the busy
-/// subagents, the scripts, and the shells, which it reads again when a location changed.
+/// subagents, the background jobs (scripts, images, and videos), and the shells, which it reads again when a location
+/// changed.
 #[derive(Default)]
 pub struct Last {
     session: String,
@@ -74,6 +75,10 @@ pub struct Last {
     pub shells: usize,
     /// Code Mode scripts the session runs in the background.
     pub scripts: usize,
+    /// Image generation jobs the session runs in the background.
+    pub images: usize,
+    /// Video generation jobs the session runs in the background.
+    pub videos: usize,
     pub shown: Option<Model>,
 }
 
@@ -139,6 +144,8 @@ impl Last {
             self.running = direct.len();
             self.shells = family.shells;
             self.scripts = family.scripts;
+            self.images = family.images;
+            self.videos = family.videos;
             self.family = family.members.into_iter().map(|member| member.id).collect();
             self.cost = family.cost;
         }
@@ -389,7 +396,14 @@ mod tests {
                 updated: 1.0,
                 jobs: 0,
             };
-            abi::Family { members: vec![member("ses_a"), member("ses_b")], cost: 1.0, shells: 0, scripts: 0 }
+            abi::Family {
+                members: vec![member("ses_a"), member("ses_b")],
+                cost: 1.0,
+                shells: 0,
+                scripts: 0,
+                images: 0,
+                videos: 0,
+            }
         }
     }
 

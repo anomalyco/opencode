@@ -3,12 +3,14 @@
 ## TypeScript
 
 - `↓` on an empty prompt, or a click on the footer's counts, opens the composer drawer under the transcript in place of
-  the prompt (`packages/tui/src/routes/session/composer/`): Subagents, Shell, Scripts and Terminals tabs, `←`/`→`
-  between them, `ctrl+a` for the inactive subagents, and `ctrl+d` interrupts a subagent, kills a shell or cancels a
-  script at once; positive-cost Subagents rows show `$X.XX` (or `$X.XX · Running`) on the right. `↓` opens the first
-  busy tab.
+  the prompt (`packages/tui/src/routes/session/composer/`): Subagents, Shell, Scripts (tab id `jobs`, renamed `Jobs`
+  in place when an image or video job runs, with `Script`/`Image`/`Video` kind prefix, inline muted model for images,
+  and `Job.Progress` before elapsed time; hidden on child sessions) and Terminals tabs, `←`/`→` between them,
+  `ctrl+a` for the inactive subagents, and `ctrl+d` interrupts a subagent, kills a shell or cancels a job at once;
+  positive-cost Subagents rows show `$X.XX` (or `$X.XX · Running`) on the right. `↓` opens the first busy tab.
 - A subagent's session shows the drawer in place of a prompt; `esc` goes to the parent.
-- The prompt footer lists every kind of live work after its key: `↓ 2 scripts · 1 subagent · 1 shell`.
+- The prompt footer lists every kind of live work after its key:
+  `↓ 2 scripts · 1 image · 2 videos · 1 subagent · 1 shell`.
 - A subagent's permission prompt offers `Allow once`, `Always allow` and `Reject`, and a parent shows only its own and
   its direct children's requests.
 - A finished subagent's notice reads `↳ Explore finished · title`, and the last reply's footer shows once the reply
@@ -17,13 +19,20 @@
 ## Rust
 
 - **The popup.** `↓` on the prompt or the transcript, a click on the footer's pill, or `<leader>down` opens one dialog
-  over the dimmed session, laid out as `Select` is, with the tabs `Subagents  Shell  Scripts  Terminals` (Scripts
-  while the session runs one, Terminals while the server offers them) (`crates/tui/src/subagents/popup.rs`).
+  over the dimmed session, laid out as `Select` is, with the tabs `Subagents  Shell  Scripts  Terminals` (tab id
+  `jobs`, shown while the session itself runs a Code Mode script, image, or video job, and renamed `Jobs` in place
+  with `Script`/`Image`/`Video` prefixes, inline muted image model, and `Job.Progress` before the clock while an image
+  or video job runs; Terminals while the server offers them) (`crates/tui/src/subagents/popup.rs`). Rows keep the
+  popup's `M:SS` clock (rather than TypeScript's `Ns` / `Locale.duration`) and cap progress at 28 cells while
+  reserving at least 12 cells for the title (omitting progress that cannot fit). Unlike TypeScript, the viewed
+  session's own jobs tab also appears on a child session so its footer pill click lands on it.
   `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, wrapping. Bare `↓` always opens Subagents; the pill and
   `<leader>down` open their own tab. Subagents lists the whole family as one tree (`subagents/tree.rs`): what works or
   asks first, `space` folds a branch, typing filters, `ctrl+f` lists the failed rows and `ctrl+a` every row (the same
-  key again goes back). Positive-cost session rows show `$X.XX · ` (muted, or the focused foreground) before the row's status or clock badge, omitted when zero or while armed. `ctrl+d` arms the selected row and says what else works below it; a second `ctrl+d` stops it
-  and everything below, deepest first. A shell is killed and a script cancelled on the first `ctrl+d`. `esc` clears a
+  key again goes back). Positive-cost session rows show `$X.XX · ` (muted, or the focused foreground) before the row's
+  status or clock badge, omitted when zero or while armed. `ctrl+d` arms the selected row and says what else works below
+  it; a second `ctrl+d` stops it and everything below, deepest first. A shell is killed and a job cancelled on the first
+  `ctrl+d`. `esc` clears a
   filter, then closes. The footer band reads `key label`: `ctrl+f failed  ctrl+a all` on the left, the selected row's
   `space fold  ctrl+d stop` on the right. A short list keeps room for six rows on a terminal of 20 rows or more. The
   queued dock stays under the popup.
@@ -37,8 +46,10 @@
 - **Keys.** The popup and the child strip use fixed keys: `ctrl+d`, `space`, `←`/`→` and `Tab`/`Shift+Tab`. The native
   client no longer reads the shared keymap's `composer.subagent.*`, `composer.shell.*`, `composer.script.*` and
   `composer.terminal.*` keybind names, so rebinding them changes nothing.
-- **The footer.** One pill for the most pressing work and no key: `⠖ 3 working` while subagents work, else
-  `⠖ 2 scripts`, else `⠖ 1 shell` (`plugins/prompt_footer.rs`). A click opens the popup on its tab. Its spinner and
+- **The footer.** One pill for the most pressing work and no key: `⠖ 3 working` while subagents work, else the
+  session's own background jobs (`⠖ 2 scripts`, `⠖ 1 image`, `⠖ 2 videos`, or `⠖ 3 jobs` when mixed), else
+  `⠖ 1 shell` (`plugins/prompt_footer.rs`). A click opens the popup on its tab (`jobs` for scripts, images, and
+  videos). Its spinner and
   the popup's turn through `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line
   of the text beside it (`crates/ui/src/motion/spinner.rs`).
 - **Asks.** The permission and form docks show the requests of the viewed session and of every session below it, at

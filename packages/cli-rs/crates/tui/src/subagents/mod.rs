@@ -1,5 +1,5 @@
 //! The family tree of subagent and Code Mode sessions, shared by the child
-//! view's chrome, the session popup (`Subagents · Shell · Scripts · Terminals`), and the permission and form docks.
+//! view's chrome, the session popup (`Subagents · Shell · Scripts/Jobs · Terminals`), and the permission and form docks.
 //!
 //! Everything here reads metadata only: session infos, statuses, jobs and the per-location asks. Nothing reads a
 //! transcript of a session the user did not open.

@@ -221,6 +221,8 @@ declare module "opencode:plugin" {
     cost: number
     shells?: number
     scripts?: number
+    images?: number
+    videos?: number
   }
 
   /** A Markdown code fence. */

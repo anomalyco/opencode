@@ -883,6 +883,15 @@ impl abi::Read for Reader<'_> {
         self.session(id, |state, id| {
             let jobs = state.jobs(id);
             let owned = state.owned_jobs(&jobs);
+            let (mut scripts, mut images, mut videos) = (0, 0, 0);
+            for job in jobs.iter().copied().filter(|job| is_listed_job(job, id)) {
+                match job {
+                    opencode_api::generated::JobInfo::Codemode(_) => scripts += 1,
+                    opencode_api::generated::JobInfo::Image(_) => images += 1,
+                    opencode_api::generated::JobInfo::Video(_) => videos += 1,
+                    _ => {}
+                }
+            }
             abi::Family {
                 members: state
                     .family(id)
@@ -898,7 +907,9 @@ impl abi::Read for Reader<'_> {
                     .collect(),
                 cost: state.cost(id),
                 shells: state.session_shells(id).len(),
-                scripts: jobs.iter().filter(|job| is_script(job, id)).count(),
+                scripts,
+                images,
+                videos,
             }
         })
     }
@@ -1810,9 +1821,12 @@ pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> 
     opencode_tui_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
-/// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).
-pub(crate) fn is_script(job: &opencode_api::generated::JobInfo, session: &SessionID) -> bool {
-    matches!(job, opencode_api::generated::JobInfo::Codemode(_)) && job.session_id() == session.0
+/// A background job the session itself runs that appears in the prompt footer and the Jobs tab (TS `listedJobs`).
+pub(crate) fn is_listed_job(job: &opencode_api::generated::JobInfo, session: &SessionID) -> bool {
+    use opencode_api::generated::{JobInfo, JobStatus};
+    job.session_id() == session.0
+        && job.status() == Some(&JobStatus::Running)
+        && matches!(job, JobInfo::Codemode(_) | JobInfo::Image(_) | JobInfo::Video(_))
 }
 
 #[cfg(test)]
