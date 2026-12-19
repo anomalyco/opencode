@@ -699,6 +699,7 @@ fn hinted(session: Value, filler: usize) -> Screen {
     };
     let options = opentui::AppOptions { capture_stderr: false, ..opencode_tui::app::options() };
     let harness = support::mount_on(TestApp::with_options(80, 30, options), deps, opencode_tui::Args::default());
+    harness.wait_for_all(&["Messages", "Press ctrl+b"]);
     Screen { harness, log }
 }
 
@@ -774,7 +775,6 @@ fn a_click_on_the_background_hint_of_a_read_only_child_moves_the_work() {
 #[test]
 fn ctrl_b_moves_the_work_but_not_past_an_open_completion() {
     let h = hinted(session(json!({})), 0);
-    h.wait_for("Press ctrl+b");
     let (dispatched, _spy) = h.dispatches();
     h.app.type_text("abc");
     h.app.press("ctrl+b");
