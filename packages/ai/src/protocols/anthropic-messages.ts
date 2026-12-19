@@ -521,7 +521,7 @@ const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): Anth
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
   cache_control: cacheControl(breakpoints, part.cache),
 })
 
@@ -529,7 +529,7 @@ const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock =>
   type: "server_tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
 })
 
 // Server tool result blocks are typed by name. Anthropic ships three today;
