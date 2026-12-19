@@ -619,7 +619,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         },
       },
       {
-        bind: "return",
+        bind: "return,kpenter",
         title: "Submit answer edit",
         group: "Form",
         run: () => {
@@ -686,7 +686,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         ...(external
           ? [
               {
-                bind: "return",
+                bind: "return,kpenter",
                 title:
                   store.answers[external.key] === true
                     ? "Continue"
@@ -702,7 +702,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
           : confirm()
             ? [
                 {
-                  bind: "return",
+                  bind: "return,kpenter",
                   title: "Submit form",
                   group: "Form",
                   run: submit,
@@ -752,7 +752,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                   group: "Form",
                   run: () => setStore("selected", (store.selected + 1) % total),
                 },
-                { bind: "return", title: "Select answer", group: "Form", run: () => selectOption() },
+                { bind: "return,kpenter", title: "Select answer", group: "Form", run: () => selectOption() },
                 ...(multi()
                   ? [{ bind: "space", title: "Toggle answer", group: "Form", run: () => selectOption() }]
                   : []),
@@ -888,6 +888,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
             <Show when={textual() ? answerField()!.key : undefined} keyed>
               <box paddingLeft={1}>
                 <textarea
+                  wrapMode="word"
                   cursorStyle={cursorStyle()}
                   ref={(val: TextareaRenderable) => {
                     textarea = val
@@ -1028,6 +1029,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                         >
                           <textarea
                             flexGrow={1}
+                            wrapMode="word"
                             cursorStyle={cursorStyle()}
                             ref={(val: TextareaRenderable) => {
                               textarea = val
@@ -1056,6 +1058,11 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                         </Show>
                       </box>
                     </box>
+                    <Show when={store.editing}>
+                      <box paddingLeft={multi() ? 7 : 3}>
+                        <text fg={theme.text.muted}>enter {actionLabel()} · esc to go back</text>
+                      </box>
+                    </Show>
                   </box>
                 </Show>
               </box>
