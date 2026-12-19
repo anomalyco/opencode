@@ -323,6 +323,15 @@ mod imp {
         let token = {
             let mut states = pre.states.borrow_mut();
             if !needs_entry(&states, id, p) {
+                // Re-entering `Life::Loading` (e.g. disable then re-enable mid-precompile) must
+                // clear any prior cycle's `Armed` marker so its completion or timeout timer cannot
+                // resume startup before the new `stores::load` callback arrives.
+                if priority
+                    && let Some(State::InFlight { key, wait, .. }) = states.get_mut(id)
+                    && key.matches(&p.origin)
+                {
+                    *wait = LoadingWait::Idle;
+                }
                 return;
             }
             let token = pre.next_gen.get().wrapping_add(1).max(1);

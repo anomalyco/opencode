@@ -75,8 +75,7 @@ struct QueuedJob {
 }
 
 /// Shared slice clock across window and server drains so slow-job timing reuses the existing
-/// `Instant` read without extra syscalls on fast frames.
-#[derive(Clone, Copy)]
+/// `Instant` read without extra syscalls on idle or unsaturated frames.
 struct DrainBudget {
     bounded: bool,
     budget: Duration,

@@ -85,8 +85,6 @@ pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &st
         host.run(A::SetLifeAwaitingTrust(i));
         host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
-    } else if summary.has_stores && !host.query(Q::StoreAnswersFor(id)) {
-        return;
     } else {
         host.run(A::EnsureEngineAndStartLoaded { index: i, tx: Some(tx) });
     }

@@ -203,20 +203,25 @@ fn load_now(ns: &str) {
             }
         }),
     );
-    let ok = rx.recv_timeout(Duration::from_secs(2)).is_ok();
-    if ok {
+    let result = rx.recv_timeout(Duration::from_secs(2));
+    if result.is_ok() {
         STORES.with_borrow_mut(|s| s.load_in_flight.remove(ns));
     }
     let elapsed = started.elapsed();
-    if !ok || elapsed > SLOW_LOAD_NOW_WARN {
-        log_slow_load_now(ns, elapsed, !ok);
+    let suffix = match result {
+        Ok(()) if elapsed <= SLOW_LOAD_NOW_WARN => None,
+        Ok(()) => Some(""),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(" (timed out)"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(" (disconnected)"),
+    };
+    if let Some(suffix) = suffix {
+        log_slow_load_now(ns, elapsed, suffix);
     }
 }
 
 #[cold]
 #[inline(never)]
-fn log_slow_load_now(ns: &str, elapsed: Duration, timed_out: bool) {
-    let suffix = if timed_out { " (timed out)" } else { "" };
+fn log_slow_load_now(ns: &str, elapsed: Duration, suffix: &str) {
     crate::plugin_host::tasks::log(format!(
         "plugins: stores::load_now({ns}) blocked UI for {:.2} ms{suffix}",
         elapsed.as_secs_f64() * 1000.0
