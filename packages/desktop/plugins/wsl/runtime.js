@@ -46,29 +46,25 @@ const FISH_PATH_PROBE_CMD =
     "printf '\\n__OC_%s__=%s\\n' PATH (string join : -- $PATH); printf '\\n__OC_%s__=%s\\n' XDG_STATE_HOME \"$XDG_STATE_HOME\"";
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// Sidecar-authoritative keys that saved `service.json` `env` may not override.
+// Sidecar-authoritative keys that saved `service.json` `env` may not override
+// (`XDG_STATE_HOME` matches `packages/cli/src/services/service-config.ts` `processEnv`).
 const RESERVED_ENV_KEYS = new Set([
     "OPENCODE_SERVER_PASSWORD",
     "OPENCODE_CLIENT",
     "WSLENV",
+    "XDG_STATE_HOME",
 ]);
 
 function isAllowedServiceEnv(key, value) {
-    if (
-        typeof key !== "string" ||
-        typeof value !== "string" ||
-        !ENV_KEY.test(key) ||
-        RESERVED_ENV_KEYS.has(key) ||
-        key.startsWith("__oc_") ||
-        key.includes("\0") ||
-        value.includes("\0")
-    ) {
-        return false;
-    }
-    if (key === "XDG_STATE_HOME") {
-        return value.length > 0 && !value.includes("\r") && !value.includes("\n");
-    }
-    return true;
+    return (
+        typeof key === "string" &&
+        typeof value === "string" &&
+        ENV_KEY.test(key) &&
+        !RESERVED_ENV_KEYS.has(key) &&
+        !key.startsWith("__oc_") &&
+        !key.includes("\0") &&
+        !value.includes("\0")
+    );
 }
 
 // The managed CLI's path, falling back to non-Windows-interop PATH entries and standard
@@ -601,7 +597,7 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
             watcherPid = watcherPid === null && isPositiveInt(n) ? n : -1;
         }
     }
-    if (watcherPid === -1) return null;
+    if (!isPositiveInt(watcherPid)) return null;
     const candidates = [];
     let pos = firstItem === -1 ? block.length : firstItem;
     while (pos < block.length) {
@@ -642,7 +638,7 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
             : statusStopped
               ? candidates.find((c) => c.alive === "1") || null
               : pick(candidates);
-    if (!chosen || (watcherPid !== null && chosen.pid !== watcherPid)) return null;
+    if (!chosen || chosen.pid !== watcherPid) return null;
     return { url: chosen.url, password: chosen.password, pid: chosen.pid };
 };
 
