@@ -555,7 +555,12 @@ pub(super) fn subagent_row_stamp(s: &dyn Host, session: &str, step: &Step<'_>) -
         let live = event.as_ref().is_some_and(|e| {
             crate::activity::event_row::subagent_timer_live(e, run.state, waiting)
         });
-        let ms = crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live);
+        let ms = if live && run.live_time.is_some() {
+            // Negative sentinel distinguishes LiveText width tiers (0..=2) from non-negative stamp_ms.
+            run.ms.filter(|&ms| ms >= 0).map(|ms| -1 - i64::from(crate::activity::tiles::time_slot_tier(ms)))
+        } else {
+            crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live)
+        };
         (
             resolved,
             can_open,

@@ -210,8 +210,8 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             scan_text(ids, overflow, shown, err);
         }
     }
-    fn hash_ref(s: &App, sid: &str, clock_visible: bool, h: &mut std::hash::DefaultHasher) {
-        let act = child_activity(s, sid, clock_visible);
+    fn hash_ref(s: &App, sid: &str, clock: children::ClockContext, h: &mut std::hash::DefaultHasher) {
+        let act = child_activity(s, sid, clock);
         (sid, crate::session_state::is_missing(s, sid), act).hash(h);
         if let Some(i) = s.session_untracked(sid) {
             let live = act.running || {
@@ -409,15 +409,15 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ids_ref.is_empty() && inbox_ids.is_empty() {
             return 0;
         }
-        let clock_visible = children::subagent_clock_visible(s, shown);
+        let clock = children::subagent_clock_context(s, shown);
         let mut h = std::hash::DefaultHasher::new();
         false.hash(&mut h);
         for sid in ids_ref {
-            hash_ref(s, sid, clock_visible, &mut h);
+            hash_ref(s, sid, clock, &mut h);
         }
         for sid in inbox_ids {
             if !ids_ref.iter().any(|x| x == sid) {
-                hash_ref(s, sid, clock_visible, &mut h);
+                hash_ref(s, sid, clock, &mut h);
             }
         }
         h.finish()
@@ -534,7 +534,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        let clock = children::subagent_clock_visible(s, shown).then(|| ar.polled_ms());
+        let clock = children::subagent_session_clock(s, shown, ar);
         (clock, ar.called.len())
     });
 
