@@ -1,6 +1,6 @@
 /** @jsxImportSource @opentui/solid */
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
-import type { TextareaRenderable } from "@opentui/core"
+import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
@@ -295,6 +295,41 @@ test("global commands stay reachable when the mode changes", async () => {
   try {
     exercise()
     expect(calls).toEqual(["global", "base", "global"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("an invalid leader falls back to the default", async () => {
+  let calls = 0
+  let shortcut = () => undefined as string | undefined
+  let isLeader: (event: KeyEvent) => boolean = () => false
+
+  function Harness() {
+    isLeader = Keymap.use().isLeader
+    Keymap.createLayer(() => ({
+      commands: [{ id: "demo.command", bind: "<leader>a", run: () => void calls++ }],
+    }))
+    shortcut = Keymap.useShortcut("demo.command")
+    return <textarea focused />
+  }
+
+  const app = await testRender(
+    () => (
+      <Keymap.Provider config={createTuiResolvedConfig({ keybinds: { leader: "C-c" } })}>
+        <Harness />
+      </Keymap.Provider>
+    ),
+    { width: 40, height: 5, kittyKeyboard: true },
+  )
+  try {
+    const matches: boolean[] = []
+    app.renderer.keyInput.prependListener("keypress", (event: KeyEvent) => matches.push(isLeader(event)))
+    expect(shortcut()).toBe("ctrl+x a")
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressKey("a")
+    expect(calls).toBe(1)
+    expect(matches).toEqual([true, false])
   } finally {
     app.renderer.destroy()
   }
