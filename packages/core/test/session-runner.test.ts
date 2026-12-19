@@ -8144,7 +8144,8 @@ describe("SessionRunnerLLM", () => {
   for (const finish of ["tool-calls", "length"] as const) {
     scenario(`continues malformed local tool input with a bounded excerpt (${finish})`, function* (s) {
       const marker = "raw-malformed-marker"
-      const raw = `{"text":"${marker}${"x".repeat(3000)}omitted-marker`
+      const excerpt = `{"text":"${marker}`.padEnd(finish === "length" ? 2047 : 2048, "x")
+      const raw = `${excerpt}😀omitted-marker`
       const guidance =
         finish === "length"
           ? "The tool call was not executed because the output token limit (stop reason: length) was reached before you could complete the arguments. Break large payloads into smaller tool calls and reissue the call with complete arguments."
@@ -8152,8 +8153,8 @@ describe("SessionRunnerLLM", () => {
       const message = [
         guidance,
         "",
-        `Input excerpt (first 2048 of ${raw.length} characters):`,
-        raw.slice(0, 2048),
+        `Input excerpt (first ${excerpt.length} of ${raw.length} characters):`,
+        excerpt,
         "[truncated]",
       ].join("\n")
       yield* s.llm.push(
