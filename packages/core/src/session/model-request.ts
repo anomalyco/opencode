@@ -530,14 +530,15 @@ export const layer = Layer.effect(
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
+      const cacheKey = SessionAffinity.cacheKey(session, input.agent)
       const base = ai.request({
         model: model.model,
         http: {
           headers: {
             "x-opencode-session-id": session.id,
             ...(session.parentID ? { "x-opencode-parent-session-id": session.parentID } : {}),
-            "x-session-affinity": affinity,
-            "X-Session-Id": affinity,
+            "x-session-affinity": cacheKey,
+            "X-Session-Id": cacheKey,
             ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
             "User-Agent": App.useragent(app),
             "x-opencode-project": session.projectID,
@@ -547,7 +548,7 @@ export const layer = Layer.effect(
           fetch: model.fetch,
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
-        affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
+        affinity: /^ses_[0-9a-f]{64}$/.test(cacheKey) ? cacheKey.slice(4) : cacheKey,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
         system,
         messages: boundMedia(
