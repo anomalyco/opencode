@@ -104,11 +104,23 @@ const layer = Layer.effect(
         const source = yield* git.repo.discover(location.project.directory)
         if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
         const worktree = AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
+        // Older versions may have created a SHA-1 store even for a SHA-256 worktree.
+        const key = Hash.fast(worktree)
         const gitDirectory = AbsolutePath.make(
-          path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
+          path.join(
+            global.data,
+            "snapshot",
+            location.project.id,
+            source.objectFormat === "sha256" ? `${key}-sha256` : key,
+          ),
         )
         const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
-          ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+          ? new Git.Repository({
+              worktree,
+              gitDirectory,
+              commonDirectory: gitDirectory,
+              objectFormat: source.objectFormat,
+            })
           : yield* git.repo
               .create({ worktree, gitDirectory, seed: source })
               .pipe(Effect.mapError((cause) => failure("capture", cause)))

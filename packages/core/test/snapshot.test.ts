@@ -122,6 +122,39 @@ describe.concurrent("Snapshot", () => {
         }),
       ),
   )
+  testEffect(Layer.empty).live("captures and restores a packed SHA-256 repository despite a legacy SHA-1 store", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        const file = path.join(project, "tracked.txt")
+        const tree = yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(file, "one\n")
+          await initGit(project, true, "--object-format=sha256")
+          await $`git repack -ad --write-midx`.cwd(project).quiet()
+          return (await $`git write-tree`.cwd(project).quiet().text()).trim()
+        })
+        const location = yield* Location.Service.pipe(
+          Effect.provide(
+            AppNodeBuilder.build(Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(project) }))),
+          ),
+        )
+        const legacy = path.join(tmp.path, "snapshot", location.project.id, Hash.fast(project))
+        yield* Effect.promise(() => $`git init --bare --object-format=sha1 ${legacy}`.quiet())
+
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          const before = yield* snapshot.capture()
+          expect(before).toBe(Snapshot.ID.make(tree))
+          if (!before) return
+          yield* Effect.promise(() => fs.writeFile(file, "two\n"))
+          yield* snapshot.restore({ files: new Map([[RelativePath.make("tracked.txt"), before]]) })
+          expect(yield* read(file)).toBe("one\n")
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("captures and restores Location-scoped changes", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
@@ -558,8 +591,8 @@ function read(file: string) {
   return Effect.promise(() => fs.readFile(file, "utf8")).pipe(Effect.map((content) => content.replaceAll("\r\n", "\n")))
 }
 
-async function initGit(directory: string, commit = false) {
-  await $`git init`.cwd(directory).quiet()
+async function initGit(directory: string, commit = false, ...args: string[]) {
+  await $`git init ${args}`.cwd(directory).quiet()
   await $`git -c core.fsmonitor=false add .`.cwd(directory).quiet()
   if (!commit) return
   await $`git -c user.email=test@opencode.test -c user.name=Test commit --no-gpg-sign -m initial`.cwd(directory).quiet()
