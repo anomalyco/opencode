@@ -688,7 +688,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
                         },
                     ],
                     onChange: (event) => {
-                        env.expand.Set({ ...env.expand.Get(), expandMode: event.value || "collapse" });
+                        const next = event.value || "collapse";
+                        if (env.expand.Get().expandMode === next) return;
+                        env.expand.Set({ ...env.expand.Get(), expandMode: next });
                     },
                 })
             );
@@ -712,7 +714,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
                         },
                     ],
                     onChange: (event) => {
-                        panel.setStyle(env, event.value || "split");
+                        const next = event.value || "split";
+                        if (env.style.Get().diffStyle === next) return;
+                        panel.setStyle(env, next);
                     },
                 })
             );

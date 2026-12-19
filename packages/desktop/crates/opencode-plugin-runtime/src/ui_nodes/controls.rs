@@ -75,7 +75,7 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
                     .color(if on { pal.text } else { pal.muted }),
             );
         }
-        track = track.child(if !on && let Some(cb) = &on_change {
+        track = track.child(if let Some(cb) = &on_change {
             cb.attach(b, vec![("value", Data::String(id.to_owned()))])
         } else {
             b
