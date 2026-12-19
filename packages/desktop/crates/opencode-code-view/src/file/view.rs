@@ -147,6 +147,20 @@ impl<S: 'static> CodeViewer<S> {
         if a11y_active {
             list = list.caret_browsing(true).tab_index(-1).no_focus_ring();
         }
+        // If the roving cursor scrolled out of the mounted virtual bands, keep `rows` as a fallback Tab stop.
+        let (mlo, mhi) = st.mounted_range();
+        if count > 0 && !(mlo..=mhi).contains(&st.cursor.clamp(1, u32::try_from(count).unwrap_or(u32::MAX))) {
+            let fg = inner.v.get_mut.clone();
+            list = list.focusable(true).tab_index(0).no_focus_ring().on_focus_change(move |s: &mut S, focused, tx| {
+                if !focused { tx.live_only(); return; }
+                let d = fg(s);
+                let count = d.line_count();
+                if count == 0 { return; }
+                let (max, (lo, hi)) = (u32::try_from(count).unwrap_or(u32::MAX), d.mounted_range());
+                d.cursor = if hi > 0 && lo <= max { lo.max(1) } else { d.cursor.clamp(1, max) };
+                tx.focus(format!("cl{}", d.cursor), tx.focus_visible());
+            });
+        }
         if !wrap {
             // `w_full()` fills the viewport when wider than `content_w`; `min_w(content_w)`
             // expands horizontally when narrower—no raw viewport width `layout_with` needed.
@@ -498,15 +512,8 @@ impl<S: 'static> Inner<S> {
         let get_mut = self.v.get_mut.clone();
         let notes = self.v.notes.clone();
         let path = self.path.clone();
-        // File viewer takes focus on click for keyboard scroll/commenting and draws no ring,
-        // without being a Tab stop (`packages/session-ui/src/components/file.tsx:904`, `opencode#65785`).
-        let _ = cursor;
-        let mut stopped = el
-            .focusable(true)
-            .tab_index(-1)
-            .focus_fill(self.look.hover)
-            .no_focus_ring()
-            .role("listitem");
+        let mut stopped = el.focusable(true).tab_index(if cursor { 0 } else { -1 }).focus_fill(self.look.hover).no_focus_ring().role("listitem");
+        if cursor { stopped = stopped.landmark_entry(); }
         if self.a11y_active {
             stopped = stopped.label(opencode_i18n::t!(
                 "rune.a11y.diff.line",
@@ -610,7 +617,7 @@ impl<S: 'static> Inner<S> {
         let lid = st.line_id(n);
         let hl_hash = st.highlight_hash(n);
         let row_memo_key = StackKey::row(lid);
-        let cursor = st.cursor == n;
+        let cursor = st.cursor.clamp(1, u32::try_from(st.line_count()).unwrap_or(u32::MAX).max(1)) == n;
         let hovered = st.hovered_line() == Some(n);
         memo(
             row_memo_key.as_str(),
