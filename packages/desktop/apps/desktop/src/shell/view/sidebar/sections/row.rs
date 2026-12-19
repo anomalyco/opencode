@@ -280,6 +280,7 @@ fn tab_meta<'a>(
             unread: raw_mark == Some(TabItemStatus::Unread),
             // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
             hideable: false,
+            unhide: false,
         };
         (row, actions)
     });

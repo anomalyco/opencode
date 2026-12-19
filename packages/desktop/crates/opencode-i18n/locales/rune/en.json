@@ -415,6 +415,7 @@
   "rune.navigation.row.server": "Server",
   "rune.navigation.section.collapse": "Collapse",
   "rune.navigation.section.expand": "Expand",
+  "rune.navigation.section.hidden": "Hidden",
   "rune.navigation.section.hideAll": "Hide all",
   "rune.navigation.section.idle": "Idle",
   "rune.navigation.section.needsYou": "Needs you",

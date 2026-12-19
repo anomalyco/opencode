@@ -261,7 +261,8 @@ pub enum SectionKind {
     Group,
     Main,
     Working,
-    Archived,
+    /// Every hidden session, folded at the bottom of Sort: Recent.
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,7 +308,7 @@ pub enum SectionHeading {
     /// A person's own section (`tabs::sections`), drawn with side tabs' header.
     User { id: String, name: String },
     Running,
-    Archived,
+    Hidden,
 }
 
 /// When all of a project's rows moved to Running, its heading links there instead of folding.
@@ -387,6 +388,7 @@ pub struct SessionRow {
     pub depth: usize,
     pub subagents: Option<SubagentView>,
     pub pinned: bool,
+    /// Listed in the Hidden section.
     pub archived: bool,
     pub hidden_until_reply: bool,
     pub more: Vec<SubagentMore>,
