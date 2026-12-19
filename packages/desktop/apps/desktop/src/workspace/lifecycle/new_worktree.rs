@@ -361,7 +361,8 @@ impl App {
         if let Some(pid) = self
             .projects
             .iter()
-            .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir) || self.has_worktree_at(p, dir))
+            .find(|p| opencode_kit::path::same(opencode_kit::path::trim(&p.directory), dir))
+            .or_else(|| self.projects.iter().find(|p| self.has_worktree_at(p, dir)))
             .map(|p| p.id.as_str())
         {
             if pid == "global" || self.new_worktree().is_listed(pid) || !opencode_kit::model::project_git(pid) {
