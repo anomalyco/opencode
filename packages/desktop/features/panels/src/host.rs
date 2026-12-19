@@ -258,12 +258,6 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn wake_panel_launchers(&mut self) -> bool {
         false
     }
-    /// Adopts any deferred launcher plugins still queued for later boot and queues dormant plugins
-    /// that contribute panel launchers for a deferred wake off the current input handler; returns
-    /// `true` if any deferred plugin was synchronously adopted.
-    fn queue_panel_launchers_wake(&mut self) -> bool {
-        false
-    }
     /// Wakes dormant plugins owning stored tabs (and matching file viewers) in `session_id`'s
     /// side/split (`bottom == false`) or bottom (`bottom == true`) pane before it opens.
     fn wake_pane_plugins(&mut self, session_id: &str, bottom: bool) {

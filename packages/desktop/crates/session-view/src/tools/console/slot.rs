@@ -23,7 +23,7 @@ pub(super) enum SlotLayout {
 struct SlotEnv {
     rtl: bool,
     font_epoch: u64,
-    readability: u64,
+    readability: u16,
     scale_bits: u32,
 }
 
