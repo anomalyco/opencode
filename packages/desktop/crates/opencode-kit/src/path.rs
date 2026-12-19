@@ -42,6 +42,12 @@ pub fn is_video(path: &str) -> bool {
     })
 }
 
+pub fn is_audio(path: &str) -> bool {
+    basename(path).rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty() && INLINE_AUDIO_EXTENSIONS.iter().any(|e| extension.eq_ignore_ascii_case(e))
+    })
+}
+
 /// Cheap reject before parsing a reply a second time for standalone movie links.
 pub fn mentions_video(source: &str) -> bool {
     source.match_indices('.').any(|(pos, _)| {
