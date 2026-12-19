@@ -31,6 +31,7 @@ pub const FLAGS: &[&str] = &[
     "no_project",
     "sidebar_multi_select",
     "env_secrets",
+    "openai_compatible_discovery",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
