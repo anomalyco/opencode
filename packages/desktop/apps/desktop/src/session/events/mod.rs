@@ -28,6 +28,8 @@ pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tool_progress::PluginWantsStamp;
 pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tool_progress::rc_heard_bytes;
@@ -602,7 +604,7 @@ impl App {
             return false;
         }
         let created = event_ms(data, now);
-        self.sessions.push(opencode_kit::model::SessionInfo {
+        self.push_session(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
             parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),

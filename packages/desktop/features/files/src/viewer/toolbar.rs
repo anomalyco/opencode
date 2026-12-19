@@ -4,6 +4,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::style::{UI_MED, UI_SMALL};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, Anim, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
 use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
@@ -118,8 +119,7 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         Some(glyph) => icon(glyph, 16.0),
         None => s.app_icon(p, cur.icon).unwrap_or_else(|| el().size(16.0, 16.0)),
     };
-    let main = el()
-        .key(format!("{key}-run"))
+    let main = with_prefixed_key(key, "-run", |k| el().key(k))
         .size(28.0, 28.0)
         .center()
         .hover(p.hover)

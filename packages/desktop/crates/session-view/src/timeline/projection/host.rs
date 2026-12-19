@@ -5,7 +5,6 @@ use std::hash::{Hash, Hasher};
 use opencode_kit::model::{self, Inbox, NoticeKind, Transcript};
 
 use super::super::span::{Inputs, MsgIx};
-use crate::TimelineHost;
 
 /// What every span reads besides its messages (owned, stored in the session cache).
 pub(in crate::timeline) struct Global {
@@ -86,6 +85,20 @@ impl Tail {
             && self.flags == other.flags
     }
 
+    #[inline]
+    pub(super) fn matches_shifted(&self, other: &TailRef<'_>, by: usize, ignore_older: bool) -> bool {
+        let mask = if ignore_older { !Self::OLDER } else { u16::MAX };
+        let actions_ok = match self.actions.map(|a| a.get().checked_add(by).and_then(MsgIx::new)) {
+            None => other.actions.is_none(),
+            Some(Some(shifted)) => other.actions == Some(shifted),
+            Some(None) => false,
+        };
+        self.queued.as_deref() == other.queued
+            && self.inbox == other.inbox
+            && actions_ok
+            && (self.flags & mask) == (other.flags & mask)
+    }
+
     pub(super) fn sync_from(&mut self, other: TailRef<'_>) {
         super::super::lru::sync_opt_str(&mut self.queued, other.queued);
         self.inbox = other.inbox;
@@ -142,8 +155,9 @@ pub(super) fn needs_host_waiting(inp: &Inputs<'_>) -> bool {
 }
 
 impl<'a> ProjectHost<'a> {
-    pub(in crate::timeline) fn for_span<S: TimelineHost>(
-        s: &'a S,
+    #[inline(never)]
+    pub(in crate::timeline) fn for_span(
+        s: &'a dyn super::ops::ProjectionOps,
         t: &Transcript,
         inp: &Inputs<'_>,
         last: bool,
@@ -152,7 +166,7 @@ impl<'a> ProjectHost<'a> {
         let sid = &t.session;
         let has_host_waiting = last
             && needs_host_waiting(inp)
-            && (s.session_waiting(sid).is_some() || s.working_label_for(sid).is_some());
+            && (s.has_session_waiting(sid) || s.has_working_label(sid));
         let inbox = (last && inp.revert.is_none())
             .then(|| s.inbox_for(sid))
             .flatten();

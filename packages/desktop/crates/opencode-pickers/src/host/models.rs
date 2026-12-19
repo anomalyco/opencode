@@ -192,7 +192,10 @@ fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
     if a.is_ascii() && b.is_ascii() {
         return a.as_bytes().iter().map(u8::to_ascii_lowercase).cmp(b.as_bytes().iter().map(u8::to_ascii_lowercase));
     }
-    a.to_lowercase().cmp(&b.to_lowercase())
+    if a.contains('Σ') || b.contains('Σ') {
+        return a.to_lowercase().cmp(&b.to_lowercase());
+    }
+    a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
 }
 
 pub(crate) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {

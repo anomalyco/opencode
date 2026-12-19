@@ -346,16 +346,23 @@ mod imp {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn try_stage_native<H: 'static>(
-        host: &dyn TabPreviewHost,
-        tab: &str,
-        anchor: &str,
+    struct StageReq<'a> {
+        tab: &'a str,
+        anchor: &'a str,
         vertical: bool,
-        content: &CardContent,
-        pal: &Arc<Pal>,
-        cx: &mut Cx<H>,
-    ) -> bool {
+        content: &'a CardContent,
+        pal: &'a Arc<Pal>,
+    }
+
+    struct StageCx<'a> {
+        system_text_scale: &'a dyn Fn() -> f32,
+        env_scale: &'a dyn Fn() -> f32,
+        window_layout: &'a dyn Fn(&str) -> Option<[f32; 4]>,
+        window_size: &'a dyn Fn() -> (f32, f32),
+    }
+
+    #[inline(never)]
+    fn try_stage_native_in(host: &dyn TabPreviewHost, req: StageReq<'_>, cx: &StageCx<'_>) -> bool {
         if !host.wants_native_popup() {
             stage_none(host);
             return false;
@@ -364,15 +371,15 @@ mod imp {
             return false;
         };
         let zoom = host
-            .effective_zoom_for(cx.system_text_scale())
+            .effective_zoom_for((cx.system_text_scale)())
             .clamp(0.25, 4.0);
-        let window_scale = sanitize_scale_factor(cx.env().scale / zoom);
+        let window_scale = sanitize_scale_factor((cx.env_scale)() / zoom);
         // Read-only eligibility check during render: never construct `PopupHost`, attach native
         // parent handles, or mutate `set_scale_factor` inside `view`.
         let eligible = {
             let inner = slot.bridge.inner.borrow();
             slot.bridge.parent_release.get() == ParentRelease::Live
-                && !inner.state.is_fallback_for(tab, anchor)
+                && !inner.state.is_fallback_for(req.tab, req.anchor)
                 && inner.has_parent_candidate(host)
                 && inner
                     .host
@@ -383,32 +390,32 @@ mod imp {
             stage_none(host);
             return false;
         }
-        let Some(anchor_view) = cx.window_layout(anchor) else {
+        let Some(anchor_view) = (cx.window_layout)(req.anchor) else {
             stage_none(host);
             return true;
         };
         let dir = host.ui_direction();
-        let card_view_size = measure_card_view_size(content, dir);
-        let win_view_size = cx.window_size();
+        let card_view_size = measure_card_view_size(req.content, dir);
+        let win_view_size = (cx.window_size)();
         let Some(placement) = build_placement(
             anchor_view,
             card_view_size,
             win_view_size,
             zoom,
-            vertical,
+            req.vertical,
             dir,
         ) else {
             stage_none(host);
             return true;
         };
         let desired = DesiredNativePopup {
-            tab: tab.to_owned(),
-            anchor: anchor.to_owned(),
+            tab: req.tab.to_owned(),
+            anchor: req.anchor.to_owned(),
             placement,
             window_scale,
             card: PopupCardState {
-                content: content.clone(),
-                pal: Arc::clone(pal),
+                content: req.content.clone(),
+                pal: Arc::clone(req.pal),
                 srgb_blend: rune::theme::blends_srgb(),
                 zoom,
                 dir,
@@ -423,9 +430,39 @@ mod imp {
             inner.staged = StagedState::Idle;
             return true;
         }
-        inner.staged = StagedState::Dirty(desired);
+        inner.staged = StagedState::Dirty(Box::new(desired));
         inner.nudge_wake();
         true
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(in super::super) fn try_stage_native<H: 'static>(
+        host: &dyn TabPreviewHost,
+        tab: &str,
+        anchor: &str,
+        vertical: bool,
+        content: &CardContent,
+        pal: &Arc<Pal>,
+        cx: &mut Cx<H>,
+    ) -> bool {
+        let cx: &Cx<H> = cx;
+        try_stage_native_in(
+            host,
+            StageReq {
+                tab,
+                anchor,
+                vertical,
+                content,
+                pal,
+            },
+            &StageCx {
+                system_text_scale: &|| cx.system_text_scale(),
+                env_scale: &|| cx.env().scale,
+                window_layout: &|key| cx.window_layout(key),
+                window_size: &|| cx.window_size(),
+            },
+        )
     }
 
     pub fn on_frame_drawn(host: &dyn TabPreviewHost) {

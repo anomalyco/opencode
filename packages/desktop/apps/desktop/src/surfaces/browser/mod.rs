@@ -656,6 +656,83 @@ mod native {
             self.workspace_panes.browser.host.navigate_with_policy(id, &resolved, false);
         }
 
+        /// Reloads browser tab `id`, waking hibernated tabs and reopening isolated preview tabs
+        /// whose one-shot hidden-entry grant was consumed, whose last load failed or was denied,
+        /// or whose backing engine tab is absent. Refuses agent- or plugin-driven reloads on
+        /// hidden-entry previews instead of re-minting a fresh one-shot preview grant.
+        pub(crate) fn reload_browser_tab(&mut self, id: u64, ignore_cache: bool, agent_driven: bool) {
+            let is_preview = self
+                .workspace_panes
+                .browser
+                .host
+                .tab(id)
+                .is_some_and(|t| t.preview_spec.is_some());
+            let owner = is_preview
+                .then(|| self.browser_tab_owner(id).map(|(k, sid)| (k.clone(), sid.to_owned())))
+                .flatten();
+            let owner_srv = owner.as_ref().map(|(k, _)| k);
+            let sid = owner.as_ref().map(|(_, s)| s.as_str());
+            let preview_reopen = if is_preview {
+                match super::preview::plan_preview_reload(self, owner_srv, sid, id, agent_driven) {
+                    super::preview::PreviewReload::Refuse => {
+                        self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.restricted");
+                        return;
+                    }
+                    super::preview::PreviewReload::Reopen { display_url, spec } => Some((display_url, spec)),
+                    super::preview::PreviewReload::InPlace => None,
+                }
+            } else {
+                None
+            };
+            super::rpc::wake_tab_suspended(self, id);
+            self.workspace_panes.browser.host.clear_refusal(id);
+            self.workspace_panes.browser.proxy_wake_tried.remove(&id);
+            if self.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
+                let focused = self.active_browser_tab_id() == Some(id);
+                if let Some((display_url, spec)) = preview_reopen {
+                    super::residency::wake_browser_tab_to_preview(self, id, &display_url, spec, focused);
+                } else {
+                    self.wake_browser_tab(id, focused);
+                }
+                return;
+            }
+            if let Some((display_url, spec)) = preview_reopen {
+                self.reopen_resolved_preview_tab_for(id, owner_srv, sid, &display_url, spec);
+                return;
+            }
+            self.ensure_preview_binding(id);
+            if ignore_cache {
+                self.workspace_panes.browser.host.reload_ignore_cache(id);
+            } else {
+                self.workspace_panes.browser.host.reload(id);
+            }
+        }
+
+        /// Reloads the routed session's currently visible, non-blank browser tab, if any.
+        pub(crate) fn reload_visible_browser_tab(&mut self) -> bool {
+            if self.settings_open()
+                || self.window.is_settings()
+                || self.window.hidden
+                || self.workspace_panes.browser.visibility.window.is_hidden()
+            {
+                return false;
+            }
+            let Some(id) = super::prompts::active_open_browser_tab_id(self) else {
+                return false;
+            };
+            let has_page = self
+                .workspace_panes
+                .browser
+                .host
+                .tab(id)
+                .is_some_and(|t| !t.url.is_empty() && t.url != "about:blank");
+            if !has_page {
+                return false;
+            }
+            self.reload_browser_tab(id, false, false);
+            true
+        }
+
         pub fn start_browser_install(&mut self) {
             self.workspace_panes.browser.host.start_install();
         }

@@ -179,8 +179,15 @@ fn resolve_project_in<'a>(
     // Borrowed `(project, directory)` key: cache hits allocate nothing, misses insert once.
     *dir_cache.entry((info.project.as_str(), info.directory.as_str())).or_insert_with(|| {
         if !dir.is_empty() {
-            let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || has_worktree_at(new_worktree, p, dir);
-            if let Some(p) = proj_by_id.get(info.project.as_str()).copied().filter(&at).or_else(|| projects.iter().find(&at)) {
+            let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+            let worktree = |p: &&Project| has_worktree_at(new_worktree, p, dir);
+            if let Some(p) = proj_by_id
+                .get(info.project.as_str())
+                .copied()
+                .filter(|p| exact(p) || worktree(p))
+                .or_else(|| projects.iter().find(exact))
+                .or_else(|| projects.iter().find(worktree))
+            {
                 return Some(p);
             }
         }
@@ -383,7 +390,7 @@ fn collect_server<'a>(
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) {
+        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
             Status::Working
         } else if in_sessions
             && !info.is_archived()
@@ -487,9 +494,16 @@ fn collect_server<'a>(
         let worktree: Option<Rc<str>> = project
             .filter(|p| !path::same(path::trim(&p.directory), path::trim(&info.directory)))
             .map(|_| Rc::from(info.directory.as_str()));
+        let (key, uid) = match sc.by_id.get(info.id.as_str()) {
+            Some(prev) => (Rc::clone(&prev.nav.key), Rc::clone(&prev.nav.uid)),
+            None => (
+                Rc::from(nav_key(snap.server, &info.id)),
+                Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
+            ),
+        };
         let nav = Rc::new(NavSession {
-            key: Rc::from(nav_key(snap.server, &info.id)),
-            uid: Rc::from(crate::tabs::session_uid(snap.server, &info.id)),
+            key,
+            uid,
             server: snap.server.clone(),
             id: info.id.clone(),
             parent_id: info.parent.clone(),
@@ -638,7 +652,7 @@ pub fn collect_input(s: &App) -> ViewInput {
         let archived_extra: &[SessionInfo] = archives.get(key).map_or(&[], |a| a.list.as_slice());
         if *key == here {
             let projects_stamp: ProjectStamp = (
-                (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+                crate::session_cost::projects_structural_version(s),
                 (
                     s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
                     s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
@@ -664,7 +678,11 @@ pub fn collect_input(s: &App) -> ViewInput {
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
             link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
-                let projects_stamp: ProjectStamp = (projects_ver, nw_ver, sandboxes_ver);
+                let projects_stamp: ProjectStamp = (
+                    crate::session_cost::projects_structural_version_cell(projects_ver.0, projects_ver.1),
+                    nw_ver,
+                    sandboxes_ver,
+                );
                 let snap = ServerSnapshot {
                     server: key, projects, sessions: raw_sessions, archived_extra, recent_page,
                     running, requests, pending, inboxes, closed, branches, new_worktree,
@@ -763,5 +781,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             .iter()
             .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
             .collect(),
+        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
     }
 }

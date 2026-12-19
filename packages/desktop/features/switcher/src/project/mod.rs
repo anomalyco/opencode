@@ -91,9 +91,11 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Lifecycle, overlays, visuals & shortcuts
     /// Prepares the shell before opening the project switcher (closes pickers, switcher, settings,
-    /// home menu, blurs composer/search) and returns whether composer focus should be restored.
-    fn before_project_switcher_open(&mut self) -> bool {
-        false
+    /// home menu, blurs composer/search) and returns `(restore_composer, restore_focus)` to keep
+    /// when dismissed, carrying an open or dispatching switcher's saved origin instead of
+    /// `return_focus` (which may point at `switcher-input`).
+    fn before_project_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
+        (false, return_focus)
     }
     /// Restores composer focus after closing the project switcher when `restore_composer` is true.
     fn after_project_switcher_close(&mut self, _restore_composer: bool) {}
@@ -155,6 +157,7 @@ pub struct OpenState {
     /// Held in a `Cell` so moving within the already-active row does not bump the switcher slot.
     pub(crate) pointer: Cell<Option<[f32; 2]>>,
     pub(crate) restore_composer: bool,
+    pub(crate) restore_focus: Option<String>,
     /// Every ready server's projects, when more than one is listed (`servers.rs`).
     pub(crate) servers: Vec<servers::Listed>,
     /// Stamp of the last [`ProjectSwitcherHost::read_listed_servers`] snapshot (`Cell` so recording
@@ -175,7 +178,7 @@ pub enum ProjectSwitcherState {
 }
 
 pub(crate) enum LifecycleEvent {
-    Open { restore_composer: bool, servers: Vec<servers::Listed>, servers_stamp: Option<u64> },
+    Open { restore_composer: bool, restore_focus: Option<String>, servers: Vec<servers::Listed>, servers_stamp: Option<u64> },
     Close,
 }
 
@@ -192,11 +195,11 @@ impl ProjectSwitcherState {
         match self { Self::Open(open) => Some(open), Self::Closed => None }
     }
 
-    /// Transitions between `Closed` and `Open`, returning the open state's `restore_composer`
-    /// flag when closing from `Open`.
-    pub(crate) fn step(&mut self, event: LifecycleEvent) -> Option<bool> {
+    /// Transitions between `Closed` and `Open`, returning the open state's focus-return origin
+    /// when closing from `Open`.
+    pub(crate) fn step(&mut self, event: LifecycleEvent) -> Option<(bool, Option<String>)> {
         match event {
-            LifecycleEvent::Open { restore_composer, servers, servers_stamp } => {
+            LifecycleEvent::Open { restore_composer, restore_focus, servers, servers_stamp } => {
                 if self.is_open() {
                     return None;
                 }
@@ -206,6 +209,7 @@ impl ProjectSwitcherState {
                     active: Highlight::default(),
                     pointer: Cell::new(None),
                     restore_composer,
+                    restore_focus,
                     servers,
                     servers_stamp: Cell::new(servers_stamp),
                     branch_rows: RefCell::new(None),
@@ -214,7 +218,7 @@ impl ProjectSwitcherState {
                 None
             }
             LifecycleEvent::Close => match std::mem::take(self) {
-                Self::Open(open) => Some(open.restore_composer),
+                Self::Open(open) => Some((open.restore_composer, open.restore_focus)),
                 Self::Closed => None,
             },
         }
@@ -297,6 +301,10 @@ impl ProjectSwitcher {
         self.state.open_state().is_some_and(|open| open.restore_composer)
     }
 
+    pub fn restore_origin(&self) -> Option<(bool, Option<String>)> {
+        self.state.open_state().map(|open| (open.restore_composer, open.restore_focus.clone()))
+    }
+
     pub(crate) fn servers(&self) -> &[servers::Listed] {
         self.state.open_state().map_or(&[], |open| open.servers.as_slice())
     }
@@ -377,7 +385,7 @@ pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<St
 pub fn toggle(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
     tx.instant();
     if host.project_switcher().is_open() {
-        close(host, true);
+        close_with_tx(host, true, tx);
         return;
     }
     // Outside a new session's page it opens one and searches there, so the pick is that
@@ -399,16 +407,17 @@ pub fn open_with_focus(host: &mut dyn ProjectSwitcherHost, return_focus: Option<
     if host.project_switcher().is_open() {
         return;
     }
-    let restore = host.before_project_switcher_open();
+    let (restore_composer, restore_focus) = host.before_project_switcher_open(return_focus);
+    let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let pre = host.listed_servers_stamp(None);
     let (listed, servers_stamp) = servers::read_stamped(host, None, pre);
     {
         let ps = host.project_switcher_mut();
-        ps.state.step(LifecycleEvent::Open { restore_composer: restore, servers: listed, servers_stamp });
+        ps.state.step(LifecycleEvent::Open { restore_composer, restore_focus: restore_focus.clone(), servers: listed, servers_stamp });
         ps.search = TextEdit::new("");
         ps.search.focused = true;
     }
-    host.on_overlay_opened(PROJECT_OVERLAY_ID, return_focus);
+    host.on_overlay_opened(PROJECT_OVERLAY_ID, restore_focus);
 }
 
 fn open_worktrees_inner(
@@ -448,20 +457,35 @@ pub fn open_worktree_dialog(host: &mut dyn ProjectSwitcherHost, project: &str, o
 }
 
 pub fn close(host: &mut dyn ProjectSwitcherHost, restore: bool) {
+    close_inner(host, restore, None);
+}
+
+pub fn close_with_tx(host: &mut dyn ProjectSwitcherHost, restore: bool, tx: &mut Tx) {
+    close_inner(host, restore, Some(tx));
+}
+
+fn close_inner(host: &mut dyn ProjectSwitcherHost, restore: bool, tx: Option<&mut Tx>) {
     if !host.project_switcher().is_open() {
         return;
     }
-    let should_restore = {
+    let (restore_composer, restore_focus) = {
         let ps = host.project_switcher_mut();
-        let Some(restore_composer) = ps.state.step(LifecycleEvent::Close) else {
+        let Some(saved) = ps.state.step(LifecycleEvent::Close) else {
             return;
         };
         ps.search.focused = false;
         ps.search.cancel_composition();
-        restore && restore_composer
+        saved
     };
-    host.after_project_switcher_close(should_restore);
+    host.after_project_switcher_close(restore && restore_composer);
     host.on_overlay_closed(PROJECT_OVERLAY_ID);
+    if restore
+        && !restore_composer
+        && let Some(key) = restore_focus
+        && let Some(tx) = tx
+    {
+        tx.return_focus(key, tx.focus_visible());
+    }
 }
 
 /// Steps into `project_id`'s worktrees (a Git project's), asking the server for them.
@@ -523,7 +547,7 @@ pub(super) fn location_event(host: &mut dyn ProjectSwitcherHost, event: location
                     }
                 }
             }
-            location::Effect::Close => close(host, true),
+            location::Effect::Close => close_with_tx(host, true, tx),
             location::Effect::CreateFrom { project, server, directory, branch } => {
                 close(host, false);
                 if let Some(server) = server.filter(|k| *k != host.active_server()) {
@@ -724,7 +748,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         }
         Key::Escape => {
             tx.instant();
-            close(host, true);
+            close_with_tx(host, true, tx);
             true
         }
         _ => false,

@@ -155,6 +155,8 @@ pub(super) fn submit_browser_note(
         }
     } else if !opencode_ui::style::touch_controls() {
         app.composer.focused = true;
-        app.kernel.slots.get_mut(&SIDE).focus.blur();
+        if app.kernel.slots.try_untracked(&SIDE).is_some_and(|s| s.focus.is_focused()) {
+            app.kernel.slots.get_mut(&SIDE).focus.blur();
+        }
     }
 }

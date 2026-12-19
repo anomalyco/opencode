@@ -24,8 +24,8 @@
 //! This module never allocates a `Rewind` ring buffer or continuous `CaptureRecorder`, spawns no
 //! worker threads, and arms no timers while idle. When invoked, it snapshots whatever `Rewind`
 //! handle is already attached to the runtime (Settings › Developer › Rewind, `crate::glitch`,
-//! which defaults to on with a 60 s / 24 MB ring), or captures a strict semantic snapshot alone
-//! (`0` timeline frames) when Rewind is turned off.
+//! off by default with a 60 s / 24 MB ring when enabled), or captures a strict semantic snapshot
+//! alone (`0` timeline frames) when Rewind is turned off.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod io;
@@ -240,8 +240,14 @@ mod native {
     /// When armed for the active `CaptureFence`, snapshots a strict privacy-filtered `Runecap` via
     /// `prepare_from_runtime` and hands it off without running JSON encoding, trimming, or BLAKE3
     /// hashing on the UI thread.
+    #[inline]
     pub fn on_frame_drawn<H: DiagHost + 'static>(rt: &Runtime<H>) {
-        let Some(slot) = rt.state.capture_untracked() else {
+        on_frame_drawn_in(&rt.state, &|frame| prepare_strict(rt, frame, rt.state.build_identity()));
+    }
+
+    #[inline(never)]
+    fn on_frame_drawn_in(s: &dyn DiagHost, prepare: &dyn Fn(u64) -> PreparedResult) {
+        let Some(slot) = s.capture_untracked() else {
             return;
         };
         let frame = slot.presented_frames.get().saturating_add(1);
@@ -261,14 +267,14 @@ mod native {
         if !slot.machine.phase.matches_capturing(armed_fence) {
             return;
         }
-        let result = prepare_strict(rt, frame, rt.state.build_identity());
+        let result = prepare(frame);
         if !slot.machine.phase.matches_capturing(armed_fence) {
             return;
         }
         if let Ok(mut handoff) = slot.handoff.try_borrow_mut() {
             *handoff = FrameHandoff::Ready { fence: armed_fence, result };
         }
-        if let Some(waker) = rt.state.diag_waker_untracked() {
+        if let Some(waker) = s.diag_waker_untracked() {
             waker();
         }
     }

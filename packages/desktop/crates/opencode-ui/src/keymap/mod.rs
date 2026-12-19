@@ -16,7 +16,7 @@ pub mod overrides;
 pub mod sequence;
 pub mod view;
 
-pub use base::{KeybindRef, caps, label, sentence, types_plain_text_in_field};
+pub use base::{KeybindRef, caps, is_bare_escape, label, sentence, types_plain_text_in_field};
 pub use rune::Chord;
 pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 pub use view::{LABEL, chips, keycaps};
@@ -124,6 +124,7 @@ pub enum Bind {
     WindowNew,
     WindowClose,
     WindowFullScreen,
+    AppQuit,
     McpToggle,
     BranchChoose,
     LocationSelect,
@@ -351,7 +352,8 @@ fn table() -> Vec<Binding> {
         row(Dictate, "prompt.dictate", key!("rune.command.prompt.dictate"), Prompt, on("mod+shift+m")),
         // Composer submit and newline shortcuts; scoped so focused panes (terminal) keep Enter.
         scoped(Submit, "prompt.submit", key!("rune.command.prompt.submit"), Prompt, on("enter")),
-        scoped(Newline, "prompt.newline", key!("rune.command.prompt.newline"), Prompt, on("shift+enter")),
+        // Option+Shift+Return also inserts a newline on macOS; elsewhere it sends in place.
+        scoped(Newline, "prompt.newline", key!("rune.command.prompt.newline"), Prompt, on("shift+enter").on(Mac, "shift+enter, alt+shift+enter")),
         scoped(SubmitAlternate, "prompt.submit.alternate", key!("rune.command.prompt.submitAlternate"), Prompt, on("mod+enter, mod+shift+enter")),
         scoped(SubmitFirst, "prompt.submit.first", key!("session.queue.first"), Prompt, on("alt+enter")),
         scoped(SubmitInPlace, "prompt.submit.inPlace", key!("rune.command.prompt.submitInPlace"), Prompt, on("ctrl+enter").on(Windows, "alt+shift+enter").on(Linux, "alt+shift+enter")),
@@ -391,6 +393,16 @@ fn table() -> Vec<Binding> {
         // keys: Toggle Full Screen is F11 (electron 44 `menu-item-roles.ts` `togglefullscreen`;
         // `native/menu.ts` builds only on macOS, where the View menu's item has Ctrl+Cmd+F).
         hidden(WindowFullScreen, "window.toggleFullScreen", key!("desktop.menu.toggleFullScreen"), General, on("f11").on(Mac, "none")),
+        // Linux's Quit accelerator (Ctrl+Q); macOS keeps AppKit's ⌘Q, Windows uses Alt+F4 to close
+        // windows, and wasm32 leaves Ctrl+Q to the host browser. Unlisted (not hidden) so a focused
+        // terminal yields Ctrl+Q unless a terminal leader key is active.
+        unlisted(
+            AppQuit,
+            "app.quit",
+            key!("desktop.backgroundNotice.quit"),
+            General,
+            if cfg!(target_arch = "wasm32") { on("none") } else { on("none").on(Linux, "ctrl+q") },
+        ),
         row(McpToggle, "mcp.toggle", key!("command.mcp.toggle"), Models, on("mod+semicolon")),
         // The new-session page's (`new-session/{workspace/selector,view,commands}.tsx`). Off macOS
         // Ctrl+Alt+B is also the Browser's launcher, which only a session has.
@@ -606,7 +618,8 @@ impl Bind {
             | Self::Rewind
             | Self::WindowNew
             | Self::WindowClose
-            | Self::WindowFullScreen => S::Global,
+            | Self::WindowFullScreen
+            | Self::AppQuit => S::Global,
         }
     }
 

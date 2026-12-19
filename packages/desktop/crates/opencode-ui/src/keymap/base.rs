@@ -25,6 +25,15 @@ pub fn types_plain_text_in_field(ev: &KeyEvent, tx: &Tx) -> bool {
     matches!(&ev.key, Key::Text(text) if !text.is_empty() && !text.chars().any(char::is_control))
 }
 
+/// Whether `ev` is an unmodified `Escape` press (no standard, Hyper, or XKB Meta modifiers).
+pub fn is_bare_escape(ev: &KeyEvent, tx: &Tx) -> bool {
+    if ev.key != Key::Escape || ev.mods != rune::Mods::default() {
+        return false;
+    }
+    let ext = tx.key_modifier_state();
+    !ext.hyper() && !ext.xkb_meta()
+}
+
 /// Borrowed default or shared override [`Keybind`].
 ///
 /// Unoverridden bindings return [`KeybindRef::Static`] with zero allocation or refcount work;

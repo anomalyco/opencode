@@ -249,16 +249,14 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     };
 
     let slug = pane_slug(pane);
-    let frame = col()
-        .key(format!("pane-{slug}"))
+    let frame = with_prefixed_key("pane-", slug, |k| col().key(k))
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
     // Keep `pane-panel-{slug}` mounted unconditionally so showing or hiding the tab bar, opening a
     // launcher, or emptying the pane does not shift descendant key paths and drop focus or scroll.
-    let mut panel = col()
-        .key(format!("pane-panel-{slug}"))
+    let mut panel = with_prefixed_key("pane-panel-", slug, |k| col().key(k))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -335,7 +333,10 @@ fn compute_bar_hash(
             side.width_holds[pane as usize]
                 .active(session_id, pane_w, entries.len() + live_new.len())
                 .to_bits(),
-            host.panel_end_slots_version(),
+            (
+                host.panel_end_slots_version(),
+                pane == SessionPane::Side && host.panel_header_window_drag(),
+            ),
         ),
     )
         .hash(&mut h);

@@ -319,10 +319,12 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
         crate::plugin_host::services::servers_version(app),
         crate::updater::revision_untracked(app),
         crate::session_cost::sessions_structural_version(app),
-        (
-            Tracked::id(&app.workspace_panes.browser),
-            Tracked::version(&app.workspace_panes.browser),
-        ),
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            { crate::surfaces::browser::poll_fast::effective_browser_cell(app) }
+            #[cfg(target_arch = "wasm32")]
+            { (Tracked::id(&app.workspace_panes.browser), Tracked::version(&app.workspace_panes.browser)) }
+        },
         (Tracked::id(&app.projects), Tracked::version(&app.projects)),
         (Tracked::id(&app.running), Tracked::version(&app.running)),
         (Tracked::id(&app.inboxes), Tracked::version(&app.inboxes)),

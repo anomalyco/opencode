@@ -75,7 +75,7 @@ impl Drop for SurfaceRenderGuard {
     }
 }
 
-/// Scopes deterministic per-render ordinals for unkeyed browser and embed surface instances.
+/// Scopes deterministic per-render ordinals for unkeyed surfaces without a per-item identity.
 pub fn begin_surface_render() -> SurfaceRenderGuard {
     SurfaceRenderGuard(SURFACE_RENDER_SEQ.replace(Some(0)))
 }
@@ -134,6 +134,12 @@ pub fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<
         Some(k) => {
             1u8.hash(&mut h);
             k.hash(&mut h);
+        }
+        None if !item.is_empty() => {
+            // Non-empty `item` (e.g. `embed_id`) already matches the node's own `El::key`; skip
+            // the shared render ordinal so an earlier sibling transitioning loading -> live cannot
+            // shift a mounted surface's identity mid-drag (or mid-hover).
+            0u8.hash(&mut h);
         }
         None => {
             let seq = match SURFACE_RENDER_SEQ.get() {
@@ -217,6 +223,7 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
                 .host
                 .popup_surface_el(
                     "browser-ext-popup",
+                    surface_id,
                     scale / zoom,
                     zoom,
                     |app: &mut H| &mut app.browser_mut().host,
@@ -270,7 +277,7 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
                 .child(
                     s.browser()
                         .host
-                        .surface_el_with_read(
+                        .surface_el_with_read_and_layout(
                             "browser-surface",
                             surface_id,
                             tab.id,
@@ -278,6 +285,7 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
                             zoom,
                             |app: &H| &app.browser_untracked().host,
                             |app: &mut H| &mut app.browser_mut().host,
+                            with_browser_viewport_sync::<H>,
                             |app: &mut H, id| app.focus_browser_page(id),
                         )
                         .description_static(opencode_i18n::t!("rune.a11y.browser.leave")),
@@ -302,37 +310,27 @@ pub fn surface<H: BrowserSurfaceHost + 'static>(s: &H, p: &Pal, surface_id: u64,
     })
 }
 
-/// Updates `overlay` via `browser_untracked` (`Cell`) and skips `DerefMut` on `Tracked<BrowserPane>`
-/// when the finite positive pane size is unchanged for this `(Tracked::id, host_ptr)`.
+fn with_browser_viewport_sync<H: BrowserSurfaceHost>(
+    app: &mut H,
+    sync: &mut dyn FnMut(&mut browser_pane::BrowserHost),
+) {
+    let pre_ver = app.browser_cell().1;
+    sync(&mut app.browser_mut().host);
+    let post_ver = app.browser_cell().1;
+    super::poll_fast::absorb_viewport_bump(&*app, pre_ver, post_ver);
+}
+
+/// Updates `overlay` and `host` pane sizes via `browser_untracked` (`Cell`), taking
+/// `browser_mut()` only when a changed finite positive size may re-clamp an open extension popup.
 fn set_browser_pane_size(app: &mut dyn BrowserSurfaceHost, w: f32, h: f32) {
-    const CAP: usize = 32;
-    thread_local! {
-        static LAST: std::cell::RefCell<std::collections::VecDeque<((u64, usize), (u32, u32))>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
-    let key = {
+    let needs_bump = {
         let b = app.browser_untracked();
         b.overlay.set_pane_size(w, h);
-        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        (app.browser_cell().0, std::ptr::from_ref(&b.host) as usize)
+        b.host.set_pane_size(w, h) && b.host.popup_tab_id().is_some()
     };
-    let bits = (w.to_bits(), h.to_bits());
-    if LAST.with_borrow(|entries| entries.iter().any(|(k, v)| *k == key && *v == bits)) {
-        return;
+    if needs_bump {
+        let _ = app.browser_mut();
     }
-    app.browser_mut().host.set_pane_size(w, h);
-    LAST.with_borrow_mut(|entries| {
-        if let Some((_, v)) = entries.iter_mut().find(|(k, _)| *k == key) {
-            *v = bits;
-        } else {
-            if entries.len() >= CAP {
-                entries.pop_front();
-            }
-            entries.push_back((key, bits));
-        }
-    });
 }
 
 /// What failed, why, and what to do, in the app's language.

@@ -148,7 +148,7 @@ impl RowSpec {
         let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, part);
         let streaming = live || paced.is_some() || claiming;
         let proof = t.text_append_proof(message, part);
-        let (shown_len, body_scan, paced_slice) = if let Some(n) = paced {
+        let (shown_len, body_scan, paced_slice, cached_full) = if let Some(n) = paced {
             let full = body.as_cow();
             let cut = if full.is_char_boundary(n) { n } else { full.len() };
             let scan = if cut < body.len() {
@@ -157,9 +157,9 @@ impl RowSpec {
             } else {
                 text_scan(a.part_gen(part), proof, &full, live)
             };
-            (cut, scan, (cut < body.len()).then_some(cut))
+            (cut, scan, (cut < body.len()).then_some(cut), Some(full))
         } else {
-            (body.len(), text_scan_prose(a.part_gen(part), proof, body, live), None)
+            (body.len(), text_scan_prose(a.part_gen(part), proof, body, live), None, None)
         };
         let ui_on = (body_scan.has(FLAG_UI)
             || (streaming
@@ -198,10 +198,15 @@ impl RowSpec {
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, ui_on, claiming, footer],
+            [live, ui_on, claiming, footer, ctx.assistive && cfg!(not(target_arch = "wasm32"))],
             [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
-            body_scan.has(FLAG_FENCE).then(|| (body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))), body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))),
+            has_fence.then(|| {
+                let hidden = s.diagrams().is_open()
+                    .then(|| body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))))
+                    .flatten();
+                (hidden, body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))
+            }),
             line,
             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
         );
@@ -216,7 +221,7 @@ impl RowSpec {
             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, has_math, has_math, None, Box::new([]));
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
-            let full = body.as_cow();
+            let full = cached_full.unwrap_or_else(|| body.as_cow());
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             if has_math {
                 rune_kit::math::collect(&self.key, || {

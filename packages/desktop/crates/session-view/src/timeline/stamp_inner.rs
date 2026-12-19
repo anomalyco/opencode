@@ -8,7 +8,7 @@ use opencode_kit::model::{self, Message, Transcript};
 
 use super::super::group_hash::plan::Dependencies;
 use super::super::group_hash::{BaseStamp, LookStamp};
-use super::super::lru::{OwnedSessionKey, SessionKey, sync_opt_str};
+use super::super::lru::{OwnedSessionKey, SessionKey, prepend_matches, sync_opt_str};
 use super::super::{RowContent, RowSpec, TurnRowKind};
 use super::{
     CACHE, CacheHit, CacheWrite, CachedRow, RowDiscCheck, SessionRowCache, TAG_TURN_TAIL,
@@ -224,7 +224,7 @@ pub(super) fn sync_session_cache(
     t: &Transcript,
     version: u64,
     ctx_hash: u64,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     if entry.ctx_hash != ctx_hash {
         entry.reset(version, ctx_hash, t);
@@ -233,15 +233,58 @@ pub(super) fn sync_session_cache(
     if entry.version == version && entry.same_shape(t) {
         return;
     }
-    match changed_from(entry.version) {
-        Some(usize::MAX) => {
+    match change_since(entry.version) {
+        Some((0, usize::MAX)) => {
             if entry.same_shape(t) {
                 entry.version = version;
             } else {
                 entry.reset(version, ctx_hash, t);
             }
         }
-        Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
+        Some((by, dirty))
+            if prepend_matches(
+                t,
+                entry.len,
+                entry.first_id.as_deref(),
+                entry.last_id.as_deref(),
+                by,
+                dirty,
+            ) =>
+        {
+            // When the prior prefix started mid-turn (no leading `User`), turn-scoped backward
+            // scans (footer/sources/media) in that orphan leading turn now reach into `0..by`.
+            let seam_end = if matches!(t.messages.get(by), Some(Message::User { .. })) {
+                0
+            } else {
+                t.messages[by..]
+                    .iter()
+                    .position(|m| matches!(m, Message::User { .. }))
+                    .map_or(usize::MAX, |n| by + n + 1)
+            };
+            if seam_end == usize::MAX {
+                entry.reset(version, ctx_hash, t);
+                return;
+            }
+            entry.rows.retain_and_shrink(|_, r| {
+                if r.dep_end == 0 {
+                    return true;
+                }
+                let shifted = r.dep_end.saturating_add(by);
+                if shifted > seam_end && shifted <= dirty {
+                    r.dep_end = shifted;
+                    true
+                } else {
+                    false
+                }
+            });
+            entry.version = version;
+            entry.len = t.messages.len();
+            sync_opt_str(&mut entry.first_id, t.messages.first().map(Message::id));
+            sync_opt_str(&mut entry.last_id, t.messages.last().map(Message::id));
+        }
+        Some((0, at))
+            if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) =>
+        {
             entry.rows.retain_and_shrink(|_, r| r.dep_end <= at);
             entry.version = version;
             entry.len = t.messages.len();
@@ -259,7 +302,7 @@ pub(super) struct LookupHost<'a> {
     pub(super) sig: u64,
     pub(super) find_ver: u64,
     pub(super) expanded: &'a crate::disclosure::Disclosures,
-    pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
+    pub(super) change_since: &'a dyn Fn(u64) -> Option<(usize, usize)>,
     pub(super) shell_ver: &'a dyn Fn() -> u64,
     pub(super) script_file_ver: &'a dyn Fn() -> u64,
     pub(super) group_stamp: &'a dyn Fn(&Dependencies) -> u64,
@@ -275,7 +318,7 @@ pub(super) fn lookup_cached(
     let lookup_key = (host.source_id, t.session.as_str());
     CACHE.with_borrow_mut(|cache| {
         let entry = cache.get_mut(&lookup_key as &dyn SessionKey)?;
-        sync_session_cache(entry, t, host.version, host.ctx_hash, host.changed_from);
+        sync_session_cache(entry, t, host.version, host.ctx_hash, host.change_since);
         let row = entry.rows.get_mut(row_key)?;
         if row.spec_sig != host.sig || row.find_ver != host.find_ver {
             return None;
@@ -328,7 +371,7 @@ pub(super) struct StoreHost<'a> {
     pub(super) expanded: &'a crate::disclosure::Disclosures,
     pub(super) sig: &'a dyn Fn() -> Option<u64>,
     pub(super) action_stamp: &'a dyn Fn(&[Box<str>]) -> u64,
-    pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
+    pub(super) change_since: &'a dyn Fn(u64) -> Option<(usize, usize)>,
 }
 
 #[inline(never)]
@@ -452,7 +495,7 @@ fn insert(
             action_ids,
             disc_check,
         },
-        host.changed_from,
+        host.change_since,
     );
 }
 
@@ -478,7 +521,7 @@ pub(super) struct InsertParams {
 pub(super) fn insert_cached(
     t: &Transcript,
     params: InsertParams,
-    changed_from: &dyn Fn(u64) -> Option<usize>,
+    change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     let lookup_key = (params.source_id, t.session.as_str());
     let cached = CachedRow {
@@ -498,7 +541,7 @@ pub(super) fn insert_cached(
     super::super::lru::ensure_rest_hook();
     CACHE.with_borrow_mut(|cache| {
         if let Some(entry) = cache.get_mut(&lookup_key as &dyn SessionKey) {
-            sync_session_cache(entry, t, params.version, params.ctx_hash, changed_from);
+            sync_session_cache(entry, t, params.version, params.ctx_hash, change_since);
             entry.rows.insert_or_evict(params.row_key, cached);
             return;
         }

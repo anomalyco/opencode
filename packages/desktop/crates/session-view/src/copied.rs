@@ -404,7 +404,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
 mod ops {
     use std::rc::Rc;
 
-    use rune::{El, Spring, SpringPair, Transition, Tx, icon};
+    use rune::{El, LiveRegion, Spring, SpringPair, Transition, Tx, icon};
     use rune_theme_opencode::icons as ic;
 
     use super::{ClickEffect, ClickEvent, Copied, Effect, Event, FROM, GROW, SHOW};
@@ -474,6 +474,7 @@ mod ops {
         for Effect::WakeAt(due) in s.copied_state_mut().step_for(sid.as_deref(), key, event) {
             tx.wake_at(due);
         }
+        tx.announce(opencode_i18n::t!("ui.message.copied"), LiveRegion::Polite);
     }
 
     #[inline(never)]

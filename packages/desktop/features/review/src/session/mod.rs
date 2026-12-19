@@ -146,8 +146,8 @@ pub struct SessionReview {
     pub(crate) meta_rev: u64,
     /// Monotonic revision bumped whenever `tree` structure or expansion changes.
     pub(crate) tree_rev: u64,
-    /// Cached hash of `tree`'s visible row ids in order, keyed by `(tree_rev, tree.visible_len())`.
-    tree_version_cache: std::cell::Cell<Option<(u64, usize, u64)>>,
+    /// Cached visible-id and diff-tree hashes keyed by `(tree_rev, tree.visible_len())`.
+    pub(crate) tree_version_cache: folders::TreeVersionCache,
     /// Single-slot cached result of Review sidebar path filtering, keyed by `(meta_rev, query)`.
     filtered_cache: std::cell::RefCell<Option<ReviewFilterCache>>,
     /// Moves with every change a reader can see: the plugin's renders read it.
@@ -313,18 +313,16 @@ impl SessionReview {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let rev = self.tree_rev;
         let len = self.tree.visible_len();
-        if let Some((r, l, ver)) = self.tree_version_cache.get()
-            && r == rev
-            && l == len
-        {
-            return ver;
-        }
+        let cached = self.tree_version_cache.get().filter(|c| c.rev == rev && c.visible_len == len);
+        if let Some(ver) = cached.and_then(|c| c.visible_ids) { return ver; }
         let mut h = DefaultHasher::new();
         for i in 0..len {
             self.tree.visible_id(i).hash(&mut h);
         }
         let ver = h.finish();
-        self.tree_version_cache.set(Some((rev, len, ver)));
+        self.tree_version_cache.set(Some(folders::CachedTreeVersions {
+            rev, visible_len: len, visible_ids: Some(ver), snapshot: cached.and_then(|c| c.snapshot),
+        }));
         ver
     }
 

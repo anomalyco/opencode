@@ -57,16 +57,16 @@ pub fn page<H: AutomationsHost + 'static>(s: &H, p: &Pal, panel_sz: [f32; 2]) ->
 }
 
 fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
-    row()
+    let bar = row()
         .key("automations-header")
         .w_full()
         .h(48.0)
         .px(12.0)
         .gap(8.0)
         .center_y()
-        .window_drag()
         .child(s.collapsed_sidebar_slot())
-        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate());
+    if s.header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
 fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool) -> El {
@@ -79,10 +79,12 @@ fn sidebar_header<H: AutomationsHost + 'static>(s: &H, p: &Pal, has_draft: bool)
         .pl(16.0)
         .pr(10.0)
         .center_y()
-        .window_drag()
         .child(s.collapsed_sidebar_slot())
         .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
         .child(spacer());
+    if s.header_window_drag() {
+        title_row = title_row.window_drag_thresholded();
+    }
     if has_draft {
         let new_btn = IconButton::new(&ic::PLUS)
             .variant(IconButtonVariant::GhostMuted)

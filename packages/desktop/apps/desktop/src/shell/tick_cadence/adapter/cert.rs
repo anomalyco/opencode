@@ -5,20 +5,136 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rune::{Tracked, Tx};
-
-use super::super::browser::BrowserDormancy;
-use super::super::cert::{CadenceCertKey, HistoryKey, ScaleKey, wrap_waker};
-use super::super::host::WakerTarget;
-use super::super::inputs::str_hash;
-use super::super::rpc::{LINE_REVEAL_EARLY_WAKE_GUARD, LINE_REVEAL_MAX_ARMED_SPAN};
+use opencode_feature_tick_cadence::browser::BrowserDormancy;
+use opencode_feature_tick_cadence::cert::{CadenceCertKey, HistoryKey, ScaleKey, wrap_waker};
+use opencode_feature_tick_cadence::host::WakerTarget;
+use opencode_feature_tick_cadence::inputs::str_hash;
+use opencode_feature_tick_cadence::rpc::{
+    LINE_REVEAL_EARLY_WAKE_GUARD, LINE_REVEAL_MAX_ARMED_SPAN,
+};
 #[cfg(not(target_arch = "wasm32"))]
-use super::super::skip_flags::SKIP_BROWSER_RPC_QUIET;
-use super::super::skip_flags::{
+use opencode_feature_tick_cadence::skip_flags::SKIP_BROWSER_RPC_QUIET;
+use opencode_feature_tick_cadence::skip_flags::{
     SKIP_FILES_QUIET, SKIP_HOME_IDLE, SKIP_LAYOUT_QUIET, SKIP_LINE_REVEAL_QUIET,
     SKIP_PLUGINS_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET, SKIP_TIMELINE_QUIET,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kernel::{Slot, StateSlots};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::WindowHandle;
+use rune::{Tracked, Tx};
+
 use crate::App;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CachedWindowHandle {
+    window_ver: u64,
+    tx_scale_bits: u32,
+    zoom_bits: u32,
+    scale_bits: u32,
+    visible: bool,
+    /// True only once `scale_bits * clamped_zoom` matches `tx_scale_bits`, so a pending `Cx::zoom`
+    /// commit cannot mask a simultaneous OS DPI change of the inverse ratio.
+    scale_synced: bool,
+    handle: Option<WindowHandle>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static WINDOW_HANDLE_CACHE: Slot<CachedWindowHandle> = Slot::new_untracked_mut();
+
+/// Reads the live OS window scale factor, caching this window's [`WindowHandle`] and last observed
+/// scale in an untracked per-window kernel slot.
+///
+/// On steady polls (`window_ver`, `tx.scale()`, effective zoom, and visibility unchanged, handle
+/// open, and `tx.scale()` matching `scale * zoom`), returns the cached scale with only
+/// `WindowHandle::is_closed()` instead of locking `NativeWindow.window` and calling Win32
+/// `IsWindow`. Re-queries `handle.scale()` on DPI, zoom, visibility, or `s.window` changes, and
+/// drops the cached handle on close or `None`.
+#[cfg(not(target_arch = "wasm32"))]
+fn live_window_scale_bits(
+    slots: &mut StateSlots,
+    id: &str,
+    window_ver: u64,
+    tx_scale: f32,
+    zoom: f32,
+    visible: bool,
+) -> u32 {
+    let tx_scale_bits = tx_scale.to_bits();
+    let zoom_bits = zoom.to_bits();
+    let clamped_zoom = zoom.clamp(0.25, 4.0);
+    if let Some(entry) = slots.try_get_mut_untracked(&WINDOW_HANDLE_CACHE) {
+        if let Some(handle) = entry
+            .handle
+            .as_ref()
+            .filter(|handle| entry.window_ver == window_ver && !handle.is_closed())
+        {
+            if entry.scale_synced
+                && entry.tx_scale_bits == tx_scale_bits
+                && entry.zoom_bits == zoom_bits
+                && entry.visible == visible
+            {
+                return entry.scale_bits;
+            }
+            if let Some(scale) = handle.scale() {
+                let scale_f32 = scale as f32;
+                let scale_bits = scale_f32.to_bits();
+                entry.tx_scale_bits = tx_scale_bits;
+                entry.zoom_bits = zoom_bits;
+                entry.visible = visible;
+                entry.scale_bits = scale_bits;
+                entry.scale_synced =
+                    (scale_f32 * clamped_zoom - tx_scale).abs() <= 1e-4 * tx_scale.max(1.0);
+                return scale_bits;
+            }
+        }
+        if entry.handle.is_some() {
+            entry.handle = None;
+            entry.scale_synced = false;
+        }
+    }
+    let Some(handle) = crate::windows::handle(id) else {
+        return 0;
+    };
+    let Some(scale) = handle.scale() else {
+        return 0;
+    };
+    let scale_f32 = scale as f32;
+    let scale_bits = scale_f32.to_bits();
+    if !handle.is_closed() {
+        *slots.get_or_default_mut_untracked(&WINDOW_HANDLE_CACHE) = CachedWindowHandle {
+            window_ver,
+            tx_scale_bits,
+            zoom_bits,
+            scale_bits,
+            visible,
+            scale_synced: (scale_f32 * clamped_zoom - tx_scale).abs() <= 1e-4 * tx_scale.max(1.0),
+            handle: Some(handle),
+        };
+    }
+    scale_bits
+}
+
+/// Lock-free O(1) check that the cached [`WindowHandle`] is still open and synced for
+/// `(window_ver, tx_scale_bits, zoom_bits, visible)` so `live_window_scale_bits` stays unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(super) fn is_cached_window_scale_synced(
+    slots: &StateSlots,
+    window_ver: u64,
+    tx_scale_bits: u32,
+    zoom_bits: u32,
+    visible: bool,
+) -> bool {
+    slots.try_untracked(&WINDOW_HANDLE_CACHE).is_some_and(|entry| {
+        entry.window_ver == window_ver
+            && entry.scale_synced
+            && entry.tx_scale_bits == tx_scale_bits
+            && entry.zoom_bits == zoom_bits
+            && entry.visible == visible
+            && entry.handle.as_ref().is_some_and(|h| !h.is_closed())
+    })
+}
 
 pub(super) fn ensure_wrapped_waker(
     s: &mut App,
@@ -76,20 +192,31 @@ pub(super) fn ensure_wrapped_waker(
 pub(super) fn sync_preamble(
     s: &mut App,
     now: f64,
+    tx: &Tx,
     scale_cache: &mut Option<(ScaleKey, f32)>,
     history_cache: &mut Option<HistoryKey>,
     last_clock_sec: &mut Option<i64>,
 ) -> bool {
+    let zoom = s.effective_zoom_untracked();
+    let window_ver = Tracked::version(&s.window);
+    #[cfg(target_arch = "wasm32")]
+    let live_scale_bits = 0_u32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let live_scale_bits = live_window_scale_bits(
+        &mut s.kernel.slots,
+        &Tracked::untracked(&s.window).id,
+        window_ver,
+        tx.scale(),
+        zoom,
+        tx.window_visible(),
+    );
     let win = Tracked::untracked(&s.window);
-    let live_scale_bits = crate::windows::handle(&win.id)
-        .and_then(|h| h.scale().map(|sc| (sc as f32).to_bits()))
-        .unwrap_or(0);
     let skey = ScaleKey {
-        window_ver: Tracked::version(&s.window),
+        window_ver,
         live_scale_bits,
         window_scale_bits: win.scale.to_bits(),
         settings_ver: Tracked::version(&s.settings),
-        zoom_bits: s.effective_zoom_untracked().to_bits(),
+        zoom_bits: zoom.to_bits(),
     };
     let scale = match *scale_cache {
         Some((prev, cached)) if prev == skey => cached,
@@ -121,7 +248,11 @@ pub(super) fn sync_preamble(
         });
     }
     let now_ms = if s.live() {
-        crate::wall_ms()
+        if crate::headless() {
+            crate::wall_ms()
+        } else {
+            tx.unix_ms().max(0)
+        }
     } else {
         *s.fixture_run.base_ms + (now * 1000.0) as i64
     };
@@ -189,6 +320,7 @@ pub(super) fn capture_cert_key(
         | (u32::from(s.narrow()) << 16)
         | (u32::from(session_view::TimelineHost::software_decorative_reduced(s)) << 17)
         | (u32::from(crate::rune_mcp::has_idle_grace(s)) << 18);
+    let active_anchor = crate::plugin_host::services::timeline::active_anchor_stamp(s);
     CadenceCertKey {
         tracked_mutation_epoch: rune::tracked::current_mutation_epoch(),
         plugin_epoch: crate::plugin_host::epoch(),
@@ -200,8 +332,11 @@ pub(super) fn capture_cert_key(
         narrow_view_hash: str_hash(Some(s.narrow_view())),
         browser_dormancy_sig,
         parked_wake_seq,
-        render_anchor: crate::plugin_host::services::timeline::render_anchor_state(s),
-        active_anchor: crate::plugin_host::services::timeline::active_anchor_stamp(s),
+        render_anchor: crate::plugin_host::services::timeline::render_anchor_state_with(
+            s,
+            active_anchor,
+        ),
+        active_anchor,
         active_renderer: s.active_renderer(),
         render_tier: s.render_tier(),
         servers: crate::plugin_host::services::servers_version_parts(s),
@@ -278,27 +413,46 @@ pub(super) fn cert_host_next_due(
     if (skip_mask & (SKIP_TIMELINE_QUIET | SKIP_LINE_REVEAL_QUIET)) != 0
         && let Some(lr_due) = Tracked::untracked(&s.timeline_fx.line_hold).next_wake_due()
     {
-        if lr_due - now > LINE_REVEAL_MAX_ARMED_SPAN {
+        if !lr_due.is_finite() || lr_due - now > LINE_REVEAL_MAX_ARMED_SPAN {
             return None;
         }
         next_due = next_due.min(lr_due - LINE_REVEAL_EARLY_WAKE_GUARD);
+        if !next_due.is_finite() || next_due <= now {
+            return None;
+        }
     }
     if (skip_mask & SKIP_TIMELINE_QUIET) != 0 {
         let store = Tracked::untracked(&s.composer_ext.attach.store);
+        let now_ms = *s.now_ms;
         let delta_ms = ((window_end - now).max(0.0) * 1000.0).ceil() as i64;
-        let window_end_ms = (*s.now_ms).saturating_add(delta_ms);
+        let window_end_ms = now_ms.saturating_add(delta_ms);
+        let active_sid = match Tracked::untracked(&s.route) {
+            crate::Route::Session { id, .. } => Some(id.as_str()),
+            _ => None,
+        };
         let any_window_timer = crate::working::has_due_timer(s, window_end)
             || crate::background::has_due_timer(s, window_end_ms)
             || Tracked::untracked(&s.timeline_fx.expanded).has_due_timer(window_end)
+            || active_sid.is_some_and(|sid| {
+                Tracked::untracked(&s.timeline_fx.working)
+                    .settling_row_key(sid)
+                    .is_some()
+            })
             || sl
                 .try_untracked(&crate::agent_rows::AGENT_ROWS)
-                .is_some_and(|ar| ar.has_due_timer(window_end))
+                .is_some_and(|ar| ar.has_due_timer(now) || ar.has_due_timer(window_end))
             || sl
                 .try_untracked(&crate::todos::TODO_TICKS)
                 .is_some_and(|t| t.has_active_fills(now) || t.has_active_fills(window_end))
             || sl
                 .try_untracked(&crate::subagents::SHELLS)
-                .is_some_and(|sh| !sh.timers_quiet(window_end_ms, window_end))
+                .is_some_and(|sh| {
+                    !sh.timers_quiet(now_ms, now) || !sh.timers_quiet(window_end_ms, window_end)
+                })
+            || sl
+                .try_untracked(&crate::view::splash::SPLASH)
+                .is_some_and(|sp| !sp.is_revealed())
+            || session_view::timeline::projection_climbing()
             || store.viewing.is_some()
             || store.zoom.gliding()
             || store.has_active_playback();

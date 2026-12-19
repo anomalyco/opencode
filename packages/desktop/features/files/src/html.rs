@@ -575,7 +575,8 @@ pub(crate) fn view<H: 'static>(
     pose_layer: Option<RetainedLayerId>,
     marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
 ) -> El {
-    let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
+    let certified = doc.is_pose_scroll_certified();
+    let pose_layer = pose_layer.filter(|_| certified);
     let mut doc_el = width.cap(
         col()
             .key("html-document")
@@ -639,7 +640,7 @@ pub(crate) fn view<H: 'static>(
         .pb(40.0)
         .child(body);
     let scroll_key = scope(sid, path);
-    let Some(layer_id) = pose_layer else {
+    if !certified {
         return col()
             .key(scroll_key)
             .w_full()
@@ -649,41 +650,53 @@ pub(crate) fn view<H: 'static>(
             .scroll(ScrollSpec { stick_bottom: false })
             .child(content)
             .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
-    };
+    }
 
     // Certified `PoseOnly` vertical scroll (`R1-W2a` / `C7-3` Phase 1):
-    // - Keep the stationary `bg_base` background (with 10 pt bottom paint corners matching
-    //   `side-panel` / `bottom-panel`) and hard rectangular clip on the fixed outer container so
-    //   scrolling never translates the viewport background and `trim_round_mask` clears inherited
-    //   top rounded clipping on `{scroll_key}-stage` ahead of `El::retained_layer`.
+    // - Always keep `{scroll_key}-view` and `{scroll_key}-stage` mounted so veto flips (such as
+    //   opening or closing Find) never change `{scroll_key}`'s ancestor path or reset its
+    //   `ScrollState`, matching `CodeViewer`'s `PoseRoute::Pilot`.
+    // - Keep the stationary `bg_base` background on the fixed outer container so scrolling never
+    //   translates the viewport background; apply the 10 pt bottom paint corners (matching
+    //   `side-panel` / `bottom-panel`) and hard rectangular clip while `pose_layer` is active so
+    //   `trim_round_mask` clears inherited top rounded clipping on `{scroll_key}-stage` ahead of
+    //   `El::retained_layer`.
     // - Attach `El::retained_layer` with `PopulatedRange::default()` (resolved by Rune's
     //   `effective_retained_scroll_spec` from live `ScrollState`) strictly before
     //   `scroll_bar_styled(native_bar(p))` registers declarative `PathBind::native_scroll_chrome`.
-    let spec =
-        RetainedLayerSpec::new(layer_id).with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0));
+    let has_pose = pose_layer.is_some();
     let scroller = col()
         .key(scroll_key.clone())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(content)
-        .retained_layer(spec)
-        .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
-    col()
+        .child(content);
+    let scroller = match pose_layer {
+        Some(layer_id) => scroller.retained_layer(
+            RetainedLayerSpec::new(layer_id)
+                .with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0)),
+        ),
+        None => scroller,
+    }
+    .scroll_bar_styled(opencode_ui::scroller::native_bar(p));
+    let view = col()
         .key(format!("{scroll_key}-view"))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .corners([0.0, 0.0, 10.0, 10.0])
-        .fill(p.bg_base)
-        .clip_soft(0.0)
-        .child(
-            col()
-                .key(format!("{scroll_key}-stage"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(scroller),
-        )
+        .fill(p.bg_base);
+    let view = if has_pose {
+        view.corners([0.0, 0.0, 10.0, 10.0]).clip_soft(0.0)
+    } else {
+        view
+    };
+    view.child(
+        col()
+            .key(format!("{scroll_key}-stage"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(scroller),
+    )
 }

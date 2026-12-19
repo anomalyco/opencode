@@ -8,6 +8,7 @@
 use rune::{Curve, Easing, El, Spring, SpringPair, Transition, Tx, col, el};
 
 use crate::palette::{Elevate as _, Pal};
+use crate::virtual_key::with_prefixed_key;
 
 /// The slide in (`transform 240ms`).
 pub const SLIDE_IN: f32 = 0.24;
@@ -55,8 +56,7 @@ pub fn draggable_sheet<S: 'static>(p: &Pal, key: &str, leaving: bool, travel: f3
     // top safe area (Dynamic Island / status bar).
     let ([top, right, bottom, left], kb, bleed_bottom, max_h) = metrics(win_h);
     let fade = if leaving { Curve::tween(SLIDE_OUT, Easing::cubic(0.42, 0.0, 1.0, 1.0)) } else { Curve::tween(SLIDE_IN, Easing::cubic(0.0, 0.0, 0.58, 1.0)) };
-    let mut scrim = el()
-        .key(format!("{key}-scrim"))
+    let mut scrim = with_prefixed_key(key, "-scrim", |k| el().key(k))
         .pin(Some(-left), Some(-top), Some(-right), Some(-bottom))
         .fill(p.scrim)
         .opacity(if leaving { 0.0 } else { 1.0 - drag.unwrap_or(0.0) / travel.max(1.0) })

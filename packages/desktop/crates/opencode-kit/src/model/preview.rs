@@ -6,7 +6,7 @@
 //!
 //! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
 //! compatible versions decode cleanly while writes emit [`VERSION`] (`[7, count, codec, payload]`,
-//! `codec`: `0` raw, `1` `zstd -1` native, `2` raw deflate `wasm32`); unknown versions decode as
+//! `codec`: `0` raw, `1` `zstd --fast=1` native, `2` raw deflate `wasm32`); unknown versions decode as
 //! none, and the session waits for the server as it would without a preview.
 
 use std::sync::Arc;
@@ -103,7 +103,7 @@ fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
 
 /// Uncompressed wire-format preview (`[VERSION, count_varint, CODEC_RAW, body...]`) serialized
 /// directly from borrowed `&[Message]` slices without deep-cloning message trees, ready for
-/// off-UI compression (`zstd -1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
+/// off-UI compression (`zstd --fast=1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
 #[must_use]
 pub struct RawEncoded {
     raw: Vec<u8>,
@@ -379,8 +379,9 @@ fn read_messages(r: &mut R<'_>, n: usize, version: u8, extras: Extras) -> Option
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Stack-allocated streaming 64-bit word-chunked FNV-1a hasher and byte counter (`0 B` heap
-/// allocation) producing the exact bit-for-bit hash of the contiguous wire byte stream.
+/// Stack-allocated streaming 64-bit word-chunked FNV-1a hasher and logical wire-byte counter
+/// (`0 B` heap allocation, `0` decompressions). Cold/settled string slots hash their in-memory
+/// representation tag and payload/digest via `write_repr` while keeping `len` equal to wire size.
 struct ChunkHasher {
     hash: u64,
     len: usize,
@@ -389,13 +390,13 @@ struct ChunkHasher {
 }
 
 impl ChunkHasher {
-    const fn new() -> Self {
-        Self { hash: FNV_OFFSET, len: 0, tail: [0; 8], tail_len: 0 }
-    }
+    const fn new() -> Self { Self { hash: FNV_OFFSET, len: 0, tail: [0; 8], tail_len: 0 } }
 
     #[inline]
-    fn write_byte(&mut self, b: u8) {
-        self.len += 1;
+    fn write_byte(&mut self, b: u8) { self.len += 1; self.feed_byte(b); }
+
+    #[inline]
+    fn feed_byte(&mut self, b: u8) {
         self.tail[self.tail_len] = b;
         self.tail_len += 1;
         if self.tail_len == 8 {
@@ -406,9 +407,11 @@ impl ChunkHasher {
     }
 
     #[inline]
-    fn write_slice(&mut self, mut bytes: &[u8]) {
+    fn write_slice(&mut self, bytes: &[u8]) { self.len += bytes.len(); self.feed_slice(bytes); }
+
+    #[inline]
+    fn feed_slice(&mut self, mut bytes: &[u8]) {
         if bytes.is_empty() { return; }
-        self.len += bytes.len();
         if self.tail_len > 0 {
             let need = 8 - self.tail_len;
             if bytes.len() < need {
@@ -435,21 +438,20 @@ impl ChunkHasher {
     }
 
     #[inline]
+    fn write_repr(&mut self, tag: u8, raw_len: usize, bytes: &[u8]) {
+        self.len = self.len.saturating_add(varint_len(raw_len)).saturating_add(raw_len);
+        self.feed_byte(tag);
+        self.feed_slice(&(raw_len as u64).to_le_bytes());
+        self.feed_slice(&(bytes.len() as u64).to_le_bytes());
+        self.feed_slice(bytes);
+    }
+
+    #[inline]
     fn finish(self) -> (usize, u64) {
         let mut h = self.hash;
-        for &b in &self.tail[..self.tail_len] {
-            h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
-        }
+        for &b in &self.tail[..self.tail_len] { h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME); }
         (self.len, h ^ (self.len as u64).rotate_left(17))
     }
-}
-
-/// Fast 64-bit word-chunked FNV-1a over contiguous encoded chunk bytes (identical to [`W::hasher`]).
-#[inline]
-pub(super) fn hash_raw_bytes(bytes: &[u8]) -> u64 {
-    let mut h = ChunkHasher::new();
-    h.write_slice(bytes);
-    h.finish().1
 }
 
 enum WireSink {
@@ -462,18 +464,14 @@ pub(super) struct W(WireSink);
 
 impl W {
     fn from_vec(v: Vec<u8>) -> Self { Self(WireSink::Buf(v)) }
-    fn counter() -> Self { Self(WireSink::Count(0)) }
+    pub(super) fn counter() -> Self { Self(WireSink::Count(0)) }
     pub(super) fn with_capacity(cap: usize) -> Self { Self(WireSink::Buf(Vec::with_capacity(cap))) }
     pub(super) fn hasher() -> Self { Self(WireSink::Hash(ChunkHasher::new())) }
     pub(super) fn into_inner(self) -> Vec<u8> {
         match self.0 { WireSink::Buf(v) => v, WireSink::Hash(_) | WireSink::Count(_) => Vec::new() }
     }
     pub(super) fn finish_hash(self) -> (usize, u64) {
-        match self.0 {
-            WireSink::Hash(h) => h.finish(),
-            WireSink::Buf(v) => (v.len(), hash_raw_bytes(&v)),
-            WireSink::Count(n) => (n, 0),
-        }
+        match self.0 { WireSink::Hash(h) => h.finish(), WireSink::Buf(v) => (v.len(), 0), WireSink::Count(n) => (n, 0) }
     }
     pub(super) fn len(&self) -> usize {
         match &self.0 { WireSink::Buf(v) => v.len(), WireSink::Hash(h) => h.len, WireSink::Count(n) => *n }
@@ -507,10 +505,11 @@ impl W {
     pub(super) fn b(&mut self, v: bool) { self.push(u8::from(v)); }
     pub(super) fn f(&mut self, v: f64) { self.extend_slice(&v.to_le_bytes()); }
     pub(super) fn s(&mut self, v: &str) { self.bytes(v.as_bytes()); }
-    fn write_cold<'a>(&mut self, expected: usize, write: impl FnOnce(&mut Vec<u8>) -> bool, cow: impl FnOnce() -> std::borrow::Cow<'a, str>) {
-        let mut hdr = [0u8; 10];
+    /// Writes a cold/settled field for `Buf` or `Count`; callers handle `Hash` via `write_repr`.
+    fn write_cold(&mut self, expected: usize, write: impl FnOnce(&mut Vec<u8>) -> bool) {
         match &mut self.0 {
             WireSink::Buf(v) => {
+                let mut hdr = [0u8; 10];
                 let prefix_pos = v.len();
                 v.extend_from_slice(encode_varint(expected as u64, &mut hdr));
                 let data_start = v.len();
@@ -523,17 +522,27 @@ impl W {
                 }
             }
             WireSink::Count(n) => { *n = n.saturating_add(varint_len(expected)).saturating_add(expected); }
-            WireSink::Hash(h) => { let c = cow(); h.write_slice(encode_varint(c.len() as u64, &mut hdr)); h.write_slice(c.as_bytes()); }
+            WireSink::Hash(_) => {}
         }
     }
     pub(super) fn cold_str(&mut self, s: &super::tool::ColdStr) {
-        if let Some(p) = s.as_plain_str() { self.s(p); } else { self.write_cold(s.raw_len(), |v| s.write_into_vec(v), || s.as_cow()); }
+        if let WireSink::Hash(h) = &mut self.0 { let (t, n, b) = s.raw_hash_parts(); h.write_repr(t, n, b); }
+        else if let Some(p) = s.as_plain_str() { self.s(p); }
+        else { self.write_cold(s.raw_len(), |v| s.write_into_vec(v)); }
     }
     pub(super) fn prose(&mut self, s: &ProseText) {
-        if let Some(p) = s.as_live_str() { self.s(p); } else { self.write_cold(s.len(), |v| s.write_into_vec(v), || s.as_cow()); }
+        if let WireSink::Hash(h) = &mut self.0 {
+            if let Some(p) = s.as_live_str() { h.write_repr(u8::from(s.is_settled()), p.len(), p.as_bytes()); }
+            else { h.write_repr(2, s.len(), &s.content_hash().to_le_bytes()); }
+        } else if let Some(p) = s.as_live_str() { self.s(p); }
+        else { self.write_cold(s.len(), |v| s.write_into_vec(v)); }
     }
     pub(super) fn reasoning(&mut self, s: &super::ReasoningText) {
-        if let Some(p) = s.as_live_str() { self.s(p); } else { self.write_cold(s.len(), |v| s.write_into_vec(v), || s.as_cow()); }
+        if let WireSink::Hash(h) = &mut self.0 {
+            if let Some(p) = s.as_live_str() { h.write_repr(0, p.len(), p.as_bytes()); }
+            else { h.write_repr(1, s.len(), &s.content_hash().to_le_bytes()); }
+        } else if let Some(p) = s.as_live_str() { self.s(p); }
+        else { self.write_cold(s.len(), |v| s.write_into_vec(v)); }
     }
     pub(super) fn opt_cold_str(&mut self, v: Option<&super::tool::ColdStr>) {
         self.b(v.is_some());

@@ -352,7 +352,8 @@ pub(super) fn cached_index(s: &dyn SettingsHost) -> CachedIndex {
     cached_index_with(s, &Snapshot::default())
 }
 
-fn score_prepped(query: &str, items: &[PreppedEntry], include: impl Fn(&Entry) -> bool) -> Vec<(usize, u8)> {
+#[inline(never)]
+fn score_prepped(query: &str, items: &[PreppedEntry], include: &dyn Fn(&Entry) -> bool) -> Vec<(usize, u8)> {
     let value = normalize(query);
     if value.is_empty() {
         return Vec::new();
@@ -400,11 +401,22 @@ fn score_prepped(query: &str, items: &[PreppedEntry], include: impl Fn(&Entry) -
     scored
 }
 
+#[inline]
 pub(super) fn rank_cached(
     s: &dyn SettingsHost,
     query: &str,
     max: usize,
     include: impl Fn(&Entry) -> bool,
+) -> Vec<Entry> {
+    rank_cached_dyn(s, query, max, &include)
+}
+
+#[inline(never)]
+fn rank_cached_dyn(
+    s: &dyn SettingsHost,
+    query: &str,
+    max: usize,
+    include: &dyn Fn(&Entry) -> bool,
 ) -> Vec<Entry> {
     if query.trim().is_empty() || max == 0 {
         return Vec::new();
@@ -431,7 +443,7 @@ pub(super) fn shown_cached_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> (R
     }) {
         return hit;
     }
-    let scored = score_prepped(query, &cached.entries, |_| true);
+    let scored = score_prepped(query, &cached.entries, &|_: &Entry| true);
     let more = scored.len() > SHOWN;
     let top = &scored[..scored.len().min(SHOWN)];
     let mut order: Vec<&'static str> = Vec::new();

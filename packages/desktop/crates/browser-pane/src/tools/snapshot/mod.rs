@@ -2,10 +2,11 @@
 //! editable-subtree privacy boundary, sensitive-field redaction hooks, and ref preservation
 //! (`packages/gui-plugins/src/browser/snapshot.ts`).
 
-mod format;
+pub(crate) mod format;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 
@@ -172,11 +173,21 @@ impl PreparedSnapshot {
 
 /// Walks a CDP `Accessibility.getFullAXTree` `nodes` array into a [`PreparedSnapshot`].
 /// Never descends into editable subtrees (`snapshot.ts:101, 254`).
-pub fn prepare_snapshot(
+#[inline]
+pub fn prepare_snapshot<S1: BuildHasher, S2: BuildHasher>(
     nodes: &[Value],
     opts: SnapshotOptions,
-    previous: &HashMap<i64, String>,
-    picked: &HashMap<i64, String>,
+    previous: &HashMap<i64, String, S1>,
+    picked: &HashMap<i64, String, S2>,
+) -> Result<PreparedSnapshot, String> {
+    prepare_snapshot_in(nodes, opts, &|bid| picked.get(&bid).or_else(|| previous.get(&bid)).cloned())
+}
+
+#[inline(never)]
+fn prepare_snapshot_in(
+    nodes: &[Value],
+    opts: SnapshotOptions,
+    lookup_known: &dyn Fn(i64) -> Option<String>,
 ) -> Result<PreparedSnapshot, String> {
     let mut index: HashMap<&str, usize> = HashMap::with_capacity(nodes.len());
     let mut root_idx: Option<usize> = if opts.root.is_none() && !nodes.is_empty() { Some(0) } else { None };
@@ -234,9 +245,7 @@ pub fn prepare_snapshot(
         let role: &str = &role_buf;
         let name = collapse_ws(ax_str(node.get("name")).as_deref().unwrap_or(""));
         let id = node.get("backendDOMNodeId").and_then(Value::as_i64);
-        let known = id
-            .and_then(|bid| picked.get(&bid).or_else(|| previous.get(&bid)))
-            .cloned();
+        let known = id.and_then(lookup_known);
         let props = extract_props(node);
         let editable = role == "textbox"
             || role == "searchbox"

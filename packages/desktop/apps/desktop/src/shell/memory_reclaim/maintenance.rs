@@ -58,7 +58,7 @@
 //!    popovers, flyouts, pill menus, active Settings page, and visible window-edge slots).
 //! 9. **`plugin_host::runtime::precompile::evict_unused_ready`** — drops unused `State::Ready`
 //!    precompiled bytecode bundles (retaining only `Wait::Next` on maintenance; all on `FullRest`).
-//! 10. **Oversized (`> 8 MiB`) PsychoScript VM full-GC escape hatch** (`collect_garbage_maintenance`)
+//! 10. **Oversized (`> 2 MiB`) PsychoScript VM full-GC escape hatch** (`collect_garbage_maintenance`)
 //!     — permits at most one settled (or `>= MAX_DIRTY_DEFER_SWEEPS`) oversized `Dirty` VM per
 //!     5-minute maintenance pass (while `!input_waiting`) to run `Script::collect_garbage()`
 //!     (`GcShrinkMode::Full`), preventing multi-hour `8k–64k`-slot arena bloat when `App::on_rest`
@@ -361,22 +361,8 @@ pub(super) fn run_tail_hooks(
             run_maintenance_gc_and_heap(s, now, input_waiting);
         }
         SweepMode::Active => {
-            super::trim::trim_session_view_tls_active(s, kept_ids);
-            rune_kit::markdown::trim_unused();
-            rune_kit::syntax::trim_unused();
-            storage_cold_trim::on_active_sweep(now);
-            let _ = crate::plugin_host::PluginHostFeature::trim_source_images_active(s);
-            let _ = crate::plugin_host::PluginHostFeature::prune_caches(
-                s,
-                &|id| kept_ids.contains(id),
-                false,
-            );
-            let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
-            #[cfg(target_os = "windows")]
-            win_optimize::on_sweep(
-                win_optimize::SweepKind::Active,
-                windows_input_quiet(s, now, input_waiting),
-            );
+            run_active_tail_body(s, kept_ids, now);
+            run_active_gc_and_heap(s, now, input_waiting);
         }
     }
 }
@@ -400,6 +386,43 @@ pub(super) fn run_maintenance_quiet_tail(s: &mut App, tx: &mut rune::Tx) {
     crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     run_quiet_tail_body(s);
     tx.request_cold_trim();
+}
+
+fn run_active_tail_body(s: &mut App, kept_ids: &HashSet<String>, now: f64) {
+    super::trim::trim_session_view_tls_active(s, kept_ids);
+    rune_kit::markdown::trim_unused();
+    rune_kit::syntax::trim_unused();
+    storage_cold_trim::on_active_sweep(now);
+    let _ = crate::plugin_host::PluginHostFeature::trim_source_images_active(s);
+    let _ = crate::plugin_host::PluginHostFeature::prune_caches(
+        s,
+        &|id| kept_ids.contains(id),
+        false,
+    );
+}
+
+/// Runs the `ActiveTailHooks` slice of a 30-second active sweep (post-sweep cache trims,
+/// TLS/markdown/syntax trims, one-shot off-UI storage cold trim, and lightweight plugin cache
+/// pruning), leaving PsychoScript GC and heap optimization to `PluginGcAndHeap`.
+pub(super) fn run_active_tail_hooks(s: &mut App, kept_ids: &HashSet<String>, now: f64) {
+    super::trim::trim_caches_post_sweep(s, SweepMode::Active);
+    crate::panels::trim_panel_root_cache(s, false);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
+    run_active_tail_body(s, kept_ids, now);
+}
+
+/// Runs the `PluginGcAndHeap` slice of a 30-second active sweep: bounded PsychoScript GC and
+/// guarded Windows `SegmentHeap` optimization.
+pub(super) fn run_active_gc_and_heap(s: &mut App, now: f64, input_waiting: bool) {
+    #[cfg(not(target_os = "windows"))]
+    let _ = now;
+    let _ = crate::plugin_host::PluginHostFeature::step_active_gc(s, input_waiting);
+    #[cfg(target_os = "windows")]
+    win_optimize::on_sweep(
+        win_optimize::SweepKind::Active,
+        windows_input_quiet(s, now, input_waiting),
+    );
 }
 
 /// Runs the `PluginGcAndHeap` slice of a 5-minute maintenance pass: bounded PsychoScript GC and

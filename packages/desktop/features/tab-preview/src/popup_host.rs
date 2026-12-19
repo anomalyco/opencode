@@ -227,7 +227,7 @@ impl PopupInner {
                             open_scale = sanitize_scale_factor(host.scale_factor());
                             card.requested_shadow_inset = requested;
                             card.shadow_inset_scale = open_scale;
-                            host.open_stateful(&spec, move |_| card, popup_card_view)
+                            host.open_stateful(&spec, move |_| *card, popup_card_view)
                         }
                         None => PopupOutcome::FallbackInWindow(PopupFallbackReason::ParentNotAvailable),
                     };
@@ -256,7 +256,7 @@ impl PopupInner {
                         card.shadow_inset = inset;
                         card.shadow_inset_scale = scale;
                         host.update_popup_state::<PopupCardState>(popup_id, move |st| {
-                            *st = card;
+                            *st = *card;
                         })
                         .then_some((popup_id, inset.to_bits(), scale.to_bits()))
                     } else {

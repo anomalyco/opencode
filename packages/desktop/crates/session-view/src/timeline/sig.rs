@@ -124,6 +124,24 @@ pub(in super::super) fn user_mentions_hash<S: TimelineHost>(
     h.finish().max(1)
 }
 
+#[inline]
+fn msg_id(id: &str, i: usize) -> Result<&str, usize> {
+    if id.is_empty() { Err(i) } else { Ok(id) }
+}
+
+#[inline]
+fn msg_key(t: &Transcript, i: usize) -> Option<Result<&str, usize>> {
+    Some(msg_id(t.messages.get(i)?.id(), i))
+}
+
+#[inline]
+fn opt_msg_key(t: &Transcript, i: Option<u32>) -> Option<Option<Result<&str, usize>>> {
+    match i {
+        Some(idx) => Some(Some(msg_key(t, idx as usize)?)),
+        None => Some(None),
+    }
+}
+
 fn hash_notice_spec(
     t: &Transcript,
     host: &SpecSigHost<'_>,
@@ -137,6 +155,9 @@ fn hash_notice_spec(
     if (host.expanded)().get_prefixed("ev-", &n.id).is_some() {
         return None;
     }
+    let msg_k = msg_id(&n.id, message as usize);
+    let along_k = opt_msg_key(t, alongside)?;
+    let from_k = opt_msg_key(t, from)?;
     match &n.kind {
         NoticeKind::Finished(_)
         | NoticeKind::Job {
@@ -175,16 +196,7 @@ fn hash_notice_spec(
                 };
                 ((host.model_name)(m), speed)
             });
-            (
-                TAG_NOTICE,
-                message,
-                alongside,
-                from,
-                run,
-                pt.to_bits(),
-                model_key,
-            )
-                .hash(h);
+            (TAG_NOTICE, msg_k, along_k, from_k, run, pt.to_bits(), model_key).hash(h);
         }
         NoticeKind::Idle(_)
         | NoticeKind::Moved { .. }
@@ -192,7 +204,7 @@ fn hash_notice_spec(
         | NoticeKind::Restart
         | NoticeKind::Job { script: None, .. }
         | NoticeKind::Text(_) => {
-            (TAG_NOTICE, message, alongside, from, run, pt.to_bits()).hash(h);
+            (TAG_NOTICE, msg_k, along_k, from_k, run, pt.to_bits()).hash(h);
         }
     }
     Some(())
@@ -365,7 +377,7 @@ fn spec_sig_inner(
             }
             (
                 TAG_TURN_TEXT,
-                *message,
+                msg_id(&a.id, *message),
                 *part,
                 pt.to_bits(),
                 part_gen,
@@ -405,7 +417,7 @@ fn spec_sig_inner(
                     || crate::user_markdown::scan_prose(text).has_newline());
             (
                 TAG_USER,
-                *message,
+                msg_id(id, *message),
                 *above,
                 *below,
                 top.to_bits(),
@@ -428,6 +440,7 @@ fn spec_sig_inner(
             if turn_live && (row.live || row.shimmers) {
                 return None;
             }
+            let start_key = msg_key(t, *start)?;
             match &row.kind {
                 TurnRowKind::Group {
                     after_changes,
@@ -452,7 +465,7 @@ fn spec_sig_inner(
                     let hdr_stamp = (host.group_header_stamp)(&disc, open || shutting);
                     (
                         TAG_GROUP,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *after_changes,
                         group.digest,
@@ -488,7 +501,7 @@ fn spec_sig_inner(
                     };
                     (
                         TAG_THOUGHT,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *thinking,
                         group.as_ref(),
@@ -509,7 +522,7 @@ fn spec_sig_inner(
                     });
                     (
                         TAG_CALLS,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *kind,
                         *after_changes,
@@ -531,7 +544,7 @@ fn spec_sig_inner(
                     let open_shutting = expanded.open_and_shutting_prefixed("question-", id, true);
                     (
                         TAG_QUESTION,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *loc,
                         open_shutting,
@@ -546,7 +559,7 @@ fn spec_sig_inner(
                     let shutting = !open && disc_shutting(expanded, &r.key);
                     (
                         TAG_EVENTS,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         group.as_ref(),
                         [open, shutting],
@@ -563,7 +576,7 @@ fn spec_sig_inner(
                     }
                     (
                         TAG_SUBAGENT,
-                        *start,
+                        start_key,
                         pt.to_bits(),
                         *loc,
                         row.block,
@@ -593,10 +606,12 @@ fn spec_sig_inner(
             if (host.working_sealed_footer)(&r.key) {
                 return None;
             }
+            let reply_key = opt_msg_key(t, *reply)?;
+            let anchor_key = msg_key(t, *anchor as usize)?;
             (
                 TAG_TURN_FOOTER,
-                *reply,
-                *anchor,
+                reply_key,
+                anchor_key,
                 *interrupted,
                 *sources,
                 keep_copy,

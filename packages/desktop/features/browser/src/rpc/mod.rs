@@ -38,7 +38,7 @@ use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
 pub use self::agent_tabs::{find_reusable_agent_tab, note_agent_nav, note_agent_opened_tab, on_descendant_removed, on_execution_ended, on_execution_started, on_user_selected_tab, tab_user_takeovers};
-pub use self::comes_back::{on_browser_plugin_changed, on_location_shutdown, person_came};
+pub use self::comes_back::{on_browser_plugin_changed, on_location_shutdown, person_came, wake_tab_suspended};
 use self::effects::{PollGuard, PollGuardEffect, PollScope, apply_batch_effects};
 /// True when `browser.poll` ingested CDP events, dropped events, or advanced the renderer epoch
 /// earlier in this same tick (even if `browser.poll` returned `changed == false`), preventing
@@ -75,8 +75,9 @@ pub(super) enum WorkerMsg {
         attempt: u64,
         outcome: AttachOutcome,
     },
-    /// The session's Location answered its plugin list (`AttachEffect::ListPlugins`): `any` when it names a plugin.
-    PluginsListed { server_key: ServerKey, session_id: String, generation: u64, attempt: u64, any: bool },
+    /// The session's Location answered its plugin list (`AttachEffect::ListPlugins`): `any` when
+    /// it names a plugin, and `browser_active` when `opencode.browser` is listed active.
+    PluginsListed { server_key: ServerKey, session_id: String, generation: u64, attempt: u64, any: bool, browser_active: bool },
     /// Prewarmed binary WebSocket stream connected and now owns attachment liveness (`opencode#66217`).
     StreamActivated { server_key: ServerKey, session_id: String, attempt: u64 },
     /// Liveness-owning binary WebSocket stream closed or was replaced (`opencode#66217`).

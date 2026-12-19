@@ -1,8 +1,7 @@
 //! CDP event and frame-tree ingestion into a tab's [`TabFrameState`].
 
-use std::collections::HashSet;
-
 use browser_pane::policy::extension_origin;
+use rustc_hash::FxHashSet;
 use serde_json::Value;
 
 use super::{FrameEventEffects, TabFrameState};
@@ -289,7 +288,7 @@ impl TabFrameState {
         // Prune frames owned by `session_id` that disappeared from the live tree while preserving
         // frames belonging to other CDP sessions (OOPIFs when `session_id == None`, or top-level
         // and sibling OOPIFs when `session_id == Some(sid)`).
-        let live_ids: HashSet<&str> = walked.iter().map(|(fid, ..)| fid.as_str()).collect();
+        let live_ids: FxHashSet<&str> = walked.iter().map(|(fid, ..)| fid.as_str()).collect();
         let stale: Vec<String> = self
             .frame_urls
             .keys()

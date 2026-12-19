@@ -30,6 +30,16 @@ const KEPT: usize = 8;
 const PART_KEPT: usize = 256;
 const PART_REST_KEPT: usize = 64;
 
+fn shift_opt_vec(v: &mut Vec<Option<u64>>, by: usize, keep: usize, n: usize) {
+    v.truncate(keep.min(v.len()));
+    let kept = v.len().min(n.saturating_sub(by));
+    v.resize(n, None);
+    if kept > 0 {
+        v.copy_within(0..kept, by);
+    }
+    v[..by.min(n)].fill(None);
+}
+
 pub(super) struct SessionCache {
     pub(super) plans: plan::Plans,
     version: u64,
@@ -96,6 +106,29 @@ impl SessionCache {
         self.per_msg_detail.resize(n, None);
         self.ranges.retain(|&(_, end, _), _| end <= at);
         self.detail_ranges.retain(|&(_, end), _| end <= at);
+        self.version = version;
+        self.len = n;
+        super::lru::sync_opt_str(&mut self.first_id, t.messages.first().map(Message::id));
+        super::lru::sync_opt_str(&mut self.last_id, t.messages.last().map(Message::id));
+    }
+
+    fn prepend_and_invalidate(&mut self, by: usize, dirty: usize, version: u64, t: &Transcript) {
+        let n = t.messages.len();
+        let keep = dirty.saturating_sub(by).min(self.len);
+        let limit = dirty.min(n);
+        self.plans.shift_and_invalidate(by, limit);
+        shift_opt_vec(&mut self.per_msg, by, keep, n);
+        shift_opt_vec(&mut self.per_msg_detail, by, keep, n);
+        if !self.ranges.is_empty() {
+            self.ranges = self.ranges.drain()
+                .filter_map(|((s, e, g), v)| e.checked_add(by).filter(|&ne| ne <= limit).map(|ne| ((s + by, ne, g), v)))
+                .collect();
+        }
+        if !self.detail_ranges.is_empty() {
+            self.detail_ranges = self.detail_ranges.drain()
+                .filter_map(|((s, e), v)| e.checked_add(by).filter(|&ne| ne <= limit).map(|ne| ((s + by, ne), v)))
+                .collect();
+        }
         self.version = version;
         self.len = n;
         super::lru::sync_opt_str(&mut self.first_id, t.messages.first().map(Message::id));

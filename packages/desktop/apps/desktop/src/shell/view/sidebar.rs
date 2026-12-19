@@ -13,6 +13,7 @@ pub(crate) mod list_stamp;
 mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
+pub(crate) mod project_head;
 pub(crate) mod row_motion;
 pub(crate) mod rows;
 pub(crate) mod section_head;
@@ -318,7 +319,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
-        (sidebar_sessions_stamp(s), s.kernel.slots.version(&crate::subagents::WORKING_JOBS)),
+        (sidebar_sessions_stamp(s), if s.shows_sidebar() { list_stamp::working_jobs_sidebar_digest(s) } else { 0 }),
         s.browser_heard_stamp(),
         if s.shows_sidebar() { crate::shell::navigation::drafts::drafts_restore_stamp(s) } else { 0 },
         (
@@ -406,7 +407,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             let sections = crate::plugin_host::sidebar_section_slots(s, p);
             (!sections.is_empty()).then(|| col().key("plugin-sidebar-sections").w_full().mt(10.0).gap(8.0).children(sections))
         })
-        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(16.0)))
+        .children(show_actions.then(|| el().key("tabs-gap").w_full().h(section_head::NAV_GAP)))
         // The history header reads sidebar_w to decide which buttons fit. Its resize must
         // not rebuild the session list, whose rows only need the new layout constraints.
         .child(rune::region_with("sidebar-list", inputs, || {
@@ -431,7 +432,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
 /// region when no dynamic plugin header slots are mounted so tab switches reuse it whole.
 fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El {
     let build_row = |slots: Option<Vec<El>>| {
-        row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag()
+        row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag_thresholded()
             .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0))
             .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
             .child(spacer())

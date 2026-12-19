@@ -3,6 +3,7 @@
 mod trigger;
 mod widths;
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
@@ -366,17 +367,24 @@ fn assemble_tab_bar(
         48.0
     };
     let pad_x = if compact { 8.0 } else { 12.0 };
+    let gap = if compact { 4.0 } else { 8.0 };
+    let controls = (!end_slots.is_empty() || trailing.is_some()).then(|| {
+        row()
+            .gap(gap)
+            .center_y()
+            .no_window_drag()
+            .children(end_slots)
+            .children(trailing)
+    });
     row()
         .w_full()
         .h(bar_h)
         .pl(pad_x)
         .pr(pad_x)
-        .gap(if compact { 4.0 } else { 8.0 })
+        .gap(gap)
         .center_y()
-        .window_drag()
         .child(strip)
-        .children(end_slots)
-        .children(trailing)
+        .children(controls)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -509,9 +517,14 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
     };
 
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    assemble_tab_bar(
+    let bar = assemble_tab_bar(
         p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing,
-    )
+    );
+    if pane == SessionPane::Side && !compact && host.panel_header_window_drag() {
+        bar.window_drag_thresholded()
+    } else {
+        bar
+    }
 }
 
 #[inline(never)]
@@ -572,7 +585,6 @@ fn compact_bar_frame(keys: &'static PaneKeys, grip: Option<El>, close: Option<El
         .px(4.0)
         .gap(2.0)
         .center()
-        .window_drag()
         .children(tabs)
         .children(close)
 }
@@ -729,17 +741,18 @@ fn fade_width_frac(dist: f32) -> f32 {
 fn strip_fades(key: (usize, usize)) -> [Live<f32>; 2] {
     const CAP: usize = 32;
     thread_local! {
-        static FADES: std::cell::RefCell<Vec<((usize, usize), [Live<f32>; 2])>> = const { std::cell::RefCell::new(Vec::new()) };
+        static FADES: std::cell::RefCell<VecDeque<((usize, usize), [Live<f32>; 2])>> =
+            const { std::cell::RefCell::new(VecDeque::new()) };
     }
     FADES.with_borrow_mut(|entries| {
         if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
             return pair.clone();
         }
         if entries.len() >= CAP {
-            entries.remove(0);
+            entries.pop_front();
         }
         let pair = [Live::new(0.0), Live::new(0.0)];
-        entries.push((key, pair.clone()));
+        entries.push_back((key, pair.clone()));
         pair
     })
 }

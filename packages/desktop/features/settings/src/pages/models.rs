@@ -608,7 +608,7 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
 
 #[inline(never)]
 fn console_provider_trigger_face(p: &Pal, provider: &str, name: &str, open: bool) -> El {
-    row().key(format!("settings-models-trigger-{provider}")).role("button").label(name.to_owned()).expanded(open)
+    with_prefixed_key("settings-models-trigger-", provider, |k| row().key(k)).role("button").label(name.to_owned()).expanded(open)
         .grow(1.0).shrink().min_w(0.0).min_h(48.0).px(16.0).py(12.0).gap(8.0).center_y().radius(8.0).focus_inset(p)
         .child(widgets::provider_mark(provider, p.icon))
         .child(text(name.to_owned()).font(NAME).color(p.text).truncate().shrink().min_w(0.0))

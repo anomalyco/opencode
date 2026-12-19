@@ -77,14 +77,14 @@ fn leader_section_frame(s: &dyn SettingsHost, p: &Pal, show_dot: bool, controls_
 }
 
 #[inline(never)]
-fn leader_button_face(p: &Pal, chord: Option<Chord>, keys: &str, recording: bool) -> El {
+fn leader_button_face(p: &Pal, chord: Option<Chord>, recording: bool) -> El {
     let title = t!("rune.settings.shortcuts.leader.title");
     let (a11y_words, content, compact_pad) = if recording {
         let w = t!("settings.shortcuts.pressKeys").to_owned();
         (w.clone(), text(w).font(KEYS_BUTTON).color(p.text), false)
     } else if let Some(c) = chord {
         let caps = sequence::caps(&[c]);
-        (keys.to_owned(), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
+        (sequence::sentence(&[c]), keycap::chord(p, &caps, KeycapSize::Md, KeycapTone::Row), true)
     } else {
         let w = t!("settings.shortcuts.unassigned").to_owned();
         (w.clone(), text(w).font(UNASSIGNED).color(p.muted), false)
@@ -131,10 +131,10 @@ pub(super) fn leader_section<H: SettingsHost + 'static>(
     p: &Pal,
     filter: SearchFilter<'_>,
 ) -> Option<El> {
-    let (chord, keys) = prepare_leader_section(s, filter)?;
+    let (chord, _) = prepare_leader_section(s, filter)?;
     let recording = s.settings_pages().shortcuts.capture.recording() == Some(LEADER_KEY_ID);
     let show_dot = chord.is_some() && !recording;
-    let button = leader_button_face(p, chord, &keys, recording).on_press(|s: &mut H, tx: &mut Tx| {
+    let button = leader_button_face(p, chord, recording).on_press(|s: &mut H, tx: &mut Tx| {
         start_capture(s, Event::Toggled(LEADER_KEY_ID.into()), tx);
     });
     let clear = (recording && chord.is_some()).then(|| {

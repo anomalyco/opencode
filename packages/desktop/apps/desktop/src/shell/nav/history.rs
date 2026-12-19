@@ -218,6 +218,7 @@ impl App {
         };
         let Some(to) = self.nav.step(if forward { Event::Forward } else { Event::Back(dest) }) else { return false };
         tx.instant();
+        crate::start_location::cancel_pending_new_session(self);
         self.cancel_open(tx);
         self.close_picker(false);
         match to.route {

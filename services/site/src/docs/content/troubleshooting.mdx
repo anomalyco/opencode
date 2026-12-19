@@ -112,6 +112,39 @@ grep 'role=server' ~/.local/share/opencode/log/opencode.log
 grep 'run=8fc3b1d5' ~/.local/share/opencode/log/opencode.log
 ```
 
+## Export logs
+
+In the desktop app, you can bundle recent diagnostics and redacted logs into one ZIP archive for a bug report.
+
+1. Open the menu and select **Help**, then **Export Logs…**. On Windows and Linux, click the menu button in the top
+   left of the window. On macOS, use **Help** or **OpenCode** in the menu bar. You can also open the command palette
+   (`Cmd+K` or `Ctrl+K`) and run **Export logs**, or choose **Export logs** from the crash notification after an
+   unexpected exit.
+2. Wait for the **Logs exported** notification. OpenCode saves an archive such as `opencode-debug-20261023T013012.zip`
+   to your Downloads folder and reveals it in Finder or File Explorer, or opens the folder on Linux.
+3. Open an issue in [GitHub Issues](https://github.com/anomalyco/opencode/issues) describing what happened, and keep the
+   archive ready to share privately when a maintainer asks for it. Do not attach the `.zip` file to a public issue.
+
+The archive includes the following files when present.
+
+- Structured desktop snapshots (`system.json`, `settings.json`, `plugins.json`, `servers.json`, `browser.json`,
+  `crash.json`, `updater.json`, `perf.json`, and `perf/rune-perf-v1.json`) plus a `manifest.json` index.
+- Local desktop and server logs from the last 24 hours, capped at 10 MiB per file and 50 MiB compressed total. Remote
+  server logs are not included, and raw browser engine logs are excluded.
+- Updater apply logs (`updater/apply.log`, capped at the last 256 KiB, and `updater/apply-timing.json`, up to 64 KiB).
+  These are not trimmed to the last 24 hours.
+- Up to 10 recent [performance traces](#capture-a-performance-trace) (`opencode-perf-*.json`) saved in your Downloads
+  folder in the last 24 hours, up to 4 MiB each.
+
+<Callout type="warning">
+  OpenCode automatically scrubs common secrets, private keys, tokens, emails, IP addresses, URLs, home and local file
+  paths, and `sessionID` fields, and omits binary files. However, exported server logs can still retain internal IDs in
+  request paths or JSON keys (such as session, message, shell, or organization IDs), configured model and provider
+  names, MCP server names, skill names, plugin IDs, relative paths in `/api/fs/read/` requests, bare hostnames in DNS
+  errors, raw MCP transport error payloads, and free-form upstream error text. Treat exported archives as private and do
+  not share them publicly.
+</Callout>
+
 ## Export telemetry
 
 OpenCode can send its logs and traces to an OpenTelemetry collector or an APM backend that accepts OTLP over HTTP. Set

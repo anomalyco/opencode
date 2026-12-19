@@ -15,7 +15,7 @@ use rune::{El, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::{ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 
-use super::keys::handle_modal_key;
+use super::keys::{dismiss_modal, handle_modal_key};
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI_MED, UI_SMALL};
 use super::super::host::{BrowserSurfaceHost, browser_panel_key};
@@ -335,7 +335,7 @@ fn modal_frame<H: BrowserSurfaceHost + 'static>(
     title: String,
     body: El,
 ) -> El {
-    let card = col()
+    let mut card = col()
         .key(pane_modal_key(key, tab_id))
         .role("alertdialog")
         .focusable(true)
@@ -352,12 +352,22 @@ fn modal_frame<H: BrowserSurfaceHost + 'static>(
             handle_modal_key(s, tab_id, ev, tx, true)
         })
         .child(body);
+    if !matches!(refocus_key, PROMPT_INPUT_KEY | AUTH_USER_KEY) {
+        // Without a text input, keep modal initial focus on the dialog card rather than the backdrop.
+        card = card.autofocus();
+    }
     col()
         .key(pane_modal_key("browser-prompt-backdrop", tab_id))
+        // Keep the backdrop out of the a11y tree (no extra unnamed `dialog` around `alertdialog`)
+        // and out of Tab order, while scoping `.modal` here so its `on_press` stays clickable.
+        .role("none")
+        .tab_index(-1)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .center()
         .padding(16.0)
         .fill(p.scrim)
+        .modal(false, move |s: &mut H| dismiss_modal(s, tab_id))
+        .modal_scope("browser-page-stack")
         // Swallow clicks on the dimmed page and keep keyboard focus inside the dialog (`prompts.tsx:174`).
         .on_press(move |app: &mut H, tx: &mut Tx| {
             if activate_prompt_tab(app, tab_id, tx) {

@@ -339,25 +339,50 @@ pub struct Feed {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+struct FeedRt<'a, 'r> {
+    host: &'r dyn DiagHost,
+    motion_elements: &'a dyn Fn(&mut Vec<MotionElement>),
+    element_path: &'a dyn Fn(NodeId) -> Option<(&'r str, Option<&'r str>)>,
+    viewport: &'a dyn Fn() -> (f32, f32),
+    settled: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Feed {
-    pub fn frame<H: DiagHost + 'static>(&mut self, rt: &Runtime<H>, input: bool, ms: f64) -> Frame {
+    #[inline(never)]
+    fn frame_in(&mut self, rt: &FeedRt<'_, '_>, input: bool, ms: f64) -> Frame {
         let mut els = self.spare.pop().unwrap_or_default();
-        rt.motion_elements(&mut els);
+        (rt.motion_elements)(&mut els);
         let reset = self.sent.len() > PATHS;
         if reset { self.sent.clear(); }
         let mut paths = Vec::new();
         for m in &els {
-            if self.sent.insert(m.id) && let Some((path, key)) = rt.element_path(m.id) {
+            if self.sent.insert(m.id) && let Some((path, key)) = (rt.element_path)(m.id) {
                 paths.push((m.id, path.to_owned(), key.map(str::to_owned)));
             }
         }
-        let events = rt.state.motion_events();
+        let events = rt.host.motion_events();
         let snapshot = (events.seq != self.event_seq).then(|| (events.seq, events.recent.iter().cloned().collect()));
         self.event_seq = events.seq;
         self.seq += 1;
-        let at_end = rt.state.active_session_at_end();
-        let window = Window { size: rt.viewport(), zoom: rt.state.raw_zoom(), at_end };
+        let at_end = rt.host.active_session_at_end();
+        let window = Window { size: (rt.viewport)(), zoom: rt.host.raw_zoom(), at_end };
         Frame { seq: self.seq, els, paths, reset, window, input, load: rt.settled, events: snapshot, ms }
+    }
+
+    #[inline]
+    pub fn frame<H: DiagHost + 'static>(&mut self, rt: &Runtime<H>, input: bool, ms: f64) -> Frame {
+        self.frame_in(
+            &FeedRt {
+                host: &rt.state,
+                motion_elements: &|els| rt.motion_elements(els),
+                element_path: &|id| rt.element_path(id),
+                viewport: &|| rt.viewport(),
+                settled: rt.settled,
+            },
+            input,
+            ms,
+        )
     }
 }
 
@@ -500,13 +525,13 @@ impl Default for Log {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Log {
-    /// `App::on_frame_drawn`: live sessions only, never a fixture.
-    pub fn frame<H: DiagHost + 'static>(&mut self, rt: &Runtime<H>) {
-        if matches!(self, Log::Off) || !rt.state.is_live() { return; }
+    #[inline(never)]
+    fn frame_in(&mut self, host: &dyn DiagHost, take: &dyn Fn(&mut Feed, bool, f64) -> Frame) {
+        if matches!(self, Log::Off) || !host.is_live() { return; }
         if matches!(self, Log::Waiting) {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Frame>(QUEUE);
             let (done, back) = std::sync::mpsc::sync_channel(QUEUE + 1);
-            let mut worker = Worker::new(rt.state.motion_log_path().unwrap_or_else(|| std::env::temp_dir().join("motion.jsonl")));
+            let mut worker = Worker::new(host.motion_log_path().unwrap_or_else(|| std::env::temp_dir().join("motion.jsonl")));
             if std::thread::Builder::new()
                 .name("motion-log".into())
                 .spawn(move || {
@@ -531,12 +556,18 @@ impl Log {
         let (at, wall) = *ANCHOR.get_or_init(|| (now, opencode_platform::wall_ms() as f64));
         let ms = wall + now.saturating_duration_since(at).as_secs_f64() * 1000.0;
         feed.spare.extend(back.try_iter());
-        if let Err(TrySendError::Full(f) | TrySendError::Disconnected(f)) = tx.try_send(feed.frame(rt, input, ms)) {
+        if let Err(TrySendError::Full(f) | TrySendError::Disconnected(f)) = tx.try_send(take(feed, input, ms)) {
             // What it carried for the first time goes again with the next one.
             for (id, ..) in &f.paths { feed.sent.remove(id); }
             if f.events.is_some() { feed.event_seq = 0; }
             feed.spare.push(f.els);
         }
+    }
+
+    /// `App::on_frame_drawn`: live sessions only, never a fixture.
+    #[inline]
+    pub fn frame<H: DiagHost + 'static>(&mut self, rt: &Runtime<H>) {
+        self.frame_in(&rt.state, &|feed, input, ms| feed.frame(rt, input, ms));
     }
 }
 

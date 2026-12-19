@@ -83,7 +83,7 @@ type ResidencyBusyCache = (TranscriptBusyKey, (u64, u64), bool, u64);
 /// Interior-mutable idle poll caches stored on `BrowserVisibilityState` (zero fields on `App`).
 #[derive(Clone, Debug, Default)]
 pub struct BrowserPollCache {
-    /// `(cell_id, last_raw_ver, effective_ver)` so pure CDP polls/pops never invalidate UI/tab stamps.
+    /// `(cell_id, last_raw_ver, effective_ver)` so non-semantic CDP/viewport bumps never invalidate UI/tab stamps.
     effective_browser_ver: Cell<(u64, u64, u64)>,
     /// Monotonic counter bumped whenever `BrowserPane::panel_surfaces` changes.
     pub(crate) panel_surfaces_gen: Cell<u64>,
@@ -152,8 +152,8 @@ pub fn site_permissions_version(app: &dyn BrowserSurfaceHost) -> u64 {
     ver
 }
 
-/// Effective `(cell_id, version)` for the window's `BrowserPane`, absorbing pure CDP
-/// dequeue/poll version bumps that mutated zero visible UI or tab metadata.
+/// Effective `(cell_id, version)` for the window's `BrowserPane`, absorbing non-semantic
+/// CDP dequeue/poll and viewport-sync version bumps that mutated zero visible UI or tab metadata.
 #[inline]
 pub fn effective_browser_cell(app: &dyn BrowserSurfaceHost) -> (u64, u64) {
     let (id, raw) = app.browser_cell();
@@ -167,11 +167,11 @@ pub fn effective_browser_cell(app: &dyn BrowserSurfaceHost) -> (u64, u64) {
     }
 }
 
-/// Absorbs a `Tracked<BrowserPane>` version bump caused strictly by a CDP-only operation
-/// (`poll_slice` with zero non-CDP mutations, or `pop_cdp_event`), preserving any earlier
-/// unabsorbed mutation between `last_raw` and `pre_ver`.
+/// Absorbs a `Tracked<BrowserPane>` version bump caused strictly by a non-semantic operation
+/// (CDP-only `poll_slice` / `pop_cdp_event` / `clear_cdp_events`, or pure viewport bookkeeping),
+/// preserving any earlier unabsorbed mutation between `last_raw` and `pre_ver`.
 #[inline]
-pub fn absorb_cdp_only_bump(app: &dyn BrowserSurfaceHost, pre_ver: u64, post_ver: u64) {
+pub fn absorb_non_semantic_bump(app: &dyn BrowserSurfaceHost, pre_ver: u64, post_ver: u64) {
     if pre_ver == post_ver {
         return;
     }
@@ -180,6 +180,41 @@ pub fn absorb_cdp_only_bump(app: &dyn BrowserSurfaceHost, pre_ver: u64, post_ver
     let (cid, last_raw, eff) = slot.get();
     let base_eff = if cid == id && last_raw == pre_ver { eff } else { pre_ver };
     slot.set((id, post_ver, base_eff));
+}
+
+/// Absorbs a viewport-only `Tracked<BrowserPane>` bump and mirrors updated `laid_viewport`
+/// entries into `pane_viewports` so `is_browser_poll_quiet` and future tab switches stay
+/// current without waiting on a semantic `vis_stamp` miss.
+#[inline]
+pub(super) fn absorb_viewport_bump(app: &dyn BrowserSurfaceHost, pre_ver: u64, post_ver: u64) {
+    absorb_non_semantic_bump(app, pre_ver, post_ver);
+    if app.side_closing_active() {
+        return;
+    }
+    let b = app.browser_untracked();
+    if !matches!(b.visibility.slide, super::poll::CloseSlide::Idle) {
+        return;
+    }
+    let super::poll::PaneTrack::Observed { visible_panes, .. } = &b.visibility.track else {
+        return;
+    };
+    let host = &b.host;
+    let host_vis = host.visible_tabs();
+    let mut vps = b.visibility.pane_viewports.get();
+    let mut updated = false;
+    for &(p, id) in visible_panes {
+        let slot = super::poll::pane_index(p);
+        if host_vis.contains(&id)
+            && let Some(vp) = host.tab(id).and_then(browser_pane::BrowserTab::laid_viewport)
+            && vps[slot] != Some(vp)
+        {
+            vps[slot] = Some(vp);
+            updated = true;
+        }
+    }
+    if updated {
+        b.visibility.pane_viewports.set(vps);
+    }
 }
 
 #[inline]
@@ -506,6 +541,13 @@ fn is_live_tabs_poll_quiet(
 /// `Feedback::Quiet`, without bumping `Tracked` while idle or mid-spring.
 pub(super) fn reconcile_drawn_viewports(app: &mut dyn BrowserSurfaceHost, now: Instant) {
     if app.browser_untracked().host.drawn_viewport_poll_or_wake(now).0 {
-        let _ = app.browser_mut().host.reconcile_drawn_viewports(now);
+        let pre_ver = app.browser_cell().1;
+        let synced = app.browser_mut().host.reconcile_drawn_viewports(now);
+        let post_ver = app.browser_cell().1;
+        if synced {
+            absorb_viewport_bump(&*app, pre_ver, post_ver);
+        } else {
+            absorb_non_semantic_bump(&*app, pre_ver, post_ver);
+        }
     }
 }

@@ -29,10 +29,41 @@ pub(super) struct ChromeEntry {
     pub(super) stamp: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SubagentChildrenKey {
+    pub(super) sessions_structural: (u64, u64),
+    pub(super) agent_rows: (u64, u64),
+    pub(super) tier_gen: u64,
+    pub(super) subagent_jobs: u64,
+    pub(super) running: (u64, u64),
+    pub(super) tiles: bool,
+    pub(super) is_fixture: bool,
+    pub(super) clock: (bool, bool, u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct TranscriptRefsKey {
+    pub(super) activity: SubagentChildrenKey,
+    pub(super) session_states: (u64, u64),
+    pub(super) stops: (u64, u64),
+    pub(super) inboxes: (u64, u64),
+    pub(super) starts: (u64, u64),
+    pub(super) pending: (u64, u64),
+    pub(super) source: (u64, u64),
+    pub(super) unsent: (u64, u64),
+    pub(super) live_t_ver: Option<(u64, u64)>,
+}
+
 pub(super) struct SubagentChildrenEntry {
     pub(super) lineage: (u64, u64),
     pub(super) shown: String,
     pub(super) indices: Vec<usize>,
+    pub(super) cached_key: Option<SubagentChildrenKey>,
+    pub(super) cached_scope: String,
+    pub(super) cached_active: String,
+    pub(super) cached_t_ver: (u64, u64),
+    pub(super) model_less: Vec<(usize, u64)>,
+    pub(super) cached_stamp: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -48,10 +79,16 @@ pub(super) struct RefCacheEntry {
     pub(super) shown: String,
     pub(super) own_ver: u64,
     pub(super) msg_len: usize,
+    pub(super) first_id: String,
     pub(super) overflow: bool,
     pub(super) ids: Vec<String>,
+    pub(super) ids_rev: u64,
     pub(super) tail_msg_id: String,
     pub(super) tail_cursors: Vec<TailCursor>,
+    pub(super) stamp_key: Option<(u64, TranscriptRefsKey)>,
+    pub(super) stamp_scope: String,
+    pub(super) stamp_active: String,
+    pub(super) cached_stamp: u64,
 }
 
 #[derive(Default)]
@@ -131,6 +168,9 @@ pub(crate) fn rest_trim(keep_ids: &[&str]) {
                 return false;
             }
             e.indices.shrink_to_fit();
+            e.cached_scope.shrink_to_fit();
+            e.cached_active.shrink_to_fit();
+            e.model_less.shrink_to_fit();
             true
         });
     });
@@ -146,6 +186,9 @@ pub(crate) fn rest_trim(keep_ids: &[&str]) {
             {
                 e.tail_cursors.shrink_to_fit();
             }
+            e.first_id.shrink_to_fit();
+            e.stamp_scope.shrink_to_fit();
+            e.stamp_active.shrink_to_fit();
             true
         });
     });
@@ -189,6 +232,9 @@ pub(crate) fn estimated_bytes() -> usize {
             |acc, e| {
                 acc.saturating_add(e.shown.capacity())
                     .saturating_add(e.indices.capacity().saturating_mul(size_of::<usize>()))
+                    .saturating_add(e.cached_scope.capacity())
+                    .saturating_add(e.cached_active.capacity())
+                    .saturating_add(e.model_less.capacity().saturating_mul(size_of::<(usize, u64)>()))
             },
         )
     });
@@ -208,7 +254,10 @@ pub(crate) fn estimated_bytes() -> usize {
                 acc.saturating_add(e.shown.capacity())
                     .saturating_add(e.ids.capacity().saturating_mul(size_of::<String>()))
                     .saturating_add(id_strings)
+                    .saturating_add(e.first_id.capacity())
                     .saturating_add(e.tail_msg_id.capacity())
+                    .saturating_add(e.stamp_scope.capacity())
+                    .saturating_add(e.stamp_active.capacity())
                     .saturating_add(
                         e.tail_cursors
                             .capacity()

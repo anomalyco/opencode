@@ -111,7 +111,8 @@ impl MessageNavHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn is_narrow(&self) -> bool {

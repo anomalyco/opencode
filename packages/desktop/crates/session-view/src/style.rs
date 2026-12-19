@@ -111,6 +111,7 @@ pub(crate) struct MarkdownExtras<'a> {
     pub copied: Rc<[String]>,
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
+    pub may_have_links: bool,
     pub has_fence: bool,
     pub code_links: Option<CodeLinks>,
     pub code_wrap: CodeWrap,
@@ -200,6 +201,7 @@ fn configure_markdown_offset<S: TimelineHost>(
         copied,
         tips,
         has_session_refs,
+        may_have_links,
         has_fence,
         code_links,
         code_wrap,
@@ -307,42 +309,9 @@ fn configure_markdown_offset<S: TimelineHost>(
                 crate::diagram::shown_id(),
             ));
     }
-    if let Some(ver) = S::reply_link_help_version() {
-        md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
+    if may_have_links || code_links.is_some() || !tips.is_empty() {
+        md = outline::apply_markdown_link_help::<S>(md, code_links.as_ref(), code_key, tips);
     }
-    // A verified inline-code path shows its resolved target when workspace suffix search
-    // redirected a bare/partial name (or when shadowed by an external path), and `None` when
-    // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
-    // NEVER suppress their hover URL.
-    md = if code_links.is_none() && tips.is_empty() {
-        md.link_help(|url| {
-            if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
-            {
-                None
-            } else {
-                S::reply_link_help(url)
-            }
-        })
-    } else {
-        let code_help = code_links.as_ref().map(Rc::clone);
-        md.link_help(move |url| {
-            if let Some(code) = url.strip_prefix(CODE_LINK)
-                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
-            {
-                return tip.clone();
-            }
-            if session_of_raw_link(url).is_some()
-                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
-            {
-                return None;
-            }
-            tips.iter()
-                .find(|(l, _)| l == url)
-                .map(|(_, t)| t.clone())
-                .or_else(|| S::reply_link_help(url))
-        })
-    };
     md = outline::apply_markdown_overrides(
         md,
         wrap_overrides,
@@ -384,7 +353,7 @@ fn configure_markdown_offset<S: TimelineHost>(
         })
     };
     if S::HAS_CHIP_PREVIEW && has_session_refs {
-        md = md.on_link_hover(|s: &mut S, url, rect, tx| {
+        md = md.on_link_hover_key(()).on_link_hover(|s: &mut S, url, rect, tx| {
             crate::session_chips::preview::on_link_hover(s, url, rect, tx);
         });
     }
@@ -452,6 +421,7 @@ pub(crate) struct SplitMarkdownOpts {
     pub(crate) table_key: Option<crate::table_fmt::TableCacheKey>,
     pub(crate) code_index_offset: usize,
     pub(crate) heading_level_offset: u8,
+    pub(crate) windowed: bool,
 }
 
 #[inline]
@@ -524,7 +494,12 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost>(
         code_wrap,
         hints,
         stream_key,
-        SplitMarkdownOpts { table_key, code_index_offset: 0, heading_level_offset },
+        SplitMarkdownOpts {
+            table_key,
+            code_index_offset: 0,
+            heading_level_offset,
+            windowed: false,
+        },
     )
 }
 
@@ -631,6 +606,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
             stream_key,
             edit_state: enhanced.stream_edit_state(),
             split,
+            windowed: split_opts.windowed,
             scope: &code_wrap.scope,
         });
         let code_ok = streaming && rewritten.is_none() && !enhanced.is_edited();
@@ -643,6 +619,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
                 copied,
                 tips: shared_tips(chips),
                 has_session_refs,
+                may_have_links: may_have_any_link || has_session_refs,
                 has_fence,
                 code_links,
                 code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
@@ -689,6 +666,7 @@ pub fn markdown_plugin<S: TimelineHost>(
         stream_key: None,
         edit_state: crate::table_fmt::StreamEditState::Identity,
         split: false,
+        windowed: false,
         scope: &code_wrap.scope,
     });
     let mut md = configure_markdown_offset::<S>(
@@ -700,6 +678,7 @@ pub fn markdown_plugin<S: TimelineHost>(
             copied: crate::copied::empty(),
             tips: empty_tips(),
             has_session_refs: false,
+            may_have_links: true,
             has_fence,
             code_links: None,
             code_wrap,

@@ -370,18 +370,45 @@ fn state_ink(p: &Pal, m: Mark) -> Color {
     }
 }
 
-fn shell_activity<S: TimelineHost>(s: &S, session: &str, e: &Event) -> crate::tools::CallActivity {
+mod ops {
+    use opencode_kit::model::Transcript;
+
+    use crate::TimelineHost;
+
+    pub(super) trait ShellOps: 'static {
+        fn is_session_executing(&self, session: &str) -> bool;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn shell_job_running(&self, shell: &str) -> bool;
+        fn shell_running(&self, shell: &str) -> bool;
+    }
+
+    const _: Option<&dyn ShellOps> = None;
+
+    impl<S: TimelineHost> ShellOps for S {
+        fn is_session_executing(&self, session: &str) -> bool { <S as TimelineHost>::is_session_executing(self, session) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, session, f); }
+        fn shell_job_running(&self, shell: &str) -> bool { <S as TimelineHost>::shell_job_running(self, shell) }
+        fn shell_running(&self, shell: &str) -> bool { <S as TimelineHost>::shell_running(self, shell) }
+    }
+}
+
+#[inline(never)]
+fn shell_activity(s: &dyn ops::ShellOps, session: &str, e: &Event) -> crate::tools::CallActivity {
     use crate::tools::{CallActivity, owns_call};
     if e.failed || e.verb != Verb::Started { return CallActivity::Settled; }
     let owner = e.shell_call.as_deref().is_some_and(|call| {
-        s.is_session_executing(session) && s.with_transcript(session, |t| owns_call(t, call)).unwrap_or(false)
+        if !s.is_session_executing(session) { return false; }
+        let mut owned = false;
+        s.visit_transcript(session, &mut |t| owned = owns_call(t, call));
+        owned
     });
     let job = e.shell.as_deref().is_some_and(|id| s.shell_job_running(id));
     let handed_off = !e.running && e.shell.as_deref().is_some_and(|id| s.shell_running(id));
     CallActivity::shell(owner, job, handed_off, !e.running && !handed_off && !job)
 }
 
-fn shell_tile_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> (TileState, Option<RightWord>) {
+#[inline(never)]
+fn shell_tile_state(s: &dyn ops::ShellOps, p: &Pal, session: &str, e: &Event) -> (TileState, Option<RightWord>) {
     let activity = shell_activity(s, session, e);
     if e.failed {
         (TileState::Failed, Some(RightWord::Alert(opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)))
@@ -565,7 +592,8 @@ fn subagent_tile<S: TimelineHost>(
             _ => SubagentStage::Started,
         };
         let err = run.error.filter(|_| failed).and_then(|err| events::clean_error(Some(&err)));
-        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting)), err)
+        let live = run.live_time.filter(|_| running || waiting);
+        (stage, run.ms.filter(|&ms| ms >= 0).map(|ms| (ms, running || waiting, live)), err)
     } else {
         let stage = if e.failed { SubagentStage::Failed }
             else if e.verb == Verb::Stopped { SubagentStage::Stopped }
@@ -576,7 +604,7 @@ fn subagent_tile<S: TimelineHost>(
             .filter(|run| run.state != crate::subagent_card::State::Running)
             .and_then(|run| run.ms)
             .filter(|&ms| ms > 0)
-            .map(|ms| (ms, false));
+            .map(|ms| (ms, false, None));
         (stage, time, None)
     };
     let opts = TileOpts::from_knobs(s.knobs(), stagger, s.reduced_motion() || s.software_decorative_reduced());
@@ -592,13 +620,20 @@ fn subagent_tile<S: TimelineHost>(
         .children(pres.inline_verb.map(|v| text(v).key("verb").font(UI).color(p.muted)))
         .child(title_el)
         .children(crate::tools::codemode::repeat_badge(p, e.count));
-    let odo_key = match (call, raw_time) {
+    let odo_key = match (call, raw_time.as_ref()) {
         (Some((id, _)), Some(_)) if opts.timer == SubagentTimer::Rolling && !opts.reduced_motion => {
             Some(format!("tile-time-{session}-{id}"))
         }
         _ => None,
     };
-    let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
+    let time = raw_time.as_ref().map(|(ms, running, live)| TimeSpec {
+        key: odo_key.as_deref(),
+        ms: *ms,
+        running: *running,
+        mode: opts.timer,
+        reduced_motion: opts.reduced_motion,
+        live: live.as_ref(),
+    });
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
     let glyph = resolved.as_deref()
         .and_then(|child| s.subagent_model_ref(child))

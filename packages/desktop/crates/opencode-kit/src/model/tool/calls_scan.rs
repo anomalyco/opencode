@@ -13,7 +13,7 @@ use super::summary::{
     truncate_line,
 };
 use crate::model::parse::lenient::{
-    Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, map_visitor,
+    Atom, KeyStr, drain_map, drain_seq, hash64_str, lenient_arms, map_visitor,
 };
 
 const GENERIC_LABELS: [&str; 6] = ["description", "query", "url", "path", "pattern", "name"];
@@ -274,7 +274,7 @@ pub(crate) fn scan_input_json(tool_name: &str, raw: &str) -> InputScanResult {
     {
         scan.f.custom = Some(custom_summary(&obj));
     }
-    scan.input_hash = hash64(raw);
+    scan.input_hash = hash64_str(raw);
     scan.finish()
 }
 

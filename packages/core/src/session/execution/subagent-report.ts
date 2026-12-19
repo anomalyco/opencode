@@ -7,6 +7,7 @@ import { Flag } from "../../flag.js"
 import type { Instance } from "../../instance/service.js"
 import type { Job } from "../../job.js"
 import { SessionBackground } from "../background.js"
+import { NotFoundError } from "../error.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import type { SessionSchema } from "../schema.js"
@@ -85,7 +86,7 @@ export type Inbox = {
     readonly sessionID: SessionSchema.ID
     readonly item: SessionInbox.Item
     readonly wake?: boolean
-  }) => Effect.Effect<unknown, SessionInbox.LifecycleConflict>
+  }) => Effect.Effect<unknown, SessionInbox.LifecycleConflict | NotFoundError>
 }
 
 type SettleOutcome = Exclude<Outcome, { readonly type: "interrupted"; readonly reason: "shutdown" }>
@@ -231,8 +232,11 @@ export const make = (deps: Deps) => {
             conflict,
           }).pipe(Effect.as(false)),
         ),
-        // The parent may be deleted in the microsecond after the read above, which surfaces as a
-        // foreign-key defect from admission. Treat a missing parent as acknowledged work.
+        // The parent may be deleted in the microsecond after the read above. Treat a missing parent
+        // as acknowledged work (catch both typed NotFoundError from admission and any residual defect).
+        Effect.catchTag("Session.NotFoundError", () =>
+          deps.jobs.completeBackground(report.notificationID).pipe(Effect.as(false)),
+        ),
         Effect.catchDefect((defect) =>
           deps.store
             .get(parentID)

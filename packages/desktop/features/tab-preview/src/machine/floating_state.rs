@@ -157,11 +157,11 @@ pub(in super::super) enum FloatingEffect {
     OpenPopup {
         attempt: Attempt,
         placement: PopupPlacement,
-        card: PopupCardState,
+        card: Box<PopupCardState>,
     },
     UpdateCard {
         popup_id: PopupId,
-        card: PopupCardState,
+        card: Box<PopupCardState>,
     },
     Reposition {
         attempt: Attempt,
@@ -172,6 +172,9 @@ pub(in super::super) enum FloatingEffect {
     RequestParentRedraw,
     RestHoveredTab(String),
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<FloatingEffect>() <= 96);
 
 pub(in super::super) fn step_floating(
     seq: &mut Seq,
@@ -241,7 +244,7 @@ pub(in super::super) fn step_floating(
                     n.card = desired.card.clone();
                     effects.push(FloatingEffect::UpdateCard {
                         popup_id: n.popup_id,
-                        card: desired.card.clone(),
+                        card: Box::new(desired.card.clone()),
                     });
                 }
                 if n.placement.latest() != desired.placement {
@@ -268,7 +271,7 @@ pub(in super::super) fn step_floating(
                 return Effects::two(
                     FloatingEffect::UpdateCard {
                         popup_id,
-                        card: desired.card.clone(),
+                        card: Box::new(desired.card.clone()),
                     },
                     FloatingEffect::Reposition {
                         attempt,
@@ -288,7 +291,7 @@ pub(in super::super) fn step_floating(
             Effects::one(FloatingEffect::OpenPopup {
                 attempt,
                 placement: desired.placement,
-                card: desired.card.clone(),
+                card: Box::new(desired.card.clone()),
             })
         }
         FloatingEvent::OpenAccepted { attempt, popup_id } => {
@@ -370,7 +373,7 @@ pub(in super::super) fn step_floating(
                     FloatingEffect::OpenPopup {
                         attempt: next_attempt,
                         placement: latest,
-                        card,
+                        card: Box::new(card),
                     },
                 );
             }

@@ -14,6 +14,7 @@ use opencode_storage::StateClaim;
 use opencode_ui::compact_comment::{FollowUp, PathSearch};
 use opencode_ui::popup::Menu;
 use rune::{FileDialogOptions, Tx, Waker};
+use rustc_hash::FxHashMap;
 
 use super::super::extensions::BrowserExtensionsRuntime;
 use super::super::prompts::PromptUiState;
@@ -48,7 +49,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn touch_browser(&self);
     fn browser_cell(&self) -> CellStamp;
     fn effective_browser_cell(&self) -> CellStamp;
-    fn absorb_cdp_only_bump(&self, pre_ver: u64, post_ver: u64);
+    fn absorb_non_semantic_bump(&self, pre_ver: u64, post_ver: u64);
 
     // --- Feature StateSlots access ---
 
@@ -226,7 +227,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
         tab_id: u64,
     ) -> Option<String>;
     fn strip_has_browser_tab_untracked(&self, strip_sid: &str, tab_id: u64) -> bool;
-    fn build_browser_strip_map(&self) -> HashMap<u64, String>;
+    fn build_browser_strip_map(&self) -> FxHashMap<u64, String>;
     fn rekey_session_tabs(&mut self, strip_sid: &str, map: &HashMap<String, String>) -> bool;
 
     // --- Fast-poll stamps & visible-tab resolution ---

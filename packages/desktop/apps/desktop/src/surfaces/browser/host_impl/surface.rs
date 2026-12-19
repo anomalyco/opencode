@@ -15,6 +15,7 @@ use opencode_storage::StateClaim;
 use opencode_ui::compact_comment::{FollowUp, PathSearch};
 use opencode_ui::popup::Menu;
 use rune::{FileDialogOptions, Tracked, Tx, Waker};
+use rustc_hash::FxHashMap;
 
 use crate::panels::{SIDE, panel_key};
 use crate::plugin_host::native::embeds::EMBEDS;
@@ -103,7 +104,7 @@ impl BrowserSurfaceHost for App {
             fn closing_held_browser_tab_ids(&self, sid: &str) -> Vec<(BrowserPaneTarget, u64)> = closing_held_browser_tab_ids;
             fn strip_session_for_browser_tab(&self, owner_srv: &ServerKey, owner_sid: &str, strip_hint: Option<&str>, tab_id: u64) -> Option<String> = strip_session_for_browser_tab;
             fn strip_has_browser_tab_untracked(&self, strip_sid: &str, tab_id: u64) -> bool = strip_has_browser_tab_untracked;
-            fn build_browser_strip_map(&self) -> HashMap<u64, String> = build_browser_strip_map;
+            fn build_browser_strip_map(&self) -> FxHashMap<u64, String> = build_browser_strip_map;
     }
 
     crate::kernel::forward_self_to! {
@@ -168,11 +169,15 @@ impl BrowserSurfaceHost for App {
     fn touch_browser(&self) { Tracked::touch(&self.workspace_panes.browser); }
     fn browser_cell(&self) -> CellStamp { helpers::cell(&self.workspace_panes.browser) }
     fn effective_browser_cell(&self) -> CellStamp { super::super::poll_fast::effective_browser_cell(self) }
-    fn absorb_cdp_only_bump(&self, pre_ver: u64, post_ver: u64) { super::super::poll_fast::absorb_cdp_only_bump(self, pre_ver, post_ver); }
+    fn absorb_non_semantic_bump(&self, pre_ver: u64, post_ver: u64) { super::super::poll_fast::absorb_non_semantic_bump(self, pre_ver, post_ver); }
     fn prompts_cell(&self) -> CellStamp { self.kernel.slots.try_tracked(&BROWSER_PROMPTS).map_or((0, 0), helpers::cell) }
     fn heard_stamp(&self) -> u64 { *self.kernel.slots.get(&crate::view::sidebar::pins::HEARD) }
     fn heard_stamp_untracked(&self) -> u64 { *self.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD) }
-    fn set_heard_stamp(&mut self, stamp: u64) { *self.kernel.slots.get_mut(&crate::view::sidebar::pins::HEARD) = stamp; }
+    fn set_heard_stamp(&mut self, stamp: u64) {
+        if self.heard_stamp_untracked() != stamp {
+            *self.kernel.slots.get_mut(&crate::view::sidebar::pins::HEARD) = stamp;
+        }
+    }
     fn active_server(&self) -> &ServerKey { crate::servers::runtime::active(self) }
     fn live_server_for_owner(&self, key: &ServerKey) -> Option<Server> { crate::servers::runtime::live_server_for_key(self, key) }
     fn is_local_sidecar_key(&self, key: &ServerKey) -> bool { crate::servers::runtime::is_local_sidecar(key) }
@@ -242,6 +247,9 @@ impl BrowserSurfaceHost for App {
         self.keeping_keyboard(|s| s.open_side_tab_for_session(sid, key, pane, preview, first));
     }
     fn rekey_session_tabs(&mut self, strip_sid: &str, map: &HashMap<String, String>) -> bool {
+        if map.is_empty() {
+            return false;
+        }
         self.kernel.slots.get_mut(&SIDE).rekey_session_tabs(strip_sid, map)
     }
     fn defer(&self, action: HostAction) { App::later(self, Box::new(move |s: &mut App, tx: &mut Tx| action(s, tx))); }

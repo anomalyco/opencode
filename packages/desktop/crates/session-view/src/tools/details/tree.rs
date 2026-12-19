@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{Color, Direction, El, GrowthSpec, Span, col, row, text};
 use serde_json::Value;
 
@@ -213,7 +214,10 @@ pub(super) fn build_tree_lines<S: TimelineHost>(p: &Pal, lines: &Rc<[TreeLine]>,
 
 #[inline(never)]
 fn static_rows(p: &Pal, lines: &[TreeLine], layout: LineLayout, list: El) -> El {
-    lines.iter().enumerate().fold(list, |list, (idx, l)| list.child(tree_row(p, l, layout).key(format!("l-{idx}"))))
+    lines.iter().enumerate().fold(list, |list, (idx, l)| {
+        let item = tree_row(p, l, layout);
+        list.child(with_u64_key("l-", idx as u64, |k| item.key(k)))
+    })
 }
 
 #[inline(never)]

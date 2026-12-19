@@ -91,8 +91,10 @@ impl Disclosure {
 pub enum Event<'a> {
     /// The reader opened it.
     Open,
-    /// The reader opened a thought fold; stays `Opening` until `until` so it glides open on `fold(k)`.
+    /// The reader opened a thought fold; stays `Opening` until `SettleOpen` or fallback `until` so it glides open on `fold(k)`.
     OpenFold { until: f64 },
+    /// The opening thought fold settled on screen; promotes `Opening` to `Open` and clears its timer (no-op otherwise).
+    SettleOpen,
     /// A tall group opens at the pinned end on `session`: rise frozen trailing rows
     /// (`items[skip..end]`) until `until`, then settle to full [`Disclosure::Open`].
     OpenTail { session: &'a str, until: f64, skip: usize, end: usize },
@@ -389,6 +391,11 @@ pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool { ops::
 #[inline]
 pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { ops::set_open(s, key, open); }
 
+/// Promotes an opening thought fold (`Disclosure::Opening`) to [`Disclosure::Open`] once its
+/// row growth settles, clearing its fallback timer; no-op for other states.
+#[inline]
+pub fn settle_open<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) { ops::settle_open(s, tx, key); }
+
 /// Spring disclosures only with Smooth Timeline and motion enabled.
 #[inline]
 pub fn springing<S: TimelineHost>(s: &S) -> bool { ops::springing(s) }
@@ -446,6 +453,15 @@ pub fn collapse<S: TimelineHost>(key: String, default_open: bool, hold: String) 
 /// `r-*` thoughts inside an open `c-*` group or an unmeasured row).
 #[inline]
 pub fn collapse_in_row<S: TimelineHost>(key: String, default_open: bool, row: String, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static { move |s: &mut S, tx: &mut Tx| ops::collapse_in_row(s, tx, &key, default_open, &row, &hold, hint) }
+
+/// Formats the canonical thought disclosure key (`r-{msg}-{index}`, including when `msg` is
+/// empty) into a stack buffer (falling back to the heap past 256 bytes) and passes it to `f`.
+#[inline]
+pub(crate) fn with_thought_key<R>(msg: &str, index: usize, f: impl FnOnce(&str) -> R) -> R {
+    let mut idx_buf = [0u8; 32];
+    let idx = opencode_ui::virtual_key::format_index_key(b"-", index, &mut idx_buf);
+    opencode_ui::virtual_key::with_stack_key_parts(&["r-", msg, idx.as_ref()], f)
+}
 
 /// The timeline row a disclosure's body draws in, where the row key is not its own: a thought
 /// run's `r-{msg}-{index}` draws in row `th-{msg}-{index}`, a question's `question-{id}` in

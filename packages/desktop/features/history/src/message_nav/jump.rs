@@ -229,8 +229,10 @@ fn step_jump(host: &mut dyn MessageNavHost, event: Event<OpenDialog>, tx: &mut T
                 host.read_toward_place(&sid, tx);
             }
             Effect::Jump { id, open } => {
-                leave(host, true, open.restore_composer);
-                super::jump_to(host, &open.session, &id, tx);
+                leave(host, false, open.restore_composer);
+                if !(super::jump_to(host, &open.session, &id, tx) && super::focuses_timeline(tx)) {
+                    host.restore_composer_focus(open.restore_composer);
+                }
             }
             Effect::Closed(open) => {
                 leave(host, false, open.restore_composer);

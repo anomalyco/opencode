@@ -170,7 +170,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             search::Event::Changed { query: &query, root, files: live, sessions: live, literal: false, now },
         )
     };
-    run_search(host, effects, tx);
+    run_search(host, &mut effects.into_iter(), tx);
     let Some(server) = host.live_server() else { return };
     // Only retry a `Catalog::Failed` read for the same directory when the `@` popover just opened,
     // never on every keystroke while it stays open. Check all matching peer aliases so equivalent
@@ -274,7 +274,8 @@ pub(crate) fn parse_session_id_word(text: &str) -> Option<&str> {
     None
 }
 
-fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
+#[inline(never)]
+fn run_search(host: &mut dyn MentionsHost, effects: &mut dyn Iterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
         let (mut drop_files, mut drop_sessions) = (false, false);
         let mut wakes = Vec::new();
@@ -581,7 +582,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     if needs_close && has_query {
         sync_search(host, tx);
     } else {
-        run_search(host, effects, tx);
+        run_search(host, &mut effects.into_iter(), tx);
     }
     if changed && has_query {
         host.refresh_suggestions(tx);

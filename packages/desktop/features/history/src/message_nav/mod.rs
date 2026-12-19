@@ -283,6 +283,13 @@ pub fn jump_to(host: &mut dyn MessageNavHost, sid: &str, prompt: &str, tx: &mut 
     true
 }
 
+/// Whether a message jump moves focus into the timeline. `tx.assistive_technology()` is always
+/// true on `wasm32`; keep focus/selection jump native-only so Web pointer jumps do not clear
+/// selection, steal focus from the composer, or paint a ring.
+pub(crate) fn focuses_timeline(tx: &Tx) -> bool {
+    cfg!(not(target_arch = "wasm32")) && tx.assistive_technology()
+}
+
 /// The ids of session `sid`'s prompts the timeline shows, top to bottom (`visibleUserMessages`).
 pub fn prompt_ids(host: &dyn MessageNavHost, sid: &str) -> Vec<String> {
     prompt_list(host, sid).iter().map(|(id, _)| id.clone()).collect()
@@ -302,9 +309,7 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     tx.instant();
     let scroll = format!("scroll-{sid}");
-    // `tx.assistive_technology()` is always true on `wasm32`; keep focus/selection jump native-only
-    // so Web pointer jumps do not clear selection, steal focus from the composer, or paint a ring.
-    let focus_timeline = cfg!(not(target_arch = "wasm32")) && tx.assistive_technology();
+    let focus_timeline = focuses_timeline(tx);
     if target == end {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         tx.scroll_to_y(scroll, f32::MAX);
@@ -330,11 +335,24 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     drop(step(&mut host.message_nav_mut().cursor, Event::Jumped { session: sid, prompt: &prompt, row: &row }));
     if focus_timeline {
-        // Clear any stale caret/selection from a prior turn and focus the timeline; placing the
-        // caret directly inside a virtualized target turn (including markdown/image-only prompts)
-        // without `SelectRequest::Range` materializing offscreen rows awaits a Rune-side helper.
+        // Clear any stale caret/selection from a prior turn and focus the target turn's
+        // `turn-heading` inside its `u-{id}` row once mounted by `scroll_into_view_in`, falling
+        // back to the outer `timeline` when the prompt has no `u-{id}` bubble row (e.g. an
+        // image-only prompt).
         tx.clear_text_selection();
-        tx.focus("timeline", true);
+        let heading_row = if row.starts_with("u-") {
+            Some(row)
+        } else {
+            let user_row = format!("u-{prompt}");
+            host.timeline_rows(sid)
+                .is_some_and(|rows| rows.iter().any(|r| r.key == user_row))
+                .then_some(user_row)
+        };
+        if let Some(heading_row) = heading_row {
+            tx.focus_when_shown_in(heading_row, "turn-heading", true);
+        } else {
+            tx.focus("timeline", true);
+        }
     }
     tx.wake_after(Duration::ZERO);
 }

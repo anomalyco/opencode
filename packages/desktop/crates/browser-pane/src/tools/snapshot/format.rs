@@ -3,34 +3,77 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 use serde_json::Value;
 
 use super::{Area, Line, NodeProps, PreparedSnapshot, ReadingKind, SnapshotOutput};
 
+trait SnapshotLookup {
+    fn is_readable(&self, id: i64) -> bool;
+    fn box_text(&self, id: i64) -> Option<&str>;
+    fn known_ref(&self, id: i64) -> Option<&str>;
+    fn next_ref(&mut self) -> String;
+}
+
+const _: Option<&dyn SnapshotLookup> = None;
+
+struct FinishLookup<'a, S1, S2, S3, S4, F> {
+    readable: &'a HashMap<i64, bool, S1>,
+    boxes: &'a HashMap<i64, String, S2>,
+    previous: &'a HashMap<i64, String, S3>,
+    picked: &'a HashMap<i64, String, S4>,
+    next_ref: &'a mut F,
+}
+
+impl<S1: BuildHasher, S2: BuildHasher, S3: BuildHasher, S4: BuildHasher, F: FnMut() -> String>
+    SnapshotLookup for FinishLookup<'_, S1, S2, S3, S4, F>
+{
+    fn is_readable(&self, id: i64) -> bool {
+        self.readable.get(&id).copied().unwrap_or(false)
+    }
+
+    fn box_text(&self, id: i64) -> Option<&str> {
+        self.boxes.get(&id).map(String::as_str)
+    }
+
+    fn known_ref(&self, id: i64) -> Option<&str> {
+        self.picked.get(&id).or_else(|| self.previous.get(&id)).map(String::as_str)
+    }
+
+    fn next_ref(&mut self) -> String {
+        (self.next_ref)()
+    }
+}
+
+fn resolve_ref(lookup: &mut dyn SnapshotLookup, issued: &mut HashMap<i64, String>, id: i64) -> String {
+    if let Some(p) = lookup.known_ref(id) {
+        return p.to_owned();
+    }
+    issued.entry(id).or_insert_with(|| lookup.next_ref()).clone()
+}
+
 impl PreparedSnapshot {
     /// Formats the final bounded snapshot (`snapshot.ts:280-440`), printing `value=<hidden>` for any
     /// field whose ID is absent or `false` in `readable`.
-    pub fn finish(
-        mut self,
-        readable: &HashMap<i64, bool>,
-        boxes: &HashMap<i64, String>,
-        previous: &HashMap<i64, String>,
-        picked: &HashMap<i64, String>,
+    #[inline]
+    pub fn finish<S1: BuildHasher, S2: BuildHasher, S3: BuildHasher, S4: BuildHasher>(
+        self,
+        readable: &HashMap<i64, bool, S1>,
+        boxes: &HashMap<i64, String, S2>,
+        previous: &HashMap<i64, String, S3>,
+        picked: &HashMap<i64, String, S4>,
         next_ref: &mut impl FnMut() -> String,
     ) -> SnapshotOutput {
+        let mut lookup = FinishLookup { readable, boxes, previous, picked, next_ref };
+        self.finish_in(&mut lookup)
+    }
+
+    #[inline(never)]
+    fn finish_in(mut self, lookup: &mut dyn SnapshotLookup) -> SnapshotOutput {
         let mut refs: BTreeMap<String, i64> = BTreeMap::new();
         let mut issued: HashMap<i64, String> = HashMap::new();
-        let mut resolve_ref = |id: i64| -> String {
-            if let Some(p) = picked.get(&id) {
-                return p.clone();
-            }
-            if let Some(p) = previous.get(&id) {
-                return p.clone();
-            }
-            issued.entry(id).or_insert_with(&mut *next_ref).clone()
-        };
 
         let total_lines: usize = self.buckets.iter().map(Vec::len).sum();
         let mut ordered: Vec<Line> = Vec::with_capacity(total_lines);
@@ -109,16 +152,16 @@ impl PreparedSnapshot {
                     bump_omit(line, &mut omitted, &mut omitted_interactive, &mut omitted_by_area);
                     continue;
                 }
-                let key = line.id.map(&mut resolve_ref);
+                let key = line.id.map(|id| resolve_ref(lookup, &mut issued, id));
                 let val_suffix = match (line.id, &line.value) {
-                    (Some(id), Some((val_json, _))) => Some(if readable.get(&id).copied().unwrap_or(false) {
+                    (Some(id), Some((val_json, _))) => Some(if lookup.is_readable(id) {
                         val_json.as_str()
                     } else {
                         "<hidden>"
                     }),
                     _ => None,
                 };
-                let bx = line.id.and_then(|id| boxes.get(&id)).map(String::as_str);
+                let bx = line.id.and_then(|id| lookup.box_text(id));
                 let extra = key.as_ref().map_or(0, |k| 2 + k.len())
                     + val_suffix.map_or(0, |v| 7 + v.len())
                     + bx.map_or(0, str::len);
@@ -161,7 +204,13 @@ impl PreparedSnapshot {
         }
 
         if omitted == 0 {
-            let content = build_content(&mut output, &ordered, &mut refs, &mut resolve_ref, 0);
+            let content = build_content(
+                &mut output,
+                &ordered,
+                &mut refs,
+                &mut |id| resolve_ref(lookup, &mut issued, id),
+                0,
+            );
             return SnapshotOutput { content, truncated: false, refs };
         }
 
@@ -184,7 +233,7 @@ impl PreparedSnapshot {
             &omitted_by_area,
             &self.areas,
             &mut refs,
-            &mut resolve_ref,
+            &mut |id| resolve_ref(lookup, &mut issued, id),
         );
         while !output.is_empty() && size + 1 + hint.len() > max_chars {
             let Some((idx, text)) = output.pop() else { break };
@@ -204,7 +253,7 @@ impl PreparedSnapshot {
                 &omitted_by_area,
                 &self.areas,
                 &mut refs,
-                &mut resolve_ref,
+                &mut |id| resolve_ref(lookup, &mut issued, id),
             );
         }
 
@@ -215,7 +264,13 @@ impl PreparedSnapshot {
         } else {
             " "
         };
-        let mut content = build_content(&mut output, &ordered, &mut refs, &mut resolve_ref, sep.len() + hint.len());
+        let mut content = build_content(
+            &mut output,
+            &ordered,
+            &mut refs,
+            &mut |id| resolve_ref(lookup, &mut issued, id),
+            sep.len() + hint.len(),
+        );
         content.push_str(sep);
         content.push_str(&hint);
         SnapshotOutput { content, truncated: true, refs }
@@ -540,7 +595,7 @@ pub(super) fn push_quoted_excerpt(out: &mut String, s: &str, max_chars: usize) {
 /// `hay.to_lowercase().contains(lower_needle)` for an already lowercased needle without heap
 /// allocation except for two narrow fallbacks: a `> 32 B` needle in a `> 128 B` haystack (linear
 /// Two-Way `str::contains`), or a non-ASCII needle searching a haystack containing contextual `Σ`.
-fn contains_folded(hay: &str, lower_needle: &str) -> bool {
+pub(crate) fn contains_folded(hay: &str, lower_needle: &str) -> bool {
     if lower_needle.is_empty() {
         return true;
     }

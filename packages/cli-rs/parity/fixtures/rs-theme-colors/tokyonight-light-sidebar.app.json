@@ -1,7 +1,7 @@
 {
  "scenario": "rs-theme-colors/tokyonight-light-sidebar",
  "width": 140,
- "height": 34,
+ "height": 35,
  "directory": "/tmp/opencode/packages/tui",
  "config": {
   "experimental": {"new-designs":true},
@@ -21,7 +21,7 @@
  ],
  "steps": [
   {"checkpoint":"docked","until":"The release plan is ready.","fixture":"rs-theme-colors/tokyonight-light-sidebar/docked"},
-  {"click":[100,9]},
+  {"click":[100,10]},
   {"checkpoint":"folded","until":"(1 active, 2 errors)","fixture":"rs-theme-colors/tokyonight-light-sidebar/folded"},
   {"keys":["ctrl+x","b"]},
   {"checkpoint":"hidden","fixture":"rs-theme-colors/tokyonight-light-sidebar/hidden"},
@@ -34,6 +34,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_s"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_s/terminal","query":{},"status":200,"json":{"data":[]}},

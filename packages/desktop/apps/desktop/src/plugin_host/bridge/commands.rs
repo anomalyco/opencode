@@ -10,8 +10,12 @@ use opencode_kit::client_mcp::{McpCall, McpResult};
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
 };
-use rune::{KeyEvent, Keybind, Tx};
+use rune::{Keybind, Tx};
+use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
+
+mod key;
+pub use key::{key, panel_key, takes_chord};
 
 mod menus;
 pub use menus::{
@@ -238,7 +242,7 @@ struct ToolScopeEntry {
 #[derive(Default)]
 struct ToolScopeState {
     active: Vec<u64>,
-    in_flight: HashMap<u64, ToolScopeEntry>,
+    in_flight: FxHashMap<u64, ToolScopeEntry>,
 }
 
 #[derive(Clone, Default)]
@@ -451,54 +455,7 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
     any
 }
 
-/// Whether plugin command `c`'s effective keybind (Settings › Shortcuts override, else default) matches `ev`.
-fn effective_keybind_matches(c: &Cmd, ev: &KeyEvent, tx: &Tx) -> bool {
-    if crate::keymap::types_plain_text_in_field(ev, tx) {
-        return false;
-    }
-    crate::keymap::overrides::command(c.id).as_deref().or(c.keybind.as_ref()).is_some_and(|k| k.matches_tx(ev, tx))
-}
-
-fn run_matching_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx, extra: impl Fn(&Cmd) -> bool) -> bool {
-    let hits: Vec<&'static str> = all(app)
-        .into_iter()
-        .filter(|c| offered(app, c) && effective_keybind_matches(c, ev, tx) && extra(c))
-        .map(|c| c.id)
-        .collect();
-    hits.into_iter().any(|id| run(app, id, None, tx))
-}
-
-/// A plugin command's keybind.
-pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(ev.key, rune::Key::Modifier { .. }) || crate::keymap::types_plain_text_in_field(ev, tx) {
-        return false;
-    }
-    crate::plugin_host::runtime::boot::adopt_later_for_key(app, ev, tx);
-    let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
-    let unfocused = tx.focused().is_none();
-    run_matching_key(app, ev, tx, |c| !plain || c.editable || unfocused)
-}
-
-/// Whether `ev` is the chord (with Ctrl, Alt or the primary key) of a command a plugin offers
-/// here: a focused terminal lets it go to the app (New terminal, Toggle terminal), as Desktop's
-/// keymap takes a modified chord on the document's capture phase before the terminal sees it
-/// (`command.tsx` `handleKeyDown`).
-pub fn takes_chord(app: &App, ev: &KeyEvent, tx: &Tx) -> bool {
-    (ev.mods.cmd || ev.mods.ctrl || ev.mods.alt)
-        && all(app).iter().any(|c| offered(app, c) && effective_keybind_matches(c, ev, tx))
-}
-
-/// A chord (with Ctrl, Alt or the primary key) of a command of a plugin with panels, ahead of the
-/// pane that has the keyboard, as the side region's own commands are: Toggle terminal and New
-/// terminal answer inside a focused terminal, Open review inside a focused file.
-pub fn panel_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt) || matches!(ev.key, rune::Key::Modifier { .. }) {
-        return false;
-    }
-    crate::plugin_host::runtime::boot::adopt_later_for_panel_key(app, ev, tx);
-    let panels: Vec<&str> = panels::providers(app).iter().map(|p| p.plugin).collect();
-    run_matching_key(app, ev, tx, |c| panels.iter().any(|p| c.id.strip_prefix(*p).is_some_and(|r| r.starts_with('.'))))
-}
+// Keybind dispatch moved to `key.rs`.
 
 // ---- Menu items, links, code blocks, MCP and the app menu ------------------------------------------
 

@@ -64,7 +64,15 @@ fn format_trigger_money(value: f64) -> String {
 }
 
 #[inline(never)]
-fn model_trigger_budget_badge(pk: &Pickers, model_key: &str, left: f64) -> Option<(String, bool)> {
+fn model_trigger_badge_in(
+    pk: &Pickers,
+    model_key: &str,
+    budget_left: &dyn Fn(&str) -> Option<f64>,
+) -> Option<(String, bool)> {
+    if pk.catalog.models.find_key(model_key)?.free() {
+        return Some((opencode_i18n::t!("model.tag.free").into(), false));
+    }
+    let left = budget_left(model_key)?;
     if left <= 0.0 {
         return None;
     }
@@ -92,14 +100,10 @@ fn model_trigger_budget_badge(pk: &Pickers, model_key: &str, left: f64) -> Optio
 /// `(label, danger)`. Free models always show `Free`; paid Console models show remaining budget
 /// only when it covers fewer than 3 full-context requests (`danger` when fewer than 1); reached
 /// budgets show no badge.
+#[inline]
 pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(String, bool)> {
-    let pk = s.pickers();
-    let model = pk.catalog.models.find_key(model_key)?;
-    if model.free() {
-        return Some((opencode_i18n::t!("model.tag.free").into(), false));
-    }
-    let left = s.model_budget_left(model_key)?;
-    model_trigger_budget_badge(pk, model_key, left)
+    let budget_left = |key: &str| s.model_budget_left(key);
+    model_trigger_badge_in(s.pickers(), model_key, &budget_left)
 }
 
 #[inline(never)]
@@ -463,23 +467,36 @@ pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
         .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
 }
 
-fn open<S: PickerHost>(s: &mut S, kind: Kind, tx: &mut Tx) {
+#[inline(never)]
+fn open_gesture(kind: Kind, tx: &Tx) -> super::menu::Gesture {
     // Real mouse press queued `Action::FocusControl` right before `Action::Press`, so
     // `tx.focused() == Some(kind.key())` with `!tx.focus_visible()` and `!tx.by_keys()`.
     // Keyboard (`Enter` / `Space`) and assistive presses (`AXPress` / UIA `Invoke`) open with
     // keyboard modality and focus the first `menuitemradio` (`editor.tsx:1152-1183`).
-    let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(kind.key());
-    let gesture = if pointer {
+    if !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(kind.key()) {
         super::menu::Gesture::Pointer
     } else {
         super::menu::Gesture::Keyboard(super::menu::EntryFocus::First)
-    };
-    s.open_picker_with(kind, gesture, tx);
-    match s.pickers().open() {
+    }
+}
+
+#[inline(never)]
+fn finish_open(pk: &Pickers, tx: &mut Tx) -> bool {
+    match pk.open() {
         // Desktop's dialog is whole in the frame it opens (`context/dialog.tsx`).
         Some(Kind::Model) => tx.instant(),
-        Some(_) => pop::motion::opening(s.knobs(), tx),
+        Some(_) => return true,
         None => {}
+    }
+    false
+}
+
+#[inline]
+fn open<S: PickerHost>(s: &mut S, kind: Kind, tx: &mut Tx) {
+    let gesture = open_gesture(kind, tx);
+    s.open_picker_with(kind, gesture, tx);
+    if finish_open(s.pickers(), tx) {
+        pop::motion::opening(s.knobs(), tx);
     }
 }
 

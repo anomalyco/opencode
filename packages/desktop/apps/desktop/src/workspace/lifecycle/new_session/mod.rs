@@ -139,6 +139,7 @@ impl App {
         let directory = self.draft_dir().to_owned();
         let draft = self.prepare_start(id, &directory, tx);
         if self.live() {
+            crate::windows::peer::watch_session(self, id);
             let server = crate::servers::runtime::active(self).clone();
             let held = self.unsent.latest_for_session(id).map(|pid| Held { id: pid.to_owned() });
             let now = *self.clock;
@@ -160,6 +161,7 @@ impl App {
         let held = Held { id: sent.id.clone() };
         // A start with nothing to wait for journals at once, as before, so a write the outbox
         // refuses leaves the draft where it is.
+        crate::windows::peer::watch_session(self, id);
         if !matches!(place, Place::New { .. }) && toggling.is_empty() {
             if !self.enqueue_prompt(sent, Write::StartAs { session: id.to_owned(), directory: directory.clone(), prompt }) {
                 return false;

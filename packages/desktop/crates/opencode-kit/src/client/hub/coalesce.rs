@@ -1,7 +1,6 @@
 //! Bounded, barrier-preserving SSE event coalescing for `EventHub` and `ServerPeer`.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use super::HUB_AT;
 use crate::client::{Incoming, StreamDelta};
@@ -150,7 +149,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
             && pmid == nmid
             && pid == nid
         {
-            *pmeta = Arc::clone(nmeta);
+            *pmeta = nmeta.clone();
             *pprep = nprep.clone();
             *ploc = nloc.clone();
             return true;

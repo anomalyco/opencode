@@ -165,6 +165,7 @@ impl Feature<App> for McpFeature {
         use crate::connect::split::{self, SplitOverlay};
         builder.register_overlay(
             OverlayRegistration::<App>::new(OVERLAY_ID)
+                .with_is_open(|s| split::is_overlay_open(s, SplitOverlay::Mcp))
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     split::render_overlay(s, p, cx, SplitOverlay::Mcp)
@@ -178,6 +179,7 @@ impl Feature<App> for McpFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(SIGN_IN_OVERLAY_ID)
+                .with_is_open(|s| split::is_overlay_open(s, SplitOverlay::McpSignIn))
                 .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     split::render_overlay(s, p, cx, SplitOverlay::McpSignIn)

@@ -5,6 +5,7 @@
 
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::popover::ViewportWindow;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, Cx, El, TextStyle, Transition, Tx, col, el, row, text};
 use session_view::composer::composer_fill;
 use session_view::palette::{Elevate as _, Pal};
@@ -115,8 +116,7 @@ fn on_pick(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
 }
 
 fn row_shell(p: &Pal, id: &str, title: String, font: TextStyle, is_active: bool, lit: Color) -> El {
-    row()
-        .key(format!("history-row-{id}"))
+    with_prefixed_key("history-row-", id, |k| row().key(k))
         .role("option")
         .label(title.clone())
         .focus_selected(is_active)
@@ -181,7 +181,7 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
     let mut skipped: Option<(usize, usize)> = None;
     let flush_gap = |out: &mut Vec<El>, skipped: &mut Option<(usize, usize)>| {
         if let Some((first, n)) = skipped.take() {
-            out.push(el().key(format!("history-gap-{first}")).w_full().h(n as f32 * ROW_H).transition(Transition::none()));
+            out.push(with_u64_key("history-gap-", first as u64, |k| el().key(k)).w_full().h(n as f32 * ROW_H).transition(Transition::none()));
         }
     };
     for (idx, &(entry_idx, title)) in prepared.rows.iter().enumerate() {

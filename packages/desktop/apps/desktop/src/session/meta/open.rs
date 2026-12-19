@@ -330,6 +330,7 @@ impl App {
     /// Opens a session with explicit [`OpenMode`]: held-key repeats switch the visible route and
     /// timeline immediately while coalescing invisible background HTTP/RPC side effects.
     pub(crate) fn open_mode(&mut self, id: &str, mode: OpenMode, tx: &mut Tx) {
+        crate::start_location::cancel_pending_new_session(self);
         crate::tabs::strip_motion::cancel_user_close(
             self,
             &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
@@ -385,23 +386,27 @@ impl App {
                 *self.opening = Some(crate::session_pages::Opening::new(id, from, false, *self.clock));
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
             } else if has_ready_page {
-                *self.opening = None;
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Done, left_settings, tx);
                 self.open_page(id, tx);
-                self.land_place(id, tx);
+                if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                    self.land_place(id, tx);
+                }
             } else {
-                *self.opening = None;
+                if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
                 self.open_with_mode(id, OpenCommit::Settle, mode, PageLoad::Deferred, left_settings, tx);
             }
         } else {
-            *self.opening = None;
+            if rune::Tracked::untracked(&self.opening).is_some() { *self.opening = None; }
             let page = if defer_page { PageLoad::Deferred } else { PageLoad::Done };
             self.open_with_mode(id, OpenCommit::Settle, mode, page, left_settings, tx);
             if !defer_page {
                 self.open_page(id, tx);
             }
             // Its place comes back now if its row is here, else when a page brings it.
-            self.land_place(id, tx);
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
+                self.land_place(id, tx);
+            }
         }
     }
 
@@ -477,7 +482,9 @@ impl App {
         crate::pill_menu::dismiss(self);
         if route_changed {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
-            self.timeline_fx.ends.reopen(id);
+            if !rune::Tracked::untracked(&self.timeline_fx.ends).try_reopen_at_end(id) {
+                self.timeline_fx.ends.reopen(id);
+            }
             *self.route = target_route;
             crate::surfaces::split::on_navigation(self);
             let side = self.kernel.slots.untracked(&crate::panels::SIDE);
@@ -555,7 +562,15 @@ impl App {
             if rune::Tracked::untracked(&self.queue.starts).has_launches() {
                 self.queue.starts.clear_launches();
             }
-            session_view::jump::settle(self, tx);
+            // When the displayed session's saved place is due, `land_place` / `poll_places` emits
+            // the single authoritative `tx.scroll_key_to`; keep `tx.instant()` so it isn't pinned.
+            if rune::Tracked::untracked(&self.timeline_fx.ends).due(id)
+                && session_view::TimelineHost::displayed_session_id(self) == Some(id)
+            {
+                tx.instant();
+            } else {
+                session_view::jump::settle(self, tx);
+            }
         }
         let diff = if prepare_diff_now { DiffPrefetch::AlreadyPrepared } else { DiffPrefetch::Deferred };
         if self.live() {
@@ -564,6 +579,7 @@ impl App {
                 if !self.pages.has_pool()
                     && let Source::Live { requests: Some(r), .. } = &*self.source
                 {
+                    crate::windows::peer::watch_session(self, id);
                     r.send(Request::Session(id.to_owned())).ok();
                 }
                 self.fetch_missing_lineage(id);
@@ -629,7 +645,7 @@ impl App {
                 if self.opening.is_some() {
                     tx.wake_after(std::time::Duration::from_millis(150));
                 }
-            } else {
+            } else if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) {
                 self.land_place(id, tx);
             }
         }
@@ -672,10 +688,12 @@ impl App {
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
         crate::reconnect::request_shared(self);
-        let need_default_dir = crate::start_location::server_directory(self).is_none()
-            || !matches!(*self.route, Route::Session { .. });
-        if need_default_dir && let Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(Request::DefaultDirectory).ok();
+        crate::start_location::cancel_pending_new_session_for_current(self);
+        let need_default_dir = (crate::start_location::server_directory(self).is_none()
+            || !matches!(*self.route, Route::Session { .. }))
+            && crate::start_location::should_ask_on_connect(self);
+        if need_default_dir {
+            crate::start_location::ask(self);
         }
     }
 

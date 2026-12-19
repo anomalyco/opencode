@@ -5,14 +5,18 @@ use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
+use crate::jobs::SettingsRequest;
 use crate::pages::projects;
 
-use super::{Field, active_project_id, patch, project_by_id, save_failed};
+use super::{Field, active_project_id, patch, patch_request, project_by_id, save_failed};
+
+const MAX_ICON_BYTES: usize = 8 << 20;
 
 pub(super) fn icon_patch(color: &str, override_url: &str) -> Value {
     json!({ "icon": { "color": color, "override": override_url } })
@@ -70,12 +74,12 @@ pub(super) fn view(s: &dyn SettingsHost, p: &Pal, x: &Project) -> El {
     tile(p, name.chars().next().map(String::from).as_deref().unwrap_or(""), variant(&x.icon.color), 32.0, 16.0)
 }
 
-fn drop_icon_files(s: &mut dyn SettingsHost, files: &[std::path::PathBuf], _tx: &mut Tx) {
-    let Some(path) = files.first() else { return };
+fn drop_icon_files(s: &mut dyn SettingsHost, files: &[rune::FileHandle], _tx: &mut Tx) {
+    let Some(handle) = files.first().cloned() else { return };
     let Some(id) = active_project_id(s) else { return };
     let server = s.active_server_key();
     let color = project_by_id(s, &id).map(|p| p.icon.color.clone()).unwrap_or_default();
-    read_icon(s, server, &id, &color, path);
+    queue_icon(s, server, &id, &color, handle);
 }
 
 pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project) -> El {
@@ -115,7 +119,7 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
                 choose_icon::<H>(server, &id, color.into(), tx);
             }
         })
-        .on_drop_files(|s: &mut H, files: &[std::path::PathBuf], tx: &mut Tx| drop_icon_files(s, files, tx))
+        .on_drop_file_handles(|s: &mut H, files: &[rune::FileHandle], tx: &mut Tx| drop_icon_files(s, files, tx))
         .child(inner);
     let button = if failed { button.box_shadow(Pal::ring_out(p.danger)) } else { button };
     col().items_end().gap(6.0).child(button).children(failed.then(|| save_failed::<H>(p, Field::Icon)))
@@ -135,8 +139,7 @@ pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
         let selected = i == chosen;
         let id = x.id.clone();
         let ring = |c: Color| [rune::Shadow { spread: 2.0, color: p.layer1, ..Default::default() }, rune::Shadow { spread: 4.0, color: c, ..Default::default() }];
-        let swatch = el()
-            .key(format!("settings-project-color-{name}"))
+        let swatch = with_prefixed_key("settings-project-color-", name, |k| el().key(k))
             .role("button")
             .label(t!("dialog.project.edit.color.select", color = color_name(name)))
             .expanded(selected)
@@ -166,8 +169,13 @@ fn choose_icon<H: SettingsHost + 'static>(server: ServerKey, id: &str, color: St
     let id = id.to_owned();
     let options = rune::FileDialogOptions { title: t!("dialog.project.edit.icon.alt").into(), ..Default::default() }
         .filter(t!("rune.dialog.images"), &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
-    tx.open_file(options, move |s: &mut H, result, _tx: &mut Tx| {
-        if let Ok(Some(path)) = result { read_icon(s, server.clone(), &id, &color, &path); }
+    tx.pick_file(options, move |s: &mut H, result, _tx: &mut Tx| match result {
+        Ok(Some(handle)) => queue_icon(s, server, &id, &color, handle),
+        Ok(None) => {}
+        Err(e) => {
+            mark_icon_failed(s, &server, &id);
+            s.toast_fail(t!("rune.status.filePickerFailed").into(), e.to_string());
+        }
     });
 }
 
@@ -178,8 +186,8 @@ fn mark_icon_failed(s: &mut dyn SettingsHost, server: &ServerKey, id: &str) {
     }
 }
 
-fn read_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str, path: &std::path::Path) {
-    let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+fn icon_mime(handle: &rune::FileHandle) -> Option<&'static str> {
+    if let Some(mime) = match handle.extension().map(str::to_ascii_lowercase).as_deref() {
         Some("png") => Some("image/png"),
         Some("jpg" | "jpeg") => Some("image/jpeg"),
         Some("gif") => Some("image/gif"),
@@ -188,10 +196,44 @@ fn read_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str,
         Some("bmp") => Some("image/bmp"),
         Some("ico") => Some("image/x-icon"),
         _ => None,
+    } {
+        return Some(mime);
+    }
+    let raw = handle.mime()?.split(';').next()?.trim().to_ascii_lowercase();
+    match raw.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        "image/svg+xml" => Some("image/svg+xml"),
+        "image/bmp" => Some("image/bmp"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("image/x-icon"),
+        _ => None,
+    }
+}
+
+fn queue_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str, handle: rune::FileHandle) {
+    let Some(mime) = icon_mime(&handle) else { mark_icon_failed(s, &server, id); return };
+    if handle.size().is_some_and(|n| n > MAX_ICON_BYTES as u64) {
+        mark_icon_failed(s, &server, id);
+        return;
+    }
+    let request = SettingsRequest::PatchProjectIcon {
+        server: server.clone(),
+        id: id.to_owned(),
+        color: color.to_owned(),
+        mime,
+        handle,
     };
-    let Some(mime) = mime else { mark_icon_failed(s, &server, id); return };
-    let Ok(bytes) = std::fs::read(path) else { mark_icon_failed(s, &server, id); return };
-    set_icon(s, server, id, color, Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
+    patch_request(s, server, id, Field::Icon, request);
+}
+
+pub(crate) async fn read_icon_patch(color: &str, mime: &'static str, handle: &rune::FileHandle) -> Option<Value> {
+    let bytes = handle.read_range(0, MAX_ICON_BYTES + 1).await.ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    Some(icon_patch(color, &format!("data:{mime};base64,{}", encode_base64(&bytes))))
 }
 
 fn set_icon(s: &mut dyn SettingsHost, server: ServerKey, id: &str, color: &str, url: Option<String>) {

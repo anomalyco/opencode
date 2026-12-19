@@ -13,6 +13,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::PopupHost;
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets;
 use rune::{El, TextStyle, Tx, col, icon, row, rule, text};
 use rune_kit::{ButtonVariant, ControlSize};
@@ -288,8 +289,7 @@ fn tab_pill_face(p: &Pal, id: &'static str, label: &'static str, picked: bool) -
     } else {
         label_el.group_color(p.text)
     };
-    let pill = row()
-        .key(format!("settings-extensions-tab-{id}"))
+    let pill = with_prefixed_key("settings-extensions-tab-", id, |k| row().key(k))
         .role("tab")
         .label(label)
         .focusable(true)
@@ -446,12 +446,12 @@ fn plugins_body<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
                     (v.outdated || v.updating).then(|| {
                         let target_owned = target.to_owned();
                         let btn_text = if v.updating { t!("settings.plugins.updating") } else { t!("settings.plugins.update") };
-                        widgets::button(btn_text, ButtonVariant::GhostMuted)
+                        let btn = widgets::button(btn_text, ButtonVariant::GhostMuted)
                             .control_size(ControlSize::Regular)
                             .disabled(v.updating)
                             .on_press(move |s: &mut H, tx: &mut Tx| dispatch_update(s, UpdateEvent::UpdateRequested { target: target_owned.clone() }, tx))
-                            .build(&kit(p))
-                            .key(format!("settings-plugin-update-{target}"))
+                            .build(&kit(p));
+                        with_prefixed_key("settings-plugin-update-", target, |k| btn.key(k))
                             .label(t!("settings.plugins.update.label", name = label))
                             .busy(v.updating)
                     })

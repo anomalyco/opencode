@@ -158,7 +158,10 @@ pub(super) fn close_silent_strip_tab(
     let ctx = StripClose { shared, active_panel: active_panel.as_deref(), key: &key };
 
     let mut cleared_strips = Vec::new();
-    {
+    let has_key = |st: &SessionSideState| st.tab_state.tabs.all.iter().any(|k| k == ctx.key);
+    if app.kernel.slots.try_untracked(&SIDE).is_some_and(|side| {
+        side.sessions.get(&root).is_some_and(has_key) || side.sessions.values().any(has_key)
+    }) {
         let side = app.kernel.slots.get_mut(&SIDE);
         let mut pruned = false;
         if let Some(st) = side.sessions.get_mut(&root)
@@ -184,10 +187,14 @@ pub(super) fn close_silent_strip_tab(
 
     app.composer.focused = composer_focused;
     let panels_closed = !app.side_open() && !app.bottom_open();
-    let side = app.kernel.slots.get_mut(&SIDE);
     if panels_closed && side_focus.is_focused() {
-        side.focus.blur();
-    } else {
+        if app.kernel.slots.try_untracked(&SIDE).is_some_and(|side| side.focus.is_focused()) {
+            app.kernel.slots.get_mut(&SIDE).focus.blur();
+        }
+    } else if app.kernel.slots.try_untracked(&SIDE).is_some_and(|side| {
+        side.focus.mode() != side_focus || side.active_pane_focus != active_pane_focus
+    }) {
+        let side = app.kernel.slots.get_mut(&SIDE);
         side.focus.restore(side_focus);
         side.active_pane_focus = active_pane_focus;
     }

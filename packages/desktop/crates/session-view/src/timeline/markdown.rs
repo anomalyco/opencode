@@ -340,6 +340,38 @@ fn apply_chip_rewrite(
     scan
 }
 
+/// Derives a prefix-verified `StreamSourceKey` for chip-rewritten Markdown by mixing the exact
+/// ordered replacement edits `(src_start, src_end, replacement_bytes)` into the epoch while keeping
+/// `source_id` stable (reusing one `VerifiedCache` slot per row and resetting via `EpochMismatch`
+/// whenever a chip appears, moves, changes span, or resolves to a different label).
+fn derived_chip_stream_key(
+    key: Option<rune_kit::markdown::StreamSourceKey>,
+    raw_len: usize,
+    rewritten: &str,
+    edits: &[crate::session_chips::RewriteEdit],
+) -> Option<rune_kit::markdown::StreamSourceKey> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    const CHIP_EPOCH_SALT: u64 = 0x517c_c1b7_2722_0a95;
+    let k = key.filter(|k| k.len == raw_len)?;
+    let mut h = DefaultHasher::new();
+    let (mut src_at, mut out_at) = (0usize, 0usize);
+    for (r, rep_len) in edits {
+        let gap = r.start.checked_sub(src_at)?;
+        out_at = out_at.checked_add(gap)?;
+        let out_end = out_at.checked_add(*rep_len)?;
+        (r.start, r.end, rewritten.get(out_at..out_end)?).hash(&mut h);
+        out_at = out_end;
+        src_at = r.end;
+    }
+    edits.len().hash(&mut h);
+    let mut epoch = k.epoch.wrapping_mul(CHIP_EPOCH_SALT) ^ h.finish();
+    if epoch == k.epoch {
+        epoch ^= 1;
+    }
+    Some(rune_kit::markdown::StreamSourceKey::new(k.source_id, epoch, rewritten.len()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn markdown_view_inner<S: TimelineHost>(
     s: &S,
@@ -360,11 +392,20 @@ fn markdown_view_inner<S: TimelineHost>(
     use row_height::{FLAG_SES, FLAG_TICK};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
+    let want_stream = stream_key.is_some_and(|k| k.len == src.len());
     let chips = if hits.is_none() {
         match resolved_chips {
-            Some(resolved) => crate::session_chips::rewrite_from_resolved(s, src, resolved),
+            Some(resolved) if want_stream => (!resolved.is_empty())
+                .then(|| crate::session_chips::rewrite_tracked_with_tips(s, src))
+                .flatten(),
+            Some(resolved) => crate::session_chips::rewrite_from_resolved(s, src, resolved)
+                .map(|r| (r, Vec::new())),
             None if scan.is_none_or(|sc| sc.has(FLAG_SES)) => {
-                crate::session_chips::rewrite_with_tips(s, src)
+                if want_stream {
+                    crate::session_chips::rewrite_tracked_with_tips(s, src)
+                } else {
+                    crate::session_chips::rewrite_with_tips(s, src).map(|r| (r, Vec::new()))
+                }
             }
             None => None,
         }
@@ -373,13 +414,14 @@ fn markdown_view_inner<S: TimelineHost>(
     };
     let chip_rewritten = chips.is_some();
     let (src, tips, scan, stream_key) = match chips {
-        Some(rewritten) => {
+        Some((rewritten, edits)) => {
             let next_scan = if rewritten.added.consumed_backtick {
                 None
             } else {
                 scan.map(|sc| apply_chip_rewrite(sc, rewritten.added))
             };
-            (Cow::Owned(rewritten.text), rewritten.tips, next_scan, None)
+            let next_key = derived_chip_stream_key(stream_key, src.len(), &rewritten.text, &edits);
+            (Cow::Owned(rewritten.text), rewritten.tips, next_scan, next_key)
         }
         None => (Cow::Borrowed(src), Vec::new(), scan, stream_key),
     };
@@ -423,6 +465,13 @@ fn markdown_view_inner<S: TimelineHost>(
     };
     let hints = scan.map(row_height::TextScan::markdown_hints);
     let animate = crate::style::streaming_motion(s);
+    // Window only settled whole top-level timeline replies (`> 32` top-level blocks or table rows)
+    // outside Find highlights, native assistive trees (matching `timeline/mod.rs`), and eager mode.
+    let allow_windowed = text_part.is_some()
+        && !streaming
+        && hits.is_none()
+        && !(cfg!(not(target_arch = "wasm32")) && s.assistive())
+        && !crate::timeline::EAGER_ROWS.get();
     let heading_offset = std::cell::Cell::new(None);
     let media = std::cell::OnceCell::new();
 
@@ -494,7 +543,19 @@ fn markdown_view_inner<S: TimelineHost>(
                             .flatten(),
                     )
                     .with_code_source(if whole { make_code_source() } else { None });
-                crate::style::markdown_styled_wrap_scanned::<S>(
+                let whole_stream_key = if whole { stream_key } else { None };
+                let table_key = whole_stream_key.map(|k| {
+                    crate::table_fmt::TableCacheKey::new(
+                        k.source_id,
+                        crate::table_fmt::StreamRole::Full,
+                    )
+                });
+                let heading_level_offset = heading_offset.get().unwrap_or_else(|| {
+                    let offset = crate::style::reply_heading_offset(src, streaming);
+                    heading_offset.set(Some(offset));
+                    offset
+                });
+                crate::style::markdown_styled_wrap_split::<S>(
                     p,
                     body,
                     eff_fade,
@@ -516,12 +577,13 @@ fn markdown_view_inner<S: TimelineHost>(
                     links.clone(),
                     wrap,
                     if whole { hints } else { None },
-                    if whole { stream_key } else { None },
-                    heading_offset.get().unwrap_or_else(|| {
-                        let offset = crate::style::reply_heading_offset(src, streaming);
-                        heading_offset.set(Some(offset));
-                        offset
-                    }),
+                    whole_stream_key,
+                    crate::style::SplitMarkdownOpts {
+                        table_key,
+                        code_index_offset: 0,
+                        heading_level_offset,
+                        windowed: allow_windowed && whole,
+                    },
                 )
             },
             video_reply: &|render_seg| {

@@ -28,26 +28,47 @@ impl ViewportWindow {
     /// Pre-mounted buffer past each edge of the active band, strictly larger than [`Self::BAND_STEP`]
     /// so scrolling never exposes an unmounted spacer before the next frame's band shift.
     pub const OVERSCAN: f32 = 256.0;
+    /// Half-band quantization step for independent viewport/content top reads, keeping worst-case
+    /// combined skew (`<= TOP_STEP = BAND_STEP / 2`, 80 pt) well inside [`Self::OVERSCAN`] (256 pt).
+    const TOP_STEP: f32 = Self::BAND_STEP * 0.5;
+
+    /// Zero-sized function item so `rune::memo::window_layout_with` stores a static (non-allocating)
+    /// comparator instead of a heap-allocated `Rc` closure.
+    fn quantize_top(rect: [f32; 4]) -> i32 {
+        // Exact in f32; `±2^23 * 80 pt` covers `±671M pt` without `i32` overflow on subtraction.
+        const MAX_BUCKET: f32 = 8_388_608.0;
+        let y = rect[1];
+        if !y.is_finite() {
+            return 0;
+        }
+        (y / Self::TOP_STEP).round().clamp(-MAX_BUCKET, MAX_BUCKET) as i32
+    }
 
     /// Computes the mounted Y span `[start, end)` for scroll viewport `scroll_key` and its direct
     /// content column `content_key`, covering up to `max_vp_h` points of viewport height.
     pub fn read(scroll_key: &str, content_key: &str, max_vp_h: f32) -> Self {
-        let vp_top = rune::memo::window_layout_with(scroll_key, |r| r[1].round() as i32);
-        let band = match vp_top {
-            Some(top) => {
-                let top_f = top as f32;
-                rune::memo::window_layout_with(content_key, move |r| {
-                    let scroll_y = (top_f - r[1]).max(0.0);
-                    (scroll_y / Self::BAND_STEP).floor() as i32
-                })
-                .unwrap_or(0)
+        // Register both reads unconditionally so first open populates both keys in one settle pass
+        // instead of cascading `scroll_key` -> `content_key` across an extra pass.
+        let vp_top = rune::memo::window_layout_with(scroll_key, Self::quantize_top);
+        let content_top = rune::memo::window_layout_with(content_key, Self::quantize_top);
+        let band = match (vp_top, content_top) {
+            (Some(vp), Some(content)) => {
+                let scroll_y = (vp.saturating_sub(content).max(0) as f32) * Self::TOP_STEP;
+                (scroll_y / Self::BAND_STEP).floor() as i32
             }
-            None => 0,
+            _ => 0,
         };
         let band_start = (band.max(0) as f32) * Self::BAND_STEP;
         let start = (band_start - Self::OVERSCAN).max(0.0);
         let end = band_start + Self::BAND_STEP + max_vp_h.max(0.0) + Self::OVERSCAN;
         Self { start, end }
+    }
+
+    /// Calls [`Self::read`] and clamps with [`Self::clamped`] only when `total_h > max_vp_h`.
+    /// Returns `None` without registering layout reads when the list fits (or either bound is
+    /// `NaN`), so callers can mount every row with no gap spacers and skip scroll-offset opt-outs.
+    pub fn read_if_overflow(scroll_key: &str, content_key: &str, total_h: f32, max_vp_h: f32) -> Option<Self> {
+        (total_h > max_vp_h).then(|| Self::read(scroll_key, content_key, max_vp_h).clamped(total_h, max_vp_h))
     }
 
     /// Clamps a stale scrolled window back into range when a filter shrinks `total_h` before the
@@ -89,6 +110,8 @@ struct Stuck {
 pub struct List {
     look: Look,
     key: String,
+    role: Option<&'static str>,
+    label: Option<String>,
     rows: Vec<El>,
     /// Total logical child count (mounted rows + skipped rows) for gap and spacer indexing.
     logical_count: usize,
@@ -113,6 +136,8 @@ impl List {
         List {
             look,
             key: key.to_owned(),
+            role: None,
+            label: None,
             rows: Vec::new(),
             logical_count: 0,
             h: 2.0 * look.inset,
@@ -124,6 +149,20 @@ impl List {
             window: None,
             skipped: None,
         }
+    }
+
+    /// Sets an explicit ARIA role on the list container (for example `"listbox"` when rows carry
+    /// `role("option")`; menu lists keep their enclosing `role("menu")` without one).
+    pub fn role(mut self, role: &'static str) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// Sets an accessible name on the list container (for example when paired with
+    /// [`Self::role`]`("listbox")`, which does not inherit its combobox's or dialog's label).
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Enables viewport windowing for options added with [`Self::option_lazy`]: offscreen
@@ -312,7 +351,14 @@ impl List {
     /// The scroll keyed `key`, at most `max_h` tall.
     pub fn build(mut self, key: &str, max_h: f32) -> El {
         self.flush_skipped();
-        let list = col().key(self.key).w_full().padding(self.look.inset).pt(self.top).gap(self.look.row_gap).children(self.under).children(self.rows);
+        let mut list = col().key(self.key).w_full().padding(self.look.inset).pt(self.top).gap(self.look.row_gap);
+        if let Some(role) = self.role {
+            list = list.role(role);
+        }
+        if let Some(label) = self.label {
+            list = list.label(label);
+        }
+        let list = list.children(self.under).children(self.rows);
         // The list's 24 point linear mask at its bottom (`search-list.css`'s `--search-list-edge`);
         // under a stuck header its gradient fades the rows instead.
         let fade = if self.stuck.is_some() {

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash};
 
 use opencode_kit::model::{ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, col, el, row, text};
 
 use super::{Call, Ctx, Display, Fold, Phase, Trigger, codemode, key, plain};
@@ -238,8 +239,7 @@ pub(super) fn trigger_button_face(
         words = words.child(
             readable(
                 p,
-                text(a)
-                    .key(format!("arg-{k}"))
+                with_u64_key("arg-", k as u64, |arg_key| text(a).key(arg_key))
                     .dir(rune::Direction::Auto)
                     .font(UI.features("\"tnum\""))
                     .color(p.text)

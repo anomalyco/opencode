@@ -17,9 +17,15 @@ use rune::{El, RetainedRegion, Transition, col};
 #[derive(Default)]
 pub(crate) struct ComposerEditorRegion {
     pub(crate) region: RetainedRegion,
+    pub(crate) submit_region: RetainedRegion,
     pub(crate) last_chrome_stamp: Cell<Option<u64>>,
+    pub(crate) last_submit_flags: Cell<Option<(bool, bool)>>,
+    pub(crate) last_multiline_fade: Cell<bool>,
     pub(crate) draft_region: RetainedRegion,
+    pub(crate) draft_submit_region: RetainedRegion,
     pub(crate) last_draft_chrome_stamp: Cell<Option<u64>>,
+    pub(crate) last_draft_submit_flags: Cell<Option<(bool, bool)>>,
+    pub(crate) last_draft_multiline_fade: Cell<bool>,
     pub(crate) last_draft_title_hash: Cell<Option<u64>>,
     pub(crate) sidebar_draft_region: RetainedRegion,
 }
@@ -222,21 +228,16 @@ pub(crate) fn note_draft_title_rendered(s: &App, draft_id: &str) {
     }
 }
 
-/// Structural chrome stamp for `s.composer`: tracks only flags that affect outer dock/toolbar
-/// chrome (`empty`, `blank`, `composing`, `focused`, `has_pills`, `has_newline`) rather than
-/// every raw character edit, so `"composer-dock-{id}"` hits cache across plain typing while
-/// `"composer-body"`'s [`rune::RetainedRegion`] refreshes the editor.
+/// Outer structural chrome stamp for `s.composer`: tracks only flags that affect outer chrome
+/// (`composing`, `focused`, `has_pills`, `has_newline`). Submit readiness (`empty`, `blank`) is
+/// tracked separately so idle `submit-host` flips splice without rebuilding `"composer-body"`.
 pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let id = rune::Tracked::id(&s.composer);
     let e = rune::Tracked::untracked(&s.composer);
-    let empty = e.text.is_empty();
-    let blank = e.text.trim().is_empty();
-    let composing = e.is_composing();
-    let focused = e.focused;
-    let has_pills = e.pills().next().is_some();
-    let has_newline = e.text.contains('\n');
+    let (composing, focused) = (e.is_composing(), e.focused);
+    let (has_pills, has_newline) = (e.pills().next().is_some(), e.text.contains('\n'));
     let mut h = DefaultHasher::new();
-    (id, empty, blank, composing, focused, has_pills, has_newline).hash(&mut h);
+    (id, composing, focused, has_pills, has_newline).hash(&mut h);
     h.finish()
 }
 
@@ -371,6 +372,7 @@ fn composer_body_hash(
     pending_stamp: u64,
     active_dock: Option<ActiveDockStamp>,
     chrome_stamp: u64,
+    has_queue_rows: bool,
 ) -> u64 {
     let route = rune::Tracked::untracked(&s.route);
     let checkout_server = s.checkout.active_untracked().as_str();
@@ -381,6 +383,7 @@ fn composer_body_hash(
         Route::Automations => (4u8, checkout_server, "", false, None),
     };
     let busy = session_id.is_some_and(|id| s.busy(id));
+    let editing = session_id.is_some_and(|id| super::queue_editing_for_session(s, id));
     let has_queued = session_id
         .is_some_and(|id| s.inbox_for(id).is_some_and(|i| i.queued().next().is_some()));
     // Native desktop never uses the touch composer dock (`packages/app/src/composer/editor/editor.tsx:121-124`).
@@ -428,11 +431,14 @@ fn composer_body_hash(
             route_kind,
             route_server,
             checkout_server,
-            route_id,
+            (active_dock.is_some()
+                || crate::plugin_host::has_slot(s, opencode_plugin_spec::SlotName::ComposerToolbar))
+                .then_some(route_id),
             is_session_route,
             busy,
             has_queued,
-            session_id.is_some_and(|id| super::queue_editing_for_session(s, id)),
+            has_queue_rows,
+            editing,
             shell_mode,
             add_menu_open,
             held_height_bits,
@@ -446,6 +452,7 @@ fn composer_body_hash(
         ),
         (
             chrome_stamp,
+            super::composer_body_submit_flags(s, is_session_route, busy || editing || shell_mode || touch),
             composer_launch_token(s),
             composer_attachments_stamp(s, session_id),
             ghost_ver,
@@ -481,7 +488,7 @@ fn composer_body_hash(
 /// launch flights, attachments, model/agent selection, and composer controls invalidate the
 /// draft region while plain character edits hit cache.
 pub(in crate::shell::view) fn composer_draft_body_hash(s: &App, p: &Pal) -> u64 {
-    composer_body_hash(s, p, pending_requests_stamp(s), None, composer_chrome_stamp_hash(s))
+    composer_body_hash(s, p, pending_requests_stamp(s), None, composer_chrome_stamp_hash(s), false)
 }
 
 /// Precomputed untracked inputs for `composer-dock`, shared with the enclosing `session` page
@@ -525,7 +532,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let active_dock = active_dock_stamp(s, pending_stamp);
     let chrome_stamp = (!is_child && !missing)
         .then(|| composer_chrome_stamp_hash(s));
-    let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, active_dock, cs));
+    let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, active_dock, cs, queue_key.is_some()));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
     // `model_badge_stamp_for`, so skip the duplicate `selected_model_badge` lookup when present.
     let selected_badge = (!is_child && body_hash.is_none()).then(|| selected_model_badge(s));
@@ -611,9 +618,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         body_hash,
         chrome_stamp,
     } = stamp;
-    if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
-        slot.last_chrome_stamp.set(chrome_stamp);
-    }
+    super::record_session_chrome_stamp(s, chrome_stamp);
     let target = match rune::Tracked::untracked(&s.route) {
         Route::Session { id, .. } | Route::Draft(id) => id.as_str(),
         _ => "none",
@@ -709,7 +714,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         let build_body = |body_key: &str| {
             if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
                 rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
-                    let inner = composer_retained(s, p, &slot.region);
+                    let inner = composer_retained(s, p, &slot.region, &slot.submit_region);
                     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
                     col().transition(Transition::none()).w_full().center().child(inner)
                 })
@@ -730,10 +735,8 @@ pub(in crate::shell::view) fn composer_dock_with(
     dock.children(queue).children(above).children(plugin_before).child(body)
 }
 
-/// Retained palette guard paired with [`super::AttachQueueUntrackedGuard`] so the deferred
-/// prompt-pad build inside [`session_view::composer::composer_with_region`] also keeps
-/// attachment-queue reads untracked while the enclosing region is stamped by
-/// [`composer_attachments_stamp`].
+/// Retained palette guard paired with [`super::AttachQueueUntrackedGuard`] so deferred retained
+/// composer builds keep attachment-queue reads untracked under [`composer_attachments_stamp`].
 #[must_use]
 struct RetainedComposerPalette {
     _untracked_attach: super::AttachQueueUntrackedGuard,
@@ -743,9 +746,7 @@ struct RetainedComposerPalette {
 impl std::ops::Deref for RetainedComposerPalette {
     type Target = Pal;
     #[inline]
-    fn deref(&self) -> &Pal {
-        &self.pal
-    }
+    fn deref(&self) -> &Pal { &self.pal }
 }
 
 /// Timeline images dragged out of the page may only reattach on the composer.
@@ -757,26 +758,23 @@ pub(in crate::shell::view) fn composer(s: &App, p: &Pal) -> El {
     crate::dropzone::composer(session_view::composer::composer(s, p))
 }
 
-/// Like [`composer`], mounting only the inner prompt pad inside `region` so `.matched()`
-/// launch-flight wrappers, attachment chips, and toolbar controls stay outside the retained boundary.
-///
-/// Only called inside `region_with` blocks stamped by [`composer_attachments_stamp`], so
-/// `ComposerHost` attachment-queue reads stay untracked both synchronously and when the retained
-/// prompt pad expands.
-pub(in crate::shell::view) fn composer_retained(s: &App, p: &Pal, region: &RetainedRegion) -> El {
+/// Like [`composer`], mounting the inner prompt pad in `region` and the fixed-size submit button
+/// in `submit_region` so `.matched()` wrappers, chips, and toolbar stay outside retained regions.
+pub(in crate::shell::view) fn composer_retained(s: &App, p: &Pal, region: &RetainedRegion, submit_region: &RetainedRegion) -> El {
     let _untracked_attach = super::AttachQueueUntrackedGuard::enter();
+    let is_session = matches!(*rune::Tracked::untracked(&s.route), Route::Session { .. });
     crate::dropzone::composer(session_view::composer::composer_with_region(
         s,
         p,
         region,
+        Some(submit_region),
+        super::multiline_fade_cell(s, is_session),
         |s: &App, cx: &mut rune::Cx<App>| {
             let pal = crate::view::WindowPalette::sync_retained(s, cx);
             session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
-            RetainedComposerPalette {
-                _untracked_attach: super::AttachQueueUntrackedGuard::enter(),
-                pal,
-            }
+            RetainedComposerPalette { _untracked_attach: super::AttachQueueUntrackedGuard::enter(), pal }
         },
+        super::note_submit_rendered,
     ))
 }
 

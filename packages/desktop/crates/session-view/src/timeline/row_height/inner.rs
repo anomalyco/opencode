@@ -177,7 +177,7 @@ fn col_bucket(r: [f32; 4]) -> u32 {
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline(never)]
 pub(super) fn files_col_bucket(s: &dyn Host) -> Option<u32> {
-    rune::memo::layout_with("timeline-estimate-width", col_bucket)
+    rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
         .or_else(|| {
             s.timeline_frame()
@@ -205,9 +205,9 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
-    let held = rune::memo::layout_with("timeline-estimate-width", col_bucket);
+    let held = rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket);
     if held.is_some() {
-        let _ = rune::memo::layout_with("timeline", |_| ());
+        let _ = super::keep_layout_rect("timeline");
     }
     let bucket = held
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
@@ -252,6 +252,8 @@ pub(super) fn heights_version(
 ) -> u64 {
     let _paused = rune::tracked::Paused::new();
     let media = s.media_store();
+    let stable_len = specs.stable_rows.min(specs.len());
+    let has_stable = specs.stable_rows > 0;
     let mut h = DefaultHasher::new();
     (
         (s.transcript_source_id(), session, specs.heights_generation),
@@ -278,8 +280,9 @@ pub(super) fn heights_version(
         ),
         (
             s.expanded().session_stamp(session),
-            s.working_state().settling_activity(session).is_some(),
-            s.line_hold().session_stamp(session),
+            stable_len,
+            if has_stable { s.working_state().settling_row_keys_stamp(session) } else { 0 },
+            if has_stable { s.line_hold().paced_keys_stamp(session) } else { 0 },
             s.code_wrap_session_stamp(session),
         ),
         s.transcript_media().then(|| s.reply_media_version(session)),
@@ -469,7 +472,7 @@ pub(super) fn shape(
                 rune::text::font_epoch(),
                 &t.session,
                 &r.key,
-                *start,
+                slice.first().map(|m| if m.id().is_empty() { Err(*start) } else { Ok(m.id()) }),
                 pt.to_bits(),
             ),
             (
@@ -533,8 +536,7 @@ pub(super) fn shape(
         false,
     );
     let mut h = DefaultHasher::new();
-    let hidden_diagram = scan
-        .has(FLAG_FENCE)
+    let hidden_diagram = (scan.has(FLAG_FENCE) && s.diagrams().is_open())
         .then(|| body.with_str(|b| s.diagrams().hidden_in(b)))
         .flatten();
     let mermaid_gen = scan

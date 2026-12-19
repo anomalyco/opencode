@@ -29,13 +29,13 @@ const SHRINK_MIN_CAP: usize = 16;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_WAIT: Duration = Duration::from_secs(300);
 
-type AuthKey = Option<(u64, u64, usize)>;
+pub(super) type AuthKey = Option<(u64, u64, usize)>;
 type LocKey = (String, AuthKey, String);
 type Entry = (Instant, u64);
 
 static AUTH_SEED: OnceLock<[RandomState; 2]> = OnceLock::new();
 
-fn auth_key(auth: Option<&str>) -> AuthKey {
+pub(super) fn auth_key(auth: Option<&str>) -> AuthKey {
     let raw = auth?.as_bytes();
     let [s0, s1] = AUTH_SEED.get_or_init(|| [RandomState::new(), RandomState::new()]);
     Some((s0.hash_one(raw), s1.hash_one(raw), raw.len()))
@@ -152,7 +152,7 @@ fn lock() -> MutexGuard<'static, State> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-fn shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
+pub(super) fn shrink<K: Eq + Hash, V>(map: &mut FxHashMap<K, V>) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
@@ -688,10 +688,7 @@ fn norm_dir(dir: &str) -> String {
     while out.ends_with('/') && !is_root(&out) {
         out.pop();
     }
-    if is_win(&out) {
-        out.make_ascii_lowercase();
-    }
-    out
+    if is_win(&out) { fold_win(out) } else { out }
 }
 
 fn norm_rel(rel: &str, fold: bool) -> String {
@@ -705,10 +702,7 @@ fn norm_rel(rel: &str, fold: bool) -> String {
     while out.ends_with('/') && !is_root(&out) {
         out.pop();
     }
-    if fold || is_win(&out) {
-        out.make_ascii_lowercase();
-    }
-    out
+    if fold || is_win(&out) { fold_win(out) } else { out }
 }
 
 fn is_root(s: &str) -> bool {
@@ -760,13 +754,26 @@ fn strip_prefix<'a>(target: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-fn is_prefix(prefix: &str, target: &str) -> bool {
+pub(super) fn is_prefix(prefix: &str, target: &str) -> bool {
     strip_prefix(target, prefix).is_some()
 }
 
+fn fold_win(mut s: String) -> String {
+    if s.is_ascii() {
+        s.make_ascii_lowercase();
+        s
+    } else {
+        s.to_lowercase()
+    }
+}
+
 fn fold_for<'a>(path: &'a str, reference: &str) -> Cow<'a, str> {
-    if is_win(reference) && path.bytes().any(|b| b.is_ascii_uppercase()) {
-        Cow::Owned(path.to_ascii_lowercase())
+    if is_win(reference) && path.bytes().any(|b| !b.is_ascii() || b.is_ascii_uppercase()) {
+        Cow::Owned(if path.is_ascii() {
+            path.to_ascii_lowercase()
+        } else {
+            path.to_lowercase()
+        })
     } else {
         Cow::Borrowed(path)
     }

@@ -137,22 +137,61 @@ pub fn side_region<H: PanelsHost + 'static>(
             });
         if side_mounted(host) {
             let measured = if !prep.col_open {
+                side.col_drag_win_h.set(None);
                 side.col_drag_h.get()
             } else if prep.resizing_bottom {
+                side.col_drag_win_h.set(None);
                 None
-            } else if bottom_reserve > 0.5
-                && cx.layout_with("side-bottom-spacer", |r| r[3] <= 0.5) == Some(true)
-            {
-                side.col_base_h
-                    .get()
-                    .map(|base| (base - bottom_reserve).max(0.0))
-                    .or_else(|| side.col_drag_h.get())
-                    .or_else(|| {
-                        cx.layout_with("side-column", |r| r[3])
-                            .map(|m| (m - bottom_reserve).max(0.0))
-                    })
             } else {
-                cx.layout_with("side-column", |r| r[3])
+                let avail_h = cx.window_height() - prep.top - prep.col_bottom;
+                let held = (prep.resizing_w
+                    && avail_h.is_finite()
+                    && side
+                        .col_drag_win_h
+                        .get()
+                        .is_some_and(|prev| (avail_h - prev).abs() <= 0.01))
+                .then(|| {
+                    side.col_drag_h
+                        .get()
+                        .filter(|&h| {
+                            h.is_finite()
+                                && h > 0.0
+                                && side
+                                    .col_base_h
+                                    .get()
+                                    .is_none_or(|base| (base - h - bottom_reserve).abs() <= 0.01)
+                        })
+                        .or_else(|| {
+                            side.col_base_h
+                                .get()
+                                .map(|base| (base - bottom_reserve).max(0.0))
+                                .filter(|&h| h.is_finite() && h > 0.0)
+                        })
+                })
+                .flatten();
+                if held.is_some() {
+                    held
+                } else {
+                    let fresh = if bottom_reserve > 0.5
+                        && cx.layout_with("side-bottom-spacer", |r| r[3] <= 0.5) == Some(true)
+                    {
+                        side.col_base_h
+                            .get()
+                            .map(|base| (base - bottom_reserve).max(0.0))
+                            .or_else(|| side.col_drag_h.get())
+                            .or_else(|| {
+                                cx.layout_with("side-column", |r| r[3])
+                                    .map(|m| (m - bottom_reserve).max(0.0))
+                            })
+                    } else {
+                        cx.layout_with("side-column", |r| r[3])
+                    };
+                    side.col_drag_win_h.set(
+                        (avail_h.is_finite() && fresh.is_some_and(|h| h.is_finite() && h > 0.0))
+                            .then_some(avail_h),
+                    );
+                    fresh
+                }
             };
             let open = prepare_open_side_body(
                 host,
@@ -273,15 +312,7 @@ fn region_body<H: PanelsHost + 'static>(
         ));
     }
     let handle = (panes.len() > 1).then(|| split_handle::<H>(col_h, prep.split_h, prep.anchor_h));
-    assemble_region_body(
-        host,
-        p,
-        body,
-        prep.split_h,
-        prep.live_split,
-        pane_els,
-        handle,
-    )
+    assemble_region_body(host, p, body, &prep, pane_els, handle)
 }
 
 pub(crate) fn visible_side_panes(

@@ -296,7 +296,7 @@ fn clear_peeked_worker_msgs(cell_id: u64) {
 /// Shared eligibility predicate for deferring browser-RPC route reconciliation while
 /// `PendingRouteSideEffects::{Armed, ArmedImmediate}` is armed. Rejects starting or running
 /// sessions, browser/preserved tabs, server-reported `BrowserGrant::Held` grants,
-/// `Idle` / `Blocked::{Replaced, RemoteUnproxied}` attachments, and pinned or wire-tab-owning
+/// `Idle` / `Suspended` / `Blocked::{Replaced, RemoteUnproxied}` attachments, and pinned or wire-tab-owning
 /// attachments so held grants and `AttachEvent::Take` takeovers never defer.
 pub(in super::super) fn route_defer_eligible(
     app: &dyn BrowserRpcHost,
@@ -323,6 +323,7 @@ pub(in super::super) fn route_defer_eligible(
         return !matches!(
             att.attach.state,
             AttachState::Idle
+                | AttachState::Suspended { .. }
                 | AttachState::Blocked {
                     reason: BlockReason::Replaced | BlockReason::RemoteUnproxied,
                 }

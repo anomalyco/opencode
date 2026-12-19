@@ -1,7 +1,7 @@
 //! The find bar over a file or a diff, built on [`opencode_ui::find_bar`].
 
 use opencode_ui::find_bar::{chrome, close_button_shell, input_base, step_button_shell};
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::palette::Pal;
 use rune::{El, Key, TextEdit, Tx, col};
 
@@ -45,6 +45,10 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
         .on_input_key(move |s: &mut S, ev, tx| {
             if edit(s, &t_key).is_composing() {
                 return false;
+            }
+            if is_bare_escape(ev, tx) {
+                close(s, &t_key, tx);
+                return true;
             }
             if Bind::FindNext.matches_tx(ev, tx) {
                 step(s, &t_key, true, tx);
@@ -94,9 +98,15 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
 }
 
 /// `content` with the find bar over its top right.
+///
+/// Keeps `find-host` mounted whether `bar` is open or closed so toggling Find never changes
+/// `content`'s ancestor path, `NodeId`, or `ScrollState`.
 pub fn over(content: El, bar: Option<El>) -> El {
-    match bar {
-        Some(bar) => col().key("find-host").w_full().grow(1.0).min_h(0.0).child(content).child(bar),
-        None => content,
-    }
+    col()
+        .key("find-host")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(content)
+        .children(bar)
 }

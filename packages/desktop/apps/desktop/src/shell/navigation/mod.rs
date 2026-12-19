@@ -42,6 +42,8 @@ struct NavInputStamp {
     requests: CellVer,
     pending: CellVer,
     inboxes: CellVer,
+    /// A new session's start and prompts sent (`App::run_expected`).
+    run_expected: (CellVer, CellVer),
     sidebar_inbox: CellVer,
     sidebar_inbox_branches: CellVer,
     recent_page: CellVer,
@@ -99,6 +101,8 @@ pub(crate) struct ReplyPruneStamp {
     requests: CellVer,
     pending: CellVer,
     inboxes: CellVer,
+    /// A new session's start and prompts sent (`App::run_expected`).
+    run_expected: (CellVer, CellVer),
     sidebar_inbox: CellVer,
     recent_page: CellVer,
     tabs: CellVer,
@@ -298,7 +302,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::SectionHeading::Status(_)
             | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
-            | model::SectionHeading::Archived => 0,
+            | model::SectionHeading::Hidden => 0,
         });
     }
     for row in &sec.rows {
@@ -435,6 +439,7 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
+        list::group_drag::register(builder);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
@@ -457,7 +462,7 @@ impl Feature<App> for NewNavigationFeature {
                     changed = true;
                 }
             }
-            changed |= pin_drag::poll(s);
+            changed |= pin_drag::poll(s) | list::group_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }
@@ -483,6 +488,11 @@ fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> CellVer {
     slot_ver(s, k)
 }
 
+fn working_jobs_stamp(s: &App) -> CellVer {
+    let _ = s.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+    (s.kernel.slots.cell_id(&crate::subagents::WORKING_JOBS), crate::view::sidebar::list_stamp::working_jobs_sidebar_digest(s))
+}
+
 pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
     ReplyPruneStamp {
         source: untracked_ver(&s.source),
@@ -493,6 +503,7 @@ pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
         requests: untracked_ver(&s.requests),
         pending: untracked_ver(&s.pending),
         inboxes: untracked_ver(&s.inboxes),
+        run_expected: (untracked_ver(&s.queue.starts), untracked_ver(&s.unsent)),
         sidebar_inbox: untracked_ver(s.sidebar_inbox.state_tracked()),
         recent_page: untracked_ver(&s.recent_page),
         tabs: untracked_ver(&s.tabs),
@@ -546,9 +557,11 @@ fn can_fast_path_selection(
     if prev_route == next_route {
         return true;
     }
-    if !rune::Tracked::untracked(&s.requests).is_empty() {
-        return false;
-    }
+    let requests = rune::Tracked::untracked(&s.requests);
+    let touches_request = |id: &str| {
+        let root = s.root_of(id);
+        requests.iter().any(|(sid, _)| sid.as_str() == id || sid.as_str() == root || s.root_of(sid) == root)
+    };
     let here = crate::servers::runtime::active(s);
     let closed = rune::Tracked::untracked(&s.project_state.closed);
     let is_closed = |pid: &str| !pid.is_empty() && closed.iter().any(|c| c == pid);
@@ -564,7 +577,7 @@ fn can_fast_path_selection(
         let Some(info) = s.session_untracked(old_id) else {
             return false;
         };
-        if info.unread() {
+        if info.unread() || (!requests.is_empty() && touches_request(old_id)) {
             return false;
         }
         if !closed.is_empty() {
@@ -590,7 +603,7 @@ fn can_fast_path_selection(
         let Some(info) = s.session_untracked(new_id) else {
             return false;
         };
-        if info.unread() {
+        if info.unread() || (!requests.is_empty() && touches_request(new_id)) {
             return false;
         }
         let Some(new_nav) = find_session(new_id, &mut key_buf) else {
@@ -622,12 +635,13 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
             sessions: crate::view::sidebar::list_stamp::stamp(s),
-            projects: tracked(&s.projects),
+            projects: { let _ = &*s.projects; crate::session_cost::projects_structural_version(s) },
             running: tracked(&s.running),
-            working_jobs: slot(s, &crate::subagents::WORKING_JOBS),
+            working_jobs: working_jobs_stamp(s),
             requests: tracked(&s.requests),
             pending: tracked(&s.pending),
             inboxes: tracked(&s.inboxes),
+            run_expected: (tracked(&s.queue.starts), tracked(&s.unsent)),
             sidebar_inbox: tracked(s.sidebar_inbox.state_tracked()),
             sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
             recent_page: untracked_ver(&s.recent_page),

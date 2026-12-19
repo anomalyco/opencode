@@ -4,7 +4,7 @@
 //! to JSON text and reuse `decode_str` so visitors monomorphize once over `StrRead` instead of a
 //! second time over `&Value`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use opencode_kit::json::lenient::{
     strict_drain_seq,
 };
 use opencode_kit::model::{Model, ModelGroupName, ModelInputs, ModelPromotion, ModelRef, ModelSpeed};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
@@ -559,9 +560,9 @@ struct ListedAux { released: Option<f64>, family: Option<Arc<str>>, speed_base_i
 /// discovers default-collapsed models matching the query by name or ID.
 fn compute_hidden(models: &[Model], aux: &[ListedAux], now_ms: i64) -> Vec<bool> {
     const SIX_MONTHS: f64 = 6.0 * 30.436875 * 24.0 * 3600.0 * 1000.0;
-    let present: HashSet<(&str, &str)> = models.iter().map(|m| (m.provider(), m.id())).collect();
-    let mut shown: HashSet<&str> = HashSet::new();
-    let mut newest: HashMap<(&str, &str, bool, &str), (i64, &str)> = HashMap::new();
+    let present: FxHashSet<(&str, &str)> = models.iter().map(|m| (m.provider(), m.id())).collect();
+    let mut shown: FxHashSet<&str> = FxHashSet::default();
+    let mut newest: FxHashMap<(&str, &str, bool, &str), (i64, &str)> = FxHashMap::default();
     for (m, meta) in models.iter().zip(aux.iter()) {
         let (provider, id) = (m.provider(), m.id());
         if meta.speed_base_id.as_ref().is_some_and(|(base, _)| base != id && present.contains(&(provider, base.as_str()))) {
@@ -604,11 +605,17 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
         let mut models = Vec::with_capacity(cap);
         let mut listed_aux = Vec::with_capacity(if fixture { 0 } else { cap });
         let (mut meta_updates, mut variant_pool) = (Vec::new(), Vec::new());
-        let (mut speeds, mut promotions, mut families) = (HashMap::new(), HashMap::new(), HashMap::new());
-        let mut family_pool: HashSet<Arc<str>> = HashSet::new();
-        let mut groups: HashMap<String, ModelGroupName> = match self.mode {
-            ModelParseMode::Live { names, .. } => HashMap::with_capacity(names.len().max(8)),
-            ModelParseMode::Fixture => HashMap::new(),
+        let (mut speeds, mut promotions, mut families) = (
+            FxHashMap::default(),
+            FxHashMap::default(),
+            FxHashMap::default(),
+        );
+        let mut family_pool: FxHashSet<Arc<str>> = FxHashSet::default();
+        let mut groups: FxHashMap<String, ModelGroupName> = match self.mode {
+            ModelParseMode::Live { names, .. } => {
+                FxHashMap::with_capacity_and_hasher(names.len().max(8), Default::default())
+            }
+            ModelParseMode::Fixture => FxHashMap::default(),
         };
 
         while let Some(entry) = seq.next_element_seed(WireModelSeed(fixture))? {

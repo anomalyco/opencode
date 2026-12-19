@@ -1,26 +1,23 @@
 //! `Server.RequestAsync` dispatch: routes a request to the target server and settles the
 //! promise with the normalized response.
 
+use opencode_kit::client::Server;
 use opencode_kit::model::ModelRef;
 use opencode_plugin_runtime::bindings::EncodeData as _;
+use opencode_plugin_runtime::js::{Completer, Data, JsError, JsResult, encode_uri, json_to_data, map};
 use opencode_plugin_spec as spec;
 
-use std::sync::Arc;
-
-use super::super::{Completer, Data, JsError, JsResult, json_to_data, map};
 use super::ServerReqParams;
-use crate::App;
-use crate::pickers::PickerHost;
-use crate::plugin_host::cx;
-use crate::plugin_host::runtime::event_wakes::GoalSettlementQueue;
+use super::super::fs_net_adapter::{fs_net_env, with_host_opt};
+use super::super::fs_net_host::{GoalSettlementSink, PluginFsNetHost, SwitchFailHook};
 
-type GoalProbe = (String, String, u64, Arc<GoalSettlementQueue>);
+type GoalProbe = (String, String, u64, GoalSettlementSink);
 
 struct GoalResumeChoice {
     session: String,
     agent: Option<String>,
     model: Option<ModelRef>,
-    on_switch_fail: Option<Box<dyn FnOnce() + Send>>,
+    on_switch_fail: Option<SwitchFailHook>,
 }
 
 enum DispatchPlan {
@@ -46,15 +43,14 @@ pub(super) fn dispatch_server_response(
         path
     };
     let mut done = Some(done);
-    cx::with_app(|app| {
+    with_host_opt(|host| {
         let Some(done) = done.take() else { return };
         if let Some(target) = explicit_server {
-            let key = super::super::session::resolve_server_key(&target);
             let stripped = path.strip_prefix("local:").map(str::to_owned);
             let clean = stripped.unwrap_or(path);
-            match super::super::session::live_server(app, &key) {
+            match host.live_server_for_target(&target) {
                 Some(srv) => {
-                    crate::plugin_host::tasks::run_async(async move {
+                    opencode_plugin_runtime::tasks::run_async(async move {
                         finish_server_request(
                             &srv, &method, &clean, body, &params, done, None, None,
                         )
@@ -66,16 +62,17 @@ pub(super) fn dispatch_server_response(
             return;
         }
         let local = path.starts_with("local:");
-        if !app.live() && (!local || crate::servers::runtime::own_server().is_none()) {
+        let own_server = fs_net_env().own_server;
+        if !host.live() && (!local || own_server().is_none()) {
             let error = if local { "This app has no local server" } else { "This window has no server" };
             done.complete(server_err(error.into()));
             return;
         }
-        let own = crate::servers::runtime::own_server();
+        let own = own_server();
         let stripped = path.strip_prefix("local:").map(str::to_owned);
         match (stripped, own) {
             (Some(local), Some(own)) => {
-                crate::plugin_host::tasks::run_async(async move {
+                opencode_plugin_runtime::tasks::run_async(async move {
                     finish_server_request(
                         &own, &method, &local, body, &params, done, None, None,
                     )
@@ -85,7 +82,7 @@ pub(super) fn dispatch_server_response(
             (local, _) => {
                 let is_local = local.is_some();
                 let path = local.unwrap_or(path);
-                let Some(srv) = app.live_server_cloned() else {
+                let Some(srv) = host.live_server_cloned() else {
                     let error = if is_local {
                         "This app has no local server"
                     } else {
@@ -95,7 +92,7 @@ pub(super) fn dispatch_server_response(
                     return;
                 };
                 if let Some((session, server_id)) =
-                    goal_resume_target(app, is_builtin_goal, &method, &path, body.as_ref())
+                    goal_resume_target(host, is_builtin_goal, &method, &path, body.as_ref())
                 {
                     // Re-read and track the commit synchronously on the UI thread right before
                     // spawning the switch requests so a selection change or SSE update before
@@ -106,7 +103,7 @@ pub(super) fn dispatch_server_response(
                     // `note_switched` at dispatch time alongside it (matching `App::note_pick`) so
                     // an in-flight A -> B -> A pick is kept, leaving `last_switched` alone on
                     // failure and cancelling only the tracked commit.
-                    app.later(Box::new(move |s: &mut App, _| {
+                    host.defer(Box::new(move |s: &mut dyn PluginFsNetHost| {
                         let choice = match prepare_goal_resume(s, &session, &server_id) {
                             DispatchPlan::ProceedNoSwitch => None,
                             DispatchPlan::SwitchAndProceed(choice) => Some(choice),
@@ -115,7 +112,7 @@ pub(super) fn dispatch_server_response(
                                 return;
                             }
                         };
-                        crate::plugin_host::tasks::run_async(async move {
+                        opencode_plugin_runtime::tasks::run_async(async move {
                             finish_server_request(
                                 &srv, &method, &path, body, &params, done, None, choice,
                             )
@@ -136,13 +133,13 @@ pub(super) fn dispatch_server_response(
                         .as_str()
                         .filter(|s| !s.is_empty())?
                         .to_owned();
-                    let srv_id = super::super::session::server_id(crate::servers::runtime::active(app));
-                    let epoch = crate::plugin_host::dormant::goal_epoch(app);
-                    let queue = crate::plugin_host::runtime::event_wakes::goal_settlement_queue(app);
+                    let srv_id = host.active_server_id();
+                    let epoch = host.goal_epoch();
+                    let queue = host.goal_settlement_sink();
                     Some((srv_id, sid, epoch, queue))
                 })
                 .flatten();
-                crate::plugin_host::tasks::run_async(async move {
+                opencode_plugin_runtime::tasks::run_async(async move {
                     finish_server_request(
                         &srv, &method, &path, body, &params, done, goal_probe, None,
                     )
@@ -156,7 +153,7 @@ pub(super) fn dispatch_server_response(
 }
 
 fn goal_resume_target(
-    app: &App,
+    host: &dyn PluginFsNetHost,
     is_builtin_goal: bool,
     method: &str,
     path: &str,
@@ -169,45 +166,31 @@ fn goal_resume_target(
     if body["name"].as_str() != Some("goal") || body["text"].as_str() != Some("resume") {
         return None;
     }
-    let sid = app.active_session_id().filter(|s| !s.is_empty())?;
-    let expected = format!("/api/session/{}/command", super::super::session::encode_uri(sid));
+    let sid = host.active_session_id().filter(|s| !s.is_empty())?;
+    let expected = format!("/api/session/{}/command", encode_uri(sid));
     if path.split('?').next() != Some(expected.as_str()) {
         return None;
     }
-    let (agent, model) = PickerHost::picked_choice(app);
+    let (agent, model) = host.picked_choice();
     if agent.is_none() && model.is_none() {
         return None;
     }
-    let srv_id = super::super::session::server_id(crate::servers::runtime::active(app));
+    let srv_id = host.active_server_id();
     Some((sid.to_owned(), srv_id))
 }
 
-fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> DispatchPlan {
-    if !app.live() {
+fn prepare_goal_resume(host: &mut dyn PluginFsNetHost, sid: &str, srv_id: &str) -> DispatchPlan {
+    if !host.live() {
         return DispatchPlan::Abort("This window has no server");
     }
-    if app.active_session_id() != Some(sid)
-        || super::super::session::server_id(crate::servers::runtime::active(app)) != srv_id
-    {
+    if host.active_session_id() != Some(sid) || host.active_server_id() != srv_id {
         return DispatchPlan::Abort("Active session or server changed before goal resume");
     }
-    let (agent, model) = PickerHost::picked_choice(app);
+    let (agent, model) = host.picked_choice();
     if agent.is_none() && model.is_none() {
         return DispatchPlan::ProceedNoSwitch;
     }
-    let edit = app.track_pick_commit(sid, agent.as_deref(), model.as_ref());
-    if let Some(m) = model.clone() {
-        app.composer_ext.pickers.note_switched(sid, m);
-    }
-    let on_switch_fail = edit.map(|edit| -> Box<dyn FnOnce() + Send> {
-        let deliver = app.deliverer();
-        let scope = sid.to_owned();
-        Box::new(move || {
-            deliver(Box::new(move |s: &mut App, _| {
-                s.composer_ext.pickers.selections.cancel_commit(&scope, &edit);
-            }));
-        })
-    });
+    let on_switch_fail = host.commit_goal_resume_pick(sid, agent.as_deref(), model.as_ref());
     DispatchPlan::SwitchAndProceed(GoalResumeChoice {
         session: sid.to_owned(),
         agent,
@@ -217,7 +200,7 @@ fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> DispatchPlan {
 }
 
 async fn apply_goal_resume_choice(
-    srv: &opencode_kit::client::Server,
+    srv: &Server,
     session: &str,
     agent: Option<&str>,
     model: Option<&ModelRef>,
@@ -272,7 +255,7 @@ fn goal_response_is_empty(json: Option<&serde_json::Value>) -> Option<bool> {
 
 #[allow(clippy::too_many_arguments)]
 async fn finish_server_request(
-    srv: &opencode_kit::client::Server,
+    srv: &Server,
     method: &str,
     path: &str,
     body: Option<serde_json::Value>,

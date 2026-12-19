@@ -59,7 +59,10 @@ impl App {
         if crate::keys::field_overlay_key(self, ev, tx) {
             return true;
         }
-        if !self.composer.is_composing() && crate::key_sequence::field_key(self, ev, tx) {
+        // A pending sequence owns its continuation. A fresh Return belongs to touch
+        // or the highlighted suggestion before it can start a new sequence.
+        let fresh_return = ev.key == Key::Enter && !crate::key_sequence::is_pending(self);
+        if !fresh_return && !self.composer.is_composing() && crate::key_sequence::field_key(self, ev, tx) {
             return true;
         }
         // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
@@ -75,6 +78,7 @@ impl App {
             return true;
         }
         if self.suggest_key(ev, tx)
+            || (fresh_return && !self.composer.is_composing() && crate::key_sequence::field_key(self, ev, tx))
             || crate::escape::secret(self, ev, tx)
             // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
             || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))

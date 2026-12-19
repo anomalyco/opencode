@@ -76,6 +76,15 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn projects(&self) -> &[Project];
     /// Mutable server projects on the currently checked-out server.
     fn projects_mut(&mut self) -> &mut Vec<Project>;
+    /// Updates `projects[idx].active` in place (skipping when unchanged). Hosts may override to
+    /// record an active-only bump so structural project stamps stay invariant.
+    fn set_project_active(&mut self, idx: usize, now: i64) {
+        if self.projects().get(idx).is_some_and(|p| p.active != now)
+            && let Some(p) = self.projects_mut().get_mut(idx)
+        {
+            p.active = now;
+        }
+    }
     /// Looks up project `id` on the currently checked-out server.
     fn project(&self, id: &str) -> Option<&Project> {
         self.projects().iter().find(|p| p.id == id)

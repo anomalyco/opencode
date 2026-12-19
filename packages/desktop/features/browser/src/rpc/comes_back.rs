@@ -206,29 +206,91 @@ pub(super) fn came_on_screen(st: &mut BrowserRpcState, routed_now: Option<&Key>)
 }
 
 /// The person sends a prompt to `session_id` from this window, or opens its browser here: the
-/// session's browser is this window's, so one another window took comes back (`model.ts`
-/// `ready`, `open`). Never called for focus, a press, a key or an agent's action.
+/// session's browser is this window's, so one another window took comes back and a suspended
+/// attachment resumes (`model.ts` `ready`, `open`). Never called for focus, a press, a key or
+/// an agent's action.
 pub fn person_came(app: &mut dyn BrowserRpcHost, session_id: &str) {
     if !app.is_live() || !app.browser_rpc_enabled() {
         return;
     }
     let now = Instant::now();
     let active = app.active_server().clone();
-    let st = app.rpc_mut();
     let target = (active, session_id.to_owned());
-    let found = if st.sessions.contains_key(&target) {
-        Some(target)
-    } else {
-        st.sessions.keys().find(|(_, sid)| sid == session_id).cloned()
+    let key = {
+        let st = app.rpc_untracked();
+        let found = if st.sessions.contains_key(&target) {
+            Some(target)
+        } else {
+            st.sessions.keys().find(|(_, sid)| sid == session_id).cloned()
+        };
+        found.filter(|k| {
+            st.sessions.get(k).is_some_and(|att| {
+                !matches!(att.attach.state, AttachState::Suspended { .. }) || is_sse_ready(app, st, &k.0)
+            })
+        })
     };
-    let Some(key) = found else { return };
-    let Some(att) = st.sessions.get_mut(&key) else { return };
-    let effects = att.attach.step(AttachEvent::Take, now);
+    let Some(key) = key else { return };
+    let effects = {
+        let st = app.rpc_mut();
+        let Some(att) = st.sessions.get_mut(&key) else { return };
+        att.attach.step(AttachEvent::Take, now)
+    };
     if !effects.is_empty() {
-        let batch = vec![(key.clone(), effects)];
+        let batch = vec![(key, effects)];
         apply_batch_effects(app, batch, None);
     } else {
-        st.sync_ui_tracked();
+        app.rpc_untracked().sync_ui_tracked();
+    }
+}
+
+/// Wakes a `Suspended` attachment on an explicit user or agent edge without stealing
+/// `Blocked::Replaced` from another window (`model.ts` `session.wake`, `takes: false`).
+pub(super) fn wake_suspended(app: &mut dyn BrowserRpcHost, server_key: &ServerKey, session_id: &str) {
+    if !app.is_live() || !app.browser_rpc_enabled() {
+        return;
+    }
+    let should_wake = {
+        let st = app.rpc_untracked();
+        st.sessions
+            .iter()
+            .find(|((k, sid), _)| k == server_key && sid.as_str() == session_id)
+            .is_some_and(|(_, att)| matches!(att.attach.state, AttachState::Suspended { .. }))
+            && is_sse_ready(app, st, server_key)
+    };
+    if !should_wake {
+        return;
+    }
+    let key = (server_key.clone(), session_id.to_owned());
+    let now = Instant::now();
+    let effects = {
+        let st = app.rpc_mut();
+        let Some(att) = st.sessions.get_mut(&key) else { return };
+        att.attach.step(AttachEvent::Wake, now)
+    };
+    if !effects.is_empty() {
+        apply_batch_effects(app, vec![(key, effects)], None);
+    }
+}
+
+/// Wakes the owning root session's `Suspended` attachment when the person selects, focuses, or
+/// reloads browser tab `host_id`, without stealing `Blocked::Replaced` from another window.
+pub fn wake_tab_suspended(app: &mut dyn BrowserRpcHost, host_id: u64) {
+    if !app.is_live() || !app.browser_rpc_enabled() {
+        return;
+    }
+    let target = {
+        let st = app.rpc_untracked();
+        if !st.sessions.values().any(|att| matches!(att.attach.state, AttachState::Suspended { .. })) {
+            return;
+        }
+        app.browser_untracked()
+            .session_tabs
+            .iter()
+            .find(|(_, ids)| ids.contains(&host_id))
+            .map(|((srv, owner), _)| (srv.clone(), session_root_on(app, srv, owner)))
+    };
+    if let Some((srv, root_sid)) = target {
+        wake_suspended(app, &srv, &root_sid);
     }
 }
 

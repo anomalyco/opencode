@@ -294,6 +294,7 @@ fn custom_input_face(p: &Pal, edit: &TextEdit, spellcheck: bool, font: TextStyle
         .key("q-input")
         .spellcheck(spellcheck)
         .label(label)
+        .landmark_entry()
         .dir(rune::Direction::Auto)
         .dir_by_paragraph()
         .wrap_anywhere()
@@ -440,9 +441,12 @@ fn compact_progress_row(p: &Pal, tab: usize, total: usize, show_counter: bool, p
 }
 
 #[inline(never)]
-fn dash_segment_face(p: &Pal, i: usize, color: Color, live: bool) -> El {
-    let seg = el().key(format!("q-seg-{i}")).role("button").label(opencode_i18n::t!("ui.tool.questions.numbered", number = i + 1))
+fn dash_segment_face(p: &Pal, i: usize, color: Color, live: bool, active: bool) -> El {
+    let mut seg = el().key(format!("q-seg-{i}")).role("button").label(opencode_i18n::t!("ui.tool.questions.numbered", number = i + 1))
         .size(20.0, 20.0).radius(4.0).focus_inset(p).center().child(el().key("bar").size(14.0, 2.0).fill(color));
+    if active {
+        seg = seg.current(rune::Current::Step);
+    }
     if live { seg.hover(p.hover) } else { seg.disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) }
 }
 
@@ -455,8 +459,9 @@ pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::R
         return compact_progress_row(p, tab, total, show_counter, prev, next);
     }
     row().key("q-progress").gap(2.0).center_y().children((0..total).map(|i| {
-        let color = if i == tab { p.icon_muted } else if answered(s, f, i) { p.bg_accent } else { p.q.layer4 };
-        let seg = dash_segment_face(p, i, color, live);
+        let active = i == tab;
+        let color = if active { p.icon_muted } else if answered(s, f, i) { p.bg_accent } else { p.q.layer4 };
+        let seg = dash_segment_face(p, i, color, live, active);
         if live {
             let bound = std::rc::Rc::clone(bound);
             seg.on_press(move |s: &mut S, tx: &mut Tx| if let Some(f) = asking_for(s, &bound) { jump(s, &f, i, tx) })

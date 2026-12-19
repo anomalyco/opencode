@@ -324,6 +324,7 @@ fn permission_card_frame(
         .description(said)
         .focusable(true)
         .tab_index(-1)
+        .landmark_entry()
         .w_full()
         .padding(12.0)
         .gap(10.0)
@@ -338,14 +339,18 @@ fn permission_card_frame(
 
 /// The approval covers future runs of the named automation rather than a single invocation.
 pub fn automation_question(action: &str) -> String {
+    let action = action.trim();
     match action {
+        "" => t!("rune.permission.allowAutomation").to_owned(),
         "read" => t!("rune.permission.automationRead").to_owned(),
         _ => t!("rune.permission.automation", action = action),
     }
 }
 
 fn question(action: &str, count: usize) -> String {
+    let action = action.trim();
     match action {
+        "" => t!("notification.permission.title"),
         "shell" | "bash" if count > 1 => t!("rune.permission.commands"),
         "shell" | "bash" => t!("rune.permission.command"),
         "read" if count > 1 => t!("rune.permission.reads"),

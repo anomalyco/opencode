@@ -463,7 +463,7 @@ pub(super) fn thoughts_in_row_in(
     let secs = took
         .filter(|&ms| !thinking && ms >= 1000)
         .map(|ms| (ms as f64 / 1000.0).round() as i64);
-    with_key(format_args!("r-{msg}-{index}"), |key| {
+    crate::disclosure::with_thought_key(msg, *index, |key| {
         let open = is_open_in(expanded, key, default_open());
         render(key, parts, secs, thinking, open).key(key)
     })

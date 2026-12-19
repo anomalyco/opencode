@@ -571,6 +571,9 @@ pub trait ComposerHost: TimelineHost {
     /// history list keeps the height it opened over, `editor.tsx:249`).
     fn composer_held_height(&self) -> Option<f32> { None }
     fn composer_on_change(&mut self, tx: &mut Tx) { tx.follow_edge(); }
+    /// Called when the prompt caret or selection changes without text mutation (and immediately
+    /// after [`Self::composer_on_change`] when an edit also moves the caret).
+    fn composer_on_selection(&mut self, _tx: &mut Tx) {}
     fn composer_set_hovered(&mut self, _hovered: bool) {}
     fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool { false }
     /// Right-click on an inline mention pill inside the composer (`El::on_pill_secondary`).

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use opencode_ui::palette::kit;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{
     AnimRate, Color, El, IconSource, LoopSpec, Spring, TextStyle, col, el, icon as rune_icon, row,
     text,
@@ -261,8 +262,7 @@ pub(super) fn table(a: &mut NodeArgs) -> Result<El, String> {
             } else {
                 Color::TRANSPARENT
             };
-            let mut tr = row()
-                .key(format!("row-{rk}"))
+            let mut tr = with_prefixed_key("row-", &rk, |k| row().key(k))
                 .role("row")
                 .w_full()
                 .h(row_h)
@@ -352,8 +352,7 @@ fn collect_tree_rows(ctx: &TreeCtx<'_>, items: &[Data], depth: usize, count: &mu
         let is_expanded = expandable && ctx.expanded.contains(&id);
         let is_selected = ctx.selected == Some(id.as_str());
 
-        let mut r = row()
-            .key(format!("tree-{id}"))
+        let mut r = with_prefixed_key("tree-", &id, |k| row().key(k))
             .role("treeitem")
             .label(label.clone())
             .focus_selected(is_selected)

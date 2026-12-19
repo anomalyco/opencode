@@ -19,10 +19,10 @@ pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
 pub const HEAD_H: f32 = 24.0;
 /// Two-line session row pill height: matches `shell::navigation::row::TWO_LINE_H` (asserted in `opencode-desktop`).
 pub const TWO_LINE_H: f32 = 47.0;
-pub const SECTION_GAP: f32 = 12.0;
+pub const SECTION_GAP: f32 = 18.0;
 
 /// Settled section framing, shared by the view, overlay drag preview, and hit-testing
-/// (`measure`): 12 pt clear spacing around Whisper headers (#2707), nothing drawn, and how many
+/// (`measure`): 18 pt clear spacing around section headers, nothing drawn, and how many
 /// lines a session's row takes (Show on row adds a second; drafts keep one).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SectionStyle {
@@ -616,4 +616,25 @@ pub fn lay(doc: &Doc, shown: &[(usize, String)]) -> Laid {
         }
     }
     Laid { entries }
+}
+
+/// `shown`, each id of `saved` it lacks just above the shown id that came next in `saved`
+/// (last when none did).
+pub fn merged_order(saved: &[String], shown: &[String]) -> Vec<String> {
+    let mut above: rustc_hash::FxHashMap<&str, Vec<&String>> = rustc_hash::FxHashMap::default();
+    let mut pending = Vec::new();
+    for id in saved {
+        if shown.contains(id) {
+            above.insert(id, std::mem::take(&mut pending));
+        } else {
+            pending.push(id);
+        }
+    }
+    let mut out = Vec::with_capacity(saved.len() + shown.len());
+    for id in shown {
+        out.extend(above.remove(id.as_str()).into_iter().flatten().cloned());
+        out.push(id.clone());
+    }
+    out.extend(pending.into_iter().cloned());
+    out
 }

@@ -11,6 +11,7 @@
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 
 /// Lines a selection or comment covers (Pierre's `SelectedLineRange`): from `start` to `end`,
 /// either way round; in a diff, the side each end is on (`end_side` only when it differs).
@@ -203,7 +204,7 @@ pub fn annotation_slots(items: Vec<El>) -> El {
         .key("slots")
         .grow(1.0)
         .min_w(0.0)
-        .children(items.into_iter().enumerate().map(|(i, item)| col().key(format!("slot-{i}")).w_full().padding(12.0).child(item)))
+        .children(items.into_iter().enumerate().map(|(i, item)| with_u64_key("slot-", i as u64, |k| col().key(k)).w_full().padding(12.0).child(item)))
 }
 
 /// `comment-hover.ts`'s drawn plus.

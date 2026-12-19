@@ -137,6 +137,7 @@ fn prompt_target_stamp(s: &App) -> Option<u64> {
 /// (excluding the composer suggestion popover so multi-stroke submit chords can still accept it).
 fn prompt_blocked(s: &App) -> bool {
     is_blocked(s)
+        || rune::Tracked::untracked(&s.composer).is_composing()
         || s.dock_shown()
         || s.diag.knobs.open
         || s.kernel.overlays.entries().iter().any(|e| {
@@ -300,8 +301,7 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
             disarm_leader(s, tx);
             return TerminalKeyIntercept::Pass;
         };
-        let bare = ev.mods == Mods::default();
-        if matches!(ev.key, Key::Escape) && bare {
+        if super::keys::is_bare_escape(ev, tx) {
             disarm_leader(s, tx);
             return TerminalKeyIntercept::Consumed;
         }
@@ -340,6 +340,7 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
     // Case B: leader prefix is not armed.
     if let Some(leader) = leader_key
         && !tx.key_repeat()
+        && !super::keys::is_bare_escape(ev, tx)
         && leader.matches_tx(ev, tx)
     {
         let stroke = buffered(ev, tx, leader);
@@ -358,6 +359,18 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
         && terminal_chord_key(s, ev, tx)
     {
         return TerminalKeyIntercept::Consumed;
+    }
+
+    // Let bare Escape bubble up to `keys::on_key` when a permission prompt is visibly waiting
+    // (with no overlay, shortcut capture, armed leader, or pending chord ahead of it) so it
+    // dismisses the permission instead of forwarding `\x1b` to the PTY.
+    if super::keys::is_bare_escape(ev, tx)
+        && !is_pending(s)
+        && !s.settings_is_capturing()
+        && !super::keys::covers_input(s)
+        && crate::escape::permission_waiting(s)
+    {
+        return TerminalKeyIntercept::SkipTerminal;
     }
 
     TerminalKeyIntercept::Pass
@@ -596,7 +609,7 @@ fn run(s: &mut App, id: &str, chord: Option<Chord>, tx: &mut Tx) {
     };
     let stand_in = KeyEvent { key: Key::Modifier { modifier: Modifier::Fn, pressed: false }, mods: Mods::default() };
     if bind.is_prompt() {
-        if !prompt_blocked(s) && !s.composer.is_composing() {
+        if !prompt_blocked(s) {
             sequence::with_fired_chord(id, chord, || {
                 if bind == Bind::Newline || !s.suggest_key(&stand_in, tx) {
                     s.dispatch_prompt_bind(bind, tx);
