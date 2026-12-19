@@ -3,7 +3,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::Message;
+use opencode_kit::model::{Message, Transcript};
 use rune::{El, col, el, row};
 
 use super::super::blocks::with_key;
@@ -199,6 +199,27 @@ pub(super) fn group_rows_list_base(knobs: &rune_knobs::Knobs, settling_tail: boo
         list.instant_changes()
     } else {
         list
+    }
+}
+
+/// Resolves `span` against `t`, relocating `span.start` via `start_id` when older messages were
+/// prepended after the group was planned.
+#[inline(never)]
+pub(super) fn resolve_group_span(
+    t: &Transcript,
+    span: &std::ops::Range<usize>,
+    start_id: Option<&str>,
+) -> Option<std::ops::Range<usize>> {
+    match start_id {
+        Some(id) if t.messages.get(span.start).map(Message::id) != Some(id) => {
+            let start = t
+                .hot_index_of(id)
+                .filter(|&i| i >= span.start)
+                .or_else(|| (span.start..t.messages.len()).find(|&i| t.messages[i].id() == id))
+                .or_else(|| t.hot_index_of(id))?;
+            Some(start..start.checked_add(span.len())?)
+        }
+        _ => Some(span.clone()),
     }
 }
 
