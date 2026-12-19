@@ -13,6 +13,8 @@ pub struct Presentation {
     pub diff: Option<String>,
     pub patch: Option<String>,
     pub file: Option<String>,
+    /// The raw command of a shell request, for the highlighted command line.
+    pub command: Option<String>,
 }
 
 /// `permissionPresentation`: what the prompt shows for a request, from the request and its tool call.
@@ -74,15 +76,19 @@ pub fn presentation(
                 ..Presentation::default()
             }
         }
-        ToolKind::Shell => Presentation {
-            icon: "#",
-            title: "Shell command".to_owned(),
-            lines: match ShellInput(input).command().non_empty() {
-                Some(command) => vec![format!("$ {command}")],
-                None => resources.iter().map(|item| format!("- {item}")).collect(),
-            },
-            ..Presentation::default()
-        },
+        ToolKind::Shell => {
+            let command = ShellInput(input).command().non_empty();
+            Presentation {
+                icon: "#",
+                title: "Shell command".to_owned(),
+                command: command.map(str::to_owned),
+                lines: match command {
+                    Some(command) => vec![format!("$ {command}")],
+                    None => resources.iter().map(|item| format!("- {item}")).collect(),
+                },
+                ..Presentation::default()
+            }
+        }
         ToolKind::Subagent => {
             let input = SubagentInput(input);
             let agent = input.agent().non_empty().or(input.subagent_type().non_empty()).unwrap_or("general");

@@ -1,0 +1,5 @@
+{
+  "short": "ls -la",
+  "wrap": "bun run --cwd packages/cli-rs cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "heredoc": "python3 - <<'PY'\nprint('hello, world')\nPY"
+}

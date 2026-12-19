@@ -106,6 +106,18 @@ function readableOn(background: RGBA, candidates: readonly RGBA[]) {
   return best([chosen, RGBA.fromInts(0, 0, 0), RGBA.fromInts(255, 255, 255)])
 }
 
+// The permission prompt's command row builds on the shared table but reads calls (`function.call`,
+// `function.method.call`) in the function color so a bash command name stands apart from its arguments.
+// Overrides only a fresh instance; the memoized shared style must stay untouched for every other view.
+// Keep equal to `command_row_styles` in packages/cli-rs/crates/ui/src/code.rs.
+export function generateCommandRowSyntax(theme: ResolvedThemeTokens, owner: NativeResourceOwner) {
+  const syntax = generateSyntax(theme, owner)
+  syntax.getAllStyles().forEach((style, name) => {
+    if (name === "function.call" || name === "function.method.call") syntax.registerStyle(name, { ...style, fg: theme.syntax.function })
+  })
+  return syntax
+}
+
 function rule(
   scope: string[],
   foreground: RGBA,

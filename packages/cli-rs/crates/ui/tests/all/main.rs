@@ -6,5 +6,6 @@ mod dialogs;
 mod grammars;
 mod motion_frames;
 mod motion_oracle;
+mod permission_shell;
 mod theme_oracle;
 mod tool_info_oracle;
