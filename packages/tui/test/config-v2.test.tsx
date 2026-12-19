@@ -47,6 +47,14 @@ test("validates the session tabs setting", () => {
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
 })
 
+test("validates session interaction settings", () => {
+  expect(decodeInfo({ session: { interrupt_behavior: "stop", message_action: "revert" } })).toEqual({
+    session: { interrupt_behavior: "stop", message_action: "revert" },
+  })
+  expect(() => decodeInfo({ session: { interrupt_behavior: "pause" } })).toThrow()
+  expect(() => decodeInfo({ session: { message_action: "fork" } })).toThrow()
+})
+
 test("resolves nested config and keybind defaults", () => {
   const config = resolve(
     {
@@ -73,6 +81,8 @@ test("resolves nested config and keybind defaults", () => {
   })
   expect(config.session.new_location).toBe("launch")
   expect(config.session.tps).toBe(true)
+  expect(config.session.interrupt_behavior).toBe("undo")
+  expect(config.session.message_action).toBe("jump")
   expect(config.cursor).toEqual({ style: "block", blinking: true })
   expect(resolve({ cursor: { style: "line" } }, { terminalSuspend: true }).cursor).toEqual({
     style: "line",
@@ -81,6 +91,18 @@ test("resolves nested config and keybind defaults", () => {
   expect(resolve({ cursor: { blinking: false } }, { terminalSuspend: true }).cursor).toEqual({
     style: "block",
     blinking: false,
+  })
+})
+
+test("resolves session interaction overrides", () => {
+  expect(
+    resolve(
+      { session: { interrupt_behavior: "stop", message_action: "revert" } },
+      { terminalSuspend: true },
+    ).session,
+  ).toMatchObject({
+    interrupt_behavior: "stop",
+    message_action: "revert",
   })
 })
 
@@ -123,6 +145,19 @@ test("shows the TPS default in session settings", () => {
   const setting = settings.find((setting) => setting.path.join(".") === "session.tps")
   expect(setting?.category).toBe("Session")
   expect(setting?.default).toBe(true)
+})
+
+test("shows session interaction settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "session.interrupt_behavior")).toMatchObject({
+    category: "Session",
+    default: "undo",
+    values: ["undo", "stop"],
+  })
+  expect(settings.find((setting) => setting.path.join(".") === "session.message_action")).toMatchObject({
+    category: "Session",
+    default: "jump",
+    values: ["jump", "revert"],
+  })
 })
 
 test("shows transcript verbosity in session settings", () => {
