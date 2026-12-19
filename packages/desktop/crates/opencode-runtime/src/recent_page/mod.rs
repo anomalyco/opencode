@@ -23,7 +23,7 @@ pub use page::{CleanReclaimStamp, Page};
 use page::server_ms;
 pub use prune::{
     PrunePolicy, ReclaimMode, SHRINK_HEADROOM, has_ancestor_in, needs_sessions_shrink,
-    shrink_sessions_vec,
+    reserve_sessions_for_push, sessions_headroom, shrink_sessions_vec,
 };
 use prune::{MAX_UNREAD_ROOT_PINS, PARKED_NO_TAB_MAX_ROOTS, mark_ancestors, mark_family};
 

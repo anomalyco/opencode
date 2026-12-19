@@ -394,7 +394,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         .map_or_else(|| s.root_of(&info.id), |p| s.root_of(p))
                         .to_owned();
                     let tab_before = s.tab_status(&root);
-                    s.sessions.push(info);
+                    let rows = &mut *s.sessions;
+                    opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
+                    rows.push(info);
                     (true, false, Some((root, tab_before)))
                 }
             };
@@ -728,7 +730,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // A command sent from a draft started it: promote its originating draft by `req_id`.
             let open_now = s.promote_created(req_id.as_deref(), &id, &info.directory, tx);
             if s.session(&id).is_none() {
-                s.sessions.insert(0, info);
+                let rows = &mut *s.sessions;
+                opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
+                rows.insert(0, info);
             }
             *s.diag.status = s.live_status();
             if open_now {

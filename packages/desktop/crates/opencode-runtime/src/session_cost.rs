@@ -13,7 +13,7 @@ use rune::Tracked;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{Catalog, CatalogEpochs, CostDelta, THRESHOLD};
-use crate::recent_page::{Page, SHRINK_HEADROOM, shrink_sessions_vec};
+use crate::recent_page::{Page, reserve_sessions_for_push, shrink_sessions_vec};
 
 /// Bounded per-cell capacity for UI-thread-shared bump counters across active windows and servers.
 const MAX_TRACKED_CELLS: usize = 128;
@@ -232,9 +232,7 @@ pub fn apply_children_listed(
     let mut pushed: FxHashMap<SharedStr, usize> = FxHashMap::default();
     let track_pushed = !rest.is_empty();
     let rows = &mut **sessions;
-    if missing > 0 && rows.capacity().saturating_sub(rows.len()) < missing {
-        rows.reserve_exact(missing.saturating_add(SHRINK_HEADROOM));
-    }
+    reserve_sessions_for_push(rows, missing);
     match first_idx {
         Some(idx) => {
             let old = &rows[idx];
