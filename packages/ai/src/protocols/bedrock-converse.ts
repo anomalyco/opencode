@@ -206,18 +206,39 @@ type BedrockEvent = Schema.Schema.Type<typeof BedrockEvent>
 // =============================================================================
 // Request Lowering
 // =============================================================================
-const lowerToolSpec = (tool: ToolDefinition): BedrockToolSpec => ({
+// Reserve short names first, including any that already look like an alias. Sorting keeps
+// collision resolution independent of declaration order. The shared ID hash is nine ASCII characters.
+const toolAliases = (tools: ReadonlyArray<ToolDefinition>) => {
+  const names = tools.map((tool) => tool.name)
+  const used = new Set(names)
+  const aliases = new Map<string, string>()
+  for (const name of names.filter((name) => name.length > 64).sort()) {
+    const prefix = name.slice(0, 54)
+    let attempt = 0
+    let alias = `${prefix}_${MistralToolID.hash(name)}`
+    while (used.has(alias)) alias = `${prefix}_${MistralToolID.hash(`${name}:${++attempt}`)}`
+    used.add(alias)
+    aliases.set(name, alias)
+  }
+  return aliases
+}
+
+const lowerToolSpec = (tool: ToolDefinition, name: string): BedrockToolSpec => ({
   toolSpec: {
-    name: tool.name,
+    name,
     ...(tool.description.trim().length > 0 ? { description: tool.description } : {}),
     inputSchema: { json: tool.inputSchema },
   },
 })
 
-const lowerTools = (breakpoints: BedrockCache.Breakpoints, tools: ReadonlyArray<ToolDefinition>): BedrockTool[] => {
+const lowerTools = (
+  breakpoints: BedrockCache.Breakpoints,
+  tools: ReadonlyArray<ToolDefinition>,
+  wireName: (name: string) => string,
+): BedrockTool[] => {
   const result: BedrockTool[] = []
   for (const tool of tools) {
-    result.push(lowerToolSpec(tool))
+    result.push(lowerToolSpec(tool, wireName(tool.name)))
     const cachePoint = BedrockCache.block(breakpoints, tool.cache)
     if (cachePoint) result.push(cachePoint)
   }
@@ -234,12 +255,12 @@ const textWithCache = (
   return cachePoint ? [{ text }, cachePoint] : [{ text }]
 }
 
-const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>, wireName: (name: string) => string) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ auto: {} }) as const,
     none: () => undefined,
     required: () => ({ any: {} }) as const,
-    tool: (name) => ({ tool: { name } }) as const,
+    tool: (name) => ({ tool: { name: wireName(name) } }) as const,
   })
 
 const nativeMetadata = (key: string, metadata: Record<string, unknown>): NativeMetadata => ({ [key]: metadata })
@@ -263,11 +284,10 @@ const removeEmptyToolInputKeys = (input: unknown): unknown => {
   )
 }
 
-const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string): BedrockToolUseBlock => ({
+const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string, name: string): BedrockToolUseBlock => ({
   toolUse: {
     toolUseId: normalizeID(part.id),
-    // Converse rejects replayed names over 64 characters; flattenRequest already fixed invalid characters.
-    name: part.name.slice(0, 64),
+    name,
     input: removeEmptyToolInputKeys(part.input),
   },
 })
@@ -292,7 +312,11 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
 // Keep Claude and Nova tool-result images inline; put other models' images beside the result.
 const keepToolImagesInline = (id: string) => id.includes("anthropic.claude-") || id.includes("amazon.nova-")
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: BedrockCache.Breakpoints) {
+const lowerMessages = Effect.fnUntraced(function* (
+  request: LLMRequest,
+  breakpoints: BedrockCache.Breakpoints,
+  wireName: (name: string) => string,
+) {
   const messages: BedrockMessage[] = []
   const documentNames = new Set<string>()
   // Mistral can reject replay IDs even when they satisfy Converse's broader ID syntax.
@@ -369,7 +393,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          content.push(lowerToolCall(part, normalizeID))
+          content.push(lowerToolCall(part, normalizeID, wireName(part.name)))
           const cachePoint = BedrockCache.block(breakpoints, part.cache)
           if (cachePoint) content.push(cachePoint)
           continue
@@ -510,8 +534,10 @@ const applyThinkingBindingDefault = (request: LLMRequest, thinking: Readonly<Rec
 const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
   request: LLMRequest,
 ): Effect.fn.Return<BedrockConverseBody, AIError> {
-  const toolChoice = request.toolChoice ? lowerToolChoice(request.toolChoice) : undefined
   const definitions = ProviderShared.flattenTools(request.tools)
+  const aliases = toolAliases(definitions)
+  // Keep truncating undeclared calls in history, which flattenRequest has already sanitized.
+  const wireName = (name: string) => aliases.get(name) ?? name.slice(0, 64)
   const options = yield* decodeOptions(request.native ?? {})
   const maxTokens =
     isNova2(request.model) && (options.effort === "high" || isHighReasoningEffort(request.http?.body))
@@ -546,14 +572,14 @@ const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
   const toolConfig = (() => {
     if (definitions.length === 0) return undefined
     return {
-      tools: lowerTools(breakpoints, definitions),
+      tools: lowerTools(breakpoints, definitions, wireName),
       // Converse has no native "none". Keep definitions stable for prompt
       // caching and omit only the unsupported choice.
-      toolChoice,
+      toolChoice: request.toolChoice ? lowerToolChoice(request.toolChoice, wireName) : undefined,
     }
   })()
   const system = lowerSystem(breakpoints, request.system)
-  const messages = yield* lowerMessages(request, breakpoints)
+  const messages = yield* lowerMessages(request, breakpoints, wireName)
   yield* warnDropped(breakpoints, "Bedrock Converse", BedrockCache.BEDROCK_BREAKPOINT_CAP)
   const inferenceConfig = (() => {
     if (
@@ -642,6 +668,7 @@ const mapUsage = (usage: BedrockUsageSchema | undefined, metadataKey: string): U
 
 interface ParserState {
   readonly metadataKey: string
+  readonly originals: ReadonlyMap<string, string>
   readonly tools: ToolStream.State<number>
   // Bedrock splits the finish into `messageStop` (carries `stopReason`) and
   // `metadata` (carries usage). Hold both in state so `onHalt` can emit exactly
@@ -660,24 +687,16 @@ const step = (state: ParserState, event: BedrockEvent) =>
   Effect.gen(function* () {
     if (event.contentBlockStart?.start?.toolUse) {
       const index = event.contentBlockStart.contentBlockIndex
-      const events: StreamEvent[] = []
+      const use = event.contentBlockStart.start.toolUse
+      const tool = { id: use.toolUseId, name: state.originals.get(use.name) ?? use.name }
       const lifecycle = Lifecycle.start(state.lifecycle)
       return [
         {
           ...state,
           lifecycle,
-          tools: ToolStream.start(state.tools, index, {
-            id: event.contentBlockStart.start.toolUse.toolUseId,
-            name: event.contentBlockStart.start.toolUse.name,
-          }),
+          tools: ToolStream.start(state.tools, index, tool),
         },
-        [
-          ...events,
-          StreamEvent.toolInputStart({
-            id: event.contentBlockStart.start.toolUse.toolUseId,
-            name: event.contentBlockStart.start.toolUse.name,
-          }),
-        ],
+        [StreamEvent.toolInputStart(tool)],
       ] as const
     }
 
@@ -897,6 +916,9 @@ export const protocol = Protocol.make({
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
       metadataKey: request.model.api.metadataKey ?? request.model.provider,
+      originals: new Map(
+        [...toolAliases(ProviderShared.flattenTools(request.tools))].map(([name, alias]) => [alias, name]),
+      ),
       tools: ToolStream.empty<number>(),
       finish: undefined,
       usage: undefined,

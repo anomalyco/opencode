@@ -61,7 +61,7 @@ use opencode_ai::{
     CachePolicyObject, CacheTarget, Capabilities, Client, ExplicitCacheCapability, FinishDetails,
     FinishReason, HttpOptions, MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata,
     ProviderProblem, ReasoningEffort, ReasoningPart, Request, StreamEvent, SystemPart, TextPart,
-    Timeout, TimeoutConfig, TimeoutScope, ToolCallPart, ToolChoice, ToolDefinition,
+    Timeout, TimeoutConfig, TimeoutScope, ToolCallPart, ToolChoice, ToolDefinition, ToolNamespace,
     ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
@@ -858,6 +858,71 @@ fn lowers_system_inference_config_top_k_and_wrapped_system_updates() {
             ]
         }])
     );
+}
+
+#[tokio::test]
+async fn round_trips_long_declared_tool_names_without_collisions() {
+    let prefix = "a".repeat(64);
+    let name = format!("{prefix}_lookup");
+    let definition = |n: &str| ToolDefinition::new(n, "Lookup", json!({"type": "object"}));
+    // An existing 64-character tool owns the first candidate for lookup.
+    let reserved = format!("{}_cw1jwsx4e", "a".repeat(54));
+    let req = Request::messages(
+        test_model("us.anthropic.claude-sonnet-4-6"),
+        vec![
+            Message::user("Lookup"),
+            Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                ToolCallPart::new("previous", &name, json!({})),
+            )])),
+            Message::tool(ToolResultPart::new(
+                "previous",
+                &name,
+                ToolResultValue::text("done"),
+            )),
+        ],
+    )
+    .tool(ToolNamespace::new(&prefix, [definition("lookup")]))
+    .tool(definition(&format!("{prefix}_list")))
+    .tool(definition(&reserved))
+    .tool_choice(ToolChoice::tool(format!("{prefix}.lookup")))
+    .cache(CachePolicy::None);
+
+    let body = compile_client().compile_request(&req).unwrap().body;
+    let alias = format!("{}_zh0ibtwhj", "a".repeat(54));
+    let tools = &body["toolConfig"]["tools"];
+    assert_eq!(tools[0]["toolSpec"]["name"], alias);
+    assert_eq!(
+        tools[1]["toolSpec"]["name"],
+        format!("{}_wa1hkgmbk", "a".repeat(54))
+    );
+    assert_eq!(tools[2]["toolSpec"]["name"], reserved);
+    assert_eq!(body["toolConfig"]["toolChoice"]["tool"]["name"], alias);
+    assert_eq!(body["messages"][1]["content"][0]["toolUse"]["name"], alias);
+
+    let frames = event_stream_body(&[
+        (
+            "contentBlockStart",
+            json!({"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "next", "name": alias}}}),
+        ),
+        (
+            "contentBlockDelta",
+            json!({"contentBlockIndex": 0, "delta": {"toolUse": {"input": "{}"}}}),
+        ),
+        ("contentBlockStop", json!({"contentBlockIndex": 0})),
+        ("messageStop", json!({"stopReason": "tool_use"})),
+    ]);
+    let mut stream = static_bytes_client(frames, None).stream(req).await.unwrap();
+    let mut names = Vec::new();
+    while let Some(event) = stream.next().await {
+        match event.unwrap() {
+            StreamEvent::ToolInputStart(e) => names.push(e.name),
+            StreamEvent::ToolInputDelta(e) => names.push(e.name),
+            StreamEvent::ToolInputEnd(e) => names.push(e.name),
+            StreamEvent::ToolCall(e) => names.push(e.name),
+            _ => {}
+        }
+    }
+    assert_eq!(names, vec![name; 4]);
 }
 
 #[test]
