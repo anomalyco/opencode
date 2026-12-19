@@ -72,7 +72,7 @@ export interface Options {
   /** False when this environment has no execution plane (such as a bare workerd Location or a removed machine). */
   readonly available?: boolean
   /** The path rules of its files; defaults to host `node:path` when `local`, POSIX otherwise. */
-  readonly path?: path.PlatformPath
+  readonly path?: typeof path
   /** Whether file paths in this environment ignore case by default (macOS and Windows). */
   readonly caseInsensitive?: boolean
   /** The shell every command there runs under, when it is not the configured one. */
@@ -93,7 +93,7 @@ export interface Interface extends Options {
   /** False when this environment has no execution plane (such as a bare workerd Location or a removed machine). */
   readonly available: boolean
   /** The path rules of its files (host `node:path` locally, POSIX on remotes and workspaces). */
-  readonly path: path.PlatformPath
+  readonly path: typeof path
   readonly files: Files
   readonly spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]
   readonly spawnToFile: NonNullable<Driver["spawnToFile"]>

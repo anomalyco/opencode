@@ -3,7 +3,7 @@ export * as EnvironmentPath from "./path.js"
 import { Machine } from "@opencode/schema/machine"
 import { Workspace } from "@opencode/schema/workspace"
 import { Effect, Schema } from "effect"
-import type { PlatformPath } from "node:path"
+import path from "node:path"
 import { Environment } from "./index.js"
 
 export interface Parsed {
@@ -90,7 +90,7 @@ export const parse = (text: string): Parsed | undefined => {
  * Formats an addressable path or permission resource in `environment`. Windows drive paths use forward slashes to
  * match local Windows resources; UNC shares keep backslashes so `parse` reads them back (it rejects `://`).
  */
-export const resource = (environment: Environment.ID, value: string, rules: PlatformPath) => {
+export const resource = (environment: Environment.ID, value: string, rules: typeof path) => {
   if (rules.sep !== "\\") return format(environment, value)
   const native = rules.normalize(value)
   return format(environment, /^[A-Za-z]:[\\/]/.test(native) ? native.replaceAll("\\", "/") : native)
@@ -121,7 +121,7 @@ export const format = (environment: Environment.ID, path: string) => `${environm
 export interface ResolvePrefixedInput<E = never> {
   readonly machine: Environment.ID
   readonly written: string
-  readonly rules: PlatformPath
+  readonly rules: typeof path
   /** Raw typed text used when rejecting Windows network shares or device paths. */
   readonly text?: string
   /** Resolves the target environment's home directory when `written` starts with `~` or `~/` (or `~\` on Windows). */
@@ -135,7 +135,7 @@ export interface ResolvePrefixedInput<E = never> {
 }
 
 /** Whether `written` requests home expansion under `rules` (`~`, `~/…`, and `~\…` on Windows). */
-export const isHomePath = (written: string, rules: PlatformPath) =>
+export const isHomePath = (written: string, rules: typeof path) =>
   written === "~" || written.startsWith("~/") || (rules.sep === "\\" && written.startsWith("~\\"))
 
 /**

@@ -1,6 +1,6 @@
 export * as SessionInstructions from "./instructions.js"
 
-import type { PlatformPath } from "path"
+import path from "path"
 import { Context, Effect, Layer, Option, Ref, Result, Schema } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -40,7 +40,7 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionInstructions") {}
 
 /** Walks upward from `start` via `rules`, stopping inclusively at `stop` (when given) or the filesystem root. */
-export function ancestors(start: string, stop: string | undefined, rules: PlatformPath): string[] {
+export function ancestors(start: string, stop: string | undefined, rules: typeof path): string[] {
   const dirs: string[] = []
   let current = start
   while (true) {
@@ -266,7 +266,7 @@ function previouslyInjected(db: Database.Interface["db"], sessionID: SessionSche
   })
 }
 
-function describePath(root: string, filepath: string, rules: PlatformPath) {
+function describePath(root: string, filepath: string, rules: typeof path) {
   return !EnvironmentPath.parse(filepath) && containsDirectory(root, filepath)
     ? rules.relative(root, filepath)
     : filepath
