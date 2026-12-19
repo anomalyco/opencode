@@ -5,8 +5,6 @@
 //! or a connect link (`Server::with_password`, pairing.rs), and only ever goes into the
 //! Authorization header.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -15,6 +13,10 @@ use serde_json::Value;
 use crate::model::{self, Delivery, Pending, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
 
+#[cfg(not(target_arch = "wasm32"))]
+mod addrs;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use addrs::{connect_first_tcp, resolve_url_addrs};
 mod automations;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod browser_rpc;
@@ -136,93 +138,6 @@ pub(crate) fn ws_base_and_query(base: &str) -> Result<(String, &str), &str> {
         None => format!("ws://{}", raw_base.trim_end_matches('/')),
     };
     Ok((ws_base, existing_query))
-}
-
-/// Resolves an `http(s)` or `ws(s)` URL's authority to deduplicated socket addresses, ordered
-/// IPv4-first with dual-stack loopback for exact `localhost` (without rewriting `*.localhost`).
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn resolve_url_addrs(url: &str) -> Vec<SocketAddr> {
-    let Some((scheme, rest)) = url.trim().split_once("://") else { return Vec::new() };
-    let default_port = if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
-        443
-    } else if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
-        80
-    } else {
-        return Vec::new();
-    };
-    let Some(raw_auth) = rest.split(['/', '?', '#']).next() else { return Vec::new() };
-    let authority = raw_auth.rsplit_once('@').map_or(raw_auth, |(_, h)| h);
-    if authority.is_empty() {
-        return Vec::new();
-    }
-    let parse_port = |p: &str| -> Option<u16> {
-        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        p.parse::<u16>().ok()
-    };
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((h, after_close)) = after_open.split_once(']') else { return Vec::new() };
-        let Ok(v6) = h.parse::<Ipv6Addr>() else { return Vec::new() };
-        let port = if let Some(p) = after_close.strip_prefix(':') {
-            let Some(port) = parse_port(p) else { return Vec::new() };
-            port
-        } else if after_close.is_empty() {
-            default_port
-        } else {
-            return Vec::new();
-        };
-        return vec![SocketAddr::new(IpAddr::V6(v6), port)];
-    }
-    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
-        let Some(port) = parse_port(p) else { return Vec::new() };
-        if h.contains(':') {
-            return Vec::new();
-        }
-        (h, port)
-    } else {
-        (authority, default_port)
-    };
-    if host.is_empty() {
-        return Vec::new();
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return vec![SocketAddr::new(ip, port)];
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return vec![
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
-        ];
-    }
-    let mut out = Vec::new();
-    if let Ok(iter) = (host, port).to_socket_addrs() {
-        for addr in iter {
-            if !out.contains(&addr) {
-                out.push(addr);
-            }
-        }
-    }
-    out.sort_by_key(|a| u8::from(a.is_ipv6()));
-    out
-}
-
-/// Connects to the first reachable address in `addrs` within `deadline`, splitting remaining time
-/// across attempts while giving each non-final attempt at least `min_slice` when time permits.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn connect_first_tcp(addrs: &[SocketAddr], deadline: Instant, min_slice: Duration) -> Option<TcpStream> {
-    for (idx, addr) in addrs.iter().enumerate() {
-        let rem = deadline.saturating_duration_since(Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let left = (addrs.len() - idx).min(u32::MAX as usize) as u32;
-        let slice = if left > 1 { (rem / left).max(min_slice).min(rem) } else { rem };
-        if let Ok(tcp) = TcpStream::connect_timeout(addr, slice) {
-            return Some(tcp);
-        }
-    }
-    None
 }
 
 /// `data:<mime>;base64,<bytes>`.
@@ -406,9 +321,20 @@ impl Server {
     }
 
     /// A quick TCP check, so a missing server falls back to the fixture without waiting.
+    ///
+    /// A proxied server is only reachable through its proxy, so the check goes to the proxy
+    /// instead: connecting around it would both look up the server's host name on this computer
+    /// and call a server unreachable that only the proxy can get to
+    /// (`crates/net-trust/src/proxy.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reachable(&self) -> bool {
-        let addrs = resolve_url_addrs(&self.base);
+        // The proxy's own address, as `http://` whatever it speaks: the check is a TCP connect,
+        // and `resolve_url_addrs` only reads a scheme to pick a default port there is no need for.
+        let probe = match net_trust::proxy::for_url(&self.base) {
+            Some(proxy) => format!("http://{}:{}", proxy.host(), proxy.port()),
+            None => self.base.clone(),
+        };
+        let addrs = resolve_url_addrs(&probe);
         if addrs.is_empty() {
             return false;
         }

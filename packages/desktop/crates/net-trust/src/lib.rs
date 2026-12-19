@@ -26,6 +26,8 @@ pub use body::{
     read_body_string_lossy_limited,
 };
 
+pub mod proxy;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod resolver;
 #[cfg(not(target_arch = "wasm32"))]
@@ -86,7 +88,7 @@ mod native {
     const RUSTLS_CONN_ESTIMATE_BYTES: usize = 36 * 1024;
 
     fn base_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-        ureq::Agent::config_builder()
+        crate::proxy::route(ureq::Agent::config_builder())
             .input_buffer_size(DEFAULT_INPUT_BUFFER_SIZE)
             .output_buffer_size(DEFAULT_OUTPUT_BUFFER_SIZE)
             .max_response_header_size(DEFAULT_INPUT_BUFFER_SIZE - 1)
@@ -683,9 +685,12 @@ mod native {
     }
 
     fn build_shared_connector(kind: SharedTlsKind) -> SharedConnector {
-        use ureq::unversioned::transport::{ConnectProxyConnector, Connector, TcpConnector};
+        use ureq::unversioned::transport::{ConnectProxyConnector, Connector, SocksConnector, TcpConnector};
 
+        // ureq's own `DefaultConnector` order. Without `SocksConnector` a `socks5://` proxy's traffic
+        // would silently go direct, because `TcpConnector` below it would open the socket itself.
         let chain = ()
+            .chain(SocksConnector::default())
             .chain(ConnectProxyConnector::default())
             .chain(TcpConnector::default())
             .chain(SharedRustlsConnector(kind))

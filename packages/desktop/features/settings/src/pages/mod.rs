@@ -10,6 +10,7 @@ pub mod extensions;
 pub mod general;
 pub mod go_usage;
 pub mod models;
+pub mod network;
 pub mod notifications;
 pub mod plugin_update;
 pub mod project;
@@ -70,6 +71,8 @@ pub struct State {
     pub find: crate::search::Find,
     /// Appearance's three font fields, as typed.
     pub fonts: appearance::Fields,
+    /// Network's proxy address and bypass list, as typed.
+    pub network: network::Fields,
     /// Appearance's theme picker popover with swatches and live preview (`opencode#67752`).
     pub theme_picker: theme_picker::State,
     /// About's wordmark, which scrambles each time the page shows.
@@ -105,6 +108,7 @@ impl State {
         self.accounts.blur();
         self.find.query.focused = false;
         self.fonts.blur();
+        self.network.blur();
         self.theme_picker.blur();
         self.shortcuts.filter.focused = false;
         self.projects.filter.focused = false;
@@ -171,6 +175,10 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         }
         Page::Extensions => {
             extensions::load(host);
+        }
+        Page::Network => {
+            let fields = network::Fields::from(host.settings());
+            host.settings_pages_mut().network = fields;
         }
         Page::Appearance => {
             let fields = appearance::Fields::from(host.settings());
@@ -744,6 +752,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Worktrees => worktrees::view(s, p),
         Page::General => general::view(s, p),
         Page::Appearance => appearance::view(s, p),
+        Page::Network => network::view(s, p),
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
         Page::Servers => servers::view(s, p),
