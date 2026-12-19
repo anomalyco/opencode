@@ -41,8 +41,16 @@ module.exports = plugin.defineWindow((ctx) => {
         reset();
     }
 
+    // Index events come in bursts while a reply streams, and a refresh refetches every loaded
+    // page in turn, so refresh at most every two seconds.
+    let queued = false;
     function update(event) {
-        if (event.data.sessionID === state.session && event.serverId === state.server) reset();
+        if (queued || event.data.sessionID !== state.session || event.serverId !== state.server) return;
+        queued = true;
+        setTimeout(() => {
+            queued = false;
+            reset();
+        }, 2000);
     }
 
     Server.OnEvent("session.asset.").Connect(update);
