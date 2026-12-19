@@ -9,9 +9,9 @@
 use std::collections::VecDeque;
 
 use opencode_feature_settings::{
-    AboutInfo, OVERLAY_ID, SettingsJob, apply_reply, back_to_app, close_settings, execute_request,
-    open_settings_at, open_settings_on_server_tx, page, pages, search, settings_key,
-    toggle_settings,
+    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
+    close_settings, execute_request, open_settings_at, open_settings_on_server_tx, page, pages,
+    search, settings_key, toggle_settings,
 };
 use opencode_i18n::t;
 use opencode_kernel::{AppOverlays, Slot};
@@ -188,7 +188,13 @@ fn render_overlay_impl(s: &App, p: &Pal, cx: &mut Cx<App>, which: SettingsOverla
 
 fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SettingsOverlay) {
     match which {
-        SettingsOverlay::AboutNotices => { tx.instant(); pages::about::close_notices(s); }
+        SettingsOverlay::AboutNotices => {
+            tx.instant();
+            pages::about::close_notices(s);
+            if let Some(focus) = s.kernel.overlays.take_dismissed_focus(ABOUT_NOTICES_OVERLAY_ID) {
+                tx.return_focus(focus, tx.focus_visible());
+            }
+        }
         SettingsOverlay::WorktreeDelete => {
             let attempt = match &s.kernel.slots.get(&SETTINGS_PAGES).worktrees.delete.phase {
                 pages::worktrees::Phase::ConfirmingOne { attempt, .. }
@@ -587,17 +593,18 @@ pub(crate) fn revealed_target_app(s: &App) -> Option<&str> {
 /// while the `settings` chunk downloads and a reload or retry prompt on failure.
 pub(crate) fn render_page_lazy(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
     let split = s.kernel.slots.get(&SETTINGS_SPLIT);
-    LazyView::new(&split.slot)
-        .region("settings-split-region", t!("command.category.settings"))
-        .region_role("group")
+    // Once loaded, `shell::view` renders its own `"settings"` region labelled "Settings";
+    // skip the outer region wrapper so screen readers do not announce "Settings, grouping" twice.
+    let mut lazy = LazyView::new(&split.slot)
         .placeholder(|| loading_skeleton(p, settings_sz))
         .failed(|err| failed_view(p, err))
-        .ready(|m| (m.render_page)(s, p, settings_sz))
-        .finish()
-        .h_full()
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
+        .ready(|m| (m.render_page)(s, p, settings_sz));
+    if split.slot.value().is_none() {
+        lazy = lazy
+            .region("settings-split-region", t!("command.category.settings"))
+            .region_role("group");
+    }
+    lazy.finish().w_full().h_full().grow(1.0).shrink().min_h(0.0)
 }
 
 fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {
