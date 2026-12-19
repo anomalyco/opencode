@@ -245,14 +245,14 @@ describe("wait reads the condition from the keys models write", () => {
       kind: "element",
       waited: "element",
       element: { selector: "#app .ready" },
-      gone: false,
+      measure: "visible",
       timeoutMs: 8_000,
     })
     expect(plan({ selector: ".spinner", state: "hidden", frameID: "frame" })).toEqual({
       kind: "element",
       waited: "elementGone",
       element: { selector: ".spinner" },
-      gone: true,
+      measure: "visible",
       frameID: "frame",
       timeoutMs: 10_000,
     })
@@ -261,7 +261,7 @@ describe("wait reads the condition from the keys models write", () => {
       kind: "element",
       waited: "element",
       element: { ref },
-      gone: false,
+      measure: "visible",
       timeoutMs: 10_000,
     })
     expect(plan({ url: "**/dashboard" })).toEqual({

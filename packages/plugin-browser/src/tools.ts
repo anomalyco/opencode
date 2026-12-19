@@ -59,6 +59,7 @@ export const register = Effect.fn("BrowserTools.register")(function* (
       )
     }
 
+    const gone = plan.waited === "elementGone"
     const probe: Browser.Action =
       "ref" in plan.element
         ? { type: "evaluate", tabID, ref: plan.element.ref, script: refVisibility }
@@ -78,7 +79,7 @@ export const register = Effect.fn("BrowserTools.register")(function* (
       Effect.catchIf(
         (error) =>
           failureCode(error) === Browser.FailureCode.documentChanged ||
-          (plan.gone && failureCode(error) === Browser.FailureCode.staleRef),
+          (gone && failureCode(error) === Browser.FailureCode.staleRef),
         (error) =>
           failureCode(error) === Browser.FailureCode.staleRef
             ? Effect.map(current, (tab): Seen => ({ tab, count: 0, visible: 0 }))
@@ -87,7 +88,10 @@ export const register = Effect.fn("BrowserTools.register")(function* (
     )
     const result = yield* until(
       observe,
-      (seen) => seen.visible !== undefined && (plan.gone ? seen.visible === 0 : seen.visible > 0),
+      (seen) => {
+        const count = seen[plan.measure]
+        return count !== undefined && (gone ? count === 0 : count > 0)
+      },
       deadline,
       unanswered,
     )
@@ -374,7 +378,7 @@ export type WaitPlan = { readonly timeoutMs: number; readonly waited: Browser.Wa
   | {
       readonly kind: "element"
       readonly element: { readonly selector: string } | { readonly ref: Browser.Ref }
-      readonly gone: boolean
+      readonly measure: "count" | "visible"
       readonly frameID?: string
     }
 )
@@ -452,7 +456,8 @@ export function waitPlan(input: WaitInput): WaitPlan {
       throw new Tool.Error({
         message: 'browser.wait needs selector or ref, for example browser.wait({ tabID, selector: "#save" }).',
       })
-    return { kind: "element", waited: condition, element, gone: condition === "elementGone", ...frame, timeoutMs }
+    const measure = input.state === "attached" || input.state === "detached" ? "count" : "visible"
+    return { kind: "element", waited: condition, element, measure, ...frame, timeoutMs }
   }
 
   const text = input.text ?? input.textGone
