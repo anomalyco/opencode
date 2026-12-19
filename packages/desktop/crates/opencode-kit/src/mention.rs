@@ -487,14 +487,29 @@ fn opens_session_id(c: Option<char>) -> bool {
 
 /// The full session id starting at byte `at` of `s`, when one does and nothing joins it on.
 fn session_id_at(s: &str, at: usize) -> Option<Range<usize>> {
+    opens_session_id(s[..at].chars().next_back()).then(|| session_id_from(s, at)).flatten()
+}
+
+/// The full session id starting at byte `at` of `s`, whatever sits before it.
+fn session_id_from(s: &str, at: usize) -> Option<Range<usize>> {
     let rest = s.get(at..)?.strip_prefix("ses_")?;
     let body = rest.bytes().take_while(u8::is_ascii_alphanumeric).count();
     let after = rest[body..].chars().next();
-    (ID_BODY.contains(&body) && after.is_none_or(|c| c != '_' && c != '-' && c != '/') && opens_session_id(s[..at].chars().next_back())).then(|| at..at + 4 + body)
+    (ID_BODY.contains(&body) && after.is_none_or(|c| c != '_' && c != '-' && c != '/')).then(|| at..at + 4 + body)
 }
 
-/// Every session id in Markdown `src` that becomes a chip: `(bytes to replace, id)`. A bare id
-/// replaces itself; an inline code span holding only an id replaces the span, backticks and all.
+/// An `@session:<id>` mention starting at byte `at` of `s`, as `(its bytes, the id's)`: the form a
+/// prompt sends and a reply echoes (`packages/util/src/session-mention.ts`).
+fn session_mention_at(s: &str, at: usize) -> Option<(Range<usize>, Range<usize>)> {
+    const PREFIX: &str = "@session:";
+    if !s.get(at..)?.starts_with(PREFIX) || !opens_session_id(s[..at].chars().next_back()) {
+        return None;
+    }
+    session_id_from(s, at + PREFIX.len()).map(|id| (at..id.end, id))
+}
+
+/// Every session id in Markdown `src` that becomes a chip: `(bytes to replace, id)`. A bare id or
+/// `@session:<id>` replaces itself; an inline code span holding only one replaces the span too.
 /// Ids in fenced code, in a link's words or address, or joined to a path or a word stay.
 pub fn find_session_ids(src: &str) -> Vec<(Range<usize>, &str)> {
     let mut out = Vec::new();
@@ -541,9 +556,10 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
                 };
                 let inner = &src[i + n..close];
                 let lone = inner.trim();
-                if brackets == 0 && session_id_at(lone, 0).is_some_and(|r| r.end == lone.len()) && opens_session_id(src[..i].chars().next_back()) {
+                let id = session_id_at(lone, 0).or_else(|| session_mention_at(lone, 0).map(|(_, id)| id));
+                if let Some(id) = id.filter(|r| brackets == 0 && r.end == lone.len() && opens_session_id(src[..i].chars().next_back())) {
                     let lead = i + n + inner.len() - inner.trim_start().len();
-                    out.push((i..close + n, &src[lead..lead + lone.len()]));
+                    out.push((i..close + n, &src[lead + id.start..lead + id.end]));
                 }
                 i = close + n;
             }
@@ -560,6 +576,13 @@ fn inline_session_ids<'a>(src: &'a str, from: usize, to: usize, out: &mut Vec<(R
                 }
             }
             b'<' if src[i..to].starts_with("<http") => i = src[i..to].find('>').map_or(to, |c| i + c + 1),
+            b'@' if brackets == 0 => match session_mention_at(src, i).filter(|(r, _)| r.end <= to) {
+                Some((r, id)) => {
+                    out.push((r.clone(), &src[id]));
+                    i = r.end;
+                }
+                None => i += 1,
+            },
             b's' if brackets == 0 => match session_id_at(src, i).filter(|r| r.end <= to) {
                 Some(r) => {
                     out.push((r.clone(), &src[r.clone()]));
