@@ -275,6 +275,52 @@ pub(super) fn finish_reasoning_body(section: El, top_offset: f32, closing: bool)
 }
 
 #[inline(never)]
+pub(super) fn apply_markdown_link_help<S: crate::TimelineHost>(
+    mut md: Markdown,
+    code_links: Option<&CodeLinks>,
+    code_key: Option<u64>,
+    tips: Rc<[(String, String)]>,
+) -> Markdown {
+    use crate::user_parts::{session_of_link, session_of_raw_link};
+    if let Some(ver) = S::reply_link_help_version() {
+        md = md.link_help_key((code_key, &*tips, ver, opencode_i18n::locale().id()));
+    }
+    // A verified inline-code path shows its resolved target when workspace suffix search
+    // redirected a bare/partial name (or when shadowed by an external path), and `None` when
+    // it opens the exact path written. Attacker-authored `opencode-code-path:` Markdown links
+    // NEVER suppress their hover URL.
+    if code_links.is_none() && tips.is_empty() {
+        md.link_help(|url| {
+            if session_of_raw_link(url).is_some()
+                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+            {
+                None
+            } else {
+                S::reply_link_help(url)
+            }
+        })
+    } else {
+        let code_help = code_links.map(Rc::clone);
+        md.link_help(move |url| {
+            if let Some(code) = url.strip_prefix(CODE_LINK)
+                && let Some(tip) = code_help.as_ref().and_then(|f| f.get(code))
+            {
+                return tip.clone();
+            }
+            if session_of_raw_link(url).is_some()
+                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+            {
+                return None;
+            }
+            tips.iter()
+                .find(|(l, _)| l == url)
+                .map(|(_, t)| t.clone())
+                .or_else(|| S::reply_link_help(url))
+        })
+    }
+}
+
+#[inline(never)]
 pub(super) fn apply_markdown_overrides(
     mut md: Markdown,
     wrap_overrides: Option<Rc<HashMap<String, bool>>>,

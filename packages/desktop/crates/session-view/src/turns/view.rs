@@ -121,6 +121,9 @@ pub fn group<S: TimelineHost>(
             extra_after,
             &[],
         ));
+        let start_id = s
+            .with_transcript(session, |t| t.messages.get(turn.start).map(|m| m.id().to_owned()))
+            .flatten();
         let row = draw_group(
             s,
             p,
@@ -129,6 +132,7 @@ pub fn group<S: TimelineHost>(
             &plan.heading,
             Some(&plan),
             turn,
+            start_id.as_deref(),
             live,
             fade,
         );
@@ -138,7 +142,7 @@ pub fn group<S: TimelineHost>(
         steps,
         activity::activity_with(steps, s.full_codemode(session)),
     );
-    let row = draw_group(s, p, session, key, &heading, None, turn, live, fade);
+    let row = draw_group(s, p, session, key, &heading, None, turn, None, live, fade);
     with_apps(s, p, session, row, steps)
 }
 
@@ -174,6 +178,7 @@ pub(crate) fn planned_group<S: TimelineHost>(
             )
         })
         .flatten();
+    let start_id = messages.get(turn.start).map(opencode_kit::model::Message::id);
     let row = draw_group(
         s,
         p,
@@ -182,6 +187,7 @@ pub(crate) fn planned_group<S: TimelineHost>(
         &plan.heading,
         Some(plan),
         turn,
+        start_id,
         live,
         fade,
     );
@@ -311,6 +317,7 @@ fn draw_group<S: TimelineHost>(
     heading: &Heading,
     plan: Option<&Rc<GroupPlan>>,
     turn: std::ops::Range<usize>,
+    start_id: Option<&str>,
     live: bool,
     fade: f32,
 ) -> El {
@@ -378,6 +385,7 @@ fn draw_group<S: TimelineHost>(
         let (skip, end, count) = (win.skip, win.end, prep.count);
         let (session, p, group_key, group_marks) =
             (prep.session, *p, prep.group_key, prep.group_marks);
+        let start_id = start_id.filter(|id| !id.is_empty()).map(str::to_owned);
         let (row_keys, span, items) = (Rc::clone(plan), turn, Rc::clone(plan));
         let list = finish_group_list(
             prep.list_base.virtual_rows_key_with(
@@ -390,11 +398,30 @@ fn draw_group<S: TimelineHost>(
                     let gap = chrome::planned_step_gap(&items, skip, j);
                     let (built, closing, placeholder) = s
                         .with_transcript(&session, |t| {
+                            let span = match start_id.as_deref() {
+                                Some(id)
+                                    if t.messages
+                                        .get(span.start)
+                                        .map(opencode_kit::model::Message::id)
+                                        != Some(id) =>
+                                {
+                                    let start = t
+                                        .hot_index_of(id)
+                                        .filter(|&i| i >= span.start)
+                                        .or_else(|| {
+                                            (span.start..t.messages.len())
+                                                .find(|&i| t.messages[i].id() == id)
+                                        })
+                                        .or_else(|| t.hot_index_of(id))?;
+                                    start..start.checked_add(span.len())?
+                                }
+                                _ => span.clone(),
+                            };
                             chrome::build_planned_step_in_transcript(
                                 s.expanded(),
                                 &t.messages,
                                 &items,
-                                span.clone(),
+                                span,
                                 &session,
                                 &group_key,
                                 (skip, count, j),

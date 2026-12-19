@@ -182,15 +182,13 @@ pub trait TimelineHost: Sized + 'static {
     /// A number that moves whenever session `session`'s transcript may have changed (a
     /// `Tracked` cell's version), so the timeline keeps its projection while it holds. `None`,
     /// the default: the host can't say, and the timeline projects its rows on every build.
-    fn transcript_version(&self, _session: &str) -> Option<u64> {
-        None
-    }
+    fn transcript_version(&self, _session: &str) -> Option<u64> { None }
     /// Session `session`'s first message that may have changed since `transcript_version` read
     /// `since` (past the end when none did). `None`, the default: the host can't say, and every
     /// span's messages are compared.
-    fn transcript_changed_from(&self, _session: &str, _since: u64) -> Option<usize> {
-        None
-    }
+    fn transcript_changed_from(&self, _session: &str, _since: u64) -> Option<usize> { None }
+    /// `(prepended, dirty_from)` since `since` in current indices (`prepended == 0` when none).
+    fn transcript_change_since(&self, s: &str, since: u64) -> Option<(usize, usize)> { self.transcript_changed_from(s, since).map(|at| (0, at)) }
     /// Stable identity of the host's active transcript store (e.g. a per-server `Tracked` cell id),
     /// disambiguating thread-local session caches across servers that share a session id.
     fn transcript_source_id(&self) -> u64 {

@@ -124,7 +124,12 @@ pub(super) fn memo_group_row(
         let ver_hash = hash::hash_group_ver(hash::GroupVerInputs {
             turn_cx,
             slice_hash,
-            span_if_mounted: (open || shutting).then_some((start, range.end)),
+            span_if_mounted: (open || shutting).then(|| {
+                match t.messages.get(start).map(opencode_kit::model::Message::id).filter(|id| !id.is_empty()) {
+                    Some(id) if !group.is_empty() => hash::MountedSpan::ById(id, range.end.saturating_sub(start)),
+                    _ => hash::MountedSpan::ByRange(start, range.end),
+                }
+            }),
             empty_block: group.is_empty().then_some(block),
             digest: group.digest,
             hdr_stamp,

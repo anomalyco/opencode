@@ -30,6 +30,12 @@ impl App {
         self.transcript_edits.changed_from(cell, now, session, present, since)
     }
 
+    /// Returns `(prepended, dirty_from)` in current message indices since `since`.
+    pub(crate) fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)> {
+        let (cell, now, present) = self.transcript_state(session);
+        self.transcript_edits.change_since(cell, now, session, present, since)
+    }
+
     /// Session `session`'s first message whose summary-visible fields (including `Part::Tool`)
     /// may have changed since [`Self::own_transcript_summary_version`] returned `since`.
     /// Survives high-frequency streaming text/reasoning deltas without overflowing the edit ring.

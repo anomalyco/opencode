@@ -472,7 +472,7 @@ pub(super) fn shape(
                 rune::text::font_epoch(),
                 &t.session,
                 &r.key,
-                *start,
+                slice.first().map(|m| if m.id().is_empty() { Err(*start) } else { Ok(m.id()) }),
                 pt.to_bits(),
             ),
             (
