@@ -132,7 +132,11 @@ pub(super) fn running_vm_count(app: &App) -> u32 {
     count_live()
 }
 
-/// Whether the debug bar is up at launch (`plugin.debug`'s `bar.visible == true`, false while pending).
+/// Whether the debug bar is up at launch: `true` only when `plugin.debug`'s saved `bar` value is
+/// loaded and sets `visible: true`. Its default is hidden (`plugins/debug/init.js`), so returning
+/// `false` while `Lookup::Pending` avoids falsely waking the `debug` VM between stage B dropping
+/// the boot packet and `stores::load` hydrating `plugin.debug` (which wakes `debug` in
+/// `boot::start_later` if `visible: true` was saved).
 pub(in crate::plugin_host::runtime) fn debug_bar_shown() -> bool {
     if services::diag::memory_log_active() { return true; }
     #[cfg(not(target_arch = "wasm32"))]

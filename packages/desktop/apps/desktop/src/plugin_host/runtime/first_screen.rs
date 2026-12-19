@@ -3,6 +3,31 @@
 //! late, and the rest start after it (`super::boot::first_frame`). Each plugin's contributions come from
 //! its source at build time (`sources::contributions`).
 //!
+//! - **Every route:** a server source whose servers were listed at the last run starts its `app_half`
+//!   before the first frame so live server states publish immediately, while its `window_half` stays
+//!   dormant (when a cached dormant record exists) unless Settings or a non-`Ready` tab cover on
+//!   frame 0 needs it; plus the debug plugin while its bar (a `window.bottom` slot) is shown, and
+//!   any `Slot` built-in whose cached dormant `Record` targets a slot drawn on this launch's route
+//!   (failing open when no cached record exists yet so first-boot discovery is preserved).
+//! - **Not before the frame on any route:** the updater's titlebar pill shows only once the
+//!   updater's worker, started after the first frame, has an update ready, so it's hidden in the
+//!   first frame and the second either way.
+//! - **A session (not covered by Settings):** with a cached transcript on screen, the code block
+//!   plugins whose languages its saved turns hold a block of (a link handler draws nothing: opening
+//!   a link starts it); every plugin with a tab in the session's open desktop side/split or bottom
+//!   pane (or the active narrow view on narrow windows), plus matching file viewers when the Files
+//!   plugin has a `file://` tab there.
+//! - **A session whose desktop side panel is open on New tab:** the plugins with an entry there
+//!   that answers a function (a row's `when`, a panel's `enabled`, or a `session.panel.new*`
+//!   slot). An entry that is all in its plugin's record draws from it, and a plugin with no entry
+//!   there doesn't start for the view. A plugin with no record of this build starts.
+//! - **Not before the frame:** a composer pill. The one built-in with one (Goal) shows it once the
+//!   server has answered for the session's goal, which is after the first frame however early it
+//!   starts; the composer asks for it as it draws (`surfaces::pill_views`), so it starts at the
+//!   next turn.
+//! - **Home and a draft:** only matching route/chrome slots (`home.main`,
+//!   `new-session.composer.after`, `window.*`, `sidebar.*`) and the every-route items above.
+//!
 //! All host inspection operates through [`PluginLifecycleHost`]; [`debug_bar_shown`] forwards its
 //! zero-argument check to `lifecycle::adapter::debug_bar_shown`.
 
@@ -106,6 +131,11 @@ pub(super) fn dormant_route_slots(host: &dyn PluginLifecycleHost) -> Vec<String>
 /// Stored `(plugin, instance)` tabs in `session`'s currently visible desktop side/split or bottom
 /// panes (`Vec::new()` on narrow windows, where desktop panes are unmounted).
 ///
+/// Every tab in an open desktop pane is included (not only the selected tab) because
+/// `ui::panels::list` queries only running plugins, `select_side_tab` does not synchronously wake
+/// dormant owners, `event_wakes::has_shown_dormant_pane` scans all open-pane tabs, and built-in
+/// panel plugins depend on live `list` / `tabTitle` / `label` callbacks for strip pills.
+///
 /// Uses untracked reads so dormancy checks and route/boot planning never dirty `Tracked` state.
 pub(super) fn shown_panel_tabs<'a>(
     host: &'a dyn PluginLifecycleHost,
@@ -189,7 +219,8 @@ pub(super) struct Plan {
 
 /// Returns the cached dormant `Record` when a remembered `ServerSource` plugin or `pairing`
 /// (with Keep Screen Active enabled) should boot `app_half`-only, leaving its `window_half`
-/// dormant until Settings, a non-`Ready` tab cover, or an action needs it.
+/// dormant until Settings, a non-`Ready` tab cover, or an action needs it. First-ever launches
+/// (no cached record) and `--plugins-eager` return `None` so contributions are recorded first.
 fn app_half_only_record<'a>(
     host: &'a dyn PluginLifecycleHost,
     found: &Found,
@@ -289,7 +320,8 @@ pub(super) fn plan(host: &dyn PluginLifecycleHost, builtins: &[Found]) -> Plan {
         }
         // Filter `Slot` built-ins by their cached dormant `Record`'s `slot_at(e)` for the launch
         // route (matching `dormant_sweep::shown_in_window`), failing open when no cached record
-        // exists yet so first-boot plugin discovery is preserved.
+        // exists yet so first-boot plugin discovery is preserved. `debug` is gated explicitly by
+        // `debug_bar_shown()` below.
         if id != "debug"
             && has(id, &["Slot"])
             && record(id).is_none_or(|rec| record_slot_shown(host, id, rec))
@@ -442,7 +474,9 @@ pub(super) fn messages_have_code_block(messages: &[Message], languages: &[&str],
 }
 
 /// Whether `saved` (decoded message text bytes) holds the opening fence of a `language` code
-/// block: three or more backticks or tildes, then the language, any case, ending the word.
+/// block: three or more backticks or tildes, then the language, any case, ending the word. A
+/// longer language that starts with it doesn't count; text that only quotes such a fence does,
+/// and then the plugin starts as it did.
 fn fenced(saved: &[u8], language: &str) -> bool {
     let language = language.as_bytes();
     let mut at = 0;
@@ -462,7 +496,7 @@ fn fenced(saved: &[u8], language: &str) -> bool {
     false
 }
 
-/// Whether the debug bar is up at launch (`plugin.debug`'s saved `bar.visible == true`, false while pending).
+/// Whether the debug bar is up at launch (see [`super::lifecycle::adapter::debug_bar_shown`]).
 pub(super) fn debug_bar_shown() -> bool {
     super::lifecycle::adapter::debug_bar_shown()
 }
