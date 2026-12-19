@@ -805,6 +805,20 @@ describe("runNonInteractivePrompt", () => {
     ])
   })
 
+  test("exits after the turn when only a non-waking inbox row remains", async () => {
+    const result = await Promise.race([
+      capture({
+        format: "json",
+        turn: (id) => [prompted(id), settled()],
+        inbox: (sessionID) =>
+          sessionID === "ses_1" ? [{ id: "msg_synthetic" } as SessionInboxListOutput[number]] : [],
+      }).then((output) => ({ state: "exited" as const, output })),
+      Bun.sleep(50).then(() => ({ state: "waiting" as const })),
+    ])
+    expect(result.state).toBe("exited")
+    if (result.state === "exited") expect(result.output.exitCode).toBe(0)
+  })
+
   test("keeps waiting when a woken reply moves from the inbox to running between reads", async () => {
     // The wake leaves the inbox as it is read, and its reply runs until the next check.
     let wake: "queued" | "running" | "done" = "queued"
