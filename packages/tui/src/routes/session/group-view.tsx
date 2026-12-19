@@ -1,10 +1,11 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
-import { RGBA, type Renderable } from "@opentui/core"
+import { RGBA, type MouseEvent, type Renderable } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client"
 import { useTheme } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { SplitBorder } from "../../ui/border"
+import { plainClick } from "../../ui/link"
 import { Locale } from "../../util/locale"
 import { EntryAnchor, GroupAnchor, visitEntries } from "./anchor-view"
 import { groupID } from "./anchors"
@@ -182,7 +183,9 @@ function GroupContent(props: GroupProps) {
               <Show when={props.completed && duration()}> · {Locale.duration(duration())}</Show>
             </InlineToolRow>
             <Show when={expanded()}>
-              <box paddingLeft={3}>{children("thought")}</box>
+              <box paddingLeft={3} onMouseUp={disclosure.toggleFromBody}>
+                {children("thought")}
+              </box>
             </Show>
           </Show>
         </Show>
@@ -277,13 +280,21 @@ function useDisclosure(props: GroupProps) {
     const key = id()
     return key ? ctx.groupExpanded(key, props.node.kind) : false
   }
+  const toggle = (anchor?: Renderable | null) => {
+    if (renderer.getSelection()?.getSelectedText()) return
+    const key = id()
+    if (key) ctx.setGroupExpanded(key, !expanded(), anchor)
+  }
   return {
     id,
     expanded,
-    toggle(anchor?: Renderable | null) {
-      if (renderer.getSelection()?.getSelectedText()) return
-      const key = id()
-      if (key) ctx.setGroupExpanded(key, !expanded(), anchor)
+    toggle,
+    // A plain click anywhere in the expanded reasoning body folds it, so a long thought does not
+    // need a scroll back to its header. Links keep opening, and drags still select text.
+    toggleFromBody(event: MouseEvent) {
+      if (!plainClick(renderer, event)) return
+      if (renderer.getLinkAt(event.x, event.y)) return
+      toggle(event.currentTarget)
     },
   }
 }

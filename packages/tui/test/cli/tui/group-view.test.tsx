@@ -367,6 +367,68 @@ test("each tool's media shows once, in its group's strip or under the tool, howe
   )
 })
 
+test("a plain click inside an expanded thought body collapses the group", async () => {
+  addDefaultParsers(parsers.parsers)
+  const anchors = createTimelineAnchors()
+  const [expanded, setExpanded] = createStore<Record<string, boolean>>({})
+  const config = createTuiResolvedConfig({ animations: false })
+  const messages = new Map<string, SessionMessageAssistant>([
+    [
+      "a",
+      {
+        id: "a",
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "fixture", id: "fixture" },
+        time: { created: 0, completed: 2 },
+        content: [
+          { type: "reasoning", text: "**Plan**\n\nThought body target", time: { created: 0, completed: 2 } },
+        ],
+      },
+    ],
+  ])
+  const row: SessionGroup = {
+    type: "group",
+    kind: "reasoning",
+    size: 1,
+    completed: true,
+    children: [
+      { type: "entry", size: 1, entry: { type: "part", ref: { messageID: "a", partID: "reasoning:0" } } },
+    ],
+  }
+  const app = await mount({
+    row,
+    anchors,
+    config,
+    expanded: (id) => expanded[id],
+    setExpanded: (id, value) => setExpanded(id, value),
+    message: (id) => messages.get(id),
+    entry: () => <text>Thought body target</text>,
+  })
+  app.renderer.start()
+  const group = groupID(row, 0)
+  if (!group) throw new Error("Missing group id")
+  try {
+    await app.waitForFrame((frame) => frame.includes("Thought"))
+    expect(app.captureCharFrame()).not.toContain("Thought body target")
+
+    await app.mockMouse.click(4, anchors.get({ type: "group", groupID: group })?.node.y ?? -1)
+    await app.renderOnce()
+    expect(expanded[group]).toBe(true)
+    expect(app.captureCharFrame()).toContain("Thought body target")
+
+    const rows = app.captureCharFrame().split("\n")
+    const y = rows.findIndex((line) => line.includes("Thought body target"))
+    expect(y).toBeGreaterThanOrEqual(0)
+    await app.mockMouse.click(rows[y]!.indexOf("Thought body target"), y)
+    await app.renderOnce()
+    expect(expanded[group]).toBe(false)
+    expect(app.captureCharFrame()).not.toContain("Thought body target")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 function mount(input: {
   row: SessionGroup
   anchors: ReturnType<typeof createTimelineAnchors>
