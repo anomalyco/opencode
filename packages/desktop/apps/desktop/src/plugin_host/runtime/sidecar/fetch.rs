@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
+use opencode_kit::path::same_directory_key;
 use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
 use opencode_plugin_runtime::sources::Found;
 use opencode_plugin_spec::Manifest;
@@ -17,26 +18,33 @@ use rune_psychoscript::LogLevel;
 use super::super::sources_host::PluginSourcesEnv;
 use crate::plugin_host::{Origin, Tier, tasks};
 
+#[derive(Clone, Copy)]
+pub(super) struct FetchTag {
+    pub(super) attempt: u64,
+    pub(super) sidecar_gen: u64,
+    pub(super) scope_gen: u64,
+}
+
 #[derive(Clone)]
 pub(super) struct FetchedPackage {
     pub(super) entry: SidecarGuiEntry,
     pub(super) found: Found,
+    /// Normalized project scope directory key (`same_directory_key`), or `None` for `home_dir`.
+    pub(super) project_scope_key: Option<String>,
 }
 
 pub(super) enum FetchOutcome {
     Fetched {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
         packages: Vec<FetchedPackage>,
-        incomplete: bool,
+        failed_dirs: BTreeSet<String>,
+        partial_error: Option<String>,
     },
     Unsupported {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
     },
     Failed {
-        attempt: u64,
-        sidecar_gen: u64,
+        tag: FetchTag,
         error: String,
     },
 }
@@ -153,6 +161,7 @@ pub(super) struct ScopeTracker {
     last_sidecar_stamp: Option<u64>,
     window_dirs: BTreeMap<u64, Vec<String>>,
     active_dirs: Vec<String>,
+    active_keys: BTreeSet<String>,
 }
 
 impl ScopeTracker {
@@ -193,8 +202,12 @@ impl ScopeTracker {
         self.scope_gen
     }
 
-    pub(super) fn active_dirs(&self) -> Vec<String> {
-        self.active_dirs.clone()
+    pub(super) fn snapshot(&self) -> (Vec<String>, u64) {
+        (self.active_dirs.clone(), self.scope_gen)
+    }
+
+    pub(super) fn contains_dir_key(&self, key: &str) -> bool {
+        self.active_keys.contains(key)
     }
 
     fn rebuild_active_dirs(&mut self) {
@@ -202,14 +215,38 @@ impl ScopeTracker {
         for dirs in self.window_dirs.values() {
             for d in dirs {
                 by_key
-                    .entry(opencode_kit::path::same_directory_key(d))
+                    .entry(same_directory_key(d))
                     .or_insert_with(|| d.clone());
             }
         }
+        let next_keys: BTreeSet<String> = by_key.keys().cloned().collect();
         let next: Vec<String> = by_key.into_values().collect();
-        if next != self.active_dirs {
+        if next != self.active_dirs || next_keys != self.active_keys {
             self.active_dirs = next;
+            self.active_keys = next_keys;
             self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+    }
+}
+
+/// Preserves previously fetched packages whose normalized project scope directory failed during
+/// this fetch and remains in the active scope, while letting packages from dropped or
+/// successfully scanned directories be removed.
+pub(super) fn retain_failed_scope_packages(
+    packages: &mut Vec<FetchedPackage>,
+    prev_fetched: &BTreeMap<String, FetchedPackage>,
+    failed_dirs: &BTreeSet<String>,
+    scopes: &ScopeTracker,
+) {
+    let seen: BTreeSet<String> = packages.iter().map(|p| p.entry.server_id.clone()).collect();
+    for (sid, prev) in prev_fetched {
+        if !seen.contains(sid)
+            && prev
+                .project_scope_key
+                .as_deref()
+                .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key))
+        {
+            packages.push(prev.clone());
         }
     }
 }
@@ -218,13 +255,12 @@ pub(super) fn spawn_fetch(
     server: opencode_kit::client::Server,
     home_dir: String,
     project_dirs: Vec<String>,
-    attempt: u64,
-    sidecar_gen: u64,
+    tag: FetchTag,
     waker: Option<rune::Waker>,
     wake_all_windows: fn(),
 ) {
     tasks::run_async(async move {
-        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, attempt, sidecar_gen).await;
+        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, tag).await;
         push_outcome(outcome, waker.as_ref(), wake_all_windows);
     });
 }
@@ -233,21 +269,16 @@ async fn fetch_on_worker(
     server: &opencode_kit::client::Server,
     home_dir: &str,
     project_dirs: &[String],
-    attempt: u64,
-    sidecar_gen: u64,
+    tag: FetchTag,
 ) -> FetchOutcome {
     let plugins = match server.list_plugins(Some(home_dir)).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
-            return FetchOutcome::Unsupported {
-                attempt,
-                sidecar_gen,
-            };
+            return FetchOutcome::Unsupported { tag };
         }
         Err(err) => {
             return FetchOutcome::Failed {
-                attempt,
-                sidecar_gen,
+                tag,
                 error: err.to_string(),
             };
         }
@@ -264,13 +295,15 @@ async fn fetch_on_worker(
             Some((id.to_owned(), home_dir.to_owned(), format_provenance(p, id)))
         })
         .collect();
-    let mut incomplete = false;
-    for dir in project_dirs.into_iter().take(64) {
+    let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut first_error: Option<String> = None;
+    for dir in project_dirs.iter().take(64) {
         let list = match server.list_plugins(Some(dir.as_str())).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
-            Err(_) => {
-                incomplete = true;
+            Err(err) => {
+                failed_dirs.insert(same_directory_key(dir));
+                first_error.get_or_insert_with(|| format!("GET /api/plugin ({dir}): {err}"));
                 continue;
             }
         };
@@ -296,10 +329,7 @@ async fn fetch_on_worker(
         match server.plugin_gui(Some(scope_dir.as_str()), &server_id).await {
             Ok(PluginEndpoint::Unsupported) => {
                 if is_home {
-                    return FetchOutcome::Unsupported {
-                        attempt,
-                        sidecar_gen,
-                    };
+                    return FetchOutcome::Unsupported { tag };
                 }
                 continue;
             }
@@ -340,26 +370,37 @@ async fn fetch_on_worker(
                         content,
                     },
                     found,
+                    project_scope_key: (!is_home).then(|| same_directory_key(&scope_dir)),
                 });
             }
             Err(err) => {
                 if !is_home {
-                    incomplete = true;
+                    failed_dirs.insert(same_directory_key(&scope_dir));
+                    first_error.get_or_insert_with(|| {
+                        format!("GET /api/plugin/gui ({server_id}, {scope_dir}): {err}")
+                    });
                     continue;
                 }
                 return FetchOutcome::Failed {
-                    attempt,
-                    sidecar_gen,
+                    tag,
                     error: format!("GET /api/plugin/gui ({server_id}): {err}"),
                 };
             }
         }
     }
+    let partial_error = first_error.map(|first| {
+        let extra = failed_dirs.len().saturating_sub(1);
+        if extra == 0 {
+            first
+        } else {
+            format!("{first} (+{extra} more project directories)")
+        }
+    });
     FetchOutcome::Fetched {
-        attempt,
-        sidecar_gen,
+        tag,
         packages,
-        incomplete,
+        failed_dirs,
+        partial_error,
     }
 }
 

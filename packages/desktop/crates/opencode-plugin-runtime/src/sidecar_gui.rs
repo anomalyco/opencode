@@ -203,12 +203,22 @@ pub enum SidecarGuiEvent {
     /// User clicked Reload on an adopted `Tier::Package` plugin; refresh and force replacement of
     /// that owner + generation even when files/options are unchanged.
     ReloadRequested(PackageReloadRequest),
-    /// Background fetch succeeded with the complete set of active Psychoscript GUI plugins.
+    /// Background fetch completed for `(attempt, sidecar_gen)`.
+    ///
+    /// When `partial_error` is `Some`, at least one project directory failed transiently: the
+    /// caller already preserved prior entries belonging to those failed directories, so the
+    /// machine applies any diff (dropping removed/out-of-scope entries) but schedules a bounded
+    /// retry instead of transitioning to [`SidecarGuiState::Synced`].
     Fetched {
         attempt: u64,
         sidecar_gen: u64,
         entries: Vec<SidecarGuiEntry>,
+        partial_error: Option<String>,
+        now_ms: u64,
     },
+    /// An in-flight fetch finished after the coordinator moved to a newer scope generation
+    /// `stamp`; discard its snapshot without applying removals and immediately fetch `stamp`.
+    FetchSuperseded { attempt: u64, stamp: u64 },
     /// Server does not implement `/api/plugin` or `/api/plugin/gui` (`404`/`405`/`501`).
     Unsupported { attempt: u64, sidecar_gen: u64 },
     /// Background fetch failed transiently (e.g. sidecar starting up or restarting).
@@ -317,6 +327,34 @@ fn start_fetch(
         queued_reloads: BTreeMap::new(),
     };
     SidecarGuiEffect::StartFetch { attempt, sidecar_gen }
+}
+
+fn retry_or_fail(
+    state: &mut SidecarGuiState,
+    sidecar_gen: u64,
+    retries: u8,
+    now_ms: u64,
+    entries: BTreeMap<String, SidecarGuiEntry>,
+    reloads: BTreeMap<String, PackageReloadRequest>,
+) -> Option<SidecarGuiEffect> {
+    let next_retries = retries.saturating_add(1);
+    if next_retries <= MAX_RETRIES {
+        let delay_ms = retry_delay_ms(next_retries);
+        *state = SidecarGuiState::RetryWait {
+            sidecar_gen,
+            retries: next_retries,
+            retry_at_ms: now_ms.saturating_add(delay_ms),
+            entries,
+            reloads,
+        };
+        Some(SidecarGuiEffect::ScheduleRetry { delay_ms })
+    } else {
+        *state = SidecarGuiState::Failed {
+            sidecar_gen,
+            entries,
+        };
+        None
+    }
 }
 
 /// Pure transition function for [`SidecarGuiState`].
@@ -513,26 +551,98 @@ pub fn step(
                 attempt: cur,
                 entries: prev_entries,
                 pending_resync,
-                active_reloads,
+                mut active_reloads,
                 queued_reloads,
                 ..
+            },
+            SidecarGuiEvent::FetchSuperseded { attempt, stamp },
+        ) if cur == attempt => {
+            let resync_gen = pending_resync.map_or(stamp, |p| p.max(stamp));
+            active_reloads.extend(queued_reloads);
+            vec![start_fetch(
+                state,
+                next_attempt,
+                resync_gen,
+                0,
+                prev_entries,
+                active_reloads,
+            )]
+        }
+        (
+            SidecarGuiState::Fetching {
+                attempt: cur,
+                sidecar_gen: cur_gen,
+                retries,
+                entries: prev_entries,
+                pending_resync,
+                mut active_reloads,
+                queued_reloads,
             },
             SidecarGuiEvent::Fetched {
                 attempt,
                 sidecar_gen,
                 entries,
+                partial_error,
+                now_ms,
             },
         ) if cur == attempt => {
+            // A newer scope generation superseded this fetch (e.g. switching A -> B -> A while B
+            // was in flight): preserve the current inventory and immediately start the latest
+            // fetch instead of applying an obsolete snapshot and tearing down active plugins.
+            if let Some(resync_gen) = pending_resync.filter(|&g| g != cur_gen) {
+                active_reloads.extend(queued_reloads);
+                return vec![start_fetch(
+                    state,
+                    next_attempt,
+                    resync_gen,
+                    0,
+                    prev_entries,
+                    active_reloads,
+                )];
+            }
             let next_map: BTreeMap<String, SidecarGuiEntry> =
                 entries.into_iter().map(|e| (e.server_id.clone(), e)).collect();
             let mut diff = diff_entries(&prev_entries, &next_map);
-            diff.force_reloads = active_reloads.into_values().collect();
+            if partial_error.is_none() {
+                diff.force_reloads = std::mem::take(&mut active_reloads).into_values().collect();
+            }
             let mut effects = Vec::new();
             if !diff.is_empty() {
                 effects.push(SidecarGuiEffect::ApplyDiff(diff));
             }
-            if let Some(resync_gen) = pending_resync {
-                effects.push(start_fetch(state, next_attempt, resync_gen, 0, next_map, queued_reloads));
+            if let Some(err) = partial_error {
+                effects.push(SidecarGuiEffect::Log(format!(
+                    "sidecar GUI plugin project discovery incomplete: {err}"
+                )));
+                if let Some(resync_gen) = pending_resync {
+                    active_reloads.extend(queued_reloads);
+                    effects.push(start_fetch(
+                        state,
+                        next_attempt,
+                        resync_gen,
+                        0,
+                        next_map,
+                        active_reloads,
+                    ));
+                } else {
+                    effects.extend(retry_or_fail(
+                        state,
+                        sidecar_gen,
+                        retries,
+                        now_ms,
+                        next_map,
+                        active_reloads,
+                    ));
+                }
+            } else if let Some(resync_gen) = pending_resync {
+                effects.push(start_fetch(
+                    state,
+                    next_attempt,
+                    resync_gen,
+                    0,
+                    next_map,
+                    queued_reloads,
+                ));
             } else {
                 *state = SidecarGuiState::Synced {
                     sidecar_gen,
@@ -590,20 +700,14 @@ pub fn step(
                 active_reloads.extend(queued_reloads);
                 effects.push(start_fetch(state, next_attempt, resync_gen, 0, entries, active_reloads));
             } else {
-                let next_retries = retries.saturating_add(1);
-                if next_retries <= MAX_RETRIES {
-                    let delay_ms = retry_delay_ms(next_retries);
-                    effects.push(SidecarGuiEffect::ScheduleRetry { delay_ms });
-                    *state = SidecarGuiState::RetryWait {
-                        sidecar_gen,
-                        retries: next_retries,
-                        retry_at_ms: now_ms.saturating_add(delay_ms),
-                        entries,
-                        reloads: active_reloads,
-                    };
-                } else {
-                    *state = SidecarGuiState::Failed { sidecar_gen, entries };
-                }
+                effects.extend(retry_or_fail(
+                    state,
+                    sidecar_gen,
+                    retries,
+                    now_ms,
+                    entries,
+                    active_reloads,
+                ));
             }
             effects
         }

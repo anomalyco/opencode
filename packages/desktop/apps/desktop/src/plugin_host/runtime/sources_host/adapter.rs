@@ -10,8 +10,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_kit::model::Pending;
-#[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::path::{same_directory_key, trim};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::servers::link::Link;
@@ -20,8 +18,6 @@ use opencode_plugin_runtime::sources::Found;
 use rune::Tx;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{Tracked, Waker};
-#[cfg(not(target_arch = "wasm32"))]
-use rustc_hash::FxHashSet;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
@@ -192,6 +188,8 @@ impl PluginSourcesHost for App {
         Tracked::version(&self.tabs).hash(&mut h);
         self.checkout.version().hash(&mut h);
         crate::session_cost::sessions_lineage_version(self).hash(&mut h);
+        Tracked::id(&self.services.session_states).hash(&mut h);
+        Tracked::version(&self.services.session_states).hash(&mut h);
         Tracked::id(&self.running).hash(&mut h);
         Tracked::version(&self.running).hash(&mut h);
         Tracked::id(&self.inboxes).hash(&mut h);
@@ -264,38 +262,16 @@ impl PluginSourcesHost for App {
                 && Tracked::untracked(&self.services.server_links).state(active.as_str())
                     == Link::Online
                 && Tracked::untracked(&self.stops).active_sync.synced();
-            let busy_roots: FxHashSet<&str> = if busy_live {
-                let running = Tracked::untracked(&self.running);
-                let inboxes = Tracked::untracked(&self.inboxes);
-                let pending = Tracked::untracked(&self.pending);
-                if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
-                    FxHashSet::default()
-                } else {
-                    let mut roots = FxHashSet::default();
-                    for id in running {
-                        roots.insert(self.root_of(id));
-                    }
-                    for (id, inbox) in inboxes {
-                        if !inbox.items.is_empty() || inbox.compaction.is_some() {
-                            roots.insert(self.root_of(id));
-                        }
-                    }
-                    for p in pending {
-                        if matches!(p, Pending::Permission { .. }) {
-                            roots.insert(self.root_of(p.session()));
-                        }
-                    }
-                    roots
-                }
-            } else {
-                FxHashSet::default()
-            };
+            let busy_roots = busy_live.then(|| self.busy_roots_untracked());
             for t in tabs {
                 if t.is_draft() || !t.server.is_sidecar() {
                     continue;
                 }
                 if active.is_sidecar() {
-                    if busy_live && busy_roots.contains(t.id.as_str()) {
+                    if busy_roots
+                        .as_ref()
+                        .is_some_and(|roots| roots.contains(t.id.as_str()))
+                    {
                         let dir = self
                             .session_untracked(&t.id)
                             .map(|info| info.directory.as_str())
