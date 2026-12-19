@@ -374,14 +374,46 @@ if [ -n "$tar_zst_out" ]; then
 fi
 
 if [ -n "$dmg_out" ]; then
+  # The installer window's background and Finder layout are committed files from
+  # dmg/render.sh, one pair per volume name; they are data, checked and copied in.
+  volume=${bundle%.app}
+  case "$volume" in
+    OpenCode) layout_suffix="" ;;
+    "OpenCode Dev") layout_suffix=-dev ;;
+    *) die "No DMG layout for $bundle" ;;
+  esac
+  dmg_background="$release_dir/dmg/background$layout_suffix.tiff"
+  dmg_finder="$release_dir/dmg/DS_Store$layout_suffix"
+  check_dmg_layout() { # <file> <magic numbers in hex>...
+    local file=$1 magic
+    shift
+    { [ -f "$file" ] && [ ! -L "$file" ]; } || die "Missing DMG layout file $file"
+    [ "$(wc -c < "$file")" -le 4194304 ] || die "$(basename "$file") is over 4 MiB"
+    for magic in "$@"; do
+      [ "$(head -c $((${#magic} / 2)) "$file" | xxd -p)" = "$magic" ] && return
+    done
+    die "$(basename "$file") is not the file type it should be"
+  }
+  check_dmg_layout "$dmg_background" 4d4d002a 49492a00
+  check_dmg_layout "$dmg_finder" 0000000142756431
+
   mkdir -p "$(dirname "$dmg_out")" "$work/dmg"; rm -f "$dmg_out"
   /usr/bin/ditto "$target" "$work/dmg/$bundle"
   ln -s /Applications "$work/dmg/Applications"
+  cp "$dmg_background" "$work/dmg/.background.tiff"
+  cp "$dmg_finder" "$work/dmg/.DS_Store"
   (
     hdi_lock="${RUNNER_TEMP:-/tmp}/hdiutil-create.lock"
     until mkdir "$hdi_lock" 2>/dev/null; do sleep 1; done
     trap 'rmdir "$hdi_lock" 2>/dev/null || true' EXIT
-    hdiutil create -quiet -fs APFS -format ULFO -volname "${bundle%.app}" -srcfolder "$work/dmg" -ov "$dmg_out"
+    # hdiutil on the hosted runners intermittently fails (Resource busy).
+    for attempt in 1 2 3 4 5; do
+      hdiutil create -quiet -fs APFS -format ULFO -volname "$volume" -srcfolder "$work/dmg" -ov "$dmg_out" && break
+      [ "$attempt" -lt 5 ] || die "hdiutil create failed $attempt times"
+      echo "hdiutil create failed (attempt $attempt); retrying" >&2
+      rm -f "$dmg_out"
+      sleep 10
+    done
   )
   if ! dry_run; then
     codesign --force --timestamp ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$dmg_out"
