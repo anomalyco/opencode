@@ -14,6 +14,59 @@ import { emptyThemeSource } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
 
+test("compact rail keeps its hover card above the session column", async () => {
+  const [active, setActive] = createSignal("first")
+  const items: SessionTab[] = [
+    { sessionID: "first", title: "First session" },
+    { sessionID: "second", title: "Second session" },
+  ]
+  const controller = {
+    tabs: () => items,
+    current: active,
+    add() {},
+    search() {},
+    select: setActive,
+    close() {},
+    move() {},
+    detail: () => "project-alpha",
+    status: () => EMPTY_SESSION_TAB_STATUS,
+  } satisfies SessionTabsController
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider config={createTuiResolvedConfig({ tabs: { indicators: "status" } })}>
+          <Keymap.Provider>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <box width="100%" height="100%" flexDirection="row">
+                <SessionTabs
+                  controller={controller}
+                  orientation="vertical"
+                  animations={false}
+                  indicators="status"
+                  width={SESSION_TABS_COMPACT_WIDTH}
+                />
+                <box flexGrow={1} height="100%" backgroundColor="#101010">
+                  <text>session column</text>
+                </box>
+              </box>
+            </ThemeProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 80, height: 24 },
+  )
+
+  try {
+    app.renderer.start()
+    await app.waitForFrame((frame) => frame.includes("  F  "))
+    await app.mockMouse.moveTo(2, 5)
+    await app.waitForFrame((frame) => frame.includes("Second session"))
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("compact rail renders and controls session tabs", async () => {
   const [active, setActive] = createSignal("first")
   const [items, setItems] = createSignal<SessionTab[]>([
