@@ -55,7 +55,10 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
         input.more_above,
     );
     if input.sticky_fade {
-        facts.0 |= crate::recall::ScrollFacts::FADE;
+        facts.0 |= crate::recall::ScrollFacts::FADE | crate::recall::ScrollFacts::CERTIFIED_FADE;
+        if !input.has_inline_header {
+            facts.0 |= crate::recall::ScrollFacts::CERTIFIED_STICKY_HEADER;
+        }
     }
     if input.lane > 0.0 {
         facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE;
