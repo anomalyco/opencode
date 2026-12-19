@@ -14,6 +14,7 @@
 #![deny(unsafe_code)]
 
 mod cli;
+mod launch;
 pub mod host;
 mod probe;
 mod process;
@@ -740,12 +741,19 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         command.push(0x0c0c_u16.to_string());
     }
 
+    // Same command from the bundled executable; `command[0]` is the staged copy it replaces.
+    let fallback = resolved.bundled_binary.as_ref().map(|bundled| {
+        let mut fallback = command.clone();
+        fallback[0] = bundled.to_string_lossy().into_owned();
+        fallback
+    });
     let run = |req_version: Option<&str>| {
         service::ensure(
             &service::EnsureOptions {
                 file: &file,
                 version: req_version,
                 command: &command,
+                fallback: fallback.as_deref(),
                 env: &env,
                 timing: service::DEFAULT_TIMING,
                 on_retry: &report_retry_notice,
