@@ -110,6 +110,10 @@ pub struct Hover {
     flyout: Cell<Option<Rect>>,
     /// The flyout's option under the pointer, by the model whose flyout it is.
     lit: Option<(String, String)>,
+    /// Active IME preedit text received while `#effort-flyout` holds focus (Rune's
+    /// `sync_input_focus` calls `cancel_composition()` on any unfocused bound `TextEdit`, and
+    /// moving focus mid-composition triggers a host IME reset).
+    ime_preedit: Option<String>,
     /// Untracked scroll-activity gate keeping row-enter/move hover suppression alive through
     /// native scroll ownership and trackpad momentum.
     scroll: Rc<RefCell<ScrollGate>>,
@@ -124,6 +128,28 @@ impl Hover {
     pub(super) fn clear_option(&mut self) {
         if let State::Keyed { option, .. } = &mut self.state {
             *option = None;
+        }
+    }
+    /// Active IME preedit text held while `#effort-flyout` owns the input method.
+    pub(crate) fn ime_preedit(&self) -> Option<&str> {
+        self.ime_preedit.as_deref()
+    }
+    /// Whether `#effort-flyout` is currently tracking an open IME composition.
+    pub(crate) fn is_composing(&self) -> bool {
+        self.ime_preedit.is_some()
+    }
+    /// Replaces the active `#effort-flyout` IME preedit, clearing it when `text` is empty.
+    pub(crate) fn set_ime_preedit(&mut self, text: &str) {
+        if text.is_empty() {
+            self.ime_preedit = None;
+            return;
+        }
+        match &mut self.ime_preedit {
+            Some(slot) => {
+                slot.clear();
+                slot.push_str(text);
+            }
+            None => self.ime_preedit = Some(text.to_owned()),
         }
     }
     /// As the list opens: the highlight is the keys' until the pointer moves.

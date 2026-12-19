@@ -18,62 +18,86 @@ pub(super) fn picker_ime<S: PickerHost>(s: &mut S, ime: &Ime, tx: &mut Tx) -> bo
 
 #[inline(never)]
 fn picker_ime_ops(s: &mut dyn ops::HostOps, ime: &Ime, tx: &mut Tx) -> bool {
-    let pk = s.pickers();
-    if pk.open() != Some(Kind::Model) {
-        return false;
-    }
-    let composing = pk.search.is_composing();
-    let flyout_active = pk.hover.option().is_some()
-        && pk.hover.flyout_model().is_some()
-        && !s.picker_uses_drawer(Kind::Model);
-    if !composing && !flyout_active {
+    let (model_open, was_composing, has_flyout_option) = {
+        let pk = s.pickers();
+        let has_opt = pk.hover.option().is_some()
+            && pk.hover.flyout_model().is_some_and(|id| pk.catalog.models.iter().any(|m| m.key.as_ref() == id));
+        (pk.open() == Some(Kind::Model), pk.hover.is_composing(), has_opt)
+    };
+    let flyout_active =
+        model_open && has_flyout_option && !s.picker_uses_presets() && !s.picker_uses_drawer(Kind::Model);
+    if !was_composing && !flyout_active {
         return false;
     }
     match ime {
         Ime::Enabled => false,
         Ime::Disabled => {
-            if !composing {
-                return false;
+            if was_composing {
+                s.pickers_mut().hover.set_ime_preedit("");
+                tx.instant();
+                return true;
             }
-            s.pickers_mut().search.ime(ime);
-            tx.instant();
-            true
+            false
         }
         Ime::Preedit(text, ..) => {
-            if text.is_empty() && !composing {
-                return false;
-            }
             // Keep focus on `#effort-flyout` while composing so Rune's IME sync (`focus_moved`)
-            // and the web `AppCursor` bridge do not cancel or drop the in-flight composition.
-            s.pickers_mut().search.ime(ime);
-            tx.instant();
-            true
+            // and the web `AppCursor` bridge do not cancel the in-flight composition, and mirror
+            // preedit in `Hover::ime_preedit` because `sync_input_focus` cancels compositions on
+            // unfocused bound `TextEdit` fields.
+            if !flyout_active {
+                if text.is_empty() && was_composing {
+                    s.pickers_mut().hover.set_ime_preedit("");
+                    tx.instant();
+                }
+                return was_composing;
+            }
+            let next = (!text.is_empty()).then_some(text.as_str());
+            if s.pickers().hover.ime_preedit() != next {
+                s.pickers_mut().hover.set_ime_preedit(text);
+                tx.instant();
+                return true;
+            }
+            !text.is_empty()
         }
         Ime::Commit(text) => {
-            let committed = !text.is_empty();
-            if !committed && !composing {
-                return false;
+            if was_composing {
+                s.pickers_mut().hover.set_ime_preedit("");
             }
-            {
+            if text.is_empty() || !model_open {
+                if was_composing {
+                    tx.instant();
+                }
+                return was_composing;
+            }
+            let changed = {
                 let pk = s.pickers_mut();
+                let before = pk.search.text.clone();
                 pk.search.ime(ime);
-                if committed {
+                let changed = pk.search.text != before;
+                if changed {
                     pk.query_changed();
                 }
+                changed
+            };
+            let had_text = text.chars().any(|c| !c.is_control());
+            if flyout_active && (changed || had_text) {
+                s.flyout_event(hover::machine::Event::Keyboard { id: None }, tx);
+                s.pickers_mut().search.focused = true;
+                tx.focus("picker-search", false);
             }
-            if committed {
-                if flyout_active {
-                    s.flyout_event(hover::machine::Event::Keyboard { id: None }, tx);
-                }
-                if flyout_active || matches!(tx.focused(), None | Some("effort-flyout" | "picker-search")) {
-                    s.pickers_mut().search.focused = true;
-                    tx.focus("picker-search", false);
-                }
+            if was_composing || changed || (flyout_active && had_text) {
+                tx.instant();
             }
-            tx.instant();
-            true
+            was_composing || changed || flyout_active
         }
-        _ => false,
+        Ime::Select(_) => {
+            if flyout_active {
+                s.pickers_mut().search.ime(ime);
+                tx.instant();
+                return true;
+            }
+            was_composing
+        }
     }
 }
 
@@ -94,7 +118,7 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
             Some(Nav::Leave) if open == Kind::Model => return false,
             Some(Nav::Leave) => s.close_picker_with(menu::CloseReason::Tab, tx),
             Some(Nav::Step(step)) => {
-                if s.pickers().search.is_composing() { return false; }
+                if s.pickers().search.is_composing() || s.pickers().hover.is_composing() { return false; }
                 let items = s.picker_items();
                 if !items.is_empty() {
                     if open == Kind::Model {
@@ -192,7 +216,7 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
 
 #[inline(never)]
 fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.pickers().search.is_composing() { return false; }
+    if s.pickers().hover.is_composing() || s.pickers().search.is_composing() { return false; }
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
     let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };
