@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use opencode_kit::model::SessionInfo;
 use opencode_search::SearchArena;
 use opencode_search::case_fold::LowerQuery;
+use rustc_hash::FxHashMap;
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, project_label};
 use crate::search_index::{self, Scope};
@@ -81,9 +82,10 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         Listed::Both => Scope::Sessions,
     };
     let cached_hits = search_index::find_sessions_cached(host, scope, q, limit);
-    let mut loaded_by_id: HashMap<&str, LoadedSlot<'_>> = HashMap::new();
-    if !cached_hits.is_empty() && !sw.loaded.is_empty() {
-        loaded_by_id.reserve(sw.loaded.len());
+    let loaded_cap = if !cached_hits.is_empty() { sw.loaded.len() } else { 0 };
+    let mut loaded_by_id: FxHashMap<&str, LoadedSlot<'_>> =
+        FxHashMap::with_capacity_and_hasher(loaded_cap, Default::default());
+    if loaded_cap > 0 {
         for s in &sw.loaded {
             loaded_by_id.entry(s.id.as_str()).and_modify(|slot| slot.push(s)).or_insert(LoadedSlot::One(s));
         }

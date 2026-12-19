@@ -1,6 +1,5 @@
 //! Palette entry construction, ranking, filtering, and keyboard list navigation.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
@@ -11,6 +10,7 @@ use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
 use rune::{Chord, Key, KeyEvent, Tx};
+use rustc_hash::FxHashMap;
 
 use crate::{PaletteCommand, SwitcherHost, SwitcherMode, project_or_dir, quick_open, search_index, servers, session_index, shown};
 
@@ -341,7 +341,8 @@ fn merged_roots_by<'a>(
     extra: &'a [SessionInfo],
     active_ms: impl Fn(&SessionInfo) -> i64,
 ) -> Vec<&'a SessionInfo> {
-    let mut by_id: HashMap<&'a str, &'a SessionInfo> = HashMap::new();
+    let cap = sessions.iter().filter(|s| s.parent.is_none()).count().saturating_add(extra.len());
+    let mut by_id: FxHashMap<&'a str, &'a SessionInfo> = FxHashMap::with_capacity_and_hasher(cap, Default::default());
     for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
         if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
             by_id.insert(&s.id, s);
