@@ -232,6 +232,9 @@ describe("ReadTool", () => {
       const registry = yield* Tool.Service
       const inCodeMode = yield* registry.snapshot()
       expect(inCodeMode.definitions.map((tool) => tool.name)).toEqual(["execute"])
+      expect(inCodeMode.codeModeCatalog?.tools[0]?.signature).toContain(
+        "(defaults to and capped at 2000)\n   * @integer @exclusiveMinimum 0\n   */\n  limit?: number",
+      )
       expect(inCodeMode.codeModeCatalog?.tools[0]).toMatchObject({
         type: "tool",
         name: "read",
@@ -257,7 +260,7 @@ describe("ReadTool", () => {
       })
       expect(result).toMatchObject({
         status: "error",
-        error: { message: "Limit must be a positive integer" },
+        error: { message: expect.stringContaining("limit: Expected a value greater than 0") },
       })
       expect(assertions).toEqual([])
       expect(readPaths()).toEqual([])
