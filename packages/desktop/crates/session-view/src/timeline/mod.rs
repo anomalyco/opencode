@@ -379,7 +379,8 @@ fn timeline_inner<S: TimelineHost>(
     marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
-    let sticky_fade = top > 0.0 && header.is_none() && pose::has_sticky_disclosure(s, id);
+    let _ = marks.take_clamped_dirty();
+    let sticky_fade = top > 0.0 && header.is_none() && marks.has_clamped_sticky();
     chrome::record_scroll_facts(
         &marks,
         chrome::ScrollFactsInput {
@@ -419,7 +420,7 @@ fn timeline_inner<S: TimelineHost>(
         stack = stack
             .on_visible_rows(move |_: &mut S, shown| {
                 chrome::update_visible_rows(&vis_marks, &vis_keys, shown);
-                false
+                vis_marks.sync_clamped_sticky_for_commit()
             })
             .virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
@@ -469,7 +470,7 @@ fn timeline_inner<S: TimelineHost>(
         stack = stack
             .on_visible_rows(move |_: &mut S, shown| {
                 chrome::update_visible_rows(&env_vis.marks, &env_vis.specs, shown);
-                false
+                env_vis.marks.sync_clamped_sticky_for_commit()
             })
             .virtual_rows_key_with(
                 n,

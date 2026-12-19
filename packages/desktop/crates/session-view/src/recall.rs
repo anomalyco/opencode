@@ -20,7 +20,7 @@ static NEXT_MARK_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MARKS_ID: AtomicU64 = AtomicU64::new(1);
 
 use rune::{El, Live};
-use sticky::StickyMark;
+use sticky::{StickyClamp, StickyMark};
 
 use crate::timeline::Projection;
 
@@ -158,6 +158,7 @@ struct RowMark {
 
 /// One timeline's last drawn frame.
 pub struct Marks {
+    pub(super) self_weak: Weak<Marks>,
     id: u64,
     view: Live<[f32; 4]>,
     stack: Live<[f32; 4]>,
@@ -175,6 +176,7 @@ pub struct Marks {
     rows: RefCell<RowMarks>,
     /// Open sticky disclosure headers (outer and nested) paired with their natural-top anchors.
     sticky: RefCell<FxHashMap<String, StickyMark>>,
+    pub(super) sticky_clamp: StickyClamp,
     touched: Cell<u64>,
     /// Monotonic counter bumped only when an already-seeded row mark's shape rotates. Live layout
     /// rect updates, new mark insertions, and LRU evictions deliberately do NOT bump this counter
@@ -280,7 +282,8 @@ impl Recall {
         if let Some(existing) = marks.get(session) {
             return existing.clone();
         }
-        let created = Rc::new(Marks {
+        let created = Rc::new_cyclic(|weak| Marks {
+            self_weak: weak.clone(),
             id: NEXT_MARKS_ID.fetch_add(1, Ordering::Relaxed),
             view: Live::new([0.0; 4]),
             stack: Live::new([0.0; 4]),
@@ -290,6 +293,7 @@ impl Recall {
             tail_generation: Cell::new(0),
             rows: RefCell::default(),
             sticky: RefCell::default(),
+            sticky_clamp: StickyClamp::new(),
             touched: Cell::new(0),
             resting_gen: Cell::new(0),
             visible: RefCell::default(),
@@ -440,6 +444,7 @@ impl Marks {
     /// Records the sticky session header height (`HEADER_H` or `0.0` in narrow mode) above `stack`.
     pub fn set_header(&self, h: f32) {
         self.header_h.set(h);
+        if h <= 0.0 { self.clear_clamped_sticky(); }
     }
 
     /// Top inset (`HEADER_H` or `0.0` in narrow mode) covered by the session header over `scroll-{id}`.
