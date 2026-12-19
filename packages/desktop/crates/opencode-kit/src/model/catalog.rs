@@ -44,12 +44,17 @@ impl AudioRoute {
     }
 
     /// Same minimums as mobile: Gemini shipped first, then Responses (opencode#70188).
+    /// A server built from source reports "local" (`packages/cli/src/version.ts`), not a
+    /// release number; it runs current code, so it is never below the minimum.
     fn supported_by(self, version: &str) -> bool {
         let patch = match self {
             Self::Unsupported => return false,
             Self::Gemini => 1,
             Self::Responses => 2,
         };
+        if version == "local" {
+            return true;
+        }
         if let Some(build) = version.strip_prefix("0.0.0-dev-") {
             return build.parse::<u32>().is_ok_and(|n| n >= 1437);
         }
@@ -613,4 +618,35 @@ pub fn split_free_models<'a>(groups: Vec<(String, Vec<&'a Model>)>) -> FreeSplit
         }
     });
     FreeSplit { groups: paid, free }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn audio_model(package: &str) -> Model {
+        Model::new("custom", "audio-model", "", "Audio Model")
+            .with_inputs(ModelInputs::from_flags(true, true, true, true, false))
+            .with_audio_package(Some(package))
+    }
+
+    #[test]
+    fn declared_audio_inlines_on_unversioned_local_server() {
+        // A server built from source reports version "local" (`packages/cli/src/version.ts`),
+        // not a release number. It runs the same code as this composer, so a model that
+        // declares audio on a forwarding route must inline instead of sending a path.
+        let gemini = audio_model("@opencode/ai/providers/google");
+        assert!(gemini.supports_audio_on(Some("local")));
+        assert!(gemini.supports_audio_on(Some("2.5.1")));
+        assert!(!gemini.supports_audio_on(Some("2.5.0")));
+
+        let responses = audio_model("@opencode/ai/providers/openai-compatible/responses");
+        assert!(responses.supports_audio_on(Some("local")));
+        assert!(!responses.supports_audio_on(Some("2.5.1")));
+        assert!(responses.supports_audio_on(Some("2.5.2")));
+
+        // Chat Completions still cannot carry audio, whatever the server version.
+        let chat = audio_model("@opencode/ai/providers/openai-compatible");
+        assert!(!chat.supports_audio_on(Some("local")));
+    }
 }
