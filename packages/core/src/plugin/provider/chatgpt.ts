@@ -343,6 +343,8 @@ export const ChatGPTPlugin = define({
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
           // Token sharing does not support native /responses/compact.
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }
+          // Drop catalog per-model transport so token sharing keeps provider-level HTTP; user config runs after this plugin.
+          delete draft.settings.transport
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
             draft.enabled = false
             return
