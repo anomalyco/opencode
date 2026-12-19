@@ -102,12 +102,26 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .link(Link::new(0..site_words.len(), "https://opencode.ai").role("link").label(site_words).hover(link_hover))
         .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
     let notices_words = t!("settings.about.notices.title");
-    let notices = text(notices_words)
-        .key("settings-about-notices")
-        .font(BODY)
-        .color(p.muted)
-        .link(Link::new(0..notices_words.len(), "notices").role("button").label(notices_words).hover(link_hover))
-        .on_link(|s: &mut H, _: &str, tx: &mut Tx| open_notices(s, tx));
+    let notices = row()
+        .key(notices::TRIGGER_KEY)
+        .role("button")
+        .label_static(notices_words)
+        .cursor(Cursor::Pointer)
+        .focus_default(p)
+        .hover_group_focus()
+        .radius(4.0)
+        .on_press(|s: &mut H, tx: &mut Tx| open_notices(s, tx))
+        .child(
+            col()
+                .child(text(notices_words).font(BODY).color(p.muted).group_color(p.text))
+                .child(
+                    el()
+                        .pin(Some(0.0), None, Some(0.0), Some(1.0))
+                        .h(1.0)
+                        .fill(p.text)
+                        .group_opacity(0.0, 1.0),
+                ),
+        );
     build_about_page::<H>(s, p, info.other_contributors, version_button, site, notices)
 }
 
