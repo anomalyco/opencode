@@ -332,7 +332,7 @@ fn wrap_scroll<S: 'static>(
         // `El::retained_layer` goes on before `scroll_bar_styled` registers the native scroll
         // chrome, as Files HTML's certified view does.
         let scroll = scroll.child(list);
-        let scroll = match pose.spec() {
+        let scroll = match pose.spec().filter(|_| opencode_ui::scroller::use_legacy_retained_layer()) {
             Some(spec) => scroll.retained_layer(spec),
             None => scroll,
         };
