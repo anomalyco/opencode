@@ -369,7 +369,7 @@ pub(crate) fn scan_metadata_with_input(
     input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
-    wire_content_out: Option<Box<str>>,
+    wire_content_out: Option<&str>,
     preset_meta_out: Option<Box<str>>,
     wire_error: Option<Box<str>>,
     wire_ran: Option<i64>,
@@ -402,7 +402,7 @@ pub(super) fn scan_metadata_with_filediff(
     input: InputScanResult,
     metadata_raw: &str,
     shared_raw: Option<&Arc<str>>,
-    wire_content_out: Option<Box<str>>,
+    wire_content_out: Option<&str>,
     preset_meta_out: Option<Box<str>>,
     wire_error: Option<Box<str>>,
     wire_ran: Option<i64>,
@@ -594,9 +594,12 @@ pub(super) fn scan_metadata_with_filediff(
         meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
         has_filediff_object = has_filediff_object_fallback(metadata_raw);
         spliced_members.clear();
-        (wire_content_out, preset_meta_out)
+        (wire_content_out.map(Cow::Borrowed), preset_meta_out)
     } else {
-        (wire_content_out.or(scanned_content_out), scanned_meta_out.or(preset_meta_out))
+        let co = wire_content_out
+            .map(Cow::Borrowed)
+            .or_else(|| scanned_content_out.map(|b| Cow::Owned(b.into_string())));
+        (co, scanned_meta_out.or(preset_meta_out))
     };
 
     if !keep_meta_out && content_out.is_some() {
@@ -623,6 +626,7 @@ pub(super) fn scan_metadata_with_filediff(
         || cleaned_meta == "null";
     let settled_output = content_out.as_deref().or(meta_out.as_deref());
     let out_facts = super::output_scan::scan_output_facts(
+        tool_name,
         settled_output,
         meta.f.job_id.as_str(),
         count_lines,
@@ -640,12 +644,10 @@ pub(super) fn scan_metadata_with_filediff(
     } else {
         ColdStr::from_raw_json_plain(&cleaned_meta)
     };
-    let pack_opt = |opt: Option<Box<str>>| -> Option<ColdStr> {
-        opt.map(|b| {
-            if compress { ColdStr::compress_str(&b) } else { ColdStr::from_str_plain(&b) }
-        })
+    let pack_str = |s: &str| {
+        if compress { ColdStr::compress_str(s) } else { ColdStr::from_str_plain(s) }
     };
-    let tail = PayloadTail::pack(pack_opt(content_out), pack_opt(meta_out), wire_error);
+    let tail = PayloadTail::pack(content_out.as_deref().map(pack_str), meta_out.as_deref().map(pack_str), wire_error);
 
     (ToolPayloadInner { summary, input: input_raw, metadata, tail }, has_filediff_object)
 }

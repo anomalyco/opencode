@@ -23,6 +23,7 @@ pub(crate) struct OutputFacts {
 }
 
 pub(crate) fn scan_output_facts(
+    tool_name: &str,
     output: Option<&str>,
     job_id: Option<&str>,
     count_lines: bool,
@@ -31,7 +32,9 @@ pub(crate) fn scan_output_facts(
         return OutputFacts::default();
     };
     let has_urls = raw.len() <= 8192 && has_url_in_output(raw);
-    let sources_hash = websearch_sources_hash(raw);
+    let want_sources = tool_name.is_empty() || tool_name == "websearch";
+    let want_wait = tool_name.is_empty() || tool_name == "wait";
+    let sources_hash = if want_sources { websearch_sources_hash(raw) } else { 0 };
     let cleaned = strip_ansi_cow(raw);
     let trimmed = cleaned.trim();
     let has_clean_output = !trimmed.is_empty() && trimmed != "undefined";
@@ -46,7 +49,7 @@ pub(crate) fn scan_output_facts(
         has_clean_output,
         has_urls,
         is_bg_placeholder,
-        wait: if has_clean_output { wait_output(trimmed) } else { WaitOutput::StatusOnly },
+        wait: if has_clean_output && want_wait { wait_output(trimmed) } else { WaitOutput::StatusOnly },
         clean_output_lines,
         sources_hash,
     }

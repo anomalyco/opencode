@@ -218,7 +218,7 @@ impl ToolPayload {
             input_cold,
             in_scan,
             metadata_raw,
-            content_output,
+            content_output.as_deref(),
             meta_output,
             error,
             ran,
@@ -244,16 +244,25 @@ impl ToolPayload {
         settled: bool,
     ) -> Self {
         if !matches!(metadata_raw, "null" | "{}") {
-            return Self::from_preview_settled(
+            let in_scan = calls_scan::scan_input_json(name, input_raw);
+            let input_cold = if settled {
+                ColdStr::compress_raw_json(input_raw)
+            } else {
+                ColdStr::from_raw_json_plain(input_raw)
+            };
+            let inner = wire_scan::scan_metadata_with_input(
                 name,
-                input_raw,
+                input_cold,
+                in_scan,
                 metadata_raw,
-                content_output.map(Box::from),
+                content_output,
                 meta_output.map(Box::from),
                 error.map(Box::from),
                 ran,
+                meta_output.is_some(),
                 settled,
             );
+            return Self(Arc::new(inner));
         }
         let in_scan = calls_scan::scan_input_json(name, input_raw);
         let input_cold = if settled {
@@ -268,7 +277,7 @@ impl ToolPayload {
             error,
         );
         let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
-        let out_facts = output_scan::scan_output_facts(content_output.or(meta_output), None, true);
+        let out_facts = output_scan::scan_output_facts(name, content_output.or(meta_output), None, true);
         let wire_error: Option<Box<str>> = error.map(Box::from);
         let summary = summary::MetaSummaryBuilder::with_wire(wire_error.clone(), ran).finish(
             in_scan,
@@ -471,7 +480,7 @@ impl ToolPayload {
             input,
             self.0.summary.input.clone(),
             meta_raw,
-            content_out,
+            content_out.as_deref(),
             meta_out,
             error,
             ran,
