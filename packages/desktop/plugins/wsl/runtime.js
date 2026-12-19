@@ -16,6 +16,8 @@ runtime.SERVICE_CONFIG_TIMEOUT = 5;
 runtime.INSTALL_TIMEOUT = 15 * 60;
 // How long a started server has to answer `/api/info`.
 runtime.HEALTH_TIMEOUT = 30;
+// How long an adopted WSL service has to answer `/api/info` before falling back to standalone.
+runtime.SERVICE_PROBE_TIMEOUT = 3;
 
 // `wslArgs`: `--exec` runs the command itself; `--` would hand it to the distro's shell, which
 // expands `$VAR` before `sh -lc` runs the script.
@@ -98,19 +100,23 @@ runtime.DISCOVER_SCRIPT = [
     "",
 ].join("\n");
 
-// Prints the saved `service.json` (or `service-local.json` for local builds) inside a
-// format-split sentinel so login-shell startup output cannot corrupt JSON parsing. Matches
-// `shell_env.rs` config-dir resolution: `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME ||
-// $HOME/.config>/opencode`. Prints nothing when absent or unreadable.
+// Prints the saved `service.json` (or `service-local.json` falling back to `service.json` for
+// local builds) inside a format-split sentinel so login-shell startup output cannot corrupt JSON
+// parsing. Matches `shell_env.rs` config-dir resolution: `OPENCODE_CONFIG_DIR`, else
+// `<XDG_CONFIG_HOME || $HOME/.config>/opencode`. Prints nothing when absent or unreadable.
 runtime.serviceConfigScript = function serviceConfigScript(packaged, marker) {
-    const file = packaged ? "service.json" : "service-local.json";
     const lines = [
         '__oc_d="${OPENCODE_CONFIG_DIR:-}"',
         '[ -n "$__oc_d" ] || [ -z "${XDG_CONFIG_HOME:-}" ] || __oc_d="$XDG_CONFIG_HOME/opencode"',
         '[ -n "$__oc_d" ] || [ -z "${HOME:-}" ] || __oc_d="$HOME/.config/opencode"',
-        `__oc_f="$__oc_d/${file}"`,
-        'if [ -n "$__oc_d" ] && [ -f "$__oc_f" ] && [ -r "$__oc_f" ]; then',
+        packaged ? '__oc_f="$__oc_d/service.json"' : '__oc_f="$__oc_d/service-local.json"',
     ];
+    if (!packaged) {
+        lines.push('if [ -n "$__oc_d" ] && { [ ! -f "$__oc_f" ] || [ ! -r "$__oc_f" ]; }; then');
+        lines.push('  __oc_f="$__oc_d/service.json"');
+        lines.push("fi");
+    }
+    lines.push('if [ -n "$__oc_d" ] && [ -f "$__oc_f" ] && [ -r "$__oc_f" ]; then');
     if (marker) {
         lines.push(`  printf '\\n__OC_%s__\\n' ${runtime.quote(`SVC_BEGIN_${marker}`)}`);
     }
@@ -122,50 +128,54 @@ runtime.serviceConfigScript = function serviceConfigScript(packaged, marker) {
     return lines.join("\n");
 };
 
-// Extracts valid string-to-string entries from a `service.json` payload's top-level `env`
-// object, skipping reserved sidecar keys and NUL bytes. Returns an empty map on missing,
-// non-object, or malformed JSON.
-runtime.parseServiceEnv = function parseServiceEnv(output, marker) {
-    const out = Object.create(null);
+// Parses a `service.json` payload into `{ env, disabled }`, keeping only valid string-to-string
+// `env` entries (skipping reserved sidecar keys and NUL bytes) and `disabled === true`.
+runtime.parseServiceConfig = function parseServiceConfig(output, marker) {
+    const env = Object.create(null);
+    const empty = { env, disabled: false };
     if (typeof output !== "string" || output.length === 0) {
-        return out;
+        return empty;
     }
     let text = output;
     if (marker) {
         const begin = `\n__OC_SVC_BEGIN_${marker}__\n`;
         const end = `\n__OC_SVC_END_${marker}__\n`;
-        const normalized = text.replace(/\r\n/g, "\n");
+        const normalized = text.replace(/\r\n?/g, "\n");
         const start = normalized.indexOf(begin);
         if (start === -1) {
-            return out;
+            return empty;
         }
         const from = start + begin.length;
         const stop = normalized.indexOf(end, from);
         if (stop === -1) {
-            return out;
+            return empty;
         }
         text = normalized.slice(from, stop);
     }
     const parsed = decode(text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return empty;
+    }
+    const disabled = parsed.disabled === true;
     if (
-        parsed === null ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed) ||
-        !Object.prototype.hasOwnProperty.call(parsed, "env")
+        Object.prototype.hasOwnProperty.call(parsed, "env") &&
+        parsed.env !== null &&
+        typeof parsed.env === "object" &&
+        !Array.isArray(parsed.env)
     ) {
-        return out;
-    }
-    const env = parsed.env;
-    if (env === null || typeof env !== "object" || Array.isArray(env)) {
-        return out;
-    }
-    for (const key of Object.keys(env)) {
-        const value = env[key];
-        if (isAllowedServiceEnv(key, value)) {
-            out[key] = value;
+        for (const key of Object.keys(parsed.env)) {
+            const value = parsed.env[key];
+            if (isAllowedServiceEnv(key, value)) {
+                env[key] = value;
+            }
         }
     }
-    return out;
+    return { env, disabled };
+};
+
+// Extracts valid string-to-string entries from a `service.json` payload's top-level `env` object.
+runtime.parseServiceEnv = function parseServiceEnv(output, marker) {
+    return runtime.parseServiceConfig(output, marker).env;
 };
 
 runtime.versionScript = function versionScript(command) {
@@ -189,11 +199,11 @@ runtime.installScript = function installScript(version) {
     );
 };
 
-// The server's script: bounded login-shell PATH probe (merged ahead of inherited PATH and
-// deduplicated), standard user bin dirs, Windows `/mnt/*` stripped, saved `opencode service set
-// env` applied before loopback `NO_PROXY`/`no_proxy` merge and sidecar-authoritative overrides,
-// then `serve` on `port`.
-runtime.sidecarScript = function sidecarScript(opencode, password, port, packaged, serviceEnv) {
+// Shared bash environment prelude: bounded login-shell PATH probe (merged ahead of inherited
+// PATH and deduplicated), standard user bin dirs, Windows `/mnt/*` stripped, saved
+// `opencode service set env` applied before loopback `NO_PROXY`/`no_proxy` merge and
+// sidecar-authoritative overrides.
+function envPreludeLines(serviceEnv) {
     const envLines = [];
     if (serviceEnv !== null && typeof serviceEnv === "object" && !Array.isArray(serviceEnv)) {
         for (const key of Object.keys(serviceEnv)) {
@@ -309,11 +319,210 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         'export NO_PROXY="$__oc_no_proxy"',
         'export no_proxy="$__oc_no_proxy"',
         "export OPENCODE_CLIENT=desktop",
+        'export XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME:-}/.local/state}"',
+    ];
+}
+
+// Standalone sidecar fallback script: runs `opencode serve` directly on `port`.
+runtime.sidecarScript = function sidecarScript(opencode, password, port, packaged, serviceEnv) {
+    return [
+        ...envPreludeLines(serviceEnv),
         `export OPENCODE_SERVER_PASSWORD=${runtime.quote(password)}`,
-        'export XDG_STATE_HOME="${HOME:-}/.local/state"',
         `exec ${runtime.quote(opencode)} --log-level ${packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port}`,
         "",
     ].join("\n");
+};
+
+// Best-effort stop of the shared WSL background service (used only before replacing the CLI
+// binary in `installCli`, never on app quit).
+runtime.stopServiceScript = function stopServiceScript(opencode) {
+    const bin = runtime.quote(opencode);
+    return `if [ -x ${bin} ]; then ${bin} service stop </dev/null >/dev/null 2>&1 || true; fi\n`;
+};
+
+const SED_PID = 's/\\\\\\\\//g; s/\\\\"//g; s/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p';
+const SED_URL = 's/\\\\\\\\//g; s/\\\\"//g; s/.*"url"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p';
+
+// Adopts a running WSL `opencode serve --service` (or starts it via `service start` when none
+// is live), prints status and live `service*.json` registrations inside format-split random
+// sentinels, then holds the WSL session open while the selected daemon PID stays alive.
+runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, serviceEnv) {
+    if (typeof marker !== "string" || marker.length === 0) return "exit 1\n";
+    const qBegin = runtime.quote(`WSL_REG_BEGIN_${marker}`);
+    const qEnd = runtime.quote(`WSL_REG_END_${marker}`);
+    const qItemBegin = runtime.quote(`WSL_ITEM_BEGIN_${marker}`);
+    const qItemEnd = runtime.quote(`WSL_ITEM_END_${marker}`);
+    return [
+        ...envPreludeLines(serviceEnv),
+        `__oc_bin=${runtime.quote(opencode)}`,
+        '__oc_state="$XDG_STATE_HOME"',
+        "__oc_norm_url() {",
+        "  __oc_u=$(printf '%s' \"${1%/}\" | tr '[:upper:]' '[:lower:]')",
+        '  case "$__oc_u" in',
+        '    "http://localhost:"*) printf \'http://127.0.0.1:%s\' "${__oc_u#http://localhost:}" ;;',
+        '    "http://0.0.0.0:"*) printf \'http://127.0.0.1:%s\' "${__oc_u#http://0.0.0.0:}" ;;',
+        '    "http://localhost"|"http://0.0.0.0"|"http://127.0.0.1") printf \'http://127.0.0.1:80\' ;;',
+        '    "http://[::]:"*) printf \'http://[::1]:%s\' "${__oc_u#*]:}" ;;',
+        '    "http://[::]"|"http://[::1]") printf \'http://[::1]:80\' ;;',
+        "    *) printf '%s' \"$__oc_u\" ;;",
+        "  esac",
+        "}",
+        "__oc_read_pid() {",
+        `  __oc_pid=$(sed -n ${runtime.quote(SED_PID)} "$1" 2>/dev/null | head -n 1 || true)`,
+        '  case "$__oc_pid" in \'\'|*[!0-9]*) __oc_pid="" ;; esac',
+        '  if [ -n "$__oc_pid" ] && ! [ "$__oc_pid" -gt 0 ] 2>/dev/null; then __oc_pid=""; fi',
+        "}",
+        "__oc_scan() {",
+        '  __oc_status=$("$__oc_bin" service status </dev/null 2>/dev/null | tr -d \'\\r\' | head -n 1 || true)',
+        '  __oc_status_norm=""',
+        "  __oc_status_lower=$(printf '%s' \"$__oc_status\" | tr '[:upper:]' '[:lower:]')",
+        '  if [ -n "$__oc_status" ] && [ "$__oc_status_lower" != "stopped" ]; then',
+        '    case "$__oc_status_lower" in http://*) __oc_status_norm=$(__oc_norm_url "$__oc_status") ;; esac',
+        "  fi",
+        '  __oc_watch_pid=""; __oc_first_pid=""',
+        '  for __oc_file in "$__oc_state"/opencode/service*.json; do',
+        '    [ -f "$__oc_file" ] && [ -r "$__oc_file" ] || continue',
+        '    __oc_read_pid "$__oc_file"',
+        '    [ -n "$__oc_pid" ] && kill -0 "$__oc_pid" 2>/dev/null || continue',
+        '    [ -n "$__oc_first_pid" ] || __oc_first_pid="$__oc_pid"',
+        '    if [ -n "$__oc_status_norm" ] && [ -z "$__oc_watch_pid" ]; then',
+        `      __oc_url=$(sed -n ${runtime.quote(SED_URL)} "$__oc_file" 2>/dev/null | head -n 1 || true)`,
+        '      [ "$(__oc_norm_url "$__oc_url")" = "$__oc_status_norm" ] && __oc_watch_pid="$__oc_pid" || true',
+        "    fi",
+        "  done",
+        '  if [ -z "$__oc_watch_pid" ] && [ -z "$__oc_status_norm" ]; then __oc_watch_pid="$__oc_first_pid"; fi',
+        "}",
+        "__oc_scan",
+        'if [ -z "$__oc_watch_pid" ]; then',
+        '  "$__oc_bin" service start </dev/null >/dev/null || true',
+        "  __oc_scan",
+        "fi",
+        '[ -n "$__oc_watch_pid" ] || exit 1',
+        `printf '\\n__OC_%s__\\n' ${qBegin}`,
+        'if [ -n "$__oc_status" ]; then printf \'STATUS=%s\\n\' "$__oc_status"; fi',
+        'for __oc_file in "$__oc_state"/opencode/service*.json; do',
+        '  [ -f "$__oc_file" ] && [ -r "$__oc_file" ] || continue',
+        '  __oc_alive=unknown; __oc_read_pid "$__oc_file"',
+        '  if [ -n "$__oc_pid" ]; then',
+        '    if kill -0 "$__oc_pid" 2>/dev/null; then __oc_alive=1; else __oc_alive=0; fi',
+        "  fi",
+        '  if [ "$__oc_alive" = "0" ]; then continue; fi',
+        `  printf '__OC_%s__ alive=%s\\n' ${qItemBegin} "$__oc_alive"`,
+        '  cat -- "$__oc_file" 2>/dev/null || true',
+        `  printf '\\n__OC_%s__\\n' ${qItemEnd}`,
+        "done",
+        `printf '\\n__OC_%s__\\n' ${qEnd}`,
+        'while kill -0 "$__oc_watch_pid" 2>/dev/null; do sleep 2; done',
+        "",
+    ].join("\n");
+};
+
+function validPort(value) {
+    if (!/^\d+$/.test(value)) return false;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 1 && n <= 65535;
+}
+
+function isPositiveInt(value) {
+    return typeof value === "number" && Number.isFinite(value) && Math.floor(value) === value && value > 0;
+}
+
+// Normalizes a loopback `http://` URL to `http://127.0.0.1:<port>` or `http://[::1]:<port>`.
+function normalizeLoopbackUrl(raw) {
+    if (typeof raw !== "string") return null;
+    const restMatch = trim(raw).match(/^http:\/\/(.*)$/i);
+    if (!restMatch) return null;
+    const hpMatch = restMatch[1].match(/^[^/?#]*/);
+    const hostport = hpMatch ? hpMatch[0] : "";
+    const splitMatch = hostport.match(/^(.*):(\d+)$/);
+    let host = splitMatch ? splitMatch[1] : null;
+    let port = splitMatch ? splitMatch[2] : null;
+    if (host === null || (host.endsWith("]") && !hostport.startsWith("["))) {
+        host = hostport;
+        port = "80";
+    }
+    if (!validPort(port)) return null;
+    const lower = host.toLowerCase();
+    if (lower === "127.0.0.1" || lower === "localhost" || lower === "0.0.0.0") return `http://127.0.0.1:${Number(port)}`;
+    if (lower === "[::1]" || lower === "[::]") return `http://[::1]:${Number(port)}`;
+    return null;
+}
+
+// Parses the service registration block produced by `serviceSidecarScript`, preferring a
+// normalized URL match with `service status`, rejecting dead PIDs (`alive=0`), and normalizing
+// loopback URLs. Returns `{ url, password, pid }` or `null`.
+runtime.parseServiceRegistration = function parseServiceRegistration(output, marker) {
+    if (typeof output !== "string" || typeof marker !== "string" || marker.length === 0) return null;
+    const normalized = "\n" + output.replace(/\r\n?/g, "\n") + "\n";
+    const begin = `\n__OC_WSL_REG_BEGIN_${marker}__\n`;
+    const end = `\n__OC_WSL_REG_END_${marker}__\n`;
+    const start = normalized.indexOf(begin);
+    if (start === -1) return null;
+    const stop = normalized.indexOf(end, start + begin.length);
+    if (stop === -1) return null;
+    const block = "\n" + normalized.slice(start + begin.length, stop) + "\n";
+    const itemBegin = `\n__OC_WSL_ITEM_BEGIN_${marker}__`;
+    const itemEnd = `\n__OC_WSL_ITEM_END_${marker}__\n`;
+    const firstItem = block.indexOf(itemBegin);
+    let status = null;
+    for (const line of (firstItem === -1 ? block : block.slice(0, firstItem)).split("\n")) {
+        if (line.startsWith("STATUS=")) {
+            const s = trim(line.slice(7));
+            if (s.length > 0) status = s;
+        }
+    }
+    const candidates = [];
+    let pos = firstItem === -1 ? block.length : firstItem;
+    while (pos < block.length) {
+        const b = block.indexOf(itemBegin, pos);
+        if (b === -1) break;
+        const headerEnd = block.indexOf("\n", b + itemBegin.length);
+        if (headerEnd === -1) break;
+        const header = trim(block.slice(b + itemBegin.length, headerEnd));
+        const aliveMatch = header.match(/^alive=(1|0|unknown)$/);
+        if (header.length > 0 && !aliveMatch) {
+            pos = headerEnd + 1;
+            continue;
+        }
+        const alive = aliveMatch ? aliveMatch[1] : "unknown";
+        const e = block.indexOf(itemEnd, headerEnd);
+        if (e === -1) break;
+        const payload = trim(block.slice(headerEnd + 1, e));
+        pos = e + itemEnd.length - 1;
+        if (alive === "0") continue;
+        const v = decode(payload);
+        const url = v !== null && typeof v === "object" && !Array.isArray(v) ? normalizeLoopbackUrl(v.url) : null;
+        if (url !== null && (v.password === undefined || v.password === null || typeof v.password === "string") && isPositiveInt(v.pid)) {
+            candidates.push({ url, password: typeof v.password === "string" ? v.password : "", pid: v.pid, alive });
+        }
+    }
+    const statusStopped = status !== null && status.toLowerCase() === "stopped";
+    const statusUrl = status !== null && !statusStopped ? normalizeLoopbackUrl(status) : null;
+    const pick = (list) => list.find((c) => c.alive === "1") || list[0] || null;
+    const chosen =
+        statusUrl !== null
+            ? pick(candidates.filter((c) => c.url === statusUrl))
+            : statusStopped
+              ? candidates.find((c) => c.alive === "1") || null
+              : pick(candidates);
+    return chosen ? { url: chosen.url, password: chosen.password, pid: chosen.pid } : null;
+};
+
+// Removes complete `BEGIN...END` registration blocks and any incomplete trailing `BEGIN...` slice
+// so service passwords never reach logs or error tails.
+runtime.stripServiceRegistration = function stripServiceRegistration(text, marker) {
+    if (typeof text !== "string") return "";
+    if (text.length === 0 || typeof marker !== "string" || marker.length === 0) return text;
+    const begin = `__OC_WSL_REG_BEGIN_${marker}__`;
+    const end = `__OC_WSL_REG_END_${marker}__`;
+    let out = text;
+    while (true) {
+        const start = out.indexOf(begin);
+        if (start === -1) return out;
+        const stop = out.indexOf(end, start + begin.length);
+        if (stop === -1) return out.slice(0, start);
+        out = out.slice(0, start) + out.slice(stop + end.length);
+    }
 };
 
 function trim(s) {
