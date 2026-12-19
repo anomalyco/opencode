@@ -28,6 +28,8 @@ pub const QUIET_FULL_INTERVAL_SECS: f64 = 0.08;
 pub const QUIET_BG_SRV_INTERVAL_SECS: f64 = 0.10;
 /// Trailing single-shot flush delay (seconds) armed when a same-clock follow-up defers work.
 pub const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
+/// Maximum interval (seconds) covered by `tick::poll`'s pre-`SpanBatch` fast exit on certified quiet ticks.
+pub const FAST_EXIT_INTERVAL_SECS: f64 = 0.016;
 /// Maximum interval (seconds) between live `perf::poll` shared-feed / OS-sample passes (`4 Hz`).
 #[cfg(feature = "perf-monitor")]
 pub const PERF_POLL_CADENCE_SECS: f64 = 0.25;
@@ -248,6 +250,13 @@ impl CadenceCells {
         let mut lr = self.line_reveal_quiet.get();
         rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Polled { stamp, next_due });
         self.line_reveal_quiet.set(lr);
+    }
+
+    /// Returns `(next_due_clock, key, skip_mask)` when a `PollMode::Quiet` clean-frame
+    /// certificate is active.
+    #[inline]
+    pub fn certified_quiet_due_and_key(&self) -> Option<(f64, cert::CadenceCertKey, u64)> {
+        self.cert.get().certified_quiet_due_and_key()
     }
 
     #[allow(clippy::too_many_arguments)]

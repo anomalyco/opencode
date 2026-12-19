@@ -241,6 +241,23 @@ impl Default for Jobs {
 }
 
 impl Jobs {
+    /// Lock-free O(1) probe for pending window or active-server job mail.
+    #[inline]
+    pub(crate) fn has_mail_fast(&self) -> bool {
+        self.server.has_mail.load(Ordering::Acquire) || self.window_has_mail.load(Ordering::Acquire)
+    }
+
+    /// True when both job queues and carryover buffers are empty, no picker catalog debounce is
+    /// armed, and `last_picker_epoch` already matches `(tracked_epoch, checkout_ver, picker_rev)`.
+    pub(crate) fn is_idle_for_fast_exit(&self, tracked_epoch: (u64, u64), checkout_ver: u64) -> bool {
+        !self.has_mail_fast()
+            && self.server.server_pending.borrow().is_empty()
+            && self.window_pending.borrow().is_empty()
+            && self.server.picker_reads.next_debounce_due().is_none()
+            && self.server.last_picker_epoch.get()
+                == Some((tracked_epoch, checkout_ver, self.server.picker_reads.rev()))
+    }
+
     /// Trades only the server-scoped half (`picker_reads` and `job` replies), keeping `window_*` on
     /// the window across server checkouts and `401` `refit` drops. Zero `Tracked` bumps.
     pub(crate) fn swap_server(&mut self, other: &mut ServerJobs) {

@@ -77,10 +77,11 @@ const HIDE_SNAPSHOT_COOLDOWN_SECS: f64 = 180.0;
 
 pub(crate) use crate::shell::tick_cadence::{NOW_MINUTE, NOW_SECOND, ParkedReadiness};
 use crate::shell::tick_cadence::{
-    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap, DockFaceSnap,
-    PollCadenceDecision, PollMode, PreambleCache, QUIET_DYNAMIC_CLEAR_MASK, apply_wake,
-    capture_bg_ui_stamp, ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble,
-    step_bg_server_cadence, system_skip_flags, CadenceWake, WakeEffect, want_wake,
+    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap, CadenceWake,
+    DockFaceSnap, FastExitState, PollCadenceDecision, PollMode, PreambleCache,
+    QUIET_DYNAMIC_CLEAR_MASK, WakeEffect, apply_wake, capture_bg_ui_stamp,
+    ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble, step_bg_server_cadence,
+    system_skip_flags, try_certify_fast_exit, try_fast_exit, want_wake,
 };
 
 thread_local! {
@@ -171,8 +172,6 @@ struct SpanPlan {
     entries: Box<[SystemSpanPlan]>,
 }
 
-
-
 /// Per-frame tick handoff slot carrying `asked_dock_face`, explicit cadence state machines, and
 /// cached scheduler plans in untracked cells (zero `Tracked` bumps per poll).
 #[derive(Default)]
@@ -180,6 +179,7 @@ struct TickFrame {
     asked_dock_face: RefCell<DockFaceSnap>,
     preamble: Cell<PreambleCache>,
     cadence: CadenceCells,
+    fast_exit: Cell<FastExitState>,
     bg_srv_cadence: Cell<BgServerCadence>,
     stop_wake: Cell<CadenceWake>,
     parked_wake_seq: Arc<AtomicU64>,
@@ -622,6 +622,12 @@ pub(crate) fn poll_submit(s: &mut App, tx: &mut Tx) -> bool {
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "frame-profile")]
     let _profile = crate::tab_profile::scope("poll");
+    if let Some(hit) = s.kernel.slots.try_untracked(&TICK_FRAME).and_then(|tf| {
+        try_fast_exit(s, now, tx, &tf.fast_exit, &tf.parked_wake_seq, &tf.host_inbox_mail_seq, tf.cadence.browser_dormancy.get())
+    }) {
+        *s.clock = now; *s.now_ms = hit.now_ms; session_view::scroller::set_device_scale(hit.device_scale);
+        return false;
+    }
     let spans = crate::shell::perf::active_span_handle(s);
     let mut batch = spans.as_ref().map(SpanBatch::new);
     if let Some(b) = batch.as_mut() {
@@ -709,14 +715,20 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if let Some(b) = batch.as_mut() { b.finish(); }
         return true;
     }
+    if !perf_changed {
+        if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
+            let (pseq, bseq) = (tf.parked_wake_seq.load(Ordering::Acquire), tf.host_inbox_mail_seq.load(Ordering::Acquire));
+            tf.fast_exit.set(try_certify_fast_exit(s, now, tx, tf.preamble.get(), &tf.cadence, pseq, bseq));
+        }
+        if let Some(b) = batch.as_mut() { b.finish(); }
+        return false;
+    }
     if let Some(b) = batch.as_mut() {
-        let redraw = perf_changed && b.run_regular(tail_span, "perf.invalidate", || {
-            !crate::plugin_host::invalidate_perf_window_slots(s, tx)
-        });
+        let redraw = b.run_regular(tail_span, "perf.invalidate", || !crate::plugin_host::invalidate_perf_window_slots(s, tx));
         b.finish();
         return redraw;
     }
-    perf_changed && !crate::plugin_host::invalidate_perf_window_slots(s, tx)
+    !crate::plugin_host::invalidate_perf_window_slots(s, tx)
 }
 
 pub(crate) fn setup(s: &mut App, waker: Waker) {
@@ -757,6 +769,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 /// A window shown or hidden: hidden flushes restore/draft state asynchronously (obeying
 /// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+    if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) { tf.fast_exit.set(FastExitState::Uncertified); }
     incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);

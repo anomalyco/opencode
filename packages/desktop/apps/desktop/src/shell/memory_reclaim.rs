@@ -131,6 +131,35 @@ fn win_compact_event(s: &mut App, clock: f64, rest: bool) -> bool {
     win_compact::on_event(&sl.win_compact, &Tracked::untracked(&s.window).id, clock, rest)
 }
 
+/// Earliest clock deadline before [`poll`] needs to run when `!changed && !input_waiting`, or
+/// `None` when an incremental slice, deferred trim, unscheduled run, or due sweep is active.
+#[inline]
+pub(crate) fn fast_exit_next_due(s: &App, now: f64) -> Option<f64> {
+    if slice::is_active(s) {
+        return None;
+    }
+    let Some(sl) = s.kernel.slots.try_untracked(&SWEEP) else {
+        return Tracked::untracked(&s.running)
+            .is_empty()
+            .then_some(f64::INFINITY);
+    };
+    let due = match sl.phase {
+        MemorySweep::Rested => {
+            if !Tracked::untracked(&s.running).is_empty() {
+                return None;
+            }
+            match sl.maintenance {
+                MaintenanceState::Rested => f64::INFINITY,
+                MaintenanceState::Armed { due } => due - 1e-6,
+                MaintenanceState::Deferred => return None,
+            }
+        }
+        MemorySweep::Scheduled { due } | MemorySweep::DropScheduled { due, .. } => due - 1e-6,
+        MemorySweep::DeferredTrim => return None,
+    };
+    (due > now + 1e-4).then_some(due)
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let now = *s.clock;
     #[cfg(target_os = "windows")]

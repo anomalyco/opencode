@@ -111,7 +111,7 @@ fn ready_module(s: &App) -> Option<DevtoolsModule> {
     s.kernel.slots.try_untracked(&DEVTOOLS_SPLIT)?.slot.value().copied()
 }
 
-fn split_needs_poll(s: &App) -> bool {
+pub(super) fn split_needs_poll(s: &App) -> bool {
     s.kernel.slots.try_untracked(&DEVTOOLS_SPLIT).is_some_and(DevtoolsSplit::needs_poll)
 }
 

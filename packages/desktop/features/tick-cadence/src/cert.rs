@@ -91,6 +91,17 @@ pub struct PreambleCache {
     browser_wake_wrap: (usize, u64),
 }
 
+impl PreambleCache {
+    /// Returns the cached logical device scale recorded by `sync_preamble`, if primed.
+    #[inline]
+    pub const fn cached_device_scale(self) -> Option<f32> {
+        match self.scale {
+            Some((_, scale)) => Some(scale),
+            None => None,
+        }
+    }
+}
+
 /// Wraps `orig` in a [`Waker`] that bumps `seq` (`Ordering::Release`) before invoking `orig`,
 /// returning `(wrapped, pointer_tag)`.
 pub fn wrap_waker(orig: Waker, seq: &Arc<AtomicU64>) -> (Waker, usize) {
@@ -184,6 +195,20 @@ pub enum CadenceCertState {
     #[default]
     Uncertified,
     Certified(CadenceCleanCert),
+}
+
+impl CadenceCertState {
+    /// Returns `(next_due_clock, key, skip_mask)` when a `PollMode::Quiet` clean-frame
+    /// certificate is active.
+    #[inline]
+    pub fn certified_quiet_due_and_key(&self) -> Option<(f64, CadenceCertKey, u64)> {
+        match *self {
+            Self::Certified(cert) if cert.mode == PollMode::Quiet => {
+                Some((cert.next_due_clock, cert.key, cert.cached_decision.skip_mask))
+            }
+            Self::Uncertified | Self::Certified(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

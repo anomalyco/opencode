@@ -115,6 +115,27 @@ fn live_window_scale_bits(
     scale_bits
 }
 
+/// Lock-free O(1) check that the cached [`WindowHandle`] is still open and synced for
+/// `(window_ver, tx_scale_bits, zoom_bits, visible)` so `live_window_scale_bits` stays unchanged.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(super) fn is_cached_window_scale_synced(
+    slots: &StateSlots,
+    window_ver: u64,
+    tx_scale_bits: u32,
+    zoom_bits: u32,
+    visible: bool,
+) -> bool {
+    slots.try_untracked(&WINDOW_HANDLE_CACHE).is_some_and(|entry| {
+        entry.window_ver == window_ver
+            && entry.scale_synced
+            && entry.tx_scale_bits == tx_scale_bits
+            && entry.zoom_bits == zoom_bits
+            && entry.visible == visible
+            && entry.handle.as_ref().is_some_and(|h| !h.is_closed())
+    })
+}
+
 pub(super) fn ensure_wrapped_waker(
     s: &mut App,
     target: WakerTarget,

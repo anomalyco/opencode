@@ -64,7 +64,8 @@ use rune_perf_monitor::{CacheCounts, HostSpanHandle, MonitorConfig};
 
 #[cfg(not(feature = "perf-monitor"))]
 pub(crate) use self::disabled::{
-    PERF, active_edge, active_span_handle, dep_version, on_close, on_rest, on_visibility,
+    PERF, active_edge, active_span_handle, can_fast_exit, dep_version, on_close, on_rest,
+    on_visibility,
     outer_extent, poll, process, pub_version, render_edge, seed_view_data, snapshot,
     snapshot_for_window, spans, start_export,
 };
@@ -78,6 +79,8 @@ pub(crate) use self::disabled::{
 };
 #[cfg(feature = "perf-monitor")]
 pub use self::export::start_export;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use self::lifecycle::can_fast_exit;
 #[cfg(feature = "perf-monitor")]
 pub use self::lifecycle::{apply_control, on_close, on_rest, on_visibility, poll, toggle};
 #[cfg(feature = "perf-monitor")]
