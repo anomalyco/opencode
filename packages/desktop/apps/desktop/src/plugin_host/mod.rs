@@ -115,7 +115,8 @@ pub fn signal_epoch() -> u64 {
 
 pub(crate) use scopes::{
     SurfaceScope, bump_all_scopes, bump_contribution, bump_for_plugin, bump_scope, bump_window_slots,
-    scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+    note_vm_entry, scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+    with_surface_version_cache,
 };
 pub use scopes::{
     composer_surfaces_version, header_surfaces_version, session_surfaces_version,

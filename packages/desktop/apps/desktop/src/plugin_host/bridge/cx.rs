@@ -26,6 +26,7 @@ pub fn enter<R>(app: &App, f: impl FnOnce() -> R) -> R {
     impl Drop for Restore {
         fn drop(&mut self) {
             APP.set(self.0);
+            crate::plugin_host::note_vm_entry();
         }
     }
     let _restore = Restore(APP.replace(std::ptr::from_ref(app)));

@@ -15,7 +15,7 @@ use crate::keys::closing_side_entry;
 use crate::resize::SlotPhase;
 use crate::state::flight::PaneFlight;
 use crate::state::{
-    CloseTabGuardEvent, ResolvedEntry, ResolvedRegion, resolve_side_region, side_open,
+    CloseTabGuardEvent, FocusMode, ResolvedEntry, ResolvedRegion, resolve_side_region, side_open,
 };
 use crate::{SessionPane, SessionTabs};
 use crate::width::{side_slot_width, side_width, split_ratio};
@@ -383,6 +383,27 @@ pub(super) fn prepare_open_side_body<'a>(
     } else {
         exact_col_h.to_bits()
     };
+    // `strip::is_pane_focused` runs inside `side-body-{sid}`, so keep composer focus in the stamp
+    // whenever it can dim an active strip tab, while skipping rebuilds when the strip is quiet or
+    // unfocused with no focused plugin field in the displayed pane tab.
+    let composer_dims_strip = host.composer_focused_untracked()
+        && match side.focus.mode() {
+            FocusMode::Quiet => false,
+            FocusMode::Active => true,
+            FocusMode::Unfocused => reg.as_deref().is_some_and(|r| {
+                let stored = if let Some(st) = side.sessions.get(&r.session_id) {
+                    &st.tab_state.tabs
+                } else {
+                    SessionTabs::empty()
+                };
+                panes.iter().any(|&pane| {
+                    let pane_held = if pane == SessionPane::Split { held.1 } else { held.0 };
+                    pane_held
+                        .or_else(|| r.pane_active(pane, stored).and_then(|k| r.entry(&k)))
+                        .is_some_and(|e| host.plugin_field_focused(e.plugin))
+                })
+            }),
+        };
     let mut h = DefaultHasher::new();
     (
         (p.theme, p.generation, p.dark),
@@ -407,10 +428,7 @@ pub(super) fn prepare_open_side_body<'a>(
         (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
-        (
-            host.composer_focused_untracked(),
-            opencode_ui::style::a11y_active(),
-        ),
+        (composer_dims_strip, opencode_ui::style::a11y_active()),
     )
         .hash(&mut h);
     OpenSideBodyPrep {
