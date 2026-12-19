@@ -62,6 +62,7 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn choose_new_worktree(&mut self, project_id: &str, directory: String);
     fn set_draft_base(&mut self, base: Option<String>);
     fn set_draft_dir(&mut self, directory: String);
+    fn apply_default_destination(&mut self);
     fn note_existing_worktree(&mut self, project_id: &str, directory: String);
     fn touch_project(&mut self, project_id: &str);
     fn sort_projects(&mut self);
@@ -605,6 +606,7 @@ pub fn choose(host: &mut dyn ProjectSwitcherHost, key: &str, tx: &mut Tx) {
 }
 
 fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: bool, base: Option<String>, tx: &mut Tx) {
+    let project = matches!(row.kind, RowKind::Project { .. });
     match row.kind {
         RowKind::Branch => {
             location_event(host, location::Event::BranchChosen(row.title), tx);
@@ -642,6 +644,10 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             close(host, false);
             if host.is_draft_route() {
                 host.set_draft_dir(directory);
+                // A project starts where Settings › Worktree says; a worktree row is the user's own pick.
+                if project {
+                    host.apply_default_destination();
+                }
                 host.auto_focus_composer(tx);
             } else {
                 host.open_project_dir(&directory, true, tx);
