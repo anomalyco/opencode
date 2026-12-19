@@ -44,7 +44,7 @@ type RetryStatus = {
   readonly error: SessionError.Error
 }
 
-type Child = ACPChild.Session & { readonly turnID?: string }
+type Child = ACPChild.Session & { readonly turnID?: string; readonly awaitingStart?: boolean }
 
 export type TurnState = {
   readonly started: boolean
@@ -140,6 +140,32 @@ export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): 
   }
   if (!child && !state.started) return { state, outputs: [] }
   return child ? childEvent(state, event, ctx, child) : rootEvent(state, event, ctx)
+}
+
+export function resumedChildID(state: TurnState, event: OpenCodeEvent, ctx: TurnContext) {
+  if (event.type !== "session.tool.progress" || event.data.metadata.status !== "running") return
+  const owner = event.data.sessionID
+  if (owner === ctx.sessionID ? !state.started : !state.openChildren.has(owner)) return
+  const tool = state.tools.get(toolKey(owner, event.data.id))
+  const id = event.data.metadata.sessionID
+  if (tool?.name === "subagent" && typeof id === "string" && id === tool.input.sessionID && !state.children.has(id))
+    return id
+}
+
+export function restoreChild(state: TurnState, ctx: TurnContext, session: Session.Info, owner: string): TurnState {
+  if (session.parentID !== owner || session.id === owner || session.id === ctx.sessionID) return state
+  const parent = state.children.get(owner)
+  // A resumed child was created in another ACP attachment. Wait for its real execution event
+  // before reporting it to the client; the tool can still fail to queue it.
+  const child: Child = {
+    id: session.id,
+    parentID: owner,
+    depth: parent ? parent.depth + 1 : 1,
+    title: session.title,
+    turnID: parent ? parent.turnID : ctx.start?.id,
+    awaitingStart: true,
+  }
+  return { ...state, children: new Map(state.children).set(child.id, child) }
 }
 
 /** Whether work that outlives the turn, such as a background child or shell, can still wake the session. */
@@ -267,7 +293,13 @@ function childEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, ch
   switch (event.type) {
     case "session.execution.started":
       return {
-        state: { ...state, openChildren: new Set(state.openChildren).add(child.id) },
+        state: {
+          ...state,
+          ...(child.awaitingStart
+            ? { children: new Map(state.children).set(child.id, { ...child, awaitingStart: false }) }
+            : {}),
+          openChildren: new Set(state.openChildren).add(child.id),
+        },
         outputs: childStatus(ctx, child, { type: "status", status: "running" }),
       }
     case "session.execution.succeeded":
@@ -398,10 +430,22 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
       const tool = state.tools.get(key) ?? newTool(event.data.sessionID, event.data.id)
       // A shell moved to the background reports its end through a notice that wakes the session.
       const shellID = event.data.metadata?.status === "running" ? event.data.metadata.shellID : undefined
+      const childID = event.data.metadata?.sessionID
+      const resumed =
+        event.data.metadata?.status === "running" &&
+        tool.name === "subagent" &&
+        typeof childID === "string" &&
+        childID === tool.input.sessionID
+          ? state.children.get(childID)
+          : undefined
       return {
         state: {
           ...state,
           tools: without(state.tools, key),
+          // Acknowledged work can start after the parent turn returns. Keep its event feed.
+          ...(resumed?.awaitingStart && resumed.parentID === event.data.sessionID
+            ? { openChildren: new Set(state.openChildren).add(resumed.id) }
+            : {}),
           // A command that exits at once can queue its notice first; keep the notice it already has.
           ...(typeof shellID === "string" && !state.shells.has(shellID)
             ? { shells: new Map(state.shells).set(shellID, undefined) }
@@ -466,7 +510,17 @@ function childStatus(ctx: TurnContext, child: ACPChild.Session, event: ACPChild.
 function childEnded(state: TurnState, ctx: TurnContext, child: ACPChild.Session, status: ACPChild.Event): Folded {
   const openChildren = new Set(state.openChildren)
   openChildren.delete(child.id)
-  return { state: { ...state, openChildren }, outputs: childStatus(ctx, child, status) }
+  const tracked = state.children.get(child.id)
+  return {
+    state: {
+      ...state,
+      ...(tracked?.awaitingStart
+        ? { children: new Map(state.children).set(child.id, { ...tracked, awaitingStart: false }) }
+        : {}),
+      openChildren,
+    },
+    outputs: childStatus(ctx, child, status),
+  }
 }
 
 // A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a job's
