@@ -496,10 +496,38 @@ impl Tui {
     }
 }
 
+impl Tui {
+    /// Installs or clears the per-`App` Kitty 3×3 spinner hook according to `experimental["quiet-transcript"]`.
+    pub(crate) fn sync_spinner_hook(&self) {
+        if !self.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT) {
+            opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
+            return;
+        }
+        crate::frame::ring::watch_placeholders(self);
+        let sprites = self.frame.activity(&self.app);
+        let weak = self.weak();
+        let resolve = Rc::new(move || {
+            let Some(tui) = weak.upgrade() else {
+                return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
+            };
+            let target = crate::frame::ring::activity_placeholders(&tui).0;
+            let page = tui.page();
+            let bg = crate::routes::session::quiet::page_background(&tui, &page);
+            let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
+            (target, neutral, bg)
+        });
+        opencode_tui_ui::motion::set_spinner_hook(
+            &self.app,
+            Some(opencode_tui_ui::motion::SpinnerHook { sprites, resolve }),
+        );
+    }
+}
+
 impl Drop for Tui {
     /// An open dialog holds the dialog stack, which holds the keymap and with it every plugin's commands, so the TUI
     /// frees them as it ends.
     fn drop(&mut self) {
+        opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
         crate::features::startup::end_loading(self);
         if let Some(activity) = self.frame.activity_if_init() {
             let _ = activity.clear();
@@ -706,6 +734,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
     crate::media::install(&tui);
+    tui.sync_spinner_hook();
     crate::features::startup::run(&tui, continue_);
     tui
 }

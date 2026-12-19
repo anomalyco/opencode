@@ -23,7 +23,7 @@ use opencode_api::generated::{
 };
 use opencode_store::{MessageKey, SessionStatus, State};
 use opencode_tui_ui::locale::{string_width, truncate_width};
-use opencode_tui_ui::motion::{ActivityColors, ActivityLine, ActivitySprites, ActivityState, clamp, smootherstep};
+use opencode_tui_ui::motion::{ActivityColors, ActivityLine, ActivitySprites, ActivityState};
 use opencode_tui_ui::theme::{ThemeMode, tint};
 use opencode_tui_ui::tool_info::ToolKind;
 
@@ -40,11 +40,6 @@ const DEFER: Duration = Duration::from_millis(800);
 /// How long the live line and the prompt footer's pill take to fade as the reader scrolls the line out of view and
 /// back.
 pub(crate) const HANDOFF: Duration = Duration::from_millis(200);
-
-/// How far a fade that started at `start` has come by `now`, eased, from 0 to 1.
-pub(crate) fn handed(start: Instant, now: Instant) -> f64 {
-    smootherstep(clamp(now.saturating_duration_since(start).as_secs_f64() / HANDOFF.as_secs_f64()))
-}
 
 /// The row that ends the newest reply, whose live line [`Tail`] says while the session works on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -248,9 +243,8 @@ fn join(mut clauses: Vec<(Cow<'static, str>, bool)>, room: usize) -> String {
     out
 }
 
-/// Opaque background behind the live line, compositing semi-transparent themes over the terminal palette.
-fn page_background(tui: &Tui, theme: &opencode_tui_ui::theme::Theme) -> Color {
-    let bg = theme.background.base;
+/// Resolves `bg` to an opaque color, compositing semi-transparent theme surfaces over the terminal palette.
+pub(crate) fn resolve_background(tui: &Tui, bg: Color) -> Color {
     if bg.a == u8::MAX {
         return bg;
     }
@@ -265,12 +259,18 @@ fn page_background(tui: &Tui, theme: &opencode_tui_ui::theme::Theme) -> Color {
     if bg.a == 0 { terminal } else { tint(terminal, bg, f64::from(bg.a) / 255.0) }
 }
 
+/// Opaque background behind the live line, compositing semi-transparent themes over the terminal palette.
+pub(crate) fn page_background(tui: &Tui, theme: &opencode_tui_ui::theme::Theme) -> Color {
+    resolve_background(tui, theme.background.base)
+}
+
 /// A reply's last row: the live line while the session works on it, and nothing once it rests.
 pub struct Tail(Rc<Inner>);
 
 struct Inner {
     app: App,
     tui: Weak<Tui>,
+    session: SessionID,
     /// The reply's row, whose blank row above comes and goes with the line.
     row: View,
     line: View,
@@ -335,6 +335,7 @@ impl Tail {
             Inner {
                 app: app.clone(),
                 tui: cx.tui.weak(),
+                session: cx.session.clone(),
                 row: row.clone(),
                 line,
                 hit,
@@ -453,9 +454,30 @@ pub fn working(state: &State, session: &SessionID, around: &Cell<Option<Around>>
     state.status(session) == SessionStatus::Running || Around::get(around, state, session).busy.any()
 }
 
+/// Whether a permission request or question waits in `session`'s subtree (hides Quiet's live line and footer pill).
+pub(crate) fn asks(state: &State, session: &SessionID) -> bool {
+    state.permission_sessions().chain(state.form_sessions()).any(|id| within(state, session, id))
+}
+
+/// Settled live label and [`ActivityState`] for `session` while running without a blocking dock; prefers the
+/// debounced value published by `Tail`, falling back to inspecting `state.messages` when `Tail` is scrolled out of
+/// the 40-row tail window.
+pub(crate) fn working_status(tui: &Tui, state: &State, session: &SessionID) -> Option<(String, ActivityState)> {
+    if state.status(session) != SessionStatus::Running || asks(state, session) {
+        return None;
+    }
+    crate::plugins::host::quiet_status(tui, session).or_else(|| {
+        let (label, activity) = action_of(state.messages(session));
+        Some((label.into_owned(), activity))
+    })
+}
+
 /// What the running session does: label and paired Living 3×3 [`ActivityState`].
 fn action(cx: &Context<'_>) -> (Cow<'static, str>, ActivityState) {
-    let messages = cx.lookup.visible;
+    action_of(cx.lookup.visible)
+}
+
+fn action_of(messages: &[SessionMessageInfo]) -> (Cow<'static, str>, ActivityState) {
     let compacting = messages
         .iter()
         .rev()
@@ -577,6 +599,21 @@ impl Inner {
         self.draw(changed, restyled, immediate);
     }
 
+    fn publish_status(&self, status: Option<(String, ActivityState)>) {
+        let Some(tui) = self.tui.upgrade() else { return };
+        if crate::plugins::host::set_quiet_status(&tui, &self.session, status)
+            && crate::plugins::host::is_scrolled_away(&tui, &self.session)
+        {
+            let weak = tui.weak();
+            self.app.defer(move |_| {
+                if let Some(tui) = weak.upgrade() {
+                    crate::prompt::editor::refresh_quiet_pill(&tui);
+                    crate::plugins::host::refresh_quiet_chrome(&tui);
+                }
+            });
+        }
+    }
+
     fn draw(&self, changed: bool, restyled: bool, immediate: bool) {
         let said = self.said.borrow();
         let live = match &*said {
@@ -584,6 +621,12 @@ impl Inner {
             Say::Live { clauses, state, tab } => Some((clauses.clone(), *state, *tab)),
         };
         drop(said);
+        let published = live.as_ref().and_then(|(clauses, state, tab)| {
+            (tab.is_none() || clauses.len() >= 2)
+                .then(|| clauses.first().map(|(label, _)| (label.clone().into_owned(), *state)))
+                .flatten()
+        });
+        self.publish_status(published);
         match live {
             None => {
                 self.point(None);
@@ -662,14 +705,225 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        if let Some(tui) = self.tui.upgrade() {
+            crate::plugins::host::set_quiet_status(&tui, &self.session, None);
+        }
         self.stop();
         self.indicator.hide();
         self.release();
     }
 }
 
+/// Quiet's prompt-footer pill (`18 agents`, `2 scripts`, `1 shell`) shown while the reader scrolled Quiet's live
+/// line out of view. Uses the shared `Frame::activity` `ActivitySprites` atlas so it reuses cached Living 3×3 frames
+/// without waking the footer plugin on every tick.
+pub(crate) struct Pill {
+    app: App,
+    tui: Weak<Tui>,
+    slot: View,
+    indicator: ActivityLine,
+    sprites: Rc<ActivitySprites>,
+    claimed: Cell<bool>,
+    shown: Cell<bool>,
+    colors: Cell<ActivityColors>,
+    action: Cell<Option<PillAction>>,
+    label: RefCell<String>,
+}
+
+#[derive(Clone, Copy)]
+enum PillAction {
+    Popup(&'static str),
+    Bottom,
+}
+
+impl Pill {
+    pub(crate) fn new(tui: &Tui, theme: &opencode_tui_ui::theme::Theme, slot: &View) -> Rc<Self> {
+        Self::new_on(tui, theme, page_background(tui, theme), slot)
+    }
+
+    pub(crate) fn new_on(tui: &Tui, theme: &opencode_tui_ui::theme::Theme, background: Color, slot: &View) -> Rc<Self> {
+        let app = &tui.app;
+        let colors = ActivityColors::new(theme, background);
+        let sprites = tui.frame.activity(app);
+        let resolve_tui = tui.weak();
+        let resolve = Box::new(move || {
+            resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))
+        });
+        let pill = Rc::new_cyclic(|this: &Weak<Self>| {
+            let indicator =
+                ActivityLine::new(app, colors, sprites.clone(), resolve, bind!(this.clone(), |pill| pill.on_rest()));
+            slot.clear();
+            slot.add(&indicator);
+            slot.mouse_pointer(MousePointer::POINTER);
+            Self {
+                app: app.clone(),
+                tui: tui.weak(),
+                slot: slot.clone(),
+                indicator,
+                sprites,
+                claimed: Cell::new(false),
+                shown: Cell::new(false),
+                colors: Cell::new(colors),
+                action: Cell::new(None),
+                label: RefCell::default(),
+            }
+        });
+        let (weak, tui_weak) = (Rc::downgrade(&pill), tui.weak());
+        slot.on_click(move |cx, _| {
+            let Some(action) = weak.upgrade().and_then(|pill| pill.action.get()) else { return };
+            if cx.app().selected_text().is_some_and(|text| !text.is_empty()) {
+                return;
+            }
+            cx.defer(bind!(tui_weak, |tui, _| match action {
+                PillAction::Popup(tab) => {
+                    tui.keymap.dispatch("session.child.first", Some(tab));
+                }
+                PillAction::Bottom => {
+                    tui.keymap.dispatch("session.last", None);
+                }
+            }));
+        });
+        pill
+    }
+
+    /// Updates the scrolled-away pill and returns `true` when the displayed label changed (so the footer plugin can
+    /// refresh its width reservation).
+    pub(crate) fn sync(
+        &self,
+        tui: &Tui,
+        theme: &opencode_tui_ui::theme::Theme,
+        busy: Busy,
+        working: Option<(String, ActivityState)>,
+        away: bool,
+        scrolled: bool,
+    ) -> bool {
+        self.sync_on(theme, page_background(tui, theme), busy, working, away, scrolled)
+    }
+
+    /// Like [`Self::sync`], using an explicit opaque `background` (e.g. a child strip's raised surface).
+    pub(crate) fn sync_on(
+        &self,
+        theme: &opencode_tui_ui::theme::Theme,
+        background: Color,
+        busy: Busy,
+        working: Option<(String, ActivityState)>,
+        away: bool,
+        scrolled: bool,
+    ) -> bool {
+        let colors = ActivityColors::new(theme, background);
+        let restyled = self.colors.replace(colors) != colors;
+        let wanted = away.then_some(()).and_then(|()| match busy {
+            Busy { agents: 1.., .. } => Some((
+                plural(busy.agents, "agent"),
+                ActivityState::Agents { agent_count: busy.agents },
+                PillAction::Popup("subagents"),
+            )),
+            Busy { scripts: 1.., .. } => {
+                Some((plural(busy.scripts, "script"), ActivityState::Running, PillAction::Popup("scripts")))
+            }
+            Busy { shells: 1.., .. } => {
+                Some((plural(busy.shells, "shell"), ActivityState::Running, PillAction::Popup("shell")))
+            }
+            _ => working.map(|(label, state)| (label, state, PillAction::Bottom)),
+        });
+        match wanted {
+            Some((label, state, action)) => {
+                let label_changed = self.label.replace(label.clone()) != label;
+                let handoff_in = scrolled && !self.shown.get();
+                self.acquire();
+                self.slot.visible(true);
+                self.shown.set(true);
+                self.action.set(Some(action));
+                self.indicator.show(state, label, colors);
+                if handoff_in {
+                    self.indicator.fade_in(HANDOFF);
+                }
+                label_changed
+            }
+            None => {
+                let label_changed = !self.label.borrow().is_empty();
+                self.label.borrow_mut().clear();
+                self.action.set(None);
+                let was_shown = self.shown.replace(false);
+                let active = self.indicator.is_active();
+                if !was_shown && !active {
+                    return label_changed;
+                }
+                if opencode_tui_ui::motion::running() {
+                    if restyled {
+                        self.indicator.set_colors(colors);
+                    }
+                    if was_shown {
+                        self.indicator.finish();
+                    }
+                } else {
+                    self.indicator.hide();
+                    self.slot.visible(false);
+                    self.release();
+                }
+                label_changed
+            }
+        }
+    }
+
+    pub(crate) fn label_width(&self) -> usize {
+        let label = self.label.borrow();
+        if label.is_empty() { 0 } else { 2 + string_width(&label) }
+    }
+
+    pub(crate) fn hide_immediate(&self) -> bool {
+        let label_changed = !self.label.borrow().is_empty();
+        self.label.borrow_mut().clear();
+        self.shown.set(false);
+        self.action.set(None);
+        if self.indicator.is_active() || self.claimed.get() {
+            self.indicator.hide();
+            self.slot.visible(false);
+            self.release();
+        }
+        label_changed
+    }
+
+    fn on_rest(&self) {
+        if self.indicator.is_active() || self.shown.get() {
+            return;
+        }
+        self.slot.visible(false);
+        self.release();
+    }
+
+    fn acquire(&self) {
+        if !self.claimed.replace(true) {
+            self.sprites.acquire();
+            if let Some(tui) = self.tui.upgrade() {
+                crate::frame::ring::watch_placeholders(&tui);
+            }
+        }
+    }
+
+    fn release(&self) {
+        if !self.claimed.replace(false) {
+            return;
+        }
+        if self.sprites.release() {
+            if let Some(tui) = self.tui.upgrade() {
+                crate::frame::ring::forget_placeholders(&tui);
+            }
+        } else if self.sprites.has_pending_deletes() {
+            retry_flush(self.app.clone(), self.sprites.clone(), self.tui.clone(), 40);
+        }
+    }
+}
+
+impl Drop for Pill {
+    fn drop(&mut self) {
+        self.indicator.hide();
+        self.release();
+    }
+}
+
 /// Retries flushing queued Kitty `d=I` deletions after a backpressured hide/drop; exit cleanup drains any remainder.
-fn retry_flush(app: App, sprites: Rc<ActivitySprites>, tui: Weak<Tui>, left: u8) {
+pub(crate) fn retry_flush(app: App, sprites: Rc<ActivitySprites>, tui: Weak<Tui>, left: u8) {
     app.set_timeout(Duration::from_millis(50), move |cx| {
         if sprites.flush_pending() {
             if !sprites.is_active()

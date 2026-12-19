@@ -32,6 +32,7 @@ pub(super) struct Inner {
     line_away: Cell<bool>,
     /// The prompt whose footer counts the background work in the line's place while it is out of view.
     prompt: RefCell<Weak<crate::prompt::editor::Inner>>,
+    chrome: RefCell<Weak<crate::subagents::chrome::Inner>>,
     scrollbar: Cell<bool>,
     /// Do not overwrite the saved position until restoration finishes.
     restored: Cell<bool>,
@@ -83,6 +84,7 @@ impl Controls {
             away: Cell::new(false),
             line_away: Cell::new(false),
             prompt: RefCell::default(),
+            chrome: RefCell::default(),
             scrollbar: Cell::new(false),
             restored: Cell::new(false),
             layers: RefCell::default(),
@@ -101,6 +103,10 @@ impl Controls {
 
     /// Follow a submission to the newest rows unless `session.submit_scroll` is `keep`. The prompt's footer hears as
     /// the reader scrolls Quiet's live line away and back.
+    pub fn follow_chrome(&self, chrome: &crate::subagents::chrome::Chrome) {
+        *self.0.chrome.borrow_mut() = chrome.weak();
+    }
+
     pub fn follow_submits(&self, prompt: &crate::prompt::editor::Prompt) {
         *self.0.prompt.borrow_mut() = prompt.weak();
         let weak = Rc::downgrade(&self.0);
@@ -723,11 +729,21 @@ impl Inner {
         if let (Some(tui), Some(session)) = (self.tui.upgrade(), self.transcript.session()) {
             crate::plugins::host::scrolled_away(&tui, &session, away);
             // Only the footer reads it, and only while there is work to count; a fade it began draws itself on.
-            if quiet && tui.data.read(|state| crate::subagents::Busy::read(state, &session).any()) {
+            if quiet
+                && tui.data.read(|state| {
+                    state.status(&session) == opencode_store::SessionStatus::Running
+                        || crate::subagents::Busy::read(state, &session).any()
+                })
+            {
                 let prompt = self.prompt.borrow().clone();
+                let chrome = self.chrome.borrow().clone();
                 tui.app.defer(bind!(tui, |tui, _| {
+                    let changed = opencode_plugin::abi::Changed { local: true, ..Default::default() };
                     if let Some(prompt) = prompt.upgrade() {
-                        prompt.tell_footer(&tui, &opencode_plugin::abi::Changed { local: true, ..Default::default() });
+                        prompt.tell_footer(&tui, &changed);
+                    }
+                    if let Some(chrome) = chrome.upgrade() {
+                        chrome.tell_footer(&tui, &changed);
                     }
                 }));
             }

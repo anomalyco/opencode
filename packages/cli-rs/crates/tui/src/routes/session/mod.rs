@@ -87,6 +87,7 @@ impl Session {
         };
         let actions = actions::Actions::new(tui, &id, &scroll, &find, prompt_available);
         scroll.follow_submits(&prompt);
+        scroll.follow_chrome(&chrome);
         let queued = queued::Queued::new(tui, &id, prompt.weak());
         let rest = View::new(app)
             .column()

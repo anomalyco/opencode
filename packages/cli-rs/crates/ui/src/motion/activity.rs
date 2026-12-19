@@ -1,7 +1,7 @@
 //! Living 3×3 + Quiet Ink activity indicator on a shared clock. The label and pixel field share a phase; Braille keeps
 //! its 80 ms cadence in ANSI fallback.
 
-use super::kitty_sprite::{ActivitySprites, KittyTarget, PLACEHOLDER_CELL, placeholder_color};
+use super::kitty_sprite::{ActivitySprites, ActivityTick, KittyTarget, PLACEHOLDER_CELL, placeholder_color};
 use super::oklab::Ramp;
 use super::{SPINNER_FRAMES, SPINNER_INTERVAL, millis, running, smootherstep, spinner_frame};
 use crate::locale::string_width;
@@ -16,12 +16,22 @@ use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Settled global pace multiplier (lengthens base loop periods without slowing morph, fade, or Braille).
-pub(super) const MICRO_SPEED: f64 = 0.67;
+/// Perceptual sRGB mix floor for resting dots (solved to linear-light alpha in `kitty_sprite::rasterize`).
+pub(super) const P_FLOOR: f64 = 0.11;
+/// Perceptual sRGB mix peak for steady active dots.
+pub(super) const P_PEAK: f64 = 0.88;
+/// Peak perceptual mix briefly reached during the arrival impulse on state/label/count changes.
+const P_IMPULSE_PEAK: f64 = 0.98;
+/// Perceptual brightness multiplier for Kitty sprites under a translucent dimmed backdrop (text is dimmed by OpenTUI).
+pub const DIM_MARK_SCALE: f64 = 0.42;
 /// Smooth cross-blend duration between settled activity states.
-pub const ACTIVITY_MORPH: Duration = Duration::from_millis(300);
+pub const ACTIVITY_MORPH: Duration = Duration::from_millis(200);
 /// Soft fade-out duration when an activity line finishes.
-pub const ACTIVITY_FADE: Duration = Duration::from_millis(280);
+pub const ACTIVITY_FADE: Duration = Duration::from_millis(240);
+/// Crisp brightness lift + center-out ripple on state, label, or count transitions.
+const ARRIVAL_IMPULSE: Duration = Duration::from_millis(220);
+/// Left-to-right dim-to-crisp entrance sweep when the label text itself changes.
+const ARRIVAL_SWEEP: Duration = Duration::from_millis(190);
 const RIGHT: f64 = 0.25;
 const RING: [usize; 8] = [1, 2, 5, 8, 7, 6, 3, 0];
 
@@ -30,9 +40,9 @@ pub(super) fn unit(value: f64) -> f64 {
     if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// Settled `Balanced` opacity curve: 18–78% neutral primary ink opacity with 0.84 gamma.
+/// Linear perceptual mix curve (`0.11..=0.88`) fed into exact perceptual-to-linear alpha solving on rasterization.
 pub fn balanced_opacity(level: f64) -> f64 {
-    0.18 + (0.78 - 0.18) * unit(level).powf(0.84)
+    P_FLOOR + (P_PEAK - P_FLOOR) * unit(level)
 }
 
 /// `from` moved `amount` (0 to 1) of the way to `to`, opaque.
@@ -65,23 +75,33 @@ impl ActivityState {
 
     pub(super) fn normalized(self) -> Self {
         match self {
-            Self::Agents { agent_count } => Self::Agents { agent_count: agent_count.clamp(1, 16) },
+            Self::Agents { agent_count } => Self::Agents { agent_count: agent_count.clamp(1, 9) },
             _ => self,
         }
     }
 
-    /// Loop period in milliseconds at the settled `0.67×` pace.
+    /// Loop period in milliseconds.
     pub fn period(self) -> f64 {
-        let ms = match self {
-            Self::Thinking => 2200.0,
-            Self::Reading => 1300.0,
-            Self::Running => 1100.0,
-            Self::Editing => 1400.0,
-            Self::Agents { .. } => 2000.0,
-            Self::Retry => 3200.0,
-            Self::NeedsYou => 2800.0,
-        };
-        ms / MICRO_SPEED
+        match self {
+            Self::Thinking => 1400.0,
+            Self::Reading => 1050.0,
+            Self::Running => 850.0,
+            Self::Editing => 1150.0,
+            Self::Agents { .. } => 1500.0,
+            Self::Retry => 2200.0,
+            Self::NeedsYou => 1650.0,
+        }
+    }
+
+    /// Phase where this state's Quiet Ink wave places its bright crest at column 0 (used to launch arrival sweeps).
+    fn crest_phase(self) -> f64 {
+        match self {
+            Self::Thinking | Self::Running => RIGHT,
+            Self::Reading => 0.17,
+            Self::Editing => 0.09,
+            Self::Retry => 0.21,
+            Self::Agents { .. } | Self::NeedsYou => 0.50,
+        }
     }
 
     fn phase(self, elapsed: Duration) -> f64 {
@@ -102,55 +122,74 @@ impl ActivityState {
         let mut dots = [0.0_f64; 9];
         match self {
             Self::Thinking => {
-                dots[4] = 1.0;
-                for i in [1, 3, 5, 7] {
-                    dots[i] = 0.14 + 0.51 * breath(t);
+                // Calm clockwise Soft Radar sweep around the 8 outer dots with a gently breathing center seed.
+                dots[4] = 0.35 + 0.30 * breath(t);
+                for (i, &slot) in RING.iter().enumerate() {
+                    let behind = (8.0 * t - i as f64 + 1.5).rem_euclid(8.0) - 1.5;
+                    let width = if behind < 0.0 { 0.85 } else { 2.8 };
+                    let tail = bump(behind / width);
+                    dots[slot] = tail * tail.sqrt();
                 }
             }
             Self::Reading => {
+                // Crisp L→R scanning column bar with a soft trailing echo against dark columns.
                 for (i, dot) in dots.iter_mut().enumerate() {
-                    *dot = scan(t, (i % 3) as f64 / 2.0);
+                    let col = (i % 3) as f64;
+                    let behind = (3.0 * t - col + 0.8).rem_euclid(3.0) - 0.8;
+                    let width = if behind < 0.0 { 0.45 } else { 1.15 };
+                    let bar = bump(behind / width);
+                    *dot = bar * bar;
                 }
             }
             Self::Running => {
-                dots[4] = 0.18;
-                for (i, slot) in RING.iter().enumerate() {
-                    let behind = (8.0 * t - i as f64 + 2.0).rem_euclid(8.0) - 2.0;
-                    let width = if behind < 0.0 { 0.96 } else { 2.72 };
-                    dots[*slot] = bump(behind / width);
+                // Crisp clockwise perimeter comet with decaying 2.5-dot tail and faint center pulse.
+                dots[4] = 0.12 + 0.14 * breath(2.0 * t);
+                for (i, &slot) in RING.iter().enumerate() {
+                    let behind = (8.0 * t - i as f64 + 1.2).rem_euclid(8.0) - 1.2;
+                    let width = if behind < 0.0 { 0.72 } else { 2.5 };
+                    let tail = bump(behind / width);
+                    dots[slot] = tail * tail;
                 }
             }
             Self::Editing => {
+                // Progressive dot/row stroke fill followed by a clean row-by-row lift.
                 for (i, dot) in dots.iter_mut().enumerate() {
-                    let on = smootherstep(unit((t - i as f64 * 0.074) / 0.105));
-                    let off = smootherstep(unit((t - 0.70 - (i / 3) as f64 * 0.055) / 0.19));
-                    let head = (t - i as f64 * 0.074 - 0.09 + 0.5).rem_euclid(1.0) - 0.5;
-                    *dot = 0.58 * on * (1.0 - off) + 0.46 * bump(head / 0.16);
+                    let on = smootherstep(unit((t - i as f64 * 0.068) / 0.085));
+                    let off = smootherstep(unit((t - 0.68 - (i / 3) as f64 * 0.06) / 0.18));
+                    let head = (t - i as f64 * 0.068 - 0.06 + 0.5).rem_euclid(1.0) - 0.5;
+                    *dot = (0.48 * on * (1.0 - off) + 0.72 * bump(head / 0.12)).min(1.0);
                 }
             }
             Self::Agents { agent_count: 1 } => {
-                for (i, slot) in RING.iter().enumerate() {
-                    let distance = (t * 8.0 - i as f64 + 4.0).rem_euclid(8.0) - 4.0;
-                    dots[*slot] = (0.95 + 0.05 * breath(t)) * bump(distance / 1.36);
+                for (i, &slot) in RING.iter().enumerate() {
+                    let behind = (8.0 * t - i as f64 + 1.0).rem_euclid(8.0) - 1.0;
+                    let width = if behind < 0.0 { 0.65 } else { 1.8 };
+                    dots[slot] = (0.94 + 0.06 * breath(t)) * bump(behind / width);
                 }
             }
             Self::Agents { agent_count } => {
-                for i in 0..agent_count.clamp(1, 16) {
-                    let slot = [0, 8, 2, 6, 4, 1, 7, 3, 5][i % 9];
+                // Twinkling constellation: one oscillator per dot (2–3 bright stars out of phase against dark void).
+                let active = agent_count.clamp(1, 9);
+                let extra = f64::from(active.saturating_sub(4) as u8) / 5.0;
+                let floor = 0.06 * (1.0 - extra);
+                let sharp = 2.4 + 2.6 * extra;
+                for (i, &slot) in [0, 8, 2, 6, 4, 1, 7, 3, 5][..active].iter().enumerate() {
                     let pulse = breath(t * (1 + i % 2) as f64 + i as f64 * 0.381966);
-                    dots[slot] = dots[slot].max(0.26 + 0.74 * pulse * pulse);
+                    dots[slot] = floor + (1.0 - floor) * pulse.powf(sharp);
                 }
             }
             Self::Retry => {
-                dots[4] = 0.57 + 0.43 * beat(t);
+                let b = beat(t);
+                dots[4] = 0.16 + 0.84 * b;
                 for i in [1, 3, 5, 7] {
-                    dots[i] = 0.08 + 0.34 * beat(t);
+                    dots[i] = 0.56 * b;
                 }
             }
             Self::NeedsYou => {
-                dots[4] = 0.32;
+                let b = breath(t);
+                dots[4] = 0.20 + 0.20 * b;
                 for i in [1, 3, 5, 7] {
-                    dots[i] = 0.76 + 0.24 * breath(t);
+                    dots[i] = 0.36 + 0.64 * b;
                 }
             }
         }
@@ -241,7 +280,7 @@ pub struct Activity {
     current: ActivityState,
     changed: Option<Duration>,
     fade: Option<(Duration, Duration)>,
-    /// Merged by normalized state so even a rapid burst holds at most 6 + 16 oscillators.
+    /// Merged by normalized state so even a rapid burst holds at most 6 + 9 oscillators.
     from: Vec<(ActivityState, f64)>,
 }
 
@@ -319,7 +358,18 @@ impl Activity {
             }
             None => (now, 1.0),
         };
-        ActivityFrame { state: self.current, progress: self.blend(now), opacity, now, from: &self.from }
+        ActivityFrame {
+            state: self.current,
+            progress: self.blend(now),
+            opacity,
+            mark_scale: 1.0,
+            impulse_u: None,
+            sweep_u: None,
+            now,
+            wave_now: now,
+            wave_shifted: false,
+            from: &self.from,
+        }
     }
 }
 
@@ -329,11 +379,46 @@ pub struct ActivityFrame<'a> {
     pub state: ActivityState,
     pub progress: f64,
     pub opacity: f64,
+    /// Extra perceptual scale applied only to the Kitty sprite (e.g. dimmed under a modal backdrop; text is dimmed by OpenTUI).
+    mark_scale: f64,
+    /// `0.0..1.0` progress through the 280 ms arrival brightness lift + center-out ripple.
+    impulse_u: Option<f64>,
+    /// `0.0..1.0` progress through the 240 ms L→R label entrance sweep.
+    sweep_u: Option<f64>,
     now: Duration,
+    wave_now: Duration,
+    wave_shifted: bool,
     from: &'a [(ActivityState, f64)],
 }
 
 impl ActivityFrame<'_> {
+    /// Independent steady sample at loop `phase` (`0.0..1.0`), used by shared-atlas popup rows.
+    pub(super) fn steady(state: ActivityState, phase: f64) -> Self {
+        let state = state.normalized();
+        let phase = if phase.is_finite() { phase.rem_euclid(1.0) } else { 0.0 };
+        let now = Duration::from_secs_f64(phase * state.period() / 1000.0);
+        Self {
+            state,
+            progress: 1.0,
+            opacity: 1.0,
+            mark_scale: 1.0,
+            impulse_u: None,
+            sweep_u: None,
+            now,
+            wave_now: now,
+            wave_shifted: false,
+            from: &[],
+        }
+    }
+
+    pub(super) fn set_mark_scale(&mut self, scale: f64) {
+        self.mark_scale = unit(scale);
+    }
+
+    pub(super) fn is_steady(&self) -> bool {
+        self.progress >= 1.0 && self.opacity >= 1.0 && self.mark_scale >= 1.0 && self.impulse_u.is_none()
+    }
+
     pub fn resting(&self) -> bool {
         self.opacity <= 0.0
     }
@@ -351,23 +436,47 @@ impl ActivityFrame<'_> {
         )])
     }
 
-    /// Returns the 9 dot opacities (row-major) for inspection and tests.
+    fn wave_phase(&self, state: ActivityState) -> f64 {
+        let base = state.phase(self.wave_now);
+        if self.wave_shifted { (base + state.crest_phase()).rem_euclid(1.0) } else { base }
+    }
+
+    /// Returns the 9 perceptual dot intensities (row-major) for inspection and tests.
     pub fn dots(&self) -> [f64; 9] {
         self.field().dots
     }
 
     pub(super) fn field(&self) -> Field {
-        if self.progress >= 1.0 && self.opacity >= 1.0 {
+        if self.is_steady() {
             return self.state.field(self.phase());
         }
         let mut mixed = Field { dots: [0.0; 9], warning: self.state.warning() };
-        for (state, phase, weight) in self.layers() {
-            let layer = state.field(phase);
-            for (dst, src) in mixed.dots.iter_mut().zip(layer.dots) {
-                *dst += self.opacity * weight * src;
+        if self.progress >= 1.0 {
+            mixed.dots = self.state.field(self.phase()).dots;
+        } else {
+            for (state, phase, weight) in self.layers() {
+                let layer = state.field(phase);
+                for (dst, src) in mixed.dots.iter_mut().zip(layer.dots) {
+                    *dst += weight * src;
+                }
             }
         }
-        mixed.dots = mixed.dots.map(unit);
+        if let Some(u) = self.impulse_u {
+            let u = unit(u);
+            let inv = 1.0 - u;
+            let impulse = inv * inv * inv;
+            let front = u * 1.45;
+            for (i, dot) in mixed.dots.iter_mut().enumerate() {
+                let (gx, gy) = ((i % 3) as i32 - 1, (i / 3) as i32 - 1);
+                let ring_dist = f64::from(gx.abs().max(gy.abs()));
+                let energy = ((*dot - P_FLOOR) / (P_PEAK - P_FLOOR)).clamp(0.0, 1.0);
+                let lift = impulse * (P_IMPULSE_PEAK - P_PEAK) * energy;
+                let ripple = impulse * 0.26 * bump((front - ring_dist) / 0.55);
+                *dot = (*dot + lift + ripple).min(P_IMPULSE_PEAK);
+            }
+        }
+        let scale = unit(self.opacity * self.mark_scale);
+        mixed.dots = mixed.dots.map(|dot| unit(dot * scale));
         mixed
     }
 
@@ -386,7 +495,7 @@ impl ActivityFrame<'_> {
         }
         let ramp =
             Ramp::quiet(colors.ink, colors.text, colors.background, self.state.warning().then_some(colors.warning));
-        if let Some(id) = sprites.and_then(|sprites| sprites.activity(self)) {
+        if let Some(id) = sprites.and_then(|sprites| sprites.activity(self, colors)) {
             painter.text(x, y, PLACEHOLDER_CELL, Style::new().fg(placeholder_color(id)));
         } else {
             let ink = mix(colors.background, ramp.at(1.0), self.opacity);
@@ -398,10 +507,21 @@ impl ActivityFrame<'_> {
         }
         let label_ramp = ramp.quiet_label();
         let end = string_width(label) as u32;
+        let span = f64::from(end.saturating_sub(1).max(1));
         let mut column = 0_u32;
         for glyph in label.graphemes(true) {
-            let level: f64 = self.layers().map(|(state, phase, weight)| weight * state.tide(phase, column, end)).sum();
-            let ink = mix(colors.background, label_ramp.at(unit(level)), self.opacity);
+            let mut level: f64 =
+                self.layers().map(|(state, _, weight)| weight * state.tide(self.wave_phase(state), column, end)).sum();
+            let mut alpha = self.opacity;
+            if let Some(v) = self.sweep_u {
+                let v = unit(v);
+                let gx = f64::from(column) / span;
+                let front = v * 1.35 - 0.10;
+                let reveal = smootherstep(unit((front - gx) / 0.35 + 0.35));
+                level += 0.30 * (1.0 - v) * bump((front - gx) / 0.28);
+                alpha *= 0.38 + 0.62 * reveal;
+            }
+            let ink = mix(colors.background, label_ramp.at(unit(level)), alpha);
             painter.text(x + 2 + column as i32, y, glyph, Style::new().fg(ink));
             column = column.saturating_add(glyph.width() as u32);
         }
@@ -419,13 +539,19 @@ struct Driver {
     /// Last `app.now()` folded into `clock`, cleared while animations are paused or inactive.
     synced: Cell<Option<Instant>>,
     drawn: Cell<u64>,
-    framing: Cell<bool>,
+    tick: RefCell<Option<ActivityTick>>,
     parked: Cell<bool>,
     active: Cell<bool>,
     rest_gen: Cell<u64>,
     fade_timer: Cell<Option<TimerId>>,
+    /// Shared-epoch timestamp frozen when fade-out starts so the mark holds its exact pose while fading.
+    fade_loop_now: Cell<Option<Duration>>,
     activity: RefCell<Activity>,
     handoff: Cell<Option<(Duration, Duration)>>,
+    /// `(started_at, label_changed)` for the arrival impulse + L→R label entrance sweep.
+    arrival: Cell<Option<(Duration, bool)>>,
+    /// Clock origin when the Quiet Ink wave crest was last reset to column 0 (`None` when unshifted / still).
+    wave_origin: Cell<Option<Duration>>,
     label: RefCell<String>,
     colors: Cell<ActivityColors>,
     sprites: Rc<ActivitySprites>,
@@ -450,6 +576,11 @@ impl Driver {
         self.synced.set(Some(now));
         self.clock.set(clock);
         clock
+    }
+
+    fn cancel_tick(&self) {
+        let old = self.tick.borrow_mut().take();
+        drop(old);
     }
 
     fn cancel_fade_timer(&self) {
@@ -481,10 +612,14 @@ impl Driver {
 
     /// Settles to a deterministic static phase-0 frame when animations are disabled. Returns `true` if a fade ended.
     fn freeze_still(self: &Rc<Self>) -> bool {
+        self.cancel_tick();
         self.cancel_fade_timer();
+        self.fade_loop_now.set(None);
         self.clock.set(Duration::ZERO);
         self.synced.set(None);
         self.handoff.set(None);
+        self.arrival.set(None);
+        self.wave_origin.set(None);
         let mut activity = self.activity.borrow_mut();
         if activity.is_fading() {
             activity.finish(Duration::ZERO, false);
@@ -506,20 +641,20 @@ impl Driver {
     }
 
     fn start(self: &Rc<Self>) {
-        if !self.active.get() || !running() || self.framing.get() {
+        if !self.active.get() || !running() || self.tick.borrow().is_some() {
             return;
         }
         self.drawn.set(self.app.frame_number());
-        self.framing.set(true);
         let weak = Rc::downgrade(self);
-        self.app.animate(move |cx, _| {
+        let tick = self.sprites.subscribe(move |cx| {
             let Some(driver) = weak.upgrade() else { return false };
             let keep = driver.step(cx.app().frame_number());
             if !keep {
-                driver.framing.set(false);
+                driver.cancel_tick();
             }
             keep
         });
+        *self.tick.borrow_mut() = Some(tick);
     }
 
     fn step(self: &Rc<Self>, frame_number: u64) -> bool {
@@ -555,13 +690,17 @@ impl Driver {
     }
 
     fn rest(self: &Rc<Self>) {
+        self.cancel_tick();
         self.cancel_fade_timer();
+        self.fade_loop_now.set(None);
         if !self.active.replace(false) {
             return;
         }
         self.parked.set(false);
         self.synced.set(None);
         self.handoff.set(None);
+        self.arrival.set(None);
+        self.wave_origin.set(None);
         self.label.borrow_mut().clear();
         let generation = self.rest_gen.get();
         let weak = Rc::downgrade(self);
@@ -580,6 +719,7 @@ impl Driver {
 /// `animations: false`, and pauses automatically while culled or clipped out of view.
 impl Drop for Driver {
     fn drop(&mut self) {
+        self.cancel_tick();
         self.cancel_fade_timer();
     }
 }
@@ -605,13 +745,16 @@ impl ActivityLine {
             clock: Cell::new(Duration::ZERO),
             synced: Cell::new(None),
             drawn: Cell::new(0),
-            framing: Cell::new(false),
+            tick: RefCell::default(),
             parked: Cell::new(false),
             active: Cell::new(false),
             rest_gen: Cell::new(0),
             fade_timer: Cell::new(None),
+            fade_loop_now: Cell::new(None),
             activity: RefCell::new(Activity::new(ActivityState::Thinking)),
             handoff: Cell::new(None),
+            arrival: Cell::new(None),
+            wave_origin: Cell::new(None),
             label: RefCell::default(),
             colors: Cell::new(colors),
             sprites,
@@ -628,6 +771,7 @@ impl ActivityLine {
         let normalized = state.normalized();
         self.driver.rest_gen.set(self.driver.rest_gen.get().wrapping_add(1));
         self.driver.cancel_fade_timer();
+        self.driver.fade_loop_now.set(None);
         let was_active = self.driver.active.replace(true);
         if !was_active {
             self.driver.parked.set(false);
@@ -646,6 +790,8 @@ impl ActivityLine {
             self.driver.clock.set(Duration::ZERO);
             self.driver.synced.set(None);
             self.driver.handoff.set(None);
+            self.driver.arrival.set(None);
+            self.driver.wave_origin.set(None);
             if activity.changed.is_some() || activity.is_fading() || !was_active || activity.current != normalized {
                 *activity = Activity::new(normalized);
                 settled_still = true;
@@ -655,14 +801,20 @@ impl ActivityLine {
             self.driver.synced.set(Some(self.driver.app.now()));
             *activity = Activity::new(normalized);
             self.driver.handoff.set(None);
-        } else if state_changed {
+            self.driver.arrival.set(Some((Duration::ZERO, true)));
+            self.driver.wave_origin.set(Some(Duration::ZERO));
+        } else if state_changed || label_changed {
             let now = if self.driver.parked.get() {
                 self.driver.synced.set(None);
                 self.driver.clock.get()
             } else {
                 self.driver.now()
             };
-            activity.select(normalized, now, true);
+            if state_changed {
+                activity.select(normalized, now, true);
+            }
+            self.driver.arrival.set(Some((now, label_changed)));
+            self.driver.wave_origin.set(Some(now));
         }
         drop(activity);
         if !was_active || !self.driver.parked.get() {
@@ -706,6 +858,9 @@ impl ActivityLine {
             return;
         }
         let now = self.driver.now();
+        if self.driver.fade_loop_now.get().is_none() {
+            self.driver.fade_loop_now.set(Some(self.driver.sprites.elapsed(self.driver.app.now())));
+        }
         self.driver.activity.borrow_mut().finish(now, true);
         self.driver.start();
         self.touch();
@@ -719,11 +874,15 @@ impl ActivityLine {
     /// Hides immediately without invoking `on_rest` (used for permission/question docks and drop).
     pub fn hide(&self) {
         self.driver.rest_gen.set(self.driver.rest_gen.get().wrapping_add(1));
+        self.driver.cancel_tick();
         self.driver.cancel_fade_timer();
+        self.driver.fade_loop_now.set(None);
         let was_active = self.driver.active.replace(false);
         self.driver.parked.set(false);
         self.driver.synced.set(None);
         self.driver.handoff.set(None);
+        self.driver.arrival.set(None);
+        self.driver.wave_origin.set(None);
         self.driver.label.borrow_mut().clear();
         if was_active {
             self.touch();
@@ -769,7 +928,7 @@ impl Driver {
         }
         let clock = self.now();
         self.drawn.set(self.app.frame_number());
-        if moving && !self.framing.get() {
+        if moving && self.tick.borrow().is_none() {
             self.start();
         }
         let colors = self.colors.get();
@@ -781,9 +940,38 @@ impl Driver {
             self.rest();
             return;
         }
+        // Lock steady-state dot loop phase to the shared atlas epoch (zero jump on scroll handoff and lockstep with
+        // sidebar tabs/popups), while keeping morph, impulse, sweep, wave_origin, and fade on the local clock.
+        if moving {
+            frame.now = if activity.is_fading() {
+                self.fade_loop_now.get().unwrap_or(clock)
+            } else {
+                self.sprites.elapsed(self.app.now())
+            };
+        } else {
+            frame.now = Duration::ZERO;
+        }
         frame.opacity *= self.handoff_level(clock);
+        if moving && let Some(origin) = self.wave_origin.get() {
+            frame.wave_now = clock.saturating_sub(origin);
+            frame.wave_shifted = true;
+        }
+        if moving && let Some((start, label_changed)) = self.arrival.get() {
+            let elapsed = clock.saturating_sub(start);
+            let impulse = (elapsed < ARRIVAL_IMPULSE).then(|| millis(elapsed) / millis(ARRIVAL_IMPULSE));
+            let sweep = (label_changed && elapsed < ARRIVAL_SWEEP).then(|| millis(elapsed) / millis(ARRIVAL_SWEEP));
+            if impulse.is_none() && sweep.is_none() {
+                self.arrival.set(None);
+            } else {
+                frame.impulse_u = impulse;
+                frame.sweep_u = sweep;
+            }
+        }
+        // Keep rendering the 3×3 Kitty sprite when dimmed under a backdrop (no jarring Braille flash); OpenTUI dims
+        // text cells itself, so scale only the sprite's perceptual brightness.
+        frame.mark_scale = if dimmed { DIM_MARK_SCALE } else { 1.0 };
         let ready = self.sprites.pump(frame.state, colors, target, moving && !dimmed);
-        let sprites = (ready && !dimmed).then_some(self.sprites.as_ref());
+        let sprites = ready.then_some(self.sprites.as_ref());
         if frame.resting() {
             return;
         }

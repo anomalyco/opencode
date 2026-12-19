@@ -1,28 +1,140 @@
-//! Living 3×3 micro-grid uploaded as Kitty `U=1` Unicode placeholders (swap mode plus bounded transient morph poses).
+//! Living 3×3 micro-grid uploaded as Kitty `U=1` Unicode placeholders (swap mode plus bounded multi-color LRU cache).
 
-use super::activity::{ActivityColors, ActivityFrame, ActivityState, Field, FieldKey, MICRO_SPEED};
-use crate::theme::linear_to_srgb;
+use super::activity::{ActivityColors, ActivityFrame, ActivityState, Field, FieldKey, P_FLOOR, P_PEAK};
+use super::running;
+use crate::theme::srgb_to_linear;
 use base64::Engine;
 use opencode_util::rng::SplitMix64;
 use opentui::App;
+use opentui::app::{AnimationTick, Cx};
 use opentui::style::Color;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Shared 30 fps (~33 ms) heartbeat cadence for every Living 3×3 spinner sharing an [`ActivitySprites`] atlas.
+const TICK_FPS: f64 = 30.0;
+
+type TickCallback = Box<dyn FnMut(&mut Cx<'_>) -> bool>;
+
+struct Ticker {
+    app: App,
+    next_id: Cell<u64>,
+    subs: RefCell<Vec<(u64, TickCallback)>>,
+    cancelled: RefCell<Vec<u64>>,
+    dispatching: Cell<bool>,
+    handle: RefCell<Option<AnimationTick>>,
+}
+
+impl Ticker {
+    fn new(app: &App) -> Rc<Self> {
+        Rc::new(Self {
+            app: app.clone(),
+            next_id: Cell::new(0),
+            subs: RefCell::default(),
+            cancelled: RefCell::default(),
+            dispatching: Cell::new(false),
+            handle: RefCell::default(),
+        })
+    }
+
+    fn subscribe(self: &Rc<Self>, callback: impl FnMut(&mut Cx<'_>) -> bool + 'static) -> ActivityTick {
+        let id = self.next_id.get().wrapping_add(1);
+        self.next_id.set(id);
+        self.subs.borrow_mut().push((id, Box::new(callback)));
+        if !self.dispatching.get() {
+            self.ensure_running();
+        }
+        ActivityTick { ticker: Rc::downgrade(self), id }
+    }
+
+    fn unsubscribe(&self, id: u64) {
+        self.subs.borrow_mut().retain(|(sub_id, _)| *sub_id != id);
+        if self.dispatching.get() {
+            self.cancelled.borrow_mut().push(id);
+        } else if self.subs.borrow().is_empty() {
+            let old = self.handle.borrow_mut().take();
+            drop(old);
+        }
+    }
+
+    fn ensure_running(self: &Rc<Self>) {
+        if !running() || self.subs.borrow().is_empty() {
+            let old = self.handle.borrow_mut().take();
+            drop(old);
+            return;
+        }
+        if self.handle.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let handle = self.app.on_animation_tick(TICK_FPS, move |cx, _| {
+            if let Some(ticker) = weak.upgrade() {
+                ticker.dispatch(cx);
+            }
+        });
+        *self.handle.borrow_mut() = Some(handle);
+    }
+
+    fn dispatch(self: &Rc<Self>, cx: &mut Cx<'_>) {
+        self.dispatching.set(true);
+        self.cancelled.borrow_mut().clear();
+        let batch = std::mem::take(&mut *self.subs.borrow_mut());
+        let mut kept = Vec::with_capacity(batch.len());
+        for (id, mut callback) in batch {
+            if self.cancelled.borrow().contains(&id) {
+                continue;
+            }
+            if callback(cx) && !self.cancelled.borrow().contains(&id) {
+                kept.push((id, callback));
+            }
+        }
+        kept.append(&mut *self.subs.borrow_mut());
+        *self.subs.borrow_mut() = kept;
+        self.cancelled.borrow_mut().clear();
+        self.dispatching.set(false);
+        self.ensure_running();
+    }
+
+    fn stop_all(&self) {
+        let old = self.handle.borrow_mut().take();
+        drop(old);
+        self.subs.borrow_mut().clear();
+        self.cancelled.borrow_mut().clear();
+    }
+}
+
+/// RAII subscription to [`ActivitySprites`]'s single shared 30 fps ticker. Dropping removes the subscriber and stops
+/// the underlying OpenTUI `AnimationTick` immediately once no subscribers remain.
+pub struct ActivityTick {
+    ticker: Weak<Ticker>,
+    id: u64,
+}
+
+impl Drop for ActivityTick {
+    fn drop(&mut self) {
+        if let Some(ticker) = self.ticker.upgrade() {
+            ticker.unsubscribe(self.id);
+        }
+    }
+}
 
 /// Maximum steady frames uploaded per pump call so initial warmup stays gentle over slow links.
 const FRAMES_PER_PUMP: usize = 12;
-/// Cached steady activity loops; LRU-evicted with `d=I` when exceeded.
-const MAX_CACHED_STATES: usize = 8;
-/// Bounded cache for one-shot morph, fade, warmup, and static (`animations: false`) poses.
-const TRANSIENT_POSES: usize = 24;
-/// Settled Micro 3×3 geometry (2.55 px rounded dots at a 10 px cell width, centred optically at 56%).
-const Y_OPT: f64 = 0.56;
-const PITCH: f64 = 5.5;
-const HALF: f64 = 2.04;
-const RADIUS: f64 = 0.94;
-const EDGE_CORRECTION: f64 = 0.16;
+/// Maximum cached steady `(state, ink, background)` loops; LRU-evicted with `d=I` when exceeded.
+const MAX_CACHED_LOOPS: usize = 12;
+/// Maximum total steady frames across all cached loops (keeps >= 128 slots of headroom inside the 1024-slot counter).
+const MAX_CACHED_FRAMES: usize = 896;
+/// Bounded cache for morph, arrival-impulse, dimmed, warmup (up to 20 staggered popup rows), and static poses.
+const TRANSIENT_POSES: usize = 48;
+/// Airy circular Micro 3×3 geometry centered vertically at 50%, with subtle energy-driven radius swell.
+const Y_OPT: f64 = 0.50;
+const PITCH: f64 = 5.6;
+const HALF_REST: f64 = 1.24;
+const HALF_PEAK: f64 = 1.56;
+const RADIUS_RATIO: f64 = 0.85;
 
 /// Where Kitty `U=1` Unicode placeholders can be drawn, resolved by the host (`frame::ring`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +157,21 @@ pub(super) const PLACEHOLDER_CELL: &str = "\u{10EEEE}\u{0305}\u{0305}";
 /// 24-bit foreground carrying a Kitty Unicode placeholder's image ID.
 pub fn placeholder_color(id: u32) -> Color {
     Color::rgb((id >> 16) as u8, (id >> 8) as u8, id as u8)
+}
+
+/// Preserves chromatic spinner colors (such as the current-session teal marker or info/warning tones), and substitutes
+/// the widened `Ramp::quiet` neutral ink for achromatic or default-foreground colors so `system` theme stays crisp.
+pub fn resolve_spinner_ink(requested: Color, default_neutral: Color) -> Color {
+    if requested == Color::DEFAULT_FOREGROUND || requested.a == 0 {
+        return Color::rgb(default_neutral.r, default_neutral.g, default_neutral.b);
+    }
+    let max = requested.r.max(requested.g).max(requested.b);
+    let min = requested.r.min(requested.g).min(requested.b);
+    if max - min <= 12 {
+        Color::rgb(default_neutral.r, default_neutral.g, default_neutral.b)
+    } else {
+        Color::rgb(requested.r, requested.g, requested.b)
+    }
 }
 
 const SALT_BITS: u32 = 12;
@@ -76,7 +203,7 @@ fn new_instance_salt() -> u32 {
 
 /// Steady-frame image ID (`0x80_0000..=0xbf_ffff`), disjoint from the context ring (`0x40_0000..=0x7f_ffff`), zero,
 /// and transient poses. Splits the 22 payload bits into a 12-bit per-instance salt and a 10-bit wrapping counter
-/// (1024 slots, above the worst-case 8-state cache of 602 frames).
+/// (1024 slots, strictly above [`MAX_CACHED_FRAMES`]).
 pub fn steady_image_id(salt: u32, count: u32) -> u32 {
     0x80_0000 | ((salt & SALT_MASK) << COUNT_BITS) | (count & COUNT_MASK)
 }
@@ -108,11 +235,22 @@ pub fn encode_kitty_command(bytes: &mut Vec<u8>, control: &str, payload: &[u8], 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Drawn {
-    ink: Color,
-    warning: Color,
-    light: bool,
     target: KittyTarget,
     too_large: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SteadyKey {
+    state: ActivityState,
+    ink: Color,
+    background: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PoseKey {
+    field: FieldKey,
+    ink: Color,
+    background: Color,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -121,16 +259,18 @@ struct Upload {
     ready: bool,
 }
 
-/// Uploaded Living 3×3 frames for one terminal, tracked so every ID is deleted with `d=I` on hide, change, or drop.
+/// Uploaded Living 3×3 frames for one terminal, tracked so every ID is deleted with `d=I` on hide, resize, or drop.
 /// Deleted IDs move to `pending_delete` before flushing so a rejected write never corrupts `uploads` or drops IDs.
 pub struct ActivitySprites {
     app: App,
+    epoch: Instant,
+    ticker: Rc<Ticker>,
     salt: u32,
     next_steady: Cell<u32>,
     next_transient: Cell<u32>,
     drawn: RefCell<Option<Drawn>>,
-    uploads: RefCell<Vec<(ActivityState, Upload)>>,
-    poses: RefCell<VecDeque<(FieldKey, u32)>>,
+    uploads: RefCell<Vec<(SteadyKey, Upload)>>,
+    poses: RefCell<VecDeque<(PoseKey, u32)>>,
     pending_delete: RefCell<Vec<(u32, bool)>>,
     active: Cell<usize>,
 }
@@ -139,6 +279,8 @@ impl ActivitySprites {
     pub fn new(app: &App) -> Self {
         Self {
             app: app.clone(),
+            epoch: app.now(),
+            ticker: Ticker::new(app),
             salt: new_instance_salt(),
             next_steady: Cell::new(0),
             next_transient: Cell::new(0),
@@ -148,6 +290,29 @@ impl ActivitySprites {
             pending_delete: RefCell::default(),
             active: Cell::new(0),
         }
+    }
+
+    /// Elapsed duration since this atlas's shared epoch (used to lockstep steady spinner phases across all views).
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.epoch)
+    }
+
+    /// Shared loop phase (`0.0..1.0`) for `state` at `now`, identical for every subscriber on this atlas.
+    pub fn phase(&self, state: ActivityState, now: Instant) -> f64 {
+        let ms = self.elapsed(now).as_secs_f64() * 1000.0;
+        let phase = (ms / state.period()).rem_euclid(1.0);
+        if phase.is_finite() { phase } else { 0.0 }
+    }
+
+    /// Quantized steady frame index for `state` at `now`.
+    pub fn frame_index(&self, state: ActivityState, now: Instant) -> usize {
+        frame_at(state, self.phase(state, now))
+    }
+
+    /// Subscribes `callback` to the single shared 30 fps ticker. Returning `false` or dropping the returned
+    /// [`ActivityTick`] unsubscribes; when no subscribers remain (or animations are off), the timer stops.
+    pub fn subscribe(&self, callback: impl FnMut(&mut Cx<'_>) -> bool + 'static) -> ActivityTick {
+        self.ticker.subscribe(callback)
     }
 
     /// Marks one visible indicator as using this atlas.
@@ -204,16 +369,29 @@ impl ActivitySprites {
         true
     }
 
-    /// Syncs palette/cell size and (when `preload` is true) uploads the next chunk of `state`'s steady loop.
-    /// Returns `true` only when the atlas is ready to render placeholders matching `colors` and `target`.
-    pub(super) fn pump(
+    /// Syncs cell size and (when `preload` is true) uploads the next chunk of `state`'s steady loop for `colors`.
+    pub fn pump(
         &self,
         state: ActivityState,
         colors: ActivityColors,
         target: Option<KittyTarget>,
         preload: bool,
     ) -> bool {
-        let Some(mut drawn) = self.sync_drawn(colors, target) else { return false };
+        let (neutral, warning, _) = colors.palette();
+        let ink = if state.warning() { warning } else { neutral };
+        self.pump_colored(state, ink, colors.background, target, preload)
+    }
+
+    /// Syncs cell size and (when `preload` is true) uploads the next chunk of `(state, ink, background)`'s steady loop.
+    pub fn pump_colored(
+        &self,
+        state: ActivityState,
+        ink: Color,
+        background: Color,
+        target: Option<KittyTarget>,
+        preload: bool,
+    ) -> bool {
+        let Some(mut drawn) = self.sync_drawn(target) else { return false };
         if drawn.too_large {
             return false;
         }
@@ -221,24 +399,28 @@ impl ActivitySprites {
             return true;
         }
         let state = state.normalized();
+        let key = SteadyKey { state, ink, background };
+        let total = frames_for(state);
         let limit = write_limit(&self.app);
         let mut uploads = self.uploads.borrow_mut();
-        if let Some(pos) = uploads.iter().position(|(key, _)| *key == state) {
+        if let Some(pos) = uploads.iter().position(|(existing, _)| *existing == key) {
             let entry = uploads.remove(pos);
             uploads.push(entry);
         } else {
-            if uploads.len() >= MAX_CACHED_STATES {
+            let mut total_frames: usize = uploads.iter().map(|(_, upload)| upload.ids.len()).sum();
+            let mut evicted_any = false;
+            while !uploads.is_empty() && (uploads.len() >= MAX_CACHED_LOOPS || total_frames + total > MAX_CACHED_FRAMES)
+            {
                 let (_, evicted) = uploads.remove(0);
-                let mut pending = self.pending_delete.borrow_mut();
-                pending.extend(evicted.ids.into_iter().map(|id| (id, drawn.target.tmux)));
-                drop(pending);
-                if !self.flush_pending() {
-                    return false;
-                }
+                total_frames = total_frames.saturating_sub(evicted.ids.len());
+                self.pending_delete.borrow_mut().extend(evicted.ids.into_iter().map(|id| (id, drawn.target.tmux)));
+                evicted_any = true;
             }
-            uploads.push((state, Upload::default()));
+            if evicted_any && !self.flush_pending() {
+                return false;
+            }
+            uploads.push((key, Upload::default()));
         }
-        let total = frames_for(state);
         let (mut sent_now, mut written) = (0, 0);
         loop {
             let sent = uploads.last().map_or(total, |(_, upload)| upload.ids.len());
@@ -249,7 +431,7 @@ impl ActivitySprites {
             let field = state.field(sent as f64 / total as f64);
             let mut bytes =
                 Vec::with_capacity(usize::from(drawn.target.cell.0) * usize::from(drawn.target.cell.1) * 6 + 256);
-            place_image(&mut bytes, id, drawn.target, &rasterize(drawn, field));
+            place_image(&mut bytes, id, drawn.target, &rasterize(drawn.target.cell, field, ink, background));
             if bytes.len() > limit {
                 drawn.too_large = true;
                 *self.drawn.borrow_mut() = Some(drawn);
@@ -267,24 +449,51 @@ impl ActivitySprites {
         true
     }
 
-    /// Returns the Kitty image ID for `frame`, or `None` to draw the ANSI fallback.
-    pub(super) fn activity(&self, frame: &ActivityFrame<'_>) -> Option<u32> {
+    /// Returns `(placeholder_cell, fg_color)` for a steady `state` sampled at `phase` (`0.0..1.0`) with optional
+    /// perceptual brightness `scale` (`1.0` normal, `0.42` dimmed behind a modal backdrop).
+    pub fn steady_placeholder(
+        &self,
+        state: ActivityState,
+        phase: f64,
+        ink: Color,
+        background: Color,
+        scale: f64,
+    ) -> Option<(&'static str, Color)> {
+        // Quantize to the shared steady frame grid so every row hits one single transient pose during warmup too.
+        let count = frames_for(state);
+        let quantized = frame_at(state, phase) as f64 / count as f64;
+        let mut frame = ActivityFrame::steady(state, quantized);
+        frame.set_mark_scale(scale);
+        let id = self.activity_colored(&frame, ink, background)?;
+        Some((PLACEHOLDER_CELL, placeholder_color(id)))
+    }
+
+    /// Returns the Kitty image ID for `frame` using `colors`, or `None` to draw the ANSI fallback.
+    pub(super) fn activity(&self, frame: &ActivityFrame<'_>, colors: ActivityColors) -> Option<u32> {
+        let (neutral, warning, _) = colors.palette();
+        let ink = if frame.state.warning() { warning } else { neutral };
+        self.activity_colored(frame, ink, colors.background)
+    }
+
+    fn activity_colored(&self, frame: &ActivityFrame<'_>, ink: Color, background: Color) -> Option<u32> {
         let drawn = (*self.drawn.borrow())?;
         if drawn.too_large || !self.flush_pending() {
             return None;
         }
-        if frame.opacity >= 1.0 && frame.progress >= 1.0 {
+        if frame.is_steady() {
             let state = frame.state.normalized();
+            let key = SteadyKey { state, ink, background };
             let uploads = self.uploads.borrow();
             let expected = frames_for(state);
-            if let Some((_, upload)) =
-                uploads.iter().find(|(key, upload)| *key == state && upload.ready && upload.ids.len() == expected)
+            if let Some((_, upload)) = uploads
+                .iter()
+                .find(|(existing, upload)| *existing == key && upload.ready && upload.ids.len() == expected)
             {
                 return upload.ids.get(frame_at(state, frame.phase())).copied();
             }
         }
         let field = frame.field();
-        let key = field.key();
+        let key = PoseKey { field: field.key(), ink, background };
         let mut poses = self.poses.borrow_mut();
         if let Some((_, id)) = poses.iter().find(|(pose, _)| *pose == key) {
             return Some(*id);
@@ -299,7 +508,7 @@ impl ActivitySprites {
         }
         let id = self.alloc_transient_id(&poses, &self.pending_delete.borrow())?;
         let mut bytes = Vec::new();
-        place_image(&mut bytes, id, drawn.target, &rasterize(drawn, field));
+        place_image(&mut bytes, id, drawn.target, &rasterize(drawn.target.cell, field, ink, background));
         if bytes.len() > write_limit(&self.app) {
             return None;
         }
@@ -351,23 +560,19 @@ impl ActivitySprites {
         }
     }
 
-    fn sync_drawn(&self, colors: ActivityColors, target: Option<KittyTarget>) -> Option<Drawn> {
+    fn sync_drawn(&self, target: Option<KittyTarget>) -> Option<Drawn> {
         let Some(target) = target.and_then(KittyTarget::valid) else {
             let _ = self.clear();
             return None;
         };
-        let (ink, warning, light) = colors.palette();
         let current = *self.drawn.borrow();
-        let same = current.is_some_and(|drawn| {
-            drawn.ink == ink && drawn.warning == warning && drawn.light == light && drawn.target == target
-        });
-        if same {
+        if current.is_some_and(|drawn| drawn.target == target) {
             return self.flush_pending().then_some(current).flatten();
         }
         if !self.clear() {
             return None;
         }
-        let next = Drawn { ink, warning, light, target, too_large: false };
+        let next = Drawn { target, too_large: false };
         *self.drawn.borrow_mut() = Some(next);
         Some(next)
     }
@@ -375,6 +580,7 @@ impl ActivitySprites {
 
 impl Drop for ActivitySprites {
     fn drop(&mut self) {
+        self.ticker.stop_all();
         let _ = self.clear();
     }
 }
@@ -388,7 +594,7 @@ fn delete(bytes: &mut Vec<u8>, id: u32, tmux: bool) {
 }
 
 impl ActivitySprites {
-    fn alloc_steady_id(&self, uploads: &[(ActivityState, Upload)], pending: &[(u32, bool)]) -> Option<u32> {
+    fn alloc_steady_id(&self, uploads: &[(SteadyKey, Upload)], pending: &[(u32, bool)]) -> Option<u32> {
         for _ in 0..COUNT_SLOTS {
             let count = self.next_steady.get();
             self.next_steady.set(count.wrapping_add(1));
@@ -402,7 +608,7 @@ impl ActivitySprites {
         None
     }
 
-    fn alloc_transient_id(&self, poses: &VecDeque<(FieldKey, u32)>, pending: &[(u32, bool)]) -> Option<u32> {
+    fn alloc_transient_id(&self, poses: &VecDeque<(PoseKey, u32)>, pending: &[(u32, bool)]) -> Option<u32> {
         for _ in 0..COUNT_SLOTS {
             let count = self.next_transient.get();
             self.next_transient.set(count.wrapping_add(1));
@@ -416,8 +622,7 @@ impl ActivitySprites {
 }
 
 fn frames_for(state: ActivityState) -> usize {
-    // Stretch frame gaps with the 0.67× cycle so the calmer pace needs no extra uploads.
-    (state.period() / (30.0 / MICRO_SPEED)).round().max(1.0) as usize
+    (state.period() / 33.0).round().clamp(12.0, 96.0) as usize
 }
 
 fn frame_at(state: ActivityState, phase: f64) -> usize {
@@ -438,23 +643,45 @@ fn place_image(bytes: &mut Vec<u8>, id: u32, target: KittyTarget, rgba: &[u8]) {
     encode_kitty_command(bytes, &format!("a=p,U=1,q=2,i={id},c=1,r=1"), b"", target.tmux);
 }
 
-/// Rasterizes the 3×3 Micro grid as straight RGBA with 4×4 supersampling and gentler edge gamma correction.
-fn rasterize(drawn: Drawn, field: Field) -> Vec<u8> {
-    let (width, height) = (usize::from(drawn.target.cell.0), usize::from(drawn.target.cell.1));
+fn luma_srgb(color: Color) -> f64 {
+    (0.2126 * f64::from(color.r) + 0.7152 * f64::from(color.g) + 0.0722 * f64::from(color.b)) / 255.0
+}
+
+/// Solves straight RGBA alpha so linear-light compositing (Ghostty) lands on the perceptual sRGB mix `p` between
+/// `background` and `foreground`, on both dark and light themes.
+fn perceptual_alpha(p: f64, background: Color, foreground: Color) -> f64 {
+    let p = p.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        return 0.0;
+    }
+    let (bg_s, fg_s) = (luma_srgb(background), luma_srgb(foreground));
+    let (bg_l, fg_l) = (srgb_to_linear(bg_s), srgb_to_linear(fg_s));
+    if (fg_l - bg_l).abs() < 1e-6 {
+        return p;
+    }
+    let target_l = srgb_to_linear(bg_s + (fg_s - bg_s) * p);
+    ((target_l - bg_l) / (fg_l - bg_l)).clamp(0.0, 1.0)
+}
+
+/// Rasterizes the 3×3 Micro grid as straight RGBA with 4×4 supersampling and perceptual-to-linear alpha.
+fn rasterize(cell: (u16, u16), field: Field, color: Color, background: Color) -> Vec<u8> {
+    let (width, height) = (usize::from(cell.0), usize::from(cell.1));
     let mut pixels = vec![0; width * height * 4];
-    let cell_w = f64::from(drawn.target.cell.0);
-    let cell_h = f64::from(drawn.target.cell.1);
+    let cell_w = f64::from(cell.0);
+    let cell_h = f64::from(cell.1);
     let centre = (cell_w / 2.0, cell_h * Y_OPT);
     let side = cell_w.min(2.0 * centre.1.min(cell_h - centre.1));
     let scale = side / 16.0;
-    let (half, radius) = (HALF * scale, RADIUS * scale);
-    let color = if field.warning { drawn.warning } else { drawn.ink };
     for gy in -1..=1_i32 {
         for gx in -1..=1_i32 {
-            let alpha = field.dots[((gy + 1) * 3 + gx + 1) as usize];
-            if alpha <= 0.0 {
+            let p = field.dots[((gy + 1) * 3 + gx + 1) as usize];
+            if p <= 0.0 {
                 continue;
             }
+            let alpha = perceptual_alpha(p, background, color);
+            let energy = ((p - P_FLOOR) / (P_PEAK - P_FLOOR)).clamp(0.0, 1.0);
+            let half = (HALF_REST + (HALF_PEAK - HALF_REST) * energy) * scale;
+            let radius = half * RADIUS_RATIO;
             let cx = centre.0 + f64::from(gx) * PITCH * scale;
             let cy = centre.1 + f64::from(gy) * PITCH * scale;
             let y0 = (cy - half).max(0.0) as usize;
@@ -474,11 +701,8 @@ fn rasterize(drawn: Drawn, field: Field) -> Vec<u8> {
                     if hits == 0 {
                         continue;
                     }
-                    let mut coverage = f64::from(hits) / 16.0;
-                    // Partial gamma correction preserves gaps between neighbouring dots at 1× DPI.
-                    let corrected =
-                        if drawn.light { 1.0 - linear_to_srgb(1.0 - coverage) } else { linear_to_srgb(coverage) };
-                    coverage += EDGE_CORRECTION * (corrected - coverage);
+                    // Linear-light compositing takes raw SSAA coverage directly without sRGB fattening.
+                    let coverage = f64::from(hits) / 16.0;
                     let at = (y * width + x) * 4;
                     let a = (coverage * alpha * f64::from(color.a)).round().clamp(0.0, 255.0) as u8;
                     if a > pixels[at + 3] {

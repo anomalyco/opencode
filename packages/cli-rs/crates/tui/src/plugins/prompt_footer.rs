@@ -1,14 +1,10 @@
 //! Prompt footer for session activity, hints, and status.
 
-use std::time::Instant;
-
 use opencode_plugin::abi::interact::{Event, Handled};
 use opencode_plugin::abi::v2::{ContentRef, MountId, Node, Place, Source, Surface, SurfaceInput};
 use opencode_plugin::abi::{self, Absolute, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap};
 use opencode_plugin::slot;
 use opencode_tui_ui::locale::{format_percent, string_width, truncate_width};
-use opencode_tui_ui::motion::{SPINNER_FRAMES_LOW, SPINNER_INTERVAL, spinner_frame};
-use opencode_tui_ui::theme::tint;
 use unicode_width::UnicodeWidthStr;
 
 use super::goal::{self, Goal, Goals};
@@ -16,7 +12,6 @@ use super::sidebar_context::{self, Last, Snapshot, Usage, cache_line, money};
 use super::{hidden, kept};
 
 use crate::prelude::*;
-use crate::routes::session::quiet::{HANDOFF, handed};
 
 /// The footer's plugin ID; the host answers it reads it answers no other plugin.
 pub(crate) const ID: &str = "opencode.prompt.footer";
@@ -50,6 +45,9 @@ pub(crate) const QUIET: &str = "session.quiet";
 /// What the host answers, `session.away.<id>`, with whether the reader scrolled the session's transcript up from Quiet's
 /// live line, so the footer shows the pill in its place.
 pub(crate) const AWAY: &str = "session.away.";
+/// What the host answers, `session.quiet_status.<id>`, with Quiet's settled action label when running with no
+/// background work, so the footer reserves width for the host-rendered pill while scrolled away.
+pub(crate) const STATUS: &str = "session.quiet_status.";
 /// The section in the sidebar that shows the usage the indicator would repeat.
 const CONTEXT: &str = "opencode.sidebar.context";
 
@@ -65,19 +63,13 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     // neither may take the other's state or release the other's images.
     let mounts: Mounts = Rc::default();
     let ended = mounts.clone();
-    let animate = setup.waker();
     let surface = Surface::new("footer", Place::Slot(Placement::append(slot::PROMPT_FOOTER)), move |cx| {
         let (read, surface) = (cx.read, cx.input);
         let glyphs = Glyphs::read(read);
         let mut mounts = mounts.borrow_mut();
         let (footer, pies) = mounts.entry(cx.mount.clone()).or_default();
         let mut pie = |percent, hovered| Pies::sync(pies, cx, glyphs, percent, hovered);
-        let node = footer.render(read, surface, &shown, &open, tip.get(), &mut pie);
-        // Renders again on the next frame while the pill fades, and on none once it rests.
-        if let (Some(_), Some(waker)) = (footer.fade.start, &animate) {
-            waker.wake();
-        }
-        node
+        footer.render(read, surface, &shown, &open, tip.get(), &mut pie)
     })
     .mounts()
     .on({
@@ -150,44 +142,11 @@ struct Footer {
     quiet: bool,
     /// The session is a subagent's, once its info is read.
     child: Option<bool>,
-    /// How far the pill shows in Quiet.
-    fade: Fade,
     /// What the host answers whether the reader scrolled Quiet's line away under, `session.away.<id>`.
     away: String,
-    /// The last render faded the pill: Quiet's own prompt counted background work.
-    handing: bool,
+    /// What the host answers Quiet's settled running label under, `session.quiet_status.<id>`.
+    status_key: String,
     shown: Option<Model>,
-}
-
-/// How far the pill shows in Quiet, where it counts the background work while the reader scrolled Quiet's live line
-/// out of view: in full while `away`, else not at all, easing toward that over [`HANDOFF`] from `from` since `start`.
-#[derive(Clone, Copy, Debug, Default)]
-struct Fade {
-    away: bool,
-    from: f64,
-    start: Option<Instant>,
-}
-
-impl Fade {
-    /// At rest where `away` puts it.
-    fn at(away: bool) -> Self {
-        Self { away, from: f64::from(u8::from(away)), start: None }
-    }
-
-    /// Eases from where it shows at `now` toward `away`; with animations off it goes there at once.
-    fn toward(self, away: bool, now: Instant) -> Self {
-        match (self.away == away, opencode_tui_ui::motion::running()) {
-            (true, _) => self,
-            (false, true) => Self { away, from: self.level(now), start: Some(now) },
-            (false, false) => Self::at(away),
-        }
-    }
-
-    /// From 0, left out, to 1, in full.
-    fn level(&self, now: Instant) -> f64 {
-        let target = f64::from(u8::from(self.away));
-        self.start.map_or(target, |start| self.from + (target - self.from) * handed(start, now))
-    }
 }
 
 /// What the footer shows; it renders again only when this changes.
@@ -203,10 +162,12 @@ struct Model {
     keys: Keys,
     /// `prompt.hints`: whether the agent and command shortcuts show.
     hints: bool,
+    /// Quiet's own prompt: reserve the pill's width while the host renders it with Living 3×3.
+    quiet: bool,
     /// Quiet's live line counts the background work above the prompt, so the footer leaves out its pill.
     hidden: bool,
-    /// The pill fades in or out in Quiet as the reader scrolls Quiet's line out of view and back.
-    fading: Option<Fading>,
+    /// Quiet's settled running label when scrolled away with no background work (width reservation only).
+    status_label: Option<String>,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
     /// The prompt is the home screen's, whose hints show by the terminal's width alone.
@@ -221,30 +182,6 @@ struct Model {
     glyphs: Glyphs,
     /// The pixel ring of the context's percent, in place of the ring's glyph, and the rings decoded ahead.
     pie: Shown,
-}
-
-/// The pill part of the way in from the page as it fades: a still glyph of the spinner's, which turns again once the
-/// pill rests, its colour and the label's.
-#[derive(Clone, Debug, PartialEq)]
-struct Fading {
-    glyph: &'static str,
-    spinner: abi::Rgba,
-    label: abi::Rgba,
-}
-
-impl Fading {
-    /// At `level` from 0 to 1 of the way, `elapsed` into the fade; `None` without the theme's colours.
-    fn read(read: &dyn abi::Read, level: f64, elapsed: Duration) -> Option<Self> {
-        let color = |token: &str| read.color(token).map(|rgba| Color::rgba(rgba.r, rgba.g, rgba.b, rgba.a));
-        let page = color("background.base")?;
-        let mix = |token: &str| {
-            let mixed = tint(page, color(token)?, level);
-            Some(abi::Rgba::new(mixed.r, mixed.g, mixed.b, 255))
-        };
-        let frame = spinner_frame(SPINNER_FRAMES_LOW.len(), SPINNER_INTERVAL, elapsed);
-        // The footer's spinner draws in the interactive hue's step 200.
-        Some(Self { glyph: SPINNER_FRAMES_LOW[frame], spinner: mix("interactive.200")?, label: mix("text.muted")? })
-    }
 }
 
 /// The glyph set the ring is drawn with.
@@ -313,7 +250,6 @@ impl Footer {
         } else if changed.size {
             self.width = read.info().size.0;
         }
-        let now = Instant::now();
         if fresh || changed.local {
             self.hints = read.setting("prompt.hints").and_then(|value| value.as_bool()) != Some(false);
             self.quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
@@ -327,7 +263,7 @@ impl Footer {
         // Only Quiet's own prompt counts the work as its live line does and fades its pill, and only while there is one.
         // It reads where the reader is as it draws: the transcript wakes the footer alone as they scroll Quiet's line
         // away and back while work runs.
-        let quiet = self.quiet && !child;
+        let quiet = self.quiet;
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
             // Quiet coming or going counts the work again.
@@ -335,24 +271,14 @@ impl Footer {
             self.printed = last.update(read, changed, fresh || recount);
         }
         let last = self.last.as_ref();
-        let busy = last.is_some_and(|last| last.running + last.scripts + last.shells > 0);
-        let handing = quiet && busy;
-        if handing && let Some(session) = input.session_id.as_deref() {
+        let hidden = if quiet && let Some(session) = input.session_id.as_deref() {
             if self.away.is_empty() {
                 self.away = format!("{AWAY}{session}");
             }
-            let away = read.setting(&self.away) == Some(serde_json::Value::Bool(true));
-            // Work that just began, or another verbosity, shows the pill where it is at once.
-            self.fade = if self.handing { self.fade.toward(away, now) } else { Fade::at(away) };
-        }
-        self.handing = handing;
-        // A fade that came all the way rests.
-        if !handing || self.fade.start.is_some_and(|start| now.saturating_duration_since(start) >= HANDOFF) {
-            self.fade = Fade::at(self.fade.away);
-        }
-        let level = if quiet { self.fade.level(now) } else { 1.0 };
-        // The pill holds its place while it fades, so the items beside it move only as the fade begins or ends.
-        let fading = self.fade.start.and_then(|start| Fading::read(read, level, now.saturating_duration_since(start)));
+            read.setting(&self.away) != Some(serde_json::Value::Bool(true))
+        } else {
+            false
+        };
         let model = Model {
             prompt: input.prompt.unwrap_or(PromptInput { shell: false, show_details: true }),
             width: self.width,
@@ -365,10 +291,21 @@ impl Footer {
             keys: Keys { agents: read.shortcut("agent.cycle"), commands: read.shortcut("command.palette.show") },
             // A read-only child's strip keeps only its numbers; its keys sit beside them.
             hints: self.hints && !child,
-            // In Quiet the pill shows as far as its fade came. A child's strip keeps it beside its own status and stop
-            // key.
-            hidden: level <= 0.0 && fading.is_none(),
-            fading,
+            quiet,
+            // In Quiet the pill shows only while scrolled away; a child's strip keeps it beside its own status.
+            hidden,
+            status_label: if quiet
+                && !hidden
+                && last.is_none_or(|last| last.running + last.scripts + last.shells == 0)
+                && let Some(session) = input.session_id.as_deref()
+            {
+                if self.status_key.is_empty() {
+                    self.status_key = format!("{STATUS}{session}");
+                }
+                read.setting(&self.status_key).and_then(|value| value.as_str().map(str::to_owned))
+            } else {
+                None
+            },
             interactive: read.interactive(),
             home: input.session_id.is_none(),
             sidebar: input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
@@ -433,7 +370,11 @@ fn view(model: &Model, session: &str) -> Node {
     let commands = model.keys.commands.as_ref().filter(|_| model.hints);
     let hint_width = commands.map_or(0, |key| format!("{key} commands").width());
     // The pill: the spinner's cell and the one-cell gap its empty label keeps, then the label.
-    let live_width = pill.as_ref().map_or(0, |(label, _)| 2 + label.width());
+    let live_width = pill
+        .as_ref()
+        .map(|(label, _)| 2 + label.width())
+        .or_else(|| model.status_label.as_ref().map(|label| 2 + label.width()))
+        .unwrap_or(0);
     let budget = room(model.width).saturating_sub(if live_width > 0 { live_width + 2 } else { 0 });
     let hint_fits = commands.is_some() && hint_width <= budget;
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
@@ -450,7 +391,7 @@ fn view(model: &Model, session: &str) -> Node {
             text(vec![span])
         }
     };
-    let busy = model.goal.is_some() || pill.is_some() || usage;
+    let busy = model.goal.is_some() || pill.is_some() || model.status_label.is_some() || usage;
     // The agents hint shows while nothing else does, and goes before the palette hint.
     let agents = model.keys.agents.as_ref();
     let agents_width = agents.map_or(0, |key| format!("{key} agents").width());
@@ -459,33 +400,24 @@ fn view(model: &Model, session: &str) -> Node {
     let shrink = !busy || !(details && usage);
     if busy {
         let mut status = Vec::new();
-        if let Some((label, tab)) = &pill {
-            // The glyph is the host's spinner, in the low frames the host gives this footer (`Host::spinner_frames`). It
-            // turns on the standard cadence while it shows, holds still with the thread's animations switch, and goes
-            // once nothing runs, so an idle footer keeps no timer. Its empty label keeps exactly one cell after the
-            // glyph, the gap before `3 agents`. A click opens the popup on the pill's tab; `↓` opens it too. While it
-            // fades in Quiet, a glyph of the spinner's in the same two cells turns with each render.
-            let label = text(vec![Span::new(label.clone())]);
-            let (spinner, label) = match &model.fading {
-                Some(fading) => {
-                    let glyph = text(vec![Span::new(format!("{} ", fading.glyph)).fg(fading.spinner)]);
-                    (glyph, label.fg(fading.label))
-                }
-                None => (Node::spinner(""), label.fg("text.muted").hover_fg("text.base")),
-            };
+        // In Quiet, `prompt::editor` hosts the pill natively with Living 3×3 right before this slot, so skip the
+        // Braille node here while keeping its `live_width` reservation above.
+        let inline_pill = pill.as_ref().filter(|_| !model.quiet);
+        if let Some((label, tab)) = inline_pill {
+            let label = text(vec![Span::new(label.clone())]).fg("text.muted").hover_fg("text.base");
             status.push(
-                Node::row(vec![spinner, label])
+                Node::row(vec![Node::spinner(""), label])
                     .layout(Layout::default().shrink(false))
                     .on_click(Click::command("session.child.first").input(*tab)),
             );
         }
         if let Some(goal) = &model.goal {
-            if pill.is_some() {
+            if inline_pill.is_some() {
                 status.push(text(vec![Span::new(separator).fg("text.muted")]));
             }
             status.push(goal::status(session, goal));
         }
-        let lead = if pill.is_some() || model.goal.is_some() { separator } else { "" };
+        let lead = if inline_pill.is_some() || model.goal.is_some() { separator } else { "" };
         if details && usage {
             if !lead.is_empty() {
                 status.push(text(vec![Span::new(lead).fg("text.muted")]));
@@ -520,14 +452,16 @@ fn view(model: &Model, session: &str) -> Node {
                 status.push(tip(words(snapshot), model.width));
             }
         }
-        children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
+        if !status.is_empty() {
+            children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
+        }
     } else if let Some(key) = agents.filter(|_| details && if model.home { shortcuts } else { agents_fit }) {
         children.push(hint(key, "agents"));
     }
     if let Some(key) = commands.filter(|_| details && shortcuts) {
         children.push(hint(key, "commands"));
     }
-    root(busy && shrink, children)
+    if children.is_empty() && model.quiet { hidden(ROOT) } else { root(busy && shrink, children) }
 }
 
 /// How much the indicator shows: each level adds to the ones before it.

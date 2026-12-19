@@ -776,6 +776,10 @@ pub struct Reads {
     /// The session whose transcript the reader scrolled up from its last row, where Quiet's live line is: the one
     /// session view there is.
     away: RefCell<Option<SessionID>>,
+    /// Settled live action of Quiet's viewed session while running (shared with `quiet::Pill` and `prompt_footer`).
+    quiet_status: RefCell<Option<(SessionID, String, opencode_tui_ui::motion::ActivityState)>>,
+    /// Active child-session strip, woken alongside `prompt::editor` when `Tail` settles a status while scrolled away.
+    quiet_chrome: RefCell<Weak<crate::subagents::chrome::Inner>>,
     pub(super) panel: RefCell<Option<super::panel::Live>>,
     /// The plugin dialog surface on screen, which one of the same key changes in place.
     pub(super) surface: RefCell<Option<Rc<super::panel::Body>>>,
@@ -1120,6 +1124,19 @@ impl abi::Read for Reader<'_> {
             }
             return Some(Value::Bool(self.tui.reads.away.borrow().as_ref().is_some_and(|away| away.as_str() == id)));
         }
+        // Settled Quiet live label for `prompt_footer`'s width reservation when scrolled away with no background work.
+        if let Some(id) = name.strip_prefix(super::prompt_footer::STATUS) {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            let session = SessionID(id.to_owned());
+            let label = self
+                .tui
+                .data
+                .read(|state| crate::routes::session::quiet::working_status(self.tui, state, &session))
+                .map(|(label, _)| label);
+            return label.map(Value::String);
+        }
         // A session's background work, `session.busy.<id>` as `[agents, scripts, shells]`, counted as Quiet's live line
         // counts it. Only the built-in footer gets it.
         if let Some(id) = name.strip_prefix(super::sidebar_context::BUSY) {
@@ -1278,6 +1295,60 @@ pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
         *current = Some(session.clone());
     } else if current.as_ref() == Some(session) {
         *current = None;
+    }
+}
+
+/// Whether the reader is currently scrolled away from Quiet's live line in `session`.
+pub fn is_scrolled_away(tui: &Tui, session: &SessionID) -> bool {
+    tui.reads.away.borrow().as_ref() == Some(session)
+}
+
+/// Records the settled Quiet live action for `session`; returns `true` if it changed.
+pub fn set_quiet_status(
+    tui: &Tui,
+    session: &SessionID,
+    status: Option<(String, opencode_tui_ui::motion::ActivityState)>,
+) -> bool {
+    let mut current = tui.reads.quiet_status.borrow_mut();
+    let next = status.map(|(label, state)| (session.clone(), label, state));
+    match next {
+        Some(entry) if current.as_ref() != Some(&entry) => {
+            *current = Some(entry);
+            true
+        }
+        None if current.as_ref().is_some_and(|(id, _, _)| id == session) => {
+            *current = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Returns the settled Quiet live action recorded for `session`, if any.
+pub fn quiet_status(tui: &Tui, session: &SessionID) -> Option<(String, opencode_tui_ui::motion::ActivityState)> {
+    let current = tui.reads.quiet_status.borrow();
+    let (id, label, state) = current.as_ref()?;
+    (id == session).then(|| (label.clone(), *state))
+}
+
+/// Registers the mounted child-session strip for Quiet pill refreshes.
+pub(crate) fn set_quiet_chrome(tui: &Tui, chrome: Weak<crate::subagents::chrome::Inner>) {
+    *tui.reads.quiet_chrome.borrow_mut() = chrome;
+}
+
+/// Clears the mounted child-session strip registration only if it still points at `chrome`.
+pub(crate) fn clear_quiet_chrome(tui: &Tui, chrome: &Weak<crate::subagents::chrome::Inner>) {
+    let mut slot = tui.reads.quiet_chrome.borrow_mut();
+    if Weak::ptr_eq(&slot, chrome) {
+        *slot = Weak::new();
+    }
+}
+
+/// Refreshes the mounted child-session strip's Quiet footer pill after a debounced settle tick.
+pub(crate) fn refresh_quiet_chrome(tui: &Tui) {
+    let chrome = tui.reads.quiet_chrome.borrow().upgrade();
+    if let Some(chrome) = chrome {
+        chrome.tell_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
     }
 }
 

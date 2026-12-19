@@ -95,7 +95,7 @@ pub(crate) fn to_oklch(color: Color) -> Oklch {
     rgb_to_oklch(unit(color.r), unit(color.g), unit(color.b))
 }
 
-fn srgb_to_linear(value: f64) -> f64 {
+pub(crate) fn srgb_to_linear(value: f64) -> f64 {
     if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
 }
 

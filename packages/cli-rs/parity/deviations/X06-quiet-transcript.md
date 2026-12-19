@@ -21,27 +21,41 @@ default), each level moves one step (`crates/tui/src/routes/session/grouping.rs`
   interruptions, compactions and model switches. The thoughts, calls, agent reports and instructions between them are
   hidden, and so are the footers, except that an error or a retry keeps its notice and an interruption keeps an
   `Interrupted` row. While the session or its background work runs, the newest reply ends in a live line driven by the
-  trimmed `Living 3×3 + Quiet Ink` indicator (`crates/ui/src/motion/{activity,kitty_sprite,oklab}.rs`, `Balanced`
-  18–78% neutral ink, −20% label wave with a 4.5:1 WCAG contrast floor at full opacity (dots modulate 18–78% alpha over that floored ink), amber warning ink only for `Retry` and
-  `NeedsYou`, `0.67×` loop periods, and 300 ms cross-blending between settled states): what the session does
+  trimmed `Living 3×3 + Quiet Ink` indicator (`crates/ui/src/motion/{activity,kitty_sprite,oklab}.rs`, perceptual
+  `0.11–0.88` dot mix solved to linear-light RGBA alpha (lifting to `0.98` on the 220 ms arrival impulse), −20% label
+  wave with a 4.5:1 WCAG contrast floor at full opacity and a 190 ms left-to-right arrival sweep, amber warning ink only
+  for `Retry` and `NeedsYou`, circular 4×4 SSAA micro-dots centered at `y_opt = 0.50`, and 200 ms cross-blending): what the session does
   (`Thinking`, `Running command`, `Editing`, `Compacting`) and its most pressing background work
   (`Running command · 3 agents`, `Waiting for 2 agents`, `1 script running`). On terminals that pass `frame::ring`'s
   Kitty `U=1` Unicode placeholder rule (Ghostty, kitty `>= 0.28`, and tmux directly around them with
   `allow-passthrough` and `RGB`, including when OSC 66 `EXPLICIT_WIDTH` is advertised since OpenTUI 0.9.14 /
-  `opentui#2268` leaves single-cell `U+10EEEE` placeholders unwrapped) and while no translucent backdrop dims the screen, the mark renders as a
+  `opentui#2268` leaves single-cell `U+10EEEE` placeholders unwrapped), the mark renders as a
   4×4 SSAA 3×3 pixel grid in a single cell (swap mode, image IDs `0x80_0000..=0xff_ffff` disjoint from the context ring's
-  `0x40_0000..=0x7f_ffff`, deleted with `a=d,d=I` on hide, theme/cell change, foreground release, drop, and TUI exit).
-  Everywhere else (and while dimmed under a dialog or floating sidebar), it falls back to standard 80 ms Braille for the
+  `0x40_0000..=0x7f_ffff`, deleted with `a=d,d=I` on hide, theme/cell change, foreground release, drop, and TUI exit);
+  under a translucent dimmed backdrop the sprite dims perceptually (`0.42×`) instead of flashing back to Braille, and
+  running rows in the session popup, tab strip/rail, hooked `Spinner`s, and `ActivityLine` share a single 30 fps
+  ticker and phase epoch on `ActivitySprites` so every indicator of the same state advances in lockstep with zero phase
+  jump on scroll handoff.
+  On terminals without Kitty placeholder support, it falls back to standard 80 ms Braille for the
   five working states, amber `↻` for retry, and amber `!` for pending questions. With `animations: false`, it renders a
   static deterministic frame with no tick timer. Once the reply rests, nothing takes the line's place. The live line
   shows at once. It changes or goes only after the change held for 400 ms and the line showed for 400 ms, and at most
   800 ms after the change began, so a short gap between steps does not make it blink; with animations on, a settled
-  finish fades out softly over 280 ms before hiding the row. A permission request or question in the session's subtree
+  finish fades out softly over 240 ms before hiding the row. A permission request or question in the session's subtree
   hides it at once (cancelling any fade-out). Nothing else in the transcript spins. A
   click on the line opens the session popup on the tab of the work it counts. While the rows are shorter than the view,
   older pages load until they fill it.
-- **The footer in Quiet.** The pill counts the work as the live line does and says `3 agents` (as in all modes,
-  keeping the compact `SPINNER_FRAMES_LOW` spinner alongside the context ring).
+- **The footer in Quiet.** The left-side prompt scanner spinner next to `esc interrupt` is omitted in Quiet because
+  the live line above the prompt carries the active indicator. The scrolled-away pill shows whenever Quiet's live line is out of view (and no permission/question dock is open):
+  background work (`3 agents`, `2 scripts`, `1 shell`, click opens the popup tab) or, when the session is running with
+  no background work, its settled action label and state (`Thinking`, `Running code`, `Editing`, click jumps to the
+  bottom via `session.last`). It is hosted natively in `prompt/editor.rs` (and in `subagents/chrome.rs` on child sessions, which likewise omit
+  their left-side working spinner in Quiet and composite the pill over the strip's raised surface so only one spinner
+  shows at a time) with the same shared `Living 3×3 + Quiet Ink`
+  `ActivityLine` (reusing `Frame::activity` without waking the footer plugin on each frame, while `prompt_footer`
+  reserves its width). When `experimental["quiet-transcript"]` is on (any verbosity), a per-`App` thread-local hook
+  also routes default Braille `Spinner` instances (dialogs, overlays, plugins, tool rows, and the child strip), plus the
+  tab strip/rail and session popup rows, through the shared `Frame::activity` multi-color LRU cache.
   It shows only while the reader has scrolled the live line out of view. The pill fades in over 200 ms as the line
   leaves the view, and as the reader comes back the pill fades out and the line fades in. With animations off,
   both change at once.

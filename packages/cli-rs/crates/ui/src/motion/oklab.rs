@@ -78,12 +78,26 @@ impl Ramp {
                 (base, resting, crest)
             }
             None => {
+                const MIN_TRAVEL: f64 = 0.30;
+                let direction = if endpoint == 1.0 { 1.0 } else { -1.0 };
                 let gray = |color| Oklch { l: to_oklch(color).l, c: 0.0, h: 0.0 };
-                let (base, resting) = readable(gray(text), background, endpoint);
+                let (mut base, mut resting) = readable(gray(text), background, endpoint);
                 let mut crest = gray(ink);
                 // On an opposite-theme transparent surface the usual foreground can sit closer to the background.
                 if (endpoint - crest.l).abs() >= (endpoint - base.l).abs() {
                     crest.l = endpoint;
+                }
+                // Themes such as `system` place `text.muted` almost on top of `text.base` (e.g. ΔL ≈ 0.03 vs 0.35 in
+                // the built-in `opencode` theme). Widen toward the 4.5:1 WCAG floor first, then toward `endpoint`, so
+                // the 3×3 mark and Quiet Ink label keep the workshop's contrast without altering themes with wide spans.
+                let travel = (crest.l - base.l) * direction;
+                if travel < MIN_TRAVEL {
+                    let floor = readable(gray(background), background, endpoint).0.l;
+                    let slack = ((base.l - floor) * direction).max(0.0);
+                    base.l -= direction * (MIN_TRAVEL - travel).min(slack);
+                    (base, resting) = readable(base, background, endpoint);
+                    let remaining = (MIN_TRAVEL - (crest.l - base.l) * direction).max(0.0);
+                    crest.l = unit(crest.l + direction * remaining);
                 }
                 (base, resting, crest)
             }

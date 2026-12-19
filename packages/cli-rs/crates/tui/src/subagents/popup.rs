@@ -20,7 +20,10 @@ use opencode_api::generated::{
 };
 use opencode_tui_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx};
 use opencode_tui_ui::locale::{string_width, truncate_width};
-use opencode_tui_ui::motion::{SPINNER_FRAMES_LOW, SPINNER_INTERVAL};
+use opencode_tui_ui::motion::{
+    ActivityColors, ActivitySprites, ActivityState, ActivityTick, SPINNER_FRAMES_LOW, SPINNER_INTERVAL,
+    resolve_spinner_ink,
+};
 use opentui::widget::Input;
 
 use super::tree::{Key, Row, Show, Tone, Tree};
@@ -199,6 +202,9 @@ pub struct Popup {
     timer: Cell<Option<TimerId>>,
     /// Disarms `ctrl+d` after [`ARM`].
     disarm: Cell<Option<TimerId>>,
+    /// Shared Kitty 3×3 atlas claim and ticker subscription while Quiet mode renders running popup rows.
+    sprites_claimed: Cell<bool>,
+    kitty_tick: RefCell<Option<ActivityTick>>,
 }
 
 struct Widgets {
@@ -250,6 +256,8 @@ impl Popup {
             frame: Cell::new(0),
             timer: Cell::new(None),
             disarm: Cell::new(None),
+            sprites_claimed: Cell::new(false),
+            kitty_tick: RefCell::default(),
         });
         popup.rebuild(tui);
         let follow = tui.follow(&popup, |popup, tui, changes| {
@@ -263,7 +271,10 @@ impl Popup {
             Some(Box::new(move || {
                 drop(follow);
                 kept.view.take();
+                let old = kept.kitty_tick.borrow_mut().take();
+                drop(old);
                 if let Some(tui) = kept.tui.upgrade() {
+                    kept.release_sprites(&tui);
                     for timer in [kept.timer.take(), kept.disarm.take()].into_iter().flatten() {
                         tui.app.cancel_timer(timer);
                     }
@@ -831,6 +842,25 @@ impl Popup {
         } else {
             0
         };
+        let quiet = tui.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT);
+        let has_working = state.rows.iter().skip(state.offset).take(cap).any(|row| row.glyph == Some(Glyph::Working));
+        let popup_state = if tab == Tab::Subagents { ActivityState::Thinking } else { ActivityState::Running };
+        let kitty: Option<(Rc<ActivitySprites>, f64, Color, Color, Option<opencode_tui_ui::motion::KittyTarget>)> =
+            if quiet && has_working {
+                self.acquire_sprites(&tui);
+                let sprites = tui.frame.activity(&tui.app);
+                let page = tui.page();
+                let bg = crate::routes::session::quiet::page_background(&tui, &page);
+                let (neutral, _, _) = ActivityColors::new(&page, bg).palette();
+                let target = crate::frame::ring::activity_placeholders(&tui).0;
+                let ready = sprites.pump_colored(popup_state, neutral, bg, target, animations);
+                let phase = if animations { sprites.phase(popup_state, tui.app.now()) } else { 0.0 };
+                ready.then_some((sprites, phase, neutral, bg, target))
+            } else {
+                self.release_sprites(&tui);
+                None
+            };
+        let using_kitty = kitty.is_some();
         let (mut live, mut clocks) = (false, false);
         for (slot_index, slot) in view.slots.iter().enumerate() {
             let index = state.offset + slot_index;
@@ -893,11 +923,27 @@ impl Popup {
             }
             spans.push(Span::raw("  ".repeat(row.depth)));
             if let Some(glyph) = row.glyph {
-                let symbol = if glyph == Glyph::Working { spinner } else { glyph.symbol() };
-                spans.push(Span::styled(
-                    format!("{symbol} "),
-                    Style::new().fg(if focused { foreground } else { glyph.color(theme) }),
-                ));
+                let placeholder = if glyph == Glyph::Working
+                    && let Some((sprites, phase, neutral, bg, target)) = &kitty
+                {
+                    let ink = resolve_spinner_ink(if focused { foreground } else { glyph.color(theme) }, *neutral);
+                    if ink != *neutral {
+                        let _ = sprites.pump_colored(popup_state, ink, *bg, *target, animations);
+                    }
+                    sprites.steady_placeholder(popup_state, *phase, ink, *bg, 1.0)
+                } else {
+                    None
+                };
+                if let Some((cell, fg)) = placeholder {
+                    spans.push(Span::styled(cell, Style::new().fg(fg)));
+                    spans.push(Span::raw(" "));
+                } else {
+                    let symbol = if glyph == Glyph::Working { spinner } else { glyph.symbol() };
+                    spans.push(Span::styled(
+                        format!("{symbol} "),
+                        Style::new().fg(if focused { foreground } else { glyph.color(theme) }),
+                    ));
+                }
             }
             spans.push(Span::styled(truncate_width(&row.title, room(right_width).max(8)), Style::new().fg(foreground)));
             if !parent.is_empty() {
@@ -914,26 +960,68 @@ impl Popup {
         drop(state);
         self.draw_footer(view, theme, footer);
         tui.app.request_redraw();
-        // Spinners tick while a running row shows and animations are on; else only clocks do, once a second.
-        let tick = if animations { live || clocks } else { clocks };
-        match (tick, self.timer.get()) {
-            (false, Some(timer)) => {
-                self.timer.set(None);
+        // When using Kitty 3×3 with animations on, share ActivitySprites's single 30 fps ticker (which also keeps
+        // elapsed clocks current); otherwise run the 80 ms Braille or 1 s clock timer.
+        if animations && live && using_kitty {
+            if let Some(timer) = self.timer.take() {
                 tui.app.cancel_timer(timer);
             }
-            (true, None) => {
-                let interval = if animations { SPINNER_INTERVAL } else { Duration::from_secs(1) };
-                let timer = tui.app.set_timeout(
-                    interval,
-                    bind!(self, |popup, _| {
-                        popup.timer.set(None);
-                        popup.frame.set(popup.frame.get().wrapping_add(1));
-                        popup.draw();
-                    }),
-                );
-                self.timer.set(Some(timer));
+            if self.kitty_tick.borrow().is_none() {
+                let sprites = tui.frame.activity(&tui.app);
+                let weak = self.this.clone();
+                *self.kitty_tick.borrow_mut() = Some(sprites.subscribe(move |_| {
+                    let Some(popup) = weak.upgrade() else { return false };
+                    if !opencode_tui_ui::motion::running() {
+                        let old = popup.kitty_tick.borrow_mut().take();
+                        drop(old);
+                        return false;
+                    }
+                    popup.draw();
+                    true
+                }));
             }
-            _ => {}
+        } else {
+            let old = self.kitty_tick.borrow_mut().take();
+            drop(old);
+            let tick = if animations { live || clocks } else { clocks };
+            match (tick, self.timer.get()) {
+                (false, Some(timer)) => {
+                    self.timer.set(None);
+                    tui.app.cancel_timer(timer);
+                }
+                (true, None) => {
+                    let interval = if animations { SPINNER_INTERVAL } else { Duration::from_secs(1) };
+                    let timer = tui.app.set_timeout(
+                        interval,
+                        bind!(self, |popup, _| {
+                            popup.timer.set(None);
+                            popup.frame.set(popup.frame.get().wrapping_add(1));
+                            popup.draw();
+                        }),
+                    );
+                    self.timer.set(Some(timer));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn acquire_sprites(&self, tui: &Tui) {
+        if !self.sprites_claimed.replace(true) {
+            tui.frame.activity(&tui.app).acquire();
+            crate::frame::ring::watch_placeholders(tui);
+        }
+    }
+
+    fn release_sprites(&self, tui: &Tui) {
+        if !self.sprites_claimed.replace(false) {
+            return;
+        }
+        let Some(sprites) = tui.frame.activity_if_init() else { return };
+        if sprites.release() {
+            crate::frame::ring::forget_placeholders(tui);
+        } else if sprites.has_pending_deletes() {
+            crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites.clone(), tui.weak(), 40);
         }
     }
 
@@ -1207,6 +1295,19 @@ fn terminal_rows(tui: &Tui, session: &SessionID) -> Vec<Row> {
         })
         .chain([Row { key: Some(Key::Terminal(None)), title: "+ New terminal".to_owned(), ..Row::default() }])
         .collect()
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        let old = self.kitty_tick.borrow_mut().take();
+        drop(old);
+        if let Some(tui) = self.tui.upgrade() {
+            self.release_sprites(&tui);
+            for timer in [self.timer.take(), self.disarm.take()].into_iter().flatten() {
+                tui.app.cancel_timer(timer);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
