@@ -42,6 +42,7 @@ pub enum Kind<'a> {
         compaction_id: String,
         content: Content<'a>,
     },
+    SubagentUpdate(SubagentUpdate),
     /// A replayed update built as JSON, with its own `sessionUpdate`.
     #[serde(untagged)]
     Json(Value),
@@ -56,12 +57,58 @@ pub struct Meta<'a> {
     pub compaction: Option<Marker<'a>>,
     #[serde(rename = "opencode/child-session", skip_serializing_if = "Option::is_none", serialize_with = "shared")]
     pub child: Option<Arc<child::Session>>,
+    /// Zed renders a subagent card for any tool call carrying this (`acp_thread::SubagentSessionInfo`,
+    /// snake_case wire keys), so the `subagent` delegation tool call carries it once its metadata names the child.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_session_info: Option<SubagentSessionInfo>,
+    /// Zed renders a live terminal card for a tool call carrying these: `terminal_info` on the call creates
+    /// the display terminal, `terminal_output` appends to it, `terminal_exit` finishes it with the exit code.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_info: Option<TerminalInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_output: Option<TerminalOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_exit: Option<TerminalExit>,
 }
 
 impl Meta<'_> {
     pub fn is_empty(&self) -> bool {
-        self.retry.is_none() && self.compaction.is_none() && self.child.is_none()
+        self.retry.is_none()
+            && self.compaction.is_none()
+            && self.child.is_none()
+            && self.subagent_session_info.is_none()
+            && self.terminal_info.is_none()
+            && self.terminal_output.is_none()
+            && self.terminal_exit.is_none()
     }
+}
+
+/// The terminal a tool call's `_meta` names, keyed by the tool call id.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalInfo {
+    pub terminal_id: String,
+}
+
+/// Output appended to a call's terminal; `data` is the raw text.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalOutput {
+    pub terminal_id: String,
+    pub data: String,
+}
+
+/// The end of a call's terminal: the exit code the shell result or notice reports, if it names one.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalExit {
+    pub terminal_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+}
+
+/// The child a `subagent` tool call spawned, in Zed's `_meta.subagent_session_info` shape.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubagentSessionInfo {
+    pub session_id: String,
+    pub message_start_index: u64,
 }
 
 fn shared<S: Serializer, T: Serialize>(value: &Option<Arc<T>>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -156,8 +203,14 @@ pub struct RawOutput<'a> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToolCallContent<'a> {
-    Content { content: Content<'a> },
+    Content {
+        content: Content<'a>,
+    },
     Diff(Diff),
+    Terminal {
+        #[serde(rename = "terminalId")]
+        terminal_id: Cow<'a, str>,
+    },
 }
 
 impl<'a> ToolCallContent<'a> {
@@ -172,4 +225,25 @@ pub struct Diff {
     pub path: String,
     pub old_text: Option<String>,
     pub new_text: String,
+}
+
+/// A `subagent_update` (the "Subagent Sessions" RFD): a child session announced on its immediate parent's stream.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentUpdate {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub state: SubagentState,
+}
+
+/// The child's state snapshot: `running`, or `idle` with the stop reason of its ended work.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentState {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
 }
