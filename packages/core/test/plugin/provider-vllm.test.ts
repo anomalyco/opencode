@@ -52,6 +52,7 @@ describe("VLLMPlugin", () => {
                 object: "list",
                 data: [
                   remoteModel("Qwen/Qwen3-Coder", 65_536),
+                  remoteModel("rust-frontend-model", 16_384, "vllm-frontend-rs"),
                   remoteModel("unknown-limit", 0),
                   remoteModel("foreign-model", 4096, "other"),
                 ],
@@ -90,6 +91,9 @@ describe("VLLMPlugin", () => {
             name: "Qwen/Qwen3-Coder",
             capabilities: { tools: false, input: ["text"], output: ["text"] },
             limit: { context: 65_536, output: 32_000 },
+          })
+          expect(yield* modelState.get(providerID, Model.ID.make("rust-frontend-model"))).toMatchObject({
+            limit: { context: 16_384 },
           })
           expect(yield* modelState.get(providerID, Model.ID.make("unknown-limit"))).toMatchObject({
             limit: { context: 200_000, output: 32_000 },
