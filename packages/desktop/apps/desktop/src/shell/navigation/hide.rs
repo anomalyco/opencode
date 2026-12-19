@@ -16,6 +16,12 @@ pub fn is_hidden_until_reply(session: &NavSession, hidden_at: Option<i64>) -> bo
     hidden_at.is_some_and(|at| !replied_since(session, at))
 }
 
+/// Shows `(server, id)` in the list again, however long it was hidden for.
+pub fn unhide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str) {
+    crate::session_menu::preferences::update(s, crate::session_menu::preferences::Kind::Hidden, server, id, false);
+    crate::session_menu::preferences::show_again(s, server, id);
+}
+
 /// Clears `hiddenUntilReply` for sessions that have replied and marks them unread unless selected.
 pub fn prune_replied(s: &mut App) -> bool {
     if !crate::session_menu::preferences::has_hidden_until_reply() {

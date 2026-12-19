@@ -26,7 +26,7 @@ fn section_title(heading: &SectionHeading) -> String {
         SectionHeading::Project { name, .. } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
         SectionHeading::Project { name, .. } | SectionHeading::Server { name } | SectionHeading::User { name, .. } => name.clone(),
         SectionHeading::Running => t!("navigation.section.running").to_owned(),
-        SectionHeading::Archived => t!("navigation.section.archived").to_owned(),
+        SectionHeading::Hidden => t!("rune.navigation.section.hidden").to_owned(),
     }
 }
 
@@ -110,7 +110,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             SectionHeading::Server { name } => (3u8, name.as_str()).hash(&mut h),
             SectionHeading::User { id, name } => (4u8, id.as_str(), name.as_str()).hash(&mut h),
             SectionHeading::Running => 5u8.hash(&mut h),
-            SectionHeading::Archived => 6u8.hash(&mut h),
+            SectionHeading::Hidden => 6u8.hash(&mut h),
             SectionHeading::Date(d) => (7u8, d.id()).hash(&mut h),
         }
         sec.unread.len().hash(&mut h);

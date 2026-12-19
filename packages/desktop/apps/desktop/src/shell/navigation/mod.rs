@@ -302,7 +302,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::SectionHeading::Status(_)
             | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
-            | model::SectionHeading::Archived => 0,
+            | model::SectionHeading::Hidden => 0,
         });
     }
     for row in &sec.rows {

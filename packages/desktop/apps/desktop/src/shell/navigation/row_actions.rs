@@ -51,6 +51,8 @@ pub(crate) struct ActionRow<'a> {
     pub unread: bool,
     /// Neither archived nor shown again from the archive: Hide applies.
     pub hideable: bool,
+    /// In the Hidden section: Hide's button shows it again instead.
+    pub unhide: bool,
 }
 
 impl<'a> ActionRow<'a> {
@@ -63,13 +65,14 @@ impl<'a> ActionRow<'a> {
             pinned: sr.pinned,
             unread: sr.status == Status::Unread,
             hideable: !sr.archived && !sr.session.archived,
+            unhide: ArchiveAction::for_row(sr) == ArchiveAction::ShowAgain,
         }
     }
 }
 
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
-        RowAction::HideUntilReply => row.hideable,
+        RowAction::HideUntilReply => row.hideable || row.unhide,
         RowAction::Pin | RowAction::MarkRead => true,
     }
 }
@@ -94,6 +97,13 @@ pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
     name: "eye-off",
     view: 16.0,
     body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Shows a hidden session again (`packages/ui/src/icons/catalog.ts` eye).
+pub(crate) static EYE: rune::Icon = rune::Icon {
+    name: "eye",
+    view: 16.0,
+    body: r#"<path d="M1.5 8C2.5 6.5 4.5 4 8 4C11.5 4 13.5 6.5 14.5 8C13.5 9.5 11.5 12 8 12C4.5 12 2.5 9.5 1.5 8ZM10 8A2 2 0 1 1 6 8A2 2 0 0 1 10 8Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
 
 /// Resolves the live `recent_page` activity time (derived from `time.idle`) for `(server, id)` at
@@ -179,10 +189,11 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             continue;
         }
         count += 1;
-        let (srv, id, activity, pinned) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned);
+        let (srv, id, activity, pinned, unhide) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned, target.unhide);
         let (glyph, label) = match act {
             RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
             RowAction::MarkRead => (&ic::CHECK, if target.unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
+            RowAction::HideUntilReply if unhide => (&EYE, t!("sidebar.recent.unhide")),
             RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
         };
         let btn_key = format!("nav-act-{}-{}", act.name(), target.uid);
@@ -211,6 +222,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                         let cmd = if crate::session_menu::unread::manual(s, &srv, &id) { "read" } else { "unread" };
                         crate::session_menu::run(s, &target, cmd, tx);
                     }
+                    RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
                     RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {
                         let picked = format!("hide:{}", s.settings.new_navigation.hide_action.name());
                         apply_hide(s, &srv, &id, activity, &picked, tx);
@@ -245,7 +257,7 @@ pub(super) fn open_session_menu(
     activity: i64,
     pinned: bool,
     archived: bool,
-    _archive_action: ArchiveAction,
+    archive_action: ArchiveAction,
     press: rune::PointerPress,
     tx: &mut Tx,
 ) {
@@ -282,6 +294,9 @@ pub(super) fn open_session_menu(
     menu = menu
         .items(read)
         .items((!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") })));
+    if archive_action == ArchiveAction::ShowAgain {
+        menu = menu.item(Item::new("unhide", t!("sidebar.recent.unhide")));
+    }
     if !archived {
         menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
     }
@@ -309,6 +324,7 @@ pub(super) fn open_session_menu(
                 &sid,
                 !muted,
             ),
+            "unhide" => super::hide::unhide(s, &srv, &sid),
             hide if apply_hide(s, &srv, &sid, activity, hide, tx) => {}
             section if section.starts_with("sec:") && crate::view::sidebar::sections::run_session_menu(s, &suid, section, tx) => {}
             "delete" => s.ask_delete_on(&srv, &sid),

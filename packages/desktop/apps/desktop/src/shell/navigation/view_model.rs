@@ -22,8 +22,11 @@ use sections::finish;
 /// Group by Project's group of sessions in no project.
 pub(crate) const NO_PROJECT: &str = "project:none";
 
+/// The Hidden section's id. It starts folded, so in `ViewInput::collapsed` it means opened.
+pub(crate) const HIDDEN: &str = "hidden";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Zone { Pinned, Archived, Active }
+enum Zone { Pinned, Hidden, Active }
 
 #[derive(Clone)]
 struct SessionEntry {
@@ -184,21 +187,24 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let is_active = active(idx, s);
         let is_sel = selected_key == Some(s.key.as_ref());
         let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
-        if is_listed && !orphan_subagent && (is_active || settings.archived) {
+        // Hidden for any while (an hour to forever, or until reply): listed only in Hidden, at the
+        // bottom. Server-archived sessions aren't read into the list, so they stay out.
+        let in_hidden = !is_active && !orphan_subagent && eff_hidden(idx, s) && !eff_archived(idx, s);
+        if is_listed && !orphan_subagent && (is_active || in_hidden) {
             base_count += 1;
         }
         if !is_listed || (orphan_subagent && !is_sel && !needs_you(idx)) {
             zones.push(None);
             continue;
         }
-        if !is_sel && !is_active && !settings.archived {
+        if !is_sel && !is_active && !in_hidden {
             zones.push(None);
             continue;
         }
-        let z = if pin_set.contains(&*s.key) && (is_active || is_sel) {
+        let z = if in_hidden {
+            Zone::Hidden
+        } else if pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
-        } else if !is_active && settings.archived && !orphan_subagent {
-            Zone::Archived
         } else {
             Zone::Active
         };
@@ -217,7 +223,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             let Some(pid) = s.parent_id.as_deref() else { continue };
             let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &s.server, pid)) else { continue };
             let Some(pz) = zones[pidx] else { continue };
-            if (pz == Zone::Archived) == (oz == Zone::Archived) {
+            if (pz == Zone::Hidden) == (oz == Zone::Hidden) {
                 parent_idx[idx] = Some(pidx);
                 children.entry(pidx).or_default().push(idx);
             }
@@ -246,7 +252,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     };
 
     let mut placed: Vec<usize> = Vec::new();
-    let mut archived_list: Vec<usize> = Vec::new();
+    let mut hidden_list: Vec<usize> = Vec::new();
     for idx in 0..n {
         if parent_idx[idx].is_some() {
             continue;
@@ -265,7 +271,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
         match zones[idx] {
             Some(Zone::Active) => placed.push(idx),
-            Some(Zone::Archived) => archived_list.push(idx),
+            Some(Zone::Hidden) => hidden_list.push(idx),
             _ => {}
         }
     }
@@ -276,7 +282,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
         .collect();
     let pinned_entries = flatten.flatten_roots(pinned_roots);
-    let archived_entries = build_entries(archived_list, &cmp_recent);
+    let hidden_entries = build_entries(hidden_list, &cmp_recent);
 
     let draft_rows = build_draft_rows(&input.drafts);
 
@@ -447,7 +453,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
     }
 
-    specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
+    specs.push(Spec::sessions(HIDDEN, SectionKind::Hidden, Some(SectionHeading::Hidden), hidden_entries));
     specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
 
     let make_session_row = |entry: SessionEntry| -> Row {
@@ -459,7 +465,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             depth: entry.depth,
             subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
-            archived: zones[idx] == Some(Zone::Archived),
+            archived: zones[idx] == Some(Zone::Hidden),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more: entry.more,
             epoch: 0,
