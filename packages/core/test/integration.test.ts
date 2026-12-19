@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
-import { Cause, Clock, Duration, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
+import { Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Integration } from "@opencode/core/integration"
@@ -643,6 +643,353 @@ describe("Integration", () => {
           const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
           expect(attempt.time).toEqual({ created, expires: expiresAt })
         })
+      })
+    }),
+  )
+
+  it.effect("supersedes an existing pending OAuth attempt before authorizing a new one", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const credentials = yield* Credential.Service
+      const integrationID = Integration.ID.make("mcp_gmail")
+      const methodID = Integration.MethodID.make("oauth")
+      const secondCallback = yield* Deferred.make<Credential.OAuth>()
+      let held = false
+      let attemptNumber = 0
+      yield* integrations.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: {
+            id: methodID,
+            type: "oauth",
+            label: "Gmail",
+            form: [{ type: "string", key: "account", title: "Account", required: true }],
+          },
+          authorize: () =>
+            Effect.gen(function* () {
+              if (held) return yield* Effect.fail(new Error("Port already in use"))
+              held = true
+              const current = ++attemptNumber
+              yield* Effect.addFinalizer(() =>
+                Effect.sleep("10 millis").pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      held = false
+                    }),
+                  ),
+                ),
+              )
+              return {
+                mode: "auto" as const,
+                url: `https://example.com/authorize/${current}`,
+                instructions: "Sign in",
+                callback: current === 1 ? Effect.never : Deferred.await(secondCallback),
+              }
+            }),
+        }),
+      )
+
+      const first = yield* integrations.oauth.connect({
+        integrationID,
+        methodID,
+        answer: { account: "a@example.com" },
+      })
+      expect(held).toBe(true)
+
+      // An invalid form answer fails before disturbing the active attempt.
+      expect(
+        yield* integrations.oauth.connect({ integrationID, methodID, answer: {} }).pipe(Effect.flip),
+      ).toBeInstanceOf(Integration.AuthorizationError)
+      expect(held).toBe(true)
+      expect(yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+        status: "pending",
+        time: first.time,
+      })
+
+      // Starting a new attempt waits for the first attempt's async finalizer before calling authorize.
+      const pendingSecond = yield* integrations.oauth
+        .connect({ integrationID, methodID, answer: { account: "b@example.com" } })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.yieldNow
+      expect(yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+        status: "failed",
+        message: "Replaced by a newer sign-in attempt",
+        time: first.time,
+      })
+      expect(attemptNumber).toBe(1)
+
+      yield* TestClock.adjust("10 millis")
+      const second = yield* Fiber.join(pendingSecond)
+      expect(second.url).toBe("https://example.com/authorize/2")
+      expect(held).toBe(true)
+
+      // The superseded terminal status expires after retention while the active attempt stays pending.
+      yield* TestClock.adjust(Duration.minutes(1))
+      yield* Effect.yieldNow
+      expect(
+        yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID }).pipe(Effect.flip),
+      ).toBeInstanceOf(Integration.AttemptNotFoundError)
+      expect(yield* integrations.oauth.status({ integrationID, attemptID: second.attemptID })).toEqual({
+        status: "pending",
+        time: second.time,
+      })
+
+      yield* Deferred.succeed(
+        secondCallback,
+        Credential.OAuth.make({ type: "oauth", methodID, access: "access-2", refresh: "refresh-2", expires: 1 }),
+      )
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("10 millis")
+      yield* Effect.yieldNow
+      expect(yield* integrations.oauth.status({ integrationID, attemptID: second.attemptID })).toEqual({
+        status: "complete",
+        time: second.time,
+      })
+      expect(held).toBe(false)
+      expect(yield* credentials.list(integrationID)).toHaveLength(1)
+    }),
+  )
+
+  it.effect("serializes concurrent OAuth connect calls for the same method", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const integrationID = Integration.ID.make("mcp_gmail")
+      const methodID = Integration.MethodID.make("oauth")
+      const enteredFirst = yield* Deferred.make<void>()
+      const releaseFirst = yield* Deferred.make<void>()
+      let held = false
+      let calls = 0
+      yield* integrations.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: { id: methodID, type: "oauth", label: "Gmail" },
+          authorize: () =>
+            Effect.gen(function* () {
+              if (held) return yield* Effect.fail(new Error("Port already in use"))
+              held = true
+              const current = ++calls
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  held = false
+                }),
+              )
+              if (current === 1) {
+                yield* Deferred.succeed(enteredFirst, undefined)
+                yield* Deferred.await(releaseFirst)
+              }
+              return {
+                mode: "auto" as const,
+                url: `https://example.com/authorize/${current}`,
+                instructions: "Sign in",
+                callback: Effect.never,
+              }
+            }),
+        }),
+      )
+
+      const firstFiber = yield* integrations.oauth
+        .connect({ integrationID, methodID })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(enteredFirst)
+      const secondFiber = yield* integrations.oauth
+        .connect({ integrationID, methodID })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.yieldNow
+      expect(calls).toBe(1)
+
+      yield* Deferred.succeed(releaseFirst, undefined)
+      const first = yield* Fiber.join(firstFiber)
+      const second = yield* Fiber.join(secondFiber)
+
+      expect(calls).toBe(2)
+      expect(held).toBe(true)
+      expect(yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+        status: "failed",
+        message: "Replaced by a newer sign-in attempt",
+        time: first.time,
+      })
+      expect(yield* integrations.oauth.status({ integrationID, attemptID: second.attemptID })).toEqual({
+        status: "pending",
+        time: second.time,
+      })
+    }),
+  )
+
+  testEffect(Layer.empty).effect("waits for a persisting OAuth attempt instead of superseding it", () =>
+    Effect.gen(function* () {
+      const enteredPersist = yield* Deferred.make<void>()
+      const releasePersist = yield* Deferred.make<void>()
+      const saved = new Array<Credential.Info>()
+      const blockingCredentialNode = makeGlobalNode({
+        service: Credential.Service,
+        layer: Layer.succeed(
+          Credential.Service,
+          Credential.Service.of({
+            refresh: () => Effect.die("unused Credential.refresh"),
+            all: () => Effect.succeed([...saved]),
+            list: (id) => Effect.succeed(saved.filter((item) => item.integrationID === id)),
+            get: (id) => Effect.succeed(saved.find((item) => item.id === id)),
+            create: (input) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(enteredPersist, undefined)
+                yield* Deferred.await(releasePersist)
+                const created = new Credential.Info({
+                  id: Credential.ID.make(`cred_${saved.length + 1}`),
+                  integrationID: input.integrationID,
+                  label: input.label ?? "Test",
+                  value: input.value,
+                })
+                saved.push(created)
+                return created
+              }),
+            activate: () => Effect.void,
+            update: () => Effect.void,
+            remove: () => Effect.void,
+          }),
+        ),
+        deps: [],
+      })
+      const layer = AppNodeBuilder.build(LayerNode.group([Integration.node, Bus.node]), [
+        Credential.node.replace(blockingCredentialNode),
+      ])
+
+      yield* Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const integrationID = Integration.ID.make("mcp_gmail")
+        const methodID = Integration.MethodID.make("oauth")
+        const firstCallback = yield* Deferred.make<Credential.OAuth>()
+        let held = false
+        let calls = 0
+        yield* integrations.transform((editor) =>
+          editor.method.update({
+            integrationID,
+            method: { id: methodID, type: "oauth", label: "Gmail" },
+            authorize: () =>
+              Effect.gen(function* () {
+                if (held) return yield* Effect.fail(new Error("Port already in use"))
+                held = true
+                const current = ++calls
+                yield* Effect.addFinalizer(() =>
+                  Effect.sync(() => {
+                    held = false
+                  }),
+                )
+                return {
+                  mode: "auto" as const,
+                  url: `https://example.com/authorize/${current}`,
+                  instructions: "Sign in",
+                  callback: current === 1 ? Deferred.await(firstCallback) : Effect.never,
+                }
+              }),
+          }),
+        )
+
+        const first = yield* integrations.oauth.connect({ integrationID, methodID })
+        yield* Deferred.succeed(
+          firstCallback,
+          Credential.OAuth.make({ type: "oauth", methodID, access: "access-1", refresh: "refresh-1", expires: 1 }),
+        )
+        yield* Deferred.await(enteredPersist)
+
+        const secondFiber = yield* integrations.oauth
+          .connect({ integrationID, methodID })
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Effect.yieldNow
+        expect(calls).toBe(1)
+        expect(yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+          status: "pending",
+          time: first.time,
+        })
+
+        yield* Deferred.succeed(releasePersist, undefined)
+        const second = yield* Fiber.join(secondFiber)
+        expect(calls).toBe(2)
+        expect(saved).toHaveLength(1)
+        expect(yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+          status: "complete",
+          time: first.time,
+        })
+        expect(yield* integrations.oauth.status({ integrationID, attemptID: second.attemptID })).toEqual({
+          status: "pending",
+          time: second.time,
+        })
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  testEffect(Layer.empty).effect("supersedes pending OAuth attempts across Locations in the same runtime", () =>
+    Effect.gen(function* () {
+      const layer = LayerNode.compile(LayerNode.group([Integration.node, Credential.node]), {
+        shared: Node.tags.values.global,
+      })
+      const memo = yield* Layer.makeMemoMap
+      const scope = yield* Effect.scope
+      const firstContext = yield* Layer.buildWithMemoMap(layer, memo, scope)
+      const secondContext = yield* Layer.buildWithMemoMap(layer, memo, scope)
+      const locationA = Context.get(firstContext, Integration.Service)
+      const locationB = Context.get(secondContext, Integration.Service)
+
+      const integrationID = Integration.ID.make("mcp_gmail")
+      const methodID = Integration.MethodID.make("oauth")
+      const otherMethodID = Integration.MethodID.make("device")
+      let held = false
+      const register = (target: Integration.Interface) =>
+        target.transform((editor) => {
+          editor.method.update({
+            integrationID,
+            method: { id: methodID, type: "oauth", label: "Gmail" },
+            authorize: () =>
+              Effect.gen(function* () {
+                if (held) return yield* Effect.fail(new Error("Port already in use"))
+                held = true
+                yield* Effect.addFinalizer(() =>
+                  Effect.sync(() => {
+                    held = false
+                  }),
+                )
+                return {
+                  mode: "auto" as const,
+                  url: "https://example.com/authorize",
+                  instructions: "Sign in",
+                  callback: Effect.never,
+                }
+              }),
+          })
+          editor.method.update({
+            integrationID,
+            method: { id: otherMethodID, type: "oauth", label: "Other" },
+            authorize: () =>
+              Effect.succeed({
+                mode: "auto" as const,
+                url: "https://example.com/device",
+                instructions: "Sign in",
+                callback: Effect.never,
+              }),
+          })
+        })
+
+      yield* register(locationA)
+      yield* register(locationB)
+
+      const first = yield* locationA.oauth.connect({ integrationID, methodID })
+      const other = yield* locationA.oauth.connect({ integrationID, methodID: otherMethodID })
+      expect(held).toBe(true)
+
+      const second = yield* locationB.oauth.connect({ integrationID, methodID })
+      expect(held).toBe(true)
+      expect(yield* locationA.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+        status: "failed",
+        message: "Replaced by a newer sign-in attempt",
+        time: first.time,
+      })
+      // Different methods on the same integration stay independent.
+      expect(yield* locationA.oauth.status({ integrationID, attemptID: other.attemptID })).toEqual({
+        status: "pending",
+        time: other.time,
+      })
+      expect(yield* locationB.oauth.status({ integrationID, attemptID: second.attemptID })).toEqual({
+        status: "pending",
+        time: second.time,
       })
     }),
   )

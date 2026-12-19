@@ -608,7 +608,6 @@ export const authorize = (input: {
       }
       const fail = (reason: string, failure: string) => {
         runFork(Effect.logWarning("mcp oauth callback rejected", { ...fields, reason: failure }))
-        Deferred.doneUnsafe(code, Exit.fail(new Error(reason)))
         response
           .writeHead(400, { "Content-Type": "text/html" })
           .end(
@@ -618,6 +617,7 @@ export const authorize = (input: {
               ? OauthCallbackPage.cancelled({ provider: input.name })
               : OauthCallbackPage.error(reason, { provider: input.name }),
           )
+        Deferred.doneUnsafe(code, Exit.fail(new Error(reason)))
       }
       const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
       if (error) return fail(error, "authorization_error")
@@ -657,6 +657,7 @@ export const authorize = (input: {
     const { port } = yield* OauthLoopback.listenLoopback({
       port: pinned ?? reusable ?? 0,
       fallbackPort: pinned === undefined && reusable !== undefined ? 0 : undefined,
+      closeConnections: true,
       handler,
     })
 
