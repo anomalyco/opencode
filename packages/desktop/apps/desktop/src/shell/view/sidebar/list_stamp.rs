@@ -189,6 +189,15 @@ fn refresh_parked_nav_bounds(
     }
 }
 
+/// SplitMix64 finalizer applied before summing per-entry `FxHasher` outputs so linear swaps
+/// (for example, swapping trailing fields between two entries) cannot cancel out.
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
 /// Order-independent untracked digest of the active background-job fields read by the sidebar
 /// and navigation (`server`, `session_id`, normalized `time.started`, and active count).
 ///
@@ -202,7 +211,7 @@ pub(crate) fn working_jobs_sidebar_digest(s: &App) -> u64 {
         for job in s.working_jobs_on(server) {
             let mut h = FxHasher::default();
             (server_key, job.session_id.as_str(), job.time.started.max(0)).hash(&mut h);
-            sum = sum.wrapping_add(h.finish());
+            sum = sum.wrapping_add(mix64(h.finish()));
             count += 1;
         }
     }
@@ -443,7 +452,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
                 let mut rh = FxHasher::default();
                 let proj = s.session_untracked(sid).map(|i| i.project.as_str());
                 (sid.as_str(), proj).hash(&mut rh);
-                req_sum = req_sum.wrapping_add(rh.finish());
+                req_sum = req_sum.wrapping_add(mix64(rh.finish()));
             }
             req_sum.hash(&mut h);
         }
