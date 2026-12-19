@@ -417,9 +417,7 @@ pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
 
-/// Native desktop cold-memo budget for offscreen multi-tab `VirtualList` row memos (4 MiB / 2,048
-/// vs Rune's 512 KiB / 256 default); `wasm32` stays on 256 KiB / 64 (`anomalyco/rune#9494`).
-/// Shared by `rune_app`, `tab_profile`, and `drive` so headless harnesses match real windows.
+/// Native `VirtualList` cold-memo budget (4 MiB / 2,048) shared by `rune_app`, `tab_profile`, and `drive`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const NATIVE_VIRTUAL_ROW_COLD_BUDGET: (u64, usize) = (4 << 20, 2048);
 
@@ -594,20 +592,12 @@ pub fn run_native() {
     }
     // Drive's runs are their own instance, in folders of their own (`launch::drive`).
     let drive = launch::drive::requested();
-    // The exe's own pages for this launch, asked for at once on a thread instead of one disk
-    // read per page fault (a new build's first start, or memory pressure since the last one).
-    // Skip short-lived headless, Drive, and `--profile-tabs` runs unless explicitly configured.
+    // Prefault launch image pages unless headless/Drive/`--profile-tabs` (explicit env still wins).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if std::env::var_os("RUNE_IMAGE_PAGES").or_else(|| std::env::var_os("OPENCODE_RUNE_IMAGE_PAGES")).is_some()
+        || (!headless() && !drive && !(cfg!(feature = "frame-profile") && flag("--profile-tabs")))
     {
-        let explicit = std::env::var_os("RUNE_IMAGE_PAGES").is_some()
-            || std::env::var_os("OPENCODE_RUNE_IMAGE_PAGES").is_some();
-        #[cfg(feature = "frame-profile")]
-        let profiling = flag("--profile-tabs");
-        #[cfg(not(feature = "frame-profile"))]
-        let profiling = false;
-        if explicit || (!headless() && !drive && !profiling) {
-            rune::handoff::ask_image_pages(dirs::cache().as_deref());
-        }
+        rune::handoff::ask_image_pages(dirs::cache().as_deref());
     }
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
