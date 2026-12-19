@@ -533,23 +533,33 @@ function CopyHeading(props: { href: string; hash: string; text: string }) {
   )
 }
 
-/** The pull requests and people a note credits, after its text: "#123 · @user". */
+/**
+ * The pull requests and people a note credits, after its text: "#123 · @user".
+ * The <wbr> after each link is where a long run wraps: the links themselves don't wrap, and without it Firefox
+ * finds no break between one link's dot and the next link.
+ */
 function Refs(props: { refs: { prs: string[]; credits: string[] } }) {
   return (
     <Show when={props.refs.prs.length + props.refs.credits.length > 0}>
       <span data-slot="refs">
         <For each={props.refs.prs}>
           {(pr) => (
-            <a href={`${config.github.repoUrl}/pull/${pr}`} target="_blank" rel="noopener noreferrer">
-              #{pr}
-            </a>
+            <>
+              <a href={`${config.github.repoUrl}/pull/${pr}`} target="_blank" rel="noopener noreferrer">
+                #{pr}
+              </a>
+              <wbr />
+            </>
           )}
         </For>
         <For each={props.refs.credits}>
           {(user) => (
-            <a data-slot="author" href={`https://github.com/${user}`} target="_blank" rel="noopener noreferrer">
-              @{user}
-            </a>
+            <>
+              <a data-slot="author" href={`https://github.com/${user}`} target="_blank" rel="noopener noreferrer">
+                @{user}
+              </a>
+              <wbr />
+            </>
           )}
         </For>
       </span>
