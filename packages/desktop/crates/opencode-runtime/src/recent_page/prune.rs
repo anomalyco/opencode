@@ -2,11 +2,11 @@
 //! shrinking shared by `App::sessions_listed`, active/maintenance memory sweeps, and
 //! `memory_reclaim/keep.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
 use opencode_kit::model::SessionInfo;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 /// High-water retention ceiling for total `ServerData::sessions` rows after merging a fresh
 /// newest-500 page. Protected rows and the separate [`MAX_RETAINED_ROOTS`] active-root budget are
@@ -135,10 +135,10 @@ pub fn has_ancestor_in<'s, 'k, S: BuildHasher>(
 
 pub(super) fn mark_family<'a>(
     id: &'a str,
-    id_to_idx: &FxHashMap<&str, usize>,
+    id_to_idx: &HashMap<&str, usize>,
     protected: &mut [bool],
     seeds: &mut [bool],
-    seed_ids: &mut FxHashSet<&'a str>,
+    seed_ids: &mut HashSet<&'a str>,
 ) {
     seed_ids.insert(id);
     if let Some(&idx) = id_to_idx.get(id) {

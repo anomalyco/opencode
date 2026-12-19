@@ -9,13 +9,14 @@ mod page;
 mod prune;
 
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hasher;
 use std::time::Duration;
 
 use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr};
 use rune::Tracked;
 use rune::time::Instant;
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashSet, FxHasher};
 use serde_json::Value;
 
 pub use page::{CleanReclaimStamp, Page};
@@ -192,7 +193,7 @@ pub fn listed_policy(incoming_len: usize, parked_zero_tab: bool) -> (PrunePolicy
 pub struct PreparedList {
     pub incoming_len: usize,
     pub verify: Vec<String>,
-    pub evicted: FxHashSet<SharedStr>,
+    pub evicted: HashSet<SharedStr>,
     pub track_evicted: bool,
 }
 
@@ -211,7 +212,7 @@ pub fn prepare_listed(
     let prev_listed: FxHashSet<SharedStr> = recent_page.entries.keys().cloned().collect();
     let incoming_len = list.len();
     let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
-    let viewed: FxHashMap<SharedStr, OptTimestamp> =
+    let viewed: HashMap<SharedStr, OptTimestamp> =
         sessions.iter().map(|s| (s.id.clone(), s.viewed)).collect();
     for info in &mut *list {
         if let Some((existing_id, &old)) = viewed.get_key_value(info.id.as_str()) {
@@ -223,7 +224,7 @@ pub fn prepare_listed(
     let new_oldest = recent_page.range.map(|(min, _)| min);
     recent_reload.step(Event::Listed, now);
     let track_evicted = recent_page.has_sends_or_receipts();
-    let mut evicted: FxHashSet<SharedStr> = FxHashSet::default();
+    let mut evicted: HashSet<SharedStr> = HashSet::new();
     let mut verify = Vec::new();
     for old in sessions.drain(..) {
         if recent_page.entries.contains_key(old.id.as_str()) {
@@ -252,7 +253,7 @@ pub fn prepare_listed(
 pub fn apply_keep_mask(
     list: &mut Vec<SessionInfo>,
     keep: &[bool],
-    evicted: &mut FxHashSet<SharedStr>,
+    evicted: &mut HashSet<SharedStr>,
     track_evicted: bool,
 ) -> bool {
     let mut evicted_root = false;
@@ -277,7 +278,7 @@ pub fn apply_keep_mask(
 pub fn prune_recent_page_entries(
     recent_page: &mut Tracked<Page>,
     sessions: &Tracked<Vec<SessionInfo>>,
-    evicted: &FxHashSet<SharedStr>,
+    evicted: &HashSet<SharedStr>,
 ) -> bool {
     let (prune_entries, prune_sends, prune_receipts) = {
         let page = Tracked::untracked(recent_page);
@@ -312,7 +313,7 @@ pub fn finish_listed_page(
     recent_page: &mut Tracked<Page>,
     recent_reload: &mut Reload,
     sessions: &Tracked<Vec<SessionInfo>>,
-    evicted: &FxHashSet<SharedStr>,
+    evicted: &HashSet<SharedStr>,
     truncate_if_parked: Option<bool>,
     now: Instant,
 ) {
@@ -342,10 +343,11 @@ pub fn commit_reclaim_prune(
     now: Instant,
 ) {
     let track_evicted = Tracked::untracked(recent_page).has_sends_or_receipts();
-    let mut evicted: FxHashSet<SharedStr> = FxHashSet::default();
-    let rows = &mut **sessions;
-    let evicted_root = apply_keep_mask(rows, keep, &mut evicted, track_evicted);
-    shrink_sessions_vec(rows, parked_zero_tab);
+    let mut evicted: HashSet<SharedStr> = HashSet::new();
+    // Keep retain and shrink as two separate `DerefMut`s to match the exact `Tracked::version`
+    // bump count of `sessions.retain(...)` followed by `shrink_sessions_vec(&mut sessions, ...)`.
+    let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted);
+    shrink_sessions_vec(&mut **sessions, parked_zero_tab);
     let dropped_recent = prune_recent_page_entries(recent_page, sessions, &evicted);
     if parked_zero_tab && (evicted_root || dropped_recent) {
         recent_reload.step(Event::Truncate, now);
@@ -356,10 +358,10 @@ pub fn commit_reclaim_prune(
 /// sessions and family seeds directly into the pre-indexed buffers without intermediate `Vec`s.
 pub struct KeepMaskBuilder<'a> {
     list: &'a [SessionInfo],
-    id_to_idx: FxHashMap<&'a str, usize>,
+    id_to_idx: HashMap<&'a str, usize>,
     protected: Vec<bool>,
     family_seeds: Vec<bool>,
-    family_seed_ids: FxHashSet<&'a str>,
+    family_seed_ids: HashSet<&'a str>,
 }
 
 impl<'a> KeepMaskBuilder<'a> {
@@ -372,14 +374,13 @@ impl<'a> KeepMaskBuilder<'a> {
         keep_incoming: usize,
     ) -> Self {
         let len = list.len();
-        let mut id_to_idx: FxHashMap<&'a str, usize> =
-            FxHashMap::with_capacity_and_hasher(len, Default::default());
+        let mut id_to_idx: HashMap<&'a str, usize> = HashMap::with_capacity(len);
         for (i, s) in list.iter().enumerate() {
             id_to_idx.entry(s.id.as_str()).or_insert(i);
         }
         let mut protected = vec![false; len];
         let family_seeds = vec![false; len];
-        let family_seed_ids: FxHashSet<&'a str> = FxHashSet::default();
+        let family_seed_ids: HashSet<&'a str> = HashSet::new();
         let incoming_end = incoming_len.min(len);
         if keep_incoming >= incoming_end {
             protected[..incoming_end].fill(true);
@@ -439,7 +440,7 @@ impl<'a> KeepMaskBuilder<'a> {
         policy: PrunePolicy,
         archived_limit: usize,
         is_manual_unread: impl Fn(&str) -> bool,
-        expanded_parents: impl FnOnce() -> FxHashSet<&'b str>,
+        expanded_parents: impl FnOnce() -> HashSet<&'b str>,
     ) -> Vec<bool> {
         let Self { list, id_to_idx, mut protected, family_seeds, mut family_seed_ids } = self;
         let len = list.len();
