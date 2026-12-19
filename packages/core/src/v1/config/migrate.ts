@@ -99,6 +99,7 @@ export function migrateMcp(info: ConfigMCPV1.Info) {
       disabled,
       codemode: info.codemode,
       timeout: info.timeout === undefined ? undefined : migrateMcpTimeout(info.timeout),
+      protocol: info.protocol,
     }
   return {
     type: info.type,
@@ -114,6 +115,7 @@ export function migrateMcp(info: ConfigMCPV1.Info) {
     disabled,
     codemode: info.codemode,
     timeout: info.timeout === undefined ? undefined : migrateMcpTimeout(info.timeout),
+    protocol: info.protocol,
   }
 }
 
