@@ -363,8 +363,9 @@ opt-level = 3
 [profile.release.package.memchr]
 opt-level = 3
 
-# Keep cold, offline, tooling, and background-worker interpreter crates compact at -Oz (matching
-# upstream `anomalyco/rune` for `wasmi*`/`wasmparser`).
+# Keep 11 cold, offline, tooling, and background-worker interpreter crates compact at -Oz (matching
+# upstream `anomalyco/rune` for `wasmi*`/`wasmparser`). `rune-highlights` intentionally stays at -Os
+# because it runs synchronously on the UI thread for inline snippets, diffs, and Markdown.
 [profile.release.package.wasmi]
 opt-level = "z"
 [profile.release.package.wasmi_core]
@@ -374,8 +375,6 @@ opt-level = "z"
 [profile.release.package.wasmi_collections]
 opt-level = "z"
 [profile.release.package.wasmparser]
-opt-level = "z"
-[profile.release.package.rune-highlights]
 opt-level = "z"
 [profile.release.package.rune-devtools]
 opt-level = "z"
@@ -450,10 +449,9 @@ debug = "line-tables-only"
 [profile.perf.package.rune-el]
 debug = "line-tables-only"
 
-# Skip size/speed codegen on the 12 cold non-hot crates in `perf` (matching the `-Oz` list in
-# `release`; -O0 avoids rustc 1.99.1's AArch64 -O1 bug).
-[profile.perf.package.rune-highlights]
-opt-level = 0
+# Skip size/speed codegen on 10 cold non-hot crates in `perf` (-O0 avoids rustc 1.99.1's AArch64
+# -O1 bug). `rune-highlights` inherits -Os and `rune-media-av` inherits -Oz from `release` so neither
+# shows up as a synthetic -O0 hotspot in `perf` profiles.
 [profile.perf.package.rune-devtools]
 opt-level = 0
 [profile.perf.package.rune-shell]
@@ -463,8 +461,6 @@ opt-level = 0
 [profile.perf.package.rune-update]
 opt-level = 0
 [profile.perf.package.rune-wgsl]
-opt-level = 0
-[profile.perf.package.rune-media-av]
 opt-level = 0
 [profile.perf.package.wasmi]
 opt-level = 0
