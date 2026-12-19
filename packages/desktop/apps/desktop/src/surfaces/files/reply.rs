@@ -179,21 +179,14 @@ fn display_local_path(clean: String) -> String {
     }
 }
 
-fn is_audio_file(path: &str) -> bool {
-    const AUDIO: [&str; 7] = ["mp3", "wav", "ogg", "opus", "m4a", "aac", "flac"];
-    opencode_kit::path::basename(path)
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && AUDIO.iter().any(|e| ext.eq_ignore_ascii_case(e)))
-}
-
 fn is_playable_media(path: &str, allow_audio: bool) -> bool {
-    video::is_video(path) || (allow_audio && is_audio_file(path))
+    video::is_video(path) || (allow_audio && video::is_audio(path))
 }
 
 /// The path a Play control shows for `href`, and how to check its file is there, both decided
 /// from the text alone.
 fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool) -> Option<(String, MediaProbe)> {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
+    if !cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) { return None; }
     let resolved = target(app, session, href, TargetMode::Display)?;
     let remote = is_remote_session(app, session);
     match resolved.link {
@@ -381,9 +374,10 @@ fn from_local_path_error(err: browser_policy::LocalPathError) -> LoadMediaError 
 ///   allowing local symlinks/junctions to a local regular file while blocking UNC,
 ///   mapped/`subst`-to-UNC, network mounts, autofs, and device/FIFO/special files).
 ///
-/// `rune::video` and the underlying OS media players (`AVURLAsset` on macOS and Media Foundation
-/// on Windows) accept a canonical filesystem path rather than an open file descriptor or handle,
-/// so returning the verified canonical local regular file path here is the playback boundary.
+/// `rune::video` and the underlying OS media players (`AVURLAsset` on macOS, Media Foundation
+/// on Windows, GStreamer on Linux) accept a canonical filesystem path rather than an open file
+/// descriptor or handle, so returning the verified canonical local regular file path here is the
+/// playback boundary.
 #[cfg(not(target_arch = "wasm32"))]
 struct AuthMediaCandidate {
     req: String,
@@ -406,7 +400,7 @@ enum MediaResolution {
 }
 
 fn try_load_media(app: &App, session: Option<&str>, href: &str, allow_audio: bool) -> Result<MediaResolution, LoadMediaError> {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+    if !cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) {
         return Err(LoadMediaError::Other(t!("rune.files.link.outside").to_owned()));
     }
     let Some(resolved) = target(app, session, href, TargetMode::MediaClick) else {
@@ -425,7 +419,7 @@ fn try_load_media(app: &App, session: Option<&str>, href: &str, allow_audio: boo
                             Ok(MediaResolution::AuthDownload(AuthMediaCandidate {
                                 req,
                                 ext,
-                                is_audio: is_audio_file(&path),
+                                is_audio: video::is_audio(&path),
                                 is_machine,
                                 machine_path: path,
                             }))
@@ -537,7 +531,7 @@ pub(crate) fn load_video(
     token: u64,
     href: &str,
 ) -> session_view::media::ReplyMediaLoad {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+    if !cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")) {
         return session_view::media::ReplyMediaLoad::Failed;
     }
     match try_load_media(app, Some(&key.0), href, false) {
@@ -565,7 +559,7 @@ pub(crate) fn load_video(
 
 /// Verifies and resolves an inline-code video or audio target strictly on explicit user click
 /// (`opencode#68464`), trying `folder` and project-lookup candidates in order.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_media(
     app: &mut App,
@@ -615,7 +609,7 @@ pub(crate) fn load_media(
     session_view::media::ReplyMediaLoad::Failed
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_media(
     _app: &mut App,

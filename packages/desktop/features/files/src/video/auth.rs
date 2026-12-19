@@ -79,6 +79,7 @@ impl AuthVideoDownloads {
         let (req, ext) = remote_read_request(directory, path);
         let (sid_owned, path_owned) = (sid.to_owned(), path.to_owned());
         let is_machine = crate::data::is_machine_file(path);
+        let audio = super::is_audio(path);
         let tx = self.tx.clone();
         if std::thread::Builder::new()
             .name("opencode-auth-video".into())
@@ -105,6 +106,8 @@ impl AuthVideoDownloads {
                         std::time::Duration::from_millis(margin_ms.saturating_sub(now_ms))
                     });
                     Ok(AuthVideoSource::Stream { url: ticket.url, expires_in })
+                } else if audio {
+                    srv.download_audio_temp(&req, &ext).map(AuthVideoSource::Temp)
                 } else {
                     srv.download_media_temp(&req, &ext).map(AuthVideoSource::Temp)
                 };
@@ -139,9 +142,10 @@ pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
     let mut loaded_changed = false;
     while let Some((sid, path, attempt, server_base, res)) = host.files().auth_videos.take() {
         let waker = host.files().waker.clone();
+        let audio = super::is_audio(&path);
         let clip = res.ok().and_then(|src| match src {
-            AuthVideoSource::Stream { url, expires_in } => Some(FileVideo::with_ticket(&url, expires_in, waker)),
-            AuthVideoSource::Temp(temp) => FileVideo::with_temp(temp, waker),
+            AuthVideoSource::Stream { url, expires_in } => Some(FileVideo::with_ticket(&url, expires_in, audio, waker)),
+            AuthVideoSource::Temp(temp) => FileVideo::with_temp(temp, audio, waker),
         });
         let effect = host.files_mut().auth_videos.land(&sid, &path, attempt, clip.is_some());
         if !host.files().sessions.contains_key(&sid) {
