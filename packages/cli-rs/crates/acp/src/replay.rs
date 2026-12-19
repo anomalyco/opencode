@@ -146,14 +146,14 @@ fn tool_updates<'a>(part: &'a Value, cwd: &'a str) -> Vec<(Update<'a>, Option<Di
     let metadata = open(state.get("metadata"));
     let parts: Vec<Part> =
         state.get("content").and_then(Value::as_array).into_iter().flatten().map(Part::json).collect();
-    let call = Kind::ToolCall(pending_tool_call(id.clone(), name, &input, None, cwd)).into();
+    let call = Kind::ToolCall(pending_tool_call(id.clone(), name, &input, metadata.as_ref(), None, cwd)).into();
     let update = match status {
         Some("completed") => {
             let source = DiffSource { tool_name: name.to_owned(), input: input.clone(), metadata: metadata.clone() };
             let update = completed_tool_update(id, name, &input, &parts, metadata.map(Cow::Owned), cwd);
             return vec![(call, None), (Kind::ToolCallUpdate(update).into(), Some(source))];
         }
-        Some("running") => running_tool_update(id, name, &input, cwd),
+        Some("running") => running_tool_update(id, name, &input, metadata.as_ref(), cwd),
         Some("error") => {
             let error = state.get("error").and_then(|error| error.get("message")).and_then(Value::as_str);
             error_tool_update(id, name, &input, &parts, metadata.map(Cow::Owned), error.unwrap_or_default(), cwd)

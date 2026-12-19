@@ -15,7 +15,9 @@ use crate::child;
 use crate::client::{check, is_declared};
 use crate::connection::Connection;
 use crate::error::Failure;
-use crate::tools::{DiffSource, absolute_path, locations, patch, patch_hunks, pending_tool_call, tool_kind};
+use crate::tools::{
+    DiffSource, absolute_path, detailed_title, locations, patch, patch_hunks, pending_tool_call, tool_kind,
+};
 use crate::translate::Tool;
 use crate::update::{Diff, Kind, Location, Meta, ToolCall, ToolCallContent, Update};
 
@@ -54,7 +56,14 @@ pub async fn ask(input: &Input) -> Result<String, Failure> {
         .filter(|title| !title.is_empty())
         .map(|title| child::prefix_title(input.child.as_deref(), &title))
         .or_else(|| input.child.as_ref().and_then(|child| child.title.clone()));
-    let mut call = pending_tool_call(Cow::Owned(tool_call_id), tool_name, &tool_input, title.as_deref(), &input.cwd);
+    let mut call =
+        pending_tool_call(Cow::Owned(tool_call_id), tool_name, &tool_input, None, title.as_deref(), &input.cwd);
+    // A detailed title replaces the permission title, and with it a child's prefix.
+    if input.child.is_some()
+        && let Some(detailed) = detailed_title(tool_name, &tool_input, None)
+    {
+        call.title = child::prefix_title(input.child.as_deref(), &detailed);
+    }
     if input.tool.is_none() {
         call.name = None;
         call.raw_input = None;
