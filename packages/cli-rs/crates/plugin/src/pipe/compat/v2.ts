@@ -1081,7 +1081,7 @@ export function context(base: Base, carrier: Carrier) {
         ...panelHandle(surface, cx.mount, !!panel.fullscreen).methods,
       }
     }
-    if (path.startsWith("sidebar.") || path === "session.composer.top") return { sessionID: slot.session_id ?? "" }
+    if (path.startsWith("sidebar.") || path.startsWith("session.composer.")) return { sessionID: slot.session_id ?? "" }
     return {}
   }
   const [panelName, setPanelName] = createRoot(() => createSignal(""))
