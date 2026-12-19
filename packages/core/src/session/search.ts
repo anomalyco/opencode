@@ -85,7 +85,9 @@ export const SearchResult = Schema.Struct({
 export type SearchResult = typeof SearchResult.Type
 
 export const SearchOutput = Schema.Struct({
-  next: Schema.NullOr(Schema.Number).pipe(optional),
+  next: Schema.optionalKey(Schema.Int).annotate({
+    description: "Offset of the next page. Omitted on the last page.",
+  }),
   results: Schema.Array(SearchResult).pipe(optional),
   sessions: Schema.Array(SessionSummary).pipe(optional),
 })
@@ -192,7 +194,7 @@ const listSessions = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
   return {
     sessions: rows.slice(0, limit).map(toSummary),
-    next: rows.length > limit ? offset + limit : null,
+    ...(rows.length > limit ? { next: offset + limit } : {}),
   }
 })
 

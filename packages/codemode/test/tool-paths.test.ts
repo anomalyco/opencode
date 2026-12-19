@@ -397,7 +397,6 @@ describe("search with a plain string query", () => {
     expect(await value(runtime, `return search({ query: "", namespace: "api", limit: 1, offset: 0 })`)).toStrictEqual({
       items: [{ path: "tools.api.list", description: "List things", signature: "tools.api.list(): Promise<string>" }],
       remaining: 0,
-      next: null,
     })
   })
 
@@ -437,7 +436,7 @@ describe("search results used like a Promise", () => {
   })
 
   test("the Promise methods stay out of data views", async () => {
-    const expected = { items: [{ path: "tools.api.list" }], remaining: 0, next: null }
+    const expected = { items: [{ path: "tools.api.list" }], remaining: 0 }
     const result = await value(
       runtime,
       `
@@ -455,9 +454,9 @@ describe("search results used like a Promise", () => {
     )
     expect(result).toMatchObject({
       json: expected,
-      keys: ["items", "remaining", "next"],
-      spread: ["items", "remaining", "next"],
-      forIn: ["items", "remaining", "next"],
+      keys: ["items", "remaining"],
+      spread: ["items", "remaining"],
+      forIn: ["items", "remaining"],
       returned: expected,
     })
   })

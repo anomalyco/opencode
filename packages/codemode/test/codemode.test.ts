@@ -867,7 +867,6 @@ describe("CodeMode public contract", () => {
           },
         ],
         remaining: 0,
-        next: null,
       })
     }
   })
@@ -949,7 +948,6 @@ describe("CodeMode public contract", () => {
           },
         ],
         remaining: 0,
-        next: null,
       })
     }
 
@@ -963,7 +961,7 @@ describe("CodeMode public contract", () => {
       runtime.execute(`return search({ query: 'tools.context7["resolve-library-id"]' })`),
     )
     expect(exact.ok).toBe(true)
-    if (exact.ok) expect(exact.value).toMatchObject({ remaining: 0, next: null })
+    if (exact.ok) expect(exact.value).toMatchObject({ remaining: 0 })
   })
 
   test("uses one ranked search returning complete tools for large catalogs", async () => {
@@ -1007,7 +1005,6 @@ describe("CodeMode public contract", () => {
         },
       ],
       remaining: 0,
-      next: null,
     })
     expect(result.toolCalls).toStrictEqual([{ name: "search" }])
 
@@ -1075,11 +1072,11 @@ describe("CodeMode public contract", () => {
       const value = browse.value as {
         items: Array<{ path: string }>
         remaining: number
-        next: { offset: number } | null
+        next?: number
       }
       expect(value.items).toHaveLength(10)
       expect(value.remaining).toBe(4)
-      expect(value.next).toStrictEqual({ offset: 10 })
+      expect(value.next).toBe(10)
     }
 
     for (const query of ["many.tool13", "tools.many.tool13"]) {
@@ -1095,7 +1092,6 @@ describe("CodeMode public contract", () => {
             },
           ],
           remaining: 0,
-          next: null,
         })
       }
     }
@@ -1131,7 +1127,6 @@ describe("CodeMode public contract", () => {
             },
           ],
           remaining: 0,
-          next: null,
         })
       }
     }
@@ -1430,14 +1425,14 @@ describe("CodeMode public contract", () => {
     const browse = await Effect.runPromise(runtime.execute(`return search({})`))
     expect(browse.ok).toBe(true)
     if (browse.ok) {
-      const value = browse.value as { items: Array<{ path: string }>; remaining: number; next: unknown }
+      const value = browse.value as { items: Array<{ path: string }>; remaining: number; next?: unknown }
       expect(value.items.map((item) => item.path)).toStrictEqual([
         "tools.alpha.aardvark",
         "tools.alpha.beta",
         "tools.zeta.last",
       ])
       expect(value.remaining).toBe(0)
-      expect(value.next).toBeNull()
+      expect(value.next).toBeUndefined()
     }
 
     const middle = await Effect.runPromise(runtime.execute(`return search({ limit: 1, offset: 1 })`))
@@ -1446,13 +1441,13 @@ describe("CodeMode public contract", () => {
       expect(middle.value).toMatchObject({
         items: [{ path: "tools.alpha.beta" }],
         remaining: 1,
-        next: { offset: 2 },
+        next: 2,
       })
     }
 
     const exhausted = await Effect.runPromise(runtime.execute(`return search({ limit: 1, offset: 3 })`))
     expect(exhausted.ok).toBe(true)
-    if (exhausted.ok) expect(exhausted.value).toStrictEqual({ items: [], remaining: 0, next: null })
+    if (exhausted.ok) expect(exhausted.value).toStrictEqual({ items: [], remaining: 0 })
   })
 
   test("decodes tool input and output before exposing either side", async () => {

@@ -111,7 +111,6 @@ it.effect("groups available models by provider with paging", () =>
         { id: "other", name: "Other Provider", models: [beta, gamma, gammaFree] },
       ],
       total: 4,
-      next: null,
     })
 
     // Paging slices the ordered list, so a page can end inside a provider group.
@@ -126,28 +125,25 @@ it.effect("groups available models by provider with paging", () =>
     expect(yield* run({ limit: 2, offset: 2 })).toEqual({
       providers: [{ id: "other", name: "Other Provider", models: [gamma, gammaFree] }],
       total: 4,
-      next: null,
     })
 
     expect(yield* run({ provider: "other provider" })).toMatchObject({ total: 3, providers: [{ id: "other" }] })
     expect(yield* run({ provider: "test" })).toEqual({
       providers: [{ id: "test", name: "test", models: [alpha] }],
       total: 1,
-      next: null,
     })
 
     // Every word of the query must appear somewhere in the reference or display name, ignoring case.
     expect(yield* run({ query: "GAMMA" })).toEqual({
       providers: [{ id: "other", name: "Other Provider", models: [gamma, gammaFree, gammaOld] }],
       total: 3,
-      next: null,
     })
     expect(yield* run({ query: "test/" })).toMatchObject({ total: 1, providers: [{ id: "test" }] })
     expect(yield* run({ query: "other flash" })).toMatchObject({
       total: 3,
       providers: [{ models: [gamma, gammaFree, gammaOld] }],
     })
-    expect(yield* run({ query: "gamma beta" })).toEqual({ providers: [], total: 0, next: null })
+    expect(yield* run({ query: "gamma beta" })).toEqual({ providers: [], total: 0 })
 
     // Browsing hides older versions of a family unless `all` is set; same-day siblings stay. Searches list every match.
     expect(yield* run({ all: true })).toMatchObject({
@@ -155,7 +151,7 @@ it.effect("groups available models by provider with paging", () =>
       providers: [{ id: "test" }, { id: "other", models: [beta, gamma, gammaFree, gammaOld] }],
     })
     expect(yield* run({ query: "old" })).toMatchObject({ total: 1, providers: [{ models: [gammaOld] }] })
-    expect(yield* run({ provider: "other", query: "alpha" })).toEqual({ providers: [], total: 0, next: null })
+    expect(yield* run({ provider: "other", query: "alpha" })).toEqual({ providers: [], total: 0 })
   }),
 )
 
