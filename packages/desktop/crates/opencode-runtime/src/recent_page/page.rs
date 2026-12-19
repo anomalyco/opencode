@@ -229,11 +229,11 @@ impl Page {
     }
 
     #[inline]
-    fn can_prune_evicted_send(&self, sid: &str, evicted: &HashSet<SharedStr>) -> bool {
+    fn can_prune_evicted_send(&self, sid: &str, evicted: &FxHashSet<SharedStr>) -> bool {
         evicted.contains(sid) && !matches!(self.sends.get(sid), Some(SendTime::Accepted { .. }))
     }
 
-    pub(super) fn has_evicted_sends(&self, evicted: &HashSet<SharedStr>) -> (bool, bool) {
+    pub(super) fn has_evicted_sends(&self, evicted: &FxHashSet<SharedStr>) -> (bool, bool) {
         if evicted.is_empty() {
             return (false, false);
         }
@@ -253,7 +253,7 @@ impl Page {
     /// entries).
     pub(super) fn prune_evicted_sends(
         &mut self,
-        evicted: &HashSet<SharedStr>,
+        evicted: &FxHashSet<SharedStr>,
         prune_sends: bool,
         prune_receipts: bool,
     ) {
