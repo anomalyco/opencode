@@ -511,6 +511,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
                     )),
                     code_index_offset: 0,
                     heading_level_offset: heading_offset,
+                    windowed: false,
                 },
             )
             .key(prefix_key.to_owned())
@@ -547,6 +548,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
             )),
             code_index_offset: info.settled_source_fences,
             heading_level_offset: heading_offset,
+            windowed: false,
         },
     )
     .key("md-tail");

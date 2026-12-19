@@ -198,7 +198,7 @@ impl RowSpec {
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, ui_on, claiming, footer],
+            [live, ui_on, claiming, footer, ctx.assistive && cfg!(not(target_arch = "wasm32"))],
             [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
             has_fence.then(|| {

@@ -558,6 +558,13 @@ fn timeline_inner<S: TimelineHost>(
                 if native_assistive { NATIVE_AT_OVERSCAN } else { BOTTOM_OVERSCAN },
                 0.25,
             )
+            // Keep overscan explicit so `pinned_rows()` stays 0, and stop after the visible
+            // viewport + guard so tab switches schedule zero unsolicited `VIRTUAL_FILL` frames.
+            .virtual_fill(if native_assistive {
+                rune::VirtualFill::Budgeted
+            } else {
+                rune::VirtualFill::Lazy
+            })
             .virtual_keep_mounted_up_to(if native_assistive { NATIVE_AT_MOUNT_CAP } else { 0 });
         if has_stable {
             let env_h = std::rc::Rc::clone(&env);

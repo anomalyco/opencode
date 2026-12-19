@@ -382,6 +382,7 @@ pub(super) struct MarkdownBaseSpec<'a> {
     pub(super) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     pub(super) edit_state: crate::table_fmt::StreamEditState,
     pub(super) split: bool,
+    pub(super) windowed: bool,
     pub(super) scope: &'a str,
 }
 
@@ -413,7 +414,7 @@ pub(super) fn build_markdown_base(spec: MarkdownBaseSpec<'_>) -> Markdown {
     } else {
         base
     };
-    base.streaming_motion(spec.animate)
+    base.streaming_motion(spec.animate).windowed(spec.windowed)
 }
 
 #[inline(never)]
