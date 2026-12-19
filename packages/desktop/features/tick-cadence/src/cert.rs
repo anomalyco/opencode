@@ -298,16 +298,19 @@ pub fn try_certify(
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let mut skip_mask = decision.skip_mask;
+    let skip_mask = decision.skip_mask;
     if decision.mode == PollMode::Quiet && !matches!(timeline_quiet, TimelineQuiet::Quiet { .. }) {
-        if matches!(timeline_quiet, TimelineQuiet::Active { .. })
-            && (skip_mask & SKIP_LINE_REVEAL_QUIET) != 0
-        {
-            // Timeline systems already ran cleanly (`!mutated`) on the first post-drip `Quiet`
-            // tick; require `cert_host_next_due` to verify `SKIP_TIMELINE_QUIET` timers and busy
-            // flags before certifying subsequent between-drip frames with `SKIP_TIMELINE_QUIET`.
-            skip_mask |= SKIP_TIMELINE_QUIET;
-        } else {
+        // Never synthesize `SKIP_TIMELINE_QUIET` while `TimelineQuiet::Active`: require both
+        // original bits in `decision.skip_mask` plus a strictly-future armed `line_reveal` wake
+        // (rejecting settled `None`, non-finite, or `due <= now` states).
+        let has_armed_line_reveal = matches!(timeline_quiet, TimelineQuiet::Active { .. })
+            && (decision.skip_mask & SKIP_LINE_REVEAL_QUIET) != 0
+            && (decision.skip_mask & SKIP_TIMELINE_QUIET) != 0
+            && host
+                .capture_line_reveal_stamp(tx)
+                .1
+                .is_some_and(|due| due.is_finite() && due > now);
+        if !has_armed_line_reveal {
             step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
             return;
         }
@@ -322,7 +325,9 @@ pub fn try_certify(
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let Some(mut next_due) = host.cert_host_next_due(skip_mask, now, window_end, initial_due)
+    let Some(mut next_due) = host
+        .cert_host_next_due(skip_mask, now, window_end, initial_due)
+        .filter(|&due| due.is_finite() && due > now)
     else {
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
@@ -347,11 +352,7 @@ pub fn try_certify(
         step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
         return;
     }
-    let cached_decision = PollCadenceDecision {
-        skip_mask,
-        wake: WakeEffect::None,
-        ..decision
-    };
+    let cached_decision = PollCadenceDecision { wake: WakeEffect::None, ..decision };
     step_cadence_cert(
         cert_state,
         CadenceCertEvent::Certify(CadenceCleanCert {
