@@ -117,7 +117,7 @@ const LINUX_READ_TIMEOUT_MS = 1_500
 const LINUX_WRITE_TIMEOUT_MS = 3_000
 const LINUX_MAX_READ_BYTES = 8 * 1024 * 1024
 
-type LinuxClipboardRead = Readonly<{ command: string[]; mimeType: string }>
+type LinuxClipboardRead = Readonly<{ command: string[]; mimeType: string; protocol: "wayland" | "x11" }>
 
 export function linuxClipboardTools(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -134,9 +134,17 @@ async function readLinuxClipboard(
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<ClipboardRepresentation | undefined | false> {
   let ranHelper = false
+  let x11Targets: ReadonlySet<string> | undefined
   for (const read of linuxClipboardReads(preferredTypes, env)) {
     if (!Bun.which(read.command[0]!)) continue
     ranHelper = true
+    if (read.protocol === "x11") {
+      // xclip's selection owner returns its stored bytes for any requested
+      // target, even ones it did not advertise. Check TARGETS first so text
+      // owned by xclip is not mislabelled as image/png.
+      x11Targets ??= await readX11Targets()
+      if (!xclipSupportsMimeType(x11Targets, read.mimeType)) continue
+    }
     const result = await runLinuxClipboard(read.command, {
       timeoutMs: LINUX_READ_TIMEOUT_MS,
       maxBytes: LINUX_MAX_READ_BYTES,
@@ -144,6 +152,30 @@ async function readLinuxClipboard(
     if (result && result.bytes.byteLength > 0) return { mimeType: read.mimeType, bytes: result.bytes }
   }
   return ranHelper ? undefined : false
+}
+
+async function readX11Targets(): Promise<ReadonlySet<string>> {
+  const result = await runLinuxClipboard(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"], {
+    timeoutMs: LINUX_READ_TIMEOUT_MS,
+    maxBytes: LINUX_MAX_READ_BYTES,
+  })
+  if (!result) return new Set()
+  return new Set(
+    new TextDecoder()
+      .decode(result.bytes)
+      .split(/\r?\n/)
+      .map((target) => target.trim())
+      .filter(Boolean),
+  )
+}
+
+export function xclipSupportsMimeType(targets: ReadonlySet<string>, mimeType: string): boolean {
+  if (mimeType === "text/plain") {
+    return ["UTF8_STRING", "STRING", "TEXT", "text/plain;charset=utf-8", "text/plain"].some((target) =>
+      targets.has(target),
+    )
+  }
+  return targets.has(mimeType)
 }
 
 function linuxClipboardReads(
@@ -159,6 +191,7 @@ function linuxClipboardReads(
       reads.push({
         command: ["wl-paste", ...(mimeType === "text/plain" ? ["--no-newline"] : ["--type", mimeType])],
         mimeType,
+        protocol: "wayland",
       })
     }
     if (x11) {
@@ -166,6 +199,7 @@ function linuxClipboardReads(
       reads.push({
         command: ["xclip", "-selection", "clipboard", ...(mimeType === "text/plain" ? [] : ["-t", mimeType]), "-o"],
         mimeType,
+        protocol: "x11",
       })
     }
   }

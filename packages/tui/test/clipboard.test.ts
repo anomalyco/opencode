@@ -8,7 +8,12 @@ import {
   type ClipboardWriteResult,
   type HostClipboardService,
 } from "@opentui/core"
-import { createClipboardAdapter, linuxClipboardTools, linuxClipboardWriteCommands } from "../src/clipboard"
+import {
+  createClipboardAdapter,
+  linuxClipboardTools,
+  linuxClipboardWriteCommands,
+  xclipSupportsMimeType,
+} from "../src/clipboard"
 
 function coreClipboard(options: {
   read?: ClipboardReadResult
@@ -224,6 +229,15 @@ test("passes an explicit text type to wl-copy", () => {
   ])
   expect(linuxClipboardWriteCommands({ DISPLAY: ":0" })).toEqual([["xclip", "-selection", "clipboard", "-i"]])
   expect(linuxClipboardWriteCommands({})).toEqual([])
+})
+
+test("only reads xclip targets that the selection owner advertises", () => {
+  const textTargets = new Set(["TARGETS", "UTF8_STRING"])
+  expect(xclipSupportsMimeType(textTargets, "image/png")).toBe(false)
+  expect(xclipSupportsMimeType(textTargets, "text/plain")).toBe(true)
+  expect(xclipSupportsMimeType(new Set(["STRING"]), "text/plain")).toBe(true)
+  expect(xclipSupportsMimeType(new Set(["image/png"]), "image/png")).toBe(true)
+  expect(xclipSupportsMimeType(new Set(), "text/plain")).toBe(false)
 })
 
 test("writes through the system tools when the native host has no backend", async () => {
