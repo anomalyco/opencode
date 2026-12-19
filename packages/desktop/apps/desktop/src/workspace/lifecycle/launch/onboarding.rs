@@ -3,6 +3,7 @@
 //! `packages/desktop/src/renderer/onboarding/index.tsx`).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -55,7 +56,38 @@ enum Effect {
     PersistComplete,
 }
 
+const STATE_UNKNOWN: u8 = 0;
+const STATE_PENDING: u8 = 1;
+const STATE_COMPLETED: u8 = 2;
+const STATE_FINISHING: u8 = 3;
+
+/// Lock-free mirror of [`STATE`]; [`STATE_COMPLETED`] is strictly terminal once observed.
+static ONBOARDING_STATE: AtomicU8 = AtomicU8::new(STATE_UNKNOWN);
 static STATE: Mutex<State> = Mutex::new(State::Unknown);
+
+fn mark_completed() {
+    ONBOARDING_STATE.store(STATE_COMPLETED, Ordering::Release);
+}
+
+fn sync_state_tag(state: State) {
+    let tag = match state {
+        State::Unknown => STATE_UNKNOWN,
+        State::Pending { .. } => STATE_PENDING,
+        State::Finishing { .. } => STATE_FINISHING,
+        State::Completed => {
+            mark_completed();
+            return;
+        }
+    };
+    let mut cur = ONBOARDING_STATE.load(Ordering::Relaxed);
+    while cur != STATE_COMPLETED && cur != tag {
+        match ONBOARDING_STATE.compare_exchange_weak(cur, tag, Ordering::Release, Ordering::Relaxed)
+        {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
 
 fn step(state: &mut State, event: Event) -> Effects<Effect> {
     match (*state, event) {
@@ -101,7 +133,9 @@ fn step(state: &mut State, event: Event) -> Effects<Effect> {
 
 fn dispatch(event: Event) -> Effects<Effect> {
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    step(&mut guard, event)
+    let effects = step(&mut guard, event);
+    sync_state_tag(*guard);
+    effects
 }
 
 fn current_state() -> State {
@@ -109,7 +143,11 @@ fn current_state() -> State {
 }
 
 fn stored_complete() -> Option<bool> {
-    crate::storage::json(SETTINGS_NS, COMPLETE_KEY).and_then(|v| v.as_bool())
+    let complete = crate::storage::json(SETTINGS_NS, COMPLETE_KEY).and_then(|v| v.as_bool());
+    if complete == Some(true) {
+        mark_completed();
+    }
+    complete
 }
 
 fn read_stored_from(st: &opencode_storage::Storage) -> Option<bool> {
@@ -117,6 +155,7 @@ fn read_stored_from(st: &opencode_storage::Storage) -> Option<bool> {
 }
 
 fn persist_complete() {
+    mark_completed();
     crate::storage::set_json(SETTINGS_NS, COMPLETE_KEY, &serde_json::Value::Bool(true));
 }
 
@@ -188,10 +227,12 @@ pub(crate) fn eligible_for_splash(s: &App) -> bool {
 
 /// Whether first-launch onboarding is still pending and not suppressed by a deferred Desktop seed.
 pub(crate) fn is_pending() -> bool {
-    if crate::storage::seed_deferred() || stored_complete() == Some(true) {
+    if ONBOARDING_STATE.load(Ordering::Acquire) != STATE_PENDING
+        || crate::storage::seed_deferred()
+    {
         return false;
     }
-    matches!(current_state(), State::Pending { .. })
+    !(crate::storage::is_ready() && stored_complete() == Some(true))
 }
 
 fn non_empty_server_list(v: &serde_json::Value) -> bool {

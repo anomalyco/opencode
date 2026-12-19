@@ -328,28 +328,29 @@ impl Recall {
     /// Row `key` and where its top stood below the viewport's top (negative when above it):
     /// the first row showing on `session`'s last drawn frame.
     pub fn place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session)
-            .map(|(key, row_y, view_y)| (key, row_y - view_y))
+        self.with_drawn_place(session, |k, y, top| (k.to_owned(), y - top))
     }
 
     /// The same reading place in window coordinates. When the viewport itself moves, a new
     /// viewport can put the row back at that y, not merely the same distance below its new top.
     pub fn screen_place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session)
-            .map(|(key, row_y, _)| (key, row_y))
+        self.with_drawn_place(session, |k, y, _| (k.to_owned(), y))
     }
 
-    fn drawn_place(&self, session: &str) -> Option<(String, f32, f32)> {
-        let marks = self.marks.borrow().get(session)?.clone();
-        let [_, top, _, h] = marks.view.get();
-        if h <= 0.0 {
-            return None;
-        }
-        let rows = marks.rows.borrow();
-        marks.visible.borrow().as_slice().iter().find_map(|key| {
-            let [_, y, _, h] = rows.get(key)?.drawn.get();
-            (h > 0.0 && y + h > top + 0.5).then(|| (key.clone(), y, top))
-        })
+    /// Borrows the first visible row `key` on `session`'s last drawn frame without cloning.
+    pub fn with_place_key<R>(&self, session: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
+        self.with_drawn_place(session, |k, _, _| f(k))
+    }
+
+    fn with_drawn_place<R>(&self, session: &str, f: impl FnOnce(&str, f32, f32) -> R) -> Option<R> {
+        let all = self.marks.borrow();
+        let m = all.get(session).filter(|m| m.view.get()[3] > 0.0)?;
+        let (top, rows, visible) = (m.view.get()[1], m.rows.borrow(), m.visible.borrow());
+        let (key, y) = visible.as_slice().iter().find_map(|k| {
+            let [_, y, _, h] = rows.get(k)?.drawn.get();
+            (h > 0.0 && y + h > top + 0.5).then_some((k.as_str(), y))
+        })?;
+        Some(f(key, y, top))
     }
 
     pub fn forget(&self, session: &str) {

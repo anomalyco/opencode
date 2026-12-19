@@ -630,7 +630,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let second_ticked = {
         let tf = ensure_tick_frame(s);
         let (mut pre, pseq, bseq) = (tf.preamble.get(), Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq));
-        let ticked = run_preamble(&mut pre, s, now, &pseq, &bseq);
+        let ticked = run_preamble(&mut pre, s, now, tx, &pseq, &bseq);
         s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
         ticked
     };

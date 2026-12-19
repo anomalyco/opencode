@@ -16,9 +16,9 @@ use super::cadence::{
     WakeEffect,
 };
 use super::host::{TickCadenceHost, WakerTarget};
+use super::skip_flags::SKIP_BG_SERVERS_QUIESCENT;
 #[cfg(not(target_arch = "wasm32"))]
 use super::skip_flags::SKIP_BROWSER_IDLE;
-use super::skip_flags::{SKIP_BG_SERVERS_QUIESCENT, SKIP_LINE_REVEAL_QUIET, SKIP_TIMELINE_QUIET};
 use super::timeline::TimelineQuiet;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -121,6 +121,7 @@ pub fn run_preamble(
     cache: &mut PreambleCache,
     host: &mut dyn TickCadenceHost,
     now: f64,
+    tx: &Tx,
     parked_wake_seq: &Arc<AtomicU64>,
     host_inbox_mail_seq: &Arc<AtomicU64>,
 ) -> bool {
@@ -137,6 +138,7 @@ pub fn run_preamble(
     let _ = host_inbox_mail_seq;
     host.sync_preamble(
         now,
+        tx,
         &mut cache.scale,
         &mut cache.history,
         &mut cache.last_clock_sec,
@@ -300,20 +302,8 @@ pub fn try_certify(
     }
     let skip_mask = decision.skip_mask;
     if decision.mode == PollMode::Quiet && !matches!(timeline_quiet, TimelineQuiet::Quiet { .. }) {
-        // Never synthesize `SKIP_TIMELINE_QUIET` while `TimelineQuiet::Active`: require both
-        // original bits in `decision.skip_mask` plus a strictly-future armed `line_reveal` wake
-        // (rejecting settled `None`, non-finite, or `due <= now` states).
-        let has_armed_line_reveal = matches!(timeline_quiet, TimelineQuiet::Active { .. })
-            && (decision.skip_mask & SKIP_LINE_REVEAL_QUIET) != 0
-            && (decision.skip_mask & SKIP_TIMELINE_QUIET) != 0
-            && host
-                .capture_line_reveal_stamp(tx)
-                .1
-                .is_some_and(|due| due.is_finite() && due > now);
-        if !has_armed_line_reveal {
-            step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
-            return;
-        }
+        step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
+        return;
     }
     let window_end = last_full_at + QUIET_FULL_INTERVAL_SECS;
     let initial_due = window_end - 1e-4;

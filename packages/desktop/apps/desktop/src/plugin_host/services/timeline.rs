@@ -344,8 +344,8 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
         (1u8, prompt).hash(&mut h);
         return h.finish();
     }
-    if let Some((row_key, _)) = app.timeline_fx.ends.recall.place(sid) {
-        (2u8, &row_key).hash(&mut h);
+    app.timeline_fx.ends.recall.with_place_key(sid, |row_key| {
+        (2u8, row_key).hash(&mut h);
         // Non-user row keys resolve via projected transcript rows in `active_message`; capture
         // this session's structural summary version (invariant across open-step text/reasoning
         // streaming deltas and other sessions' edits), revert, and queued steers for pending-footer.
@@ -360,7 +360,7 @@ pub fn active_anchor_stamp(app: &App) -> u64 {
                 (rune::Tracked::id(&app.inboxes), rune::Tracked::version(&app.inboxes)).hash(&mut h);
             }
         }
-    }
+    });
     h.finish()
 }
 
@@ -665,6 +665,15 @@ pub(crate) fn render_anchor_state(app: &App) -> (u64, bool) {
     }
     let anchor = active_anchor_stamp(app);
     (anchor, slot.last_render_anchor.get() == anchor)
+}
+
+/// Like [`render_anchor_state`], reusing a caller-computed [`active_anchor_stamp`].
+pub(crate) fn render_anchor_state_with(app: &App, active_anchor: u64) -> (u64, bool) {
+    let Some(slot) = app.kernel.slots.try_untracked(&TIMELINE_NAV) else { return (0, true); };
+    if !has_render_reader(app) {
+        return (0, true);
+    }
+    (active_anchor, slot.last_render_anchor.get() == active_anchor)
 }
 
 /// Advances opening/paging/placing seeks, expires pulse highlights, and wakes render-only
