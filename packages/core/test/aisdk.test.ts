@@ -1,4 +1,12 @@
-import { APICallError } from "@ai-sdk/provider"
+import {
+  APICallError,
+  InvalidArgumentError,
+  InvalidPromptError,
+  LoadAPIKeyError,
+  LoadSettingError,
+  NoSuchModelError,
+  UnsupportedFunctionalityError,
+} from "@ai-sdk/provider"
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
@@ -1081,5 +1089,125 @@ it.effect("classifies a failed response an SDK reports without our fetch like on
     )
     expect(error.reason).toMatchObject({ _tag: "RateLimit", retryAfterMs: 7000 })
     expect(error.reason.http?.status).toBe(429)
+  }),
+)
+
+const deterministicFailures = [
+  {
+    name: "unsupported functionality (doStream)",
+    cause: new UnsupportedFunctionalityError({ functionality: "file part media type application/pdf" }),
+    streamed: false,
+    expected: {
+      _tag: "Unsupported",
+      operation: "file part media type application/pdf",
+      provider: ProviderID.make("test-provider"),
+      message: "'file part media type application/pdf' functionality not supported.",
+    },
+  },
+  {
+    name: "unsupported functionality (stream error)",
+    cause: new UnsupportedFunctionalityError({ functionality: "file part media type application/pdf" }),
+    streamed: true,
+    expected: {
+      _tag: "Unsupported",
+      operation: "file part media type application/pdf",
+      provider: ProviderID.make("test-provider"),
+      message: "'file part media type application/pdf' functionality not supported.",
+    },
+  },
+  {
+    name: "invalid argument",
+    cause: new InvalidArgumentError({ argument: "temperature", message: "Temperature out of range" }),
+    streamed: false,
+    expected: {
+      _tag: "InvalidRequest",
+      parameter: "temperature",
+      message: "Temperature out of range",
+    },
+  },
+  {
+    name: "invalid prompt",
+    cause: new InvalidPromptError({ prompt: [], message: "Messages must not be empty" }),
+    streamed: false,
+    expected: {
+      _tag: "InvalidRequest",
+      message: "Invalid prompt: Messages must not be empty",
+    },
+  },
+  {
+    name: "unknown model",
+    cause: new NoSuchModelError({ modelId: "unknown-model", modelType: "languageModel" }),
+    streamed: false,
+    expected: {
+      _tag: "InvalidRequest",
+      message: "No such languageModel: unknown-model",
+    },
+  },
+  {
+    name: "missing API key",
+    cause: new LoadAPIKeyError({ message: "API key is missing." }),
+    streamed: false,
+    expected: {
+      _tag: "Authentication",
+      message: "API key is missing.",
+    },
+  },
+  {
+    name: "missing provider setting",
+    cause: new LoadSettingError({ message: "Base URL is missing." }),
+    streamed: false,
+    expected: {
+      _tag: "ProviderConfiguration",
+      provider: ProviderID.make("test-provider"),
+      message: "Base URL is missing.",
+    },
+  },
+] as const
+
+deterministicFailures.forEach((entry) =>
+  it.effect(`maps AI SDK ${entry.name} errors to non-retryable AI errors`, () =>
+    Effect.gen(function* () {
+      const error = yield* streamFailure(entry.cause, entry.streamed)
+      expect(error.reason).toMatchObject(entry.expected)
+      expect(error.reason.cause).toBe(entry.cause)
+      expect(error.isRetryable).toBeFalse()
+    }),
+  ),
+)
+
+it.effect("does not retry when an OpenAI-compatible AI SDK rejects an unsupported media part", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = createOpenAICompatible({
+        ...event.options,
+        name: String(event.options.name),
+        baseURL: String(event.options.baseURL),
+      })
+    })
+    const resolved = yield* aisdk.model(
+      model("@ai-sdk/openai-compatible", { apiKey: "test", baseURL: "https://example.test/v1" }),
+    )
+    const error = yield* ai
+      .generate(
+        ai.request({
+          model: resolved,
+          messages: [
+            Message.user({
+              type: "media",
+              media: Media.url("https://example.test/doc.pdf", { mediaType: "application/pdf" }),
+              filename: "doc.pdf",
+            }),
+          ],
+        }),
+      )
+      .pipe(Effect.provide(client), Effect.flip)
+
+    expect(error.reason).toMatchObject({
+      _tag: "Unsupported",
+      operation: "PDF file parts with URLs",
+      provider: ProviderID.make("test-provider"),
+    })
+    expect(error.isRetryable).toBeFalse()
   }),
 )
