@@ -1125,8 +1125,7 @@ export const create = (options: {
 /** A value as JSON, or undefined when JSON cannot hold it. */
 export function jsonValue(value: unknown): Schema.Json | undefined {
   try {
-    const text = JSON.stringify(value)
-    return text === undefined ? undefined : JSON.parse(text)
+    return Tool.jsonValue(value)
   } catch {
     return undefined
   }
@@ -1492,7 +1491,7 @@ function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> |
 function rowMetadata(metadata: Metadata | undefined) {
   const { files: _, ...rest } = metadata ?? {}
   if (Object.keys(rest).length === 0) return
-  // An object stays one through the JSON round trip, so the cast is a boundary fact.
+  // The copied metadata is a record of JSON values.
   return jsonValue(rest) as Record<string, typeof Schema.Json.Type> | undefined
 }
 

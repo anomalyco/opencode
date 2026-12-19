@@ -2,6 +2,8 @@ import { Effect, Schema } from "effect"
 import type { Namespace } from "./namespace.js"
 import type { Tools } from "./tools.js"
 
+export { jsonValue } from "./tool-json.js"
+
 /**
  * JSON Schema subset for model-visible signatures. CodeMode does not validate values against
  * these schemas.
