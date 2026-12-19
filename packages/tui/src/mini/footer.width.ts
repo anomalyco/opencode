@@ -20,7 +20,7 @@ export type FooterStatuslineGroup = {
     | "cost"
     | "provider"
     | "menu"
-  parts: Array<{ text: string; tone: "text" | "muted" | "agent" | "status" }>
+  parts: Array<{ text: string; tone: "text" | "muted" | "agent" | "status"; action?: "variant" }>
 }
 
 export function footerStatuslinePolicy(input: {
@@ -54,7 +54,11 @@ export function footerStatuslinePolicy(input: {
     const ellipsis = input.mono ? "..." : "\u2026"
     const text =
       stringWidth(name) > cells + stringWidth(ellipsis) ? Locale.takeWidth(name, cells).trimEnd() + ellipsis : name
-    return group("model", text + (input.model!.variant ? ` [${input.model!.variant}]` : ""), "text")
+    const variant = input.model!.variant
+    const parts: FooterStatuslineGroup["parts"] = [{ text, tone: "text" }]
+    // The variant stays a separate part so the footer can hit-test a click on it.
+    if (variant) parts.push({ text: ` [${variant}]`, tone: "text", action: "variant" })
+    return { id: "model", parts } satisfies FooterStatuslineGroup
   }
   const selected = new Map<FooterStatuslineGroup["id"], FooterStatuslineGroup>()
   if (input.spinner) selected.set("spinner", group("spinner", input.spinner, "text"))
