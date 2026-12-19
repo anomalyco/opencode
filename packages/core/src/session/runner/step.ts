@@ -5,6 +5,7 @@ import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
+import { Config } from "../../config.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -93,6 +94,10 @@ export const make = Effect.gen(function* () {
       "gen_ai.agent.name": input.agent,
       ...(input.retryAttempt === undefined ? {} : { "opencode.retry.attempt": input.retryAttempt }),
     })
+    const config = yield* Effect.serviceOption(Config.Service)
+    const deltaBatchInterval = Option.isNone(config)
+      ? undefined
+      : Config.latest(yield* config.value.entries(), "experimental")?.stream_delta_interval_ms
     const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
     const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
@@ -103,6 +108,7 @@ export const make = Effect.gen(function* () {
       metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
+      deltaBatchInterval,
     })
     let endsTurn = false
     const toolRuns: Array<{
