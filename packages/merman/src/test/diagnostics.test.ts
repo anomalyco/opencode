@@ -34,6 +34,39 @@ describe("parser diagnostics", () => {
     }
   })
 
+  test("rejects cyclic subgraph nesting instead of overflowing the stack", () => {
+    expect(() =>
+      parseMermaidFlowchartDiagram(`flowchart TD
+  subgraph A
+  subgraph A
+  N[First]
+  end
+  end`),
+    ).toThrow("Cyclic subgraph nesting")
+    expect(() =>
+      parseMermaidFlowchartDiagram(`flowchart TD
+  subgraph A
+  subgraph B
+  end
+  subgraph A
+  end
+  end
+  subgraph B
+  subgraph A
+  end
+  end`),
+    ).toThrow("Cyclic subgraph nesting")
+    expect(
+      parseMermaidFlowchartDiagram(`flowchart TD
+  subgraph A
+  N[First]
+  end
+  subgraph A
+  M[Second]
+  end`).subgraphs.map((subgraph) => subgraph.id),
+    ).toEqual(["A", "A"])
+  })
+
   test("does not treat arrows inside flowchart node labels as edges", () => {
     const diagram = parseMermaidFlowchartDiagram(`flowchart LR
   A["send --> receive"] --> B`)
