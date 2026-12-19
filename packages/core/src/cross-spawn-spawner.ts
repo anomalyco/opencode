@@ -228,6 +228,12 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => {
       let sink: Sink.Sink<void, unknown, never, PlatformError.PlatformError> = Sink.drain
       if (Predicate.isNotNull(proc.stdin)) {
+        // A child may exit without reading stdin (git add on a held index.lock), emitting EPIPE after the sink
+        // stopped listening. Leave active error listeners to report PlatformError; without one, only EPIPE is
+        // covered by the child's exit code.
+        proc.stdin.on("error", (err: NodeJS.ErrnoException) => {
+          if (err.code !== "EPIPE" && proc.stdin?.listenerCount("error") === 1) throw err
+        })
         sink = NodeSink.fromWritable({
           evaluate: () => proc.stdin!,
           onError: (err) => toPlatformError("fromWritable(stdin)", toError(err), command),
