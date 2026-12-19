@@ -162,7 +162,7 @@ pub(super) async fn process_chunk(
                         break;
                     }
                 };
-                match accumulator.step_borrowed(line, |frame| sink.push_frame(frame)) {
+                match accumulator.step_borrowed(line, None, |frame| sink.push_frame(frame)) {
                     Ok(Some(false)) => break,
                     Ok(_) => {}
                     Err(err) => {

@@ -570,6 +570,7 @@ impl App {
                 if !self.pages.has_pool()
                     && let Source::Live { requests: Some(r), .. } = &*self.source
                 {
+                    crate::windows::peer::watch_session(self, id);
                     r.send(Request::Session(id.to_owned())).ok();
                 }
                 self.fetch_missing_lineage(id);

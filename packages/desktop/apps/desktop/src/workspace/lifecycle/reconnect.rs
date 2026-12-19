@@ -720,6 +720,7 @@ fn refresh(s: &mut App, server: &str, id: String) {
     if s.pages.has_pool() {
         s.reload_session(&id);
     } else if let Source::Live { requests: Some(r), .. } = &*s.source {
+        crate::windows::peer::watch_session(s, &id);
         r.send(Request::Session(id)).ok();
     }
 }

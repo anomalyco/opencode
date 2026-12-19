@@ -28,6 +28,8 @@ pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tool_progress::PluginWantsStamp;
 pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tool_progress::rc_heard_bytes;
