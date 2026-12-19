@@ -407,6 +407,26 @@ describe("Google Interactions", () => {
       }),
     )
 
+    it.effect("merges consecutive user messages into one step separated by a blank line", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model,
+          messages: [Message.user("1+1"), Message.user("1+1")],
+        })
+        expect(body.input).toEqual([ui("1+1\n\n1+1")])
+      }),
+    )
+
+    it.effect("keeps consecutive user messages separated across a failed turn with no output", () =>
+      Effect.gen(function* () {
+        const body = yield* compile({
+          model,
+          messages: [Message.user("1+1"), Message.assistant([]), Message.user("1+1")],
+        })
+        expect(body.input).toEqual([ui("1+1\n\n1+1")])
+      }),
+    )
+
     it.effect("merges the text and tool updates of one boundary into one step", () =>
       Effect.gen(function* () {
         const body = yield* compile({

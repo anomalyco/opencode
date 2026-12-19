@@ -1,4 +1,4 @@
-//! Unit/protocol tests porting all 28 scenarios from
+//! Unit/protocol tests porting all 30 scenarios from
 //! `packages/ai/test/provider/google-interactions.test.ts` (one focused test per scenario),
 //! plus unknown `native` pass-through.
 
@@ -656,6 +656,34 @@ fn defers_update_between_tool_call_and_result_until_after_result() {
     assert_eq!(body["input"][3], mo("…"));
     assert_eq!(body["input"][4]["type"], "system_input");
     assert_eq!(body["input"][5], ui("Continue."));
+}
+
+#[test]
+fn merges_consecutive_user_messages_into_one_step_separated_by_blank_line() {
+    let body = offline_client()
+        .compile_request(&Request::messages(
+            interactions_model(),
+            [Message::user("1+1"), Message::user("1+1")],
+        ))
+        .unwrap()
+        .body;
+    assert_eq!(body["input"], json!([ui("1+1\n\n1+1")]));
+}
+
+#[test]
+fn keeps_consecutive_user_messages_separated_across_failed_turn_with_no_output() {
+    let body = offline_client()
+        .compile_request(&Request::messages(
+            interactions_model(),
+            [
+                Message::user("1+1"),
+                Message::assistant(AssistantMessage::new(vec![])),
+                Message::user("1+1"),
+            ],
+        ))
+        .unwrap()
+        .body;
+    assert_eq!(body["input"], json!([ui("1+1\n\n1+1")]));
 }
 
 #[test]
