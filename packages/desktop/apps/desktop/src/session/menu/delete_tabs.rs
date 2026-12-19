@@ -266,7 +266,7 @@ impl App {
                 if t.uid_eq(active_uid) {
                     seen_shown = true;
                 }
-                if !self.tab_visible(t) || is_removed_tab(t) {
+                if !self.tab_visible(t) || is_removed_tab(t) || crate::tabs::strip_motion::closing(self, t) {
                     continue;
                 }
                 if !seen_shown {
@@ -330,7 +330,7 @@ impl App {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
-                    self.go_home(tx);
+                    self.open_home(tx);
                     tx.blur();
                 }
             }
@@ -467,7 +467,7 @@ impl App {
                 Some(next) => self.select_tab(&next, tx),
                 None => {
                     self.close_picker(false);
-                    self.go_home(tx);
+                    self.open_home(tx);
                     tx.blur();
                 }
             }
@@ -541,7 +541,11 @@ impl App {
             }
         }
         if delete_current && !had_shown_tab {
-            self.go_home(tx);
+            if self.tabs.iter().any(|t| self.tab_visible(t) && !crate::tabs::strip_motion::closing(self, t)) {
+                self.go_home(tx);
+            } else {
+                self.open_home(tx);
+            }
             if let Some(id) = open_route_id {
                 detached.push(DeletedTab::Page { server: server.clone(), id });
             }

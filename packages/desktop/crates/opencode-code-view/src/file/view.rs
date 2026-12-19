@@ -123,7 +123,8 @@ impl<S: 'static> CodeViewer<S> {
         let (notes_version, quiet, pose_quiet) = self.notes.as_deref().map_or((0, false, true), |n| {
             (n.version(s, &path), n.plus_quiet_on(s, &path), n.pose_quiet(s, &path))
         });
-        let inner = Rc::new(Inner { look, pal: *p, v: self, sticky_x, path, a11y_active, notes_version, quiet, pose_quiet });
+        let cursor_in_view = st.sync_cursor_in_view();
+        let inner = Rc::new(Inner { look, pal: *p, v: self, sticky_x, path, a11y_active, cursor_in_view, notes_version, quiet, pose_quiet });
         let rows_get = inner.v.get.clone();
         let rows_mut = inner.v.get_mut.clone();
         let mut list = col()
@@ -147,6 +148,17 @@ impl<S: 'static> CodeViewer<S> {
         if a11y_active {
             list = list.caret_browsing(true).tab_index(-1).no_focus_ring();
         }
+        if count > 0 && !cursor_in_view {
+            let fg = inner.v.get_mut.clone();
+            list = list.focusable(true).tab_index(0).landmark_entry().no_focus_ring().on_focus_change(move |s: &mut S, focused, tx| {
+                if !focused { tx.live_only(); return; }
+                let d = fg(s);
+                let Some(to) = d.first_visible_line() else { return };
+                d.cursor = to;
+                d.rev = d.rev.wrapping_add(1);
+                tx.focus(format!("cl{to}"), tx.focus_visible());
+            });
+        }
         if !wrap {
             // `w_full()` fills the viewport when wider than `content_w`; `min_w(content_w)`
             // expands horizontally when narrower—no raw viewport width `layout_with` needed.
@@ -157,16 +169,17 @@ impl<S: 'static> CodeViewer<S> {
             list = crate::notes::observe(list, root_key.clone(), notes, move |s, _| Some(get(s).path()));
         }
         let bands = count.div_ceil(crate::prepared::BAND_LINES as usize);
-        let build_inner = inner.clone();
+        let (build_inner, vis_get, vis_mut) = (inner.clone(), inner.v.get.clone(), inner.v.get_mut.clone());
         let list = list
-            .virtual_rows_key_with(
-                bands,
-                LINE_H * crate::prepared::BAND_LINES as f32,
-                move |s: &S, b, emit| key_get(s).emit_band_key(b, emit),
-                move |s: &S, b| build_inner.band(s, b),
-            )
+            .virtual_rows_key_with(bands, LINE_H * crate::prepared::BAND_LINES as f32, move |s: &S, b, emit| key_get(s).emit_band_key(b, emit), move |s: &S, b| build_inner.band(s, b))
             .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version((st.keys_rev, sticky_x, a11y_active, st.web_syntax_version()));
+            .virtual_rows_version((st.keys_rev, sticky_x, a11y_active, st.web_syntax_version()))
+            .on_visible_rows(move |s: &mut S, range| {
+                if !vis_get(s).on_visible_bands(range) { return false; }
+                let d = vis_mut(s);
+                d.rev = d.rev.wrapping_add(1);
+                true
+            });
 
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
         let view_get = inner.v.get.clone();
@@ -483,6 +496,7 @@ struct Inner<S> {
     sticky_x: bool,
     path: Rc<str>,
     a11y_active: bool,
+    cursor_in_view: bool,
     notes_version: u64,
     quiet: bool,
     pose_quiet: bool,
@@ -498,15 +512,8 @@ impl<S: 'static> Inner<S> {
         let get_mut = self.v.get_mut.clone();
         let notes = self.v.notes.clone();
         let path = self.path.clone();
-        // File viewer takes focus on click for keyboard scroll/commenting and draws no ring,
-        // without being a Tab stop (`packages/session-ui/src/components/file.tsx:904`, `opencode#65785`).
-        let _ = cursor;
-        let mut stopped = el
-            .focusable(true)
-            .tab_index(-1)
-            .focus_fill(self.look.hover)
-            .no_focus_ring()
-            .role("listitem");
+        let mut stopped = el.focusable(true).tab_index(if cursor { 0 } else { -1 }).focus_fill(self.look.hover).no_focus_ring().role("listitem");
+        if cursor { stopped = stopped.landmark_entry(); }
         if self.a11y_active {
             stopped = stopped.label(opencode_i18n::t!(
                 "rune.a11y.diff.line",
@@ -610,7 +617,8 @@ impl<S: 'static> Inner<S> {
         let lid = st.line_id(n);
         let hl_hash = st.highlight_hash(n);
         let row_memo_key = StackKey::row(lid);
-        let cursor = st.cursor == n;
+        let cursor = st.clamped_cursor() == n;
+        let tab_stop = cursor && self.cursor_in_view;
         let hovered = st.hovered_line() == Some(n);
         memo(
             row_memo_key.as_str(),
@@ -622,14 +630,14 @@ impl<S: 'static> Inner<S> {
                 hl_hash,
                 matches,
                 notes_version,
-                (st.wrap(), self.sticky_x, self.a11y_active, selected, quiet, cursor, hovered, omit_gutter_text),
+                (st.wrap(), self.sticky_x, self.a11y_active, selected, quiet, cursor, tab_stop, hovered, omit_gutter_text),
             ),
             || {
                 let line_key = line_key_rc(n);
                 let items = self.v.notes.as_ref().map_or_else(Vec::new, |notes| notes.annotations(s, &self.pal, &self.path, Side::New, n));
                 let show_plus = hovered || cursor || commented || !items.is_empty();
                 let line = self.line_row(st, n, hl_hash, matches, selected, quiet, show_plus, omit_gutter_text);
-                let line = self.line_stop(st, n, cursor, line).key(line_key);
+                let line = self.line_stop(st, n, tab_stop, line).key(line_key);
                 let wrap_row = col().w_full().child(line);
                 let needs_height = !omit_gutter_text
                     && (st.wrap()

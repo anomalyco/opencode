@@ -19,8 +19,14 @@ use dates::date_sectioner;
 use family::{family_requests, resolve_ancestors};
 use sections::finish;
 
+/// Group by Project's group of sessions in no project.
+pub(crate) const NO_PROJECT: &str = "project:none";
+
+/// The Hidden section's id. It starts folded, so in `ViewInput::collapsed` it means opened.
+pub(crate) const HIDDEN: &str = "hidden";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Zone { Pinned, Archived, Active }
+enum Zone { Pinned, Hidden, Active }
 
 #[derive(Clone)]
 struct SessionEntry {
@@ -181,21 +187,24 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let is_active = active(idx, s);
         let is_sel = selected_key == Some(s.key.as_ref());
         let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
-        if is_listed && !orphan_subagent && (is_active || settings.archived) {
+        // Hidden for any while (an hour to forever, or until reply): listed only in Hidden, at the
+        // bottom. Server-archived sessions aren't read into the list, so they stay out.
+        let in_hidden = !is_active && !orphan_subagent && eff_hidden(idx, s) && !eff_archived(idx, s);
+        if is_listed && !orphan_subagent && (is_active || in_hidden) {
             base_count += 1;
         }
         if !is_listed || (orphan_subagent && !is_sel && !needs_you(idx)) {
             zones.push(None);
             continue;
         }
-        if !is_sel && !is_active && !settings.archived {
+        if !is_sel && !is_active && !in_hidden {
             zones.push(None);
             continue;
         }
-        let z = if pin_set.contains(&*s.key) && (is_active || is_sel) {
+        let z = if in_hidden {
+            Zone::Hidden
+        } else if pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
-        } else if !is_active && settings.archived && !orphan_subagent {
-            Zone::Archived
         } else {
             Zone::Active
         };
@@ -214,7 +223,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             let Some(pid) = s.parent_id.as_deref() else { continue };
             let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &s.server, pid)) else { continue };
             let Some(pz) = zones[pidx] else { continue };
-            if (pz == Zone::Archived) == (oz == Zone::Archived) {
+            if (pz == Zone::Hidden) == (oz == Zone::Hidden) {
                 parent_idx[idx] = Some(pidx);
                 children.entry(pidx).or_default().push(idx);
             }
@@ -243,7 +252,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     };
 
     let mut placed: Vec<usize> = Vec::new();
-    let mut archived_list: Vec<usize> = Vec::new();
+    let mut hidden_list: Vec<usize> = Vec::new();
     for idx in 0..n {
         if parent_idx[idx].is_some() {
             continue;
@@ -262,29 +271,29 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
         match zones[idx] {
             Some(Zone::Active) => placed.push(idx),
-            Some(Zone::Archived) => archived_list.push(idx),
+            Some(Zone::Hidden) => hidden_list.push(idx),
             _ => {}
         }
     }
 
-    let pinned_roots: Vec<usize> = input
-        .pins
-        .iter()
-        .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
-        .collect();
+    let mut pinned_roots: Vec<usize> = Vec::new();
+    let mut hidden_pins = Vec::new();
+    for k in &input.pins {
+        if let Some(&idx) = by_key.get(k.as_str()) {
+            match zones[idx] {
+                Some(Zone::Pinned) => pinned_roots.push(idx),
+                Some(Zone::Hidden) => {
+                    let s = &input.sessions[idx];
+                    hidden_pins.push((s.server.clone(), s.id.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
     let pinned_entries = flatten.flatten_roots(pinned_roots);
-    let archived_entries = build_entries(archived_list, &cmp_recent);
+    let hidden_entries = build_entries(hidden_list, &cmp_recent);
 
-    let mut drafts_sorted: Vec<&NavDraft> = input.drafts.iter().collect();
-    drafts_sorted.sort_unstable_by_key(|&d| (std::cmp::Reverse(d.updated), std::ptr::from_ref(d).addr()));
-    let draft_rows: Vec<DraftRow> = drafts_sorted
-        .into_iter()
-        .map(|d| DraftRow {
-            uid: d.uid.to_string(),
-            vkey: format!("nav-vdraft-{}", d.id),
-            draft: d.clone(),
-        })
-        .collect();
+    let draft_rows = build_draft_rows(&input.drafts);
 
     let mut body_sessions: Vec<usize> = Vec::with_capacity(placed.len());
     let mut shelf_list: Vec<usize> = Vec::new();
@@ -393,12 +402,26 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 .map(|(key, bucket)| {
                     let id = match key {
                         Some((server, pid)) => format!("project:{server}\0{pid}"),
-                        None => "project:none".to_owned(),
+                        None => NO_PROJECT.to_owned(),
                     };
                     (id, bucket)
                 })
                 .collect();
-            ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
+            // Where they were dragged to (`group_drag`), then by name, no project last: a group
+            // keeps its place as its sessions update. Manual's groups share the order, and its
+            // no-project group is `GROUP` alone.
+            let dragged: FxHashMap<&str, usize> = input.group_order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+            let at = |id: &str| {
+                let id = if id == NO_PROJECT { crate::tabs::sections::model::GROUP } else { id };
+                dragged.get(id).copied().unwrap_or(usize::MAX)
+            };
+            ordered.sort_unstable_by(|a, b| {
+                at(&a.0)
+                    .cmp(&at(&b.0))
+                    .then_with(|| a.1.rank.cmp(&b.1.rank))
+                    .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
@@ -439,7 +462,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         }
     }
 
-    specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
+    specs.push(Spec::sessions(HIDDEN, SectionKind::Hidden, Some(SectionHeading::Hidden), hidden_entries));
     specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
 
     let make_session_row = |entry: SessionEntry| -> Row {
@@ -451,7 +474,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             depth: entry.depth,
             subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
-            archived: zones[idx] == Some(Zone::Archived),
+            archived: zones[idx] == Some(Zone::Hidden),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more: entry.more,
             epoch: 0,
@@ -493,7 +516,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
         (inline, shelf)
     };
-    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx }
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx, hidden_pins: Rc::from(hidden_pins) }
 }
 
 /// Carries each session row's `epoch` over from `prev` and bumps it on the rows that jumped
@@ -611,6 +634,93 @@ pub(super) fn try_patch_selection(
         lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
         lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
         shelf_idx: prev_list.shelf_idx,
+        hidden_pins: Rc::clone(&prev_list.hidden_pins),
+    })
+}
+
+fn build_draft_rows(drafts: &[NavDraft]) -> Vec<DraftRow> {
+    let mut drafts_sorted: Vec<&NavDraft> = drafts.iter().collect();
+    drafts_sorted.sort_unstable_by_key(|&d| (std::cmp::Reverse(d.updated), std::ptr::from_ref(d).addr()));
+    drafts_sorted
+        .into_iter()
+        .map(|d| DraftRow {
+            uid: d.uid.to_string(),
+            vkey: format!("nav-vdraft-{}", d.id),
+            draft: d.clone(),
+        })
+        .collect()
+}
+
+/// Fast-path draft update for [`ListView`] when only `ViewInput.drafts` changed. Replaces section 0
+/// (`SectionKind::Drafts`) while sharing `sections[1..]`, and reuses `order`, `lines_inline`, and
+/// `lines_shelf` in O(1) whenever draft row UIDs and virtual keys stay identical (e.g. typing on
+/// line 1 of an active draft). Returns `None` when the `Drafts` section appears, disappears, or
+/// breaks layout invariants so callers fall back cleanly to full [`project`].
+pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -> Option<ListView> {
+    if prev_list.empty || next_drafts.is_empty() {
+        return None;
+    }
+    let prev_sec = prev_list.sections.first()?;
+    if prev_sec.kind != SectionKind::Drafts
+        || prev_sec.id != "drafts"
+        || prev_sec.heading.is_some()
+        || prev_sec.collapsed
+        || prev_sec.rows.is_empty()
+        || !prev_sec.hidden_sessions.is_empty()
+        || !prev_sec.unread.is_empty()
+        || !prev_sec.read.is_empty()
+    {
+        return None;
+    }
+    let next_rows = build_draft_rows(next_drafts);
+    let same_slots = prev_sec.rows.len() == next_rows.len()
+        && prev_sec
+            .rows
+            .iter()
+            .zip(&next_rows)
+            .all(|(old, new)| matches!(old, Row::Draft(d) if d.uid == new.uid && d.vkey == new.vkey));
+    let tail = if same_slots { None } else { Some(prev_list.order.get(prev_sec.rows.len()..)?) };
+    let mut sections = prev_list.sections.clone();
+    sections[0] = Rc::new(Section {
+        id: prev_sec.id.clone(),
+        vhdr_key: prev_sec.vhdr_key.clone(),
+        kind: SectionKind::Drafts,
+        heading: None,
+        collapsible: false,
+        collapsed: false,
+        rows: next_rows.into_iter().map(Row::Draft).collect(),
+        hidden_mark: None,
+        hidden_sessions: Rc::clone(&prev_sec.hidden_sessions),
+        unread: Rc::clone(&prev_sec.unread),
+        read: Rc::clone(&prev_sec.read),
+        running: 0,
+    });
+    let (order, lines_inline, lines_shelf) = if let Some(tail) = tail {
+        let mut next_order = Vec::with_capacity(sections[0].rows.len() + tail.len());
+        next_order.extend(sections[0].rows.iter().map(|r| r.uid().to_owned()));
+        next_order.extend(tail.iter().cloned());
+        let inline = build_lines(&sections, false);
+        let shelf = if prev_list.shelf_idx.is_some() {
+            build_lines(&sections, true)
+        } else {
+            (Rc::clone(&inline.0), inline.1)
+        };
+        (Rc::from(next_order), inline, shelf)
+    } else {
+        (
+            Rc::clone(&prev_list.order),
+            (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
+            (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
+        )
+    };
+    Some(ListView {
+        sections,
+        order,
+        empty: false,
+        lines_inline,
+        lines_shelf,
+        shelf_idx: prev_list.shelf_idx,
+        hidden_pins: Rc::clone(&prev_list.hidden_pins),
     })
 }
 

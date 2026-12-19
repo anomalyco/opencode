@@ -20,6 +20,7 @@ use crate::style::ThoughtStreamMeta;
 /// `(session, message, part, row_key)` so two windows, split panes, or servers rendering the same
 /// part (potentially at different Adaptive Drip reveal lengths) occupy independent `VerifiedCache`
 /// slots and never alternate through `ShorterPrefix`.
+#[inline]
 pub(super) fn source_id<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -27,11 +28,41 @@ pub(super) fn source_id<S: TimelineHost>(
     part: usize,
     row_key: &str,
 ) -> u64 {
+    source_id_in(
+        TypeId::of::<S>(),
+        HostIds {
+            md_addr: Rc::as_ptr(&s.media_store().markdown).addr(),
+            transcript_source: s.transcript_source_id(),
+            frame: s.timeline_frame(),
+        },
+        session,
+        message,
+        part,
+        row_key,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct HostIds {
+    md_addr: usize,
+    transcript_source: u64,
+    frame: Option<&'static str>,
+}
+
+#[inline(never)]
+fn source_id_in(
+    host_type: TypeId,
+    host: HostIds,
+    session: &str,
+    message: &str,
+    part: usize,
+    row_key: &str,
+) -> u64 {
     let mut h = DefaultHasher::new();
-    TypeId::of::<S>().hash(&mut h);
-    Rc::as_ptr(&s.media_store().markdown).addr().hash(&mut h);
-    s.transcript_source_id().hash(&mut h);
-    s.timeline_frame().hash(&mut h);
+    host_type.hash(&mut h);
+    host.md_addr.hash(&mut h);
+    host.transcript_source.hash(&mut h);
+    host.frame.hash(&mut h);
     session.hash(&mut h);
     message.hash(&mut h);
     part.hash(&mut h);
@@ -49,6 +80,7 @@ pub(super) fn source_id<S: TimelineHost>(
 ///   Adaptive Drip prefixes (`displayed_len < full_len`) share `proof.epoch`; any rewind within
 ///   the same epoch hits `rune-kit`'s `StreamResolution::ShorterPrefix` fallback, and any
 ///   transcript replacement advances `proof.epoch` (`EpochMismatch`) or drops `proof` (`None`).
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn for_text_part<S: TimelineHost>(
     s: &S,
@@ -61,6 +93,19 @@ pub(super) fn for_text_part<S: TimelineHost>(
     streaming: bool,
     proof: Option<TextAppendProof>,
 ) -> Option<StreamSourceKey> {
+    for_text_part_in(displayed_len, full_len, streaming, proof, &|| {
+        source_id(s, session, message, part, row_key)
+    })
+}
+
+#[inline(never)]
+fn for_text_part_in(
+    displayed_len: usize,
+    full_len: usize,
+    streaming: bool,
+    proof: Option<TextAppendProof>,
+    read_source_id: &dyn Fn() -> u64,
+) -> Option<StreamSourceKey> {
     if !streaming {
         return None;
     }
@@ -68,12 +113,13 @@ pub(super) fn for_text_part<S: TimelineHost>(
     if displayed_len > full_len || proof.prev_len > full_len {
         return None;
     }
-    let id = source_id(s, session, message, part, row_key);
+    let id = read_source_id();
     Some(StreamSourceKey::new(id, proof.epoch.get(), displayed_len))
 }
 
 /// Computes incremental `TextScan` and `(StreamSourceKey, MarkdownHints)` for one `Part::Reasoning`
 /// slot so expanded live thinking parses appended chunks in `O(delta)`.
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
     s: &S,
@@ -87,13 +133,37 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
     fade: f32,
     paced_allowed: bool,
 ) -> (TextScan, ThoughtStreamMeta) {
+    reasoning_scan_and_meta_in(
+        ReasoningScan { t, mi, pi, body, streaming, fade, paced_allowed },
+        &|| s.line_hold().presentation(&t.session, msg_id, pi, fade),
+        &|| source_id(s, &t.session, msg_id, pi, row_key),
+    )
+}
+
+struct ReasoningScan<'a> {
+    t: &'a Transcript,
+    mi: usize,
+    pi: usize,
+    body: &'a str,
+    streaming: bool,
+    fade: f32,
+    paced_allowed: bool,
+}
+
+#[inline(never)]
+fn reasoning_scan_and_meta_in(
+    req: ReasoningScan<'_>,
+    presentation: &dyn Fn() -> (Option<usize>, f32),
+    read_source_id: &dyn Fn() -> u64,
+) -> (TextScan, ThoughtStreamMeta) {
+    let ReasoningScan { t, mi, pi, body, streaming, fade, paced_allowed } = req;
     let part_gen = match t.messages.get(mi) {
         Some(Message::Assistant(a)) => a.part_gen(pi),
         Some(Message::Note { step, .. }) => step.part_gen(pi),
         _ => None,
     };
     let (raw_paced, raw_reveal) = if streaming && paced_allowed {
-        s.line_hold().presentation(&t.session, msg_id, pi, fade)
+        presentation()
     } else {
         (None, 0.0)
     };
@@ -108,17 +178,7 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
     } else {
         text_scan(part_gen, proof, shown_body, streaming)
     };
-    let stream_key = for_text_part(
-        s,
-        &t.session,
-        msg_id,
-        pi,
-        row_key,
-        shown_body.len(),
-        full_len,
-        streaming,
-        proof,
-    );
+    let stream_key = for_text_part_in(shown_body.len(), full_len, streaming, proof, read_source_id);
     let facts = (streaming && paced_allowed)
         .then(|| thought_facts(shown_body, stream_key.map(|k| k.epoch)));
     let (release_floor, trim) = facts.map_or((false, None), |f| (f.release_floor, Some(f.trim)));

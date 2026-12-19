@@ -530,33 +530,8 @@ impl svc_bindings::commands::Service for CommandsHost {
 
     fn keybind(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<Option<String>> {
         with_app("Commands.Keybind", |app| {
-            // A chord Settings bound it reads stroke by stroke ("Ctrl+K Ctrl+C", opencode#64395).
-            if let Some(strokes) = crate::keymap::sequence::first(&id) {
-                return Ok(Some(crate::keymap::sequence::label(&strokes)));
-            }
-            let chord = crate::keymap::overrides::command(&id)
-                .and_then(|k| k.chords().first().copied())
-                .or_else(|| {
-                    app.kernel.commands.iter_with_chords().find(|(c, _)| c.id == id).and_then(
-                        |(c, chord)| {
-                            if c.bind_id.and_then(crate::keymap::Bind::by_id).is_some() { None } else { chord }
-                        },
-                    )
-                })
-                .or_else(|| {
-                    app.plugins.listed().find_map(|(_, p)| {
-                        p.half
-                            .contribs
-                            .borrow()
-                            .commands
-                            .iter()
-                            .find(|c| c.key == id)
-                            .and_then(|c| c.spec.bind.as_deref())
-                            .and_then(|b| b.parse::<rune::Keybind>().ok())
-                            .and_then(|k| k.chords().first().copied())
-                    })
-                });
-            Ok(chord.map(crate::keymap::label))
+            let strokes = crate::keymap::active_command_strokes(app, &id);
+            Ok((!strokes.is_empty()).then(|| crate::keymap::sequence::label(&strokes)))
         })
     }
 }

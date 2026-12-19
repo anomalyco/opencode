@@ -4,7 +4,7 @@ pub use opencode_feature_restore::*;
 
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -316,6 +316,7 @@ impl RestoreHost for App {
     fn set_saved_routed_child(&mut self, session: Option<String>) { crate::launch::saved::page_tab::said(self, session); }
     fn tab_key_by_uid(&self, uid: &str) -> Option<TabKey> { self.tab(uid).map(crate::tabs::Tab::key) }
     fn tab_key_by_id(&self, id: &str) -> Option<TabKey> { self.tabs.iter().find(|t| t.id == id).map(crate::tabs::Tab::key) }
+    fn tab_server_by_id(&self, id: &str) -> Option<ServerKey> { self.tabs.iter().find(|t| t.id == id).map(|t| t.server.clone()) }
     fn session_tab_ids(&self) -> Vec<String> { self.tabs.iter().filter(|t| !t.is_draft()).map(|t| t.id.clone()).collect() }
     fn restore_closed_tabs(&mut self, closed: &[ClosedTab]) { *self.gestures.closed = crate::tabs::Closed::from_doc(closed); }
 
@@ -544,24 +545,19 @@ impl persist::RestoreSideHost for App {
     fn as_restore_host(&self) -> &dyn RestoreHost { self }
     fn as_restore_host_mut(&mut self) -> &mut dyn RestoreHost { self }
 
-    fn persist_hot_side(&mut self, is_hot: &dyn Fn(&str) -> bool, sync: bool) -> bool {
+    fn persist_hot_side(&mut self, hot_ids: &[&str], sync: bool) -> bool {
         if self.window.id.is_empty() { return false; }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
-        let stamp = side.stamp_hash_where(is_hot);
+        let stamp = side.stamp_hash_keys(hot_ids);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).hot;
         if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return false; }
         let ns = opencode_storage::window_namespace(&self.window.id);
         // Browser builds have no OS worker threads and `pagehide` cannot drain JSPI fibers, so
         // keep dirty writes synchronous on `wasm32` while unchanged ticks still short-circuit above.
         if sync || cfg!(target_arch = "wasm32") {
-            let value = side.to_json_where(is_hot);
-            track.write_sync(&ns, "side", &value);
-        } else {
-            let snap = side.snapshot_where(is_hot);
-            if !track.dispatch_async(self, ns.clone(), "side", snap) {
-                let value = side.to_json_where(is_hot);
-                track.write_sync(&ns, "side", &value);
-            }
+            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
+        } else if !track.dispatch_async(self, ns.clone(), "side", side.snapshot_sorted_keys(hot_ids)) {
+            track.write_sync(&ns, "side", &side.to_json_sorted_keys(hot_ids));
         }
         track.stamp.set(Some(stamp));
         true
@@ -616,9 +612,9 @@ impl App {
         if side.count_where(is_rest) <= max { return side.select_keys_where(is_rest, max, |key, _| key); }
         let closed = rune::Tracked::untracked(&self.gestures.closed);
         let closed_sessions: Vec<&str> = closed.entries().filter(|e| !e.tab.is_draft()).map(|e| e.tab.id.as_str()).collect();
-        let mut closed_rank: HashMap<&str, usize> = HashMap::new();
+        let mut closed_rank: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
         for (rank, &id) in closed_sessions.iter().rev().enumerate() { closed_rank.entry(id).or_insert(rank); }
-        let mut closed_draft_at: HashMap<String, i64> = HashMap::new();
+        let mut closed_draft_at: rustc_hash::FxHashMap<String, i64> = rustc_hash::FxHashMap::default();
         if closed.entries().any(|e| e.tab.is_draft()) {
             for item in closed.drafts_json().as_array().into_iter().flatten() {
                 if let (Some(id), Some(at)) = (item["draftID"].as_str(), item["closedAt"].as_i64()) {
@@ -626,7 +622,7 @@ impl App {
                 }
             }
         }
-        let pinned: HashSet<&str> = crate::tabs::pins::state(self).doc.refs().map(|r| r.session_id.as_str()).collect();
+        let pinned: rustc_hash::FxHashSet<&str> = crate::tabs::pins::state(self).doc.refs().map(|r| r.session_id.as_str()).collect();
         let routed_child = self.routed_child().map(|(_, sid)| sid);
         let r = self.kernel.slots.untracked(&RESTORE);
         let transcripts = rune::Tracked::untracked(&self.transcripts);
@@ -654,6 +650,7 @@ impl App {
     }
 
     fn flush_launch_saved(&mut self) {
+        crate::tabs::strip_motion::flush_pending_closes(self);
         crate::launch::save_first_screen(self);
         let (had_side, had_rest) = self.kernel.slots.untracked(&SIDE_PERSIST).cancel_async_writes();
         if had_side { persist::clear_written_window_key(self, "side"); }
@@ -691,7 +688,7 @@ impl App {
         changed
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
+    pub(crate) fn draft_documents(&self) -> std::collections::HashMap<String, String> { draft_documents(self) }
     pub(crate) fn flush_pending_draft(&mut self) { if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); } }
     pub(crate) fn arm_composer_draft_persist(&mut self, tx: &mut Tx) {
         if !crate::attended() || rune::Tracked::untracked(&self.window).is_settings() || !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) { return; }

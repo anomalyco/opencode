@@ -67,6 +67,16 @@ impl PreparedToolProgress {
     /// Scans and splices `clean_meta` (`keep_meta_out: true`, `compress: false`) so
     /// [`ToolPayload::apply_prepared_progress`] can rebind `input` and `ran` directly.
     pub fn build(known_name: Option<&str>, clean_meta: &str) -> Self {
+        Self::build_shared(known_name, clean_meta, None)
+    }
+
+    /// Like [`Self::build`], reusing `shared_raw` via [`ColdStr::from_arc`] when `clean_meta` is
+    /// stored verbatim without splicing (avoiding a second `Arc<str>` copy).
+    pub fn build_shared(
+        known_name: Option<&str>,
+        clean_meta: &str,
+        shared_raw: Option<&Arc<str>>,
+    ) -> Self {
         let scan_name = known_name.unwrap_or("");
         // Set `has_code = true` so `scan_output_facts` computes `clean_output_lines` while
         // uncompressed output text is hot in cache; `rebind_from_running` clears it if unneeded.
@@ -76,11 +86,12 @@ impl PreparedToolProgress {
             res.has_code = true;
             res
         };
-        let inner = wire_scan::scan_metadata_with_input(
+        let (inner, _) = wire_scan::scan_metadata_with_filediff(
             scan_name,
             ColdStr::Empty,
             placeholder_input,
             clean_meta,
+            shared_raw,
             None,
             None,
             None,
@@ -234,6 +245,7 @@ impl PreparedToolFinish {
                 ColdStr::Empty,
                 placeholder_input,
                 &clean_meta,
+                None,
                 content_out,
                 None,
                 error_msg,
@@ -300,7 +312,7 @@ impl ToolPayload {
         &mut self,
         name: &str,
         progress: Arc<PreparedToolProgress>,
-        meta_raw: &str,
+        meta_raw: Option<&str>,
     ) {
         let error_ok = self.0.summary.error().is_none();
         let content_ok = self.0.tail.content_output().is_none();
@@ -345,7 +357,26 @@ impl ToolPayload {
             }));
             return;
         }
-        self.replace_metadata_raw(name, meta_raw);
+        if let Some(raw) = meta_raw {
+            self.replace_metadata_raw(name, raw);
+            return;
+        }
+        let content_out = self
+            .0
+            .tail
+            .content_output()
+            .or_else(|| progress.prepared.0.tail.content_output())
+            .map(|c| c.as_cow().into_owned().into_boxed_str());
+        let worker_meta_out = progress
+            .prepared
+            .0
+            .tail
+            .meta_output()
+            .map(|c| c.as_cow().into_owned().into_boxed_str());
+        let err = self.0.summary.error().map(Box::from);
+        let ran = self.0.summary.ran();
+        let meta_cow = progress.prepared.0.metadata.as_cow();
+        self.rebuild_metadata(name, &meta_cow, content_out, worker_meta_out, err, ran, true, false);
     }
 
     /// Installs a worker-prepared `session.tool.input.started` payload for a pending `Part::Tool`

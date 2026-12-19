@@ -39,6 +39,8 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static ZSTD_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    static ZSTD_DECOMPRESS_SCRATCH: std::cell::RefCell<Vec<u8>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static PREVIEW_RAW_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -132,23 +134,9 @@ pub fn release_tls_zstd_contexts() {
             })
             .ok();
         release_tls_buf(&ZSTD_OUT_SCRATCH);
+        release_tls_buf(&ZSTD_DECOMPRESS_SCRATCH);
         release_tls_buf(&PREVIEW_RAW_SCRATCH);
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn compress_raw(bytes: &[u8]) -> Option<Vec<u8>> {
-    ZSTD_COMPRESSOR
-        .try_with(|cell| {
-            if let Ok(mut slot) = cell.try_borrow_mut() {
-                if slot.is_none() {
-                    *slot = Some(zstd::bulk::Compressor::new(1).ok()?);
-                }
-                return slot.as_mut()?.compress(bytes).ok();
-            }
-            zstd::bulk::compress(bytes, 1).ok()
-        })
-        .unwrap_or_else(|_| zstd::bulk::compress(bytes, 1).ok())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -166,25 +154,26 @@ fn decompress_raw(data: &[u8], raw_len: usize) -> Option<Vec<u8>> {
         .unwrap_or_else(|_| zstd::bulk::decompress(data, raw_len).ok())
 }
 
-fn compress_if_smaller_min(bytes: &[u8], min_bytes: usize) -> Option<Vec<u8>> {
+fn compress_arc_if_smaller_min(bytes: &[u8], min_bytes: usize) -> Option<Arc<[u8]>> {
     if bytes.len() < min_bytes {
         return None;
     }
     let max_compressed = ((bytes.len() as u64) * 7 / 8) as usize;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let compressed = compress_raw(bytes)?;
-        (compressed.len() < max_compressed).then_some(compressed)
+        ColdStr::with_zstd_compressed_tls(bytes, |c| {
+            (c.len() < max_compressed).then(|| Arc::<[u8]>::from(c))
+        })?
     }
     #[cfg(target_arch = "wasm32")]
     {
         let compressed = rune_deflate::compress_raw(bytes, 1);
-        (compressed.len() < max_compressed).then_some(compressed)
+        (compressed.len() < max_compressed).then(|| Arc::<[u8]>::from(compressed))
     }
 }
 
-fn compress_if_smaller(bytes: &[u8]) -> Option<Vec<u8>> {
-    compress_if_smaller_min(bytes, COLD_STR_MIN_BYTES)
+fn compress_arc_if_smaller(bytes: &[u8]) -> Option<Arc<[u8]>> {
+    compress_arc_if_smaller_min(bytes, COLD_STR_MIN_BYTES)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -334,6 +323,33 @@ fn compress_into_scratch(bytes: &[u8], scratch: &mut Vec<u8>) -> Option<usize> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn decompress_into_scratch(data: &[u8], raw_len: usize, scratch: &mut Vec<u8>) -> Option<usize> {
+    scratch.clear();
+    ColdStr::reserve_tls_scratch(scratch, raw_len);
+    let tls = ZSTD_DECOMPRESSOR.try_with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else {
+            return None;
+        };
+        if slot.is_none() {
+            let Ok(d) = zstd::bulk::Decompressor::new() else {
+                return Some(None);
+            };
+            *slot = Some(d);
+        }
+        let Some(decompressor) = slot.as_mut() else {
+            return Some(None);
+        };
+        Some(decompressor.decompress_to_buffer(data, &mut *scratch).ok())
+    });
+    match tls {
+        Ok(Some(res)) => res,
+        Ok(None) | Err(_) => {
+            zstd::bulk::Decompressor::new().ok()?.decompress_to_buffer(data, scratch).ok()
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn decompress_into_slice(data: &[u8], dst: &mut [u8]) -> Option<usize> {
     let tls = ZSTD_DECOMPRESSOR.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else {
@@ -405,6 +421,38 @@ impl ColdStr {
         })
     }
 
+    /// Decompresses `bytes` (expecting exactly `raw_len` bytes) into this thread's bounded
+    /// `ZSTD_DECOMPRESS_SCRATCH` buffer using the cached `ZSTD_DECOMPRESSOR` context, then hands
+    /// the decoded slice to `f` without allocating a per-call decompressor or output `Vec`.
+    /// Isolated from `ZSTD_OUT_SCRATCH` so nested `ColdStr::compress_str` calls inside `f`
+    /// keep their own cached scratch buffer instead of contending and replacing it.
+    /// Oversized buffers above [`Self::MAX_TLS_SCRATCH_CAP`] are freed when `f` returns, and
+    /// re-entrant borrows fall back to a one-off decompressor/buffer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_zstd_decompressed_tls<R>(
+        bytes: &[u8],
+        raw_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        with_tls_scratch(&ZSTD_DECOMPRESS_SCRATCH, |scratch| {
+            let written = decompress_into_scratch(bytes, raw_len, scratch)?;
+            (written == raw_len).then(|| f(&scratch[..written]))
+        })
+    }
+
+    /// Decompresses raw DEFLATE `bytes` (expecting exactly `raw_len` bytes) via `rune_deflate`
+    /// and hands the decoded slice to `f`, avoiding persistent TLS scratch retention in grow-only
+    /// `wasm32` linear memory.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn with_zstd_decompressed_tls<R>(
+        bytes: &[u8],
+        raw_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let out = rune_deflate::decompress_raw_limit(bytes, raw_len).ok()?;
+        (out.len() == raw_len).then(|| f(&out))
+    }
+
     #[inline]
     pub(crate) fn from_arc(arc: Arc<str>) -> Self {
         if arc.is_empty() { Self::Empty } else { Self::Plain(arc) }
@@ -430,9 +478,9 @@ impl ColdStr {
             return Self::Plain(Arc::from(s));
         }
         if let Ok(raw_len) = u32::try_from(s.len())
-            && let Some(c) = compress_if_smaller_min(s.as_bytes(), min_bytes)
+            && let Some(data) = compress_arc_if_smaller_min(s.as_bytes(), min_bytes)
         {
-            return Self::Compressed { raw_len, data: Arc::from(c) };
+            return Self::Compressed { raw_len, data };
         }
         Self::Incompressible(Arc::from(s))
     }
@@ -449,9 +497,9 @@ impl ColdStr {
             return Self::Plain(shared_raw_json(s));
         }
         if let Ok(raw_len) = u32::try_from(s.len())
-            && let Some(c) = compress_if_smaller(s.as_bytes())
+            && let Some(data) = compress_arc_if_smaller(s.as_bytes())
         {
-            return Self::Compressed { raw_len, data: Arc::from(c) };
+            return Self::Compressed { raw_len, data };
         }
         Self::Incompressible(shared_raw_json(s))
     }
@@ -471,9 +519,9 @@ impl ColdStr {
             return false;
         }
         if let Ok(raw_len) = u32::try_from(s.len())
-            && let Some(c) = compress_if_smaller(s.as_bytes())
+            && let Some(data) = compress_arc_if_smaller(s.as_bytes())
         {
-            *self = Self::Compressed { raw_len, data: Arc::from(c) };
+            *self = Self::Compressed { raw_len, data };
             return true;
         }
         let arc = match std::mem::replace(self, Self::Empty) {
@@ -493,6 +541,18 @@ impl ColdStr {
             Self::Empty => Some(""),
             Self::Plain(s) | Self::Incompressible(s) => Some(s),
             Self::Compressed { .. } => None,
+        }
+    }
+
+    /// Returns `(discriminant, raw_len, bytes)` of the in-memory representation for zero-allocation,
+    /// zero-decompression hashing; any storage-state transition changes the discriminant.
+    #[inline]
+    pub(crate) fn raw_hash_parts(&self) -> (u8, usize, &[u8]) {
+        match self {
+            Self::Empty => (0, 0, &[]),
+            Self::Plain(s) => (1, s.len(), s.as_bytes()),
+            Self::Incompressible(s) => (2, s.len(), s.as_bytes()),
+            Self::Compressed { raw_len, data } => (3, *raw_len as usize, &data[..]),
         }
     }
 

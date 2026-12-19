@@ -95,7 +95,12 @@ pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
                         && crate::settings_key(s, ev, tx)
                 })
                 .on_submit(|s: &mut H, tx: &mut Tx| submit_search(s, tx))
-                .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx)),
+                .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx))
+                .on_focus_change(|s: &mut H, focused, tx| {
+                    if focused {
+                        pages::shortcuts::cancel_on_input_focus(s, tx);
+                    }
+                }),
         )
         .children(clear_button)
 }

@@ -21,6 +21,7 @@ use opencode_kit::model::{Attachment, Delivery, Inbox, PromptComment, Transcript
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use rune::{KeyEvent, TextEdit, Tx};
+use rustc_hash::FxHashMap;
 
 use crate::{App, Route, Source};
 
@@ -28,15 +29,15 @@ use crate::{App, Route, Source};
 /// across active and parked servers.
 #[derive(Default)]
 pub(crate) struct ServerQueues {
-    by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
+    by_server: FxHashMap<ServerKey, HashMap<String, machine::Queue>>,
     /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
-    parked_drafts: HashMap<ServerKey, HashMap<String, drafts::ParkedDraft>>,
+    parked_drafts: FxHashMap<ServerKey, FxHashMap<String, drafts::ParkedDraft>>,
     /// Monotonic revision bumped whenever `parked_drafts` mutates (for full draft syncs).
     parked_drafts_rev: u64,
     /// Skips `resume_queue_edit` right after `park_queue_edit` ignores an alias-equivalent
     /// same-session server transition in `show_draft`.
     alias_resume_skip: RefCell<Option<(ServerKey, String)>>,
-    reveals: RefCell<HashMap<ServerKey, RowReveals>>,
+    reveals: RefCell<FxHashMap<ServerKey, RowReveals>>,
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     armed_wake: Cell<Option<f64>>,
@@ -124,7 +125,7 @@ impl ServerQueues {
     }
 }
 
-fn peer_key<V>(map: &HashMap<ServerKey, V>, server: &ServerKey) -> Option<ServerKey> {
+fn peer_key<V>(map: &FxHashMap<ServerKey, V>, server: &ServerKey) -> Option<ServerKey> {
     if map.contains_key(server) {
         Some(server.clone())
     } else {
@@ -134,7 +135,7 @@ fn peer_key<V>(map: &HashMap<ServerKey, V>, server: &ServerKey) -> Option<Server
     }
 }
 
-fn peer_get<'a, V>(map: &'a HashMap<ServerKey, V>, server: &ServerKey) -> Option<&'a V> {
+fn peer_get<'a, V>(map: &'a FxHashMap<ServerKey, V>, server: &ServerKey) -> Option<&'a V> {
     map.get(server).or_else(|| {
         map.iter()
             .find(|(k, _)| crate::servers::runtime::same_peer_key(k, server))
@@ -144,13 +145,13 @@ fn peer_get<'a, V>(map: &'a HashMap<ServerKey, V>, server: &ServerKey) -> Option
 
 #[derive(Default)]
 struct ServerDrags {
-    by_server: HashMap<ServerKey, drag::Drag>,
+    by_server: FxHashMap<ServerKey, drag::Drag>,
     empty: drag::Drag,
 }
 
 #[derive(Default)]
 struct ServerRuns {
-    by_server: HashMap<ServerKey, run::Runs>,
+    by_server: FxHashMap<ServerKey, run::Runs>,
     empty: run::Runs,
 }
 
@@ -652,18 +653,22 @@ impl App {
         // port/auth change, or sign-out); drop them on permanent removal or non-live runs.
         let keep_parked = self.live()
             && crate::servers::registry::list(self).iter().any(|e| same_peer_key(&e.key(), server));
-        let runs_by = &mut self.kernel.slots.get_mut(&QUEUE_RUNS).by_server;
-        let run_keys: Vec<ServerKey> = runs_by.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
-        for k in run_keys {
-            if let Some(mut runs) = runs_by.remove(&k) { runs.abort_all(); }
+        if self.kernel.slots.try_untracked(&QUEUE_RUNS).is_some_and(|r| r.by_server.keys().any(|k| same_peer_key(k, server))) {
+            let runs_by = &mut self.kernel.slots.get_mut(&QUEUE_RUNS).by_server;
+            let run_keys: Vec<ServerKey> = runs_by.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
+            for k in run_keys { if let Some(mut runs) = runs_by.remove(&k) { runs.abort_all(); } }
         }
-        let removed_ops: Vec<_> = {
-            let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
+        let has_ops = self.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|slot| {
             slot.reveals.borrow_mut().retain(|k, _| !same_peer_key(k, server));
+            if !keep_parked { let _ = slot.alias_resume_skip.borrow_mut().take_if(|(k, _)| same_peer_key(k, server)); }
+            (!keep_parked && slot.has_parked_server(server)) || slot.by_server.keys().any(|k| same_peer_key(k, server))
+        });
+        let removed_ops: Vec<_> = if has_ops {
+            let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
             if !keep_parked { slot.forget_parked_server(server); }
             let op_keys: Vec<ServerKey> = slot.by_server.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
             op_keys.into_iter().filter_map(|k| slot.by_server.remove(&k).map(|ops| (k, ops))).collect()
-        };
+        } else { Vec::new() };
         for (k, ops) in removed_ops {
             let mut editing: Vec<_> = ops.into_iter().filter(|(sid, q)| q.editing().is_some() && self.owns_queue_draft(&k, sid)).collect();
             let restore = |s: &mut App, items: &mut Vec<(String, machine::Queue)>| { for (sid, mut q) in items.drain(..) { leave_removed_queue(s, &sid, &mut q); } };
@@ -674,21 +679,35 @@ impl App {
                 restore(self, &mut editing);
             }
         }
-        if !keep_parked && self.kernel.slots.untracked(&QUEUE_OPS).has_parked_server(server) {
+        if !keep_parked && self.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|s| s.has_parked_server(server)) {
             self.kernel.slots.get_mut(&QUEUE_OPS).forget_parked_server(server);
         }
-        self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.retain(|k, _| !same_peer_key(k, server));
+        if self.kernel.slots.try_untracked(&QUEUE_DRAG).is_some_and(|d| d.by_server.keys().any(|k| same_peer_key(k, server))) {
+            self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.retain(|k, _| !same_peer_key(k, server));
+        }
     }
 
     pub(crate) fn forget_session_queues(&mut self, ids: &[String]) {
+        use crate::servers::runtime::same_peer_key;
+        if ids.is_empty() { return; }
         let server = self.checkout.active_untracked().clone();
         for id in ids {
-            leave_edit(self, id);
-            self.queue_runs_mut().abort_session(id);
-            self.queue_ops_mut().remove(id);
-            let ops = self.kernel.slots.get_mut(&QUEUE_OPS);
-            ops.forget_reveals_session(&server, id);
-            ops.forget_parked_session(&server, id);
+            if self.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| ops.for_server(&server).get(id.as_str()).and_then(machine::Queue::editing).is_some()) { leave_edit(self, id); }
+            let run_key = self.kernel.slots.try_untracked(&QUEUE_RUNS)
+                .and_then(|r| peer_key(&r.by_server, &server).filter(|k| r.by_server.get(k).is_some_and(|runs| runs.has_session(id))));
+            if let Some(key) = run_key && let Some(runs) = self.kernel.slots.get_mut(&QUEUE_RUNS).by_server.get_mut(&key) { runs.abort_session(id); }
+            let (op_key, has_parked) = self.kernel.slots.try_untracked(&QUEUE_OPS).map_or((None, false), |ops| {
+                ops.forget_reveals_session(&server, id);
+                let _ = ops.alias_resume_skip.borrow_mut().take_if(|(k, sid)| same_peer_key(k, &server) && sid.as_str() == id.as_str());
+                let op_key = peer_key(&ops.by_server, &server).filter(|k| ops.by_server.get(k).is_some_and(|m| m.contains_key(id.as_str())));
+                let has_parked = !ops.parked_drafts.is_empty() && ops.parked_drafts.iter().any(|(k, m)| same_peer_key(k, &server) && m.contains_key(id.as_str()));
+                (op_key, has_parked)
+            });
+            if op_key.is_some() || has_parked {
+                let ops = self.kernel.slots.get_mut(&QUEUE_OPS);
+                if let Some(key) = op_key && let Some(map) = ops.by_server.get_mut(&key) { map.remove(id.as_str()); }
+                if has_parked { ops.forget_parked_session(&server, id); }
+            }
         }
     }
 

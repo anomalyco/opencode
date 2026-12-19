@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use opencode_plugin_spec::SlotName;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, el};
 use rune_psychoscript::{Data, JsFn};
 
@@ -405,7 +406,9 @@ pub(in crate::plugin_host) fn window_overlay_slots_impl(app: &App, p: &Pal, dims
     // to window chrome underneath unless the plugin's own child takes input.
     let layer = |i: usize, id: &str, built: El| {
         let plugin_id = plugins.list[i].manifest.id.as_str();
-        el().key(format!("plugin-window-overlay-{plugin_id}-{id}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(built)
+        with_stack_key_parts(&["plugin-window-overlay-", plugin_id, "-", id], |k| el().key(k))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .child(built)
     };
     let pairs = render_ordered_pairs(app, p, found, |id| format!("slot:window.overlay:{id}"), ph, props, layer);
     pairs.into_iter().map(|(_, built)| built).collect()

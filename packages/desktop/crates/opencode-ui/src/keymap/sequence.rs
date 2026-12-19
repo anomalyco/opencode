@@ -30,6 +30,24 @@ pub fn label(strokes: &[Chord]) -> String {
     }
 }
 
+/// How a stroke sequence reads in a sentence: its strokes formatted with [`super::sentence`] and
+/// joined by spaces (`"Ctrl+Enter"`, `"Ctrl+K Ctrl+Enter"`).
+pub fn sentence(strokes: &[Chord]) -> String {
+    match strokes {
+        [] => String::new(),
+        [one] => super::sentence(*one),
+        [first, rest @ ..] => {
+            let mut out = super::sentence(*first);
+            out.reserve(rest.len() * 8);
+            for chord in rest {
+                out.push(' ');
+                out.push_str(&super::sentence(*chord));
+            }
+            out
+        }
+    }
+}
+
 /// A stroke sequence's localized keycaps (`formatKeybindParts`): one per key for a single stroke,
 /// or one formatted stroke label per step for a multi-stroke chord (`["⌘K", "⌘C"]`).
 pub fn caps(strokes: &[Chord]) -> Vec<String> {

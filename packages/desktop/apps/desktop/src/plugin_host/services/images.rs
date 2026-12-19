@@ -319,10 +319,10 @@ fn load_src_scaled(app: &App, plugin: &str, src: &str, max_size: Option<u32>) ->
             let url = src.to_owned();
             (format!("web:{src}"), Box::new(move || Some(Source::Web(url))))
         } else if starts_with_ignore_ascii_case(src, "data:") {
-            use sha2::{Digest, Sha256};
+            use rune_sha::Sha256;
             let url = src.to_owned();
-            let digest = Sha256::digest(src.as_bytes());
-            (format!("data:{digest:x}"), Box::new(move || Some(Source::Data(url))))
+            let digest = rune_sha::hex_lower(&Sha256::digest(src.as_bytes()));
+            (format!("data:{digest}"), Box::new(move || Some(Source::Data(url))))
         } else if src.starts_with('/') && !src.starts_with("//") {
             let server = match &*app.source {
                 crate::Source::Live { server, .. } => Some(server.clone()),

@@ -5,6 +5,7 @@
 
 mod coalesce;
 mod fanout;
+mod filter;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -17,6 +18,7 @@ use crate::async_task::AsyncQueue;
 use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
+pub use self::filter::SseStreamFilter;
 use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
 use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
@@ -540,6 +542,13 @@ impl EventHub {
     /// The server whose stream this is.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// Shared SSE payload-preparation filter controlling raw JSON retention and watched sessions
+    /// on the native stream worker (`None` if the stream failed to start).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_filter(&self) -> Option<&Arc<SseStreamFilter>> {
+        self.stream.as_ref().map(|s| &s.filter)
     }
 
     /// Everything the stream says from now on, with `wake` called once per batch.

@@ -20,7 +20,7 @@ use self::machines::{
     ArmedInterest, ReadBudget, SseExit, SseIdle, SseIdleEvent, SseIdleStep, SseSocketEffect, SseSocketEvent, SseSocketState,
     TlsWriteState, step_sse_idle,
 };
-use self::reads::{drive_reads, flush_tls};
+use self::reads::{SseGzipDecoder, drive_reads, flush_tls};
 use self::schedule::{handle_failure, prune_waiters};
 pub(super) use self::schedule::{start_epoch, start_events, wake_reconnects};
 use self::teardown::{remove_closed, teardown_reactor_on_error};
@@ -37,8 +37,6 @@ const READ_BUF_BYTES: usize = 16 * 1024;
 /// Reusable scratch buffer for incremental gzip inflation (`8 KiB`), bounding expansion per step so
 /// `FRAME_LIMIT` and stop checks abort promptly on compressed bursts.
 const INFLATE_BUF_BYTES: usize = 8 * 1024;
-/// Approximate internal sliding window retained by one `flate2::Decompress` (`32 KiB`).
-const GZIP_WINDOW_BYTES: usize = 32 * 1024;
 /// Maximum `read()` calls per socket per reactor turn before yielding to sibling sockets.
 const MAX_READS_PER_TURN: usize = 32;
 /// Floor below which a remaining wait clamps up to `1 ms` so millisecond OS waits never busy-spin.
@@ -61,7 +59,7 @@ struct ActiveSse {
     dial_wake_epoch: u64,
     leftover: Vec<u8>,
     chunk_state: ChunkState,
-    gzip: Option<Box<flate2::Decompress>>,
+    gzip: Option<Box<SseGzipDecoder>>,
     line_buf: SseLineBuffer,
     accumulator: FrameAccumulator,
     tls_write: TlsWriteState,
@@ -112,10 +110,7 @@ fn publish_reactor_bytes(
     let conns_bytes = guard.conns.values().fold(
         hashbrown_table_bytes::<usize, ActiveSse>(guard.conns.capacity()),
         |acc, conn| {
-            let gzip_bytes = conn
-                .gzip
-                .as_ref()
-                .map_or(0, |_| size_of::<flate2::Decompress>().saturating_add(GZIP_WINDOW_BYTES));
+            let gzip_bytes = conn.gzip.as_deref().map_or(0, SseGzipDecoder::estimated_bytes);
             acc.saturating_add(conn.leftover.capacity())
                 .saturating_add(gzip_bytes)
                 .saturating_add(conn.line_buf.estimated_bytes())
@@ -281,7 +276,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                             if inflate_buf.is_empty() {
                                 inflate_buf.resize(INFLATE_BUF_BYTES, 0);
                             }
-                            Some(Box::new(flate2::Decompress::new_gzip(15)))
+                            Some(Box::new(SseGzipDecoder::new()))
                         }
                     };
                     guard.conns.insert(key, ActiveSse {
@@ -415,6 +410,9 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                     for conn in guard.conns.values_mut() {
                         conn.line_buf.shrink_idle();
                         conn.accumulator.shrink_idle();
+                        if let Some(gzip) = conn.gzip.as_deref_mut() {
+                            gzip.shrink_idle();
+                        }
                     }
                     publish_reactor_bytes(&guard, read_buf.capacity(), inflate_buf.capacity(), to_remove.capacity(), ready_events.capacity());
                     dirty_bytes = false;

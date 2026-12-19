@@ -69,10 +69,10 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
     let client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
     let mut server = vec![Page::Providers, Page::Models];
-    if s.settings().model_roles() {
+    if is_builtin_page_visible(s, &Page::Roles) {
         server.push(Page::Roles);
     }
-    if s.env_secrets_flag(&s.settings_pages().server.key) == Some(true) {
+    if is_builtin_page_visible(s, &Page::Secrets) {
         server.push(Page::Secrets);
     }
     server.extend([Page::Extensions, Page::Projects, Page::Worktrees, Page::Servers]);
@@ -91,7 +91,8 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
     [client, server, plugins, last].into_iter().filter(|group| !group.is_empty()).collect()
 }
 
-fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageMeta]) -> bool {
+/// Whether a built-in Settings page is included in [`groups_with`].
+fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
     match page {
         Page::General
         | Page::Appearance
@@ -107,8 +108,14 @@ fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageM
         | Page::About => true,
         Page::Roles => s.settings().model_roles(),
         Page::Secrets => s.env_secrets_flag(&s.settings_pages().server.key) == Some(true),
+        Page::Plugin(..) | Page::Project(..) => false,
+    }
+}
+
+fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageMeta]) -> bool {
+    match page {
         Page::Plugin(id) => plugin_pages.iter().any(|p| p.id == *id),
-        Page::Project(..) => false,
+        other => is_builtin_page_visible(s, other),
     }
 }
 
@@ -364,6 +371,8 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
             pages.find.highlighted.as_deref(),
             pages.find.selected.as_deref(),
             opencode_ui::keymap::overrides::version(),
+            s.commands_catalog_version(),
+            s.settings().terminal_leader_key.as_deref(),
         )
             .hash(&mut h);
         for item in frame.plugin_search(s) {

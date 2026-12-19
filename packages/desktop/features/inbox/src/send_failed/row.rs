@@ -28,9 +28,10 @@ fn push_key(out: &mut Vec<u8>, first: &mut bool, key: &str) {
 
 /// Serializes `p` directly to compact JSON bytes, substituting inline attachments with
 /// `blob:<id>` + `blobPrefix` without building an intermediate `serde_json::Value` DOM.
+#[inline(never)]
 fn serialize_prompt_with_blobs(
     p: &Prompt,
-    blob: &mut impl FnMut(&Arc<[u8]>) -> String,
+    blob: &mut dyn FnMut(&Arc<[u8]>) -> String,
 ) -> serde_json::Result<String> {
     // Destructure exhaustively so adding a field to `Prompt` requires updating this serializer.
     let Prompt {

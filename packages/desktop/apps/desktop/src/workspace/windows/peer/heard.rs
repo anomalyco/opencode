@@ -98,7 +98,7 @@ pub fn heard(
         }
     }
     if dropped.iter().any(|m| {
-        matches!(m, Incoming::ToolProgress { raw_metadata, .. } if raw_metadata.len() >= LARGE_DROP_BYTES)
+        matches!(m, Incoming::ToolProgress { raw_metadata, prepared, .. } if raw_metadata.as_ref().is_some_and(|r| r.len() >= LARGE_DROP_BYTES) || prepared.as_ref().is_some_and(|p| p.heap_bytes() >= LARGE_DROP_BYTES))
             || matches!(m, Incoming::Delta(d) if d.delta.len() >= LARGE_DROP_BYTES)
             || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
     }) {

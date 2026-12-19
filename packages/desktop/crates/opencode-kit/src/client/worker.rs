@@ -560,7 +560,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Create { directory, text } => match server.create_session(&directory).await {
             Ok(info) => {
                 wait_after_create(&inbox_tx, &wake, &info);
-                server.send_prompt(&info.id, &text).await.map(|()| { inbox_tx.send(Incoming::Created(info)).ok(); })
+                server.send_prompt(&info.id, &text).await.map(|()| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
             }
             Err(e) => Err(e),
         },
@@ -592,7 +592,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
                 if let Some(agent) = &prompt.agent { info.agent = crate::model::intern_agent_opt(agent); }
                 if let Some(m) = &prompt.model { info.model = crate::model::intern_model_opt(m.clone()); }
                 prompt_id = prompt.id.clone().map(|id| (info.id.to_string(), id));
-                inbox_tx.send(Incoming::Created(info.clone())).ok();
+                inbox_tx.send(Incoming::Created(info.clone(), prompt.id.clone())).ok();
                 wake();
                 if prompt.command.is_some() && ticket.is_none() {
                     let request = server.prepare(&info.id, &prompt).await;
@@ -614,12 +614,12 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::StartAs { session, directory, prompt } => server
             .start_as(&session, &directory, &prompt, |info| wait_after_create(&inbox_tx, &wake, info))
             .await
-            .map(|info| { inbox_tx.send(Incoming::Created(info)).ok(); }),
+            .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); }),
         Write::StartInNewWorktree { session, project, from, branch, prompt } => {
             let made = || { inbox_tx.send(Incoming::WorktreeCreated { project: project.clone() }).ok(); };
             server.start_in_new_worktree(&session, &project, &from, branch.as_deref(), &prompt, made, |info| wait_after_create(&inbox_tx, &wake, info))
                 .await
-                .map(|info| { inbox_tx.send(Incoming::Created(info)).ok(); })
+                .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
         }
         Write::Cancel { session, item } => server.cancel_inbox(&session, &item).await,
         Write::Deliver { session, item, delivery } => server.set_delivery(&session, &item, delivery).await,
@@ -704,7 +704,7 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).await.map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
         Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).await.map(|sessions| Incoming::Sessions { sessions, epoch })),
         Request::Projects => send_res(server.projects().await.map(Incoming::Projects)),
-        Request::DefaultDirectory => server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
+        Request::DefaultDirectory(seq) => send(Incoming::DefaultDirectory(seq, server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().map_or_else(String::new, |loc| loc.directory))),
         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()).await; send(Incoming::Flags { directory, req, outcome }) }
         Request::Info(id) => send_res(server.fetch_session(&id).await.map(Incoming::Info)),
         Request::Lookup(id) => match server.fetch_session(&id).await {

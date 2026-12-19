@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use rune::{Ime, Key, KeyEvent, Tx};
 
 use crate::{PanelRegistration, SessionPane};
@@ -430,7 +430,28 @@ fn close_pane_active_tab(
     true
 }
 
+/// Dismisses an open side-panel menu or dispatches panel-scoped `Escape` handling (such as a
+/// file filter or diff/file find bar) on bare `Escape`, without running user-rebindable panel
+/// shortcuts.
+pub fn panels_escape_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_bare_escape(ev, tx) || host.active_session_id().is_none() || host.settings_open() {
+        return false;
+    }
+    if crate::menus::add_menu_key(host, ev, tx) {
+        return true;
+    }
+    if host.side().menu.is_open() {
+        tx.instant();
+        host.side_mut().menu = SideMenu::Closed;
+        return true;
+    }
+    (side_open(host) || bottom_open(host)) && host.handle_panel_key(ev, tx)
+}
+
 pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if is_bare_escape(ev, tx) {
+        return panels_escape_key(host, ev, tx);
+    }
     let on_session = host.active_session_id().is_some() && !host.settings_open();
     let region_visible = side_open(host) || bottom_open(host);
     if !on_session {

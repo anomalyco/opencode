@@ -178,19 +178,19 @@ impl Transcript {
     /// earliest modified message index when changed, and whether the step ended without its whole
     /// text (its page should be read again).
     pub fn apply_caught_from(&mut self, ty: &str, d: &Value, now: i64, gapped: &mut HashSet<String>) -> (Option<usize>, bool) {
-        let mid = s(&d["assistantMessageID"]);
+        let mid = d["assistantMessageID"].as_str().unwrap_or("");
         // A step heard of only after the drop, mid-text, may have started in the gap: its start
         // is gone, so it's gapped too. One whose start is heard now began after it.
-        if gapped.contains(UNSEEN) && !mid.is_empty() && !self.contains_id(&mid) && matches!(ty, "session.text.delta" | "session.reasoning.delta") {
-            gapped.insert(mid.clone());
+        if gapped.contains(UNSEEN) && !mid.is_empty() && !self.contains_id(mid) && matches!(ty, "session.text.delta" | "session.reasoning.delta") {
+            gapped.insert(mid.to_owned());
         }
-        if !gapped.contains(&mid) {
+        if !gapped.contains(mid) {
             return (self.apply_from(ty, d, now), false);
         }
         match ty {
             "session.text.delta" | "session.reasoning.delta" => (None, false),
             "session.step.ended" | "session.step.failed" => {
-                gapped.remove(&mid);
+                gapped.remove(mid);
                 (self.apply_from(ty, d, now), true)
             }
             _ => (self.apply_from(ty, d, now), false),

@@ -62,8 +62,23 @@ mod imp {
         }
     }
 
+    /// Whether a native `stores::load` completion is waiting on an in-flight precompile.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LoadingWait {
+        Idle,
+        Armed,
+    }
+
+    /// Outcome of checking whether a native `Life::Loading` plugin should wait for an in-flight
+    /// precompile after `stores::load` finishes.
+    pub(in crate::plugin_host::runtime) enum LoadingWaitAction {
+        StartNow,
+        AlreadyArmed,
+        ArmTimer { token: u64, remaining: Duration },
+    }
+
     enum State {
-        InFlight { token: u64, started: Instant },
+        InFlight { token: u64, started: Instant, key: OriginKey, wait: LoadingWait },
         Ready {
             key: OriginKey,
             prepared: Prepared,
@@ -202,37 +217,132 @@ mod imp {
         }
     }
 
+    fn needs_entry(states: &BTreeMap<String, State>, id: &str, p: &crate::plugin_host::Plugin) -> bool {
+        if p.precompiled.is_some() || app_half::compiled_for(id, &p.origin).is_some() {
+            return false;
+        }
+        states.get(id).is_none_or(|s| match s {
+            State::Ready { key, .. } | State::InFlight { key, .. } => !key.matches(&p.origin),
+            State::Failed => false,
+        })
+    }
+
     pub(super) fn needs(app: &App, id: &str) -> bool {
         if crate::headless() {
             return false;
         }
         let plugins = rune::Tracked::untracked(&app.plugins);
         let Some(p) = plugins.find(id).map(|i| &plugins.list[i]) else { return false };
-        if !matches!(p.life, Life::Dormant)
-            || p.precompiled.is_some()
-            || app_half::compiled_for(id, &p.origin).is_some()
-        {
-            return false;
-        }
-        plugins.dormant.precompile.states.borrow().get(id).is_none_or(|s| matches!(s, State::Ready { key, .. } if !key.matches(&p.origin)))
+        matches!(p.life, Life::Dormant) && needs_entry(&plugins.dormant.precompile.states.borrow(), id, p)
     }
 
     pub(super) fn start(app: &App, id: &str, now: Instant) {
+        start_inner(app, id, now, false);
+    }
+
+    pub(super) fn start_for_loading(app: &App, id: &str, now: Instant) {
+        start_inner(app, id, now, true);
+    }
+
+    pub(super) fn arm_loading_wait(
+        app: &App,
+        id: &str,
+        origin_key: &OriginKey,
+        now: Instant,
+    ) -> LoadingWaitAction {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        let Some(p) = plugins.find(id).map(|i| &plugins.list[i]) else {
+            return LoadingWaitAction::StartNow;
+        };
+        if !origin_key.matches(&p.origin) {
+            return LoadingWaitAction::StartNow;
+        }
+        let mut map = plugins.dormant.precompile.states.borrow_mut();
+        let Some(State::InFlight { token, started, key, wait }) = map.get_mut(id) else {
+            return LoadingWaitAction::StartNow;
+        };
+        if !key.matches(&p.origin) {
+            return LoadingWaitAction::StartNow;
+        }
+        let Some(remaining) = NEXT_WAIT_TIMEOUT
+            .checked_sub(now.saturating_duration_since(*started))
+            .filter(|d| !d.is_zero())
+        else {
+            return LoadingWaitAction::StartNow;
+        };
+        match *wait {
+            LoadingWait::Armed => LoadingWaitAction::AlreadyArmed,
+            LoadingWait::Idle => {
+                *wait = LoadingWait::Armed;
+                LoadingWaitAction::ArmTimer { token: *token, remaining }
+            }
+        }
+    }
+
+    pub(super) fn take_armed_in_flight(
+        app: &App,
+        id: &str,
+        token: u64,
+        origin_key: &OriginKey,
+    ) -> bool {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        if !plugins.find(id).is_some_and(|i| origin_key.matches(&plugins.list[i].origin)) {
+            return false;
+        }
+        let mut map = plugins.dormant.precompile.states.borrow_mut();
+        let should_remove = matches!(
+            map.get(id),
+            Some(State::InFlight { token: t, wait: LoadingWait::Armed, .. }) if *t == token
+        );
+        if should_remove {
+            map.remove(id);
+        }
+        should_remove
+    }
+
+    fn start_inner(app: &App, id: &str, now: Instant, priority: bool) {
+        if crate::headless() {
+            return;
+        }
         let plugins = rune::Tracked::untracked(&app.plugins);
         let pre = &plugins.dormant.precompile;
-        if pre.available_slots() == 0 {
+        if !priority && pre.available_slots() == 0 {
             return;
         }
         let Some(p) = plugins.find(id).map(|i| &plugins.list[i]) else { return };
-        if !matches!(p.life, Life::Dormant) {
+        let expected_life = if priority {
+            matches!(p.life, Life::Loading)
+        } else {
+            matches!(p.life, Life::Dormant)
+        };
+        if !expected_life {
             return;
         }
-        let token = pre.next_gen.get().wrapping_add(1).max(1);
-        pre.next_gen.set(token);
-        pre.states.borrow_mut().insert(id.to_owned(), State::InFlight { token, started: now });
-
         let origin = p.origin.clone();
         let origin_key = OriginKey::from_origin(&origin);
+        let token = {
+            let mut states = pre.states.borrow_mut();
+            if !needs_entry(&states, id, p) {
+                // Re-entering `Life::Loading` (e.g. disable then re-enable mid-precompile) must
+                // clear any prior cycle's `Armed` marker so its completion or timeout timer cannot
+                // resume startup before the new `stores::load` callback arrives.
+                if priority
+                    && let Some(State::InFlight { key, wait, .. }) = states.get_mut(id)
+                    && key.matches(&p.origin)
+                {
+                    *wait = LoadingWait::Idle;
+                }
+                return;
+            }
+            let token = pre.next_gen.get().wrapping_add(1).max(1);
+            pre.next_gen.set(token);
+            states.insert(
+                id.to_owned(),
+                State::InFlight { token, started: now, key: origin_key.clone(), wait: LoadingWait::Idle },
+            );
+            token
+        };
+
         let entry = p.manifest.entry.clone();
         let folder = lifecycle::plugin_folder(&origin, id);
         let locale = opencode_i18n::locale().id().to_owned();
@@ -240,33 +350,49 @@ mod imp {
         let deliver = app.deliverer();
         let finish = move |compiled: Option<CompiledReady>| {
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                let plugins = rune::Tracked::untracked(&app.plugins);
-                let mut map = plugins.dormant.precompile.states.borrow_mut();
-                if !matches!(map.get(&id_owned), Some(State::InFlight { token: t, .. }) if *t == token) {
-                    return;
-                }
-                let still_waiting = plugins
-                    .find(&id_owned)
-                    .map(|i| &plugins.list[i])
-                    .is_some_and(|p| matches!(p.life, Life::Dormant | Life::Loading) && origin_key.matches(&p.origin));
-                if !still_waiting {
-                    map.remove(&id_owned);
-                    return;
-                }
-                let next = match compiled {
-                    #[cfg(feature = "perf-monitor")]
-                    Some((prepared, bytes)) => State::Ready { key: origin_key, prepared, bytes },
-                    #[cfg(not(feature = "perf-monitor"))]
-                    Some(prepared) => State::Ready { key: origin_key, prepared },
-                    None => State::Failed,
+                let notify_loading = {
+                    let plugins = rune::Tracked::untracked(&app.plugins);
+                    let mut map = plugins.dormant.precompile.states.borrow_mut();
+                    let Some(State::InFlight { token: t, wait, .. }) = map.get(&id_owned) else {
+                        return;
+                    };
+                    if *t != token {
+                        return;
+                    }
+                    let was_armed = *wait == LoadingWait::Armed;
+                    let Some(is_loading) = plugins
+                        .find(&id_owned)
+                        .map(|i| &plugins.list[i])
+                        .filter(|p| {
+                            matches!(p.life, Life::Dormant | Life::Loading)
+                                && origin_key.matches(&p.origin)
+                        })
+                        .map(|p| matches!(p.life, Life::Loading))
+                    else {
+                        map.remove(&id_owned);
+                        return;
+                    };
+                    let notify = (was_armed && is_loading)
+                        .then(|| (id_owned.clone(), origin_key.clone()));
+                    let next = match compiled {
+                        #[cfg(feature = "perf-monitor")]
+                        Some((prepared, bytes)) => State::Ready { key: origin_key, prepared, bytes },
+                        #[cfg(not(feature = "perf-monitor"))]
+                        Some(prepared) => State::Ready { key: origin_key, prepared },
+                        None => State::Failed,
+                    };
+                    map.insert(id_owned, next);
+                    tx.wake_after(Duration::ZERO);
+                    notify
                 };
-                map.insert(id_owned, next);
-                tx.wake_after(Duration::ZERO);
+                if let Some((id, key)) = notify_loading {
+                    lifecycle::adapter::on_native_loading_ready(app, &id, &key, tx);
+                }
             }));
         };
         let mut guard = FinishOnDrop(Some(finish));
         let embedded = matches!(origin, Origin::Embedded { .. });
-        tasks::run(move || {
+        let work = move || {
             let sources = origin.own_scripts(&folder, &entry);
             let catalogs = origin.own_catalogs();
             // Warm active locale + English fallback off-thread so `Origin::Dir` plugins never
@@ -291,7 +417,12 @@ mod imp {
             if let Some(f) = guard.0.take() {
                 f(compiled);
             }
-        });
+        };
+        if priority {
+            tasks::run_foreground(work);
+        } else {
+            tasks::run(work);
+        }
     }
 }
 
@@ -443,6 +574,36 @@ pub(super) fn needs(app: &App, id: &str) -> bool {
 
 pub(super) fn start(app: &App, id: &str, now: rune::time::Instant) {
     imp::start(app, id, now);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use imp::LoadingWaitAction;
+
+/// Starts a priority off-thread precompile for a `Life::Loading` plugin (bypassing `MAX_IN_FLIGHT`
+/// on the foreground plugin lane) so bytecode compilation overlaps `stores::load`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn start_for_loading(app: &App, id: &str, now: rune::time::Instant) {
+    imp::start_for_loading(app, id, now);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn arm_loading_wait(
+    app: &App,
+    id: &str,
+    origin_key: &super::app_half::OriginKey,
+    now: rune::time::Instant,
+) -> LoadingWaitAction {
+    imp::arm_loading_wait(app, id, origin_key, now)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn take_armed_in_flight(
+    app: &App,
+    id: &str,
+    token: u64,
+    origin_key: &super::app_half::OriginKey,
+) -> bool {
+    imp::take_armed_in_flight(app, id, token, origin_key)
 }
 
 /// Drops `State::Ready` compiled bundles whose plugin has already loaded/booted (no longer

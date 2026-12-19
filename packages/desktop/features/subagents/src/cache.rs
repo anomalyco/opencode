@@ -86,7 +86,9 @@ impl Hash for dyn ScopeKeyParts + '_ {
     }
 }
 
-fn evict_oldest<V>(map: &mut FxHashMap<ScopeKey, V>, key: ScopeKeyRef<'_>, last_used: impl Fn(&V) -> u64) {
+type ScanFromFn<'a, T> = dyn Fn(&[Message], usize, &mut Vec<T>) + 'a;
+
+fn evict_oldest<V>(map: &mut FxHashMap<ScopeKey, V>, key: ScopeKeyRef<'_>, last_used: fn(&V) -> u64) {
     let lookup: &dyn ScopeKeyParts = &key;
     if !map.contains_key(lookup)
         && map.len() >= CALL_CACHE_KEPT
@@ -127,12 +129,24 @@ impl<T: Clone> TranscriptScanCache<T> {
         Self { map: FxHashMap::default(), empty: Rc::from([]), tick: 0 }
     }
 
+    #[inline]
     pub(crate) fn scan(
         &mut self,
         host: &dyn SubagentsHost,
         id: &str,
         item_mi: impl Fn(&T) -> usize,
         scan_from: impl Fn(&[Message], usize, &mut Vec<T>),
+    ) -> Rc<[T]> {
+        self.scan_dyn(host, id, &item_mi, &scan_from)
+    }
+
+    #[inline(never)]
+    fn scan_dyn(
+        &mut self,
+        host: &dyn SubagentsHost,
+        id: &str,
+        item_mi: &dyn Fn(&T) -> usize,
+        scan_from: &ScanFromFn<'_, T>,
     ) -> Rc<[T]> {
         let Some(t) = host.transcript(id) else { return Rc::clone(&self.empty) };
         let Some(version) = host.transcript_version(id) else {

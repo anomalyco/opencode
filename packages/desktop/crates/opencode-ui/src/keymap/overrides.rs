@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 
 use rune::{Chord, KeyBinding, KeyBindings, Keybind, Keymap};
 
-use super::{Bind, all};
+use super::{Bind, all, valid_prompt_first_stroke};
 
 /// Shortcuts saved under another id before (old, now): `session.stop` became Desktop's
 /// `prompt.stop` (opencode#64394), and the commands below took Desktop's own ids, so a keybind
@@ -69,9 +69,28 @@ static ON_CHANGED: RwLock<Option<fn()>> = RwLock::new(None);
 /// `Bind::keycaps()` / `Bind::label()` can track shortcut changes.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
+/// Returns the legacy saved keybind id for canonical command `id`, if it was renamed.
+pub fn legacy_id_for(id: &str) -> Option<&'static str> {
+    RENAMES.iter().find(|(_, now)| *now == id).map(|(old, _)| *old)
+}
+
+/// Whether Settings installed any parsed shortcut override (table row, extra command, or chord).
+pub fn has_any() -> bool {
+    FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) != 0
+}
+
 /// Whether Settings overrode any row in the static [`Bind`] table.
 pub(super) fn has_table() -> bool {
     FLAGS.load(Ordering::Acquire) & HAS_TABLE != 0
+}
+
+/// Whether Settings installed an override for table row `b` (including `"none"` or a chord).
+pub fn is_overridden(b: Bind) -> bool {
+    if FLAGS.load(Ordering::Acquire) & HAS_TABLE == 0 {
+        return false;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.table.get(b as usize).is_some_and(Option::is_some)
 }
 
 /// Changes whenever [`apply`] installs new shortcut overrides.
@@ -79,19 +98,32 @@ pub fn version() -> u64 {
     VERSION.load(Ordering::Acquire)
 }
 
-fn single_keybind(kb: &KeyBindings) -> Keybind {
+fn single_keybind(kb: &KeyBindings, is_prompt: bool) -> Keybind {
     let singles: Vec<Chord> = kb
         .sequences()
         .iter()
         .filter(|seq| seq.len() == 1)
         .map(|seq| seq.chords()[0])
+        .filter(|&chord| !is_prompt || valid_prompt_first_stroke(chord))
         .collect();
     Keybind::from(singles.as_slice())
 }
 
-fn push_chords(km: &mut Keymap, id: &str, kb: &KeyBindings) {
+fn push_chords(km: &mut Keymap, id: &str, kb: &KeyBindings, is_prompt: bool) {
     for seq in kb.sequences().iter().filter(|seq| seq.len() >= 2) {
-        km.push(KeyBinding::new(seq.clone(), id));
+        if is_prompt && seq.chords().first().is_some_and(|&c| !valid_prompt_first_stroke(c)) {
+            continue;
+        }
+        let binding = KeyBinding::new(seq.clone(), id);
+        let binding = if is_prompt {
+            let Ok(scoped) = binding.when_str("prompt") else {
+                continue;
+            };
+            scoped
+        } else {
+            binding
+        };
+        km.push(binding);
     }
 }
 
@@ -139,8 +171,9 @@ pub fn apply(map: &BTreeMap<String, String>) {
         for b in rows {
             let parsed = saved(b.id).and_then(|spec| KeyBindings::parse_alternatives(spec).ok());
             if let Some(kb) = parsed {
-                table.push(Some(Arc::new(single_keybind(&kb))));
-                push_chords(&mut chords, b.id, &kb);
+                let is_prompt = b.bind.is_prompt();
+                table.push(Some(Arc::new(single_keybind(&kb, is_prompt))));
+                push_chords(&mut chords, b.id, &kb, is_prompt);
                 bindings.push((b.id.to_owned(), kb));
             } else {
                 table.push(None);
@@ -162,8 +195,8 @@ pub fn apply(map: &BTreeMap<String, String>) {
         let Ok(kb) = KeyBindings::parse_alternatives(spec) else {
             continue;
         };
-        push_chords(&mut chords, &resolved, &kb);
-        commands.push((resolved.clone(), Arc::new(single_keybind(&kb))));
+        push_chords(&mut chords, &resolved, &kb, false);
+        commands.push((resolved.clone(), Arc::new(single_keybind(&kb, false))));
         bindings.push((resolved, kb));
     }
     let has_table = table.iter().any(Option::is_some);
@@ -235,7 +268,7 @@ pub fn commands() -> Vec<(String, Arc<Keybind>)> {
 
 /// Full ordered [`KeyBindings`] Settings gave command `id` (table row or extra command), if any.
 pub fn bindings(id: &str) -> Option<KeyBindings> {
-    if FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS) == 0 {
+    if FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) == 0 {
         return None;
     }
     let state = STATE.read().unwrap_or_else(|e| e.into_inner());

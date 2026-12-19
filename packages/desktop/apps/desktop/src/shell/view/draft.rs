@@ -107,6 +107,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     {
         if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
             slot.last_draft_chrome_stamp.set(None);
+            slot.last_draft_submit_flags.set(None);
+            slot.last_draft_multiline_fade.set(false);
             slot.last_draft_title_hash.set(None);
         }
         return col()
@@ -131,8 +133,13 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     let missing = crate::location_missing::replaces_composer(s);
     let egg = egg_live(s);
     if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
+        let retained = !missing && !egg;
         slot.last_draft_chrome_stamp
-            .set((!missing && !egg).then(|| super::composer::composer_chrome_stamp_hash(s)));
+            .set(retained.then(|| super::composer::composer_chrome_stamp_hash(s)));
+        if !retained {
+            slot.last_draft_submit_flags.set(None);
+            slot.last_draft_multiline_fade.set(false);
+        }
     }
     let wrap = rune::region_with("draft-composer", (composer_stamp(s, p), show_folder), || {
         let primary = if missing {
@@ -140,7 +147,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         } else if !egg
             && let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION)
         {
-            composer_retained(s, p, &slot.draft_region).max_w(880.0)
+            composer_retained(s, p, &slot.draft_region, &slot.draft_submit_region).max_w(880.0)
         } else {
             composer(s, p).max_w(880.0)
         };
@@ -216,8 +223,10 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .children(crate::speech::listening(s).then(draft_heading));
     #[cfg(not(target_arch = "wasm32"))]
     let root = root.children(crate::egg::view::under(s).into_iter().flatten());
+    let header = row().key("header").h(48.0).pl(14.0).center_y().child(collapsed_slot(s));
+    let header = if chrome().sidebar_header() { header.window_drag_thresholded() } else { header };
     let root = root
-        .child(row().key("header").h(48.0).pl(14.0).center_y().window_drag().child(collapsed_slot(s)))
+        .child(header)
         .child(above)
         .child(col().key("draft-column").w_full().px(24.0).center().child(content))
         .child(el().key("below").grow(0.7))

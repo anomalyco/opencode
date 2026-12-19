@@ -115,6 +115,10 @@ impl NarrowHost for App {
         App::settings_open(self)
     }
 
+    fn home_shown(&self) -> bool {
+        App::home_shown(self)
+    }
+
     fn active_server_key(&self) -> String {
         active(self).as_str().to_owned()
     }
@@ -383,6 +387,10 @@ impl NarrowHost for App {
 
     fn new_session(&mut self, tx: &mut Tx) {
         App::new_session(self, tx);
+    }
+
+    fn open_home(&mut self, tx: &mut Tx) {
+        App::open_home(self, tx);
     }
 
     fn open_session_search(&mut self, tx: &mut Tx) {

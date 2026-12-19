@@ -1,10 +1,12 @@
 //! Non-blocking socket reads: TLS flush, bounded per-turn read loop, and wire-byte decoding
 //! into SSE frames with per-read-chunk delta coalescing.
 
-use std::io::ErrorKind;
+use std::cell::RefCell;
+use std::io::{ErrorKind, Read};
+use std::rc::Rc;
 
-use flate2::{Decompress, FlushDecompress, Status};
 use rune_core::time::Instant;
+use rune_deflate::{Decoder, Format};
 
 use super::machines::{ReadBudget, SseExit, SseSocketEffect, SseSocketEvent, SseSocketState, TlsWriteState};
 use super::{ActiveSse, MAX_READS_PER_TURN};
@@ -119,8 +121,9 @@ pub(super) fn drive_reads(conn: &mut ActiveSse, read_buf: &mut [u8], inflate_buf
         }
     }
     if matches!(conn.chunk_state, ChunkState::Identity { remaining: Some(0) } | ChunkState::Eof) {
+        let exit = finalize_eof(conn, inflate_buf, &mut needs_wake);
         wake_if_needed(conn, needs_wake);
-        return (worked, Some(SseExit::Failed(down(WireKind::Dropped("the stream ended".into())))));
+        return (worked, Some(exit));
     }
 
     for _ in 0..MAX_READS_PER_TURN {
@@ -130,8 +133,9 @@ pub(super) fn drive_reads(conn: &mut ActiveSse, read_buf: &mut [u8], inflate_buf
         }
         match conn.sock.read(read_buf) {
             Ok(0) => {
+                let exit = finalize_eof(conn, inflate_buf, &mut needs_wake);
                 wake_if_needed(conn, needs_wake);
-                return (worked, Some(SseExit::Failed(down(WireKind::Dropped("the stream ended".into())))));
+                return (worked, Some(exit));
             }
             Ok(n) => {
                 worked = true;
@@ -186,13 +190,171 @@ fn feed_plain(
         if sink.socket_state.step(SseSocketEvent::Tick { now: Instant::now() }) == SseSocketEffect::TimedOut {
             return Err(down(WireKind::TimedOut));
         }
-        Ok(accumulator.step_borrowed(line, |frame| sink.push_frame(frame))?.unwrap_or(true))
+        let stream = sink.stream;
+        let filter = matches!(sink.stream_state, StreamState::Open { .. }).then_some(stream.filter.as_ref());
+        Ok(accumulator.step_borrowed(line, filter, |frame| sink.push_frame(frame))?.unwrap_or(true))
     })
 }
 
+/// Approximate heap retained by one active `rune_deflate::Decoder` (`32 KiB` DEFLATE sliding
+/// window + `8 KiB` internal input buffer).
+const GZIP_DECODER_HEAP_BYTES: usize = 32 * 1024 + 8 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GzipFeedState {
+    Open,
+    Eof,
+}
+
+struct GzipFeedBuf {
+    bytes: Vec<u8>,
+    pos: usize,
+    state: GzipFeedState,
+}
+
+struct GzipFeedReader(Rc<RefCell<GzipFeedBuf>>);
+
+impl Read for GzipFeedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let mut feed = self.0.borrow_mut();
+        let avail = feed.bytes.len().saturating_sub(feed.pos);
+        if avail == 0 {
+            feed.bytes.clear();
+            feed.pos = 0;
+            return match feed.state {
+                GzipFeedState::Eof => Ok(0),
+                GzipFeedState::Open => Err(ErrorKind::WouldBlock.into()),
+            };
+        }
+        let take = avail.min(buf.len());
+        buf[..take].copy_from_slice(&feed.bytes[feed.pos..feed.pos + take]);
+        feed.pos += take;
+        if feed.pos == feed.bytes.len() {
+            feed.bytes.clear();
+            feed.pos = 0;
+        }
+        Ok(take)
+    }
+}
+
+/// Incremental gzip decoder owned by one `ActiveSse` on the single `opencode-events-rune` thread.
+///
+/// `rune_deflate::Decoder` owns its reader without exposing `get_mut()`, so each arriving chunk is
+/// staged into a single-threaded `GzipFeedBuf` that yields `ErrorKind::WouldBlock` once drained
+/// (or `Ok(0)` after `stage_eof`), keeping the decoder's phase, sliding window, and buffered bytes
+/// intact across SSE frames and letting EOF surface truncated members or trailer/trailing errors.
+pub(super) struct SseGzipDecoder {
+    feed: Rc<RefCell<GzipFeedBuf>>,
+    decoder: Decoder<GzipFeedReader>,
+}
+
+impl SseGzipDecoder {
+    pub(super) fn new() -> Self {
+        let feed = Rc::new(RefCell::new(GzipFeedBuf { bytes: Vec::new(), pos: 0, state: GzipFeedState::Open }));
+        let decoder = Decoder::new(GzipFeedReader(Rc::clone(&feed)), Format::Gzip);
+        Self { feed, decoder }
+    }
+
+    fn stage(&mut self, input: &[u8]) {
+        let mut feed = self.feed.borrow_mut();
+        feed.bytes.clear();
+        feed.pos = 0;
+        feed.bytes.extend_from_slice(input);
+    }
+
+    fn stage_eof(&mut self) {
+        let mut feed = self.feed.borrow_mut();
+        feed.bytes.clear();
+        feed.pos = 0;
+        feed.state = GzipFeedState::Eof;
+    }
+
+    fn is_eof(&self) -> bool {
+        self.feed.borrow().state == GzipFeedState::Eof
+    }
+
+    fn clear_feed(&mut self) {
+        let mut feed = self.feed.borrow_mut();
+        feed.bytes.clear();
+        feed.pos = 0;
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        let feed_cap = self.feed.borrow().bytes.capacity();
+        size_of::<Self>()
+            .saturating_add(size_of::<RefCell<GzipFeedBuf>>())
+            .saturating_add(feed_cap)
+            .saturating_add(GZIP_DECODER_HEAP_BYTES)
+    }
+
+    pub(super) fn shrink_idle(&mut self) {
+        let mut feed = self.feed.borrow_mut();
+        if feed.pos == feed.bytes.len() {
+            feed.bytes.clear();
+            feed.pos = 0;
+            feed.bytes.shrink_to(0);
+        }
+    }
+}
+
+fn drain_gzip(
+    decompressor: &mut SseGzipDecoder,
+    scratch: &mut [u8],
+    epoch: u64,
+    line_buf: &mut SseLineBuffer,
+    accumulator: &mut FrameAccumulator,
+    sink: &mut ChunkSink<'_>,
+) -> Result<bool, WireError> {
+    if scratch.is_empty() {
+        decompressor.clear_feed();
+        return Err(down(WireKind::Other("missing gzip inflate buffer".into())));
+    }
+    let at_eof = decompressor.is_eof();
+    loop {
+        if !sink.stream.live(epoch) {
+            decompressor.clear_feed();
+            sink.stop_exit = Some(SseExit::Closed);
+            return Ok(false);
+        }
+        match decompressor.decoder.read(scratch) {
+            Ok(0) => {
+                decompressor.clear_feed();
+                if at_eof {
+                    return Ok(true);
+                }
+                return Err(down(WireKind::Dropped("the stream ended".into())));
+            }
+            Ok(n) => {
+                let keep = match feed_plain(&scratch[..n], epoch, line_buf, accumulator, sink) {
+                    Ok(keep) => keep,
+                    Err(err) => {
+                        decompressor.clear_feed();
+                        return Err(err);
+                    }
+                };
+                if !keep {
+                    decompressor.clear_feed();
+                    return Ok(false);
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock && !at_eof => {
+                decompressor.clear_feed();
+                return Ok(true);
+            }
+            Err(err) => {
+                decompressor.clear_feed();
+                return Err(down(WireKind::Dropped(format!("invalid gzip in event stream: {err}"))));
+            }
+        }
+    }
+}
+
 fn inflate_chunk(
-    decompressor: &mut Decompress,
-    mut input: &[u8],
+    decompressor: &mut SseGzipDecoder,
+    input: &[u8],
     scratch: &mut [u8],
     epoch: u64,
     line_buf: &mut SseLineBuffer,
@@ -202,53 +364,59 @@ fn inflate_chunk(
     if input.is_empty() {
         return Ok(true);
     }
-    if scratch.is_empty() {
-        return Err(down(WireKind::Other("missing gzip inflate buffer".into())));
+    decompressor.stage(input);
+    drain_gzip(decompressor, scratch, epoch, line_buf, accumulator, sink)
+}
+
+fn finish_gzip_eof(
+    decompressor: &mut SseGzipDecoder,
+    scratch: &mut [u8],
+    epoch: u64,
+    line_buf: &mut SseLineBuffer,
+    accumulator: &mut FrameAccumulator,
+    sink: &mut ChunkSink<'_>,
+) -> Result<bool, WireError> {
+    decompressor.stage_eof();
+    drain_gzip(decompressor, scratch, epoch, line_buf, accumulator, sink)
+}
+
+fn flush_sink(sink: &mut ChunkSink<'_>, epoch: u64) -> Option<SseExit> {
+    // Discard any unsent coalesced delta after an epoch takeover (`!live(epoch)` — `streams.rs`
+    // may already have enqueued `Incoming::Unanswered`) or closed inbox, while still flushing
+    // completed deltas on normal end-of-chunk, ordinary EOF, and parse errors while live.
+    if sink.stop_exit.is_none() && sink.stream.live(epoch) && !sink.stream.is_closed() {
+        if let Err(err) = sink.flush_pending() {
+            return Some(SseExit::Failed(err));
+        }
+    } else {
+        sink.pending_delta = None;
+        if sink.stop_exit.is_none() && !sink.stream.live(epoch) {
+            return Some(SseExit::Closed);
+        }
     }
-    loop {
-        if !sink.stream.live(epoch) {
-            sink.stop_exit = Some(SseExit::Closed);
-            return Ok(false);
-        }
-        let before_in = decompressor.total_in();
-        let before_out = decompressor.total_out();
-        let status = decompressor
-            .decompress(input, scratch, FlushDecompress::Sync)
-            .map_err(|err| down(WireKind::Dropped(format!("invalid gzip in event stream: {err}"))))?;
-        let consumed = usize::try_from(decompressor.total_in().saturating_sub(before_in)).unwrap_or(input.len());
-        let produced = usize::try_from(decompressor.total_out().saturating_sub(before_out)).unwrap_or(scratch.len());
-        input = &input[consumed.min(input.len())..];
+    sink.stop_exit.take()
+}
 
-        if produced > 0
-            && !feed_plain(&scratch[..produced.min(scratch.len())], epoch, line_buf, accumulator, sink)?
-        {
-            return Ok(false);
-        }
-
-        match status {
-            Status::StreamEnd => {
-                if !input.is_empty() {
-                    return Err(down(WireKind::Dropped("unexpected trailing bytes after gzip event stream".into())));
-                }
-                return Err(down(WireKind::Dropped("the stream ended".into())));
-            }
-            Status::BufError => {
-                if input.is_empty() && produced < scratch.len() {
-                    return Ok(true);
-                }
-                if consumed == 0 && produced == 0 {
-                    return Err(down(WireKind::Dropped("gzip inflate stalled in event stream".into())));
-                }
-            }
-            Status::Ok => {
-                if input.is_empty() && produced < scratch.len() {
-                    return Ok(true);
-                }
-                if consumed == 0 && produced == 0 {
-                    return Err(down(WireKind::Dropped("gzip inflate made no progress in event stream".into())));
-                }
-            }
-        }
+fn finalize_eof(conn: &mut ActiveSse, inflate_buf: &mut [u8], needs_wake: &mut bool) -> SseExit {
+    let Some(decompressor) = conn.gzip.as_deref_mut() else {
+        return SseExit::Failed(down(WireKind::Dropped("the stream ended".into())));
+    };
+    let mut sink = ChunkSink {
+        stream: &conn.stream,
+        stream_state: &mut conn.stream_state,
+        socket_state: &mut conn.socket_state,
+        needs_wake,
+        stop_exit: None,
+        pending_delta: None,
+    };
+    let res = finish_gzip_eof(decompressor, inflate_buf, conn.epoch, &mut conn.line_buf, &mut conn.accumulator, &mut sink);
+    if let Some(exit) = flush_sink(&mut sink, conn.epoch) {
+        return exit;
+    }
+    match res {
+        Ok(true) => SseExit::Failed(down(WireKind::Dropped("the stream ended".into()))),
+        Ok(false) => SseExit::Closed,
+        Err(err) => SseExit::Failed(err),
     }
 }
 
@@ -268,22 +436,21 @@ fn feed_wire_bytes(conn: &mut ActiveSse, raw: &[u8], inflate_buf: &mut [u8], nee
         Some(decompressor) => inflate_chunk(decompressor, decoded, inflate_buf, epoch, line_buf, accumulator, &mut sink),
         None => feed_plain(decoded, epoch, line_buf, accumulator, &mut sink),
     });
+    let res = match res {
+        Ok(ChunkStep::Eof) => match gzip.as_deref_mut() {
+            Some(decompressor) => match finish_gzip_eof(decompressor, inflate_buf, epoch, line_buf, accumulator, &mut sink) {
+                Ok(true) => Ok(ChunkStep::Eof),
+                Ok(false) => Ok(ChunkStep::Stopped),
+                Err(err) => Err(err),
+            },
+            None => Ok(ChunkStep::Eof),
+        },
+        other => other,
+    };
 
-    // Discard any unsent coalesced delta after an epoch takeover (`!live(epoch)` — `streams.rs`
-    // may already have enqueued `Incoming::Unanswered`) or closed inbox, while still flushing
-    // completed deltas on normal end-of-chunk, ordinary EOF, and parse errors while live.
-    if sink.stop_exit.is_none() && sink.stream.live(epoch) && !sink.stream.is_closed() {
-        if let Err(err) = sink.flush_pending() {
-            return Some(SseExit::Failed(err));
-        }
-    } else {
-        sink.pending_delta = None;
-        if sink.stop_exit.is_none() && !sink.stream.live(epoch) {
-            return Some(SseExit::Closed);
-        }
+    if let Some(exit) = flush_sink(&mut sink, epoch) {
+        return Some(exit);
     }
-
-    if let Some(exit) = sink.stop_exit { return Some(exit); }
     match res {
         Ok(ChunkStep::Continue) => None,
         Ok(ChunkStep::Stopped) => Some(SseExit::Closed),

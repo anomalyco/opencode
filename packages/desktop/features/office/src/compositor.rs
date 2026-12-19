@@ -8,13 +8,21 @@
 
 mod blit;
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use rune::NativeSurface;
 use rune::compose::{DeviceKey, Frame};
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use rune::native_surface::ImportedSurface;
 use rune::render::{Instance, KIND_EFFECT};
+use rune::wgpu;
 #[cfg(target_os = "windows")]
 use rustc_hash::FxHashMap;
 
 use super::registry;
 use blit::Gpu;
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+type SurfaceImportResult = Result<Option<ImportedSurface>, String>;
 
 /// Bounded wait for an out-of-band macOS Mach `IOSurface` port right before falling back to bytes.
 #[cfg(target_os = "macos")]
@@ -117,19 +125,35 @@ impl OfficeCompositor {
     /// Imports pending shared GPU frames via `rune::NativeSurface`, uploads visible RGBA8 byte
     /// bitmaps, and notifies the registry of each slot's device-pixel size.
     pub fn prepare<S>(&mut self, f: &mut Frame<'_, S>) -> bool {
-        let slots: Vec<(u32, [f32; 4])> = f
-            .rt
-            .instances
-            .iter()
-            .filter(|i| i.params[1] == KIND_EFFECT)
-            .filter(|i| registry::is_mark(mark(i)))
-            .map(|i| (mark(i), i.rect))
-            .collect();
         let key = f.device_key();
-        let max_dim = f.device.limits().max_texture_dimension_2d;
-
+        let (device, queue) = (f.device, f.queue);
+        // Collect visible effect slots before borrowing `f` mutably for `Frame::surface_texture`.
+        let slots = collect_slots(&f.rt.instances);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
+            self.prepare_erased(slots, key, device, queue, &mut |surface: &NativeSurface| {
+                f.surface_texture(surface)
+            })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            self.prepare_erased(slots, key, device, queue)
+        }
+    }
+
+    #[inline(never)]
+    fn prepare_erased(
+        &mut self,
+        slots: Vec<(u32, [f32; 4])>,
+        key: DeviceKey,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        import: &mut dyn FnMut(&NativeSurface) -> SurfaceImportResult,
+    ) -> bool {
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            let max_dim = device.limits().max_texture_dimension_2d;
             let device_reset = self.last_device_key.is_some_and(|prev| prev != key);
             self.last_device_key = Some(key);
             if crate::gpu_lane::sync_host_device(key, device_reset) {
@@ -147,7 +171,7 @@ impl OfficeCompositor {
             }
             #[cfg(target_os = "windows")]
             self.prune_retired_slot_surfaces();
-            self.import_pending_gpu(f, key, max_dim);
+            self.import_pending_gpu(key, max_dim, import);
         }
 
         if slots.is_empty() {
@@ -160,14 +184,12 @@ impl OfficeCompositor {
                 self.surfaces_epoch = 0;
             }
             #[cfg(target_os = "macos")]
-            self.maybe_poll_mac_releases(f.device, dropped_imported);
+            self.maybe_poll_mac_releases(device, dropped_imported);
             return false;
         }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let _ = max_dim;
-        let (drawn, dropped_imported) = self.prepare_inner(&slots, f.device, f.queue, key);
+        let (drawn, dropped_imported) = self.prepare_inner(&slots, device, queue, key);
         #[cfg(target_os = "macos")]
-        self.maybe_poll_mac_releases(f.device, dropped_imported);
+        self.maybe_poll_mac_releases(device, dropped_imported);
         #[cfg(not(target_os = "macos"))]
         let _ = dropped_imported;
         drawn
@@ -218,7 +240,12 @@ impl OfficeCompositor {
     }
 
     #[cfg(target_os = "windows")]
-    fn import_pending_gpu<S>(&mut self, f: &mut Frame<'_, S>, key: DeviceKey, max_dim: u32) {
+    fn import_pending_gpu(
+        &mut self,
+        key: DeviceKey,
+        max_dim: u32,
+        import: &mut dyn FnMut(&NativeSurface) -> SurfaceImportResult,
+    ) {
         let active_epoch = crate::gpu_lane::active_epoch();
         if active_epoch != Some(self.surfaces_epoch) {
             self.slot_surfaces.clear();
@@ -249,7 +276,7 @@ impl OfficeCompositor {
                 self.fail_gpu_import(&item, reason);
                 continue;
             }
-            match f.surface_texture(&surface) {
+            match import(&surface) {
                 Ok(Some(imported)) => {
                     // Rune has submitted the D3D12 copy into `imported.texture()` and queued the
                     // per-slot `ID3D12Fence::Signal` for `lease.release_fence_value`.
@@ -284,7 +311,12 @@ impl OfficeCompositor {
     }
 
     #[cfg(target_os = "macos")]
-    fn import_pending_gpu<S>(&mut self, f: &mut Frame<'_, S>, key: DeviceKey, max_dim: u32) {
+    fn import_pending_gpu(
+        &mut self,
+        key: DeviceKey,
+        max_dim: u32,
+        import: &mut dyn FnMut(&NativeSurface) -> SurfaceImportResult,
+    ) {
         use crate::gpu_lane::mac_mach::{SlotLookup, lookup_slot_surface, wrap_iosurface_for_frame};
         let mut pending = registry::collect_pending_gpu();
         if pending.is_empty() {
@@ -355,14 +387,14 @@ impl OfficeCompositor {
                 self.fail_gpu_import(&item, reason);
                 continue;
             }
-            match f.surface_texture(&self.scratch_surface) {
+            match import(&self.scratch_surface) {
                 Ok(Some(imported)) => {
                     // Arm `on_release` only after `imported` retains the `CVMetalTexture` and
                     // `PixelBuffer`, then evict `scratch_surface` from Rune's importer cache so
                     // retiring the page drops the last reference once Metal finishes sampling.
                     lease.arm_completed();
                     self.scratch_surface.clear();
-                    f.surface_texture(&self.scratch_surface).ok();
+                    import(&self.scratch_surface).ok();
                     registry::promote_gpu_frame(item.doc_id, item.target, item.seq, key, imported);
                 }
                 Ok(None) => {
@@ -388,6 +420,16 @@ impl OfficeCompositor {
             false
         }
     }
+}
+
+#[inline(never)]
+fn collect_slots(instances: &[Instance]) -> Vec<(u32, [f32; 4])> {
+    instances
+        .iter()
+        .filter(|i| i.params[1] == KIND_EFFECT)
+        .filter(|i| registry::is_mark(mark(i)))
+        .map(|i| (mark(i), i.rect))
+        .collect()
 }
 
 fn mark(i: &Instance) -> u32 {

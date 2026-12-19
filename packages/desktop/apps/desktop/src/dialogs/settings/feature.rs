@@ -19,7 +19,15 @@ impl App {
         self.kernel.slots.get(&SETTINGS_SCREEN).is_open()
     }
 
+    pub fn settings_is_capturing(&self) -> bool {
+        self.settings_open()
+            && self.kernel.slots.untracked(&SETTINGS_PAGES).shortcuts.capture.is_capturing()
+    }
+
     pub fn set_settings_open(&mut self, open: bool) {
+        if self.settings_open() != open {
+            crate::start_location::cancel_pending_new_session(self);
+        }
         self.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(open);
         if open {
             super::split::on_screen_opened_direct(self);
@@ -190,14 +198,18 @@ impl App {
     /// Initializes a freshly opened dedicated Settings window at `(page, server)`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_settings_window_target(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey) {
-        self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        if self.kernel.slots.untracked(&SETTINGS_PAGES).server.key != server {
+            self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        }
         self.open_settings_at(page);
     }
 
     /// Navigates an already-open dedicated Settings window to `(page, server)`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn navigate_settings_window(&mut self, page: pages::Page, server: opencode_kit::servers::ServerKey, tx: &mut Tx) {
-        self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        if self.kernel.slots.untracked(&SETTINGS_PAGES).server.key != server {
+            self.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = server;
+        }
         self.open_settings_page(page, tx);
     }
 
@@ -209,8 +221,9 @@ impl App {
         super::split::edit_project_app(self, dir, tx);
     }
 
-    pub fn apply_project(&mut self, updated: Project) {
-        match self.projects.iter_mut().find(|p| p.id == updated.id) {
+    pub fn apply_project(&mut self, mut updated: Project) {
+        crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+        match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
             Some(p) => *p = updated,
             None => self.projects.push(updated),
         }

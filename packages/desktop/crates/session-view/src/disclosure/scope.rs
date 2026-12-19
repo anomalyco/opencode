@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::machine::Effects;
+use rustc_hash::FxHashMap;
 
 use super::{Disclosure, Effect, Event};
 
@@ -33,8 +34,8 @@ impl Owner {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionScope {
-    owners: HashMap<String, Owner>,
-    session_revs: HashMap<String, u64>,
+    owners: FxHashMap<String, Owner>,
+    session_revs: FxHashMap<String, u64>,
     global_rev: u64,
     all_rev: u64,
 }

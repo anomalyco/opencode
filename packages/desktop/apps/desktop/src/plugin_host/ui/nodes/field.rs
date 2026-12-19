@@ -471,7 +471,14 @@ pub(crate) fn filter_open_review_impl(app: &mut App, sid: &str, path: &str, tx: 
 
 pub(crate) fn filter_set_highlight_impl(app: &mut App, is_files: bool, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
     if is_files {
-        if let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
+        if app
+            .kernel
+            .slots
+            .try_untracked(&crate::files::FILES)
+            .and_then(|f| f.sessions.get(sid))
+            .is_some_and(|ws| ws.highlighted_filter_path != path)
+            && let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid)
+        {
             ws.highlighted_filter_path.clone_from(&path);
         }
         if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("ff:{next}")); }

@@ -17,6 +17,7 @@ pub mod inline;
 
 use std::ops::Range;
 
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_u64_key};
 use rune::{El, col};
 use rune_kit::markdown::{self, Block, Case};
 use rune_parts::Node;
@@ -205,7 +206,7 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
                     heading_offset,
                 );
                 // The first run is the root and keeps its blocks' keys from before any fence.
-                let el = if i == 0 { el } else { el.key(format!("md-{}", r.start)) };
+                let el = if i == 0 { el } else { with_u64_key("md-", r.start as u64, |k| el.key(k)) };
                 (el, md_edges(&src[r]))
             }
             Seg::Ui { at, src_at, line, nodes, code, open } => {
@@ -219,11 +220,14 @@ pub fn reply_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, scope: &str, hit
                     ver.hash(&mut h);
                     h.finish()
                 };
-                let outline = rune::memo(format!("outline-{line}"), ver, || inline::outline::<S>(p, hit_row_key, src, src_at, &nodes, width, ui_fade, marks.clone()));
+                let mut outline_buf = [0u8; 32];
+                let outline_key = format_index_key(b"outline-", line, &mut outline_buf);
+                let outline_key: &str = &outline_key;
+                let outline = rune::memo(outline_key, ver, || inline::outline::<S>(p, hit_row_key, src, src_at, &nodes, width, ui_fade, marks.clone()));
                 // The plugin that renders `ui` blocks places the outline (`ui.genUi`), or keeps the code.
-                let outline = s.code_block(p, "ui", &format!("outline-{line}"), &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), &[], crate::copied::current(s), None, chips, None, links.clone()));
+                let outline = s.code_block(p, "ui", outline_key, &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), &[], crate::copied::current(s), None, chips, None, links.clone()));
                 // A pane that gains a sibling while it streams springs to its new width.
-                let slot = col().key(format!("ui-{line}")).w_full();
+                let slot = with_u64_key("ui-", line as u64, |k| col().key(k)).w_full();
                 let slot = if animate && streaming && open { slot.animate_layout() } else { slot };
                 (slot.child(outline), UI_EDGES)
             }
@@ -315,7 +319,7 @@ fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static
         Some(frame) => rune::memo::layout_with(frame, f),
         None => session
             .or_else(|| s.active_session_id())
-            .and_then(|id| rune::memo::layout_with(&format!("scroll-{id}"), f)),
+            .and_then(|id| with_prefixed_key("scroll-", id, |key| rune::memo::layout_with(key, f))),
     })
 }
 

@@ -76,6 +76,15 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn projects(&self) -> &[Project];
     /// Mutable server projects on the currently checked-out server.
     fn projects_mut(&mut self) -> &mut Vec<Project>;
+    /// Updates `projects[idx].active` in place (skipping when unchanged). Hosts may override to
+    /// record an active-only bump so structural project stamps stay invariant.
+    fn set_project_active(&mut self, idx: usize, now: i64) {
+        if self.projects().get(idx).is_some_and(|p| p.active != now)
+            && let Some(p) = self.projects_mut().get_mut(idx)
+        {
+            p.active = now;
+        }
+    }
     /// Looks up project `id` on the currently checked-out server.
     fn project(&self, id: &str) -> Option<&Project> {
         self.projects().iter().find(|p| p.id == id)
@@ -112,9 +121,9 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         self.sessions().iter().find(|s| s.id == id)
     }
-    /// Recency timestamp used to order a project's sessions (defaults to `session.updated`).
+    /// Recency timestamp used to order a project's sessions (defaults to `session.active_ms`).
     fn session_active_ms(&self, session: &SessionInfo) -> i64 {
-        session.updated
+        session.active_ms()
     }
     /// Ensures an empty transcript entry exists for `session_id` before opening it.
     fn ensure_transcript(&mut self, session_id: &str) {

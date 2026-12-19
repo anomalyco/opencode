@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::format_index_key;
 use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, el, row, text};
 
 use super::super::diff::{Side, expand_tabs, syntax};
@@ -349,7 +350,11 @@ fn static_rows(
     layout: LineLayout,
     list: El,
 ) -> El {
-    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(format!("l-{idx}"))))
+    let mut key_buf = [0u8; 32];
+    vrows.iter().enumerate().fold(list, |list, (idx, &vrow)| {
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        list.child(shape_visual_row(p, raw, vrow, paint, ink, layout).key(&*key))
+    })
 }
 
 pub(super) fn oversized_banner<S: TimelineHost>(p: &Pal, session: &str, call_id: &str, bytes: usize, layout: LineLayout) -> El {
@@ -388,10 +393,13 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
     if assistive { rows = rows.caret_browsing(true).tab_index(-1).no_focus_ring(); }
     let mut idx = 0usize;
+    let mut key_buf = [0u8; 32];
     for r in first_rows {
-        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l-{idx}")));
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(&*key));
         idx += 1;
     }
+    let key = format_index_key(b"l-", idx, &mut key_buf);
     rows = rows.child(
         shape_visual_row(
             p,
@@ -401,11 +409,12 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
             Some(p.faint),
             layout,
         )
-        .key(format!("l-{idx}")),
+        .key(&*key),
     );
     idx += 1;
     for r in last_rows {
-        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(format!("l-{idx}")));
+        let key = format_index_key(b"l-", idx, &mut key_buf);
+        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(&*key));
         idx += 1;
     }
     (rows, min_w)

@@ -179,3 +179,179 @@ pub(crate) fn parked_attachments_only(window_id: &str, server: &ServerKey, key: 
     if uploads.is_empty() && inlines.is_empty() { return None; }
     Some(merge_parked_attachments(Parked::default(), uploads, inlines))
 }
+
+/// Outcome of migrating composer state from a promoted draft tab to its newly created session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftPromotion {
+    /// `from` owned the live composer and `to` had no stored draft state; `shown` was rebound to `to`.
+    KeptShown,
+    /// `from` was parked and `to` had no stored draft state; stored state moved from `from` to `to`.
+    MovedParked,
+    /// `to` already held non-empty stored draft state; `to` was preserved and `from` was dropped.
+    TargetOccupied,
+}
+
+/// Transfers live or parked composer state (text, chips, undo editor, blobs, and staged
+/// attachments) from promoted draft `from` to session `to` on `server` without overwriting any
+/// existing non-empty state under `to`, and clears obsolete `from` entries so nothing leaks.
+pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, server: &ServerKey) -> DraftPromotion {
+    if from == to {
+        return DraftPromotion::KeptShown;
+    }
+    let window_id = host.window_id().to_owned();
+    let (was_shown, shown_none, target_occupied) = {
+        let r = host.restore();
+        let occupied = r.drafts.get(to).is_some_and(|d| !d.is_empty())
+            || r.parked.get(to).is_some_and(|p| !p.is_empty())
+            || r.edits.get(to).is_some_and(|e| !e.text.is_empty() || e.history_len() != (0, 0));
+        (r.shown.as_deref() == Some(from), r.shown.is_none(), occupied)
+    };
+    let live_non_empty = shown_none
+        && crate::draft_key(&host.route()).as_deref() == Some(from)
+        && (!host.composer().text.is_empty()
+            || !host.attach_files().is_empty()
+            || !host.attach_paths().is_empty()
+            || !host.attach_context().is_empty()
+            || host.quote_any());
+    let uploads = take_parked_uploads(&window_id, server, from);
+    let inlines = take_parked_inlines(&window_id, server, from);
+    if target_occupied {
+        if was_shown {
+            super::drop_shown_draft(host);
+        }
+        host.restore_mut().clear_draft_memory(from);
+        return DraftPromotion::TargetOccupied;
+    }
+    if was_shown || live_non_empty {
+        let r = host.restore_mut();
+        r.drafts.remove(from);
+        r.parked.remove(from);
+        r.edits.remove(from);
+        r.draft_owners.remove(from);
+        r.blobs.promote_draft(from, to);
+        r.record_promoted_draft(server, from, to);
+        r.shown = Some(to.to_owned());
+        r.shown_server = Some(server.clone());
+        if r.shown_unhydrated.as_deref() == Some(from) {
+            r.shown_unhydrated = None;
+        }
+        r.reset_draft_debounce();
+        r.note_parked_drafts_changed();
+        for f in inlines {
+            let _ = host.add_attach_file(f);
+        }
+        for p in uploads {
+            host.add_attach_path(p);
+        }
+        return DraftPromotion::KeptShown;
+    }
+    let migrated_edit = {
+        let r = host.restore_mut();
+        let src_text = r.drafts.remove(from);
+        let src_parked = r.parked.remove(from);
+        let src_edit = r.edits.remove(from);
+        r.draft_owners.remove(from);
+        r.blobs.promote_draft(from, to);
+        r.record_promoted_draft(server, from, to);
+        if r.shown_unhydrated.as_deref() == Some(from) {
+            r.shown_unhydrated = None;
+        }
+        let has_text = src_text.as_ref().is_some_and(|d| !d.is_empty());
+        let keep_parked = src_parked
+            .as_ref()
+            .is_some_and(|p| !p.is_empty() || (has_text && (!p.pills.is_empty() || p.caret.is_some())));
+        if let Some(t) = src_text.filter(|d| !d.is_empty()) {
+            r.drafts.insert(to.to_owned(), t);
+        }
+        if keep_parked && let Some(p) = src_parked {
+            r.parked.insert(to.to_owned(), p);
+        }
+        if has_text || keep_parked {
+            r.set_draft_owner(to.to_owned(), server.clone());
+        }
+        r.note_parked_drafts_changed();
+        // Match `snapshot_edit`: retain empty editors that still carry undo/redo history.
+        src_edit.filter(|e| !e.text.is_empty() || e.history_len() != (0, 0))
+    };
+    if let Some(e) = migrated_edit && !host.restore().edits.contains_key(to) {
+        super::keep_edit(host, to.to_owned(), Some(e));
+    }
+    for f in inlines {
+        push_parked_inline(&window_id, server, to, f);
+    }
+    for p in uploads {
+        push_parked_upload(&window_id, server, to, p);
+    }
+    DraftPromotion::MovedParked
+}
+
+/// Resolves a draft key through the window's bounded promoted-draft redirect table on `server`,
+/// returning `Some(session_id)` when `key` was promoted so late uploads and inline reads land on
+/// the session instead of the obsolete `draft_` key.
+pub fn resolve_promoted_draft(host: &dyn RestoreHost, server: &ServerKey, key: &str) -> Option<String> {
+    let r = host.restore();
+    let mut cur = key;
+    let mut found = false;
+    for _ in 0..4 {
+        let Some((_, _, to)) = r
+            .promoted_drafts
+            .iter()
+            .rev()
+            .find(|(srv, from, _)| from == cur && host.same_peer_key(srv, server))
+        else {
+            break;
+        };
+        cur = to.as_str();
+        found = true;
+    }
+    found.then(|| cur.to_owned())
+}
+
+/// Drops promoted-draft redirects pointing at any deleted session in `ids` on `server` (and any
+/// parked staged attachments queued under those sessions or their source draft keys).
+pub fn prune_promoted_sessions(host: &mut dyn RestoreHost, server: &ServerKey, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let matched: Vec<(usize, String)> = host
+        .restore()
+        .promoted_drafts
+        .iter()
+        .enumerate()
+        .filter(|(_, (srv, _, to))| host.same_peer_key(srv, server) && ids.iter().any(|id| id == to))
+        .map(|(i, (_, from, _))| (i, from.clone()))
+        .collect();
+    if !matched.is_empty() {
+        let promoted = &mut host.restore_mut().promoted_drafts;
+        for (i, _) in matched.iter().rev() {
+            promoted.remove(*i);
+        }
+    }
+    let any_staged = PARKED_UPLOADS.with(|m| !m.borrow().is_empty())
+        || PARKED_INLINE_FILES.with(|m| !m.borrow().is_empty());
+    if !any_staged {
+        return;
+    }
+    let window_id = host.window_id().to_owned();
+    let matches = |w: &str, srv: &ServerKey, k: &str| {
+        w == window_id
+            && host.same_peer_key(srv, server)
+            && (ids.iter().any(|id| id == k) || matched.iter().any(|(_, from)| from == k))
+    };
+    let mut removed = false;
+    PARKED_UPLOADS.with(|m| {
+        let mut map = m.borrow_mut();
+        let before = map.len();
+        map.retain(|(w, srv, k), _| !matches(w, srv, k));
+        removed |= map.len() != before;
+    });
+    PARKED_INLINE_FILES.with(|m| {
+        let mut map = m.borrow_mut();
+        let before = map.len();
+        map.retain(|(w, srv, k), _| !matches(w, srv, k));
+        removed |= map.len() != before;
+    });
+    if removed {
+        host.restore().note_parked_drafts_changed();
+    }
+}

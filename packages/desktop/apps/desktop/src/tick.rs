@@ -117,6 +117,18 @@ pub(crate) fn is_scroll_or_drag_active() -> bool {
     CURRENT_SCROLL_OR_DRAG.get()
 }
 
+/// True when an earlier scheduler stage already mutated UI state on the current frame or the
+/// tick is `PollMode::{Drag, SameFrame}` (excludes pure `PollMode::Quiet` timer wakes with zero
+/// state changes so short-horizon deferrals flush on their first due wake).
+#[inline]
+pub(crate) fn is_current_frame_actively_busy() -> bool {
+    CURRENT_FRAME_CHANGED.get()
+        || matches!(
+            CURRENT_POLL_MODE.get(),
+            PollMode::Drag | PollMode::SameFrame
+        )
+}
+
 struct PollModeGuard(PollMode, bool, bool, bool);
 
 impl PollModeGuard {
@@ -618,7 +630,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let second_ticked = {
         let tf = ensure_tick_frame(s);
         let (mut pre, pseq, bseq) = (tf.preamble.get(), Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq));
-        let ticked = run_preamble(&mut pre, s, now, &pseq, &bseq);
+        let ticked = run_preamble(&mut pre, s, now, tx, &pseq, &bseq);
         s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
         ticked
     };
@@ -679,6 +691,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         };
         (app_changed, run_poll_tail(s, tx, app_changed))
     };
+    // Run outside quiet-scroll `skip_mask` (O(1) when `mounted == 0`) without short-circuiting
+    // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
+    // another system already set `app_changed = true`.
+    let app_changed = app_changed | crate::view::pose::poll_sticky_fade(s);
     if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
     drop(poll_mode_guard);
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;

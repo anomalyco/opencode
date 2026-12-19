@@ -433,12 +433,14 @@ pub(crate) fn request_load(app: &mut App, mut tx: Option<&mut Tx>) {
     }
     let changed = {
         let st = app.kernel.slots.get_or_default_mut_untracked(&PSYCHOSCRIPT_ENGINE);
+        let prev_phase = st.phase;
         st.phase = EnginePhase::Requested;
-        match tx.as_deref_mut() {
+        let started = match tx.as_deref_mut() {
             Some(tx) if st.slot.is_idle() => st.slot.load(tx),
             Some(tx) if st.slot.is_failed() => st.slot.retry(tx),
             _ => false,
-        }
+        };
+        started || st.phase != prev_phase
     };
     if changed {
         app.kernel.slots.touch(&PSYCHOSCRIPT_ENGINE);
@@ -449,7 +451,7 @@ pub(crate) fn request_load(app: &mut App, mut tx: Option<&mut Tx>) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if ready(app).is_some() || app.kernel.slots.try_untracked(&PSYCHOSCRIPT_ENGINE).is_some_and(|st| st.slot.is_failed() && st.phase == EnginePhase::Requested && tx.is_some()) {
         drain_with_opt_tx(app, tx);
-    } else {
+    } else if changed {
         wake_app(app);
     }
 }

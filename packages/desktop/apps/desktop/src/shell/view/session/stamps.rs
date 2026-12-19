@@ -105,7 +105,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
         starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
         menus: (s.kernel.slots.cell_id(&crate::session_menu::MENUS), s.kernel.slots.version(&crate::session_menu::MENUS)),
         checkout: (Tracked::id(s.checkout.tracked()), Tracked::version(s.checkout.tracked())),
-        projects: (Tracked::id(&s.projects), Tracked::version(&s.projects)),
+        projects: crate::session_cost::projects_structural_version(s),
         new_worktree: (s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE), s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE)),
         sandboxes: opencode_kit::model::project_sandboxes_version(),
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
@@ -210,8 +210,8 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             scan_text(ids, overflow, shown, err);
         }
     }
-    fn hash_ref(s: &App, sid: &str, clock_visible: bool, h: &mut std::hash::DefaultHasher) {
-        let act = child_activity(s, sid, clock_visible);
+    fn hash_ref(s: &App, sid: &str, clock: children::ClockContext, h: &mut std::hash::DefaultHasher) {
+        let act = child_activity(s, sid, clock);
         (sid, crate::session_state::is_missing(s, sid), act).hash(h);
         if let Some(i) = s.session_untracked(sid) {
             let live = act.running || {
@@ -409,18 +409,15 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ids_ref.is_empty() && inbox_ids.is_empty() {
             return 0;
         }
-        let clock_visible = {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        };
+        let clock = children::subagent_clock_context(s, shown);
         let mut h = std::hash::DefaultHasher::new();
         false.hash(&mut h);
         for sid in ids_ref {
-            hash_ref(s, sid, clock_visible, &mut h);
+            hash_ref(s, sid, clock, &mut h);
         }
         for sid in inbox_ids {
             if !ids_ref.iter().any(|x| x == sid) {
-                hash_ref(s, sid, clock_visible, &mut h);
+                hash_ref(s, sid, clock, &mut h);
             }
         }
         h.finish()
@@ -448,6 +445,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     let (media_id, media_content) = session_media_content_stamp(s, shown);
     let ends = rune::Tracked::untracked(&s.timeline_fx.ends);
     let due = ends.due(shown);
+    let clamped_sticky = ends.recall.is_clamped_sticky_untracked(shown);
 
     let stops = rune::Tracked::untracked(&s.stops);
     let (stopped, stop_pending) = (stops.has(shown), stops.pending(shown));
@@ -536,16 +534,13 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        let polled = ar.polled_ms().filter(|_| {
-            let _paused = rune::tracked::Paused::new();
-            crate::agent_rows::has_shown_running_subagent_row(s, shown)
-        });
-        (polled, ar.called.len())
+        let clock = children::subagent_session_clock(s, shown, ar);
+        (clock, ar.called.len())
     });
 
     (
         (expanded, copied, working, line_hold, diagram_open),
-        (media_id, media_content, at_end, due),
+        (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),

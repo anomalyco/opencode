@@ -152,10 +152,9 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
         built
     };
     let built = if surface.starts_with("window:") { run_miss() } else {
-        let mut memo_key = String::with_capacity(script.memo_prefix().len() + surface.len());
-        memo_key.push_str(script.memo_prefix());
-        memo_key.push_str(surface);
-        rune::memo::memo_with_hash(memo_key, version, run_miss)
+        opencode_ui::virtual_key::with_prefixed_key(script.memo_prefix(), surface, |k| {
+            rune::memo::memo_with_hash(k, version, run_miss)
+        })
     };
     super::dep_stamps::lookup(matches!(outcome, Miss::Hit));
     if matches!(outcome, Miss::LoggedError | Miss::Errored) && (chrome || settings_page) {
@@ -626,8 +625,8 @@ fn page_error_card(p: &Pal, id: &str, name: &str, why: Option<&str>) -> El {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| opencode_i18n::t!("rune.plugins.settingsError.description").to_owned());
-    let btn = row()
-        .key(format!("plugin-page-reload-{id}"))
+    let btn =
+        opencode_ui::virtual_key::with_prefixed_key("plugin-page-reload-", id, |k| row().key(k))
         .role("button")
         .label(opencode_i18n::t!("rune.plugins.reload"))
         .h(28.0)

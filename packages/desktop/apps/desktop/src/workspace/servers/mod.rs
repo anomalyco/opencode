@@ -5,10 +5,12 @@
 //! keys them, one list every window shares: a server is added to the app, not switched to by a
 //! window. Add server and Edit server are [`dialog`], over [`machine`]; Remove… asks in [`remove`].
 
+mod adapter;
 pub mod connect_screen;
 pub mod dialog;
 mod half;
 pub mod health;
+pub(crate) mod host;
 pub mod indicator;
 pub mod machine;
 pub mod pairing;
@@ -24,13 +26,26 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::App;
+pub use adapter::{add, remove_offering};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use adapter::init_sidecar;
+use host::ServerRuntimeHost;
+
+fn cli_arg(name: &str) -> Option<String> {
+    let args = rune::extra_args();
+    args.iter().position(|x| x == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_flag(name: &str) -> bool {
+    rune::extra_args().iter().any(|x| x == name)
+}
 
 /// Whether launch targeted an explicit server (`--server` or `OPENCODE_SERVER_URL`).
 pub fn has_explicit_server() -> bool {
     static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *EXPLICIT.get_or_init(|| {
-        if crate::arg("--server").is_some() {
+        if cli_arg("--server").is_some() {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -64,7 +79,7 @@ fn is_truthy_env(val: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn boot_marker_path() -> Option<std::path::PathBuf> {
-    crate::dirs::data().map(|d| d.join(NO_LOCAL_SERVER_MARKER))
+    (adapter::server_env().data_dir)().map(|d| d.join(NO_LOCAL_SERVER_MARKER))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,7 +102,7 @@ pub fn has_local_server_slot() -> bool {
     {
         static HAS_SLOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *HAS_SLOT.get_or_init(|| {
-            !(has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested())
+            !(has_explicit_server() || cli_arg("--fixture").is_some() || (adapter::server_env().demo_requested)())
         })
     }
 }
@@ -103,7 +118,7 @@ pub fn no_local_server_override() -> bool {
     {
         static NO_LOCAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *NO_LOCAL.get_or_init(|| {
-            crate::flag("--no-local-server")
+            cli_flag("--no-local-server")
                 || std::env::var_os("OPENCODE_NO_LOCAL_SERVER")
                     .and_then(|v| v.into_string().ok())
                     .is_some_and(|v| is_truthy_env(&v))
@@ -240,7 +255,7 @@ fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
 /// Something in the registry changed: every window and plugin reading it draws again.
 fn changed() {
     VERSION.set(VERSION.get().wrapping_add(1));
-    crate::plugin_host::bump();
+    (adapter::server_env().bump_plugins)();
 }
 
 /// Changes with every change to the list or a server's health.
@@ -269,7 +284,7 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
 
 /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
-    let Some(raw) = crate::storage::text("opencode.global.dat", "server") else { return Vec::new() };
+    let Some(raw) = (adapter::server_env().storage_text)("opencode.global.dat", "server") else { return Vec::new() };
     opencode_servers::registry::parse_server_list_str(&raw)
         .into_iter()
         .filter_map(|conn| {
@@ -284,9 +299,7 @@ fn save(list: &[Server]) {
         .iter()
         .map(|s| opencode_servers::registry::saved_http_json(&s.url, s.username.as_deref(), s.password.as_deref(), s.name.as_deref(), s.label.as_deref(), s.auth_token))
         .collect();
-    crate::storage::update("opencode.global.dat", "server", |m| {
-        m.insert("list".into(), Value::Array(list));
-    });
+    (adapter::server_env().save_server_list)(list);
 }
 
 /// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
@@ -321,8 +334,8 @@ pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Op
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
 /// version bump and checks it afresh.
-pub fn add(_s: &mut App, server: machine::Saved) {
-    let Some(url) = pairing::normalize(&server.http.url) else { return };
+pub(super) fn add_saved(server: machine::Saved) {
+    let Some(url) = opencode_kit::servers::key::normalize_server_url(&server.http.url) else { return };
     let mut entry = Server {
         url: url.clone(),
         username: server.http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
@@ -371,9 +384,9 @@ pub fn put_back(server: Server, index: usize) {
     changed();
 }
 
-/// Removes `url` and offers it back (`crate::undo`).
-pub fn remove_offering(s: &mut App, url: &str) {
+/// Removes `url` and offers it back via [`ServerRuntimeHost::offer_removed_server_undo`].
+pub(super) fn remove_offering_host(host: &mut dyn ServerRuntimeHost, url: &str) {
     if let Some((server, index)) = remove(url) {
-        crate::undo::offer(s, opencode_i18n::t!("rune.undo.serverRemoved"), crate::undo::Undoable::Server { server, index });
+        host.offer_removed_server_undo(server, index);
     }
 }

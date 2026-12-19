@@ -27,10 +27,7 @@ fn release_tab_gpu_slots(t: &ManagedTab, out_tx: &crate::output::Output) {
         let _ = ring.lock().unwrap().step(crate::dmabuf_frames::Event::Released);
     }
     #[cfg(target_os = "macos")]
-    crate::frame_crop::step_repaint(
-        &mut t.frames.lock().unwrap(),
-        crate::frame_crop::RepaintEvent::Cleared,
-    );
+    t.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Whether the connected host drives visibility explicitly (`SetVisibleTabs` / `SetTabUnthrottled`)
@@ -301,10 +298,7 @@ fn apply_render_effect(
                 ring.lock().unwrap().clear_repaint();
             }
             #[cfg(target_os = "macos")]
-            crate::frame_crop::step_repaint(
-                &mut t.frames.lock().unwrap(),
-                crate::frame_crop::RepaintEvent::Cleared,
-            );
+            t.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
             None
         }
     }

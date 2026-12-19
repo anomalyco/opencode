@@ -205,6 +205,16 @@ pub(crate) fn has_cached_rows() -> bool {
     GRID_ROWS.with_borrow(|cache| !cache.is_empty())
 }
 
+/// Whether `GRID_ROWS` holds only `tab_id` and it is already marked wide/story-visible.
+pub(crate) fn only_cached_tab_is_shown(tab_id: &str) -> bool {
+    GRID_ROWS.with_borrow(|cache| {
+        cache.len() == 1
+            && cache
+                .get(tab_id)
+                .is_some_and(|e| matches!(e.vis, TabVis::Shown { narrow: false, .. }))
+    })
+}
+
 /// Zero-allocation visibility scan across tabs owned by `pane` (tabs owned by other windows in a
 /// multi-window session are left untouched). Returns `(has_expired, next_future_expiry)`.
 pub(crate) fn scan_hidden_rows(

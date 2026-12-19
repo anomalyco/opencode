@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use crate::shells::tail::{self, Tail, TailEffect, TailEvent};
 use crate::shells::Shell;
 
+type SameScope<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
 /// A Stop that hasn't settled by then counts as failed (`SHELL_STOP_TIMEOUT_MS`).
 pub const STOP_TIMEOUT_MS: i64 = 10_000;
 /// How long a shown shell that left the list waits to hear how it ended (`SHELL_END_TIMEOUT_MS`).
@@ -224,7 +226,13 @@ impl Activity {
     }
 
     /// Whether a stop for `key` is currently in flight in `scope`.
+    #[inline]
     pub fn is_stopping_in(&self, scope: &str, key: &str, same: impl Fn(&str, &str) -> bool) -> bool {
+        self.is_stopping_in_dyn(scope, key, &same)
+    }
+
+    #[inline(never)]
+    fn is_stopping_in_dyn(&self, scope: &str, key: &str, same: &SameScope<'_>) -> bool {
         self.stopping_entries.values().any(|(s, k)| k == key && same(s, scope))
     }
 }
@@ -241,6 +249,7 @@ pub fn held_script(state: &Activity, work: &Work) -> bool {
 }
 
 /// `transitionShellPanel`.
+#[inline]
 pub fn step(
     state: Activity,
     event: Event,
@@ -248,8 +257,19 @@ pub fn step(
     scope: &str,
     same_scope: impl Fn(&str, &str) -> bool,
 ) -> (Activity, Vec<Effect>) {
+    step_dyn(state, event, work, scope, &same_scope)
+}
+
+#[inline(never)]
+fn step_dyn(
+    state: Activity,
+    event: Event,
+    work: &Work,
+    scope: &str,
+    same_scope: &SameScope<'_>,
+) -> (Activity, Vec<Effect>) {
     let before = tail_running(&state);
-    let (mut next, mut effects) = transition(state, event, work, scope, &same_scope);
+    let (mut next, mut effects) = transition(state, event, work, scope, same_scope);
     // Output stops polling once the shown shell leaves the running list; its final read lands.
     let after = tail_running(&next);
     if before != after
@@ -263,12 +283,13 @@ pub fn step(
     (next, effects)
 }
 
+#[inline(never)]
 fn transition(
     state: Activity,
     event: Event,
     work: &Work,
     scope: &str,
-    same_scope: &impl Fn(&str, &str) -> bool,
+    same_scope: &SameScope<'_>,
 ) -> (Activity, Vec<Effect>) {
     match event {
         Event::WorkSynced { scope: sync_scope, now } => work_synced(state, work, &sync_scope, now, same_scope),
@@ -287,7 +308,7 @@ fn transition(
         Event::Selected(shell) => {
             let mut effects = leave(&state);
             let panel_attempt = state.issued + 1;
-            let running = state.is_stopping_in(scope, &shell.id, same_scope) || work.shells.contains(&shell.id);
+            let running = state.is_stopping_in_dyn(scope, &shell.id, same_scope) || work.shells.contains(&shell.id);
             let (tail, reads) = tail::start(running);
             effects.extend(reads.into_iter().map(Effect::Tail));
             // Keep `panel_attempt` distinct from `Ending::attempt` so cancelling the end lookup
@@ -314,7 +335,7 @@ fn transition(
         Event::ScriptSelected { script, code, now } => {
             let issued = state.issued + 1;
             let effects = leave(&state);
-            let running = state.is_stopping_in(scope, &script.id, same_scope) || work.jobs.contains(&script.id);
+            let running = state.is_stopping_in_dyn(scope, &script.id, same_scope) || work.jobs.contains(&script.id);
             let phase = if running {
                 ScriptPhase::Running
             } else {
@@ -382,7 +403,7 @@ fn ended(
     a: u64,
     settled: Option<(&str, Option<EndInfo>)>,
     now: i64,
-    same_scope: &impl Fn(&str, &str) -> bool,
+    same_scope: &SameScope<'_>,
 ) -> (Activity, Vec<Effect>) {
     if let Some((reply_scope, _)) = settled
         && !same_scope(&state.panel_scope, reply_scope)
@@ -405,7 +426,7 @@ fn work_synced(
     work: &Work,
     sync_scope: &str,
     now: i64,
-    same_scope: &impl Fn(&str, &str) -> bool,
+    same_scope: &SameScope<'_>,
 ) -> (Activity, Vec<Effect>) {
     if state.is_open() && !same_scope(&state.panel_scope, sync_scope) {
         return close(state);
@@ -417,13 +438,13 @@ fn work_synced(
         Panel::Shell { .. } | Panel::Script { .. } if !work.enabled => close(state),
         // A shell being stopped waits for its Stop to report how it ended.
         Panel::Shell { shell, phase, .. }
-            if *phase != Phase::Running || state.is_stopping_in(sync_scope, &shell.id, same_scope) || work.shells.contains(&shell.id) =>
+            if *phase != Phase::Running || state.is_stopping_in_dyn(sync_scope, &shell.id, same_scope) || work.shells.contains(&shell.id) =>
         {
             (state, Vec::new())
         }
         Panel::Shell { .. } => to_ending(state),
         Panel::Script { script, phase, .. }
-            if *phase != ScriptPhase::Running || state.is_stopping_in(sync_scope, &script.id, same_scope) || work.jobs.contains(&script.id) =>
+            if *phase != ScriptPhase::Running || state.is_stopping_in_dyn(sync_scope, &script.id, same_scope) || work.jobs.contains(&script.id) =>
         {
             (state, Vec::new())
         }
@@ -443,7 +464,7 @@ fn request_stop(
     kind: Kind,
     work: &Work,
     scope: &str,
-    same_scope: &impl Fn(&str, &str) -> bool,
+    same_scope: &SameScope<'_>,
 ) -> (Activity, Vec<Effect>) {
     if state.is_open() && !same_scope(&state.panel_scope, scope) {
         return (state, Vec::new());
@@ -453,7 +474,7 @@ fn request_stop(
         Kind::Script | Kind::Image | Kind::Video => work.jobs.contains(&key),
         Kind::Shell => work.shells.contains(&key),
     };
-    if state.is_stopping_in(scope, &key, same_scope) || !stoppable {
+    if state.is_stopping_in_dyn(scope, &key, same_scope) || !stoppable {
         return (state, Vec::new());
     }
     // A shown shell or script that already left the list is ending on its own; stopping it would report it stopped.
@@ -474,13 +495,14 @@ fn request_stop(
 }
 
 /// A Stop settled (`Some((reply_scope, stopped, now))`) or timed out.
+#[inline(never)]
 fn settle_stop(
     state: Activity,
     attempt: u64,
     settled: Option<(&str, bool, i64)>,
     work: &Work,
     scope: &str,
-    same_scope: &impl Fn(&str, &str) -> bool,
+    same_scope: &SameScope<'_>,
 ) -> (Activity, Vec<Effect>) {
     let matches = state
         .stopping_entries

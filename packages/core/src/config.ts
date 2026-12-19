@@ -690,7 +690,8 @@ function applyAgentModelPatch(text: string, id: string, model: string | null) {
           : withoutModel
       return pruneEmptyObjectPath(withoutVariant, [root, id])
     }, text)
-    if (id === "title" && typeof parsed.small_model === "string") return editConfigJson(cleared, ["agents", "title"], {})
+    if (id === "title" && typeof parsed.small_model === "string")
+      return editConfigJson(cleared, ["agents", "title"], {})
     return cleared
   }
 
@@ -743,5 +744,15 @@ function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [strin
 }
 
 function editConfigJson(text: string, jsonPath: string[], value: unknown) {
+  if (value === undefined && !hasConfigPath(text, jsonPath)) return text
   return applyEdits(text, modify(text, jsonPath, value, { formattingOptions: { tabSize: 2, insertSpaces: true } }))
+}
+
+function hasConfigPath(text: string, jsonPath: string[]) {
+  let current: unknown = parse(text, [], { allowTrailingComma: true })
+  for (const segment of jsonPath) {
+    if (!isRecord(current) || !Object.hasOwn(current, segment)) return false
+    current = current[segment]
+  }
+  return true
 }

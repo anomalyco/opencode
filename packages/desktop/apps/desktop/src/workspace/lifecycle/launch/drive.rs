@@ -80,6 +80,7 @@ pub fn run() {
     let m = drive.manifest().clone();
     let text = rune::text::TextSystem::for_window(spec.fonts, spec.families);
     let mut rt = rune::Runtime::with_text((spec.init)(), spec.view, m.size, rune::Env::new(m.dark, m.scale), text);
+    rt.set_virtual_row_cold_budget(crate::NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, crate::NATIVE_VIRTUAL_ROW_COLD_BUDGET.1);
     rt.poll = spec.poll;
     rt.on_key = spec.on_key;
     let waker = drive.waker();

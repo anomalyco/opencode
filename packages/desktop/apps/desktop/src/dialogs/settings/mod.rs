@@ -393,6 +393,7 @@ impl SettingsHost for App {
                 title: c.title.to_owned(),
                 section: c.section,
                 chord: c.chord,
+                keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
             })
@@ -514,7 +515,7 @@ impl SettingsHost for App {
     }
 
     fn is_server_listed(&self, key: &ServerKey) -> bool {
-        crate::servers::runtime::listed().iter().any(|l| l.key == *key)
+        crate::servers::runtime::with_runtime_listed(|l, _| l.iter().any(|e| e.key == *key))
     }
 
     fn retry_server_health(&mut self, tx: &mut Tx) -> Option<u64> {

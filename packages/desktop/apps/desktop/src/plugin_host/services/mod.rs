@@ -14,6 +14,8 @@ pub mod browser_contract;
 pub mod comments;
 pub mod composer_state;
 pub mod diag;
+mod fs_net_adapter;
+mod fs_net_host;
 mod i18n;
 pub mod images;
 mod net;

@@ -5,6 +5,7 @@ use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use serde_json::{Value, json};
@@ -135,8 +136,7 @@ pub(super) fn colors<H: SettingsHost + 'static>(p: &Pal, x: &Project) -> El {
         let selected = i == chosen;
         let id = x.id.clone();
         let ring = |c: Color| [rune::Shadow { spread: 2.0, color: p.layer1, ..Default::default() }, rune::Shadow { spread: 4.0, color: c, ..Default::default() }];
-        let swatch = el()
-            .key(format!("settings-project-color-{name}"))
+        let swatch = with_prefixed_key("settings-project-color-", name, |k| el().key(k))
             .role("button")
             .label(t!("dialog.project.edit.color.select", color = color_name(name)))
             .expanded(selected)

@@ -48,6 +48,7 @@ pub mod turn_diff;
 pub mod turn_errors;
 pub mod turns;
 pub mod usage;
+pub use timeline::group_hash::{code_wrap_entry_hash, for_each_code_wrap_row};
 pub use timeline::user_markdown;
 pub use tools::fallback::ScriptFileFallback;
 
@@ -459,6 +460,13 @@ pub trait TimelineHost: Sized + 'static {
     fn subagent_waiting(&self, _child: &str) -> bool {
         false
     }
+    /// Whether `session` has a running subagent row whose live elapsed timer may need refreshing.
+    fn has_running_subagent(&self, _session: &str) -> bool {
+        false
+    }
+    /// Whether `session`'s drawn window holds a running subagent row (`None` falls back to
+    /// `Marks::has_drawn_subagent_row`). `wake_on_match` clears quiet poll caches on re-entry.
+    fn drawn_running_subagent(&self, _session: &str, _wake_on_match: bool) -> Option<bool> { None }
     /// Whether background shell `shell` is currently running on the server.
     fn shell_running(&self, _shell: &str) -> bool {
         false
@@ -622,6 +630,12 @@ pub trait TimelineHost: Sized + 'static {
     fn code_wrap_overrides(&self) -> Option<&std::collections::HashMap<String, bool>> {
         None
     }
+    /// Order-independent stamp of code-wrap overrides affecting `session` (`0` when none apply).
+    /// Hosts tracking per-session ownership should override this in O(1) to avoid scanning all
+    /// overrides and invalidating unrelated sessions.
+    fn code_wrap_session_stamp(&self, _session: &str) -> u64 { timeline::group_hash::code_wrap_session_stamp(self.code_wrap_overrides()) }
+    /// Order-independent `(stamp, has_unwrap)` for code-wrap overrides scoped to `row_key`.
+    fn code_wrap_row_info(&self, row_key: &str) -> (u64, bool) { timeline::group_hash::code_wrap_row_info(self.code_wrap_overrides(), row_key) }
     /// Sets or clears a per-block code-wrap override (`None` resumes following `wrap_code_blocks`).
     fn set_code_wrap_override(&mut self, _key: String, _override: Option<bool>) {}
     /// The diff of session `session`'s run from prompt `from`, for Changed files; a host loads

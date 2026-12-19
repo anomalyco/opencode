@@ -259,8 +259,7 @@ pub use app::{App, Source, TabStatus};
 pub(crate) use app::{FIXTURE, arg, attended, auto_focus_composer, flag, harness_writes, headless, realtime};
 
 #[cfg(feature = "frame-profile")]
-#[path = "shell/diag/tab_profile.rs"]
-mod tab_profile;
+pub(crate) use shell::diag::tab_profile;
 pub use shell::nav::route::Route;
 pub use shell::panels;
 pub use surfaces::automations;
@@ -301,6 +300,8 @@ pub(crate) fn init_features() {
         settings::init();
         #[cfg(feature = "office")]
         office::init();
+        #[cfg(not(target_arch = "wasm32"))]
+        servers::init_sidecar();
     });
 }
 
@@ -416,6 +417,12 @@ pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SETTINGS_UNFOCUSED_FPS: f32 = 15.0;
 
+/// Native desktop cold-memo budget for offscreen multi-tab `VirtualList` row memos (4 MiB / 2,048
+/// vs Rune's 512 KiB / 256 default); `wasm32` stays on 256 KiB / 64 (`anomalyco/rune#9494`).
+/// Shared by `rune_app`, `tab_profile`, and `drive` so headless harnesses match real windows.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const NATIVE_VIRTUAL_ROW_COLD_BUDGET: (u64, usize) = (4 << 20, 2048);
+
 /// The app as it runs: its history, its storybook (⌘⇧D), its window chrome, and Rune's native
 /// Metal backend (`RUNE_GPU_BACKEND=wgpu` draws with wgpu again, no rebuild).
 pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
@@ -444,7 +451,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     };
     let app = menubar::install(
         app
-            .on_ime(|s, ime, _| s.panels_ime(ime))
+            .on_ime(|s, ime, tx| crate::pickers::PickerHost::picker_ime(s, ime, tx) || s.panels_ime(ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
             // themed drawn popup menu.
@@ -494,9 +501,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     let app = app.on_active_trim(App::active_trim);
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
-        // Retain offscreen multi-tab `VirtualList` row memos on native desktop (4 MiB / 2,048 vs
-        // 512 KiB / 256 default), keeping `wasm32` on 256 KiB / 64 (anomalyco/rune#9494).
-        .virtual_row_cold_budget(4 << 20, 2048)
+        .virtual_row_cold_budget(NATIVE_VIRTUAL_ROW_COLD_BUDGET.0, NATIVE_VIRTUAL_ROW_COLD_BUDGET.1)
         .lazy_pua_fonts(lazy_pua_fonts())
         .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
@@ -587,18 +592,29 @@ pub fn run_native() {
     if genui::skill::maybe_cli() {
         return;
     }
+    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
+    let drive = launch::drive::requested();
     // The exe's own pages for this launch, asked for at once on a thread instead of one disk
     // read per page fault (a new build's first start, or memory pressure since the last one).
+    // Skip short-lived headless, Drive, and `--profile-tabs` runs unless explicitly configured.
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    rune::handoff::ask_image_pages(dirs::cache().as_deref());
+    {
+        let explicit = std::env::var_os("RUNE_IMAGE_PAGES").is_some()
+            || std::env::var_os("OPENCODE_RUNE_IMAGE_PAGES").is_some();
+        #[cfg(feature = "frame-profile")]
+        let profiling = flag("--profile-tabs");
+        #[cfg(not(feature = "frame-profile"))]
+        let profiling = false;
+        if explicit || (!headless() && !drive && !profiling) {
+            rune::handoff::ask_image_pages(dirs::cache().as_deref());
+        }
+    }
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
     storage::start();
     // Only an argument on the app's own scheme is a link (`deep_links`): the value of
     // `--server http://…` isn't one, and a second launch with it still brings the window forward.
     rune::url_schemes([launch::product().scheme()]);
-    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
-    let drive = launch::drive::requested();
     if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
         return launch::trace::finish(0);
     }
@@ -750,6 +766,7 @@ pub fn run_native() {
             motion_log.frame(rt);
             shell::perf::on_frame_drawn(rt);
             diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         .on_focus(|s, focused, tx| {

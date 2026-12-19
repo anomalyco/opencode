@@ -36,6 +36,7 @@ const reconsentKey = "google-ai-plan-reconsent"
 // The release models with Google's official names, Google's default first. Other IDs fail on the per-user quota
 // endpoint.
 const models: Record<string, string> = {
+  "gemini-helium": "Gemini Helium",
   "gemini-4-hydrogen": "Gemini 4 Hydrogen",
   "gemini-4-neon": "Gemini 4 Neon",
   "gemini-4-carbon": "Gemini 4 Carbon",
@@ -140,7 +141,7 @@ export const GoogleAIPlanPlugin = define({
           // Google requires clients to allow requests on this endpoint up to 60 minutes.
           settings: { baseURL, headerTimeout: 3_600_000, chunkTimeout: 3_600_000 },
         },
-        // In the order of `models`, so Hydrogen, Google's recommended default, is the first choice after sign-in.
+        // In the order of `models`, so Helium, Google's recommended default, is the first choice after sign-in.
         models: Object.entries(models).flatMap(([id, display]) => {
           const model = google.models.get(Model.ID.make(id))
           if (!model) return []
@@ -165,8 +166,8 @@ export const GoogleAIPlanPlugin = define({
     })
     // Google's recommended default for new sessions, unless the user configured one.
     yield* ctx.model.transform((editor) => {
-      if (editor.default.get() || !editor.get(providerID, "gemini-4-hydrogen")) return
-      editor.default.set(providerID, "gemini-4-hydrogen")
+      if (editor.default.get() || !editor.get(providerID, "gemini-helium")) return
+      editor.default.set(providerID, "gemini-helium")
     })
     // The provider appears once a sign-in connects it, so reload when the active account changes.
     yield* ProviderRefresh.onSwitch(integrationID, ctx.provider.reload())

@@ -2,6 +2,7 @@
 //! single-file `patch` reader for [`super::ToolPayload`].
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
@@ -380,6 +381,7 @@ pub(crate) fn scan_metadata_with_input(
         input_raw,
         input,
         metadata_raw,
+        None,
         wire_content_out,
         preset_meta_out,
         wire_error,
@@ -399,6 +401,7 @@ pub(super) fn scan_metadata_with_filediff(
     input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
+    shared_raw: Option<&Arc<str>>,
     wire_content_out: Option<Box<str>>,
     preset_meta_out: Option<Box<str>>,
     wire_error: Option<Box<str>>,
@@ -626,8 +629,14 @@ pub(super) fn scan_metadata_with_filediff(
     );
     let summary = meta.finish(input, metadata_hash, out_facts);
 
+    debug_assert!(shared_raw.is_none_or(|arc| arc.as_ref() == metadata_raw));
     let metadata = if compress {
         ColdStr::compress_raw_json(&cleaned_meta)
+    } else if matches!(cleaned_meta, Cow::Borrowed(_))
+        && !matches!(&*cleaned_meta, "" | "{}" | "null")
+        && let Some(arc) = shared_raw
+    {
+        ColdStr::from_arc(Arc::clone(arc))
     } else {
         ColdStr::from_raw_json_plain(&cleaned_meta)
     };

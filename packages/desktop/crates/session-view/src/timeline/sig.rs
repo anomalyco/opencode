@@ -205,7 +205,24 @@ fn disc_open(expanded: &Disclosures, key: &str, default: bool) -> bool {
 
 #[inline]
 fn disc_shutting(expanded: &Disclosures, key: &str) -> bool {
-    matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+    expanded.has_timed() && matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
+}
+
+/// Formats `"-{n}"` into `buf` (at most 21 ASCII bytes for 64-bit `usize::MAX`).
+#[inline]
+fn fmt_dash_usize(mut n: usize, buf: &mut [u8; 24]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    i -= 1;
+    buf[i] = b'-';
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
 #[inline]
@@ -416,8 +433,11 @@ fn spec_sig_inner(
                     after_changes,
                     group,
                     ..
-                } if !group.is_empty() && !(ctx.tiles() && r.disclosure().contains(":events:")) => {
+                } if !group.is_empty() => {
                     let disc = r.disclosure();
+                    if ctx.tiles() && disc.contains(":events:") {
+                        return None;
+                    }
                     let expanded = (host.expanded)();
                     if expanded.is_settling_tail(&disc) {
                         return None;
@@ -458,9 +478,13 @@ fn spec_sig_inner(
                         else {
                             return None;
                         };
-                        let rkey = format!("r-{msg}-{index}");
-                        let o = disc_open(expanded, &rkey, default_open);
-                        (o, !o && disc_shutting(expanded, &rkey))
+                        let mut idx_buf = [0u8; 24];
+                        let idx_s = fmt_dash_usize(index, &mut idx_buf);
+                        match expanded.get_parts("r-", msg, idx_s) {
+                            None => (default_open, false),
+                            Some(Disclosure::Shutting { .. }) => (false, true),
+                            Some(d) => (d.is_open(), false),
+                        }
                     };
                     (
                         TAG_THOUGHT,

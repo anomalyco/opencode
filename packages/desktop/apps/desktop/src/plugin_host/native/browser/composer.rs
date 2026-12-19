@@ -22,8 +22,12 @@ fn focus_composer(s: &mut App, tx: &mut Tx) {
         return;
     }
     s.search.focused = false;
-    s.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
-    s.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+    if s.kernel.slots.try_untracked(&crate::find::FIND).is_some_and(|f| f.input.focused) {
+        s.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
+    }
+    if s.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| side.focus.is_focused()) {
+        s.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+    }
     super::super::super::blur_fields(s);
     s.composer.focused = true;
     tx.focus("prompt", tx.focus_visible());

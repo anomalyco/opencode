@@ -11,13 +11,13 @@
 //! One machine for every window's offers: an offer lives exactly as long as its toast.
 
 use opencode_kit::servers::ServerKey;
+pub use opencode_runtime::machines::composer_undo::SECS;
+pub(crate) use opencode_runtime::machines::composer_undo::By;
+use opencode_runtime::machines::composer_undo::{self as machine, Deferrable};
 use rune::{KeyEvent, Tx};
 
 use crate::App;
 use crate::archive_trail::{self, Archived, Batch, TabWas};
-
-/// How long an offer's toast shows.
-pub const SECS: f64 = 8.0;
 
 /// What an offer puts back.
 #[derive(Clone, Debug)]
@@ -55,93 +55,15 @@ pub(crate) enum Undoable {
     Snoozed { uid: String, shown: bool },
 }
 
-impl Undoable {
-    /// Done only when its toast goes, not when it's offered.
+impl Deferrable for Undoable {
     fn deferred(&self) -> bool {
         matches!(self, Undoable::Deleted { .. } | Undoable::DeletedMany(_))
     }
 }
 
-/// One offer: `what` goes back if toast `toast`'s Undo is pressed.
-#[derive(Debug)]
-struct Offer {
-    toast: u64,
-    what: Undoable,
-}
-
-#[derive(Default)]
-pub(crate) struct Undos {
-    offers: Vec<Offer>,
-    /// The archives ⌘Z and ⇧⌘Z walk through.
-    trail: archive_trail::Trail,
-}
-
-/// Who made an archive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum By {
-    /// A person (or the app for them): it starts a new line, so ⇧⌘Z has nothing to redo.
-    Person,
-    /// ⇧⌘Z, archiving an undone batch again: what's left to redo stays.
-    Redo,
-}
-
-pub(crate) enum Event {
-    /// `what` was done and toast `toast` offers it back.
-    Offered { toast: u64, what: Undoable },
-    /// The toast went (its time ran out, it was dismissed or replaced): what was done stays done.
-    ToastClosed(u64),
-    /// Its Undo was pressed.
-    UndoPressed(u64),
-}
-
-pub(crate) enum Effect {
-    /// Put `what` back.
-    Run(Undoable),
-    /// Do `what` now: its toast went, was replaced in place, or the app quits while it was waiting.
-    Commit(Undoable),
-}
-
-/// Offers in flight at most; older ones' toasts are gone by then anyway.
-const MAX: usize = 8;
-
-impl Undos {
-    pub(crate) fn step(&mut self, event: Event) -> Option<Effect> {
-        match event {
-            Event::Offered { toast, what } => {
-                // `status_toast::show` updates a matching toast in place without closing it,
-                // reusing its id. Replacing a pending deferred offer (e.g. consecutive session
-                // deletes) must commit the previous one rather than dropping it while its
-                // sessions remain hidden.
-                let at = self.offers.iter().position(|o| o.toast == toast);
-                let replaced = at.map(|i| self.offers.remove(i).what).filter(Undoable::deferred);
-                self.offers.push(Offer { toast, what });
-                // Kept by count only while nothing waits on them: a deferred one goes when its toast does.
-                let over = self.offers.len().saturating_sub(MAX);
-                let mut dropped = 0;
-                self.offers.retain(|o| {
-                    let drop = dropped < over && !o.what.deferred();
-                    dropped += usize::from(drop);
-                    !drop
-                });
-                replaced.map(Effect::Commit)
-            }
-            Event::ToastClosed(toast) => {
-                let at = self.offers.iter().position(|o| o.toast == toast)?;
-                let offer = self.offers.remove(at);
-                offer.what.deferred().then_some(Effect::Commit(offer.what))
-            }
-            Event::UndoPressed(toast) => {
-                let at = self.offers.iter().position(|o| o.toast == toast)?;
-                Some(Effect::Run(self.offers.remove(at).what))
-            }
-        }
-    }
-
-    /// Whether toast `toast` offers something back.
-    pub(crate) fn offers(&self, toast: u64) -> bool {
-        self.offers.iter().any(|o| o.toast == toast)
-    }
-}
+pub(crate) type Undos = machine::Undos<Undoable>;
+type Event = machine::Event<Undoable>;
+type Effect = machine::Effect<Undoable>;
 
 /// `what` was just done: a toast titled `title` offers it back. A run with no server to undo
 /// against (a story, a fixture) offers nothing and does a deferred `what` at once.
@@ -195,7 +117,7 @@ pub(crate) fn archived(s: &mut App, session: Archived, was: TabWas, by: By) {
     if !s.live() && s.fixture_run.stage.is_none() {
         return;
     }
-    let open = s.composer_ext.undos.trail.newest().map(|(t, _)| t).filter(|t| s.composer_ext.undos.offers(*t));
+    let open = s.composer_ext.undos.open_archive_toast();
     let toast = open.unwrap_or_else(|| {
         let toast = crate::status_toast::undoable(s, &archived_title(1));
         if toast != 0 {
@@ -327,7 +249,7 @@ pub(crate) fn visit_pending_deleted_tabs<'a>(
     s: &'a App,
     mut f: impl FnMut(&'a crate::session_menu::DeletedTab),
 ) {
-    for offer in &s.composer_ext.undos.offers {
+    for offer in s.composer_ext.undos.iter() {
         match &offer.what {
             Undoable::Deleted { tabs, .. } => {
                 for item in tabs {
@@ -356,7 +278,7 @@ pub(crate) fn prune_pending_deleted(
     tab_matches: impl Fn(&crate::session_menu::DeletedTab) -> bool,
 ) -> bool {
     let is_gone = |id: &str| gone.iter().any(|g| g == id);
-    let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| match &offer.what {
+    let any = rune::Tracked::untracked(&s.composer_ext.undos).any_offer(|what| match what {
         Undoable::Deleted { server: srv, session, hidden, tabs } => {
             tabs.iter().any(&tab_matches)
                 || (*srv == *server && (is_gone(session.as_str()) || hidden.iter().any(|h| is_gone(h.id.as_str()))))
@@ -372,15 +294,13 @@ pub(crate) fn prune_pending_deleted(
         return false;
     }
     let mut removed = false;
-    let mut dismissed = Vec::new();
-    s.composer_ext.undos.offers.retain_mut(|offer| match &mut offer.what {
+    let dismissed = s.composer_ext.undos.retain_offers_mut(|what| match what {
         Undoable::Deleted { server: srv, session, hidden, tabs } => {
             let (bt, bh) = (tabs.len(), hidden.len());
             tabs.retain(|item| !tab_matches(item));
             if *srv == *server {
                 hidden.retain(|h| !is_gone(h.id.as_str()));
                 if is_gone(session.as_str()) {
-                    dismissed.push(offer.toast);
                     removed = true;
                     return false;
                 }
@@ -404,11 +324,7 @@ pub(crate) fn prune_pending_deleted(
                 true
             });
             removed |= all.len() != ba;
-            if all.is_empty() {
-                dismissed.push(offer.toast);
-                return false;
-            }
-            true
+            !all.is_empty()
         }
         _ => true,
     });
@@ -418,56 +334,33 @@ pub(crate) fn prune_pending_deleted(
     removed
 }
 
-/// Drops pending [`Undoable::Unqueued`] offers belonging to `server` and dismisses their toasts.
-pub(crate) fn prune_unqueued_for_server(s: &mut App, server: &ServerKey) {
-    use crate::servers::runtime::same_peer_key;
-    let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| {
-        matches!(&offer.what, Undoable::Unqueued { server: srv, .. } if same_peer_key(srv, server))
-    });
-    if !any {
+fn prune_matching(s: &mut App, pred: impl Fn(&Undoable) -> bool) {
+    if !rune::Tracked::untracked(&s.composer_ext.undos).any_offer(&pred) {
         return;
     }
-    let mut dismissed = Vec::new();
-    s.composer_ext.undos.offers.retain(|offer| {
-        if matches!(&offer.what, Undoable::Unqueued { server: srv, .. } if same_peer_key(srv, server)) {
-            dismissed.push(offer.toast);
-            false
-        } else {
-            true
-        }
-    });
+    let dismissed = s.composer_ext.undos.prune_offers(pred);
     for toast in dismissed {
         crate::status_toast::dismiss_id(s, toast);
     }
+}
+
+/// Drops pending [`Undoable::Unqueued`] offers belonging to `server` and dismisses their toasts.
+pub(crate) fn prune_unqueued_for_server(s: &mut App, server: &ServerKey) {
+    prune_matching(s, |what| {
+        matches!(what, Undoable::Unqueued { server: srv, .. } if crate::servers::runtime::same_peer_key(srv, server))
+    });
 }
 
 /// Drops pending [`Undoable::Comment`] offers belonging to `server` and dismisses their toasts.
 pub(crate) fn prune_comments_for_server(s: &mut App, server: &ServerKey) {
-    use crate::servers::runtime::same_peer_key;
-    let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| {
-        matches!(&offer.what, Undoable::Comment(discarded) if same_peer_key(discarded.server(), server))
+    prune_matching(s, |what| {
+        matches!(what, Undoable::Comment(discarded) if crate::servers::runtime::same_peer_key(discarded.server(), server))
     });
-    if !any {
-        return;
-    }
-    let mut dismissed = Vec::new();
-    s.composer_ext.undos.offers.retain(|offer| {
-        if matches!(&offer.what, Undoable::Comment(discarded) if same_peer_key(discarded.server(), server)) {
-            dismissed.push(offer.toast);
-            false
-        } else {
-            true
-        }
-    });
-    for toast in dismissed {
-        crate::status_toast::dismiss_id(s, toast);
-    }
 }
 
 /// The app quits: everything still waiting on its toast is done now.
 pub(crate) fn commit_all(s: &mut App) {
-    let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(|o| o.what.deferred()).map(|o| o.toast).collect();
-    for toast in toasts {
+    for toast in s.composer_ext.undos.deferred_toasts() {
         toast_closed(s, toast);
     }
 }

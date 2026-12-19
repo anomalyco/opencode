@@ -210,11 +210,14 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (delta) current.pending += value
       if (native !== undefined) current.native = { ...current.native, ...native }
       if (current.pending && !current.timer) {
+        // Publish the leading chunk now, then batch the chunks that follow.
+        yield* publishDelta(id)
         // Own the trailing flush in the provider fiber, even if no more chunks arrive.
         current.timer = yield* Effect.gen(function* () {
+          yield* Effect.sleep(deltaBatchInterval)
           while (current.pending) {
-            yield* Effect.sleep(deltaBatchInterval)
             yield* publishDelta(id)
+            yield* Effect.sleep(deltaBatchInterval)
           }
         }).pipe(
           Effect.ensuring(

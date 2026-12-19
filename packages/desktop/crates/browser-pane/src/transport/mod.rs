@@ -34,11 +34,11 @@ use crate::engine_log;
 use crate::frame::TabSurface;
 use crate::installer::{Ended, EngineStatus, Fault};
 use crate::machine::{ConnectOrigin, EngineEffect, EngineEvent, SharedEngine, TxDone, TxState};
-use crate::protocol::{EngineMsg, HostMsg};
+use crate::protocol::{EngineMsg, HostMsg, PointerBtn};
 
 use answers::{Answers, expects_answer};
 #[cfg(not(target_os = "linux"))]
-use line::{BoundedLine, read_bounded_wire_line};
+use line::{BoundedLine, RxBufShrink, read_bounded_wire_line};
 use paint::{WirePaint, WirePaintBytes, parse_cpu_frame_bytes, push_shared};
 
 #[cfg(unix)]
@@ -399,6 +399,66 @@ fn push_cpu_paint(
     }
 }
 
+pub(super) const MAX_TX_BATCH: usize = 64;
+
+/// Coalesces consecutive same-tab `Resize`, non-dragging/non-leave `MouseMove` (matching `mods`),
+/// and integer-delta same-point/same-sign `Wheel` (matching `mods`, finite sum) onto
+/// `batch.last_mut()`, preserving strict order across all other messages.
+#[derive(Default)]
+pub(super) struct InputCoalescer {
+    held: Vec<(u64, u8)>,
+}
+
+impl InputCoalescer {
+    fn observe(&mut self, msg: &HostMsg) {
+        match msg {
+            HostMsg::MouseButton { tab_id, button, up, .. } => {
+                let bit = match button { PointerBtn::Primary => 1u8, PointerBtn::Secondary => 2, PointerBtn::Middle => 4 };
+                match (self.held.iter().position(|&(id, _)| id == *tab_id), *up) {
+                    (Some(i), true) => { self.held[i].1 &= !bit; if self.held[i].1 == 0 { self.held.swap_remove(i); } }
+                    (Some(i), false) => self.held[i].1 |= bit,
+                    (None, false) => self.held.push((*tab_id, bit)),
+                    (None, true) => {}
+                }
+            }
+            HostMsg::CloseTab { tab_id } | HostMsg::HibernateTab { tab_id } => self.held.retain(|&(id, _)| id != *tab_id),
+            _ => {}
+        }
+    }
+
+    fn is_dragging(&self, tab_id: u64) -> bool { self.held.iter().any(|&(id, _)| id == tab_id) }
+
+    pub(super) fn push(&mut self, batch: &mut Vec<HostMsg>, msg: HostMsg) {
+        self.observe(&msg);
+        let merged = batch.last_mut().is_some_and(|prev| match (prev, &msg) {
+            (
+                HostMsg::Resize { tab_id: a, width_pt, height_pt, scale },
+                HostMsg::Resize { tab_id: b, width_pt: nw, height_pt: nh, scale: ns },
+            ) if *a == *b => { (*width_pt, *height_pt, *scale) = (*nw, *nh, *ns); true }
+            (
+                HostMsg::MouseMove { tab_id: a, x, y, mods: am, leave: false },
+                HostMsg::MouseMove { tab_id: b, x: nx, y: ny, mods: bm, leave: false },
+            ) if *a == *b && *am == *bm && !self.is_dragging(*a) => { (*x, *y) = (*nx, *ny); true }
+            (
+                HostMsg::Wheel { tab_id: a, x, y, dx, dy, mods: am },
+                HostMsg::Wheel { tab_id: b, x: nx, y: ny, dx: ndx, dy: ndy, mods: bm },
+            ) if *a == *b
+                && *am == *bm
+                && x.to_bits() == nx.to_bits()
+                && y.to_bits() == ny.to_bits()
+                && dx.fract() == 0.0 && dy.fract() == 0.0 && ndx.fract() == 0.0 && ndy.fract() == 0.0
+                && (*dx == 0.0 || *ndx == 0.0 || dx.is_sign_positive() == ndx.is_sign_positive())
+                && (*dy == 0.0 || *ndy == 0.0 || dy.is_sign_positive() == ndy.is_sign_positive()) =>
+            {
+                let (sx, sy) = (*dx + *ndx, *dy + *ndy);
+                if sx.is_finite() && sy.is_finite() { (*dx, *dy) = (sx, sy); true } else { false }
+            }
+            _ => false,
+        });
+        if !merged { batch.push(msg); }
+    }
+}
+
 /// Outcome of attaching a connected `UnixStream` to [`SharedEngine`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WireResult { Attached, Stale, Failed }
@@ -533,27 +593,23 @@ pub(crate) fn wire_stream(
     let tx_spawn = std::thread::Builder::new().name("rune-browser-tx".into()).spawn(move || {
         crate::tag_thread("desktop.browser");
         let mut tx_guard = TxDoneGuard { done: tx_done, shutdown_sent: false };
-        const MAX_TX_BATCH: usize = 64;
         const TX_BATCH_INIT_CAP: usize = 16;
         const TX_BUF_CAP: usize = 8 * 1024;
         const TX_SHRINK_ABOVE: usize = 64 * 1024;
         let mut writer = stream;
         let mut batch: Vec<HostMsg> = Vec::with_capacity(TX_BATCH_INIT_CAP);
+        let mut coalescer = InputCoalescer::default();
         let mut raw_buf: Vec<u8> = Vec::with_capacity(TX_BUF_CAP);
         let mut pending_first: Option<HostMsg> = None;
         while let Some(first) = pending_first.take().or_else(|| raw_rx.recv().ok()) {
             let mut is_shutdown = matches!(first, HostMsg::Shutdown);
-            batch.push(first);
-            while !is_shutdown && batch.len() < MAX_TX_BATCH {
+            coalescer.push(&mut batch, first);
+            let mut drained = 1usize;
+            while !is_shutdown && drained < MAX_TX_BATCH {
                 let Ok(next) = raw_rx.try_recv() else { break };
-                if let (Some(HostMsg::Resize { tab_id: a, .. }), HostMsg::Resize { tab_id: b, .. }) = (batch.last(), &next)
-                    && *a == *b
-                {
-                    if let Some(slot) = batch.last_mut() { *slot = next; }
-                    continue;
-                }
+                drained += 1;
                 is_shutdown = matches!(next, HostMsg::Shutdown);
-                batch.push(next);
+                coalescer.push(&mut batch, next);
             }
             raw_buf.clear();
             let mut needs_answer = false;
@@ -630,7 +686,7 @@ pub(crate) fn wire_stream(
         #[cfg(target_os = "linux")]
         let mut frames = crate::dmabuf::Frames::None;
         #[cfg(not(target_os = "linux"))]
-        let (mut raw_buf, mut last_large_at) = (Vec::<u8>::new(), Option::<Instant>::None);
+        let (mut raw_buf, mut rx_shrink) = (Vec::<u8>::new(), RxBufShrink::default());
         loop {
             #[cfg(target_os = "linux")]
             let (line_bytes, line_at) = {
@@ -640,19 +696,12 @@ pub(crate) fn wire_stream(
             };
             #[cfg(not(target_os = "linux"))]
             let line_bytes: &[u8] = {
-                const SHRINK_IDLE: Duration = Duration::from_secs(5);
-                if raw_buf.len() > 64 * 1024 { last_large_at = Some(Instant::now()); }
-                let idle = last_large_at.is_none_or(|t| t.elapsed() >= SHRINK_IDLE);
-                raw_buf.clear();
-                if idle {
-                    if raw_buf.capacity() > 256 * 1024 { raw_buf.shrink_to(64 * 1024); }
-                    last_large_at = None;
-                }
+                rx_shrink.prepare(&mut raw_buf, reader.get_ref());
                 match read_bounded_wire_line(&mut reader, &mut raw_buf) {
                     BoundedLine::Line if !session.is_live() => break,
                     BoundedLine::Line => {}
-                    BoundedLine::Oversized if !session.is_live() => break,
-                    BoundedLine::Oversized => continue,
+                    BoundedLine::Oversized | BoundedLine::Timeout if !session.is_live() => break,
+                    BoundedLine::Oversized | BoundedLine::Timeout => continue,
                     BoundedLine::Eof => break,
                 }
                 raw_buf.as_slice()

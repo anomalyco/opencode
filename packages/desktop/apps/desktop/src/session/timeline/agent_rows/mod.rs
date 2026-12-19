@@ -90,6 +90,29 @@ impl AgentRowsHost for App {
         !self.settings_open()
     }
 
+    fn shows_run_clock(&self) -> bool {
+        rune::Tracked::untracked(&self.settings).timeline_tiles()
+    }
+
+    fn live_timer_mode(&self) -> Option<session_view::activity::tiles::SubagentTimer> {
+        if !self.shows_run_clock() || crate::speech::listening(self) {
+            return None;
+        }
+        let mode = session_view::activity::tiles::timer_of(rune::Tracked::untracked(&self.diag.knobs).as_ref());
+        (mode != session_view::activity::tiles::SubagentTimer::Rolling).then_some(mode)
+    }
+
+    fn drawn_subagent_row_matching(
+        &self,
+        session: &str,
+        is_running: &mut dyn FnMut(&str, Option<&str>, Option<&ToolStatus>) -> bool,
+    ) -> Option<bool> {
+        let transcript = rune::Tracked::untracked(&self.transcripts).get(session);
+        rune::Tracked::untracked(&self.timeline_fx.ends)
+            .recall
+            .has_drawn_subagent_row_matching(session, transcript, is_running)
+    }
+
     fn poll_stamp(&self) -> Option<[(u64, u64); 3]> {
         Some([
             (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running)),

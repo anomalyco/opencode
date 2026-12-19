@@ -101,8 +101,8 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     if i != 0 && first_answered == Some(true) {
         let first_url = &link.urls[0];
         let first_ok = opencode_kit::async_task::block_on_fast(
-            crate::servers::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
-        ) == crate::servers::Health::Healthy;
+            super::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
+        ) == super::Health::Healthy;
         if first_ok {
             return Redeemed::Paired(Pairing { url: first_url.clone(), password: token });
         }

@@ -134,7 +134,7 @@ fn deliver_worker_created_ack(s: &mut App, tx: &mut Tx) {
         // Mirrors `start_as`: `POST /api/session` returned `SessionInfo` before execution started.
         ..Default::default()
     };
-    let _ = crate::incoming::reply(s, Incoming::Created(ack_info), tx);
+    let _ = crate::incoming::reply(s, Incoming::Created(ack_info, None), tx);
     if !prompt_id.is_empty() {
         let _ = crate::incoming::reply(s, Incoming::PromptAccepted { session: id.clone(), id: prompt_id }, tx);
     }
