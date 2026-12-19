@@ -11,7 +11,7 @@
 //! Unmeasured cards, proportional custom code fonts, lines with font-weight overrides, long lines,
 //! non-ASCII lines, and all-empty runs stay on the existing per-row `.wrap_anywhere()` path.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -19,7 +19,7 @@ use std::rc::Rc;
 use rune::{Align, Color, ColorSpan, El, Span, col, el, row, text};
 use rune_kit::diff::{FileDiff, LineKind};
 use rune_kit::syntax::{Paint, SyntaxTheme};
-use rustc_hash::FxHasher;
+use rustc_hash::{FxHashMap, FxHasher};
 
 use super::super::diff_cache::{DiffLineHighlights, Item, PreparedDiff};
 use super::keys::fmt_line_no;
@@ -29,6 +29,7 @@ use crate::style::{INSTANT, readable};
 /// Maximum logical lines coalesced into one unwrapped inline diff band (matches
 /// `tools/console.rs` and `opencode-code-view/src/prepared.rs`).
 pub(super) const BAND_LINES: usize = 16;
+const LAST_BUCKET_CAP: usize = 256;
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum DiffEntry {
@@ -47,6 +48,9 @@ thread_local! {
     /// Cached `(font_epoch, verified_cell_advance)` for `CODE.lh(ROW)` so fixed-pitch monospace
     /// verification runs once per font-epoch change rather than per diff card.
     static MONO_ADVANCE: Cell<(u64, Option<f32>)> = const { Cell::new((u64::MAX, None)) };
+    /// Last live 16-pt width bucket per diff card key, reused while `timeline-estimate-width`
+    /// holds layout during a horizontal divider drag or width spring.
+    static LAST_BUCKET: RefCell<FxHashMap<Box<str>, u32>> = RefCell::new(FxHashMap::default());
 }
 
 /// Verified fixed-pitch cell advance (`widest` across all 95 printable ASCII glyphs) for `font`,
@@ -99,7 +103,28 @@ pub(super) fn max_unwrapped_cols(card_key: &str, look: &Look) -> usize {
         }
         (r[2] / 16.0).floor().max(0.0) as u32
     };
-    let Some(b) = rune::memo::layout_with(card_key, bucket).filter(|&b| b > 0) else {
+    let b = if crate::timeline::hold_layout_rects(&[card_key]) {
+        LAST_BUCKET.with_borrow(|m| m.get(card_key).copied())
+    } else {
+        let live = rune::memo::layout_with(card_key, bucket).filter(|&b| b > 0);
+        LAST_BUCKET.with_borrow_mut(|m| match live {
+            Some(b) => {
+                if let Some(slot) = m.get_mut(card_key) {
+                    *slot = b;
+                } else {
+                    if m.len() >= LAST_BUCKET_CAP {
+                        m.clear();
+                    }
+                    m.insert(Box::from(card_key), b);
+                }
+            }
+            None => {
+                m.remove(card_key);
+            }
+        });
+        live
+    };
+    let Some(b) = b else {
         return 0;
     };
     let card_w = (b as f32) * 16.0;

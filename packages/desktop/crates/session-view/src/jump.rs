@@ -115,6 +115,7 @@ struct Look {
     footer: crate::fold::Footer,
     moved: std::rc::Rc<std::cell::Cell<Moved>>,
     lifts: std::rc::Rc<std::cell::Cell<(LiftSlot, LiftSlot)>>,
+    fit: std::rc::Rc<std::cell::Cell<Fit>>,
 }
 
 /// The last move a [`Look`] made.
@@ -139,6 +140,7 @@ impl Look {
             footer: crate::fold::Footer::new(),
             moved: std::rc::Rc::new(std::cell::Cell::new(Moved { shown, rise, at: f64::NEG_INFINITY, by_in: false })),
             lifts: std::rc::Rc::new(std::cell::Cell::new((LiftSlot::Unmounted, LiftSlot::Unmounted))),
+            fit: std::rc::Rc::new(std::cell::Cell::new(Fit::Measuring)),
         }
     }
 
@@ -474,7 +476,11 @@ pub fn face(p: &Pal, knobs: &rune_knobs::Knobs) -> El {
 #[derive(Clone, Copy, PartialEq)]
 enum Fit { Measuring, Beside, Above }
 
-fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32) -> f32) -> Fit {
+fn fit(pills_key: &str, style: styles::JumpStyle, last: &std::cell::Cell<Fit>, required: impl FnOnce(f32, f32) -> f32) -> Fit {
+    if crate::timeline::hold_layout_rects(&[pills_key, "activity-lane"]) {
+        if style.fixed_width().is_none() { let _ = crate::timeline::keep_layout_rect("jump-latest"); }
+        return last.get();
+    }
     let quant4 = |r: [f32; 4]| (r[2] * 0.25).ceil() * 4.0;
     let pills = rune::memo::layout_with(pills_key, quant4);
     let button = style.fixed_width()
@@ -482,21 +488,23 @@ fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32
         .or_else(|| rune::memo::layout_with("jump-latest", quant4));
     let need = pills.zip(button).map(|(p, b)| required(p, b));
     let crowded = rune::memo::layout_with("activity-lane", move |r| need.is_some_and(|w| w > quant4(r)));
-    match (need, crowded) {
+    let out = match (need, crowded) {
         (Some(_), Some(false)) => Fit::Beside,
         (Some(_), Some(true)) => Fit::Above,
         _ => Fit::Measuring,
-    }
+    };
+    last.set(out);
+    out
 }
 
 /// `None` puts the button in the activity row; otherwise centre it at this lift.
-fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle, lift: f32) -> (Option<f32>, Fit) {
+fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle, lift: f32, last: &std::cell::Cell<Fit>) -> (Option<f32>, Fit) {
     let align = s.lane_align();
     let centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
     let room = match pills_key {
         None => Fit::Beside,
         Some(_) if centre && align == Align::Center => Fit::Above,
-        Some(key) => fit(key, style, |pills, button| {
+        Some(key) => fit(key, style, last, |pills, button| {
             if centre {
                 2.0 * (pills + GAP) + button
             } else if align == Align::Center {
@@ -683,7 +691,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     };
     let (activity, overlay, pills_bottom, centre_dy, room) = match styles::placement(style) {
         styles::Placement::Floating { lift } => {
-            let (offset, room) = floating_fit(s, has_pills.then_some(pills_key.as_str()), style, lift);
+            let (offset, room) = floating_fit(s, has_pills.then_some(pills_key.as_str()), style, lift, &look.fit);
             if let Some(y) = offset {
                 let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                     .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);
@@ -698,7 +706,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
             } else if align == Align::End {
                 Fit::Above
             } else {
-                fit(&pills_key, style, |pills, button| {
+                fit(&pills_key, style, &look.fit, |pills, button| {
                     let sides = if align == Align::Center { 2.0 } else { 1.0 };
                     pills + sides * (end_inset + button + GAP)
                 })

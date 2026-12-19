@@ -41,7 +41,9 @@ pub use projection::{
     Projection, TurnMeta, is_climbing as projection_climbing, poll as projection_poll, rows,
     wanted as projection_wanted,
 };
-pub(crate) use row_height::{math_version_tracked, note_math_changed};
+pub(crate) use row_height::{
+    held_width, hold_layout_rects, keep_layout_rect, math_version_tracked, note_math_changed,
+};
 pub use spec::*;
 pub use tail::*;
 pub use tls::tls_cache_bytes;
