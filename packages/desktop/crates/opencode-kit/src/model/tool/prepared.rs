@@ -16,7 +16,7 @@ use super::summary::{InputScanResult, MetaSummaryBuilder};
 use super::{ColdStr, PayloadTail, ToolPayload, ToolPayloadInner, calls_scan, wire_scan};
 use crate::model::Attachment;
 use crate::model::attachment::{WireOptFileFields, parse_attachment_fields};
-use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64};
+use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64_tool_parts};
 
 /// Worker-prepared `session.tool.called` payload: `input` already scanned and `ColdStr`-compressed
 /// off the UI poll loop so `Transcript::apply_tool_event_prepared` installs it without re-encoding.
@@ -403,7 +403,7 @@ impl ToolPayload {
             let raw = called.input_cold.as_cow();
             calls_scan::scan_input_json(name, &raw)
         };
-        let base_hash = hash64(("null", None::<&str>, None::<&str>, None::<&str>));
+        let base_hash = hash64_tool_parts("null", None, None, None);
         let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
         let summary = MetaSummaryBuilder::with_wire(None, ran).finish(
             input_scan,

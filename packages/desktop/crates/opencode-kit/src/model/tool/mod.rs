@@ -261,12 +261,12 @@ impl ToolPayload {
         } else {
             ColdStr::from_raw_json_plain(input_raw)
         };
-        let base_hash = crate::model::parse::lenient::hash64((
+        let base_hash = crate::model::parse::lenient::hash64_tool_parts(
             metadata_raw,
             content_output,
             meta_output,
             error,
-        ));
+        );
         let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
         let out_facts = output_scan::scan_output_facts(content_output.or(meta_output), None, true);
         let wire_error: Option<Box<str>> = error.map(Box::from);
