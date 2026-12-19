@@ -16,7 +16,7 @@ use std::time::Duration;
 use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr};
 use rune::Tracked;
 use rune::time::Instant;
-use rustc_hash::{FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde_json::Value;
 
 pub use page::{CleanReclaimStamp, Page};
@@ -193,14 +193,17 @@ pub fn listed_policy(incoming_len: usize, parked_zero_tab: bool) -> (PrunePolicy
 pub struct PreparedList {
     pub incoming_len: usize,
     pub verify: Vec<String>,
-    pub evicted: HashSet<SharedStr>,
+    pub evicted: FxHashSet<SharedStr>,
     pub track_evicted: bool,
+    /// Replaced or vanished-and-closed rows moved out of `sessions` (reusing its allocation) so
+    /// hosts can defer proportional deallocation off the UI thread.
+    pub discarded: Vec<SessionInfo>,
 }
 
 /// Replaces `recent_page` from `list`, preserving existing `SharedStr` ID allocations and max
-/// `viewed` timestamps, drains `sessions` into `list`, drops active roots that vanished from the
-/// page unless `is_open` returns `true` (queueing those IDs in `verify`), and steps `recent_reload`
-/// with [`Event::Listed`].
+/// `viewed` timestamps, moves retained rows from `sessions` into `list` while collecting replaced
+/// and vanished-and-closed rows in [`PreparedList::discarded`] (queueing still-open vanished root
+/// IDs in `verify`), and steps `recent_reload` with [`Event::Listed`].
 pub fn prepare_listed(
     sessions: &mut Vec<SessionInfo>,
     recent_page: &mut Page,
@@ -209,62 +212,84 @@ pub fn prepare_listed(
     now: Instant,
     mut is_open: impl FnMut(&str) -> bool,
 ) -> PreparedList {
-    let prev_listed: FxHashSet<SharedStr> = recent_page.entries.keys().cloned().collect();
     let incoming_len = list.len();
     let complete = incoming_len < opencode_kit::client::SESSION_INDEX_LIMIT;
-    let viewed: HashMap<SharedStr, OptTimestamp> =
-        sessions.iter().map(|s| (s.id.clone(), s.viewed)).collect();
-    for info in &mut *list {
-        if let Some((existing_id, &old)) = viewed.get_key_value(info.id.as_str()) {
-            info.id = existing_id.clone();
-            info.viewed = info.viewed.max(old);
+    let mut discarded = std::mem::take(sessions);
+    let prev_listed: FxHashSet<SharedStr> = if discarded.is_empty() {
+        FxHashSet::default()
+    } else {
+        recent_page.entries.keys().cloned().collect()
+    };
+    if !discarded.is_empty() && !list.is_empty() {
+        // Borrow IDs from `discarded` (session IDs are trusted internal keys, matching
+        // `Page::entries`) so the map stays trivially droppable with zero `SharedStr` clones.
+        let mut viewed: FxHashMap<&str, (&SharedStr, OptTimestamp)> =
+            FxHashMap::with_capacity_and_hasher(discarded.len(), Default::default());
+        for s in &discarded {
+            viewed
+                .entry(s.id.as_str())
+                .and_modify(|(_, v)| *v = s.viewed)
+                .or_insert((&s.id, s.viewed));
+        }
+        for info in &mut *list {
+            if let Some(&(existing_id, old)) = viewed.get(info.id.as_str()) {
+                info.id = existing_id.clone();
+                info.viewed = info.viewed.max(old);
+            }
         }
     }
     recent_page.listed(list);
     let new_oldest = recent_page.range.map(|(min, _)| min);
     recent_reload.step(Event::Listed, now);
     let track_evicted = recent_page.has_sends_or_receipts();
-    let mut evicted: HashSet<SharedStr> = HashSet::new();
+    let mut evicted: FxHashSet<SharedStr> = FxHashSet::default();
     let mut verify = Vec::new();
-    for old in sessions.drain(..) {
+    discarded.retain_mut(|old| {
         if recent_page.entries.contains_key(old.id.as_str()) {
-            continue;
+            return true;
         }
         let vanished = old.parent.is_none()
             && !old.is_archived()
             && prev_listed.contains(old.id.as_str())
-            && (complete || new_oldest.is_some_and(|oldest| server_ms(&old) >= oldest));
+            && (complete || new_oldest.is_some_and(|oldest| server_ms(old) >= oldest));
         if vanished {
             if !is_open(old.id.as_str()) {
                 if track_evicted {
                     evicted.insert(old.id.clone());
                 }
-                continue;
+                return true;
             }
             verify.push(old.id.to_string());
         }
-        list.push(old);
-    }
-    PreparedList { incoming_len, verify, evicted, track_evicted }
+        list.push(std::mem::take(old));
+        false
+    });
+    PreparedList { incoming_len, verify, evicted, track_evicted, discarded }
 }
 
 /// Retains elements of `list` whose entry in `keep` is `true`, recording dropped IDs into
-/// `evicted` when `track_evicted` is `true`. Returns `true` if any unarchived root was dropped.
+/// `evicted` when `track_evicted` is `true` and appending removed rows to `discarded` when
+/// provided so hosts can defer freeing them off the UI thread. Returns `true` if any unarchived
+/// root was dropped.
 pub fn apply_keep_mask(
     list: &mut Vec<SessionInfo>,
     keep: &[bool],
-    evicted: &mut HashSet<SharedStr>,
+    evicted: &mut FxHashSet<SharedStr>,
     track_evicted: bool,
+    mut discarded: Option<&mut Vec<SessionInfo>>,
 ) -> bool {
     let mut evicted_root = false;
     let mut i = 0usize;
-    list.retain(|s| {
+    list.retain_mut(|s| {
         let k = keep[i];
         i += 1;
         if !k {
             evicted_root |= s.parent.is_none() && !s.is_archived();
             if track_evicted {
                 evicted.insert(s.id.clone());
+            }
+            if let Some(out) = discarded.as_deref_mut() {
+                out.push(std::mem::take(s));
             }
         }
         k
@@ -278,7 +303,7 @@ pub fn apply_keep_mask(
 pub fn prune_recent_page_entries(
     recent_page: &mut Tracked<Page>,
     sessions: &Tracked<Vec<SessionInfo>>,
-    evicted: &HashSet<SharedStr>,
+    evicted: &FxHashSet<SharedStr>,
 ) -> bool {
     let (prune_entries, prune_sends, prune_receipts) = {
         let page = Tracked::untracked(recent_page);
@@ -313,7 +338,7 @@ pub fn finish_listed_page(
     recent_page: &mut Tracked<Page>,
     recent_reload: &mut Reload,
     sessions: &Tracked<Vec<SessionInfo>>,
-    evicted: &HashSet<SharedStr>,
+    evicted: &FxHashSet<SharedStr>,
     truncate_if_parked: Option<bool>,
     now: Instant,
 ) {
@@ -343,10 +368,10 @@ pub fn commit_reclaim_prune(
     now: Instant,
 ) {
     let track_evicted = Tracked::untracked(recent_page).has_sends_or_receipts();
-    let mut evicted: HashSet<SharedStr> = HashSet::new();
+    let mut evicted: FxHashSet<SharedStr> = FxHashSet::default();
     // Keep retain and shrink as two separate `DerefMut`s to match the exact `Tracked::version`
     // bump count of `sessions.retain(...)` followed by `shrink_sessions_vec(&mut sessions, ...)`.
-    let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted);
+    let evicted_root = apply_keep_mask(&mut **sessions, keep, &mut evicted, track_evicted, None);
     shrink_sessions_vec(&mut **sessions, parked_zero_tab);
     let dropped_recent = prune_recent_page_entries(recent_page, sessions, &evicted);
     if parked_zero_tab && (evicted_root || dropped_recent) {
