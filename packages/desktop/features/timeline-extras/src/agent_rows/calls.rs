@@ -355,20 +355,33 @@ fn coarse_bucket(ms: i64) -> i64 {
     if t < 60 { (t / 10) * 10 } else { (t / 60) * 60 }
 }
 
+pub(super) fn retain_live_times(
+    rows: &Live,
+    f: impl FnMut(&(String, String), &mut LiveTimerEntry) -> bool,
+) {
+    let mut map = rows.live_times.borrow_mut();
+    let before = map.len();
+    if before == 0 {
+        return;
+    }
+    map.retain(f);
+    if map.len() != before {
+        rows.bump_tier_gen();
+        super::shrink_map(&mut map);
+    }
+}
+
 fn remove_live_timer(rows: &Live, scope: &str, call: &str) {
     let mut map = rows.live_times.borrow_mut();
     if !map.is_empty() && remove_scoped(&mut map, scope, call).is_some() {
+        rows.bump_tier_gen();
         super::shrink_map(&mut map);
     }
 }
 
 pub(super) fn clear_live_timers_scope(rows: &Live, scope: &str) {
     rows.live_sec.set(None);
-    let mut map = rows.live_times.borrow_mut();
-    if !map.is_empty() {
-        map.retain(|(s, _), _| s != scope);
-        super::shrink_map(&mut map);
-    }
+    retain_live_times(rows, |(s, _), _| s != scope);
 }
 
 pub(super) fn clear_drawn_scope(rows: &Live, scope: &str) {
@@ -418,6 +431,9 @@ fn ensure_live_timer(
             return (elapsed >= 0).then(|| (entry.id, entry.text.clone()));
         }
         let changed = entry.start_ms != start_ms || entry.mode != mode || entry.last_sec != sec || entry.tier != tier;
+        if entry.child != child || entry.parent != parent || entry.tier != tier {
+            rows.bump_tier_gen();
+        }
         if entry.child != child { entry.child.clear(); entry.child.push_str(child); }
         if entry.parent != parent { entry.parent.clear(); entry.parent.push_str(parent); }
         entry.start_ms = start_ms;
@@ -447,6 +463,7 @@ fn ensure_live_timer(
         (scope.to_owned(), call.to_owned()),
         LiveTimerEntry { id, child: child.to_owned(), parent: parent.to_owned(), start_ms, mode, tier, last_sec: sec, text },
     );
+    rows.bump_tier_gen();
     handle
 }
 
@@ -557,7 +574,9 @@ pub(super) fn prune_live_timers(host: &dyn AgentRowsHost) {
     }
     if !dead.is_empty() {
         let mut map = rows.live_times.borrow_mut();
+        let before = map.len();
         for key in dead { map.remove(&key); }
+        if map.len() != before { rows.bump_tier_gen(); }
         super::shrink_map(&mut map);
     }
 }
@@ -589,6 +608,7 @@ fn update_live_timers(rows: &Live, scope: &str, parent: &str, second: i64, mode:
         entry.mode = mode;
         entry.last_sec = second;
     }
+    if tier_changed { rows.bump_tier_gen(); }
     tier_changed
 }
 

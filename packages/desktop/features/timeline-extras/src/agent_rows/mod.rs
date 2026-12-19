@@ -155,6 +155,7 @@ pub struct Live {
     poll_cache: RefCell<Option<PollFastState>>,
     /// Per-running-tile `LiveText` handles keyed by `(scope, call_id)` (never bumps `AGENT_ROWS`).
     live_times: RefCell<HashMap<(String, String), calls::LiveTimerEntry>>,
+    tier_gen: Cell<u64>,
     /// Whole second last pushed into `live_times` (`None` while disarmed).
     live_sec: Cell<Option<i64>>,
     /// Last `Some(..)` drawn-running result per `(scope, session)` retained across projection swaps.
@@ -174,6 +175,9 @@ impl Live {
     #[inline]
     pub fn polled_ms(&self) -> Option<i64> { self.polled }
 
+    /// Monotonic `live_times` membership/tier generation (unchanged on 1 Hz text-only ticks).
+    #[inline] pub fn live_timer_tier_gen(&self) -> u64 { self.tier_gen.get() }
+    #[inline] pub(super) fn bump_tier_gen(&self) { self.tier_gen.set(self.tier_gen.get().wrapping_add(1)); }
     /// Monotonic handle ID and width tier of the active `LiveText` timer for `(scope, child)`.
     pub fn child_timer_tier_in(&self, scope: &str, child: &str) -> Option<(u64, Option<u8>)> {
         self.live_times.borrow().iter().find(|((s, _), e)| s == scope && e.child == child).map(|(_, e)| (e.id, e.tier))
@@ -349,7 +353,7 @@ impl Live {
     }
 
     fn drop_live_for_key(&self, key: &(String, String)) {
-        self.live_times.borrow_mut().retain(|(s, _), e| !(s == &key.0 && (e.child == key.1 || e.parent == key.1)));
+        calls::retain_live_times(self, |(s, _), e| !(s == &key.0 && (e.child == key.1 || e.parent == key.1)));
         self.last_drawn_running.borrow_mut().remove(key);
     }
 
@@ -407,7 +411,7 @@ impl Live {
         self.steps.retain(|(_, id), _| id != sid);
         self.began.retain(|(_, id), _| id != sid);
         self.ends.retain(|(_, id), _| id != sid);
-        self.live_times.borrow_mut().retain(|(_, call), e| call != sid && e.child != sid && e.parent != sid);
+        calls::retain_live_times(self, |(_, call), e| call != sid && e.child != sid && e.parent != sid);
         self.last_drawn_running.borrow_mut().retain(|(_, id), _| id != sid);
         let mut removed_ended = false;
         self.runs.retain(|(_, id), r| {
