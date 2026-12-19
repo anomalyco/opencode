@@ -83,7 +83,10 @@ pub(super) fn shows_launchers(app: &App, session: &str) -> bool {
 impl App {
     /// Earliest clock deadline (`f64`, or `f64::INFINITY` if none) for this window's quiescent plugin certificate.
     #[inline]
-    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> { plugin_quiescent_clean_due(self) }
+    pub(crate) fn plugin_quiescent_clean_due(&self) -> Option<f64> {
+        let due = plugin_quiescent_clean_due(self)?;
+        Some(sidecar::next_retry_due_clock(self).map_or(due, |retry| due.min(retry)))
+    }
 
     #[inline]
     pub(crate) fn plugin_has_running_app_half(&self) -> bool { app_half::has_running() }
@@ -98,6 +101,7 @@ impl App {
             && p.pending_requests.borrow().is_empty()
             && p.watcher.as_ref().is_none_or(|w| !w.has_ready())
             && !engine::needs_poll(self)
+            && !sidecar::has_pending_work(self)
     }
 }
 

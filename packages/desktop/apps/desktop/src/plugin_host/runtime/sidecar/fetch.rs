@@ -6,10 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
-use opencode_kit::client::PluginEndpoint;
+use opencode_kit::async_task::sleep_async;
+use opencode_kit::client::{PluginEndpoint, Server};
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
 use opencode_kit::path::same_directory_key;
+use opencode_kit::wire_error::WireError;
 use opencode_plugin_runtime::sidecar_gui::{
     PackageReloadRequest, SidecarGuiContent, SidecarGuiEffect, SidecarGuiEntry, SidecarGuiEvent,
     SidecarGuiMachine, SidecarGuiState,
@@ -308,27 +311,53 @@ pub(super) fn retain_failed_scope_packages(
     retained
 }
 
+/// Shared off-thread backoff budget for cold managed-sidecar locations whose initial
+/// `GET /api/plugin` returns empty before server-side plugin activation populates `inventory`
+/// (3.1 s total max across `home_dir` and all project directories in one fetch).
+const EMPTY_INVENTORY_DELAYS_MS: [u64; 5] = [100, 200, 400, 800, 1_600];
+
+async fn list_plugins_ready(
+    server: &Server,
+    dir: &str,
+    retry_idx: &mut usize,
+) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
+    let mut res = server.list_plugins(Some(dir)).await;
+    while *retry_idx < EMPTY_INVENTORY_DELAYS_MS.len() {
+        if !matches!(&res, Ok(PluginEndpoint::Supported(list)) if list.is_empty()) {
+            return res;
+        }
+        let delay_ms = EMPTY_INVENTORY_DELAYS_MS[*retry_idx];
+        *retry_idx += 1;
+        sleep_async(Duration::from_millis(delay_ms)).await;
+        res = server.list_plugins(Some(dir)).await;
+    }
+    res
+}
+
 pub(super) fn spawn_fetch(
-    server: opencode_kit::client::Server,
+    server: Server,
     home_dir: String,
     project_dirs: Vec<String>,
+    managed: bool,
     tag: FetchTag,
     waker: Option<rune::Waker>,
     wake_all_windows: fn(),
 ) {
     tasks::run_async(async move {
-        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, tag).await;
+        let outcome = fetch_on_worker(&server, &home_dir, &project_dirs, managed, tag).await;
         push_outcome(outcome, waker.as_ref(), wake_all_windows);
     });
 }
 
 async fn fetch_on_worker(
-    server: &opencode_kit::client::Server,
+    server: &Server,
     home_dir: &str,
     project_dirs: &[String],
+    managed: bool,
     tag: FetchTag,
 ) -> FetchOutcome {
-    let plugins = match server.list_plugins(Some(home_dir)).await {
+    let mut retry_idx = if managed { 0 } else { EMPTY_INVENTORY_DELAYS_MS.len() };
+    let plugins = match list_plugins_ready(server, home_dir, &mut retry_idx).await {
         Ok(PluginEndpoint::Supported(list)) => list,
         Ok(PluginEndpoint::Unsupported) => {
             return FetchOutcome::Unsupported { tag };
@@ -355,7 +384,7 @@ async fn fetch_on_worker(
     let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
     let mut first_error: Option<String> = None;
     for dir in project_dirs.iter().take(64) {
-        let list = match server.list_plugins(Some(dir.as_str())).await {
+        let list = match list_plugins_ready(server, dir.as_str(), &mut retry_idx).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
             Err(err) => {

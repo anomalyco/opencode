@@ -33,6 +33,9 @@ mod imp {
     }
 
     #[inline]
+    pub(super) fn next_retry_due_clock(_now_clock: f64) -> Option<f64> { None }
+
+    #[inline]
     pub(super) fn poll_window(_host: &mut dyn PluginSourcesHost, _tx: &mut Tx) -> bool {
         false
     }
@@ -207,6 +210,15 @@ mod imp {
                 || slot.applied_rev.get() != c.snapshot_rev
                 || c.machine.needs_poll(stamp, ms)
         })
+    }
+
+    pub(super) fn next_retry_due_clock(now_clock: f64) -> Option<f64> {
+        if !now_clock.is_finite() { return None; }
+        let rem_ms = COORD.with_borrow(|c| match c.machine.state() {
+            state @ SidecarGuiState::RetryWait { .. } => state.retry_wait_remaining_ms(now_ms()),
+            _ => None,
+        })?;
+        Some(now_clock + Duration::from_millis(rem_ms).as_secs_f64())
     }
 
     pub(super) fn on_plugins_updated(host: &mut dyn PluginSourcesHost, server: &ServerKey) {
@@ -533,7 +545,8 @@ mod imp {
                             scope_gen,
                         };
                         let waker = host.waker();
-                        spawn_fetch(server, home_dir, projects, tag, waker, env.wake_all_windows);
+                        let managed = (env.is_managed_sidecar)();
+                        spawn_fetch(server, home_dir, projects, managed, tag, waker, env.wake_all_windows);
                     }
                     SidecarTarget::Unavailable { stamp, reason } => {
                         let follow = COORD.with_borrow_mut(|c| {
@@ -722,6 +735,12 @@ pub(crate) use imp::on_package_teardown_completed;
 #[inline]
 pub(crate) fn has_pending_work(app: &crate::App) -> bool {
     imp::has_pending_work(app)
+}
+
+/// Window-clock deadline for an active `SidecarGuiState::RetryWait`, if any.
+#[inline]
+pub(crate) fn next_retry_due_clock(app: &crate::App) -> Option<f64> {
+    imp::next_retry_due_clock(*app.clock)
 }
 
 /// Polls local-sidecar GUI plugin synchronization and reconciles this window's `Tier::Package`

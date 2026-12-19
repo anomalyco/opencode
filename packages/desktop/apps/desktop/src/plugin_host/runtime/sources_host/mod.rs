@@ -150,6 +150,9 @@ pub(in crate::plugin_host::runtime) struct PluginSourcesEnv {
     /// Whether `server` refers to the app-owned local sidecar (UI thread only).
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::plugin_host::runtime) is_local_sidecar: fn(&ServerKey) -> bool,
+    /// Whether this process manages its own local background service.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plugin_host::runtime) is_managed_sidecar: fn() -> bool,
     /// Returns a handle to the app's own local sidecar client, if running (UI thread only).
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::plugin_host::runtime) own_server: fn() -> Option<Server>,
