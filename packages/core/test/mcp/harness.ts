@@ -148,7 +148,7 @@ const plugins = (config: boolean) =>
         )
       }),
     ),
-    deps: [Bus.node, Config.node, Mcp.node, Skill.node, Command.node, Location.node],
+    deps: [Bus.node, Config.node, Mcp.node, Skill.node, Command.node, Location.node, Global.node],
   })
 
 export interface Configuration {
@@ -161,9 +161,13 @@ export interface Configuration {
   readonly identities?: Record<string, unknown>
   /** Flags set in config, which `configure` can change, as `experimental.<key>`. */
   readonly experimental?: Record<string, boolean>
+  /** Config file path; only user-global documents under `Global.config` get user-global MCP defaults. */
+  readonly path?: string
 }
 
 export interface Open extends Configuration {
+  /** Replaces the single document built from this configuration with several, in config priority order. */
+  readonly documents?: ReadonlyArray<Configuration>
   /** Loads no config at all, leaving the service's startup to the test's first transform. */
   readonly unconfigured?: boolean
   /** What the Location's tool registry asks before running a tool; allows everything by default. */
@@ -214,6 +218,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
       const document = (configuration: Configuration) =>
         new Document({
           type: "document",
+          ...(configuration.path ? { path: AbsolutePath.make(configuration.path) } : {}),
           info: new Info({
             username: configuration.username,
             policies: [...(configuration.policies ?? [])],
@@ -222,7 +227,7 @@ const makeWorld = (options?: { readonly database?: string }) =>
             experimental: configuration.experimental && decodeExperimental(configuration.experimental),
           }),
         })
-      const config = yield* Layer.build(Config.testLayer([document(input)]))
+      const config = yield* Layer.build(Config.testLayer((input.documents ?? [input]).map(document)))
       const context = yield* Layer.buildWithScope(
         AppNodeBuilder.build(
           LayerNode.group([
