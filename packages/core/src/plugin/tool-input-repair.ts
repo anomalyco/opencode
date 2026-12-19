@@ -7,6 +7,7 @@ import { toolExpression } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
 import { CodeModeTool } from "../codemode/tool.js"
 import { definition, normalizeContent } from "../tool/runtime.js"
+import { toSessionError } from "../session/to-session-error.js"
 
 // Repairs apply only when the input schema unambiguously supports them:
 // - Stringified root or nested object: '{"limit":"20"}' -> { limit: 20 }
@@ -83,7 +84,8 @@ export const Plugin = define({
           // First, so it survives when a long result is cut at the tool output limit.
           if (event.status === "error") {
             event.error = new ToolFailure({
-              message: `${note}\n\n${event.error.message}`,
+              // In front of the message the model sees, which is the cause's when there is one.
+              message: `${note}\n\n${toSessionError(event.error).message}`,
               error: event.error.error,
               metadata: event.error.metadata,
             })

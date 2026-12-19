@@ -80,11 +80,14 @@ export function toSessionError(cause: unknown): SessionError.Error {
     if (cause.error === undefined) return { type: "tool.execution", message: cause.message }
     // A machine failure says why, however the tool wrapped it; every other cause keeps the tool's curated message.
     const machine = machineMessage(cause.error)
-    if (machine !== undefined) return { type: "tool.execution", message: machine }
+    // A wrapper that already carries the cause's message, e.g. after a note, speaks for it.
+    if (machine !== undefined)
+      return { type: "tool.execution", message: cause.message.includes(machine) ? cause.message : machine }
     // The canonical error is the sole model-visible representation, so a cause
     // with no message must not erase the tool's curated failure message.
     const unwrapped = toSessionError(cause.error)
-    return unwrapped.message === "" ? { ...unwrapped, type: "tool.execution", message: cause.message } : unwrapped
+    if (unwrapped.message === "") return { ...unwrapped, type: "tool.execution", message: cause.message }
+    return cause.message.includes(unwrapped.message) ? { ...unwrapped, message: cause.message } : unwrapped
   }
   if (cause instanceof StepFailedError) return cause.error
   if (cause instanceof ModelResolver.UnsupportedCompactionError)

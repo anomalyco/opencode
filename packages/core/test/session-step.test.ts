@@ -721,6 +721,26 @@ const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.Execu
     return { exit, stops, data: message?.data }
   })
 
+it.live("keeps the cause's message when a failed tool wraps one", () =>
+  Effect.gen(function* () {
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({
+        message: "Unable to execute command: echo hi",
+        error: new Error("Working directory does not exist: /project/missing"),
+      }),
+    )
+    expect(data).toMatchObject({
+      content: [
+        {
+          type: "tool",
+          state: { status: "error", error: { message: "Working directory does not exist: /project/missing" } },
+        },
+      ],
+    })
+  }),
+)
+
 it.live("cuts a failed tool's message to the tool output limits", () =>
   Effect.gen(function* () {
     const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)

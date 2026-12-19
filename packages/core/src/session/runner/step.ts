@@ -165,13 +165,15 @@ export const make = Effect.gen(function* () {
                   return publisher.toolExecution(event.id, event.name, outcome)
                 }),
                 // A failed tool's message reaches the model like its output does, so it gets the same limits.
-                Effect.catchTag("Tool.Error", (error) =>
-                  toolOutput.truncate({ content: [{ type: "text", text: error.message }] }).pipe(
+                // Bound the canonical message, which may come from the failure's cause, not the wrapper's own.
+                Effect.catchTag("Tool.Error", (error) => {
+                  const sessionError = toSessionError(error)
+                  return toolOutput.truncate({ content: [{ type: "text", text: sessionError.message }] }).pipe(
                     Effect.flatMap((bounded) =>
                       publisher.failTool(
                         event.id,
                         {
-                          ...toSessionError(error),
+                          ...sessionError,
                           message: bounded.content
                             .flatMap((item) => (item.type === "text" ? [item.text] : []))
                             .join("\n"),
@@ -180,8 +182,8 @@ export const make = Effect.gen(function* () {
                       ),
                     ),
                     Effect.asVoid,
-                  ),
-                ),
+                  )
+                }),
               ),
             ).pipe(Effect.forkScoped),
           })
