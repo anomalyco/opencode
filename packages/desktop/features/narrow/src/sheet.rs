@@ -66,10 +66,6 @@ fn dismiss_more<H: NarrowHost + 'static>(s: &mut H, tx: &mut Tx) {
     dismiss_more_dyn(s, tx);
 }
 
-fn more_for_height<H: NarrowHost + 'static>(s: &H, p: &Pal, _: f32) -> El {
-    crate::session::more(s, p)
-}
-
 /// Both drawers, over the whole window (`Drawer.Portal`), while the window is narrow.
 pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     if !crate::narrow(s) {
@@ -90,7 +86,7 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
         (
             crate::session::MORE_SHEET,
             more_presence,
-            more_for_height::<H> as fn(&H, &Pal, f32) -> El,
+            crate::session::more_for_height::<H> as fn(&H, &Pal, f32) -> El,
             dismiss_more::<H> as fn(&mut H, &mut Tx),
             dismiss_more_dyn as fn(&mut dyn NarrowHost, &mut Tx),
         ),
