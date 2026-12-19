@@ -246,7 +246,7 @@ impl PreparedToolFinish {
                 placeholder_input,
                 &clean_meta,
                 None,
-                content_out,
+                content_out.as_deref(),
                 None,
                 error_msg,
                 None,
@@ -261,7 +261,7 @@ impl PreparedToolFinish {
                 ColdStr::Empty,
                 placeholder_input,
                 "null",
-                content_out,
+                content_out.as_deref(),
                 None,
                 error_msg,
                 None,
@@ -452,7 +452,7 @@ impl ToolPayload {
             called.input_cold.clone(),
             input_scan,
             &meta_cow,
-            content_out,
+            content_out.as_deref(),
             meta_out,
             wire_error,
             Some(now),
@@ -478,7 +478,8 @@ impl ToolPayload {
                     && !wire_scan::splices_tool_calls_meta(name));
             name_ok && error_ok && content_ok
         } else {
-            self.0.metadata.as_plain_str() == Some("null")
+            finish.scanned_name.as_deref().is_none_or(|s| s == name)
+                && self.0.metadata.as_plain_str() == Some("null")
                 && self.0.tail.meta_output().is_none()
                 && error_ok
                 && content_ok
@@ -581,7 +582,7 @@ fn parse_tool_content_raw(raw: &str) -> (Option<Box<str>>, Vec<Attachment>) {
             f.write_str("a tool content array")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut texts: Vec<String> = Vec::new();
+            let mut texts: Vec<std::borrow::Cow<'de, str>> = Vec::new();
             let mut files: Vec<Attachment> = Vec::new();
             while let Some(WireOptFileFields(item)) = seq.next_element()? {
                 let Some(f) = item else { continue };
@@ -602,7 +603,7 @@ fn parse_tool_content_raw(raw: &str) -> (Option<Box<str>>, Vec<Attachment>) {
             files.shrink_to_fit();
             let output = match texts.len() {
                 0 => None,
-                1 => texts.pop().map(String::into_boxed_str),
+                1 => texts.pop().map(|t| t.into_owned().into_boxed_str()),
                 _ => Some(texts.join("\n").into_boxed_str()),
             };
             Ok((output, files))

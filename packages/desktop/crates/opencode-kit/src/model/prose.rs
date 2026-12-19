@@ -84,9 +84,60 @@ fn has_math_backslash(bytes: &[u8]) -> bool {
     false
 }
 
+fn scan_fence_info_kind(bytes: &[u8], start: usize, marker: &[u8; 3], flags: &mut u16) {
+    const ALL: u16 = FLAG_HAS_FENCE | FLAG_MAY_HAVE_MERMAID | FLAG_MAY_HAVE_MATH;
+    let mut pos = start;
+    while (*flags & ALL) != ALL && pos < bytes.len() {
+        let Some(off) = memchr::memmem::find(&bytes[pos..], marker) else {
+            break;
+        };
+        *flags |= FLAG_HAS_FENCE;
+        let info_start = pos + off + 3;
+        let line_end = memchr::memchr(b'\n', &bytes[info_start..])
+            .map_or(bytes.len(), |nl| info_start + nl);
+        let info = &bytes[info_start..line_end];
+        let has_escape = memchr::memchr2(b'&', b'\\', info).is_some();
+        if (*flags & FLAG_MAY_HAVE_MERMAID) == 0 && (has_escape || has_ascii_ci(info, b"mermaid")) {
+            *flags |= FLAG_MAY_HAVE_MERMAID;
+        }
+        if (*flags & FLAG_MAY_HAVE_MATH) == 0
+            && (has_escape || has_ascii_ci(info, b"math") || has_ascii_ci(info, b"latex"))
+        {
+            *flags |= FLAG_MAY_HAVE_MATH;
+        }
+        pos = line_end.saturating_add(1);
+    }
+}
+
+#[inline]
+fn scan_fence_info_flags(bytes: &[u8], first_tick: Option<usize>) -> u16 {
+    let mut flags = 0u16;
+    if let Some(ft) = first_tick {
+        scan_fence_info_kind(bytes, ft, b"```", &mut flags);
+    }
+    if (flags & (FLAG_HAS_FENCE | FLAG_MAY_HAVE_MERMAID | FLAG_MAY_HAVE_MATH))
+        != (FLAG_HAS_FENCE | FLAG_MAY_HAVE_MERMAID | FLAG_MAY_HAVE_MATH)
+    {
+        scan_fence_info_kind(bytes, 0, b"~~~", &mut flags);
+    }
+    flags
+}
+
+#[inline]
+fn has_video_link_marker(bytes: &[u8], first_lbracket: usize) -> bool {
+    let tail = &bytes[first_lbracket..];
+    memchr::memmem::find(tail, b"](").is_some()
+        || memchr::memmem::find(tail, b"]:").is_some()
+        || memchr::memchr(b'<', bytes).is_some_and(|lt| {
+            let after = &bytes[lt + 1..];
+            memchr::memchr(b':', after).is_some() && memchr::memchr(b'>', after).is_some()
+        })
+}
+
 #[inline]
 fn may_have_mermaid_str(s: &str) -> bool {
-    has_fence_marker(s) && has_ascii_ci(s.as_bytes(), b"mermaid")
+    let bytes = s.as_bytes();
+    (scan_fence_info_flags(bytes, memchr::memchr(b'`', bytes)) & FLAG_MAY_HAVE_MERMAID) != 0
 }
 
 #[inline]
@@ -94,12 +145,15 @@ fn may_have_math_str(s: &str) -> bool {
     let bytes = s.as_bytes();
     memchr::memchr(b'$', bytes).is_some()
         || has_math_backslash(bytes)
-        || (has_fence_marker(s) && (has_ascii_ci(bytes, b"math") || has_ascii_ci(bytes, b"latex")))
+        || (scan_fence_info_flags(bytes, memchr::memchr(b'`', bytes)) & FLAG_MAY_HAVE_MATH) != 0
 }
 
 #[inline]
 fn may_have_video_link_str(s: &str) -> bool {
-    memchr::memchr(b'[', s.as_bytes()).is_some() && crate::path::mentions_video(s)
+    let bytes = s.as_bytes();
+    memchr::memchr(b'[', bytes).is_some_and(|lb| {
+        has_video_link_marker(bytes, lb) && crate::path::mentions_video(s)
+    })
 }
 
 fn compute_flags(s: &str) -> u16 {
@@ -109,23 +163,15 @@ fn compute_flags(s: &str) -> u16 {
         flags |= FLAG_BLANK;
     }
     let first_tick = memchr::memchr(b'`', bytes);
-    let has_fence = first_tick.is_some_and(|ft| memchr::memmem::find(&bytes[ft..], b"```").is_some())
-        || memchr::memmem::find(bytes, b"~~~").is_some();
-    if has_fence {
-        flags |= FLAG_HAS_FENCE;
-        if has_ascii_ci(bytes, b"mermaid") {
-            flags |= FLAG_MAY_HAVE_MERMAID;
-        }
-    }
+    flags |= scan_fence_info_flags(bytes, first_tick);
     if let Some(ft) = first_tick {
         flags |= FLAG_HAS_TICK;
         if crate::path::mentions_inline_media(&s[ft..]) {
             flags |= FLAG_MAY_HAVE_INLINE_MEDIA;
         }
     }
-    if memchr::memchr(b'$', bytes).is_some()
-        || has_math_backslash(bytes)
-        || (has_fence && (has_ascii_ci(bytes, b"math") || has_ascii_ci(bytes, b"latex")))
+    if (flags & FLAG_MAY_HAVE_MATH) == 0
+        && (memchr::memchr(b'$', bytes).is_some() || has_math_backslash(bytes))
     {
         flags |= FLAG_MAY_HAVE_MATH;
     }
@@ -136,7 +182,7 @@ fn compute_flags(s: &str) -> u16 {
         if (lb > 0 && bytes[lb - 1] == b'!') || memchr::memmem::find(&bytes[lb..], b"![").is_some() {
             flags |= FLAG_HAS_IMAGE;
         }
-        if crate::path::mentions_video(s) {
+        if has_video_link_marker(bytes, lb) && crate::path::mentions_video(s) {
             flags |= FLAG_MAY_HAVE_VIDEO_LINK;
         }
     }

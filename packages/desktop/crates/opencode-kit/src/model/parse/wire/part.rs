@@ -12,13 +12,13 @@ use crate::model::{
 };
 
 #[derive(Default)]
-struct WireToolContent {
-    output: Option<Box<str>>,
+struct WireToolContent<'a> {
+    output: Option<Cow<'a, str>>,
     files: Vec<Attachment>,
 }
 
-seq_visitor!('de, WireToolContent, WireToolContent::default(), |seq| {
-    let mut texts: Vec<String> = Vec::new();
+seq_visitor!('de, WireToolContent<'de>, WireToolContent::default(), |seq| {
+    let mut texts: Vec<Cow<'de, str>> = Vec::new();
     let mut files: Vec<Attachment> = Vec::new();
     while let Some(WireOptFileFields(item)) = seq.next_element()? {
         let Some(f) = item else { continue };
@@ -39,8 +39,18 @@ seq_visitor!('de, WireToolContent, WireToolContent::default(), |seq| {
     files.shrink_to_fit();
     let output = match texts.len() {
         0 => None,
-        1 => texts.pop().map(String::into_boxed_str),
-        _ => Some(texts.join("\n").into_boxed_str()),
+        1 => texts.pop(),
+        _ => {
+            let total: usize = texts.iter().map(|s| s.len()).sum::<usize>() + texts.len() - 1;
+            let mut joined = String::with_capacity(total);
+            for (i, t) in texts.iter().enumerate() {
+                if i > 0 {
+                    joined.push('\n');
+                }
+                joined.push_str(t);
+            }
+            Some(Cow::Owned(joined))
+        }
     };
     Ok(WireToolContent { output, files })
 });
@@ -82,7 +92,7 @@ struct WireToolState<'a> {
     input_raw: Option<&'a RawValue>,
     metadata_raw: Option<&'a RawValue>,
     error: Option<Box<str>>,
-    content: WireToolContent,
+    content: WireToolContent<'a>,
 }
 
 map_visitor!('de, WireToolState<'de>, WireToolState::default(), |map| {
@@ -93,7 +103,7 @@ map_visitor!('de, WireToolState<'de>, WireToolState::default(), |map| {
             "input" => out.input_raw = Some(map.next_value::<&'de RawValue>()?),
             "metadata" => out.metadata_raw = Some(map.next_value::<&'de RawValue>()?),
             "error" => out.error = map.next_value::<WireToolError>()?.0,
-            "content" => out.content = map.next_value::<WireToolContent>()?,
+            "content" => out.content = map.next_value::<WireToolContent<'de>>()?,
             _ => { map.next_value::<IgnoredAny>()?; }
         }
     }
@@ -177,7 +187,7 @@ map_visitor!('de, PartItem, PartItem(None), |map| {
             let meta_str = st.metadata_raw.map_or("null", RawValue::get);
             let ran = time.ran.or(time.created);
             let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
-            let payload = ToolPayload::from_preview_settled(&name, input_str, meta_str, st.content.output, None, st.error, ran, settled);
+            let payload = ToolPayload::from_preview_borrowed(&name, input_str, meta_str, st.content.output.as_deref(), None, st.error.as_deref(), ran, settled);
             Ok(PartItem(Some((Part::tool(id, &name, status, st.content.files, payload), None))))
         }
         _ => Ok(PartItem(None)),
