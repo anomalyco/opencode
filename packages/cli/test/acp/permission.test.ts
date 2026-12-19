@@ -9,6 +9,7 @@ import {
   fileDiff,
   ephemeralEvent,
   interrupted,
+  makeSession,
   permissionAsked,
   startSession,
   startWire,
@@ -110,6 +111,50 @@ describe("acp permissions over the wire", () => {
       { optionId: "once", kind: "allow_once", name: "Allow once" },
       { optionId: "reject", kind: "reject_once", name: "Reject" },
     ])
+  })
+
+  test.each([
+    { name: "child", depth: 1 },
+    { name: "nested child", depth: 2 },
+  ])("forwards permission from an untracked $name session", async ({ depth }) => {
+    const childID = "ses_child"
+    const middleID = "ses_middle"
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => turn(sessionID, id, permissionAsked(childID, "perm_child")),
+      permission: allowOnce,
+    })
+    const parentID = depth === 1 ? acp.sessionId : middleID
+    if (depth > 1) acp.server.sessions.set(middleID, makeSession(middleID, { parentID: acp.sessionId }))
+    acp.server.sessions.set(childID, makeSession(childID, { parentID }))
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions).toMatchObject([
+      {
+        sessionId: acp.sessionId,
+        toolCall: { _meta: { "opencode/child-session": { id: childID, parentID, depth } } },
+      },
+    ])
+    expect(acp.server.replies).toEqual([{ sessionID: childID, requestID: "perm_child", decision: "once" }])
+  })
+
+  test("ignores untracked permission requests outside the root session tree", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          permissionAsked("ses_unrelated_child", "perm_unrelated"),
+          permissionAsked("ses_missing", "perm_missing"),
+          permissionAsked(sessionID, "perm_root"),
+        ),
+      permission: allowOnce,
+    })
+    acp.server.sessions.set("ses_other_root", makeSession("ses_other_root", {}))
+    acp.server.sessions.set("ses_unrelated_child", makeSession("ses_unrelated_child", { parentID: "ses_other_root" }))
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions.map((request) => request.toolCall.toolCallId)).toEqual(["perm_root"])
+    expect(acp.server.replies).toEqual([{ sessionID: acp.sessionId, requestID: "perm_root", decision: "once" }])
   })
 
   test.each<[string, string, string, (sessionID: string, id: string) => OpenCodeEventEncoded]>([
