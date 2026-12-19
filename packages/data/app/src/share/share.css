@@ -611,9 +611,23 @@ html:has([data-page="stats"] dialog[data-component="share-editor"][open]) {
     box-shadow: 0 1px 0 var(--stats-line);
 
     [data-variant="primary"] {
-      justify-content: center;
+      display: grid;
+      place-items: center;
       min-width: 96px;
       margin-inline-start: 4px;
+
+      > :is([data-slot="button-sizer"], [data-slot="button-label"]) {
+        grid-area: 1 / 1;
+      }
+    }
+
+    [data-slot="button-sizer"] {
+      display: grid;
+      visibility: hidden;
+
+      > span {
+        grid-area: 1 / 1;
+      }
     }
 
     /* Shuffle as far from Customize as Customize is from Save. */
