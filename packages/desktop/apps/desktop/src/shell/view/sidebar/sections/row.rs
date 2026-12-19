@@ -447,7 +447,7 @@ fn build_pill(
                 (false, true) => 8.0 + 16.0 + mark_clear - 8.0,
                 (false, false) => 0.0,
             };
-            let rest_clear = if in_flow == 0.0 && (m.active || has_mark || hover_none) {
+            let rest_clear = if in_flow == 0.0 && (has_mark || hover_none) {
                 mark_clear
             } else {
                 0.0
@@ -471,7 +471,7 @@ fn build_pill(
         None if show_draft || m.heard.is_some() => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
-        None if m.active || has_mark || drag_count.is_some() || hover_none => {
+        None if has_mark || drag_count.is_some() || hover_none => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(mark_clear)
                 .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-mark_clear))
         }
@@ -479,7 +479,7 @@ fn build_pill(
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
         None => {
-            // Non-active, status-free, same-direction rows whose title conservatively cannot reach
+            // Status-free, same-direction rows whose title conservatively cannot reach
             // the hover close slot emit a single text node instead of duplicated `rest` + `emph`
             // `group_opacity` crossfade layers. Reserving `.pr(END_CLEAR)` on the wrapper ensures
             // even a live narrow sidebar drag can never push text into the `×` button.
