@@ -1,4 +1,7 @@
-import { watch, type WatchListener } from "node:fs"
+import { watch, type FSWatcher, type WatchListener } from "node:fs"
+import { isProcessExiting } from "@opencode/util/process-exit"
+
+export { markProcessExiting } from "@opencode/util/process-exit"
 
 /**
  * Watch a path without letting a failed watch take down the TUI. fs.watch throws
@@ -21,4 +24,19 @@ export function safeWatch(target: string, listener: WatchListener<string>) {
     console.error("Failed to watch path, live-reload disabled", { target, error })
     return
   }
+}
+
+/**
+ * Close a watcher from a cleanup path. On macOS, FSWatcher.close() tears down the FSEvents stream
+ * synchronously on the JS thread and can block for seconds when fseventsd is congested. The TUI's
+ * cleanups run inside renderer.destroy(), before the native terminal restore is written, so a slow
+ * close delays both restoring the terminal and exiting. When the process itself is exiting, skip the
+ * close: the CLI ends with process.exit, and the OS and fseventsd release the handles of a dead
+ * process. Cleanups that run while the process keeps running (for example a dev reload that remounts
+ * the TUI) still close their watchers, so handles do not accumulate.
+ */
+export function closeWatchOnCleanup(watcher: FSWatcher | undefined) {
+  if (!watcher) return
+  if (isProcessExiting()) return
+  watcher.close()
 }
