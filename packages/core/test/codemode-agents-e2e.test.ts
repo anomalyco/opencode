@@ -437,6 +437,54 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.live("chooses the child model from override, agent model, then caller worker model", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const workerModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("worker") })
+      const ownModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("own") })
+      const overrideModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("override") })
+      yield* Provider.Service.use((providers) =>
+        providers.transform((editor) => {
+          for (const id of [workerModel.id, ownModel.id, overrideModel.id]) {
+            editor.models.update(Provider.ID.make("test"), id, () => {})
+          }
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+      yield* Agent.Service.use((agents) =>
+        agents.transform((editor) => {
+          editor.update(Agent.ID.make("build"), (agent) => {
+            agent.experimental = { subagent_model: workerModel }
+          })
+          editor.update(Agent.ID.make("reviewer"), (agent) => {
+            agent.mode = "subagent"
+            agent.model = ownModel
+            agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+          })
+          editor.update(Agent.ID.make("workerless"), (agent) => {
+            agent.mode = "subagent"
+            agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+          })
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+
+      yield* h.run(
+        `const worker = await agent("A", { agent: "workerless" })
+const own = await agent("B", { agent: "reviewer" })
+const override = await agent("C", { agent: "reviewer", model: "test/override" })
+return [worker, own, override]`,
+        {
+          workerless: [TestLLM.text("A", "workerless-done")],
+          reviewer: [TestLLM.text("B", "own-done"), TestLLM.text("C", "override-done")],
+        },
+      )
+
+      const children = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(children.find((child) => child.title === "A")?.model).toMatchObject(workerModel)
+      expect(children.find((child) => child.title === "B")?.model).toMatchObject(ownModel)
+      expect(children.find((child) => child.title === "C")?.model).toMatchObject(overrideModel)
+    }),
+  )
+
   e2e.live("lets a deny-by-default subagent (like explore) call structured_output", () =>
     Effect.gen(function* () {
       const h = yield* harness()

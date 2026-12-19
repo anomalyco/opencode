@@ -3005,6 +3005,9 @@ export type ConfigEntry =
             color?: string
             steps?: number
             disabled?: boolean
+            experimental?: {
+              subagent_model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
+            }
             permissions?: PermissionRuleset
           }
         }
@@ -3174,6 +3177,7 @@ export type ConfigEntry =
           codemode_vm?: boolean
           session_tools?: boolean
           all_flags?: boolean
+          orchestrator?: boolean
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
@@ -3356,6 +3360,7 @@ export type AgentInfo = {
   hidden: boolean
   color?: AgentColor
   steps?: number
+  experimental?: { subagent_model?: ModelRef }
   permissions: PermissionRuleset
 }
 
@@ -5953,8 +5958,21 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly agents?: { readonly [x: string]: { readonly model?: string | null } } | undefined
-  readonly experimental?: { readonly mcp_apps?: boolean | null; readonly env_secrets?: boolean | null } | undefined
+  readonly agents?:
+    | {
+        readonly [x: string]: {
+          readonly model?: string | null
+          readonly experimental?: { readonly subagent_model?: string | null }
+        }
+      }
+    | undefined
+  readonly experimental?:
+    | {
+        readonly mcp_apps?: boolean | null
+        readonly env_secrets?: boolean | null
+        readonly orchestrator?: boolean | null
+      }
+    | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void

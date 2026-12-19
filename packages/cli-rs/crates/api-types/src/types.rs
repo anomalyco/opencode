@@ -327,6 +327,12 @@ AgentInfoMode {
 
 string_type!(AgentColor, "`Agent.Color`");
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AgentInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<ModelRef>,
+}
+
 literal_enum! {
 /// `Permission.Effect`
 PermissionEffect {
@@ -365,6 +371,8 @@ pub struct AgentInfo {
     pub color: Option<AgentColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<AgentInfoExperimental>,
     pub permissions: PermissionRuleset,
 }
 
@@ -14090,6 +14098,12 @@ pub struct ConfigEntryDocumentInfoAgentsValueRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoAgentsValueExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<ConfigEntryDocumentInfoModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoAgentsValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ConfigEntryDocumentInfoModel>,
@@ -14109,6 +14123,8 @@ pub struct ConfigEntryDocumentInfoAgentsValue {
     pub steps: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ConfigEntryDocumentInfoAgentsValueExperimental>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionRuleset>,
 }
@@ -14954,6 +14970,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_blob: Option<bool>,
@@ -15160,9 +15178,17 @@ pub struct ConfigShellOption {
 pub type ConfigShellsOutput = Vec<ConfigShellOption>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputAgentsValueExperimental {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<Option<ConfigModelShort>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalConfigUpdateInputAgentsValue {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub model: Option<Option<ConfigModelShort>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ExperimentalConfigUpdateInputAgentsValueExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15171,6 +15197,8 @@ pub struct ExperimentalConfigUpdateInputExperimental {
     pub mcp_apps: Option<Option<bool>>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<Option<bool>>,
 }
 
 /// Input of `Client::experimental_config_update`.

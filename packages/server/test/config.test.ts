@@ -487,6 +487,123 @@ it.live("prunes agents block back to pristine file when a newly set subagent mod
   }),
 )
 
+it.live("updates and clears agent subagent models and experimental.orchestrator while preserving siblings", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-orchestrator-settings-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep this comment
+  "model": "provider/model",
+  "experimental": { "subagent_depth": 2 },
+  "agents": {
+    "build": { "model": "openai/gpt-5" }
+  }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+    const patch = (body: unknown) =>
+      Effect.promise(() =>
+        fetch(new URL("/api/experimental/config", server.base), {
+          method: "PATCH",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      )
+
+    expect(
+      (yield* patch({
+        agents: { orchestrator: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash#max" } } },
+        experimental: { orchestrator: true },
+      })).status,
+    ).toBe(204)
+
+    const afterSetText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(afterSetText).toContain("// keep this comment")
+    const afterSet = yield* readConfigDoc(server, config)
+    expect(afterSet?.info.agents?.orchestrator?.experimental?.subagent_model).toMatchObject({
+      providerID: "opencode-go",
+      model: "deepseek-v4.1-flash",
+      variant: "max",
+    })
+    expect(afterSet?.info.experimental?.orchestrator).toBe(true)
+    expect(afterSet?.info.experimental?.subagent_depth).toBe(2)
+    expect(afterSet?.info.agents?.build?.model).toMatchObject({ providerID: "openai", model: "gpt-5" })
+
+    expect((yield* patch({ agents: { orchestrator: { experimental: { subagent_model: null } } } })).status).toBe(204)
+    const afterAgentClear = yield* readConfigDoc(server, config)
+    expect(afterAgentClear?.info.agents?.orchestrator).toBeUndefined()
+    expect(afterAgentClear?.info.agents?.build?.model).toMatchObject({ providerID: "openai", model: "gpt-5" })
+    expect(afterAgentClear?.info.experimental?.orchestrator).toBe(true)
+    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).not.toContain("subagent_model")
+
+    expect((yield* patch({ experimental: { orchestrator: null } })).status).toBe(204)
+    const afterOrchestratorClear = yield* readConfigDoc(server, config)
+    expect(afterOrchestratorClear?.info.experimental).toMatchObject({ subagent_depth: 2 })
+    expect(afterOrchestratorClear?.info.experimental?.orchestrator).toBeUndefined()
+    expect(yield* Effect.promise(() => fs.readFile(config, "utf8"))).toContain("// keep this comment")
+  }),
+)
+
+it.live("prunes empty agents and experimental blocks when clearing new orchestrator settings", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-orchestrator-prune-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep comment
+  "model": "provider/model"
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+    const patch = (body: unknown) =>
+      Effect.promise(() =>
+        fetch(new URL("/api/experimental/config", server.base), {
+          method: "PATCH",
+          headers: { ...server.headers, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      )
+
+    expect(
+      (yield* patch({
+        agents: { orchestrator: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash" } } },
+        experimental: { orchestrator: false },
+      })).status,
+    ).toBe(204)
+    const setDoc = yield* readConfigDoc(server, config)
+    expect(setDoc?.info.agents?.orchestrator?.experimental?.subagent_model).toMatchObject({
+      providerID: "opencode-go",
+      model: "deepseek-v4.1-flash",
+    })
+    expect(setDoc?.info.experimental?.orchestrator).toBe(false)
+
+    expect(
+      (yield* patch({
+        agents: { orchestrator: { experimental: { subagent_model: null } } },
+        experimental: { orchestrator: null },
+      })).status,
+    ).toBe(204)
+    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(text).toContain("// keep comment")
+    expect(text).toContain('"model": "provider/model"')
+    expect(text).not.toContain('"agents"')
+    expect(text).not.toContain('"experimental"')
+  }),
+)
+
 function readConfigDoc(server: { base: string; headers: Record<string, string> }, configPath: string) {
   return Effect.gen(function* () {
     const response = yield* Effect.promise(() =>

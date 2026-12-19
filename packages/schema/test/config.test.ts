@@ -217,4 +217,34 @@ describe("Config.Patch", () => {
 
     expect(() => decode({ agents: { title: { model: "not-a-model-ref" } } })).toThrow()
   })
+
+  test("accepts agent subagent model and orchestrator updates and clears", () => {
+    const decode = Schema.decodeUnknownSync(Config.Patch)
+    const encode = Schema.encodeSync(Config.Patch)
+
+    const set = decode({
+      agents: { orchestrator: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash#max" } } },
+      experimental: { orchestrator: false },
+    })
+    expect(set.agents?.orchestrator?.experimental?.subagent_model).toBe("opencode-go/deepseek-v4.1-flash#max")
+    expect(set.experimental?.orchestrator).toBe(false)
+    expect(encode(set)).toEqual({
+      agents: { orchestrator: { experimental: { subagent_model: "opencode-go/deepseek-v4.1-flash#max" } } },
+      experimental: { orchestrator: false },
+    })
+
+    const cleared = decode({
+      agents: { orchestrator: { experimental: { subagent_model: null } } },
+      experimental: { orchestrator: null },
+    })
+    expect(cleared.agents?.orchestrator?.experimental?.subagent_model).toBeNull()
+    expect(cleared.experimental?.orchestrator).toBeNull()
+    expect(encode(cleared)).toEqual({
+      agents: { orchestrator: { experimental: { subagent_model: null } } },
+      experimental: { orchestrator: null },
+    })
+
+    expect(() => decode({ agents: { orchestrator: { experimental: { subagent_model: "bad" } } } })).toThrow()
+    expect(() => decode({ experimental: { orchestrator: "yes" } })).toThrow()
+  })
 })

@@ -648,18 +648,33 @@ export const node = configured()
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
   const withAgents = patch.agents
-    ? Object.entries(patch.agents).reduce(
-        (current, [id, agent]) =>
-          agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model),
-        withShell,
-      )
+    ? Object.entries(patch.agents).reduce((current, [id, agent]) => {
+        const withModel = agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model)
+        return agent.experimental?.subagent_model === undefined
+          ? withModel
+          : applyAgentSubagentModelPatch(withModel, id, agent.experimental.subagent_model)
+      }, withShell)
     : withShell
   const withMcpApps =
     patch.experimental?.mcp_apps === undefined
       ? withAgents
       : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
-  if (patch.experimental?.env_secrets === undefined) return withMcpApps
-  return editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+  const withEnvSecrets =
+    patch.experimental?.env_secrets === undefined
+      ? withMcpApps
+      : editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+  if (patch.experimental?.orchestrator === undefined) return withEnvSecrets
+  if (patch.experimental.orchestrator === null)
+    return pruneEmptyObjectPath(editConfigJson(withEnvSecrets, ["experimental", "orchestrator"], undefined), [
+      "experimental",
+    ])
+  return editConfigJson(withEnvSecrets, ["experimental", "orchestrator"], patch.experimental.orchestrator)
+}
+
+function applyAgentSubagentModelPatch(text: string, id: string, model: string | null) {
+  if (model !== null) return editConfigJson(text, ["agents", id, "experimental", "subagent_model"], model)
+  const withoutModel = editConfigJson(text, ["agents", id, "experimental", "subagent_model"], undefined)
+  return pruneEmptyObjectPath(withoutModel, ["agents", id, "experimental"])
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {
@@ -731,16 +746,20 @@ function splitModelVariant(model: string): readonly [string, string | undefined]
   return [model.slice(0, hash), model.slice(hash + 1) || undefined]
 }
 
-function pruneEmptyObjectPath(text: string, [rootKey, childKey]: readonly [string, string]) {
-  const parsed: unknown = parse(text, [], { allowTrailingComma: true })
-  if (!isRecord(parsed)) return text
-  const root = parsed[rootKey]
-  if (!isRecord(root)) return text
-  const child = root[childKey]
-  const emptyChild = isRecord(child) && Object.keys(child).length === 0
-  const withoutChild = emptyChild ? editConfigJson(text, [rootKey, childKey], undefined) : text
-  const remaining = Object.keys(root).filter((key) => key !== childKey || !emptyChild)
-  return remaining.length === 0 ? editConfigJson(withoutChild, [rootKey], undefined) : withoutChild
+function pruneEmptyObjectPath(text: string, jsonPath: readonly string[]) {
+  let current = text
+  for (let length = jsonPath.length; length > 0; length--) {
+    const target = jsonPath.slice(0, length)
+    const parsed: unknown = parse(current, [], { allowTrailingComma: true })
+    let value: unknown = parsed
+    for (const segment of target) {
+      if (!isRecord(value) || !Object.hasOwn(value, segment)) return current
+      value = value[segment]
+    }
+    if (!isRecord(value) || Object.keys(value).length > 0) return current
+    current = editConfigJson(current, target, undefined)
+  }
+  return current
 }
 
 function editConfigJson(text: string, jsonPath: string[], value: unknown) {

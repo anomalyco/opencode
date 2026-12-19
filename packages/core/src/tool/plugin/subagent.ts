@@ -136,11 +136,14 @@ export const Plugin = {
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
+              const caller = yield* agents.resolve(context.agent)
+              const workerModel = caller?.experimental?.subagent_model
               // Continuing with a different agent switches the child, mirroring create semantics
-              // where an explicit model wins over the agent's configured model, which wins over the inherited one.
+              // where an explicit model wins over the agent's configured model, which wins over the
+              // caller's worker model, which wins over the inherited one.
               if (existing !== undefined) {
                 const switched = existing.agent !== agent.id
-                const model = override ?? (switched ? agent.model : undefined)
+                const model = override ?? (switched ? (agent.model ?? workerModel) : undefined)
                 yield* Effect.all([
                   switched ? sessions.switchAgent({ sessionID: existing.id, agent: agent.id }) : Effect.void,
                   model === undefined ? Effect.void : sessions.switchModel({ sessionID: existing.id, model }),
@@ -156,7 +159,7 @@ export const Plugin = {
                 parent.model?.providerID === "openai" && parent.model.variant === "persistent"
                   ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
                   : parent.model
-              const model = override ?? agent.model ?? inherited
+              const model = override ?? agent.model ?? workerModel ?? inherited
               const child =
                 existing ??
                 (yield* sessions

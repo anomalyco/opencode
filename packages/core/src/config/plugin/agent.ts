@@ -98,6 +98,17 @@ export const Plugin = define({
             if (item.hidden !== undefined) agent.hidden = item.hidden
             if (item.color !== undefined) agent.color = item.color
             if (item.steps !== undefined) agent.steps = item.steps
+            if (item.experimental?.subagent_model !== undefined) {
+              const selection = item.experimental.subagent_model
+              agent.experimental = {
+                ...agent.experimental,
+                subagent_model: {
+                  id: selection.model,
+                  providerID: selection.providerID,
+                  ...(selection.variant === undefined ? {} : { variant: selection.variant }),
+                },
+              }
+            }
             if (item.permissions !== undefined) {
               agent.permissions.push(...expandPermissions(item.permissions, global.home))
             }

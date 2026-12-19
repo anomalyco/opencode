@@ -40,6 +40,12 @@ export const Info = Schema.Struct({
   hidden: Schema.Boolean,
   color: Color.pipe(optional),
   steps: PositiveInt.pipe(optional),
+  /** Experimental: may change without compatibility guarantees. */
+  experimental: Schema.Struct({
+    subagent_model: Model.Ref.pipe(optional).annotate({
+      description: "Default model for subagents this agent spawns, before falling back to the session model.",
+    }),
+  }).pipe(optional),
   permissions: Permission.Ruleset,
 })
   .annotate({ identifier: "Agent.Info" })

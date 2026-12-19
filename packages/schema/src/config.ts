@@ -127,6 +127,9 @@ export class Info extends Schema.Class<Info>("Config.Info")({
 
 const AgentPatch = Schema.Struct({
   model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+  experimental: Schema.Struct({
+    subagent_model: Schema.NullOr(ConfigModel.Short).pipe(optional),
+  }).pipe(optional),
 })
 
 export const Patch = Schema.Struct({
@@ -135,6 +138,7 @@ export const Patch = Schema.Struct({
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
     env_secrets: Schema.NullOr(Schema.Boolean).pipe(optional),
+    orchestrator: Schema.NullOr(Schema.Boolean).pipe(optional),
   }).pipe(optional),
 }).annotate({ identifier: "Config.Patch" })
 export interface Patch extends Schema.Schema.Type<typeof Patch> {}

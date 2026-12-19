@@ -23,5 +23,10 @@ export class Info extends Schema.Class<Info>("Config.Agent")({
   ),
   steps: PositiveInt.pipe(optional),
   disabled: Schema.Boolean.pipe(optional),
+  experimental: Schema.Struct({
+    subagent_model: ConfigModel.Selection.pipe(optional).annotate({
+      description: "Default model for subagents this agent spawns, before falling back to the session model.",
+    }),
+  }).pipe(optional),
   permissions: Permission.Ruleset.pipe(optional),
 }) {}

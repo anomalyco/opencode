@@ -53,6 +53,7 @@ const overrideModel = Model.Ref.make({
   providerID: Provider.ID.make("test"),
   variant: Model.VariantID.make("fast"),
 })
+const workerModel = Model.Ref.make({ id: Model.ID.make("worker"), providerID: Provider.ID.make("test") })
 const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
 
 const outputSessionID = (value: unknown) =>
@@ -884,6 +885,68 @@ describe("SubagentTool", () => {
               error: { type: "tool.execution", message },
             })
           }
+        }),
+      ),
+    ),
+  )
+
+  it.live("prefers override, then the agent model, then the caller worker model, then the inherited model", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          yield* Agent.Service.use((agents) =>
+            agents.transform((editor) => {
+              editor.update(toolIdentity.agent, (agent) => {
+                agent.experimental = { subagent_model: workerModel }
+              })
+              editor.update(Agent.ID.make("plain"), (agent) => {
+                agent.mode = "primary"
+                agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+              })
+            }),
+          ).pipe(Effect.provide(locations.get(parent.location)))
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const call = (id: string, input: Record<string, unknown>, caller?: Agent.ID) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              ...(caller === undefined ? {} : { agent: caller }),
+              call: {
+                type: "tool-call" as const,
+                id,
+                name: SubagentTool.name,
+                input: { agent: "fallback", description: "review", prompt: "review this", ...input },
+              },
+            })
+
+          const workerChild = yield* call("call-worker", {})
+          const workerID = outputSessionID(workerChild.metadata)
+          expect((yield* sessions.get(workerID)).model).toMatchObject(workerModel)
+
+          const ownChild = yield* call("call-own", { agent: "reviewer" })
+          expect((yield* sessions.get(outputSessionID(ownChild.metadata))).model).toMatchObject(childModel)
+
+          const overrideChild = yield* call("call-override-first", {
+            agent: "reviewer",
+            model: "test/override#fast",
+          })
+          expect((yield* sessions.get(outputSessionID(overrideChild.metadata))).model).toEqual(overrideModel)
+
+          const inheritedChild = yield* call("call-inherited", {}, Agent.ID.make("plain"))
+          expect((yield* sessions.get(outputSessionID(inheritedChild.metadata))).model).toMatchObject(parentModel)
+
+          // Switching to an agent that has no model falls back to the caller's worker model, not the old model.
+          const switched = yield* call("call-switch-own", { sessionID: workerID, agent: "reviewer" })
+          expect(switched).toMatchObject({ status: "completed", metadata: { sessionID: workerID } })
+          expect((yield* sessions.get(workerID)).model).toMatchObject(childModel)
+          const switchedBack = yield* call("call-switch-worker", { sessionID: workerID, agent: "fallback" })
+          expect(switchedBack).toMatchObject({ status: "completed", metadata: { sessionID: workerID } })
+          expect((yield* sessions.get(workerID)).model).toMatchObject(workerModel)
         }),
       ),
     ),

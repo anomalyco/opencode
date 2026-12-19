@@ -399,8 +399,11 @@ export const Plugin = {
           save: [info.id],
           ...Permission.invocation(execution),
         })
+        const caller = yield* agents.resolve(execution.agent)
         const model =
-          input.model === undefined ? (info.model ?? parent.model) : yield* resolveModelRef(models, input.model)
+          input.model === undefined
+            ? (info.model ?? caller?.experimental?.subagent_model ?? parent.model)
+            : yield* resolveModelRef(models, input.model)
         return { parent, info, model }
       })
 
