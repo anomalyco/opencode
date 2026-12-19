@@ -258,9 +258,14 @@ const provider = (options: Options): OAuthClientProvider => {
         throw new Error(
           `MCP server "${options.target.config.url}" returned a ${url.protocol} authorization URL; only http and https are supported`,
         )
-      // Google issues a refresh token only when asked with its own access_type, not the offline_access scope.
-      if (url.hostname === "accounts.google.com" && !url.searchParams.has("access_type"))
-        url.searchParams.set("access_type", "offline")
+      if (url.hostname === "accounts.google.com") {
+        // Google issues a refresh token only when asked with its own access_type, not the offline_access scope.
+        if (!url.searchParams.has("access_type")) url.searchParams.set("access_type", "offline")
+        // Re-consent is required for Google to (re)issue a refresh token; gated to Google to avoid #46361.
+        if (!url.searchParams.has("prompt")) url.searchParams.set("prompt", "consent")
+        // Google rejects MCP authorization URLs that carry an RFC 8707 resource parameter (#59820).
+        url.searchParams.delete("resource")
+      }
       return redirect.open(url)
     },
     saveCodeVerifier: (verifier) => options.store.saveCodeVerifier(verifier),
