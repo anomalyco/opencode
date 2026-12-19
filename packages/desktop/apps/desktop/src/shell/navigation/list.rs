@@ -334,7 +334,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             rune::memo::layout_with("pinned-area", |r| r[3].max(0.0).round() as i32).unwrap_or(0) as f32
         } else {
             0.0_f32
-        } + crate::view::sidebar::section_head::H;
+        } + crate::view::sidebar::section_head::H + crate::view::sidebar::section_head::LIST_HEADER_GAP;
         // The list's Sessions header holds List options, below the pins, as side tabs' does.
         let mut first_block = true;
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
@@ -355,7 +355,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                 }
                 continue;
             }
-            let above = if first_block { 0.0 } else { 12.0 };
+            let above = if first_block { 0.0 } else { section_head::GROUP_GAP };
             first_block = false;
             y += above;
             let mut header = None;
@@ -381,7 +381,11 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
                         let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                         let r = &section.rows[row_idx];
-                        let gap = if first_row && header.is_none() { 0.0 } else { ROW_GAP };
+                        let gap = if first_row {
+                            if header.is_none() { 0.0 } else if under_project { section_head::GROUP_BODY_GAP } else { ROW_GAP }
+                        } else {
+                            ROW_GAP
+                        };
                         first_row = false;
                         let h = match r {
                             super::view_model::Row::Session(_) => super::row::Design::of(shown, under_project, under_server).height(),
@@ -471,8 +475,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         .shrink()
         .min_h(0.0)
         .child(actions)
-        // The same 10 pt below the actions whether pins or the first heading come next.
-        .child(el().key("nav-actions-gap").h(10.0))
+        .child(el().key("nav-actions-gap").w_full().h(section_head::NAV_GAP))
         .child(panes)
 }
 

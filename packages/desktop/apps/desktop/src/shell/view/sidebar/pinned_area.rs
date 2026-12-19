@@ -349,7 +349,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             _ => None,
         };
         let highlighted = d.active || multi_selected;
-        let ink = if highlighted || d.status.is_some() { p.text } else { p.muted };
+        let ink = super::section_head::row_ink(p, highlighted);
         let title = match editing { Some(field) => PinTitle::Edit(field), None => PinTitle::Text(&d.title, ink) };
         let (pin_click, pin_ctx, pin_close) = (r.clone(), r.clone(), r.clone());
         let (press_uid, drag_uid) = if not_editing { let u = r.uid(); (Some(u.clone()), Some(u)) } else { (None, None) };
@@ -394,7 +394,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         }
         let draft = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
         let pin_actions = drag_uid.as_deref().filter(|_| !ctx.actions.is_empty()).map(|uid| PinActions {
-            server: &r.server, id: &r.session_id, uid, unread: d.status == Some(TabItemStatus::Unread), actions: ctx.actions, always_show: marked || ctx.hover_none,
+            server: &r.server, id: &r.session_id, uid, unread: d.status == Some(TabItemStatus::Unread), actions: ctx.actions, always_show: marked || ctx.hover_none, hover_none: ctx.hover_none,
         });
         let item = details.lay_out(p, item, title, draft, mark, highlighted, pin_actions.as_ref());
         match drag_uid {

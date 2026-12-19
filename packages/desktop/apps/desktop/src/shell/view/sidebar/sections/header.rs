@@ -145,11 +145,12 @@ pub(super) fn group_place(s: &App, section: &Section, tabs: &[usize], project: O
 pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
     let collapsed = section.collapsed;
     let group = sec::model::is_group(&section.id);
-    let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
+    let hover_none = session_view::style::hover_none();
+    let label = section_head::label(section.name.clone(), if lifted { p.text } else { section_head::heading_ink(p) }, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let slot = end_slot(p, status, false);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
-        .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(group.then(|| section_head::inline_chevron(p, collapsed, hover_none))).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
         .child(section_head::tail(slot))
 }
 
@@ -175,11 +176,11 @@ pub(super) fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -
 /// A project's group's avatar (Group by Project): the project's badge, or a folder for no project.
 fn group_avatar(s: &App, p: &Pal, section: &Section, project: Option<&model::Project>) -> El {
     let inner = if section.id == sec::model::GROUP {
-        icon(&ic::FOLDER, 14.0).color(p.icon_muted)
+        icon(&ic::FOLDER, 16.0).color(p.icon_muted)
     } else {
         crate::icons::badge(s, p, project, &section.name)
     };
-    el().key("avatar").size(16.0, 16.0).center().child(inner)
+    section_head::project_badge_slot(inner)
 }
 
 fn hash_env(p: &Pal, h: &mut DefaultHasher) {
@@ -206,7 +207,7 @@ fn header_shell(
     track_header_layout(
         section_head::motion(row().key(head_anchor.clone()).role("button").label(header_a11y(section, count)).expanded(!section.collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p)
-            .hover(if suppress_hover { Color::TRANSPARENT } else { p.hover }))
+            .hover(if suppress_hover { Color::TRANSPARENT } else { section_head::header_hover() }))
             .offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
             .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
                 sec::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
@@ -255,7 +256,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     with_prefixed_key("sec-head-", &section.id, |head_key| {
         rune::memo(head_key, ver, || {
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
-            let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
+            let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
             let action = match group.then(|| group_place(s, section, tabs, project)).flatten() {
                 Some((server, place)) => Some(project_head::new_button(p, super::row::SLOT, server, place)),
                 None => (!group).then(|| remove_button(p, &section.id)),
@@ -268,7 +269,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let avatar = group.then(|| group_avatar(s, p, section, project));
             let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
             let head = head.pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
-                .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
+                .children(avatar).child(label).children(group.then(|| section_head::inline_chevron(p, collapsed, session_view::style::hover_none()))).children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
                 .child(end);
             wire_header_actions(head.fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
         })
@@ -299,8 +300,8 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
         let slot = removable_end_slot(p, id, shown_status);
         let id: Rc<str> = Rc::from(id);
         let (toggle_id, rename_id, menu_id) = (Rc::clone(&id), Rc::clone(&id), id);
-        head.hover(p.hover).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
-            .child(section_head::label(name.to_owned(), p.muted, false))
+        head.hover(section_head::header_hover()).pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
+            .child(section_head::heading(name.to_owned(), section_head::heading_ink(p), Some(p.muted), false))
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
             .child(section_head::tail(slot))

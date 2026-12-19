@@ -14,7 +14,7 @@ use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, Sessi
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::sidebar::row_motion::{self, GLIDE};
-use crate::view::sidebar::section_head::{FADE, fade};
+use crate::view::sidebar::section_head::{self, FADE, fade};
 use crate::view::{INSTANT, UI_MED};
 
 mod design;
@@ -29,9 +29,6 @@ use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
 /// Side tabs' rows sit 3 pt apart (`SLOT_H`, `sections/model.rs`); Recent's match.
 pub(super) const ROW_GAP: f32 = 3.0;
-/// An unread session's title (`.unread .title` in the row designs).
-/// Side tabs' title (`view/sidebar/sections/row.rs`): medium weight at normal tracking.
-const TITLE: TextStyle = UI_MED.tracking(0.0);
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_row(
@@ -161,8 +158,8 @@ fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected:
                 .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
                 .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
                 .child(
-                    // Draft rows match session rows: faint idle and text selected.
-                    fade(text(title).font(TITLE).color(if selected { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0), TITLE)
+                    // Draft rows match session rows: muted idle and text selected.
+                    { let font = section_head::row_font(p, selected); let t = text(title).font(font).color(section_head::row_ink(p, selected)); let t = if !selected { t.group_color(p.text) } else { t }; fade(t.grow(1.0).shrink().min_w(0.0), font) }
                         .dir(rune::Direction::Auto),
                 )
         })
@@ -327,23 +324,27 @@ fn render_session_row(
             // A draft takes the status column when there's no mark, as side tabs' rows do.
             let draft_beside = has_draft && mark.is_some();
             let trail = 16.0 + if draft_beside { 22.0 } else { 0.0 };
-            let end_clear = (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0);
             let always_show_actions = act_count > 0 && (marked || hover_none);
             let hover_actions = act_count > 0 && !always_show_actions;
+            // On touch (`hover_none`), inline actions stay visible; keep the status mark beside them
+            // instead of hiding it, since inactive titles share `p.muted`.
+            let keep_status = hover_none && act_count > 0 && mark.is_some();
+            let actions_span = if keep_status { actions_clear(act_count) - STATUS_OVERHANG } else { 0.0 };
+            let end_clear = if keep_status {
+                0.0
+            } else {
+                (actions_clear(act_count) - STATUS_OVERHANG - trail - 6.0).max(0.0)
+            };
             let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
             let highlighted = selected || multi_selected;
-            // As side tabs: the text colour while current, faint otherwise; unread a step brighter.
-            let unread = sr.status == Status::Unread;
-            let title_color = match () {
-                _ if sr.archived => p.faint,
-                _ if highlighted => p.text,
-                _ if unread => p.muted,
-                _ => p.faint,
-            };
+            // Active rows use text ink; inactive rows stay calm muted ink.
+            let title_color = if sr.archived { p.faint } else { section_head::row_ink(p, highlighted) };
             let meta = if highlighted { p.muted } else { p.faint };
-            let title_font = TITLE;
+            let title_font = section_head::row_font(p, highlighted);
             let lane = |hovered: bool| {
-                let label = text(title.clone()).font(title_font).color(title_color).grow(1.0).shrink().min_w(0.0).dir(rune::Direction::Auto);
+                let label = text(title.clone()).font(title_font).color(title_color);
+                let label = if !highlighted && !sr.archived { label.group_color(p.text) } else { label };
+                let label = label.grow(1.0).shrink().min_w(0.0).dir(rune::Direction::Auto);
                 // Under the actions the title keeps its full-width layout and fades out at the lane's
                 // end before them, as side tabs' rows do (`sections/row.rs`).
                 let title_el = if hovered {
@@ -382,13 +383,14 @@ fn render_session_row(
                         .key("trail")
                         .gap(6.0)
                         .center_y()
-                        .children(draft_beside.then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
+                        .children((draft_beside && !keep_status).then(|| el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))))
                         .child(el().key("nav-row-status").size(16.0, 16.0).center().children(match mark {
                             Some(mark) => Some(mark),
                             None if has_draft => Some(crate::view::sidebar::pins::draft_mark(p)),
                             None => None,
                         }));
                     match () {
+                        _ if keep_status => trail.mr(actions_span),
                         _ if always_show_actions => trail.opacity(0.0),
                         _ if hover_actions => trail.group_opacity(1.0, 0.0),
                         _ => trail,

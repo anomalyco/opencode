@@ -1,5 +1,5 @@
 //! Side tab sections, drawn: one list of side tabs, some under section headers (the sidebar's
-//! one header look, `section_head`) anywhere in it, set 12 pt clear of neighbouring sections
+//! one header look, `section_head`) anywhere in it, set 18 pt clear of neighbouring sections
 //! and ungrouped tabs. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
 //! apart). Selected tabs wear a quiet neutral surface and inset ring, and while any are selected a
 //! small bar along the sidebar's foot counts them and offers Group (⌘G) and Clear.
