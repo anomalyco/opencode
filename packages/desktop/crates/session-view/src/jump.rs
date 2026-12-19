@@ -2,21 +2,23 @@
 //! up (`session/timeline/virtualizer.tsx`, `interaction.ts`). Pressing it glides to the end, and
 //! the timeline follows new content again once it lands.
 mod bytes;
+mod glide;
 pub mod styles;
+pub use glide::{poll_glide, watch_glide};
 
 use std::collections::{HashMap, HashSet};
 
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Live, Tx, col, el, row, spacer, text};
+use rune::{El, Live, Tx, col, el, row, spacer};
 use rune_kit::ScrollBar;
 use rune_knobs::Group;
 
 use crate::TimelineHost;
 use crate::follow::{self, Effect, Event, Follow};
 use crate::knobs::{JUMP_PLACE, JUMP_STYLE};
-use crate::palette::{Elevate as _, Pal};
+use crate::palette::Pal;
 use crate::returning::{self, Returning};
-use crate::style::{DOCK_SIDE, UI_SMALL, activity_ring_sized, activity_ring_static};
+use crate::style::DOCK_SIDE;
 
 /// ⌥⇧⌘K › Jump to latest: visual surface/placement style and horizontal position.
 pub const GROUP: Group = Group::new("Jump to latest", "jump-latest", &[JUMP_STYLE, JUMP_PLACE])
@@ -72,6 +74,8 @@ pub struct Ends {
     held: std::cell::RefCell<HashMap<String, (String, f32)>>,
     /// Each session's Jump to latest as drawn ([`Look`]), moved without a view.
     looks: std::cell::RefCell<HashMap<String, Look>>,
+    /// Active smooth return-to-end glide watch, cleared on landing, reopen, or interruption.
+    gliding: std::cell::RefCell<Option<glide::GlideWatch>>,
 }
 
 /// Jump to latest's fade and rise for one session. Crossing the threshold moves these alone
@@ -247,6 +251,7 @@ impl Ends {
         self.saved.remove(id);
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
+        self.clear_glide(id);
     }
 
     /// Bounds scroll/recall state to active sessions plus up to `max_closed` closed sessions so
@@ -276,6 +281,7 @@ impl Ends {
         self.saved.retain(|id, _| kept(id));
         self.held.borrow_mut().retain(|id, _| kept(id));
         self.looks.borrow_mut().retain(|id, _| kept(id));
+        self.retain_glide(&kept);
         self.recall.retain(&kept);
     }
 
@@ -324,6 +330,7 @@ impl Ends {
     /// transcript has the place's row ([`Ends::land`]), with Jump to latest as it was; otherwise
     /// its timeline mounts afresh on its end and follows it.
     pub fn reopen(&mut self, id: &str) {
+        self.clear_glide(id);
         let place = self.place(id);
         returning::step(&mut self.returning, returning::Event::Reopen { session: id, place: place.as_ref().map(|(row, at)| (row.as_str(), *at)) });
         if place.is_none() {
@@ -343,6 +350,7 @@ impl Ends {
         self.sync_far(id, false);
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
+        self.clear_glide(id);
         true
     }
 
@@ -352,6 +360,7 @@ impl Ends {
     pub fn land(&mut self, id: &str, tx: &mut Tx) {
         let Some(returning::Effect::Land { row, at }) = returning::step(&mut self.returning, returning::Event::Here { session: id }) else { return };
         self.held.borrow_mut().insert(id.to_owned(), (row.clone(), at));
+        tx.instant();
         tx.scroll_key_to(row, at);
     }
 
@@ -363,7 +372,12 @@ impl Ends {
         self.follow.remove(id);
         let (next, effect) = follow::step(cur, event);
         self.sync_far(id, next.far());
-        if next != Follow::Following {
+        self.clear_glide(id);
+        if next == Follow::Following {
+            self.saved.remove(id);
+            self.held.borrow_mut().remove(id);
+            if self.due(id) { self.returning = Returning::Idle; }
+        } else {
             self.follow.insert(id.to_owned(), next);
         }
         effect
@@ -438,6 +452,14 @@ fn show_look<S: TimelineHost>(s: &S, id: &str, shown: bool) {
     }
 }
 
+/// Returns `session` to following its end, clearing any saved or returning place, hiding
+/// Jump to latest, and invalidating its retained overlay region.
+pub fn return_to_end<S: TimelineHost>(s: &mut S, session: &str) {
+    s.ends_mut().set_at_end(session, true);
+    show_look(s, session, false);
+    let _ = s.invalidate_jump_controls(session);
+}
+
 /// Records whether session `id`'s timeline stands far enough up to show the button, and shows
 /// or hides it through its [`Look`]. Showing or hiding builds the view around the timeline
 /// again, so the button's Tab stop and accessibility follow at once ([`over_scroll`]); the
@@ -468,6 +490,7 @@ fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
 fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
     move |s: &mut S, at| {
+        if at { s.ends().clear_glide(&id); }
         if !s.ends().moves(&id, Event::AtEnd(at)) { return false; }
         let was_far = s.ends().is_far_untracked(&id);
         s.ends_mut().set_at_end(&id, at);
@@ -657,7 +680,7 @@ pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, t
     col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full().child(scroll_fade)
         .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
             row().key("older-loading").pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
-                .center().inert().child(older_loading_pill(p, s.software_decorative_reduced()))
+                .center().inert().child(styles::older_loading_pill(p, s.software_decorative_reduced()))
         }))
 }
 
@@ -725,11 +748,11 @@ pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: u
             let (target, session) = (format!("scroll-{id}"), id.to_owned());
             button = button.on_press(move |s: &mut S, tx: &mut Tx| {
                 if !s.ends().far(&session) { return; }
+                return_to_end(s, &session);
                 if s.reduced_motion() {
-                    s.ends_mut().set_at_end(&session, true);
                     tx.instant();
                     tx.scroll_to_y(target.clone(), f32::MAX);
-                } else { tx.scroll_to_bottom(target.clone()); }
+                } else { watch_glide(s, &session, tx); tx.scroll_to_bottom(target.clone()); }
                 if tx.by_keys() { s.focus_composer(tx); }
             });
         } else { button = button.inert(); }
@@ -771,21 +794,4 @@ pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: u
         })),
     };
     (jump_lane, overlay)
-}
-
-fn older_loading_pill(p: &Pal, sw_quiet: bool) -> El {
-    let ring = if sw_quiet { activity_ring_static(p, 12.0) } else { activity_ring_sized(p, 12.0) };
-    let bg = if p.forced { p.bg_base } else { crate::composer::composer_fill(p) };
-    let label_ink = if p.forced { p.text } else { p.muted };
-    let pill = row()
-        .key("older-loading-pill")
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(999.0)
-        .fill(bg)
-        .child(ring)
-        .child(text(opencode_i18n::t!("rune.session.loadingEarlier")).font(UI_SMALL).color(label_ink));
-    if p.forced { pill.border(1.0, p.border) } else { pill.elevate(p.raised) }
 }

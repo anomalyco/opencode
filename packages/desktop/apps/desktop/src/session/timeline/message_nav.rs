@@ -70,6 +70,10 @@ impl MessageNavHost for App {
         self.timeline_fx.ends.at_end(session)
     }
 
+    fn return_timeline_to_end(&mut self, session: &str) {
+        session_view::jump::return_to_end(self, session);
+    }
+
     fn timeline_scroll_offset(&self, session: &str) -> f32 {
         self.timeline_fx.ends.recall.scroll_offset(session).unwrap_or(0.0)
     }

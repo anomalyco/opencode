@@ -88,7 +88,10 @@ fn fast_channels_clean(s: &App) -> bool {
                 crate::panels::state::flight::PaneFlight::Idle
             )
         });
-    if !side_flight_idle || crate::view::sidebar::dock_arming(s) {
+    if !side_flight_idle
+        || crate::view::sidebar::dock_arming(s)
+        || Tracked::untracked(&s.timeline_fx.ends).has_gliding()
+    {
         return false;
     }
     if !matches!(
