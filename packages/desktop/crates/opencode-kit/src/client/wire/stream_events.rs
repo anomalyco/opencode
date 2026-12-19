@@ -202,6 +202,12 @@ pub struct StreamPartLifecycle {
     pub ordinal: Option<u64>,
     pub part_id: Option<String>,
     pub text: Option<String>,
+    /// `true` when the wire frame carried `text` but the SSE worker skipped cloning it because
+    /// the session was unwatched and no consumer requested raw part-lifecycle payloads.
+    pub text_omitted: bool,
+    /// `true` when the wire frame carried `native` but the SSE worker omitted `raw_native`
+    /// because no consumer requested raw part-lifecycle payloads.
+    pub native_omitted: bool,
     pub text_phase: Option<model::TextPhase>,
     pub raw_native: Option<Arc<str>>,
     pub location: Option<EventLocation>,
@@ -331,26 +337,60 @@ impl StreamUsageUpdated {
     }
 }
 
+/// Tool lifecycle SSE event kind decoded without a `serde_json::Value` DOM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolEventKind {
+    InputStarted,
+    Called,
+    Success,
+    Failed,
+}
+
+impl ToolEventKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InputStarted => "session.tool.input.started",
+            Self::Called => "session.tool.called",
+            Self::Success => "session.tool.success",
+            Self::Failed => "session.tool.failed",
+        }
+    }
+}
+
 /// Worker-prepared SSE `session.tool.input.started` / `session.tool.called` /
 /// `session.tool.success` / `session.tool.failed` event carrying pre-scanned summaries,
 /// pre-compressed `ColdStr` fields, and parsed `Vec<Attachment>` so the UI thread installs
-/// `ToolPayload` in O(1) without `Value` DOMs or UI-thread compression.
+/// `ToolPayload` in O(1) without `Value` DOMs or UI-thread compression. When the session was
+/// unwatched at parse time, `payload` is `None` (header-only) while retaining the tiny scalars
+/// needed by cross-session UI reactions.
 pub struct PreparedToolEvent {
+    pub kind: ToolEventKind,
     pub session_id: String,
     pub assistant_message_id: String,
     pub id: String,
+    /// Tool name carried on the wire event (if present).
+    pub wire_name: Option<Box<str>>,
+    /// Whether a `session.tool.success` wire `metadata` carried an object `"filediff"` or array
+    /// `"files"` (on header-only events, scanned only when `wire_name` does not already imply a
+    /// potentially file-mutating tool).
+    pub mutates_files_meta: bool,
+    /// Optional single lightweight `(key, value)` scalar extracted from `session.tool.called`
+    /// `input` on header-only events so live subagent step labels stay populated without copying
+    /// or compressing the full `input` payload.
+    pub header_input: Option<(&'static str, Box<str>)>,
     pub location: Option<EventLocation>,
     pub hub_at_us: Option<u64>,
     /// Lossless original wire JSON `"data"` slice preserved for lazy materialization when a
-    /// running/dormant plugin or fixture recorder subscribes; dropped immediately when unused.
+    /// running/dormant plugin or fixture recorder subscribes; `None` when no consumer listens.
     pub raw_data: Option<Arc<str>>,
-    pub payload: model::PreparedToolPayload,
+    pub payload: Option<model::PreparedToolPayload>,
 }
 
 impl PreparedToolEvent {
     #[inline]
-    pub fn event_type(&self) -> &'static str {
-        self.payload.event_type()
+    pub const fn event_type(&self) -> &'static str {
+        self.kind.as_str()
     }
 
     /// Builds the minimal JSON `data` object needed by UI-thread event reactions (`agent_rows`,
@@ -363,27 +403,35 @@ impl PreparedToolEvent {
             Value::String(self.assistant_message_id.clone()),
         );
         map.insert("id".to_owned(), Value::String(self.id.clone()));
-        if let Some(name) = self.payload.wire_name() {
+        if let Some(name) = self.wire_name.as_deref() {
             map.insert("name".to_owned(), Value::String(name.to_owned()));
         }
         if let Some(loc) = &self.location {
             map.insert("eventLocation".to_owned(), loc.to_value());
         }
-        match &self.payload {
-            model::PreparedToolPayload::InputStarted(called)
-            | model::PreparedToolPayload::Called(called) => {
-                let input = called.lightweight_input_value();
-                if !input.is_null() {
-                    map.insert("input".to_owned(), input);
+        match self.kind {
+            ToolEventKind::InputStarted | ToolEventKind::Called => {
+                if let Some(
+                    model::PreparedToolPayload::InputStarted(called)
+                    | model::PreparedToolPayload::Called(called),
+                ) = &self.payload
+                {
+                    let input = called.lightweight_input_value();
+                    if !input.is_null() {
+                        map.insert("input".to_owned(), input);
+                    }
+                } else if let Some((k, v)) = &self.header_input {
+                    let mut input = serde_json::Map::with_capacity(1);
+                    input.insert((*k).to_owned(), Value::String(v.as_ref().to_owned()));
+                    map.insert("input".to_owned(), Value::Object(input));
                 }
             }
-            model::PreparedToolPayload::Finished(finish) => {
-                if finish.ok && finish.mutates_files_meta {
-                    let mut meta = serde_json::Map::with_capacity(1);
-                    meta.insert("filediff".to_owned(), Value::Object(serde_json::Map::new()));
-                    map.insert("metadata".to_owned(), Value::Object(meta));
-                }
+            ToolEventKind::Success if self.mutates_files_meta => {
+                let mut meta = serde_json::Map::with_capacity(1);
+                meta.insert("filediff".to_owned(), Value::Object(serde_json::Map::new()));
+                map.insert("metadata".to_owned(), Value::Object(meta));
             }
+            ToolEventKind::Success | ToolEventKind::Failed => {}
         }
         Value::Object(map)
     }
@@ -420,8 +468,10 @@ impl PreparedToolEvent {
             .saturating_add(arc.session_id.capacity())
             .saturating_add(arc.assistant_message_id.capacity())
             .saturating_add(arc.id.capacity())
+            .saturating_add(arc.wire_name.as_deref().map_or(0, str::len))
+            .saturating_add(arc.header_input.as_ref().map_or(0, |(_, v)| v.len()))
             .saturating_add(arc.location.as_ref().map_or(0, EventLocation::heap_bytes))
             .saturating_add(raw_bytes)
-            .saturating_add(arc.payload.heap_bytes())
+            .saturating_add(arc.payload.as_ref().map_or(0, model::PreparedToolPayload::heap_bytes))
     }
 }

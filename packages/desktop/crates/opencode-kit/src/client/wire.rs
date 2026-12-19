@@ -10,7 +10,7 @@ use serde_json::Value;
 
 pub use stream_events::{
     DeltaKind, EventLocation, PartLifecycleKind, PreparedToolEvent, StreamDelta,
-    StreamPartLifecycle, StreamStep, StreamUsageUpdated,
+    StreamPartLifecycle, StreamStep, StreamUsageUpdated, ToolEventKind,
 };
 use super::Prompt;
 use crate::model::{self, Delivery, EnvSecretScope, Message, ModelRef, Pending, SessionInfo};
@@ -58,15 +58,16 @@ pub enum Incoming {
     PartLifecycle(StreamPartLifecycle),
     /// Zero-DOM `session.usage.updated` SSE fast path.
     UsageUpdated(StreamUsageUpdated),
-    /// Zero-DOM `session.tool.progress` SSE fast path carrying raw JSON `metadata` in one
-    /// contiguous `Arc<str>` alongside its event-owned pre-scanned `PreparedToolProgress`
+    /// Zero-DOM `session.tool.progress` SSE fast path carrying optional raw JSON `metadata` in one
+    /// contiguous `Arc<str>` (omitted when no consumer requests raw metadata and the tool name was
+    /// known for `prepared`) alongside its event-owned pre-scanned `PreparedToolProgress`
     /// (coalesced and dropped together with zero global cache retention).
     ToolProgress {
         session_id: String,
         assistant_message_id: String,
         id: String,
         location: Option<EventLocation>,
-        raw_metadata: Arc<str>,
+        raw_metadata: Option<Arc<str>>,
         prepared: Option<Arc<model::PreparedToolProgress>>,
     },
     /// Worker-prepared `session.tool.called` / `session.tool.success` / `session.tool.failed`
@@ -148,11 +149,13 @@ impl Incoming {
                 raw_metadata,
                 prepared,
             } => {
-                let meta = if seen.insert(Arc::as_ptr(raw_metadata).cast::<()>() as usize) {
-                    raw_metadata.len()
-                } else {
-                    0
-                };
+                let meta = raw_metadata.as_ref().map_or(0, |r| {
+                    if seen.insert(Arc::as_ptr(r).cast::<()>() as usize) {
+                        r.len()
+                    } else {
+                        0
+                    }
+                });
                 let prep = prepared.as_ref().map_or(0, |p| {
                     if seen.insert(Arc::as_ptr(p) as usize) {
                         std::mem::size_of::<model::PreparedToolProgress>()
