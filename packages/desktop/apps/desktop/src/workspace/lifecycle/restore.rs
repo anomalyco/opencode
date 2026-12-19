@@ -113,23 +113,25 @@ fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
     }
 }
 
+#[derive(Clone, Copy)] enum DeferMode { None, Urgent, Normal }
 #[derive(Clone, Copy, Default)]
 enum ScrollDefer { #[default] Idle, Deferred { first: f64, wake_armed: f64 }, PendingCancel }
-enum ScrollDeferEvent { Poll { now: f64, defer: bool }, Flush { has_tx: bool } }
+enum ScrollDeferEvent { Poll { now: f64, mode: DeferMode }, Flush { has_tx: bool } }
 enum ScrollDeferEffect { Run { cancel_wake: bool }, Skip, WakeAt(f64) }
 
 impl ScrollDefer {
     fn step(&mut self, event: ScrollDeferEvent) -> ScrollDeferEffect {
         match (*self, event) {
-            (Self::Idle, ScrollDeferEvent::Flush { .. } | ScrollDeferEvent::Poll { defer: false, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
+            (Self::Idle, ScrollDeferEvent::Flush { .. } | ScrollDeferEvent::Poll { mode: DeferMode::None, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
             (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: false }) => { *self = Self::PendingCancel; ScrollDeferEffect::Run { cancel_wake: false } }
-            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: true } | ScrollDeferEvent::Poll { defer: false, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
-            (cur, ScrollDeferEvent::Poll { now, defer: true }) if !now.is_finite() => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: !matches!(cur, Self::Idle) } }
-            (Self::Idle | Self::PendingCancel, ScrollDeferEvent::Poll { now, defer: true }) => { let due = now + RESTORE_SCROLL_SETTLE_SECS; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
-            (Self::Deferred { first, wake_armed }, ScrollDeferEvent::Poll { now, defer: true }) => {
-                let (origin, hard_cap) = (first.min(now), first.min(now) + RESTORE_SCROLL_MAX_WAIT_SECS);
+            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: true } | ScrollDeferEvent::Poll { mode: DeferMode::None, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
+            (cur, ScrollDeferEvent::Poll { now, .. }) if !now.is_finite() => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: !matches!(cur, Self::Idle) } }
+            (Self::Idle | Self::PendingCancel, ScrollDeferEvent::Poll { now, mode }) => { let settle = match mode { DeferMode::Urgent => 0.016, DeferMode::Normal | DeferMode::None => RESTORE_SCROLL_SETTLE_SECS }; let due = now + settle; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
+            (Self::Deferred { first, wake_armed }, ScrollDeferEvent::Poll { now, mode }) => {
+                let (settle, max_wait) = match mode { DeferMode::Urgent => (0.016, 0.064), DeferMode::Normal | DeferMode::None => (RESTORE_SCROLL_SETTLE_SECS, RESTORE_SCROLL_MAX_WAIT_SECS) };
+                let (origin, hard_cap) = (first.min(now), first.min(now) + max_wait);
                 if now + 1e-4 >= hard_cap { *self = Self::Idle; return ScrollDeferEffect::Run { cancel_wake: true }; }
-                let next_due = (now + RESTORE_SCROLL_SETTLE_SECS).min(hard_cap);
+                let next_due = (now + settle).min(hard_cap);
                 if wake_armed > now + 1e-4 && wake_armed <= next_due + 1e-4 { *self = Self::Deferred { first: origin, wake_armed }; ScrollDeferEffect::Skip }
                 else { *self = Self::Deferred { first: origin, wake_armed: next_due }; ScrollDeferEffect::WakeAt(next_due) }
             }
@@ -777,9 +779,10 @@ impl Feature<App> for RestoreFeature {
             { let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
             let urgent_pending = urgent_changed || r.has_pending_draft_debounce() || r.has_pending_route_draft_debounce();
             let missing_transcript = !is_settings && matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } if !rune::Tracked::untracked(&s.transcripts).contains_key(id));
-            let defer = !changed && !blur_flush && !urgent_pending && crate::tick::can_throttle(s) && crate::tick::is_scroll_or_drag_active()
-                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
-            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, defer }, Some(tx)) { return false; }
+            let can_defer = !changed && !blur_flush && !rune::quitting() && crate::tick::can_throttle(s)
+                && (crate::tick::is_persist_frame_busy() || crate::tick::is_scroll_or_drag_active()) && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
+            let mode = if !can_defer { DeferMode::None } else if urgent_pending { DeferMode::Urgent } else { DeferMode::Normal };
+            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, mode }, Some(tx)) { return false; }
             let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
             if blur_flush { s.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None); persist::poll_restore_side(s, false); }
             { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }

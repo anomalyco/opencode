@@ -346,8 +346,14 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                     ) -> TailCursor {
                                         if let Some(live) = live {
                                             if let Some(c) = prev && epoch != 0 && c.append_epoch == epoch && live.len() >= c.scanned_bytes {
-                                                let win = scan_window_start(live, c.scanned_bytes);
-                                                if live[win..].contains("ses_") { scan_text(ids, overflow, shown, live); }
+                                                if live.len() > c.scanned_bytes {
+                                                    let tail = &live[scan_window_start(live, c.scanned_bytes)..];
+                                                    if tail.contains("ses_") {
+                                                        // Fence-independent scan so a fence/backtick opening before `win` cannot hide a new ID.
+                                                        for (_, sid) in opencode_kit::mention::session_tokens(tail) { push_id(ids, overflow, shown, sid); }
+                                                        for (_, sid) in opencode_kit::mention::plain_session_ids(tail) { push_id(ids, overflow, shown, sid); }
+                                                    }
+                                                }
                                             } else {
                                                 scan_text(ids, overflow, shown, live);
                                             }
@@ -427,7 +433,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ref_idx.is_some_and(|i| entries[i].overflow) {
             let mut h = FxHasher::default();
             (true, crate::session_cost::sessions_structural_version(s), rune::Tracked::version(&s.services.session_states),
-                s.kernel.slots.version(&crate::agent_rows::AGENT_ROWS), s.kernel.slots.version(&crate::subagents::SHELLS)).hash(&mut h);
+                s.kernel.slots.version(&crate::agent_rows::AGENT_ROWS), s.subagent_jobs_stamp(None)).hash(&mut h);
             return h.finish();
         }
         if ref_idx.is_none_or(|i| entries[i].ids.is_empty()) && inbox_ids.is_empty() {

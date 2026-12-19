@@ -281,7 +281,7 @@ pub(super) fn heights_version(
         (
             s.expanded().session_stamp(session),
             stable_len,
-            has_stable && s.working_state().settling_activity(session).is_some(),
+            if has_stable { s.working_state().settling_row_keys_stamp(session) } else { 0 },
             if has_stable { s.line_hold().paced_keys_stamp(session) } else { 0 },
             s.code_wrap_session_stamp(session),
         ),

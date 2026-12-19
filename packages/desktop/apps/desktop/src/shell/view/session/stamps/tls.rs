@@ -34,7 +34,7 @@ pub(super) struct SubagentChildrenKey {
     pub(super) sessions_structural: (u64, u64),
     pub(super) agent_rows: (u64, u64),
     pub(super) tier_gen: u64,
-    pub(super) shells: (u64, u64),
+    pub(super) subagent_jobs: u64,
     pub(super) running: (u64, u64),
     pub(super) tiles: bool,
     pub(super) is_fixture: bool,
