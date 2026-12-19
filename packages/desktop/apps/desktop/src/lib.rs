@@ -726,6 +726,8 @@ pub fn run_native() {
         })
         .on_window(move |win| preview_win.on_window(win))
         .on_window_released(move |_| preview_rel.on_window_released());
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(view::saved_mac_titlebar());
     let handle = app.handle();
     let mut motion_log = motion_log::Log::default();
     let display_hz = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
