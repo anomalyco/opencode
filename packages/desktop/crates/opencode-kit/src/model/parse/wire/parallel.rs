@@ -6,15 +6,21 @@
 //! largest-processing-time-first (LPT) scheduling to avoid tail stragglers.
 //!
 //! User envelopes update process-global metadata stores (`forget_inbox_payload`,
-//! `record_user_files_from_wire`, `set_user_*`, `mention::set_user_*`). Workers leave `"user"`
-//! envelopes as [`RawEnvelope::DeferredUser`] and the calling thread re-parses and hydrates them
-//! strictly in input order, stopping at the first error in input order so duplicate-ID
-//! last-writer-wins ordering and error precedence match sequential decoding identically.
+//! `record_user_files_from_wire`, `set_user_*`, `mention::set_user_*`). Workers validate `"user"`
+//! syntax and `metadata` without mutating global state and return [`RawEnvelope::DeferredUser`].
+//! The calling thread merges slots in input order: [`decode_str_slice`] returns `None` if any
+//! element fails (before hydrating any user) so `parse_wire_page` falls back to `PageVisitor` for
+//! exact document-relative diagnostics, while [`BatchPool::decode_batch`] stops at the first error
+//! in input order so duplicate-ID last-writer-wins ordering and error precedence are preserved.
 
 use super::envelope::{ParsedEnvelope, parse_envelope_str};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const PARALLEL_MIN_BYTES: usize = 256 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
+/// Caps parallelized live-page item count so `ranges` and intermediate inline `RawEnvelope` slots
+/// stay bounded (`<= ~2.2 MiB` worst case) even on dense tiny-element arrays (e.g. `[null, ...]`).
+pub(super) const MAX_PARALLEL_PAGE_ITEMS: usize = 4_096;
 pub(super) const PARALLEL_BATCH_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const PARALLEL_BATCH_ITEMS: usize = 128;
 pub(super) const MAX_RETAINED_BATCH: usize = 16 * 1024 * 1024;
@@ -116,12 +122,14 @@ mod native {
     }
 
     /// Decodes `ranges` within already-UTF-8-validated, surrogate-sanitized `text` in parallel
-    /// (zero copy of `text`), preserving exact input-order user hydration and error precedence.
+    /// (zero copy of `text`). Returns `None` without calling `emit` or hydrating any `"user"`
+    /// envelope when the page is below the parallel threshold or when any element fails to parse,
+    /// letting `parse_wire_page` fall back to sequential `PageVisitor` with original coordinates.
     pub(crate) fn decode_str_slice(
         text: &str,
         ranges: &[(usize, usize)],
         mut emit: impl FnMut(Option<ParsedEnvelope>),
-    ) -> Result<(), serde_json::Error> {
+    ) -> Option<()> {
         let data_bytes: usize = ranges.iter().map(|&(s, e)| e - s).sum();
         let threads = if data_bytes >= PARALLEL_MIN_BYTES && ranges.len() >= 2 {
             thread_budget(ranges.len())
@@ -129,10 +137,7 @@ mod native {
             1
         };
         if threads < 2 {
-            for &(start, end) in ranges {
-                emit(parse_envelope_str(&text[start..end])?.0);
-            }
-            return Ok(());
+            return None;
         }
 
         let mut order = Vec::with_capacity(ranges.len());
@@ -168,19 +173,22 @@ mod native {
             ranges.len(),
             collected.into_inner().unwrap_or_else(PoisonError::into_inner),
         );
+        if ordered.iter().any(|slot| matches!(slot, Some(Err(_)))) {
+            return None;
+        }
         for (idx, slot) in ordered.into_iter().enumerate() {
             let Some(res) = slot else {
                 unreachable!("wire decode worker panicked");
             };
-            match res? {
+            match res.ok()? {
                 RawEnvelope::Ready(opt) => emit(opt),
                 RawEnvelope::DeferredUser => {
                     let (start, end) = ranges[idx];
-                    emit(parse_envelope_str(&text[start..end])?.0);
+                    emit(parse_envelope_str(&text[start..end]).ok()?.0);
                 }
             }
         }
-        Ok(())
+        Some(())
     }
 
     struct BatchJob {

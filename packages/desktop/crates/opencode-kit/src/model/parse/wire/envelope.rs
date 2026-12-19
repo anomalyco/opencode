@@ -139,6 +139,12 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
         }
 
         if defer_user && ty.as_deref() == Some("user") {
+            // Validate `metadata` eagerly (pure, zero global writes) so parallel callers see
+            // every possible user-envelope parse error before hydrating any `"user"` message.
+            if let Some(raw) = metadata_raw {
+                let _ = serde_json::from_str::<WireUserMetadata<'de>>(raw.get())
+                    .map_err(de::Error::custom)?;
+            }
             return Ok(None);
         }
         let kind = match ty.as_deref() {

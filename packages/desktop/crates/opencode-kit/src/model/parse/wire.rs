@@ -94,9 +94,15 @@ fn try_parse_wire_page_parallel(text: &str) -> Option<Result<WireMessagePage, se
         }
         loop {
             let first = *b.get(i)?;
+            if matches!(first, b']' | b',' | b'}' | b':') {
+                return None;
+            }
             let ScanOutcome::End(len) = scan_value_end(&b[i..], first, None) else {
                 return None;
             };
+            if len == 0 || ranges.len() >= parallel::MAX_PARALLEL_PAGE_ITEMS {
+                return None;
+            }
             ranges.push((i, i + len));
             i = skip_ws(b, i + len);
             match *b.get(i)? {
@@ -193,7 +199,7 @@ fn try_parse_wire_page_parallel(text: &str) -> Option<Result<WireMessagePage, se
     };
     let mut stubs = Vec::with_capacity(ranges.len());
     let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
-    let res = parallel::decode_str_slice(text, &ranges, |env| {
+    parallel::decode_str_slice(text, &ranges, |env| {
         if let Some(env) = env {
             stubs.push(env.stub);
             if let Some(m) = env.message {
@@ -206,8 +212,8 @@ fn try_parse_wire_page_parallel(text: &str) -> Option<Result<WireMessagePage, se
                 created: 0,
             });
         }
-    });
-    Some(res.map(|()| WireMessagePage { messages: finalize_messages(items), stubs, next_cursor }))
+    })?;
+    Some(Ok(WireMessagePage { messages: finalize_messages(items), stubs, next_cursor }))
 }
 
 #[inline]

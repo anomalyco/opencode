@@ -1,13 +1,17 @@
 //! Bounded-memory streaming fixture JSON parser.
 //!
 //! Splits the top-level `"messages"` map's per-session message arrays into single complete JSON
-//! elements without loading the whole file into RAM. Elements fitting inside the active `2 MiB`
-//! `BufReader` slice (~99%+ of messages) are scanned via SIMD `memchr(b'"')` and parsed directly
-//! in place with zero copy through [`crate::json::parse_utf8_with`] and
-//! `serde_json::Deserializer::from_str`. Only elements straddling a buffer boundary spill into a
-//! reusable `scratch` `Vec<u8>`. This keeps `&'de RawValue` zero-copy and avoids
-//! `serde_json::de::IoRead`'s byte-at-a-time overhead while letting [`crate::model::ColdStr`]
-//! compress each message as it streams in.
+//! elements without loading the whole file into RAM. Top-level non-message fields fitting inside
+//! the active `2 MiB` `BufReader` slice are parsed directly in place through
+//! [`crate::json::parse_utf8_with`] and `serde_json::Deserializer::from_str`, spilling into a
+//! reusable `scratch` `Vec<u8>` only when straddling a buffer boundary. Message-array elements are
+//! scanned via SIMD `memchr(b'"')` and copied into a reusable batch buffer that flushes into
+//! [`super::parallel::BatchPool`] after appending a complete element once the batch reaches
+//! `8 MiB` or `128` elements (so a single oversized element may transiently exceed `8 MiB`;
+//! retained capacity is trimmed back to `8 MiB` whenever it grows past `16 MiB`). On `wasm32`,
+//! each element flushes immediately so no extra batch is queued. Completed buffered envelopes are
+//! always flushed before returning a later delimiter, EOF, or I/O error so earlier decode errors
+//! and user-message side effects keep sequential precedence.
 
 use std::io::{BufRead, BufReader, Read};
 
@@ -132,41 +136,65 @@ fn read_session_messages<R: BufRead>(
     let mut items: Vec<(i64, Option<SharedStr>, Message)> = Vec::new();
     let mut first = true;
     loop {
-        match peek_non_ws(src)? {
+        let next = match peek_non_ws(src) {
+            Ok(b) => b,
+            Err(err) => {
+                flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                return Err(err);
+            }
+        };
+        match next {
             Some(b']') => {
                 src.consume(1);
-                if !ranges.is_empty() {
-                    pool.decode_batch(batch_buf, ranges, |env| {
-                        if let Some(env) = env
-                            && let Some(m) = env.message
-                        {
-                            items.push((env.sort_created, env.sort_id, m));
-                        }
-                    })?;
-                }
+                flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
                 return Ok(finalize_messages(items));
             }
             Some(_) => {
-                if !first {
-                    expect_byte(src, b',', "expected ',' or ']' in messages array")?;
+                if !first
+                    && let Err(err) = expect_byte(src, b',', "expected ',' or ']' in messages array")
+                {
+                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                    return Err(err);
                 }
                 first = false;
                 let start = batch_buf.len();
-                append_raw_value(src, batch_buf, None)?;
+                if let Err(err) = append_raw_value(src, batch_buf, None) {
+                    batch_buf.truncate(start);
+                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                    return Err(err);
+                }
                 ranges.push((start, batch_buf.len()));
-                if batch_buf.len() >= PARALLEL_BATCH_BYTES || ranges.len() >= PARALLEL_BATCH_ITEMS {
-                    pool.decode_batch(batch_buf, ranges, |env| {
-                        if let Some(env) = env
-                            && let Some(m) = env.message
-                        {
-                            items.push((env.sort_created, env.sort_id, m));
-                        }
-                    })?;
+                if cfg!(target_arch = "wasm32")
+                    || batch_buf.len() >= PARALLEL_BATCH_BYTES
+                    || ranges.len() >= PARALLEL_BATCH_ITEMS
+                {
+                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
                 }
             }
-            None => return Err(de::Error::custom("EOF while parsing messages array")),
+            None => {
+                flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                return Err(de::Error::custom("EOF while parsing messages array"));
+            }
         }
     }
+}
+
+fn flush_pending_messages(
+    pool: &mut BatchPool,
+    batch_buf: &mut Vec<u8>,
+    ranges: &mut Vec<(usize, usize)>,
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+) -> Result<(), serde_json::Error> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    pool.decode_batch(batch_buf, ranges, |env| {
+        if let Some(env) = env
+            && let Some(m) = env.message
+        {
+            items.push((env.sort_created, env.sort_id, m));
+        }
+    })
 }
 
 fn append_raw_value<R: BufRead>(
