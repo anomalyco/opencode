@@ -104,6 +104,27 @@ it.effect("stores each blob as a file named by its hash and pages through them",
   }),
 )
 
+it.effect("a remove whose commit fails keeps the blob's bytes", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      const db = (yield* Database.Service).db
+      const blob = yield* blobs.write(Stream.make(png))
+      // The delete runs, then the deferred check fails the commit and rolls it back.
+      yield* db.run("CREATE TABLE blob_hold (blob_id TEXT REFERENCES blob_v2(id) DEFERRABLE INITIALLY DEFERRED)")
+      yield* db.run(`INSERT INTO blob_hold (blob_id) VALUES ('${blob.id}')`)
+      expect(Exit.isFailure(yield* Effect.exit(blobs.remove(blob.id)))).toBe(true)
+      expect(yield* blobs.get(blob.id)).toMatchObject({ id: blob.id, bytes: 24 })
+      expect((yield* text(yield* blobs.content(blob.id))).equals(Buffer.from(png))).toBe(true)
+
+      yield* db.run("DELETE FROM blob_hold")
+      yield* blobs.remove(blob.id)
+      expect(yield* Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))).toEqual([])
+    }).pipe(Effect.provide(app(dir)))
+  }),
+)
+
 it.effect("filters the list by a mime prefix, and a cursor keeps the filter", () =>
   Effect.gen(function* () {
     const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
