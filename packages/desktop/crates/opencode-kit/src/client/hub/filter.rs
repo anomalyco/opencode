@@ -150,9 +150,11 @@ impl SseStreamFilter {
         for id in next {
             set.insert(Box::from(id));
         }
+        let len = set.len();
         let cap = set.capacity();
-        if cap > WATCHED_SHRINK_TRIGGER && set.len().saturating_mul(4) < cap {
-            set.shrink_to(set.len().max(WATCHED_SHRINK_FLOOR));
+        if cap > WATCHED_SHRINK_TRIGGER && len.saturating_mul(4) < cap {
+            let floor = len.max(WATCHED_SHRINK_FLOOR);
+            set.shrink_to(floor);
         }
         self.watch_mode.store(WATCH_SOME, Ordering::Release);
     }

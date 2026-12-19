@@ -415,6 +415,7 @@ fn prepare_usage_updated(u: BorrowedUsageUpdated<'_>) -> Incoming {
 
 /// Read-only tool names mirroring `files::watch::READ_ONLY_TOOLS`; any other explicit tool name on
 /// `session.tool.success` already triggers file-mutation invalidation without scanning `metadata`.
+/// Keep in sync with `packages/desktop/features/files/src/watch.rs` (`READ_ONLY_TOOLS`).
 const READ_ONLY_TOOLS: [&str; 10] = [
     "read",
     "glob",
@@ -465,6 +466,7 @@ fn has_file_mutation_meta(raw_meta: &str) -> bool {
 /// Extracts the single scalar field read by `agent_rows::step_of` for a `session.tool.called`
 /// frame on an unwatched session, draining all other keys via `IgnoredAny` with zero `ColdStr`
 /// copy or compression.
+/// Keep in sync with `packages/desktop/features/timeline-extras/src/agent_rows/mod.rs` (`step_of`).
 fn scan_header_input(
     wire_name: Option<&str>,
     raw_input: Option<&str>,

@@ -137,7 +137,7 @@ fn raw_stream_wants_for_server(app: &App, server: &ServerKey, source: &Source) -
         "session.tool.failed",
     ]
     .into_iter()
-    .any(&wants)
+    .any(wants)
     {
         mask |= SseStreamFilter::TOOL_EVENT_DATA;
     }
@@ -148,7 +148,7 @@ fn raw_stream_wants_for_server(app: &App, server: &ServerKey, source: &Source) -
         "session.reasoning.ended",
     ]
     .into_iter()
-    .any(&wants)
+    .any(wants)
     {
         mask |= SseStreamFilter::PART_LIFECYCLE_DATA;
     }
@@ -194,9 +194,10 @@ fn sync_parked_wants(s: &mut App) {
         .entry
         .set(Some(stamp));
     let mut updates: Vec<(Rc<ServerPeer>, u64, u8)> = Vec::new();
-    crate::servers::runtime::visit_parked_stores(s, |key, source, link| {
+    let app: &App = s;
+    crate::servers::runtime::visit_parked_stores(app, |key, source, link| {
         if let Some((peer, token)) = link.peer_and_token() {
-            let mask = raw_stream_wants_for_server(s, key, source);
+            let mask = raw_stream_wants_for_server(app, key, source);
             updates.push((peer, token, mask));
         }
     });
