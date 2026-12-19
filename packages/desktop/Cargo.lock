@@ -1761,6 +1761,7 @@ dependencies = [
  "base64",
  "getrandom 0.4.3",
  "js-sys",
+ "memchr",
  "net-trust",
  "polling",
  "rune-core",
