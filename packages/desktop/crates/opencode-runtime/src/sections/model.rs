@@ -620,7 +620,7 @@ pub fn lay(doc: &Doc, shown: &[(usize, String)]) -> Laid {
 
 /// `shown`, each id of `saved` it lacks just above the shown id that came next in `saved`
 /// (last when none did).
-pub(super) fn merged_order(saved: &[String], shown: &[String]) -> Vec<String> {
+pub fn merged_order(saved: &[String], shown: &[String]) -> Vec<String> {
     let mut above: rustc_hash::FxHashMap<&str, Vec<&String>> = rustc_hash::FxHashMap::default();
     let mut pending = Vec::new();
     for id in saved {

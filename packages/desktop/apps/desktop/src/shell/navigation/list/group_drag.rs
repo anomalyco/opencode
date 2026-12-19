@@ -12,11 +12,11 @@
 
 use std::cell::RefCell;
 
-use opencode_kernel::Slot;
+use opencode_kernel::{KernelBuilder, Slot};
 use rune::{Drag, El, Phase, Tx};
 use rustc_hash::FxHashMap;
 
-use super::view_model::{NO_PROJECT, SectionHeading};
+use super::super::view_model::{NO_PROJECT, SectionHeading};
 use crate::App;
 use crate::view::sidebar::row_motion::GLIDE;
 
@@ -156,9 +156,14 @@ impl GroupDrag {
     }
 }
 
+pub(crate) fn register(builder: &mut KernelBuilder<App>) {
+    builder.register_slot(&GROUP_DRAG);
+    builder.register_slot(&GROUP_LIVE);
+}
+
 /// The list's project groups, in order, by section id.
 fn group_ids(s: &App) -> Vec<String> {
-    let (_, view) = super::cached_view(s);
+    let (_, view) = super::super::cached_view(s);
     view.sections.iter().filter(|sec| matches!(sec.heading, Some(SectionHeading::Project { .. }))).map(|sec| sec.id.clone()).collect()
 }
 

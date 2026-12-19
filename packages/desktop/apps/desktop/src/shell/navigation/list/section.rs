@@ -188,7 +188,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             hdr = hdr
                 .label(format!("{label}, {running}"))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
-                    if super::super::group_drag::take_press(s, &shelf_id) {
+                    if super::group_drag::take_press(s, &shelf_id) {
                         return;
                     }
                     tx.instant();
@@ -207,7 +207,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 // Folding rides the list's growth springs: the rows close or open as the
                 // sections below slide.
                 hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, _: &mut Tx| {
-                    if super::super::group_drag::take_press(s, &sec_id) {
+                    if super::group_drag::take_press(s, &sec_id) {
                         return;
                     }
                     let c = &mut state_mut(s).collapsed;
@@ -229,7 +229,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         // A project's group moves by its header (`group_drag`).
         if matches!(heading, SectionHeading::Project { .. }) {
             let drag_id = sec.id.clone();
-            hdr = hdr.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::super::group_drag::on_drag(s, &drag_id, d, tx));
+            hdr = hdr.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::group_drag::on_drag(s, &drag_id, d, tx));
         }
         hdr = hdr.pr(hdr_end + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 });
         let project_id = match heading {

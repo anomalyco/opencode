@@ -2,6 +2,7 @@
 //! (`packages/app/src/shell/navigation/{sidebar,list}.tsx`, `opencode#67793`),
 //! virtualized natively inside `nav-sessions-scroll` via Rune's `El::virtual_rows`.
 
+pub(crate) mod group_drag;
 mod section;
 
 use std::rc::Rc;
@@ -339,7 +340,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             0.0_f32
         };
         let mut first_block = pinned.is_none();
-        let group_drag = s.kernel.slots.get(&super::group_drag::GROUP_DRAG);
+        let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
         let mut blocks = col().key("nav-sessions-body").w_full().pb(8.0).motion(crate::view::sidebar::row_motion::GLIDE).children(pinned);
         let mut i = 0;
         while i < lines.len() {
@@ -408,7 +409,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             let rows = (!rows.is_empty()).then_some(rows);
             let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0);
             blocks = blocks.child(match section.heading {
-                Some(SectionHeading::Project { .. }) => super::group_drag::block(block, &section.id, group_drag),
+                Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
                 _ => block,
             });
         }
