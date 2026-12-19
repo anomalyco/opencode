@@ -27,9 +27,9 @@ pub use composer_fold::{
     ActiveForm, Effect, Event, FoldPhase, HeaderPointer, InputModality, State, step,
 };
 
-/// Newly arrived questions ignore submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and single-choice `1–9`
-/// auto-submit) for 800 ms unless the user first navigates or clicks inside the
-/// dock (`TYPING_PAUSE_MS`, `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
+/// Ignore `Enter`, `⌘↵` and `Ctrl+↵` for 800 ms after arrival unless the user
+/// first navigates or selects an answer (`TYPING_PAUSE_MS`,
+/// `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
 pub const ARRIVAL_ENTER_GUARD_SECS: f64 = 0.8;
 
 #[derive(Clone, Debug, Default, PartialEq)]

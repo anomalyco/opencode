@@ -346,26 +346,10 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
             tx.focus("q-input", false);
             true
         }
-        OptionKeyAction::Pick { index: i, is_digit } => {
-            if is_digit && !f.multi(tab) && !s.dock().allow_submit_key(&f.id, s.clock()) {
-                return true;
-            }
+        OptionKeyAction::Pick(i) => {
             s.dock().note_interacted(&f.id);
             ops::question_select(s, &f, tab, i);
-            let d = ensure_dock_mut(s.dock_mut(), &f);
-            d.focus = i;
-            step(
-                &mut d.state,
-                Event::Highlight {
-                    option: i,
-                    modality: InputModality::Keyboard,
-                },
-            );
-            if is_digit && !f.multi(tab) {
-                ops::question_next(s, &f, tx)
-            } else {
-                reveal_option(&f.id, tab, i, tx)
-            }
+            highlight_option_ops(s, &f, tab, i, false, tx);
             true
         }
     }

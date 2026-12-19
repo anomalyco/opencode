@@ -239,9 +239,6 @@ pub(super) fn press_option<S: DockHost>(s: &mut S, bound: &BoundRequest, i: usiz
     d.focus = i;
     let modality = InputModality::from_visible(tx.focus_visible());
     step(&mut d.state, Event::Highlight { option: i, modality });
-    if !f.multi(tab) {
-        next(s, &f, tx);
-    }
 }
 
 pub(super) struct OptionContent<'a> {
