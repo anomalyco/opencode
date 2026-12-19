@@ -2,8 +2,9 @@
 //! for the processes it spawns.
 //!
 //! Both routes start in this crate: every native ureq agent is built from the shared base config,
-//! which applies [`route`], and the sidecar's environment is built from what [`subprocess`]
-//! returns. Code that opens its own socket instead of going through an agent asks [`for_url`].
+//! which applies [`route`], and every process the app starts — the local server, what it runs, and
+//! what a plugin runs — is given the variables [`environment`] returns. Code that opens its own
+//! socket instead of going through an agent asks [`for_url`].
 //! An unconfigured proxy leaves all of them alone, which is not the same as refusing one: ureq
 //! reads `ALL_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment on its own,
 //! and a spawned process inherits them, so "off" means "whatever the environment already says".
@@ -23,14 +24,21 @@
 //! - A proxy built here always sets `resolve_target(false)`, because ureq's own default is `true`
 //!   for `socks4://` and bare `socks5://`. An address typed as `socks5://` is rewritten to
 //!   `socks5h://` for the same reason ([`normalized`]): same wire protocol, remote lookup.
-//! - The dialers that open their own socket ([`for_url`]) resolve the proxy's address and no
-//!   other.
+//! - The dialers that open their own socket ask [`dial`] for the connection, which resolves the
+//!   proxy's address and no other, then has the proxy reach the destination by name.
+//! - The browser panes get the same address as a Chromium `--proxy-server` switch, which the engine
+//!   re-applies after stripping the one on its command line (`apps/browser-engine/src/proxy.rs`).
 //!
-//! What stays outside this: the browser panes (CEF follows the operating system's proxy, not this
-//! one), plugin-opened WebSockets, and any program the sidecar starts that ignores the proxy
-//! environment variables.
+//! What stays outside this: a program the sidecar starts that ignores the proxy environment
+//! variables, and the `https://` proxies [`dial`] refuses because there is no plain socket to hand
+//! a WebSocket or an event stream once TLS runs on the socket itself.
 
 use std::sync::{OnceLock, PoisonError, RwLock};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod socket;
+#[cfg(not(target_arch = "wasm32"))]
+pub use socket::{dial, socks5_handshake};
 
 /// Why an address can't serve as a proxy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,9 +56,8 @@ pub enum Problem {
 const SCHEMES: &[&str] = &["http", "https", "socks", "socks5", "socks5h"];
 
 /// Hosts that never go through the proxy, whatever the bypass list says: the local server and the
-/// rest of this machine, matching what the processes the app spawns are told
-/// (`apply_loopback_no_proxy`). `::1` appears bracketed as well because that is how ureq hands a
-/// URL's host over.
+/// rest of this machine, matching what the processes the app spawns are told ([`LOOPBACK_BYPASS`]).
+/// `::1` appears bracketed as well because that is how ureq hands a URL's host over.
 const LOOPBACK: &[&str] = &["127.0.0.1", "localhost", ".localhost", "::1", "[::1]"];
 
 /// The proxy Settings › Network saved, and the traffic it carries.
@@ -133,6 +140,72 @@ pub fn subprocess() -> Option<(String, String)> {
         return None;
     }
     Some((normalized(&live.address)?, live.bypass.clone()))
+}
+
+/// The proxy the browser panes get, as Chromium's `--proxy-server` takes it, with the hosts that
+/// bypass it as its `--proxy-bypass-list`. `None` leaves the panes on whatever proxy the operating
+/// system names, which is what the switch being off means everywhere else here.
+///
+/// The panes follow the subprocess switch because the engine is a process the app starts. Two
+/// things change on the way: `socks5h` becomes `socks5`, which is Chromium's spelling for the same
+/// thing (it already has a SOCKS5 proxy do the looking up), and a user name and password come off,
+/// because the switch has no room for them. The address still goes in without them, so a pane
+/// fails the proxy's challenge instead of going around it.
+///
+/// [`LOOPBACK_BYPASS`] is not added here, unlike [`environment`]: Chromium bypasses loopback and
+/// link-local on its own and keeps doing so alongside a `--proxy-bypass-list`, which only an
+/// explicit `<-loopback>` rule would take back.
+pub fn browser() -> Option<(String, String)> {
+    let (address, bypass) = subprocess()?;
+    let server = match address.strip_prefix("socks5h://") {
+        Some(rest) => format!("socks5://{rest}"),
+        None => address,
+    };
+    let (scheme, rest) = server.split_once("://")?;
+    // A password may hold an `@` of its own, so the host is whatever follows the last one.
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    let bypass = bypass.split(',').map(str::trim).filter(|host| !host.is_empty()).collect::<Vec<_>>();
+    Some((format!("{scheme}://{host}"), bypass.join(";")))
+}
+
+/// The names a program may read a proxy address from. All six are set together: one that knows
+/// SOCKS reads whichever it finds, and one that doesn't fails on it — failing is the answer a proxy
+/// setting owes the person who turned it on, and quietly connecting direct is not.
+const ADDRESS_KEYS: &[&str] =
+    &["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+
+/// This machine, as a spawned program's bypass list spells it
+/// (`packages/desktop/src/main/lifecycle/environment.ts:136-147`). [`LOOPBACK`] is the same idea for
+/// ureq, which matches a URL's host rather than reading a list.
+const LOOPBACK_BYPASS: &str = "127.0.0.1,localhost,::1";
+
+/// The environment a process the app starts needs to be on the same proxy, over `bypassed`: the
+/// `NO_PROXY` that process would otherwise have had, comma-separated and in either spelling.
+///
+/// The bypass list comes back whether or not the switch is on, because this machine is never
+/// reached through a proxy and a process may already have inherited one of its own.
+pub fn environment(bypassed: &str) -> Vec<(&'static str, String)> {
+    let proxy = subprocess();
+    let mut out = Vec::with_capacity(ADDRESS_KEYS.len() + 2);
+    if let Some((address, _)) = &proxy {
+        out.extend(ADDRESS_KEYS.iter().map(|key| (*key, address.clone())));
+    }
+    let mut hosts: Vec<&str> = Vec::new();
+    for host in bypassed
+        .split(',')
+        .chain(proxy.iter().flat_map(|(_, bypass)| bypass.split(',')))
+        .chain(LOOPBACK_BYPASS.split(','))
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+    {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    let hosts = hosts.join(",");
+    out.push(("NO_PROXY", hosts.clone()));
+    out.push(("no_proxy", hosts));
+    out
 }
 
 /// The address as ureq and a spawned process both want it, with the scheme [`check`] lets a person

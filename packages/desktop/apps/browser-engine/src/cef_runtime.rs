@@ -277,6 +277,25 @@ wrap_app! {
                 ] {
                     cmd.remove_switch(Some(&sw.into()));
                 }
+                // Put the app's own proxy back on after stripping the untrusted switch of the same
+                // name: a pane that falls through to the operating system's proxy goes direct and
+                // resolves every host name here when the system names none (`src/proxy.rs`).
+                if let Some((server, bypass)) = crate::proxy::switches() {
+                    cmd.append_switch_with_value(Some(&"proxy-server".into()), Some(&server.as_str().into()));
+                    if !bypass.is_empty() {
+                        cmd.append_switch_with_value(
+                            Some(&"proxy-bypass-list".into()),
+                            Some(&bypass.as_str().into()),
+                        );
+                    }
+                    // A proxy carries TCP, so WebRTC's UDP would go around it and show the page
+                    // this machine's addresses on the way. This is the switch behind Chrome's
+                    // `WebRtcIPHandling` policy: candidates come from the proxy or not at all.
+                    cmd.append_switch_with_value(
+                        Some(&"force-webrtc-ip-handling-policy".into()),
+                        Some(&"disable_non_proxied_udp".into()),
+                    );
+                }
                 // Re-apply our verified Linux helper path after stripping untrusted switches; CEF
                 // puts `--browser-subprocess-path` on the command line before this callback, and
                 // leaving it stripped caused Chromium to re-exec `opencode-browser-engine` as its

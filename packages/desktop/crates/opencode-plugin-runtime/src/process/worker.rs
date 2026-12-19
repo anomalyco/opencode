@@ -41,6 +41,20 @@ pub(super) fn start(mut job: Job) {
     if let Some(file) = log.as_ref().and_then(|l| l.handle()) {
         cmd.stderr(file);
     }
+    // The `NO_PROXY` this process would have had, so the proxy's own bypass list joins it instead
+    // of replacing it: the plugin's, else the base environment's, else this process's own, which an
+    // unreplaced environment is inherited from.
+    let bypassed = spec
+        .env
+        .iter()
+        .chain(base_env.iter().flatten())
+        .find(|(key, _)| key.eq_ignore_ascii_case("NO_PROXY"))
+        .map(|(_, value)| value.clone())
+        .or_else(|| match base_env {
+            Some(_) => None,
+            None => std::env::var("NO_PROXY").ok(),
+        })
+        .unwrap_or_default();
     if let Some(base_env) = base_env {
         cmd.env_clear();
         for (k, v) in base_env {
@@ -49,6 +63,12 @@ pub(super) fn start(mut job: Job) {
     }
     for (k, v) in &spec.env {
         cmd.env(k, v);
+    }
+    // Every program the app starts reaches the internet through the proxy Settings › Network names,
+    // so a plugin's own `curl` or `gh` cannot go around it (`crates/net-trust/src/proxy.rs`). Last,
+    // because the switch is the person's answer to where requests go and the plugin's is not.
+    for (key, value) in net_trust::proxy::environment(&bypassed) {
+        cmd.env(key, value);
     }
     if !spec.cwd.is_empty() {
         cmd.current_dir(&spec.cwd);

@@ -27,7 +27,6 @@ pub use body::{
 };
 
 pub mod proxy;
-
 #[cfg(not(target_arch = "wasm32"))]
 mod resolver;
 #[cfg(not(target_arch = "wasm32"))]
@@ -687,8 +686,7 @@ mod native {
     fn build_shared_connector(kind: SharedTlsKind) -> SharedConnector {
         use ureq::unversioned::transport::{ConnectProxyConnector, Connector, SocksConnector, TcpConnector};
 
-        // ureq's own `DefaultConnector` order. Without `SocksConnector` a `socks5://` proxy's traffic
-        // would silently go direct, because `TcpConnector` below it would open the socket itself.
+        // ureq's own order: `TcpConnector` dials a `socks5://` proxy direct without this one above it.
         let chain = ()
             .chain(SocksConnector::default())
             .chain(ConnectProxyConnector::default())
