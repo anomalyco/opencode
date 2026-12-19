@@ -679,8 +679,9 @@ impl App {
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
         crate::reconnect::request_shared(self);
-        let need_default_dir = crate::start_location::server_directory(self).is_none()
-            || !matches!(*self.route, Route::Session { .. });
+        let need_default_dir = (crate::start_location::server_directory(self).is_none()
+            || !matches!(*self.route, Route::Session { .. }))
+            && crate::start_location::should_ask_on_connect(self);
         if need_default_dir && let Source::Live { requests: Some(r), .. } = &*self.source {
             r.send(Request::DefaultDirectory).ok();
         }

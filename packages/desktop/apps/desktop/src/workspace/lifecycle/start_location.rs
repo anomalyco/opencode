@@ -49,6 +49,36 @@ pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
     }
 }
 
+/// Whether connecting or resyncing a stream should request `GET /api/location` for the server's
+/// default directory. Skips while explicitly resting on Home with no open tabs (restored
+/// `tabs: []` or closed/deleted to empty, with no explicit launch target or pending deep link)
+/// so the managed sidecar's home folder is not resolved and unarchived in the sidebar.
+pub(crate) fn should_ask_on_connect(s: &App) -> bool {
+    if *s.route != crate::Route::Home
+        || s.window.is_settings()
+        || s.settings_open()
+        || s.opening.is_some()
+        || crate::arg("--directory").is_some()
+        || crate::arg("--session").is_some()
+        || crate::storage::seed_deferred()
+        || crate::deep_links::has_pending(s)
+        || (crate::launch::onboarding::eligible_for_onboarding(s) && crate::launch::onboarding::is_pending())
+        || s.tabs.iter().any(|t| !crate::tabs::strip_motion::closing(s, t))
+        || s.kernel.slots.try_untracked(&crate::restore::RESTORE).is_some_and(|r| !r.unread_tabs.is_empty())
+    {
+        return true;
+    }
+    !*s.gestures.home_open
+}
+
+/// Asks the server the turn works against for its default directory when
+/// [`should_ask_on_connect`] holds.
+pub(crate) fn ask_on_connect(s: &App) {
+    if should_ask_on_connect(s) {
+        ask(s);
+    }
+}
+
 /// Asks the server the turn works against for its default directory.
 pub(crate) fn ask(s: &App) {
     if let Source::Live { requests: Some(r), .. } = &*s.source {
@@ -94,6 +124,33 @@ pub(crate) fn answered(s: &mut App, directory: String) {
         s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server);
         crate::connect::picker_reads::refresh_if_models_idle(s);
     }
+}
+
+fn is_home_dir(home: &str, dir: &str) -> bool {
+    !home.is_empty() && !dir.is_empty() && opencode_kit::path::same_directory(home, dir)
+}
+
+/// Resolves the initial draft directory for `App::resolve_landing` when `default_dir` is empty
+/// or still the implicit home fallback (with no `--directory`), delegating to [`resolve`] so
+/// `StartIn` and `Worktree` match `App::new_session`.
+pub(crate) fn resolve_landing(s: &App) -> Option<String> {
+    if crate::arg("--directory").is_some() || !s.live() {
+        return None;
+    }
+    if !s.default_dir.is_empty() && !is_home_dir(&s.home, &s.default_dir) {
+        return None;
+    }
+    let here = crate::projects::home::selected_directory(s)
+        .filter(|d| !d.is_empty())
+        .map(Here::Selected)
+        .or_else(|| {
+            s.home_selected()
+                .or_else(|| s.last_used_project())
+                .map(|p| p.directory.as_str())
+                .filter(|d| !d.is_empty())
+                .map(|d| Here::Page(d.to_owned()))
+        });
+    resolve(s, here).filter(|d| !d.is_empty())
 }
 
 /// The default directory of the server the turn works against.
