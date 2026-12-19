@@ -645,7 +645,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
     if indent >= 4 && matches!(first, b'`' | b'~') && matches!(mode, ScanMode::Prose(acc) if acc.in_list) && !matches!(parse_fence_open(trimmed), FenceOpen::None) {
         return ScanEffect::Bail;
     }
-    if has_comment && tbytes.contains(&b'<') && let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
+    if has_comment && memchr::memchr(b'<', tbytes).is_some() && let Some(pos) = trimmed.rfind("<!--") && !trimmed[pos + 4..].contains("-->") {
         flush_mode(mode, sink); *mode = ScanMode::HtmlComment; return ScanEffect::Continue;
     }
     if first == b'<' {
@@ -660,7 +660,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
             flush_mode(mode, sink); if !after.contains("$$") { *mode = ScanMode::MathBlock; } return ScanEffect::Continue;
         }
     }
-    if has_pipe && quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && tbytes.contains(&b'|') && table_separator_cells(trimmed) == acc.last_table_cells {
+    if has_pipe && quote_depth == 0 && indent <= 3 && let ScanMode::Prose(acc) = mode && acc.last_table_cells > 0 && memchr::memchr(b'|', tbytes).is_some() && table_separator_cells(trimmed) == acc.last_table_cells {
         sink.push_prose(acc.prev_tenths);
         sink.push_table_row();
         *mode = ScanMode::Table;
@@ -679,7 +679,7 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
     // Bail on link reference definitions (`[id]: url` can hide multi-line invisible titles).
     if first == b'[' && trimmed.contains("]:") { return ScanEffect::Bail; }
     if matches!(mode, ScanMode::Table) {
-        if has_pipe && quote_depth == 0 && tbytes.contains(&b'|') && (!matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') || parse_list_item(trimmed, true).is_none()) {
+        if has_pipe && quote_depth == 0 && memchr::memchr(b'|', tbytes).is_some() && (!matches!(first, b'-' | b'*' | b'+' | b'0'..=b'9') || parse_list_item(trimmed, true).is_none()) {
             if table_separator_cells(trimmed) == 0 { sink.push_table_row(); }
             return ScanEffect::Continue;
         }
@@ -698,14 +698,14 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
         let tenths = prose_visible_tenths_trimmed(trimmed, &mut acc.inline);
         acc.prev_tenths = ProseAcc::join(acc.prev_tenths, acc.last_tenths);
         acc.last_tenths = tenths;
-        acc.last_table_cells = if has_pipe && quote_depth == 0 && indent <= 3 && matches!(acc.inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
+        acc.last_table_cells = if has_pipe && quote_depth == 0 && indent <= 3 && matches!(acc.inline, InlineMode::Text { .. }) && memchr::memchr(b'|', tbytes).is_some() { table_cell_count(trimmed) } else { 0 };
         acc.quote_depth = quote_depth;
         return ScanEffect::Continue;
     }
     flush_mode(mode, sink);
     let mut inline = InlineMode::default();
     let last_tenths = prose_visible_tenths_trimmed(trimmed, &mut inline);
-    let last_table_cells = if has_pipe && quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) && tbytes.contains(&b'|') { table_cell_count(trimmed) } else { 0 };
+    let last_table_cells = if has_pipe && quote_depth == 0 && indent <= 3 && matches!(inline, InlineMode::Text { .. }) && memchr::memchr(b'|', tbytes).is_some() { table_cell_count(trimmed) } else { 0 };
     *mode = ScanMode::Prose(ProseAcc { last_tenths, last_table_cells, inline, quote_depth, ..ProseAcc::default() });
     ScanEffect::Continue
 }
@@ -713,12 +713,17 @@ fn step_markdown_line(mode: &mut ScanMode, sink: &mut dyn MarkdownSink, raw: &st
 #[inline(never)]
 fn scan_markdown(body: &str, sink: &mut dyn MarkdownSink) -> bool {
     let capped = cap_utf8(body, ESTIMATE_MAX_BYTES);
-    let has_comment = capped.contains("<!--");
-    let has_pipe = capped.as_bytes().contains(&b'|');
+    let cbytes = capped.as_bytes();
+    let has_comment = memchr::memmem::find(cbytes, b"<!--").is_some();
+    let has_pipe = memchr::memchr(b'|', cbytes).is_some();
     let mut mode = ScanMode::Idle;
-    for raw in capped.split('\n') {
-        if matches!(step_markdown_line(&mut mode, sink, raw, has_comment, has_pipe), ScanEffect::Bail) { return false; }
+    let mut start = 0usize;
+    while let Some(off) = memchr::memchr(b'\n', &cbytes[start..]) {
+        let end = start + off;
+        if matches!(step_markdown_line(&mut mode, sink, &capped[start..end], has_comment, has_pipe), ScanEffect::Bail) { return false; }
+        start = end + 1;
     }
+    if matches!(step_markdown_line(&mut mode, sink, &capped[start..], has_comment, has_pipe), ScanEffect::Bail) { return false; }
     flush_mode(&mut mode, sink);
     true
 }
