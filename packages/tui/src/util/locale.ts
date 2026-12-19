@@ -9,6 +9,28 @@ export function time(input: number): string {
   return date.toLocaleTimeString(undefined, { timeStyle: "short" })
 }
 
+export function date(input: number, now = Date.now()): string | undefined {
+  const value = new Date(input)
+  const current = new Date(now)
+  if (
+    value.getFullYear() === current.getFullYear() &&
+    value.getMonth() === current.getMonth() &&
+    value.getDate() === current.getDate()
+  )
+    return
+  return value.toLocaleDateString(undefined, {
+    year: value.getFullYear() === current.getFullYear() ? undefined : "numeric",
+    month: "numeric",
+    day: "numeric",
+  })
+}
+
+export function clock(input: number, now = Date.now()): string {
+  const localTime = time(input)
+  const localDate = date(input, now)
+  return localDate ? `${localTime} · ${localDate}` : localTime
+}
+
 export function datetime(input: number): string {
   const date = new Date(input)
   const localTime = time(input)

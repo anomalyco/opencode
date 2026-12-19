@@ -23,6 +23,7 @@ import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
 import { useInlineMath } from "../../ui/inline-math"
 import { useFindHighlight } from "./find-view"
+import { executionTimestamp } from "./timestamp"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -70,6 +71,7 @@ export function ReasoningPart(props: {
     return end === undefined ? 0 : Math.max(0, end - start)
   })
   const summary = createMemo(() => reasoningSummary(content()))
+  const timestamp = createMemo(() => (ctx.config.session.timestamps ? executionTimestamp(props.part.time) : undefined))
   const toggle = () => {
     if (!inMinimal()) return
     setExpanded((prev) => !prev)
@@ -91,6 +93,7 @@ export function ReasoningPart(props: {
               done={isDone()}
               title={inMinimal() && !expanded() ? summary().title : null}
               duration={isDone() ? Locale.duration(duration()) : undefined}
+              timestamp={timestamp()}
             />
           </box>
         </box>
@@ -161,6 +164,7 @@ function ReasoningHeader(props: {
   done: boolean
   title: string | null
   duration?: string
+  timestamp?: string
 }) {
   const theme = useTheme()
   const fg = () =>
@@ -177,7 +181,10 @@ function ReasoningHeader(props: {
     <Switch>
       <Match when={!props.done}>
         <box flexDirection="row">
-          <Spinner color={fg()}>{props.title ? "Thinking: " + props.title : "Thinking"}</Spinner>
+          <Spinner color={fg()}>
+            {props.title ? "Thinking: " + props.title : "Thinking"}
+            <Show when={props.timestamp}>{(timestamp) => <span>{` · ${timestamp()}`}</span>}</Show>
+          </Spinner>
         </box>
       </Match>
       <Match when={true}>
@@ -198,6 +205,7 @@ function ReasoningHeader(props: {
               {props.duration}
             </span>
           </Show>
+          <Show when={props.timestamp}>{(timestamp) => <span>{` · ${timestamp()}`}</span>}</Show>
         </text>
       </Match>
     </Switch>
@@ -283,6 +291,7 @@ export function InlineToolRow(props: {
   denied?: boolean
   error?: string
   errorExpanded?: boolean
+  timestamp?: string
   complete: unknown
   pending: string
   failure?: string
@@ -293,16 +302,22 @@ export function InlineToolRow(props: {
   onMouseOut?: () => void
   onMouseUp?: (event: MouseEvent) => void
 }) {
+  const label = () => (
+    <>
+      {props.children}
+      <Show when={props.timestamp}>{(timestamp) => <span>{` · ${timestamp()}`}</span>}</Show>
+    </>
+  )
   return (
     <box paddingLeft={3} onMouseOver={props.onMouseOver} onMouseOut={props.onMouseOut} onMouseUp={props.onMouseUp}>
       <Switch>
         <Match when={props.spinner}>
-          <Show when={props.status} fallback={<Spinner color={props.color} children={props.children} />}>
+          <Show when={props.status} fallback={<Spinner color={props.color} children={label()} />}>
             {(status) => (
               <box flexDirection="row" gap={1}>
                 <Spinner color={props.color} />
                 <InlineToolLabel color={props.color} status={status()}>
-                  {props.children}
+                  {label()}
                 </InlineToolLabel>
               </box>
             )}
@@ -326,7 +341,7 @@ export function InlineToolRow(props: {
                     fg={props.failed ? props.errorColor : props.color}
                     attributes={props.denied ? TextAttributes.STRIKETHROUGH : undefined}
                   >
-                    {props.failed && !props.complete ? (props.failure ?? props.children) : props.children}
+                    {props.failed && !props.complete ? (props.failure ?? label()) : label()}
                   </text>
                 }
               >
@@ -336,7 +351,7 @@ export function InlineToolRow(props: {
                     denied={props.denied}
                     status={status()}
                   >
-                    {props.failed && !props.complete ? (props.failure ?? props.children) : props.children}
+                    {props.failed && !props.complete ? (props.failure ?? label()) : label()}
                   </InlineToolLabel>
                 )}
               </Show>
