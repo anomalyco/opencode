@@ -43,6 +43,54 @@ another.
 ./.opencode/opencode.jsonc
 ```
 
+To change one option in a project and keep the others, start with the plugin's global settings.
+
+```jsonc title="~/.config/opencode/opencode.jsonc"
+{
+  "plugins": [
+    {
+      "package": "@acme/example",
+      "options": {
+        "option1": "global",
+        "option2": 10,
+      },
+    },
+  ],
+}
+```
+
+Enable `experimental.plugin_options` in the project. Choose which plugins stay active and which options to keep.
+
+| Earlier plugins | Replace options | Merge options |
+| --- | --- | --- |
+| Keep enabled | Default | Set `inheritOptions` to `true` |
+| Disable first | Start with `"-*"` | Start with `"-*"` and set `inheritOptions` to `true` |
+
+This project disables earlier plugins, including [most built-ins](#control), then re-enables `@acme/example`.
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": {
+    "plugin_options": true,
+  },
+  "plugins": [
+    "-*",
+    {
+      "package": "@acme/example",
+      "inheritOptions": true,
+      "options": {
+        "option1": "project",
+      },
+    },
+  ],
+}
+```
+
+The plugin receives `"project"` for `option1` and keeps `10` for `option2`. Remove `"-*"` to keep other plugins active.
+
+Inheritance requires the same package specifier, including any version, or the same resolved local path.
+OpenCode merges nested objects and replaces arrays and scalar values.
+
 ## Discover
 
 OpenCode also loads direct `.ts` and `.js` files and immediate plugin package directories from every discovered

@@ -6,6 +6,7 @@ import { ConfigPluginSource } from "../config/plugin/source.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../bus.js"
 import { Npm } from "@opencode/util/npm"
+import { mergeRecord } from "@opencode/util/record"
 import { Plugin } from "../plugin.js"
 import { InstancePlugins } from "./instance.js"
 import { PluginInternal } from "./internal.js"
@@ -27,6 +28,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   const definitions = [...pre, ...post]
   const enabled = new Set(definitions.map((plugin) => plugin.id))
   const packages = new Map<string, Plugin.Generation>()
+  const options = new Map<string, Record<string, unknown>>()
   const pending = new Set<string>()
   const failures = new Map<string, Plugin.Failure>()
   const plugins = () => [...definitions, ...packages.values()]
@@ -41,8 +43,9 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
     }
 
     const matched = plugins().filter((plugin) => matches(operation.target, plugin.id))
+    const redeclared = operation.inheritOptions !== undefined && packages.has(operation.target)
     const selectsPlugins =
-      matched.length > 0 ||
+      (matched.length > 0 && !redeclared) ||
       operation.target === "*" ||
       operation.target.endsWith(".*") ||
       operation.target.startsWith("opencode.")
@@ -51,7 +54,13 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       continue
     }
 
-    const plugin = yield* modules.load(operation, { install }).pipe(
+    const previousOptions = options.get(operation.target)
+    const input =
+      operation.inheritOptions && previousOptions
+        ? { ...operation, options: mergeRecord(previousOptions, operation.options) }
+        : operation
+    options.set(operation.target, input.options)
+    const plugin = yield* modules.load(input, { install }).pipe(
       Effect.catchCause((cause) => {
         const ref = `err_${crypto.randomUUID().slice(0, 8)}`
         const error = Cause.squash(cause)
