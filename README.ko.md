@@ -50,7 +50,8 @@
 curl -fsSL https://opencode.ai/v2/install | bash
 
 # 패키지 매니저
-npm i -g @opencode/cli@latest      # bun/pnpm/yarn 도 가능
+npm i -g @opencode/cli@latest
+bun install -g --trust @opencode/cli
 brew install anomalyco/tap/opencode-v2 # macOS 및 Linux (권장, 항상 최신)
 brew install opencode              # macOS 및 Linux (공식 brew formula, 업데이트 빈도 낮음)
 sudo pacman -S opencode            # Arch Linux (Stable)
