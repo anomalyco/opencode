@@ -61,6 +61,10 @@ struct Prompt {
 deref_harness!(Prompt);
 
 fn mount(fixture: Fixture, permissions: Permissions) -> Prompt {
+    mount_sized(fixture, permissions, 100, 30)
+}
+
+fn mount_sized(fixture: Fixture, permissions: Permissions, width: u16, height: u16) -> Prompt {
     let sent = Arc::default();
     let mut config = support::config(opencode_local::cli_config::Info::default());
     config.permissions = permissions;
@@ -69,7 +73,7 @@ fn mount(fixture: Fixture, permissions: Permissions) -> Prompt {
         route: support::session_route("ses_root"),
         ..support::deps(Arc::new(fake(fixture, Arc::clone(&sent))))
     };
-    Prompt { harness: support::mount(100, 30, deps), sent }
+    Prompt { harness: support::mount(width, height, deps), sent }
 }
 
 impl Prompt {
@@ -121,6 +125,27 @@ fn always_shows_the_saved_patterns_and_replies_always() {
     assert!(screen.contains("- git *"), "{screen}");
     harness.app.press("enter");
     assert_eq!(harness.replies(1), [reply("per_1", "ses_root", json!({ "decision": "always" }))]);
+}
+
+#[test]
+fn always_allow_scrolls_instead_of_clipping_ten_patterns() {
+    let save = (1..=10).map(|index| format!("echo {index} *")).collect::<Vec<_>>();
+    let save = save.iter().map(String::as_str).collect::<Vec<_>>();
+    let command = (1..=10).map(|index| format!("echo {index}")).collect::<Vec<_>>().join("; ");
+    let harness = mount_sized(
+        Fixture { root: vec![request("per_1", "ses_root", "shell", &[command.as_str()], &save)], ..Fixture::default() },
+        Permissions::Prompt,
+        90,
+        24,
+    );
+    harness.wait_for("Always allow");
+    harness.app.press("right");
+    let screen = harness.wait_for("This will always allow the following patterns");
+    assert!(screen.contains("- echo 1 *"), "{screen}");
+    assert!(!screen.contains("- echo 10 *"), "the last pattern is hidden before scrolling:\n{screen}");
+    harness.app.press("pagedown");
+    let screen = harness.wait_for("- echo 10 *");
+    assert!(screen.contains("- echo 10 *"), "{screen}");
 }
 
 #[test]
