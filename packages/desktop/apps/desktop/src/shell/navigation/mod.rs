@@ -622,7 +622,7 @@ pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
             sessions: crate::view::sidebar::list_stamp::stamp(s),
-            projects: tracked(&s.projects),
+            projects: { let _ = &*s.projects; crate::session_cost::projects_structural_version(s) },
             running: tracked(&s.running),
             working_jobs: slot(s, &crate::subagents::WORKING_JOBS),
             requests: tracked(&s.requests),

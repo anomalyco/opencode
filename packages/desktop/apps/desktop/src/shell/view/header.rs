@@ -164,7 +164,7 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
         let mut dh = std::hash::DefaultHasher::new();
         (
             crate::session_cost::sessions_structural_version(s),
-            (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+            crate::session_cost::projects_structural_version(s),
             i.parent.is_some().then(|| (rune::Tracked::id(&s.running), rune::Tracked::version(&s.running))),
             (rune::Tracked::id(&s.queue.starts), rune::Tracked::version(&s.queue.starts)),
             (
