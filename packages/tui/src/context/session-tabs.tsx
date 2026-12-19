@@ -441,6 +441,9 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       setGroupExpanded(sessionID: string, groupID: string, expanded: boolean) {
         setExpandedGroups(sessionID, (current) => ({ ...current, [groupID]: expanded }))
       },
+      interact() {
+        setFocused(true)
+      },
       select(sessionID: string) {
         if (!enabled()) return
         route.navigate({ type: "session", sessionID: root(sessionID) })
