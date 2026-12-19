@@ -478,7 +478,8 @@ impl ToolPayload {
                     && !wire_scan::splices_tool_calls_meta(name));
             name_ok && error_ok && content_ok
         } else {
-            self.0.metadata.as_plain_str() == Some("null")
+            finish.scanned_name.as_deref().is_none_or(|s| s == name)
+                && self.0.metadata.as_plain_str() == Some("null")
                 && self.0.tail.meta_output().is_none()
                 && error_ok
                 && content_ok
