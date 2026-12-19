@@ -14,7 +14,7 @@ use opencode_plugin_runtime::dormant::{
 };
 use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::Tier;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::time::Instant;
 use serde_json::Value;
 
@@ -22,13 +22,25 @@ use super::super::dormant_sweep;
 use super::super::poll_state::DormantReadiness;
 use super::host::{
     BoolAction, ContribsTarget, DormancyAction as A, HostClock, HostQuery as Q, HostText, HostU64,
-    PluginDormancyHost, PluginLife, ReadMode, ReadSideEffect, TimingQuery,
+    NextDefer, PluginDormancyHost, PluginLife, ReadMode, ReadSideEffect, TimingQuery,
 };
 
 /// Server events kept for one dormant plugin; the oldest go first past it.
 const KEPT_EVENTS: usize = 256;
 /// Defensive cap on interned `plugin.<id>.woke` perf-mark labels.
 const MAX_WAKE_MARKS: usize = 128;
+/// Replaceable, cancellable per-window wake key for deferred `Wait::Next` wakes (`"drm_next"`).
+const NEXT_DEFER_WAKE_KEY: WakeKey = WakeKey::new(0x6472_6d5f_6e65_7874);
+/// Post-input quiet grace before waking a queued `Wait::Next` plugin on a throttled window.
+const NEXT_QUIET_GRACE: Duration = Duration::from_millis(150);
+/// Quiet-settle retry interval (120 ms, matching `restore.rs`, `persist_poll.rs`, and
+/// `memory_reclaim/slice.rs`) so the follow-up wake clears tick-cadence's 80 ms
+/// `QUIET_FULL_INTERVAL_SECS` instead of landing in `PollMode::Quiet` where
+/// `interactive_frame` and `scroll_or_drag` stay unconditionally true.
+const NEXT_BUSY_RETRY: Duration = Duration::from_millis(120);
+/// Hard cap on `Wait::Next` deferral so sustained streaming or motion cannot starve a wake.
+const NEXT_DEFER_MAX_SECS: f64 = 1.0;
+const NEXT_DEFER_EPS_SECS: f64 = 1e-4;
 
 fn panel_rows(record: &Record) -> impl Iterator<Item = &Entry> {
     record.window.get("menu_items").into_iter().flatten().filter(|e| e.spec.get("menu").and_then(|v| v.as_str()) == Some("session.panel"))
@@ -494,9 +506,101 @@ fn step_wait(host: &mut dyn PluginDormancyHost, tx: &mut Tx, wait: Wait, why: Wh
     (true, true)
 }
 
+enum NextDeferEvent {
+    Clear,
+    Defer { now: f64, delay: f64 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NextDeferEffect {
+    Run { cancel_wake: bool },
+    Skip,
+    WakeAt(f64),
+}
+
+fn step_next_defer(state: &mut NextDefer, event: NextDeferEvent) -> NextDeferEffect {
+    match (*state, event) {
+        (NextDefer::Idle, NextDeferEvent::Clear) => NextDeferEffect::Run { cancel_wake: false },
+        (NextDefer::Deferred { .. }, NextDeferEvent::Clear) => {
+            *state = NextDefer::Idle;
+            NextDeferEffect::Run { cancel_wake: true }
+        }
+        (cur, NextDeferEvent::Defer { now, delay }) if !now.is_finite() || !delay.is_finite() => {
+            *state = NextDefer::Idle;
+            NextDeferEffect::Run { cancel_wake: !matches!(cur, NextDefer::Idle) }
+        }
+        (cur, NextDeferEvent::Defer { now, delay }) => {
+            let (origin, prev_wake) = match cur {
+                NextDefer::Idle => (now, None),
+                NextDefer::Deferred { first_deferred, wake_armed } => (first_deferred.min(now), Some(wake_armed)),
+            };
+            let delay = delay.max(0.0);
+            let hard_cap = origin + NEXT_DEFER_MAX_SECS;
+            if !hard_cap.is_finite() || now + NEXT_DEFER_EPS_SECS >= hard_cap || delay <= NEXT_DEFER_EPS_SECS {
+                *state = NextDefer::Idle;
+                return NextDeferEffect::Run { cancel_wake: prev_wake.is_some() };
+            }
+            let next_due = (now + delay).min(hard_cap);
+            if let Some(wake_armed) = prev_wake
+                && wake_armed > now + NEXT_DEFER_EPS_SECS
+                && wake_armed <= next_due + NEXT_DEFER_EPS_SECS
+            {
+                *state = NextDefer::Deferred { first_deferred: origin, wake_armed };
+                NextDeferEffect::Skip
+            } else {
+                *state = NextDefer::Deferred { first_deferred: origin, wake_armed: next_due };
+                NextDeferEffect::WakeAt(next_due)
+            }
+        }
+    }
+}
+
+fn clear_next_defer(host: &dyn PluginDormancyHost, tx: &mut Tx) {
+    let Some(cell) = host.next_defer_cell() else { return };
+    let mut state = cell.get();
+    if matches!(state, NextDefer::Idle) { return; }
+    let effect = step_next_defer(&mut state, NextDeferEvent::Clear);
+    cell.set(state);
+    if matches!(effect, NextDeferEffect::Run { cancel_wake: true }) { tx.cancel_wake(NEXT_DEFER_WAKE_KEY); }
+}
+
+fn defer_next(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
+    if !host.query(Q::CanThrottle) {
+        clear_next_defer(host, tx);
+        return false;
+    }
+    let quiet = host.timing(TimingQuery::IdleQuietFor).unwrap_or(NEXT_QUIET_GRACE);
+    let quiet_rem = NEXT_QUIET_GRACE.saturating_sub(quiet);
+    let busy = host.query(Q::FrameBusy);
+    if !busy && quiet_rem.is_zero() {
+        clear_next_defer(host, tx);
+        return false;
+    }
+    let delay = quiet_rem.max(NEXT_BUSY_RETRY);
+    let effect = {
+        let cell = host.next_defer_cell_or_init();
+        let mut state = cell.get();
+        let effect = step_next_defer(&mut state, NextDeferEvent::Defer { now: tx.clock(), delay: delay.as_secs_f64() });
+        cell.set(state);
+        effect
+    };
+    match effect {
+        NextDeferEffect::Run { cancel_wake } => {
+            if cancel_wake { tx.cancel_wake(NEXT_DEFER_WAKE_KEY); }
+            false
+        }
+        NextDeferEffect::Skip => true,
+        NextDeferEffect::WakeAt(due) => {
+            tx.wake_at_key(NEXT_DEFER_WAKE_KEY, due);
+            true
+        }
+    }
+}
+
 /// Precompiles sleeping plugins off-thread and starts at most one ready plugin per turn.
 pub fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
     if host.query(Q::EngineFailed) {
+        clear_next_defer(host, tx);
         let _ = sync_idle_wake(host, DormantReadiness::Idle, tx);
         return false;
     }
@@ -515,10 +619,12 @@ pub fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
     }
     let needs_settings = dormant_sweep::has_shown_dormant_settings(host);
     if host.asleep(ReadMode::Untracked).is_empty() && !needs_settings {
+        clear_next_defer(host, tx);
         let _ = sync_idle_wake(host, DormantReadiness::Idle, tx);
         return false;
     }
     if let Some(left) = host.timing(TimingQuery::LaunchTraceHeld) {
+        clear_next_defer(host, tx);
         let held_work = needs_settings
             || host.query(Q::HasShownDormantPane)
             || host.asleep(ReadMode::Untracked).iter().any(|(id, a)| a.wait > Wait::FirstUse && !debug_held(id));
@@ -527,10 +633,12 @@ pub fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
     }
     let now = rune::time::now();
     if needs_settings && dormant_sweep::wake_settings(host) {
+        clear_next_defer(host, tx);
         arm_next_wake(host, tx, now, Duration::ZERO);
         return true;
     }
     if host.run_bool(BoolAction::WakeShownPanePlugins) {
+        clear_next_defer(host, tx);
         arm_next_wake(host, tx, now, Duration::ZERO);
         return true;
     }
@@ -540,8 +648,14 @@ pub fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
         arm_next_wake(host, tx, now, idle_after);
         return false;
     }
-    let (any_next, woke_next) = step_wait(host, tx, Wait::Next, Why::Near, now);
-    if any_next { return woke_next; }
+    if host.asleep(ReadMode::Untracked).iter().any(|(id, a)| a.wait == Wait::Next && !debug_held(id)) {
+        if defer_next(host, tx) {
+            let _ = sync_idle_wake(host, DormantReadiness::Idle, tx);
+            return false;
+        }
+        return step_wait(host, tx, Wait::Next, Why::Near, now).1;
+    }
+    clear_next_defer(host, tx);
     let any_idle = host.asleep(ReadMode::Untracked).iter().any(|(id, a)| a.wait == Wait::Idle && !debug_held(id));
     if !any_idle {
         let _ = sync_idle_wake(host, DormantReadiness::Idle, tx);
