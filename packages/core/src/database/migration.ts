@@ -1,8 +1,10 @@
 export * as DatabaseMigration from "./migration.js"
 
-import { sql } from "drizzle-orm"
-import { Effect } from "effect"
+import { type SQL, sql } from "drizzle-orm"
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
+import { Cause, Effect } from "effect"
 import type { SqlClient } from "effect/sql"
+import { isSqlError } from "effect/sql/SqlError"
 import { EffectDrizzleSqlite } from "./drizzle.js"
 import { migrations } from "./migration.gen.js"
 import legacyCredentials from "./migration/20260805200742_import_legacy_credentials.js"
@@ -124,8 +126,12 @@ export function applyOnly(db: Database, input: Migration[]) {
       }
     }
 
-    for (const migration of input) {
-      if (completed.has(migration.id)) continue
+    const pending = input.filter((migration) => !completed.has(migration.id))
+    if (pending.length === 0) return
+
+    let hasSearchLinks = (yield* searchLinks(db)).length > 0
+
+    for (const migration of pending) {
       const started = Date.now()
       yield* Effect.logInfo("database migration started", { migration: migration.id })
       const nativeTransactions = db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
@@ -138,10 +144,11 @@ export function applyOnly(db: Database, input: Migration[]) {
           if (migration.foreignKeys === false && nativeTransactions) {
             yield* tx.run(sql`PRAGMA defer_foreign_keys = ON`)
           }
-          yield* execute(migration, tx)
+          const detached = yield* executeWithSearchGuard(migration, tx, hasSearchLinks)
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           )
+          return detached
         }),
       )
       const run =
@@ -149,11 +156,11 @@ export function applyOnly(db: Database, input: Migration[]) {
           ? apply
           : Effect.gen(function* () {
               yield* db.run(sql`PRAGMA foreign_keys = OFF`)
-              yield* apply.pipe(
+              return yield* apply.pipe(
                 Effect.ensuring(Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`)).pipe(Effect.orDie)),
               )
             })
-      yield* run.pipe(
+      const detached = yield* run.pipe(
         Effect.tapError((error) =>
           Effect.logError("database migration failed", {
             migration: migration.id,
@@ -162,10 +169,102 @@ export function applyOnly(db: Database, input: Migration[]) {
           }),
         ),
       )
+      if (detached) {
+        hasSearchLinks = false
+        yield* Effect.logInfo("detached session search index for migration", { migration: migration.id })
+      }
       yield* Effect.logInfo("database migration completed", {
         migration: migration.id,
         durationMs: Date.now() - started,
       })
     }
+  })
+}
+
+type SearchLink = {
+  readonly type: "view" | "trigger"
+  readonly name: string
+  readonly sql: string | null
+}
+
+const searchIdent = (pattern: string) =>
+  `(?:\`(?:${pattern})\`|"(?:${pattern})"|\\[(?:${pattern})\\]|\\b(?:${pattern})\\b)`
+const searchSource = `(?:${searchIdent("[a-zA-Z_]\\w*")}\\s*\\.\\s*)?${searchIdent("session_v2|session_message|session_part")}`
+const searchTableRebuild = new RegExp(
+  `\\b(?:drop\\s+table\\s+(?:if\\s+exists\\s+)?${searchSource}|alter\\s+table\\s+${searchSource}\\s+rename\\s+to\\b)`,
+  "i",
+)
+
+const searchLinks = (db: Database | Transaction) =>
+  db.all<SearchLink>(
+    sql`SELECT type, name, sql FROM sqlite_master WHERE name GLOB 'session_search*' AND type IN ('view', 'trigger') ORDER BY type, name`,
+  )
+
+const sameSearchLinks = (a: ReadonlyArray<SearchLink>, b: ReadonlyArray<SearchLink>) =>
+  a.length === b.length &&
+  a.every((row, index) => row.type === b[index].type && row.name === b[index].name && row.sql === b[index].sql)
+
+const unlinkSearch = (tx: Transaction) =>
+  Effect.gen(function* () {
+    const links = yield* searchLinks(tx)
+    for (const link of links) {
+      yield* tx.run(
+        link.type === "trigger"
+          ? sql`DROP TRIGGER IF EXISTS ${sql.identifier(link.name)}`
+          : sql`DROP VIEW IF EXISTS ${sql.identifier(link.name)}`,
+      )
+    }
+  })
+
+const isSearchLinkError = (error: EffectDrizzleQueryError) => {
+  const inner = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause
+  if (!isSqlError(inner)) return false
+  const message = inner.reason.cause instanceof Error ? inner.reason.cause.message : String(inner.reason.cause)
+  return /\berror in (?:view|trigger) session_search/i.test(message)
+}
+
+// `session_search_source` and `session_search*` triggers are created at runtime outside migrations and reference
+// `session_v2`, `session_message`, and `session_part`. Under `legacy_alter_table = OFF` (Linux/Windows), rebuilding
+// a source table fails against those references; under `ON` (macOS), dropping a table silently orphans the remaining
+// triggers. Detach only the view and triggers inside the migration transaction when a migration rebuilds, renames, or
+// invalidates them, so unrelated and data-only migrations keep the index live without forcing a full rebuild, and
+// `SessionSearchIndex.ensure` resets and rebuilds cleanly on next startup (without touching the FTS5 virtual table on
+// SQLite builds that lack FTS5).
+function executeWithSearchGuard(migration: Migration, tx: Transaction, hasSearchLinks: boolean) {
+  if (!hasSearchLinks) return execute(migration, tx).pipe(Effect.as(false))
+  return Effect.gen(function* () {
+    const before = yield* searchLinks(tx)
+    if (before.length === 0) {
+      yield* execute(migration, tx)
+      return false
+    }
+    let detached = false
+    const detach = () =>
+      detached
+        ? Effect.void
+        : unlinkSearch(tx).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                detached = true
+              }),
+            ),
+          )
+    const runRaw = tx.session.run.bind(tx.session)
+    const session = Object.create(tx.session) as typeof tx.session
+    session.run = (query: SQL) =>
+      Effect.gen(function* () {
+        if (!detached && searchTableRebuild.test(tx.dialect.sqlToQuery(query).sql)) yield* detach()
+        return yield* runRaw(query).pipe(
+          Effect.catch((error) => {
+            if (detached || !isSearchLinkError(error)) return Effect.fail(error)
+            return detach().pipe(Effect.andThen(runRaw(query)))
+          }),
+        )
+      })
+    yield* execute(migration, new EffectDrizzleSqlite.EffectSQLiteTransaction(tx.dialect, session))
+    if (detached) return true
+    if (sameSearchLinks(before, yield* searchLinks(tx))) return false
+    yield* unlinkSearch(tx)
+    return true
   })
 }
