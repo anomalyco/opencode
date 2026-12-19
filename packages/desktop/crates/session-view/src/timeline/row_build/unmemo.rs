@@ -9,7 +9,7 @@ use rune::El;
 
 use super::super::super::group_hash::{self, extra_after_for, steps_from_locs};
 use super::super::super::{GroupLocs, Projection, RowSpec, TurnRow, TurnRowKind};
-use super::super::stream_key;
+use super::super::stream_key::{self, ReasoningPace};
 use super::TurnSpan;
 use super::hash::{fold_span_inner, steps_through_last, with_calls_output_after};
 use crate::TimelineHost;
@@ -41,7 +41,7 @@ struct UnmemoHooks<'a> {
     build_subagent: &'a dyn Fn(&Step<'_>) -> El,
     build_question: &'a dyn Fn(&str, &ToolStatus, &ToolPayload) -> El,
     build_secret: &'a dyn Fn(&str, &ToolStatus, &ToolPayload) -> El,
-    reasoning_meta: &'a dyn Fn(usize, usize, &str, &str, bool, bool) -> ThoughtStreamMeta,
+    reasoning_meta: &'a dyn Fn(usize, usize, &str, &str, bool, ReasoningPace) -> ThoughtStreamMeta,
     build_thought: &'a dyn Fn(&[Step<'_>], &[ThoughtStreamMeta], bool, bool, bool, bool, bool) -> El,
     build_calls: &'a BuildCallsFn<'a>,
     session_revert: &'a dyn Fn() -> Option<&'a str>,
@@ -137,7 +137,7 @@ fn build_turn_unmemoized_inner(
                     }
                     _ => (false, false, false),
                 };
-                let paced_allowed = settled_open && !shutting;
+                let pace = ReasoningPace::from_disclosure(settled_open, shutting);
                 let mut streaming_meta: Option<ThoughtStreamMeta> = None;
                 let stream_meta: Vec<_> = if open || shutting {
                     steps
@@ -158,7 +158,7 @@ fn build_turn_unmemoized_inner(
                                     msg,
                                     cow.as_ref(),
                                     part_streaming,
-                                    paced_allowed,
+                                    pace,
                                 );
                                 if part_streaming {
                                     streaming_meta = Some(meta);
@@ -171,7 +171,7 @@ fn build_turn_unmemoized_inner(
                 } else {
                     Vec::new()
                 };
-                let row_streaming = live && paced_allowed && streaming_meta.is_some();
+                let row_streaming = live && settled_open && !shutting && streaming_meta.is_some();
                 let release_floor = streaming_meta.is_some_and(|m| m.release_floor);
                 let adaptive = streaming_meta.is_some_and(|m| m.trim.is_some_and(|t| t > 0.0)) && !release_floor;
                 return (hooks.build_thought)(
@@ -315,7 +315,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
                     crate::tools::secret::view(s, p, &t.session, id, status, payload).pt(pt),
                 )
             },
-            reasoning_meta: &|mi, pi, msg, body, part_streaming, paced_allowed| {
+            reasoning_meta: &|mi, pi, msg, body, part_streaming, pace| {
                 stream_key::reasoning_scan_and_meta(
                     s,
                     t,
@@ -326,7 +326,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
                     body,
                     part_streaming,
                     fade,
-                    paced_allowed,
+                    pace,
                 )
                 .1
             },

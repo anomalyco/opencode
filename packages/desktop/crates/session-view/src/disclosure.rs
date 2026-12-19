@@ -91,8 +91,10 @@ impl Disclosure {
 pub enum Event<'a> {
     /// The reader opened it.
     Open,
-    /// The reader opened a thought fold; stays `Opening` until `until` so it glides open on `fold(k)`.
+    /// The reader opened a thought fold; stays `Opening` until `SettleOpen` or fallback `until` so it glides open on `fold(k)`.
     OpenFold { until: f64 },
+    /// The opening thought fold settled on screen; promotes `Opening` to `Open` and clears its timer (no-op otherwise).
+    SettleOpen,
     /// A tall group opens at the pinned end on `session`: rise frozen trailing rows
     /// (`items[skip..end]`) until `until`, then settle to full [`Disclosure::Open`].
     OpenTail { session: &'a str, until: f64, skip: usize, end: usize },
@@ -388,6 +390,11 @@ pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool { ops::
 /// Opens or shuts `key` whatever its default.
 #[inline]
 pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { ops::set_open(s, key, open); }
+
+/// Promotes an opening thought fold (`Disclosure::Opening`) to [`Disclosure::Open`] once its
+/// row growth settles, clearing its fallback timer; no-op for other states.
+#[inline]
+pub fn settle_open<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str) { ops::settle_open(s, tx, key); }
 
 /// Spring disclosures only with Smooth Timeline and motion enabled.
 #[inline]

@@ -366,7 +366,7 @@ impl RowSpec {
                 group,
                 s.expanded(),
                 &inner::ThoughtRowHooks {
-                    reasoning_scan: &|mi, pi, msg, body, part_streaming, paced_allowed| {
+                    reasoning_scan: &|mi, pi, msg, body, part_streaming, pace| {
                         stream_key::reasoning_scan_and_meta(
                             s,
                             t,
@@ -377,7 +377,7 @@ impl RowSpec {
                             body,
                             part_streaming,
                             fade,
-                            paced_allowed,
+                            pace,
                         )
                     },
                     stream_room: &|| self.stream_room(proj),

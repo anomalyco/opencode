@@ -523,7 +523,22 @@ impl RowSpec {
             active,
             None,
         );
-        if active { row.adaptive_stream(room) } else { row }
+        if active {
+            return row.adaptive_stream(room);
+        }
+        if !s.software_decorative_reduced()
+            && s.expanded().has_timed()
+            && matches!(
+                self.get_disclosure(s.expanded()),
+                Some(Disclosure::Opening { .. })
+            )
+        {
+            let rkey = self.disclosure().into_owned();
+            return row.on_growth_settled_tx(move |s: &mut S, tx: &mut rune::Tx| {
+                crate::disclosure::settle_open::<S>(s, tx, &rkey);
+            });
+        }
+        row
     }
 
     pub(super) fn wrap_question<S: TimelineHost>(
