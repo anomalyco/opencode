@@ -7,7 +7,7 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use super::super::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, map, json_to_data};
+use opencode_plugin_runtime::js::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, json_to_data, map};
 
 const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
 const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
@@ -39,7 +39,7 @@ impl http_binding::Service for HttpHost {
         };
         let req = request.data;
         let done = done.into_raw();
-        crate::plugin_host::tasks::run_async(async move { send(&req, req_bytes, done).await });
+        opencode_plugin_runtime::tasks::run_async(async move { send(&req, req_bytes, done).await });
         Ok(())
     }
 }
