@@ -24,9 +24,11 @@ export const Plugin = define({
       }),
     )
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, reload)
+    const runSync = Effect.runSyncWith(yield* Effect.context())
     // Documents reverse so earlier-loaded policy wins: managed policy, then a Console config document, then user
-    // and project files.
-    const policies = () => ManagedPolicy.statements(loaded.entries)
+    // and project files. Read the current config rather than `loaded`: another config observer (such as MCP) can
+    // rebuild its domain on the same update before this one refreshes, and must already see the new policy.
+    const policies = () => ManagedPolicy.statements(runSync(config.entries()))
     // `integration.use` names the account behind each integration's active connection. Reading stored metadata
     // never refreshes a credential.
     const current = { accounts: ManagedPolicy.accounts(yield* credentials.all()) }
@@ -51,7 +53,6 @@ export const Plugin = define({
         "integration.use",
         ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
       ) === "deny"
-    const runSync = Effect.runSyncWith(yield* Effect.context())
     yield* ctx.provider.transform((providers) => {
       const statements = policies()
       // A provider a well-known origin defines belongs to that origin; others to their own integration.
