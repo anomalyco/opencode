@@ -59,13 +59,15 @@ type Subscription = {
 type Turn = {
   readonly ctx: ACPTranslate.TurnContext
   readonly state: Ref.Ref<ACPTranslate.TurnState>
+  readonly automations: Set<string>
   readonly subscription: Subscription
   readonly cancelled: Deferred.Deferred<void>
 }
 
 type Background = {
   readonly state: Ref.Ref<ACPTranslate.TurnState>
-  readonly fiber?: Fiber.Fiber<unknown, unknown>
+  readonly automations: Set<string>
+  readonly fiber: Fiber.Fiber<unknown, unknown>
 }
 
 export const make = Effect.fnUntraced(function* (input: {
@@ -88,7 +90,7 @@ export const make = Effect.fnUntraced(function* (input: {
     const previous = backgrounds.get(attached)
     if (previous) {
       backgrounds.delete(attached)
-      if (previous.fiber) yield* Fiber.interrupt(previous.fiber)
+      yield* Fiber.interrupt(previous.fiber)
       const inherited = yield* Ref.get(previous.state)
       yield* Ref.set(state, {
         ...ACPTranslate.initial,
@@ -115,7 +117,13 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.forever,
       Effect.forkIn(subscriptionScope),
     )
-    return { ctx, state, subscription, cancelled: yield* Deferred.make<void>() } satisfies Turn
+    return {
+      ctx,
+      state,
+      subscription,
+      automations: previous?.automations ?? new Set<string>(),
+      cancelled: yield* Deferred.make<void>(),
+    } satisfies Turn
   })
 
   const take = (subscription: Subscription) =>
@@ -219,8 +227,30 @@ export const make = Effect.fnUntraced(function* (input: {
     }
   }
 
-  const advance = Effect.fnUntraced(function* (turn: Turn) {
-    const event = yield* take(turn.subscription)
+  // An automation can enqueue before end_turn and deliver afterwards. Track both sides
+  // of the handoff, but only wake an idle observer for the exact delivered inbox item.
+  const nextEvent = Effect.fnUntraced(function* (turn: Turn, idle: boolean) {
+    while (true) {
+      const event = yield* take(turn.subscription)
+      if (event.type === "session.inbox.enqueued" && event.data.sessionID === turn.ctx.sessionID) {
+        const item = event.data.item
+        const source = item.type === "user" && item.payload.metadata?.automation
+        if (source && typeof source === "object" && "id" in source && typeof source.id === "string")
+          turn.automations.add(event.data.inboxID)
+      }
+      if (
+        (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") &&
+        event.data.sessionID === turn.ctx.sessionID
+      ) {
+        const matched = turn.automations.delete(event.data.inboxID)
+        if (matched && event.type === "session.inbox.delivered") return event
+      }
+      if (!idle) return event
+    }
+  })
+
+  const advance = Effect.fnUntraced(function* (turn: Turn, idle: boolean) {
+    const event = yield* nextEvent(turn, idle)
     const folded = yield* Ref.modify(turn.state, (current) => {
       const next = ACPTranslate.fold(current, event, turn.ctx)
       return [next, next.state]
@@ -229,9 +259,10 @@ export const make = Effect.fnUntraced(function* (input: {
     return folded
   })
 
-  const consume = Effect.fnUntraced(function* (turn: Turn) {
+  const consume = Effect.fnUntraced(function* (turn: Turn, idle = false) {
     while (true) {
-      const folded = yield* advance(turn)
+      const folded = yield* advance(turn, idle)
+      idle = false
       if (folded.terminal) {
         yield* asksSettled(turn.subscription)
         return folded.terminal
@@ -241,8 +272,10 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const followBackground = Effect.fnUntraced(function* (turn: Turn) {
     while (true) {
-      const folded = yield* advance(turn)
-      if (folded.terminal && !ACPTranslate.pending(folded.state)) return yield* asksSettled(turn.subscription)
+      const state = yield* Ref.get(turn.state)
+      const idle = !ACPTranslate.pending(state)
+      if (idle) yield* Ref.set(turn.state, { ...ACPTranslate.initial, children: state.children })
+      yield* consume(turn, idle)
     }
   })
 
@@ -335,16 +368,12 @@ export const make = Effect.fnUntraced(function* (input: {
     const close = Scope.close(turn.subscription.scope, Exit.void)
     if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) return yield* close
     const state = yield* Ref.get(turn.state)
-    if (!ACPTranslate.pending(state)) {
-      if (state.children.size > 0) backgrounds.set(attached, { state: turn.state })
-      return yield* close
-    }
     const responded = yield* ACPConnection.Responded
     const nextState = yield* Ref.make({ ...state, started: false })
     const cancelled = yield* Deferred.make<void>()
-    // Children and background shells outlive a cancelled turn, so their asks and the turns they wake reach the client.
+    // Keep the shared feed through end_turn. A watch can wake the session without a pending shell or child.
     const background = Effect.withFiber((fiber) => {
-      backgrounds.set(attached, { state: nextState, fiber })
+      backgrounds.set(attached, { state: nextState, automations: turn.automations, fiber })
       return Effect.exit(responded).pipe(
         Effect.andThen(
           followBackground({ ...turn, ctx: { ...turn.ctx, start: undefined }, state: nextState, cancelled }),

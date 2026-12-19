@@ -195,6 +195,48 @@ describe("acp turn events over the wire", () => {
     ])
   })
 
+  test("streams delivered automation prompts after end_turn without following unrelated turns", async () => {
+    const wake = (sessionID: string, inboxID: string) =>
+      durableEvent("session.inbox.enqueued", {
+        sessionID,
+        inboxID,
+        item: {
+          type: "user",
+          delivery: "steer",
+          payload: { text: "task.finished", metadata: { automation: { id: "auto_watch", run: 1 } } },
+        },
+      })
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        turn(sessionID, id, ...(text === "again" ? [wake(sessionID, "msg_queued")] : [])),
+    })
+    const sessionID = acp.sessionId
+    expect((await acp.prompt(sessionID, "watch")).stopReason).toBe("end_turn")
+    acp.server.send(
+      wake("ses_other", "msg_other"),
+      ...turn(sessionID, "msg_other", textDelta(sessionID, "msg_ignore", "wrong session")),
+      wake(sessionID, "msg_cancelled"),
+      durableEvent("session.inbox.cancelled", { sessionID, inboxID: "msg_cancelled" }),
+      ...turn(sessionID, "msg_cancelled", textDelta(sessionID, "msg_ignore", "cancelled")),
+      wake(sessionID, "msg_event"),
+      ...turn(sessionID, "msg_chat", textDelta(sessionID, "msg_ignore", "unrelated")),
+      ...turn(sessionID, "msg_event", textDelta(sessionID, "msg_result", "job done")),
+      ...turn(sessionID, "msg_next", textDelta(sessionID, "msg_ignore", "later")),
+      wake(sessionID, "msg_second"),
+      ...turn(sessionID, "msg_second", textDelta(sessionID, "msg_result2", "another job")),
+    )
+    await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("another job"))
+
+    expect((await acp.prompt(sessionID, "again")).stopReason).toBe("end_turn")
+    acp.server.send(...turn(sessionID, "msg_queued", textDelta(sessionID, "msg_result3", "queued job")))
+    await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("queued job"))
+    expect(turnUpdates(acp.updates).map(({ update }) => update)).toMatchObject([
+      { messageId: "msg_result", content: { text: "job done" } },
+      { messageId: "msg_result2", content: { text: "another job" } },
+      { messageId: "msg_result3", content: { text: "queued job" } },
+    ])
+  })
+
   test("streams resumed turns after background shells finish", async () => {
     await using acp = await startSession({
       onPrompt: ({ sessionID, id, text }) =>
@@ -266,7 +308,9 @@ describe("acp turn events over the wire", () => {
 
     acp.server.active.add(acp.sessionId)
     expect(await steer()).toEqual({ outcome: "injected" })
-    expect(acp.server.prompts).toEqual([expect.objectContaining({ text: "redirect", delivery: "steer", resume: false })])
+    expect(acp.server.prompts).toEqual([
+      expect.objectContaining({ text: "redirect", delivery: "steer", resume: false }),
+    ])
   })
 })
 
