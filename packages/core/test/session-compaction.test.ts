@@ -940,6 +940,41 @@ it.effect("compaction keeps no tail when the newest message alone exceeds keep",
   }),
 )
 
+it.effect("a kept inline text attachment stays readable after compaction", () =>
+  Effect.gen(function* () {
+    const marker = "SENTINEL-ATTACHMENT-CONTENT"
+    const id = Session.ID.make("ses_compaction_attachment")
+    const session = yield* insertSession(id)
+    const messages = [
+      // Too large for the window, so the summary request drops the kept tail and shortens this exchange instead.
+      textUser(`Earlier question ${"x".repeat(900_000)}`),
+      SessionMessage.User.make({
+        id: SessionMessage.ID.create(),
+        type: "user",
+        text: "Latest question",
+        files: [
+          {
+            data: Buffer.from(marker).toString("base64"),
+            mime: "text/plain",
+            name: "pasted.txt",
+            source: { type: "inline" },
+          },
+        ],
+        time: { created: DateTime.makeUnsafe(0) },
+      }),
+    ]
+    yield* storeMessages(id, messages)
+
+    expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
+
+    const store = yield* SessionStore.Service
+    const [stored] = yield* store.context(id)
+    expect(stored).toMatchObject({ type: "compaction", metadata: { keepID: messages[1].id } })
+    // The kept tail is replayed as text, so that text must carry the attachment the model could read before.
+    expect(JSON.stringify(toLLMMessages([stored], resolved.ref))).toContain(marker)
+  }),
+)
+
 it.effect("compaction lowers the output limit when it sends a request it could not shrink", () =>
   Effect.gen(function* () {
     requests = []
