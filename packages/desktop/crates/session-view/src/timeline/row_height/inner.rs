@@ -252,6 +252,8 @@ pub(super) fn heights_version(
 ) -> u64 {
     let _paused = rune::tracked::Paused::new();
     let media = s.media_store();
+    let stable_len = specs.stable_rows.min(specs.len());
+    let has_stable = specs.stable_rows > 0;
     let mut h = DefaultHasher::new();
     (
         (s.transcript_source_id(), session, specs.heights_generation),
@@ -278,8 +280,9 @@ pub(super) fn heights_version(
         ),
         (
             s.expanded().session_stamp(session),
-            s.working_state().settling_activity(session).is_some(),
-            s.line_hold().session_stamp(session),
+            stable_len,
+            has_stable && s.working_state().settling_activity(session).is_some(),
+            if has_stable { s.line_hold().session_stamp(session) } else { 0 },
             s.code_wrap_session_stamp(session),
         ),
         s.transcript_media().then(|| s.reply_media_version(session)),
