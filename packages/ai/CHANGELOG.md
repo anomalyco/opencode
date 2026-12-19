@@ -75,6 +75,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Venice, Cohere, and Mistral:** forwarded `promptCacheKey` and preserved `toolChoice.disableParallelToolUse` in Venice Chat, failed Cohere Chat streams with `AIError` (`Provider`) on `ERROR` and `TIMEOUT` finish reasons, and serialized `undefined` tool-call inputs as `{}` in Mistral Chat and Cohere Chat.
 - **Amazon Bedrock and Cloudflare AI Gateway:** treated `apiKey: null` like an omitted key in `amazonBedrock()`, and kept Workers AI compatibility settings when creating `workers-ai/*` models via `@opencode/ai/providers/cloudflare-ai-gateway`.
 - **`apiKey: false` on Azure and Google Vertex:** Azure keeps the caller's `authorization` header instead of removing it, and Google Vertex no longer throws, uses no Express Mode key or Application Default Credentials, and serves Chat, Responses, Messages and Mistral, so a bearer token in `headers` authenticates every API.
+- **OpenAI-compatible Chat:** sent `tool_choice: "auto"` when tools are active and no tool choice is set on `openaiCompatible()` and `opencode()` Chat Completions routes, since some hosts (such as vLLM gateways) only parse tool calls when it is set.
 
 ### Security
 
