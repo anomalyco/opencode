@@ -130,7 +130,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-new-session-directory", |s| {
         on(s, Page::General);
         s.settings.start_in = crate::settings::StartIn::Directory;
-        crate::start_location::answered(s, "/home/me".into());
+        crate::start_location::answered(s, 0, "/home/me".into());
     }),
     ("settings-appearance", |s| on(s, Page::Appearance)),
     // Appearance with Renderer changed to CPU (shows the inline "Restart to apply" button).

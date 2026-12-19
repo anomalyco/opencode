@@ -4,7 +4,7 @@
 //! (`GET /api/location` with no directory, `packages/server/src/location.ts`), read when its
 //! stream opens and again after it comes back.
 
-use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opencode_kit::client::Request;
@@ -17,27 +17,118 @@ use crate::{App, Source};
 
 const PENDING_NEW_SESSION_TTL: Duration = Duration::from_secs(10);
 
-struct PendingNewSession {
-    server: ServerKey,
-    home_server: ServerKey,
-    route_ver: u64,
-    home_open_ver: u64,
-    source_ver: u64,
-    settings_open: bool,
-    settings_ver: u64,
-    requested_at: Instant,
+static NEXT_DEFAULT_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+enum NewSessionRetry {
+    #[default]
+    Idle,
+    AwaitingDirectory {
+        server: ServerKey,
+        seq: u64,
+        requested_at: Instant,
+    },
+}
+
+enum RetryEvent<'a> {
+    Begin { server: ServerKey, seq: u64, now: Instant },
+    Answered { server: &'a ServerKey, seq: u64, dir: &'a str },
+    Cancel { server: &'a ServerKey },
+    CancelAll,
+    Poll { now: Instant, server: &'a ServerKey, still_valid: bool, has_directory: bool },
+}
+
+enum RetryEffect {
+    None,
+    OpenNewSession,
+}
+
+fn retry_touches(state: &NewSessionRetry, event: &RetryEvent<'_>) -> bool {
+    match (state, event) {
+        (_, RetryEvent::Begin { .. }) | (NewSessionRetry::AwaitingDirectory { .. }, RetryEvent::CancelAll) => true,
+        (NewSessionRetry::Idle, _) => false,
+        (NewSessionRetry::AwaitingDirectory { server, .. }, RetryEvent::Cancel { server: target }) => {
+            server == *target
+        }
+        (
+            NewSessionRetry::AwaitingDirectory { server, seq, .. },
+            RetryEvent::Answered { server: reply_server, seq: reply_seq, dir },
+        ) => server == *reply_server && *seq == *reply_seq && dir.is_empty(),
+        (
+            NewSessionRetry::AwaitingDirectory { server, requested_at, .. },
+            RetryEvent::Poll { now, server: current, still_valid, has_directory },
+        ) => {
+            !*still_valid
+                || server != *current
+                || *has_directory
+                || now.saturating_duration_since(*requested_at) >= PENDING_NEW_SESSION_TTL
+        }
+    }
+}
+
+fn step(state: &mut NewSessionRetry, event: RetryEvent<'_>) -> RetryEffect {
+    match (std::mem::take(state), event) {
+        (_, RetryEvent::Begin { server, seq, now }) => {
+            *state = NewSessionRetry::AwaitingDirectory { server, seq, requested_at: now };
+            RetryEffect::None
+        }
+        (_, RetryEvent::CancelAll) | (NewSessionRetry::Idle, _) => RetryEffect::None,
+        (NewSessionRetry::AwaitingDirectory { server, seq, requested_at }, RetryEvent::Cancel { server: target }) => {
+            if server != *target {
+                *state = NewSessionRetry::AwaitingDirectory { server, seq, requested_at };
+            }
+            RetryEffect::None
+        }
+        (
+            NewSessionRetry::AwaitingDirectory { server, seq, requested_at },
+            RetryEvent::Answered { server: reply_server, seq: reply_seq, dir },
+        ) => {
+            // Only the awaited request cancels on an empty reply; stale failures from earlier
+            // requests (e.g. queued before resync) are ignored, while any non-empty reply for this
+            // server stays armed for the next poll.
+            if server != *reply_server || seq != reply_seq || !dir.is_empty() {
+                *state = NewSessionRetry::AwaitingDirectory { server, seq, requested_at };
+            }
+            RetryEffect::None
+        }
+        (
+            NewSessionRetry::AwaitingDirectory { server, seq, requested_at },
+            RetryEvent::Poll { now, server: current, still_valid, has_directory },
+        ) => {
+            if !still_valid
+                || server != *current
+                || now.saturating_duration_since(requested_at) >= PENDING_NEW_SESSION_TTL
+            {
+                RetryEffect::None
+            } else if has_directory {
+                RetryEffect::OpenNewSession
+            } else {
+                *state = NewSessionRetry::AwaitingDirectory { server, seq, requested_at };
+                RetryEffect::None
+            }
+        }
+    }
+}
+
+fn step_retry(s: &mut App, event: RetryEvent<'_>) -> RetryEffect {
+    let Some(d) = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES) else {
+        return RetryEffect::None;
+    };
+    if !retry_touches(&d.new_session_retry, &event) {
+        return RetryEffect::None;
+    }
+    step(&mut s.kernel.slots.get_mut(&SERVER_DIRECTORIES).new_session_retry, event)
 }
 
 /// Each server's default directory, once it has said, plus which servers have already triggered
-/// the one-shot empty-model catalog refresh on initial `DefaultDirectory` and how many
-/// `DefaultDirectory` requests are currently in flight. Keyed by the app's own [`ServerKey`]s
-/// (trusted internal keys), so all maps use `Fx` hashing.
+/// the one-shot empty-model catalog refresh on initial `DefaultDirectory` and any deferred
+/// Home/Settings "New session" retry waiting on `DefaultDirectory`. Keyed by the app's own
+/// [`ServerKey`]s (trusted internal keys), so all maps use `Fx` hashing.
 #[derive(Default)]
 pub struct ServerDirectories {
     dirs: FxHashMap<ServerKey, String>,
     refreshed_empty: FxHashSet<ServerKey>,
-    in_flight: RefCell<FxHashMap<ServerKey, u32>>,
-    pending_new_session: Option<PendingNewSession>,
+    new_session_retry: NewSessionRetry,
 }
 
 impl ServerDirectories {
@@ -45,34 +136,21 @@ impl ServerDirectories {
         let same = crate::servers::runtime::same_peer_key;
         self.dirs.keys().any(|k| same(k, server))
             || self.refreshed_empty.iter().any(|k| same(k, server))
-            || self.in_flight.borrow().keys().any(|k| same(k, server))
-            || self
-                .pending_new_session
-                .as_ref()
-                .is_some_and(|p| same(&p.server, server) || same(&p.home_server, server))
+            || matches!(&self.new_session_retry, NewSessionRetry::AwaitingDirectory { server: pending, .. } if same(pending, server))
     }
 
     pub(crate) fn forget_server(&mut self, server: &ServerKey) {
         let same = crate::servers::runtime::same_peer_key;
         self.dirs.retain(|k, _| !same(k, server));
         self.refreshed_empty.retain(|k| !same(k, server));
-        let in_flight = self.in_flight.get_mut();
-        in_flight.retain(|k, _| !same(k, server));
-        if self
-            .pending_new_session
-            .as_ref()
-            .is_some_and(|p| same(&p.server, server) || same(&p.home_server, server))
-        {
-            self.pending_new_session = None;
+        if matches!(&self.new_session_retry, NewSessionRetry::AwaitingDirectory { server: pending, .. } if same(pending, server)) {
+            step(&mut self.new_session_retry, RetryEvent::CancelAll);
         }
         if self.dirs.is_empty() && self.dirs.capacity() > 0 {
             self.dirs.shrink_to_fit();
         }
         if self.refreshed_empty.is_empty() && self.refreshed_empty.capacity() > 0 {
             self.refreshed_empty.shrink_to_fit();
-        }
-        if in_flight.is_empty() && in_flight.capacity() > 0 {
-            in_flight.shrink_to_fit();
         }
     }
 }
@@ -113,87 +191,61 @@ pub(crate) fn should_ask_on_connect(s: &App) -> bool {
 pub(crate) fn ask_on_connect(s: &mut App) {
     cancel_pending_new_session_for_current(s);
     if should_ask_on_connect(s) {
-        let _ = try_ask(s);
+        let _seq = try_ask(s);
     }
 }
 
-fn try_ask(s: &App) -> bool {
-    let sent = matches!(&*s.source, Source::Live { requests: Some(r), .. } if r.send(Request::DefaultDirectory).is_ok());
-    if sent && let Some(d) = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES) {
-        let server = crate::servers::runtime::current();
-        let mut in_flight = d.in_flight.borrow_mut();
-        let count = in_flight.entry(server).or_insert(0);
-        *count = count.saturating_add(1);
-    }
-    sent
+fn try_ask(s: &App) -> Option<u64> {
+    let Source::Live { requests: Some(r), .. } = &*s.source else {
+        return None;
+    };
+    let seq = NEXT_DEFAULT_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    r.send(Request::DefaultDirectory(seq)).is_ok().then_some(seq)
 }
 
 /// Drops any queued `new_session` retry for the current server and asks the server the turn
 /// works against for its default directory.
 pub(crate) fn ask(s: &mut App) {
-    clear_pending_new_session_for(s, &crate::servers::runtime::current());
-    let _ = try_ask(s);
+    cancel_pending_new_session_for_current(s);
+    let _seq = try_ask(s);
 }
 
 /// Drops any queued Home/Settings "New session" retry waiting on `DefaultDirectory`.
 pub(crate) fn cancel_pending_new_session(s: &mut App) {
-    if s.kernel.slots.try_untracked(&SERVER_DIRECTORIES).is_some_and(|d| d.pending_new_session.is_some()) {
-        s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
-    }
+    step_retry(s, RetryEvent::CancelAll);
 }
 
-fn clear_pending_new_session_for(s: &mut App, server: &ServerKey) {
-    if s.kernel
-        .slots
-        .try_untracked(&SERVER_DIRECTORIES)
-        .is_some_and(|d| d.pending_new_session.as_ref().is_some_and(|p| p.server == *server))
-    {
-        s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
-    }
-}
-
-/// Drops any queued Home/Settings "New session" retry and in-flight `DefaultDirectory` count
-/// targeting the current server.
+/// Drops any queued Home/Settings "New session" retry targeting the current server.
 pub(crate) fn cancel_pending_new_session_for_current(s: &mut App) {
     let server = crate::servers::runtime::current();
-    if let Some(d) = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES) {
-        d.in_flight.borrow_mut().remove(&server);
-    }
-    clear_pending_new_session_for(s, &server);
+    step_retry(s, RetryEvent::Cancel { server: &server });
 }
 
-/// Completes a queued `App::new_session` once its `DefaultDirectory` reply arrives, or clears it
-/// if the user navigated away, toggled Home/Settings, or switched servers first. Runs on the active
-/// window checkout from `App::resolve_landing` so parked `.per_server` replies never open a draft.
+/// Completes a queued `App::new_session` once a `DefaultDirectory` reply arrives, or clears it if
+/// the window left Home/Settings, switched servers, lost its request channel, or timed out. Runs
+/// on the active window checkout from `App::resolve_landing` so parked `.per_server` replies never
+/// open a draft.
 pub(crate) fn poll_pending_new_session(s: &mut App, tx: &mut rune::Tx) -> bool {
     let Some(d) = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES) else {
         return false;
     };
-    let Some(pending) = d.pending_new_session.as_ref() else {
+    let NewSessionRetry::AwaitingDirectory { server, .. } = &d.new_session_retry else {
         return false;
     };
+    let has_directory = d.dirs.get(server).is_some_and(|dir| !dir.is_empty());
     let current = crate::servers::runtime::current();
     let still_valid = !s.window.is_settings()
-        && pending.server == current
-        && pending.server == *s.checkout.active_untracked()
-        && pending.home_server == crate::projects::home::server(s)
-        && pending.route_ver == rune::Tracked::version(&s.route)
-        && pending.home_open_ver == rune::Tracked::version(&s.gestures.home_open)
-        && pending.source_ver == rune::Tracked::version(&s.source)
-        && pending.settings_open == s.settings_open()
-        && pending.settings_ver == s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN)
+        && (s.settings_open() || (*s.route == crate::Route::Home && crate::projects::home::server(s) == current))
+        && *s.checkout.active_untracked() == current
         && s.opening.is_none()
         && !crate::projects::home::is_verifying(s)
-        && matches!(&*s.source, Source::Live { requests: Some(_), .. })
-        && Instant::now().saturating_duration_since(pending.requested_at) < PENDING_NEW_SESSION_TTL;
-    if !still_valid {
-        s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
+        && matches!(&*s.source, Source::Live { requests: Some(_), .. });
+    let RetryEffect::OpenNewSession = step_retry(
+        s,
+        RetryEvent::Poll { now: Instant::now(), server: &current, still_valid, has_directory },
+    ) else {
         return false;
-    }
-    if d.dirs.get(&pending.server).is_none_or(String::is_empty) {
-        return false;
-    }
-    s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
+    };
     s.new_session(tx);
     if *s.route != crate::Route::Home && *s.gestures.home_open {
         *s.gestures.home_open = false;
@@ -201,31 +253,23 @@ pub(crate) fn poll_pending_new_session(s: &mut App, tx: &mut rune::Tx) -> bool {
     true
 }
 
-pub(crate) fn answered(s: &mut App, directory: String) {
+pub(crate) fn answered(s: &mut App, seq: u64, directory: String) {
     let server = crate::servers::runtime::current();
-    let remaining = s.kernel.slots.try_untracked(&SERVER_DIRECTORIES).map_or(0, |d| {
-        let mut in_flight = d.in_flight.borrow_mut();
-        match in_flight.get_mut(&server) {
-            Some(count) if *count > 1 => {
-                *count -= 1;
-                *count
-            }
-            Some(_) => {
-                in_flight.remove(&server);
-                0
-            }
-            None => 0,
-        }
-    });
     if directory.is_empty() {
-        if remaining == 0 {
-            clear_pending_new_session_for(s, &server);
+        let has_directory = s
+            .kernel
+            .slots
+            .try_untracked(&SERVER_DIRECTORIES)
+            .is_some_and(|d| d.dirs.get(&server).is_some_and(|dir| !dir.is_empty()));
+        if !has_directory {
+            step_retry(s, RetryEvent::Answered { server: &server, seq, dir: "" });
         }
         return;
     }
     let unchanged = s.kernel.slots.untracked(&SERVER_DIRECTORIES).dirs.get(&server) == Some(&directory);
     let is_first = !unchanged
         && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
+    step_retry(s, RetryEvent::Answered { server: &server, seq, dir: directory.as_str() });
     crate::connect::picker_reads::set_server_directory(s, &directory);
     // Web has no local home. Its first draft can open without a directory before the
     // server replies, even when that server already lists projects.
@@ -323,34 +367,25 @@ pub(crate) fn resolve(s: &App, here: Option<Here>) -> Option<String> {
 /// Like [`resolve`], also recording a single pending `App::new_session` retry when a live
 /// Home/Settings request (`defer_on_wait`) had to ask the server for `DefaultDirectory`.
 pub(crate) fn resolve_for_new_session(s: &mut App, here: Option<Here>, defer_on_wait: bool) -> Option<String> {
-    let (dir, asked) = resolve_inner(s, here);
-    if dir.is_some() || !defer_on_wait || !asked || s.window.is_settings() {
+    let (dir, asked_seq) = resolve_inner(s, here);
+    let Some(seq) = asked_seq.filter(|_| dir.is_none() && defer_on_wait && !s.window.is_settings()) else {
         cancel_pending_new_session(s);
         return dir;
-    }
-    let pending = PendingNewSession {
-        server: crate::servers::runtime::current(),
-        home_server: crate::projects::home::server(s),
-        route_ver: rune::Tracked::version(&s.route),
-        home_open_ver: rune::Tracked::version(&s.gestures.home_open),
-        source_ver: rune::Tracked::version(&s.source),
-        settings_open: s.settings_open(),
-        settings_ver: s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
-        requested_at: Instant::now(),
     };
-    if let Some(slot) = s.kernel.slots.try_get_mut(&SERVER_DIRECTORIES) {
-        slot.pending_new_session = Some(pending);
-    }
+    step_retry(
+        s,
+        RetryEvent::Begin { server: crate::servers::runtime::current(), seq, now: Instant::now() },
+    );
     None
 }
 
-fn resolve_inner(s: &App, here: Option<Here>) -> (Option<String>, bool) {
+fn resolve_inner(s: &App, here: Option<Here>) -> (Option<String>, Option<u64>) {
     match s.settings.start_in {
         StartIn::Directory => match server_directory(s) {
-            Some(dir) => (Some(dir.to_owned()), false),
+            Some(dir) => (Some(dir.to_owned()), None),
             None => {
-                let asked = try_ask(s);
-                (here.map(Here::into_string), asked)
+                let seq = try_ask(s);
+                (here.map(Here::into_string), seq)
             }
         },
         StartIn::Project => {
@@ -362,9 +397,9 @@ fn resolve_inner(s: &App, here: Option<Here>) -> (Option<String>, bool) {
                 Worktree::New | Worktree::LastUsed => here.map(Here::into_string),
             };
             match picked {
-                Some(dir) => (Some(dir), false),
+                Some(dir) => (Some(dir), None),
                 None => match server_directory(s) {
-                    Some(dir) => (Some(dir.to_owned()), false),
+                    Some(dir) => (Some(dir.to_owned()), None),
                     None => (None, try_ask(s)),
                 },
             }
@@ -391,6 +426,7 @@ impl App {
     /// A remote server owns its folders. Keep the original draft and its contents until
     /// that server replies, ignoring the reply if the user left or dismissed the picker.
     pub(crate) fn start_scratch(&mut self, action: Scratch, tx: &mut rune::Tx) {
+        cancel_pending_new_session(self);
         if matches!(action, Scratch::Pick) && opencode_kit::path::is_scratch(self.draft_dir()) {
             self.close_project_switcher(true);
             return;
