@@ -5,8 +5,10 @@
 //! So nothing pinned disappears, entering Manual (switching to it, or launching in it) takes in
 //! each visible pin it hasn't yet: at the top of the list in pin order, where the pinned area drew
 //! it, opened as a tab if it wasn't one. Only the edge does this, never every frame, and the pins
-//! Manual has taken in are remembered (`"navigation.manualPins"`): one closed or moved in Manual
-//! stays so when Manual is entered again, and only pins made since (in Recent or Tabs) come in.
+//! Manual has taken in are remembered per window, beside its tabs (`"navigation.manualPins"`):
+//! one closed or moved in Manual stays so when Manual is entered again, and only pins made since
+//! (in Recent or Tabs) come in. Every window's pinned area drew every pin, so each window takes
+//! them in on its own.
 
 use opencode_kernel::Slot;
 use rune::Tx;
@@ -15,7 +17,6 @@ use super::{PinRef, ref_visible, state};
 use crate::App;
 use crate::tabs::Tab;
 
-const GLOBAL: &str = "opencode.global.dat";
 const KEY: &str = "navigation.manualPins";
 
 /// Whether the window showed the Sidebar sorted by Manual when last polled.
@@ -59,7 +60,7 @@ pub(crate) fn poll(s: &mut App, _now: f64, _tx: &mut Tx) -> bool {
 /// that isn't one, then remembers every visible pin as taken in. Whether the tabs changed.
 fn take_in(s: &mut App) -> bool {
     let saved: Vec<String> = if s.persists() {
-        crate::storage::json(GLOBAL, KEY)
+        crate::storage::json(&opencode_storage::window_namespace(&s.window.id), KEY)
             .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect()))
             .unwrap_or_default()
     } else {
@@ -83,7 +84,7 @@ fn take_in(s: &mut App) -> bool {
         }
     }
     if taken != saved && s.persists() {
-        crate::storage::set_json(GLOBAL, KEY, &serde_json::json!(taken));
+        crate::windows::store::save(&s.window, KEY, &serde_json::json!(taken));
     }
     if head.is_empty() {
         return false;

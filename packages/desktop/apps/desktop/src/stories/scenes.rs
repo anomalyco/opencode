@@ -63,6 +63,7 @@ fn pin_mix(s: &mut App) {
     pins::update(s, |d| d.pin(r("ses_fx0009aaaaaaaaaaaaaaaaaa")));
     pins::update(s, |d| d.create_group(r("ses_fx0006aaaaaaaaaaaaaaaaaa"), "g1".into(), "Focus".into(), PinColor::Blue));
     pins::update(s, |d| d.move_to_group(r("ses_fx0011aaaaaaaaaaaaaaaaaa"), "g1"));
+    #[cfg(feature = "stories")]
     crate::tab_hints::force(s, true);
 }
 
