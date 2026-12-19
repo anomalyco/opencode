@@ -170,13 +170,47 @@ function info(file: string, options?: Options, bin?: string): Item {
   }
 }
 
-export function args(file: string, command: string) {
+/** Holds the command for shells that read it from the environment; see `commandEnv`. */
+const COMMAND_VARIABLE = "OPENCODE_SHELL_COMMAND"
+
+/** Where the shell runs: a remote Windows host can't be inspected, so its shell is judged by its path alone. */
+type Target = { readonly remote?: boolean }
+
+export function args(file: string, command: string, target?: Target) {
   const n = name(file)
+  // No `"` on the command line: with MSYS=noglob or CYGWIN=noglob the runtime mis-splits the `\"` Windows quoting
+  // gives it and the command is dropped. `builtin` keeps a BASH_ENV function named eval or unset from shadowing them.
+  if (readsCommandFromEnv(file, target))
+    return ["-c", `builtin eval $'builtin eval \\x22builtin unset -v ${COMMAND_VARIABLE}; $${COMMAND_VARIABLE}\\x22'`]
   if (n === "cmd") return ["/c", command]
   if (ps(file)) return ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
   // zsh aborts the whole line on an unmatched glob; pass it through literally as bash does.
   if (n === "zsh") return ["+o", "nomatch", "-c", command]
   return ["-c", command]
+}
+
+/** Environment the command needs alongside `args`: Git Bash on Windows reads the command from it. */
+export function commandEnv(file: string, command: string, target?: Target): Record<string, string> {
+  return readsCommandFromEnv(file, target) ? { [COMMAND_VARIABLE]: command } : {}
+}
+
+// MSYS2 and Cygwin bash (Git for Windows included) cut a quoted argument at 8,186 characters and split it at newlines,
+// so a long or multi-line `-c` command runs only partly and can still exit 0. Other Windows bash builds take argv as
+// given: WSL's launchers, and BusyBox-w32, which also rewrites `\` to `/` in imported variables.
+function readsCommandFromEnv(file: string, target?: Target) {
+  if (name(file) !== "bash") return false
+  // Resolved Windows shells are always full Windows paths.
+  const shell = FSUtil.windowsPath(file)
+  if (!/^[A-Za-z]:[\\/]|\\/.test(shell)) return false
+  if (process.platform === "win32" && !target?.remote) {
+    const dir = path.win32.dirname(shell)
+    return [
+      path.win32.join(dir, "msys-2.0.dll"),
+      path.win32.join(dir, "cygwin1.dll"),
+      path.win32.join(dir, "..", "usr", "bin", "msys-2.0.dll"),
+    ].some((dll) => stat(dll)?.isFile())
+  }
+  return !/[\\/](?:system32|sysnative|windowsapps)[\\/]/i.test(shell)
 }
 
 // Resolve afresh so removing a shell does not leave terminals using a stale cached path.
