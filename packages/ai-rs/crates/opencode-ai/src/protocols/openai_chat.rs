@@ -2096,6 +2096,8 @@ pub struct ParserState {
     finished_tool_events: Vec<StreamEvent>,
     next_tool_index: usize,
     latest_tool_index: Option<usize>,
+    /// Tool slot for each provider `index`; a new `id` at a used index gets its own slot.
+    tool_slots: BTreeMap<usize, usize>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
     stream_phase: StreamPhase,
@@ -2123,6 +2125,7 @@ impl ParserState {
             finished_tool_events: Vec::new(),
             next_tool_index: 0,
             latest_tool_index: None,
+            tool_slots: BTreeMap::new(),
             usage: None,
             finish: None,
             stream_phase: StreamPhase::Active,
@@ -2132,6 +2135,12 @@ impl ParserState {
     #[cfg(feature = "venice")]
     pub fn latest_tool_index(&self) -> Option<usize> {
         self.latest_tool_index
+    }
+
+    /// Tool slot that the provider's stream `index` currently refers to.
+    #[cfg(feature = "venice")]
+    pub fn tool_slot(&self, index: usize) -> usize {
+        self.tool_slots.get(&index).copied().unwrap_or(index)
     }
 
     pub fn tool_id_at(&self, index: usize) -> Option<&str> {
@@ -2430,16 +2439,24 @@ impl ParserState {
         } else {
             self.latest_tool_index.unwrap_or(position)
         };
-        let fallback_id = self.tool_id_at(fallback);
-        let index = tc.index.or(matched).unwrap_or_else(|| {
-            if let (Some(id), Some(existing)) = (tc_id, fallback_id)
-                && existing != id
-            {
-                self.next_tool_index
-            } else {
-                fallback
-            }
+        let slotted = tc
+            .index
+            .map(|i| self.tool_slots.get(&i).copied().unwrap_or(i));
+        let candidate = slotted.unwrap_or(fallback);
+        let occupied = self.tools.contains_key(&candidate);
+        let fresh = tc.index.is_some_and(|i| !self.tool_slots.contains_key(&i));
+        let conflicting = matches!(
+            (tc_id, self.tool_id_at(candidate)),
+            (Some(id), Some(existing)) if existing != id
+        );
+        let index = matched.unwrap_or(if conflicting || (fresh && occupied) {
+            self.next_tool_index
+        } else {
+            candidate
         });
+        if let Some(provider_index) = tc.index {
+            self.tool_slots.insert(provider_index, index);
+        }
 
         self.latest_tool_index = Some(index);
         self.next_tool_index = self.next_tool_index.max(index + 1);
@@ -2921,5 +2938,45 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn new_tool_call_id_at_a_reused_index_starts_a_new_call() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        for chunk in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_paris","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_london","function":{"name":"weather","arguments":"{\"city\":\""}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"London\"}"}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_rome","function":{"name":"weather","arguments":"{\"city\":\"Rome\"}"}}]},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            state.step_str_into(chunk, &mut out).unwrap();
+        }
+        out.extend(state.finalize().unwrap());
+        let calls: Vec<(String, Value)> = out
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id.clone(), call.input.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                (
+                    "call_paris".to_owned(),
+                    serde_json::json!({ "city": "Paris" })
+                ),
+                (
+                    "call_london".to_owned(),
+                    serde_json::json!({ "city": "London" })
+                ),
+                (
+                    "call_rome".to_owned(),
+                    serde_json::json!({ "city": "Rome" })
+                ),
+            ]
+        );
     }
 }
