@@ -123,7 +123,7 @@ pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &
     let server_base = crate::watch::normalize_server_base(&srv.base).to_owned();
     if server_base.is_empty() { return; }
     let deferred = route_driven && host.is_route_side_effects_armed();
-    let (has_other, clear_def, already_deferred, already_asked) = {
+    let (has_other, clear_def, already_deferred, already_asked, promote_explicit) = {
         let f = host.files_untracked();
         let cur_def = f.deferred_search.as_ref().map(|(s, _)| s == session_id);
         (
@@ -131,9 +131,10 @@ pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &
             if route_driven { cur_def.is_some() } else { cur_def == Some(true) },
             f.has_deferred_search(session_id, q),
             f.sessions.get(session_id).is_some_and(|ws| ws.search.asked() == Some(q)),
+            !route_driven && f.find_fetches.get(session_id).is_some_and(|e| e.route_driven),
         )
     };
-    if !has_other && ((already_asked && !clear_def) || (deferred && already_deferred && !already_asked)) { return; }
+    if !has_other && !promote_explicit && ((already_asked && !clear_def) || (deferred && already_deferred && !already_asked)) { return; }
     let pane = host.files_mut();
     if has_other {
         let mut removed = Vec::new();
@@ -146,6 +147,7 @@ pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &
         return;
     }
     if route_driven { pane.deferred_search = None; } else { pane.clear_deferred_search(session_id); }
+    if promote_explicit && let Some(e) = pane.find_fetches.get_mut(session_id) { e.route_driven = false; }
     let (sid, q) = (session_id.to_owned(), q.to_owned());
     let seq = {
         let ws = pane.sessions.entry(sid.clone()).or_default();
