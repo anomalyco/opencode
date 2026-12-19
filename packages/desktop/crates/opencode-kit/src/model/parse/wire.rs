@@ -25,6 +25,9 @@ use crate::model::{Message, SharedStr};
 mod envelope;
 mod fields;
 mod part;
+mod stream;
+
+pub use stream::parse_fixture_reader;
 
 use envelope::{EnvVisitor, OptEnvelope};
 
@@ -172,6 +175,10 @@ fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, 
         }
     }
     stubs.shrink_to_fit();
+    Ok((finalize_messages(items), stubs))
+}
+
+fn finalize_messages(mut items: Vec<(i64, Option<SharedStr>, Message)>) -> Vec<Message> {
     items.sort_by(|a, b| (a.0, a.1.as_deref()).cmp(&(b.0, b.1.as_deref())));
     let mut messages: Vec<Message> = items.into_iter().map(|(_, _, m)| m).collect();
     let last = messages.len().saturating_sub(1);
@@ -181,7 +188,7 @@ fn decode_data_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(Vec<Message>, 
         }
     }
     messages.shrink_to_fit();
-    Ok((messages, stubs))
+    messages
 }
 
 /// Streaming fixture loader: parses a fixture JSON object's `"messages"` map (`session_id -> [...]`)

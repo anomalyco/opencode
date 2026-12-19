@@ -283,10 +283,10 @@ impl App {
         let want_live = fixture_path.is_none() && !demo::requested() && (deferred || flag("--live") || (!headless()));
         if want_live && app.load_live(launch::initial_server(), false) { return app; }
         #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-        app.load_fixture(&match &fixture_path {
-            Some(p) => std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}")),
-            None => FIXTURE.to_owned(),
-        });
+        match &fixture_path {
+            Some(p) => app.load_fixture_parsed(opencode_kit::model::parse_fixture_reader(std::fs::File::open(p).unwrap_or_else(|e| panic!("{p}: {e}"))).unwrap_or_else(|e| panic!("fixture JSON: {e}"))),
+            None => app.load_fixture(FIXTURE),
+        }
         // The demo plays on Kit's own zoom; a fixture run never saves it.
         if demo::requested() && arg("--zoom").is_none() && !headless() && let Some(z) = tabs::load_zoom() {
             *app.zoom = clamp_zoom(z);
@@ -355,7 +355,10 @@ impl App {
 
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn load_fixture(&mut self, src: &str) {
-        let (v, transcripts) = opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}"));
+        self.load_fixture_parsed(opencode_kit::model::parse_fixture_json(src).unwrap_or_else(|e| panic!("fixture JSON: {e}")));
+    }
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+    fn load_fixture_parsed(&mut self, (v, transcripts): (serde_json::Value, Vec<(String, Vec<opencode_kit::model::Message>)>)) {
         self.composer_ext.pickers.load(&v);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).load(&v);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.load_fixture(crate::slash::commands(&v["commands"]));
