@@ -154,7 +154,11 @@ describe("search tools", () => {
             const grep = yield* executeTool(registry, call("grep", { pattern: "needle" }))
 
             expect(glob.metadata).toEqual({ count: FileSystem.DEFAULT_SEARCH_LIMIT, truncated: true })
-            expect(grep.metadata).toEqual({ matches: FileSystem.DEFAULT_SEARCH_LIMIT, truncated: true })
+            expect(grep.metadata).toEqual({
+              matches: FileSystem.DEFAULT_SEARCH_LIMIT,
+              truncated: true,
+              nextCursor: FileSystem.DEFAULT_SEARCH_LIMIT,
+            })
             expect(glob.content).toHaveLength(1)
             expect(grep.content).toHaveLength(1)
             const globText = glob.content?.[0]?.type === "text" ? glob.content[0].text : ""
@@ -165,7 +169,7 @@ describe("search tools", () => {
             )
             expect(grepText).toStartWith(`Found ${FileSystem.DEFAULT_SEARCH_LIMIT} matches\n`)
             expect(grepText).toEndWith(
-              `(Results are truncated: showing first ${FileSystem.DEFAULT_SEARCH_LIMIT} results. Consider using a more specific path or pattern.)`,
+              `(Results are truncated: showing first ${FileSystem.DEFAULT_SEARCH_LIMIT} results. Continue with cursor ${FileSystem.DEFAULT_SEARCH_LIMIT} using the same search settings.)`,
             )
           }),
         )
@@ -220,6 +224,68 @@ describe("search tools", () => {
                   expect.objectContaining({ entry: expect.objectContaining({ path: "other.txt" }) }),
                 ]),
               )
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.live("continues byte-bounded grep pages without losing or repeating matches", () =>
+    withTempDir((tmp) =>
+      Effect.promise(() =>
+        fs.writeFile(
+          path.join(tmp.path, "matches.txt"),
+          Array.from(
+            { length: 120 },
+            (_, index) => `needle-${String(index + 1).padStart(3, "0")} ${"x".repeat(1_950)}`,
+          ).join("\n"),
+        ),
+      ).pipe(
+        Effect.andThen(
+          withTools(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const lines: number[] = []
+              let cursor = 0
+              let pageCount = 0
+              while (true) {
+                const result = yield* executeTool(
+                  registry,
+                  call("grep", {
+                    path: "matches.txt",
+                    pattern: "needle",
+                    limit: 30,
+                    cursor,
+                  }),
+                )
+                expect(result.status).toBe("completed")
+                if (result.status !== "completed") return
+
+                const matches = result.output as Array<{ line: number }>
+                const text = result.content?.map((item) => (item.type === "text" ? item.text : "")).join("\n") ?? ""
+                expect(Buffer.byteLength(text)).toBeLessThanOrEqual(50 * 1024)
+                expect(result.metadata?.matches).toBe(matches.length)
+                if (pageCount === 0) {
+                  expect(matches.length).toBeLessThan(30)
+                  expect(text).toContain(`Continue with cursor ${matches.length}`)
+                }
+                lines.push(...matches.map((match) => match.line))
+
+                const nextCursor = result.metadata?.nextCursor
+                if (typeof nextCursor !== "number") {
+                  expect(result.metadata?.truncated).toBe(false)
+                  break
+                }
+                expect(result.metadata?.truncated).toBe(true)
+                expect(matches.length).toBeGreaterThan(0)
+                expect(nextCursor).toBe(cursor + matches.length)
+                cursor = nextCursor
+                pageCount++
+                expect(pageCount).toBeLessThan(10)
+              }
+
+              expect(pageCount).toBeGreaterThan(1)
+              expect(lines).toEqual(Array.from({ length: 120 }, (_, index) => index + 1))
             }),
           ),
         ),
