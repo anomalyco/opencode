@@ -4,12 +4,17 @@
 //! (`GET /api/location` with no directory, `packages/server/src/location.ts`), read when its
 //! stream opens and again after it comes back.
 
+use std::time::Duration;
+
 use opencode_kit::client::Request;
 use opencode_kit::servers::ServerKey;
+use rune::time::Instant;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::settings::{StartIn, Worktree};
 use crate::{App, Source};
+
+const PENDING_NEW_SESSION_TTL: Duration = Duration::from_secs(10);
 
 struct PendingNewSession {
     server: ServerKey,
@@ -19,6 +24,7 @@ struct PendingNewSession {
     source_ver: u64,
     settings_open: bool,
     settings_ver: u64,
+    requested_at: Instant,
 }
 
 /// Each server's default directory, once it has said, plus which servers have already triggered
@@ -93,11 +99,12 @@ pub(crate) fn should_ask_on_connect(s: &App) -> bool {
     !*s.gestures.home_open
 }
 
-/// Asks the server the turn works against for its default directory when
-/// [`should_ask_on_connect`] holds.
-pub(crate) fn ask_on_connect(s: &App) {
+/// Drops any queued `new_session` retry for the current server, then asks the server the turn
+/// works against for its default directory when [`should_ask_on_connect`] holds.
+pub(crate) fn ask_on_connect(s: &mut App) {
+    cancel_pending_new_session_for_current(s);
     if should_ask_on_connect(s) {
-        ask(s);
+        let _ = try_ask(s);
     }
 }
 
@@ -105,14 +112,28 @@ fn try_ask(s: &App) -> bool {
     matches!(&*s.source, Source::Live { requests: Some(r), .. } if r.send(Request::DefaultDirectory).is_ok())
 }
 
-/// Asks the server the turn works against for its default directory.
-pub(crate) fn ask(s: &App) {
+/// Drops any queued `new_session` retry for the current server and asks the server the turn
+/// works against for its default directory.
+pub(crate) fn ask(s: &mut App) {
+    cancel_pending_new_session_for_current(s);
     let _ = try_ask(s);
 }
 
 /// Drops any queued Home/Settings "New session" retry waiting on `DefaultDirectory`.
 pub(crate) fn cancel_pending_new_session(s: &mut App) {
     if s.kernel.slots.try_untracked(&SERVER_DIRECTORIES).is_some_and(|d| d.pending_new_session.is_some()) {
+        s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
+    }
+}
+
+/// Drops any queued Home/Settings "New session" retry targeting the current server.
+pub(crate) fn cancel_pending_new_session_for_current(s: &mut App) {
+    let server = crate::servers::runtime::current();
+    if s.kernel
+        .slots
+        .try_untracked(&SERVER_DIRECTORIES)
+        .is_some_and(|d| d.pending_new_session.as_ref().is_some_and(|p| p.server == server))
+    {
         s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
     }
 }
@@ -139,7 +160,8 @@ pub(crate) fn poll_pending_new_session(s: &mut App, tx: &mut rune::Tx) -> bool {
         && pending.settings_ver == s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN)
         && s.opening.is_none()
         && !crate::projects::home::is_verifying(s)
-        && matches!(&*s.source, Source::Live { requests: Some(_), .. });
+        && matches!(&*s.source, Source::Live { requests: Some(_), .. })
+        && Instant::now().saturating_duration_since(pending.requested_at) < PENDING_NEW_SESSION_TTL;
     if !still_valid {
         s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
         return false;
@@ -156,17 +178,11 @@ pub(crate) fn poll_pending_new_session(s: &mut App, tx: &mut rune::Tx) -> bool {
 }
 
 pub(crate) fn answered(s: &mut App, directory: String) {
-    let server = crate::servers::runtime::current();
     if directory.is_empty() {
-        if s.kernel
-            .slots
-            .try_untracked(&SERVER_DIRECTORIES)
-            .is_some_and(|d| d.pending_new_session.as_ref().is_some_and(|p| p.server == server))
-        {
-            s.kernel.slots.get_mut(&SERVER_DIRECTORIES).pending_new_session = None;
-        }
+        cancel_pending_new_session_for_current(s);
         return;
     }
+    let server = crate::servers::runtime::current();
     let unchanged = s.kernel.slots.untracked(&SERVER_DIRECTORIES).dirs.get(&server) == Some(&directory);
     let is_first = !unchanged
         && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
@@ -280,6 +296,7 @@ pub(crate) fn resolve_for_new_session(s: &mut App, here: Option<Here>, defer_on_
         source_ver: rune::Tracked::version(&s.source),
         settings_open: s.settings_open(),
         settings_ver: s.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
+        requested_at: Instant::now(),
     };
     if let Some(slot) = s.kernel.slots.try_get_mut(&SERVER_DIRECTORIES) {
         slot.pending_new_session = Some(pending);

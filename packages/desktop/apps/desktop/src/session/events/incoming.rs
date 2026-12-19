@@ -288,6 +288,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 /// One reply to this window's own reads and writes.
 pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::WorktreesFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
+        && !matches!(&m, Incoming::DefaultDirectory(d) if d.is_empty())
         && reconnect::heard(s);
     match m {
         Incoming::Sessions { sessions: list, epoch } => {
@@ -703,7 +704,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let old = std::mem::replace(&mut *s.projects, projects);
             if !old.is_empty() { opencode_ui::drop_off_ui(old); }
         }
-        Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
+        Incoming::DefaultDirectory(directory) => { let empty = directory.is_empty(); crate::start_location::answered(s, directory); if empty { return false; } }
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { requested, location, projects, session } => {
             let pid = location.project_id.clone();

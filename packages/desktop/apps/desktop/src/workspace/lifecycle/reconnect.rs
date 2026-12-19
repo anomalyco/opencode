@@ -420,6 +420,7 @@ pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::Serv
 
 /// The event stream dropped or failed to open (`Incoming::StreamDown`), with its typed error.
 pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    crate::start_location::cancel_pending_new_session_for_current(s);
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
@@ -432,6 +433,7 @@ pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut
 /// After a network change or a wake, the server didn't answer a check (`client::streams`):
 /// offline now, said at once.
 pub fn unanswered(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
+    crate::start_location::cancel_pending_new_session_for_current(s);
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;

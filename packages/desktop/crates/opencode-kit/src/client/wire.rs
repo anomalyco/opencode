@@ -233,7 +233,7 @@ pub enum Request {
     /// The server's project list (`/api/project`).
     Projects,
     /// The server's default location (`GET /api/location` with no directory), replied as
-    /// `Incoming::DefaultDirectory`; a failed read stays quiet.
+    /// `Incoming::DefaultDirectory` (empty string on a failed or missing read, staying quiet).
     DefaultDirectory,
     /// Resolved UI feature flags for `directory` (`GET /api/experimental/flag`,
     /// `packages/protocol/src/groups/flag.ts`), replied as `Incoming::Flags`.

@@ -704,7 +704,7 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).await.map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
         Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).await.map(|sessions| Incoming::Sessions { sessions, epoch })),
         Request::Projects => send_res(server.projects().await.map(Incoming::Projects)),
-        Request::DefaultDirectory => server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
+        Request::DefaultDirectory => send(Incoming::DefaultDirectory(server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().map_or_else(String::new, |loc| loc.directory))),
         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()).await; send(Incoming::Flags { directory, req, outcome }) }
         Request::Info(id) => send_res(server.fetch_session(&id).await.map(Incoming::Info)),
         Request::Lookup(id) => match server.fetch_session(&id).await {

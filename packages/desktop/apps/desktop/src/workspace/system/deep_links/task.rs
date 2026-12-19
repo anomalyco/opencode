@@ -49,7 +49,7 @@ pub(super) fn has_pending() -> bool {
     !PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
-fn request_default_dir_if_needed(s: &App) {
+fn request_default_dir_if_needed(s: &mut App) {
     if s.live()
         && !s.window.is_settings()
         && s.home_selected().is_none()
