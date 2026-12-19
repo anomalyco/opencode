@@ -31,6 +31,8 @@ export const registry = {
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
+  machines_relay:
+    "Let Iroh machine links fall back to public relays. Off by default in every build; opt in with OPENCODE_FLAGS=machines_relay or experimental.machines_relay: true. A link that needs a relay fails without it. Read when the Iroh listener starts, so changing it requires a server restart.",
   home_memory:
     "Give sessions a shared global memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads recent conversations across projects.",
   project_overlay:
@@ -60,6 +62,7 @@ export const registry = {
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
+
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
@@ -72,6 +75,7 @@ export const optInOnly: ReadonlySet<Key> = new Set([
   "env_secrets",
   "model_speeds",
   "idle_compaction",
+  "machines_relay",
 ])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
