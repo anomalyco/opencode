@@ -415,7 +415,7 @@ fn undo_moves_a_web_mention_from_string_indexes_to_cells() {
     kit.wait_writes(3);
     let found = kit.app.wait_until(WAIT, || kit.prompt_text() == "\t中 @note.ts x");
     assert!(found, "{:?}", kit.prompt_text());
-    let start = opencode_ui::prompt_input::parse::measure(&kit.app, "\t中 ");
+    let start = opencode_tui_ui::prompt_input::parse::measure(&kit.app, "\t中 ");
     let marks = kit
         .tui
         .textarea

@@ -894,10 +894,14 @@ function projectIdle(
     yield* run(db, event)
     if (event.type === SessionEvent.Execution.Interrupted.type && event.data.reason === "shutdown") return
     const terminal = yield* latestTerminal(db, event.data.sessionID)
-    yield* setSession(db, event.data.sessionID, {
-      ...terminalSummary(terminal, true),
-      time_updated: sql`${SessionTable.time_updated}`,
-    })
+    yield* setIdle(db, event.data.sessionID, terminal)
+  })
+}
+
+export function setIdle(db: DatabaseService, sessionID: SessionSchema.ID, terminal: Terminal | undefined) {
+  return setSession(db, sessionID, {
+    ...terminalSummary(terminal, true),
+    time_updated: sql`${SessionTable.time_updated}`,
   })
 }
 
@@ -1219,9 +1223,11 @@ function projectSession(
           .pipe(Effect.orDie)
         // The boundary took the terminal messages with it, so the summary follows the newest one left.
         const terminal = yield* latestTerminal(db, event.data.sessionID)
+        // The discarded history takes its owed drains with it; new work rings again.
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
+          doorbell: false,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)

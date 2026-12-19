@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageInfo};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::theme::Theme;
 use opentui::style::Span;
 use opentui::widget::InlineSpan;
 use regex::{Regex, RegexBuilder};
@@ -76,6 +76,11 @@ impl FindList {
         let at = self.0.iter().position(|(key, _)| *key == wanted.key)?;
         let index = self.start(at) + wanted.occurrence;
         (index < self.0[at].1).then_some(index)
+    }
+
+    /// How many matches `key`'s part has.
+    pub fn count(&self, key: &FindPartKey) -> usize {
+        self.0.iter().position(|(part, _)| part == key).map_or(0, |at| self.0[at].1 - self.start(at))
     }
 
     fn start(&self, at: usize) -> usize {
@@ -401,7 +406,7 @@ fn char_width(ch: char) -> usize {
 #[cfg(test)]
 mod tests {
     use opencode_store::MessageKey;
-    use opencode_ui::theme::{Catalog, ThemeMode};
+    use opencode_tui_ui::theme::{Catalog, ThemeMode};
     use opentui::style::Style;
     use serde_json::json;
 

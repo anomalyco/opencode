@@ -204,6 +204,47 @@ it.effect("Cohere preserves native tool plans in continued history", () =>
   }),
 )
 
+it.effect("Cohere keeps images and text in their original tool results", () =>
+  Effect.gen(function* () {
+    const url = "https://example.com/second.jpg"
+    const prepared = yield* compileRequest(
+      ai.request({
+        model: cohere.model("command-a-plus-05-2026"),
+        messages: [
+          Message.tool({
+            id: "first",
+            name: "read",
+            resultType: "content",
+            result: [
+              { type: "text", text: "Before" },
+              { type: "file", mime: "image/png", uri: "data:image/png;base64,AQID" },
+              { type: "text", text: "After" },
+            ],
+          }),
+          Message.tool({
+            id: "second",
+            name: "read",
+            resultType: "content",
+            result: [{ type: "file", mime: "image/jpeg", uri: url }],
+          }),
+        ],
+      }),
+    )
+    expect(prepared.body.messages).toEqual([
+      {
+        role: "tool",
+        tool_call_id: "first",
+        content: [
+          { type: "text", text: "Before" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+          { type: "text", text: "After" },
+        ],
+      },
+      { role: "tool", tool_call_id: "second", content: [{ type: "image_url", image_url: { url } }] },
+    ])
+  }),
+)
+
 it.effect("Cohere rejects unsupported media instead of silently dropping it", () =>
   Effect.gen(function* () {
     const error = yield* compileRequest(
@@ -213,6 +254,17 @@ it.effect("Cohere rejects unsupported media instead of silently dropping it", ()
       }),
     ).pipe(Effect.flip)
     expect(error.reason._tag).toBe("InvalidRequest")
+    const tool = Message.tool({
+      id: "audio",
+      name: "read",
+      resultType: "content",
+      result: [{ type: "file", mime: "audio/wav", uri: "data:audio/wav;base64,Zm9v" }],
+    })
+    const failure = yield* compileRequest(
+      ai.request({ model: cohere.model("command-a-plus-05-2026"), messages: [tool] }),
+    ).pipe(Effect.flip)
+    expect(failure.reason._tag).toBe("InvalidRequest")
+    expect(failure.message).toContain("audio/wav")
   }),
 )
 

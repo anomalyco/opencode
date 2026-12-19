@@ -1,6 +1,6 @@
 //! Shell-mode prompt and bindings.
 
-use opencode_ui::dialog::FocusId;
+use opencode_tui_ui::dialog::FocusId;
 
 use super::editor::{Inner, Mode};
 
@@ -18,8 +18,9 @@ pub fn layers(inner: &Rc<Inner>, target: FocusId) -> Vec<KeymapLayer<FocusId>> {
     };
     let inline = |key: &str, title: &str, mode: Mode| TuiCommand::inline(key, set(mode)).title(title).group("Prompt");
     vec![
+        // Only a `!` typed into an empty prompt enters shell mode (#71150).
         KeymapLayer::new(vec![inline("!", "Shell mode", Mode::Shell)])
-            .enabled(when(|prompt| prompt.mode.get() == Mode::Normal && prompt.textarea.cursor_offset() == 0))
+            .enabled(when(|prompt| prompt.mode.get() == Mode::Normal && prompt.textarea.text().is_empty()))
             .target(target),
         KeymapLayer::new(vec![
             inline("escape", "Exit shell mode", Mode::Normal),

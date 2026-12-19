@@ -1,0 +1,444 @@
+//! The Files panel's tree (`SessionFileBrowserTab`'s sidebar): the workspace's folders, or the
+//! files a filter finds. The file plugin places it (`ui.fileTree`); the narrow Files view
+//! draws it under its own filter.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+
+use opencode_ui::keymap::Bind;
+use opencode_ui::panel_chrome as chrome;
+use opencode_ui::popup::{Item, Menu};
+use rune::{El, GrowthSpec, KeyEvent, PointerPress, TextEdit, Tx, col, el, text};
+use rune_kit::diff::FileStatus;
+use rune_theme_opencode::icons as ic;
+use rune_theme_opencode::tree_icons;
+use opencode_ui::palette::Pal;
+use opencode_ui::style::{UI_MED, UI_SMALL};
+
+use crate::{FilesHost, SessionFiles, ops};
+
+mod filtered;
+mod scroll;
+
+pub use filtered::{filtered_files_view, filtered_files_view_with_pick};
+pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_scroll_tls_bytes, tree_width_bits, tree_width_generation};
+pub(crate) use scroll::retain_tree_state;
+
+const TREE_ROW_H: f32 = chrome::ROW_H;
+
+/// A hash of `tree`'s visible row ids in order (only `rows` of them, when given), as a virtual
+/// list's version (`El::virtual_rows_version`): it changes whenever a row's key can, as folders
+/// open and close or files come and go, and reads ids in place where the list would format
+/// every row's key again.
+pub fn visible_ids_version<T>(tree: &rune_kit::TreeModel<T>, rows: Option<&[usize]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    match rows {
+        Some(rows) => rows.iter().for_each(|&i| tree.visible_id(i).hash(&mut h)),
+        None => (0..tree.visible_len()).for_each(|i| tree.visible_id(i).hash(&mut h)),
+    }
+    h.finish()
+}
+
+fn on_filter_edit(host: &mut dyn FilesHost) -> &mut TextEdit {
+    ops::request_sidebar_file_search(host);
+    &mut host.files_mut().filter
+}
+
+fn filter_edit<H: FilesHost>(s: &mut H) -> &mut TextEdit {
+    on_filter_edit(s)
+}
+
+fn on_filter_clear(host: &mut dyn FilesHost, tx: &mut Tx) {
+    tx.instant();
+    let pane = host.files_mut();
+    let f = pane.filter.focused;
+    pane.filter = TextEdit::new("");
+    pane.filter.focused = f;
+}
+
+fn on_filter_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    host.side_quiet_clear();
+    [Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext]
+        .iter()
+        .any(|b| b.matches_tx(ev, tx))
+        && host.handle_panels_key(ev, tx)
+}
+
+fn on_tree_row_press(host: &mut dyn FilesHost, id: &str, is_dir: bool, tx: &mut Tx) {
+    tx.instant();
+    if is_dir {
+        ops::toggle_workspace_dir(host, id);
+    } else {
+        ops::open_workspace_file_or_page(host, id, true, tx);
+    }
+}
+
+/// Desktop's `OpenInAppMenuItemsV2`: "Open in" over each app with its mark (the current one
+/// checked, from the toolbar), then Copy path.
+pub(crate) fn open_in_menu(host: &dyn FilesHost, with_current: bool) -> Menu {
+    let apps = host
+        .open_in_menu_options(with_current)
+        .into_iter()
+        .map(|opt| Item::new(opt.item_id, opt.label).app_icon(opt.icon).checked(opt.checked));
+    // menu-v2 content is at least 160 pt wide (`menu.css`).
+    Menu::new(opencode_i18n::t!("plugin.file.open.in"))
+        .min_width(160.0)
+        .group(opencode_i18n::t!("plugin.file.open.in"))
+        .items(apps)
+        .separator()
+        .item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY))
+}
+
+fn open_tree_context_menu(host: &mut dyn FilesHost, rel: &str, press: PointerPress, tx: &mut Tx) {
+    if !host.can_open_in() {
+        return;
+    }
+    let menu = open_in_menu(host, false);
+    let rel = rel.to_owned();
+    tx.instant();
+    host.open_context_menu(
+        menu,
+        press.into(),
+        tx,
+        Box::new(move |h: &mut dyn FilesHost, picked: Option<&str>, tx: &mut Tx| {
+            tx.instant();
+            if let Some(id) = picked {
+                h.open_in_pick(&rel, id, true, tx);
+            }
+        }),
+    );
+}
+
+fn attach_open_in_context<H: FilesHost + 'static>(row: El, rel: Rc<str>) -> El {
+    let dragged = Rc::clone(&rel);
+    row.drag_out(move |s: &H| s.open_in_drag_item(&dragged))
+        .on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| {
+            open_tree_context_menu(s, &rel, press, tx);
+        })
+}
+
+pub fn files_sidebar<H: FilesHost + 'static>(
+    s: &H,
+    p: &Pal,
+    session_id: &str,
+    proj_title: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    width: f32,
+) -> El {
+    // `SessionReviewV2Sidebar`'s header: the project's name past the tree toggle. Desktop has no
+    // quick-open button here; Ctrl+P (Cmd+P) opens the palette.
+    let header = chrome::sidebar_header(
+        "files-sidebar-header",
+        text(proj_title.to_owned()).font(UI_MED).color(p.text).truncate_fade(),
+        None,
+    );
+    let filter_box = chrome::filter_field(
+        p,
+        "files-filter",
+        &s.files().filter,
+        "files-filter-inner",
+        opencode_i18n::t!("ui.sessionReviewV2.filterFiles"),
+        filter_edit::<H>,
+        |s: &mut H, tx: &mut Tx| ops::submit_files_filter(s, tx),
+        |s: &mut H, tx: &mut Tx| on_filter_clear(s, tx),
+        // Desktop's filter (`session-review-v2.tsx`, a `type="search"` input) marks no spelling.
+        false,
+        // The panel's tab keys from its filter (`file.tab.prev`/`next` act while the side region
+        // has focus), not the field's Tab traversal.
+        |s: &mut H, ev: &KeyEvent, tx: &mut Tx| on_filter_key(s, ev, tx),
+    );
+
+    let list_area = if !ws.tree_load.is_ready() {
+        tree_status_view::<H>(p, session_id, ws.tree_load)
+    } else if s.files().filter.text.trim().is_empty() {
+        workspace_tree_view::<H>(p, session_id, ws, active_path, None)
+    } else {
+        filtered_files_view(s, p, session_id, active_path, &s.files().filter.text, None)
+    };
+
+    col()
+        .key("files-sidebar")
+        .w(width)
+        .h_full()
+        .fill(p.bg_base)
+        .child(header)
+        .child(filter_box)
+        .child(list_area.pt(4.0))
+}
+
+/// Loading placeholder or retryable error shown while a workspace tree root has not landed.
+pub fn tree_status_view<H: FilesHost + 'static>(p: &Pal, session_id: &str, load: crate::TreeLoad) -> El {
+    if load.is_failed() {
+        let sid = session_id.to_owned();
+        #[allow(deprecated)]
+        let retry = opencode_ui::widgets::button(opencode_i18n::t!("common.retry"), rune_kit::ButtonVariant::Neutral)
+            .size(rune_kit::ButtonSize::Small)
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                ops::retry_workspace_files(s, &sid);
+            })
+            .build(&opencode_ui::palette::kit(p))
+            .key("files-tree-retry")
+            .self_start();
+        return col()
+            .key("files-tree-failed")
+            .role("status")
+            .w_full()
+            .grow(1.0)
+            .gap(8.0)
+            .px(10.0)
+            .pt(8.0)
+            .child(text(opencode_i18n::t!("dialog.directory.readError")).font(UI_SMALL).color(p.muted).wrap())
+            .child(retry);
+    }
+    col()
+        .key("files-tree-loading")
+        .w_full()
+        .grow(1.0)
+        .px(10.0)
+        .pt(8.0)
+        .child(text(opencode_i18n::t!("ui.sessionReview.image.loading")).font(UI_SMALL).color(p.muted))
+}
+
+/// The workspace's folders and files, its folders opening as they're pressed. A file's row opens
+/// it in a preview tab, a double press keeps it. `kinds` are the change letters (`add`, `del`,
+/// `mix`) to end rows with; without them, the session's review says.
+pub fn workspace_tree_view<H: FilesHost + 'static>(
+    p: &Pal,
+    session_id: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+) -> El {
+    workspace_tree_view_with_pick::<H>(p, session_id, ws, active_path, kinds, None)
+}
+
+/// Like [`workspace_tree_view`], replacing file-row press handlers with `pick` when provided.
+pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
+    p: &Pal,
+    session_id: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+) -> El {
+    // Reuse cached non-placeholder visible row indices & version across redraws.
+    let (visible_indices, version) = ws.visible_tree_rows();
+    let sibling_pos = cached_sibling_positions(&visible_indices, version, |idx| {
+        ws.tree.row(idx).map(|(_, row)| row.depth)
+    });
+    let count = visible_indices.len();
+    let idx_keys = Rc::clone(&visible_indices);
+    let sid_keys = session_id.to_owned();
+    let sid_rows = session_id.to_owned();
+    let act_owned = active_path.map(str::to_owned);
+    let pal = *p;
+
+    let list = col()
+        .key("files-tree-rows")
+        .w_full()
+        .px(8.0)
+        .pb(8.0)
+        .growth(GrowthSpec::default())
+        .role("tree")
+        .label_static(opencode_i18n::t!("rune.files.tree"))
+        // One Tab stop; Up and Down move through the rows, Right and Left open and close a folder
+        // or step into and out of it, as a native tree does.
+        .focus_group()
+        .landmark_entry()
+        .on_key({
+            let sid = session_id.to_owned();
+            move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid, ev, tx)
+        })
+        .virtual_rows_key_with(
+            count,
+            TREE_ROW_H,
+            move |s: &H, i, emit| {
+                let raw = idx_keys[i];
+                match s.files().sessions.get(&sid_keys).and_then(|w| w.tree.row(raw)) {
+                    Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("ft:", tr.id, emit),
+                    None => emit("ft:empty"),
+                }
+            },
+            move |s: &H, i| {
+                let raw = visible_indices[i];
+                let Some(w) = s.files().sessions.get(&sid_rows) else {
+                    return el().h(TREE_ROW_H);
+                };
+                let Some((node, tr)) = w.tree.row(raw) else {
+                    return el().h(TREE_ROW_H);
+                };
+                let status = match &kinds {
+                    // A folder holding changes shows no letter (Pierre hides its git lane).
+                    Some(k) => k.get(tr.id).filter(|_| !node.dir).and_then(|k| kind_status(k)),
+                    None if !node.dir => s.review_file_status(&sid_rows, tr.id),
+                    None => None,
+                };
+                let active = act_owned.as_deref() == Some(tr.id);
+                let is_dir = node.dir;
+                let id: Rc<str> = Rc::from(tr.id);
+                let id_click = Rc::clone(&id);
+                let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
+                let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
+                let (pos, size) = sibling_pos.get(i).copied().unwrap_or((1, 1));
+                let mut r = chrome::tree_row_in(
+                    &pal,
+                    &node.name,
+                    tr.depth,
+                    expanded,
+                    glyph,
+                    active,
+                    chrome::PIERRE,
+                )
+                .position_in_set(pos, size);
+                if !is_dir && let Some(attach) = &pick {
+                    r = attach(r, id_click.to_string());
+                } else {
+                    r = r.on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
+                    if !is_dir {
+                        let id_dbl = Rc::clone(&id);
+                        r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
+                            ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
+                        });
+                    }
+                }
+                let r = r.children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)));
+                attach_open_in_context::<H>(r, id)
+            },
+        )
+        .virtual_rows_version(version);
+    let list = attach_tree_width::<H>("files-tree", session_id, version, list);
+    // Desktop's Pierre tree scrolls itself on both axes, with its own bar (`--trees-fg` muted
+    // on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-50`).
+    tree_scroll::<H>(p, "files-tree", session_id, list)
+}
+
+type SiblingPosCache = (Weak<[usize]>, u64, Rc<Vec<(usize, usize)>>);
+
+thread_local! {
+    static SIBLING_POS_CACHE: RefCell<Option<SiblingPosCache>> = const { RefCell::new(None) };
+}
+
+/// Computes and caches 1-based `(position, size)` within each visible row's immediate parent in a
+/// single O(N) pass, using intrusive previous-sibling links inside the output `Vec` so nested
+/// levels allocate no per-group vectors.
+fn cached_sibling_positions<D: Copy + Ord>(
+    visible: &Rc<[usize]>,
+    version: u64,
+    mut depth_at: impl FnMut(usize) -> Option<D>,
+) -> Rc<Vec<(usize, usize)>> {
+    if let Some(cached) = SIBLING_POS_CACHE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(weak, ver, _)| {
+                *ver == version
+                    && weak.strong_count() > 0
+                    && std::ptr::eq(weak.as_ptr(), Rc::as_ptr(visible))
+            })
+            .map(|(_, _, positions)| Rc::clone(positions))
+    }) {
+        return cached;
+    }
+    let mut out = vec![(1usize, 1usize); visible.len()];
+    let mut stack: Vec<(D, usize, usize)> = Vec::new();
+    let finalize = |head: usize, size: usize, out: &mut [(usize, usize)]| {
+        let mut cur = head;
+        loop {
+            let prev = out[cur].1;
+            out[cur].1 = size;
+            if prev == usize::MAX {
+                break;
+            }
+            cur = prev;
+        }
+    };
+    for (i, &raw) in visible.iter().enumerate() {
+        let Some(d) = depth_at(raw) else { continue };
+        while let Some(&(top, _, _)) = stack.last()
+            && top > d
+        {
+            if let Some((_, size, head)) = stack.pop() {
+                finalize(head, size, &mut out);
+            }
+        }
+        if let Some((top, count, head)) = stack.last_mut()
+            && *top == d
+        {
+            *count += 1;
+            out[i] = (*count, *head);
+            *head = i;
+        } else {
+            out[i] = (1, usize::MAX);
+            stack.push((d, 1, i));
+        }
+    }
+    while let Some((_, size, head)) = stack.pop() {
+        finalize(head, size, &mut out);
+    }
+    let positions = Rc::new(out);
+    SIBLING_POS_CACHE.with_borrow_mut(|slot| {
+        *slot = Some((Rc::downgrade(visible), version, Rc::clone(&positions)));
+    });
+    positions
+}
+
+enum TreeAction {
+    Toggle,
+    Focus(String),
+}
+
+/// Right on a closed folder opens it and on an open one steps into its first child; Left on an
+/// open folder closes it and elsewhere steps out to the parent folder; PageUp and PageDown scroll
+/// the tree viewport without leaking to the session timeline (`pierre-tree.tsx` overflow scroll).
+fn tree_key(host: &mut dyn FilesHost, sid: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods != rune::Mods::default() {
+        return false;
+    }
+    if matches!(ev.key, rune::Key::PageUp | rune::Key::PageDown)
+        && tx.focused().is_some_and(|k| k.starts_with("ft:"))
+    {
+        page_tree(tx, "files-tree", sid, if ev.key == rune::Key::PageDown { 1 } else { -1 });
+        return true;
+    }
+    let right = matches!(ev.key, rune::Key::Right);
+    if !(right || matches!(ev.key, rune::Key::Left)) {
+        return false;
+    }
+    let Some(id) = tx.focused().and_then(|k| k.strip_prefix("ft:")).map(str::to_owned) else {
+        return false;
+    };
+    let action = {
+        let Some(ws) = host.files().sessions.get(sid) else { return false };
+        let dir = ws.tree.get(&id).is_some_and(|n| n.dir);
+        let open = ws.expanded_dirs.contains(&id);
+        match (right, dir, open) {
+            (true, true, false) | (false, true, true) => TreeAction::Toggle,
+            (true, true, true) => match ws.tree.children(Some(&id)).next() {
+                Some(child) => TreeAction::Focus(format!("ft:{child}")),
+                None => return false,
+            },
+            (false, _, _) => match ws.tree.parent(&id) {
+                Some(parent) => TreeAction::Focus(format!("ft:{parent}")),
+                None => return false,
+            },
+            (true, false, _) => return false,
+        }
+    };
+    match action {
+        TreeAction::Toggle => ops::toggle_workspace_dir(host, &id),
+        TreeAction::Focus(key) => tx.focus(key, true),
+    }
+    true
+}
+
+/// The change letter a `review.changes` kind (`add`, `del`, `mix`) ends a row with.
+fn kind_status(kind: &str) -> Option<FileStatus> {
+    match kind {
+        "add" => Some(FileStatus::Added),
+        "del" => Some(FileStatus::Deleted),
+        "mix" => Some(FileStatus::Modified),
+        _ => None,
+    }
+}

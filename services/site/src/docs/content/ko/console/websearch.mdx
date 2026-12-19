@@ -1,18 +1,22 @@
 ---
 title: "Console 웹 검색"
-description: "Console에서 제공하는 호스팅 웹 검색을 OpenCode에서 사용하세요."
+description: "Console에서 제공하는 호스팅 웹 검색을 OpenCode와 직접 작성한 코드에서 사용하세요."
 ---
 
-Console은 연결된 OpenCode 사용자에게 호스팅 웹 검색을 제공합니다. 워크스페이스 소유자나 관리자가 한 번만
-활성화하면 모든 멤버가 별도의 검색 제공자 키 없이 사용할 수 있습니다.
+Console은 연결된 OpenCode 사용자와 [HTTP](#http-api)로 호출하는 직접 작성한 코드에 호스팅 웹 검색인
+**OpenCode Web Search**를 제공합니다. 멤버에게는 별도의 검색 제공자 키가 필요하지 않습니다.
 
-검색이 성공할 때마다 워크스페이스 잔액에서 **$0.01**이 차감되며, 해당 비용은 멤버의 지출 한도에도 반영됩니다.
+검색이 성공할 때마다 워크스페이스 잔액에서 **$0.01**이 차감됩니다. 이 비용은 지출 한도에도 반영됩니다.
 
 ## 활성화
 
+OpenCode Web Search는 기본적으로 켜져 있습니다. 단, [Go](/console/go) 구독이 있거나 과거에 있었던 워크스페이스에서는
+꺼진 상태로 시작합니다.
+
+워크스페이스 소유자와 관리자는 언제든지 이 기능을 켜거나 끌 수 있습니다.
+
 1. 워크스페이스 소유자 또는 관리자 계정으로 [Console](https://opencode.ai/console)에 로그인하세요.
-2. **Integrations**를 열고 **Hosted Web Search**에서 **Set up**을 클릭하세요.
-3. **Enable**을 클릭하세요.
+2. **Settings › Workspace**를 열고 **General**에서 **OpenCode Web Search**를 켜거나 끄세요.
 
 그다음 각 멤버가 `/connect`로 OpenCode를 워크스페이스에 연결합니다.
 
@@ -20,27 +24,171 @@ Console은 연결된 OpenCode 사용자에게 호스팅 웹 검색을 제공합�
 /connect
 ```
 
-워크스페이스 구성은 **OpenCode Web Search**를 기본 제공자로 선택합니다. 멤버는 `websearch.provider`를 설정하거나 제공자 API 키를 추가할 필요가 없습니다. 직접 `websearch.provider`를 설정한 멤버는 대신 그 선택을 유지합니다.
+워크스페이스 구성은 **OpenCode Web Search**를 기본 제공자로 선택합니다. 멤버는 `websearch.provider` 값을 설정하거나
+제공자 API 키를 추가할 필요가 없습니다. 직접 `websearch.provider` 값을 설정한 멤버는 대신 그 선택을 유지합니다.
 
 ## 검색
 
-프롬프트에서 OpenCode에 최신 정보를 요청하세요. 검색은 Console의 대화형 페이지가 아니라 OpenCode에서 실행됩니다.
+프롬프트에서 OpenCode에 최신 정보를 요청하세요. 검색은 Console의 대화형 페이지가 아니라 OpenCode에서
+실행됩니다.
 
 ```text
 Find the latest Bun release and summarize the changes with source links.
 ```
 
-호스팅 제공자는 공개 웹을 검색해 최대 8개의 결과를 반환합니다. OpenCode는 이 결과로 프롬프트에 답하고 출처를 인용합니다.
+호스팅 제공자는 공개 웹을 검색해 최대 8개의 결과를 반환합니다. OpenCode는 이 결과로 프롬프트에 답하고 출처를
+인용합니다.
 
 권한을 구성하거나 도구를 비활성화하려면 [웹 검색 가이드](/websearch)를 참고하세요.
+
+## HTTP API
+
+`POST https://opencode.ai/console/api/websearch` 엔드포인트는 직접 작성한 코드에서 검색을 한 번 실행합니다.
+제공자, 가격, 한도는 OpenCode와 같습니다.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch" \
+  --header "Authorization: Bearer oc_sk_..." \
+  --header "Content-Type: application/json" \
+  --data '{"query": "latest Bun release notes"}'
+```
+
+이 API는 검색만 수행합니다. 페이지를 가져오는 엔드포인트는 없습니다. 반환된 구절보다 더 많은 내용이 필요하면 결과의
+`url` 주소에서 페이지를 직접 내려받으세요.
+
+### 인증
+
+[개인 API 키](/console/api#personal-api-keys) 또는 [서비스 계정 키](/console/api#service-accounts)를 bearer 토큰으로
+보내세요. 검색 요금은 키가 생성된 워크스페이스에 청구되며, 키가 대신 동작하는 멤버나 서비스 계정의
+[예산](/console/budgets)에 반영됩니다.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+키에는 **Models › Request** 권한이 필요합니다. **Models only** 또는 **Full access** 키에는 이 권한이 있습니다.
+**Read only** 키로는 검색할 수 없으며 `403` 응답이 반환됩니다. **Custom** 키에는 다음 권한이 필요합니다.
+
+```text
+Permissions: Custom
+Models:      Request
+```
+
+### 요청
+
+쿼리를 담은 JSON 본문을 보내세요.
+
+```json
+{ "query": "latest Bun release notes" }
+```
+
+| 필드         | 필수   | 값                                                                          |
+| ------------ | ------ | --------------------------------------------------------------------------- |
+| `query`      | 예     | 1자에서 500자 사이이며, 앞뒤에 공백이 없어야 합니다.                        |
+| `providerID` | 아니요 | 유일한 제공자인 `opencode`입니다. 다른 값을 보내면 `400` 응답이 반환됩니다. |
+
+- 다른 필드가 있거나, 본문이 4 KB를 넘거나, 쿼리가 이 규칙을 어기면 `400` 응답이 반환됩니다.
+- 쿼리는 공개 웹 검색으로 전송됩니다. 비밀 정보나 비공개 코드는 넣지 마세요.
+
+### 응답
+
+검색이 성공하면 최대 8개의 결과와 함께 `200` 응답이 반환됩니다. 결과 목록은 비어 있을 수 있습니다.
+
+```json
+{
+  "providerID": "opencode",
+  "results": [
+    {
+      "url": "https://bun.sh/blog/bun-v1.3",
+      "title": "Bun v1.3",
+      "content": "Bun v1.3 adds ...",
+      "time": { "published": 1760054400000 }
+    }
+  ]
+}
+```
+
+| 필드                       | 의미                                                                                            |
+| -------------------------- | ----------------------------------------------------------------------------------------------- |
+| `providerID`               | 항상 `opencode`입니다.                                                                          |
+| `results[].url`            | 페이지의 HTTPS URL입니다.                                                                       |
+| `results[].title`          | 페이지 제목입니다. 없을 수 있습니다.                                                            |
+| `results[].content`        | 쿼리와 가장 잘 맞는 페이지 구절로, 최대 16,000자입니다. 없을 수 있습니다.                       |
+| `results[].time.published` | 페이지가 게시된 시각으로, Unix epoch 이후 경과한 밀리초 단위 값입니다. 알 수 없으면 생략됩니다. |
+
+### 사용 가능 여부 확인
+
+`GET https://opencode.ai/console/api/websearch/provider` 엔드포인트는 검색을 실행하거나 요금을 청구하지 않고 제공자
+목록을 반환합니다. 워크스페이스에서 웹 검색이 꺼져 있으면 `404` 응답이 반환됩니다. **Read only** 키로도 호출할 수
+있습니다.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/websearch/provider" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+```json
+[{ "id": "opencode", "name": "OpenCode Web Search" }]
+```
+
+### 도구로 사용하기
+
+어떤 모델에든 웹 검색 기능을 제공하려면 `query` 인수를 받는 일반 함수 도구를 `web_search` 이름으로 정의하세요.
+모델이 이 도구를 호출하면 쿼리를 이 엔드포인트로 보내고, 받은 결과를 도구 결과로 반환하세요.
+
+```json
+{
+  "name": "web_search",
+  "description": "Search the public web. Returns up to 8 results, each with a URL, title, and matching passages.",
+  "parameters": {
+    "type": "object",
+    "properties": { "query": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "required": ["query"]
+  }
+}
+```
+
+```ts
+async function webSearch(query: string) {
+  const response = await fetch("https://opencode.ai/console/api/websearch", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.OPENCODE_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ query: query.trim() }),
+  })
+  if (!response.ok) return { error: `Web search failed with status ${response.status}` }
+  return (await response.json()).results
+}
+```
+
+### 한도
+
+- 각 워크스페이스는 초당 최대 5회까지 검색할 수 있습니다. 이 한도는 워크스페이스의 모든 멤버와 키가 공유합니다.
+- 한도를 넘거나 서비스가 혼잡하면 `429` 응답이 반환되며, `Retry-After` 헤더에 초 단위 대기 시간이 담깁니다.
+- Console은 검색을 자동으로 재시도하지 않습니다. 직접 재시도한 요청은 모두 새 검색으로 처리됩니다.
+
+### 오류
+
+| 상태  | 의미                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400` | 본문이 유효하지 않습니다. [요청](#request)을 참고하세요.                                                                                                                                                |
+| `401` | 자격 증명이 없거나, 키가 만료되었거나 폐기되었습니다.                                                                                                                                                   |
+| `402` | 워크스페이스가 검색 비용을 지불할 수 없습니다. 잔액이나 크레딧이 부족하거나, 예산을 초과했거나, 연체된 청구서가 있을 수 있습니다. 응답에는 원인이 표시되지 않으므로 Console에서 결제 정보를 확인하세요. |
+| `403` | 키에 **Models › Request** 권한이 없습니다.                                                                                                                                                              |
+| `404` | 워크스페이스에서 웹 검색이 꺼져 있거나, 워크스페이스 규칙이 키에 연결된 멤버나 서비스 계정의 웹 검색을 허용하지 않습니다.                                                                               |
+| `429` | 요청 한도를 초과했습니다. `Retry-After` 헤더에 표시된 시간(초)만큼 기다린 뒤 다시 시도하세요.                                                                                                           |
+| `451` | 현재 리전에서는 웹 검색을 사용할 수 없습니다.                                                                                                                                                           |
+| `503` | 검색 제공자를 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요. `Retry-After` 헤더가 있으면 표시된 시간(초)만큼 기다린 뒤 시도하세요.                                                              |
 
 ## 결제
 
 검색이 유효한 결과를 반환하면 Console이 **$0.01**을 청구합니다. 검색에 실패하거나 요청 한도에 걸리면 요금이
-청구되지 않습니다.
+청구되지 않습니다. HTTP에서는 `200` 응답에만 요금이 청구되며, 직접 재시도한 요청은 모두 새 검색으로 청구됩니다.
 
-웹 검색은 **Activity › Usage**, **Activity › Overview**, 멤버 활동, 청구서, CSV 내보내기에서 모델 사용량과 별도로 표시됩니다. 해당되는 전체 지출 예산 정책에는 웹 검색 요금이 포함됩니다.
+**Usage › My usage**(단독으로 표시되면 **Usage**)를 열면 웹 검색 요금을 모델 사용량과 별도로 확인할 수 있습니다.
+전체 지출 예산에는 웹 검색이 포함됩니다. [사용량 내보내기 API](/console/api/usage-export)에는 모델 사용량만
+포함됩니다.
 
 ## 개인정보
 
-호스팅 웹 검색은 데이터를 보존하지 않습니다. Console과 호스팅 검색 제공자는 각 쿼리와 결과를 처리할 때 그 내용을 저장하지 않습니다.
+호스팅 웹 검색은 데이터를 보존하지 않습니다. Console과 호스팅 검색 제공자는 각 쿼리와 결과를 처리할 때 그 내용을
+저장하지 않습니다.

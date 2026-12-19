@@ -31,10 +31,10 @@ export default Plugin.define({
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
-  "files": ["src", "dist"],
+  "files": ["src", "gui"],
   "dependencies": {
     "@opencode/plugin": "latest"
   }
@@ -45,14 +45,11 @@ export default Plugin.define({
   وتكاملات وأوامر ووكلاء. راجع [الخادم](/build/plugins/server)، أو [ملحقات Effect](/build/plugins/effect)
   لواجهة Effect.
 - **TUI** (`./tui`) يعمل في واجهة الطرفية بـ`@opencode/plugin/tui`. راجع [TUI](/build/plugins/cli).
-- **GUI** (`./gui-experimental`) يشغّل `setup` في كل نافذة من OpenCode Desktop و`main` في
-  العملية الرئيسية لتطبيق سطح المكتب، بـ`@opencode/plugin/gui`. راجع [GUI](/build/plugins/gui).
+- **GUI** (`./gui-experimental`) هو بيان `plugin.toml` ومصدر CommonJS يحمّلهما OpenCode Desktop. راجع [GUI](/build/plugins/gui).
 - **RPC** (`./rpc`) عقد محدّد النوع يطبّقه جزء الخادم وتستدعيه الأجزاء الأخرى والعملاء. راجع
   [RPC](/build/plugins/rpc).
 
-يأتي `id` الملحق من `Plugin.define` في جزء الخادم. وإذا تضمّنت الحزمة جزء GUI دون جزء خادم، تستخدم
-اسم الحزمة (أو اسم المجلد المحلي) بوصفه `id`. ويصرّح جزء TUI بقيمة `id` مستقلة، أما جزء GUI فلا يصرّح بمعرّف
-خاص به، بل يستخدم معرّف الملحق.
+يأتي `id` الملحق من `Plugin.define` في جزء الخادم. وإذا تضمّنت الحزمة جزء GUI دون جزء خادم، تستخدم اسم الحزمة (أو اسم المجلد المحلي) بوصفه `id`. ويصرّح جزء TUI بقيمة `id` مستقلة، ويصرّح جزء GUI بمعرّفه في `plugin.toml`.
 
 ## التحميل
 
@@ -84,9 +81,7 @@ export default Plugin.define({
 - إدخال واحد يحمّل كل الأجزاء. ويحمّل TUI أجزاء TUI من الملحقات التي يحمّلها خادمه، ويحمّل OpenCode Desktop
   أجزاء GUI من الملحقات في `opencode.json(c)` العام.
 - والحزمة التي لها جزء TUI وحده تُوضع في [`cli.json`](/cli/plugins) بدلًا من ذلك.
-- ومجلد ملحق محلي فيه `name` و`exports` في `package.json` يحمّل أجزاءه عبرهما، مثل الحزمة
-  المنشورة. وبدونهما يستخدم أسماء ملفات في جذره: `server` (وإلا `index`)، و`tui`، و`rpc` بامتداد `.ts`
-  أو `.tsx` أو `.js`، و`gui-experimental.cjs` (أو `.js`).
+- ومجلد ملحق محلي فيه `name` و`exports` في `package.json` يحمّل أجزاءه عبرهما، مثل الحزمة المنشورة. وبدونهما يستخدم أسماء ملفات في جذره: `server` (وإلا `index`)، و`tui`، و`rpc` بامتداد `.ts` أو `.tsx` أو `.js`، و`plugin.toml` لجزء GUI.
 - راجع [إعداد الملحقات](/plugins) لمزيد من خيارات التحميل والإعداد.
 
 ## النشر
@@ -100,8 +95,7 @@ npm publish
 
 - صدّر `./rpc` عندما ينبغي لملحقات وعملاء آخرين استيراد [عقد RPC](/build/plugins/rpc) دون تحميل
   تطبيقك.
-- ابنِ حزمة GUI قبل النشر، وأدرجها عبر `files`. راجع
-  [بناء الحزمة](/build/plugins/gui#build-the-bundle).
+- أدرج مجلد GUI عبر `files`. راجع [الحزمة](/build/plugins/gui#package).
 - استخدم إصدارات متوافقة مع إصدار OpenCode الذي تستهدفه، واختبر الحزمة المثبّتة، لا
   نسخة مرتبطة بمساحة عمل فقط. وانشر تحديثًا متوافقًا للملحق عندما تتبنّى عقد API أحدث.
 

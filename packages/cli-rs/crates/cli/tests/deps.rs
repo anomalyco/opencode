@@ -86,24 +86,27 @@ const LAYERS: [&[Crate]; 6] = [
     ],
     &[
         // Their tests draw through the plugin host above them: an upward dev edge, which ships nothing.
-        ("latex", &["plugin-abi"], &["parity", "plugin", "ui"]),
-        ("mermaid", &["plugin-abi"], &["parity", "plugin", "ui"]),
+        ("latex", &["plugin-abi"], &["parity", "plugin", "tui-ui"]),
+        ("mermaid", &["plugin-abi"], &["parity", "plugin", "tui-ui"]),
         ("service", &["api", "local", "util"], &[]),
-        ("ui", &["api-types", "util"], &["parity"]),
+        ("tui-ui", &["api-types", "util"], &["parity"]),
     ],
-    &[("plugin", &["api-types", "plugin-abi", "ui", "util"], &[]), ("store", &["api", "util"], &["local", "service"])],
+    &[
+        ("plugin", &["api-types", "plugin-abi", "tui-ui", "util"], &[]),
+        ("store", &["api", "util"], &["local", "service"]),
+    ],
     &[
         ("acp", &["api", "service", "util"], &[]),
-        ("mini", &["api", "local", "store", "ui", "util"], &[]),
+        ("mini", &["api", "local", "store", "tui-ui", "util"], &[]),
         (
             "tui",
-            &["api", "drive", "local", "plugin", "store", "ui", "util"],
+            &["api", "drive", "local", "plugin", "store", "tui-ui", "util"],
             &["latex", "mermaid", "parity", "plugin-abi"],
         ),
     ],
     &[(
         "cli",
-        &["acp", "api", "latex", "local", "mermaid", "mini", "plugin", "service", "store", "tui", "ui", "util"],
+        &["acp", "api", "latex", "local", "mermaid", "mini", "plugin", "service", "store", "tui", "tui-ui", "util"],
         &[],
     )],
 ];

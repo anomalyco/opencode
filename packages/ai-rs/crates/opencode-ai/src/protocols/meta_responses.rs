@@ -16,8 +16,10 @@ use crate::protocols::open_responses::{
 };
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
 use crate::schema::events::{EventStream, StreamEvent};
-use crate::schema::media::detect_media_type;
-use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolResultPart};
+use crate::schema::media::{MediaKind, detect_media_type};
+use crate::schema::messages::{
+    AssistantContentPart, AssistantMessage, MediaPart, Message, ToolResultPart,
+};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
@@ -138,6 +140,14 @@ impl ProviderAdapter for MetaResponsesAdapter {
 
     fn name(&self) -> &'static str {
         NAME
+    }
+
+    fn lower_media(&self, part: &MediaPart, _request: &Request) -> Option<Value> {
+        if part.media.kind() != MediaKind::Audio {
+            return None;
+        }
+        let url = part.media.inline_data_url()?;
+        Some(json!({ "type": "input_audio", "audio_url": url }))
     }
 
     fn restore_hosted_tool_item(&self, item: &Value) -> Option<Value> {

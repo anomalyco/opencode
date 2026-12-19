@@ -5,8 +5,8 @@ use opencode_api::generated::{
     UsageLimitsBudgetScope, UsageLimitsInfo,
 };
 use opencode_api::js::locale_compare;
-use opencode_ui::dialog::{DIALOG_LIST_INSET, DialogCx, layout};
-use opencode_ui::select::Select;
+use opencode_tui_ui::dialog::{DIALOG_LIST_INSET, DialogCx, layout};
+use opencode_tui_ui::select::Select;
 use opencode_util::time::{self, Zone};
 
 use crate::local::Local;

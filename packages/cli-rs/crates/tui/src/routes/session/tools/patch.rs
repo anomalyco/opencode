@@ -162,7 +162,7 @@ pub fn file_blocks(
         .map(|file| {
             let block = path_block(cx, permission, width, label(file.kind), file.relative_path);
             let child = if file.kind != "delete" && file.patch.contains("@@") {
-                let diff = opencode_ui::diff::view_painted(
+                let diff = opencode_tui_ui::diff::view_painted(
                     cx.app,
                     cx.theme,
                     cx.syntax,
@@ -275,7 +275,7 @@ fn shown(cx: &Context<'_>, props: &Props<'_>, files: &[File<'_>]) -> Shown {
         return Shown::Applied { applied, common };
     }
     Shown::Pending {
-        targets: targets(opencode_ui::tool_info::PatchInput(props.input).patch_text().text()),
+        targets: targets(opencode_tui_ui::tool_info::PatchInput(props.input).patch_text().text()),
         status: props.status(),
         error: props.error().map(str::to_owned),
         common,
@@ -298,7 +298,7 @@ pub fn parse_files(value: Option<&Value>) -> Vec<File<'_>> {
         .filter_map(|item| {
             let file = item.as_object()?;
             let text = |key: &str| file.get(key).and_then(Value::as_str);
-            let number = |key: &str| file.get(key).and_then(opencode_ui::tool_info::finite_number);
+            let number = |key: &str| file.get(key).and_then(opencode_tui_ui::tool_info::finite_number);
             let kind = text("type").or(match text("status") {
                 Some("added") => Some("add"),
                 Some("deleted") => Some("delete"),
@@ -333,7 +333,7 @@ pub fn parse_script_changes(value: Option<&Value>) -> Vec<File<'_>> {
         .filter_map(|item| {
             let file = item.as_object()?;
             let text = |key: &str| file.get(key).and_then(Value::as_str);
-            let number = |key: &str| file.get(key).and_then(opencode_ui::tool_info::finite_number);
+            let number = |key: &str| file.get(key).and_then(opencode_tui_ui::tool_info::finite_number);
             let kind = match text("status")? {
                 "added" => "add",
                 "deleted" => "delete",

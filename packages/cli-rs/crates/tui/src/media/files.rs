@@ -16,7 +16,7 @@ use opencode_api::generated::{
     SessionMessageID,
 };
 use opencode_plugin::image::Pixels;
-use opencode_ui::prompt_input::attach::data_uri;
+use opencode_tui_ui::prompt_input::attach::data_uri;
 
 use tokio::io::AsyncWriteExt;
 

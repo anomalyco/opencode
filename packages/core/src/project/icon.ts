@@ -8,7 +8,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
 import type { Photon } from "../image/photon.js"
 import type { KV } from "../kv.js"
-import { ProjectTable } from "./sql.js"
+import { ProjectTable, visibleProject } from "./sql.js"
 import { ProjectSchema } from "./schema.js"
 
 export const DISCOVERY_VERSION = 2
@@ -230,7 +230,7 @@ export const refreshStale = Effect.fn("ProjectIcon.refreshStale")(function* (
   const rows = yield* db
     .select({ id: ProjectTable.id })
     .from(ProjectTable)
-    .where(and(isNull(ProjectTable.time_archived), ne(ProjectTable.id, ProjectSchema.ID.global)))
+    .where(and(visibleProject, isNull(ProjectTable.time_archived), ne(ProjectTable.id, ProjectSchema.ID.global)))
     .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
     .all()
     .pipe(Effect.orDie)

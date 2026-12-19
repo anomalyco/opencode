@@ -2,6 +2,7 @@ export * as WebSearchMcp from "./mcp.js"
 
 import { isRecord } from "@opencode/util/record"
 import { Duration, Effect, Option, Schema, Scope } from "effect"
+import { makeParser } from "effect/encoding/Sse"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { collectBoundedResponseBody } from "../../tool/http-body.js"
 
@@ -39,15 +40,14 @@ function extractResult(body: string): { readonly result: unknown } | { readonly 
     if (!("result" in message)) return undefined
     return { result: message.result }
   }
-  const trimmed = body.trim()
-  const direct = trimmed ? parse(trimmed) : undefined
-  if (direct) return direct
-  for (const line of body.split("\n")) {
-    if (!line.startsWith("data: ")) continue
-    const data = parse(line.substring(6))
-    if (data) return data
-  }
-  return undefined
+  let response = parse(body)
+  if (response) return response
+  const parser = makeParser((event) => {
+    if (event._tag === "Event") response ??= parse(event.data)
+  })
+  // Some providers close the body without the final event delimiter.
+  parser.feed(body + "\n\n")
+  return response
 }
 
 export const parseResponse = <F extends Schema.Struct.Fields>(body: string, result: Schema.Struct<F>) =>

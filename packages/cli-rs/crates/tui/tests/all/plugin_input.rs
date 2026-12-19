@@ -1831,7 +1831,7 @@ fn a_panel_shows_with_one_view_follows_its_room_and_its_theme() {
     let (mx, my) = support::at(&harness.app.text(), "MENU one").unwrap();
     let before = harness.app.render().cell(u32::from(mx), u32::from(my)).unwrap().fg;
     // A switch of the mode keeps the theme's name, which the plugins do not hear of: only the host restyles them.
-    assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_ui::theme::ThemeMode::Light), false));
+    assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_tui_ui::theme::ThemeMode::Light), false));
     harness.tui.theme_changed();
     settle(&harness);
     assert_eq!(probe(|probe| probe.panels.last().unwrap().1), generation, "the panel mounted again");

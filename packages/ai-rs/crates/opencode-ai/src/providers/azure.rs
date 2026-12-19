@@ -66,7 +66,7 @@ impl Azure {
 pub struct AzureBuilder {
     resource_name: Option<String>,
     base_url: Option<String>,
-    api_key: Option<Secret>,
+    api_key: AzureKey,
     api_version: Option<String>,
     query_params: BTreeMap<String, String>,
     use_deployment_based_urls: bool,
@@ -92,8 +92,15 @@ impl AzureBuilder {
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
         if !secret.expose().is_empty() {
-            self.api_key = Some(secret);
+            self.api_key = AzureKey::Explicit(secret);
         }
+        self
+    }
+
+    /// Send no Azure key: the caller's `authorization` header, such as a Microsoft Entra ID token set with
+    /// [`Self::header`], is the credential. A per-request `api_key` still replaces it.
+    pub fn without_api_key(mut self) -> Self {
+        self.api_key = AzureKey::None;
         self
     }
 
@@ -249,8 +256,6 @@ impl AzureBuilder {
             o.base_url = Some(messages_base_url);
             o.query = self.query_params.clone();
             o.auth = Some(messages_auth);
-            // Azure's Anthropic endpoint takes no cache markers.
-            o.capabilities.explicit_cache = None;
         });
 
         let mut pb = Provider::builder("azure")
@@ -288,25 +293,37 @@ impl AzureBuilder {
     }
 }
 
+/// The key an Azure provider sends when a request carries none of its own.
+#[derive(Clone, Default)]
+enum AzureKey {
+    /// Read `AZURE_OPENAI_API_KEY` on each request.
+    #[default]
+    Env,
+    Explicit(Secret),
+    /// Send no key, keeping the caller's `authorization` header.
+    None,
+}
+
 /// Azure authentication: strips any stale `authorization` header and sets `api-key` (OpenAI)
 /// or `x-api-key` (Anthropic on Foundry), honoring per-request `request.api_key` overrides.
-pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>) -> AuthSource {
+fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
     AuthSource::custom(move |request, override_key| {
-        request.headers.remove("authorization");
-        let raw = if let Some(key) = override_key {
-            crate::provider::validate_explicit_key("azure", key)?.to_owned()
-        } else if let Some(key) = &configured {
-            crate::provider::validate_explicit_key("azure", key)?.to_owned()
-        } else {
-            std::env::var("AZURE_OPENAI_API_KEY")
+        let raw = match (override_key, &configured) {
+            (Some(key), _) | (None, AzureKey::Explicit(key)) => {
+                crate::provider::validate_explicit_key("azure", key)?.to_owned()
+            }
+            // Without a key, the caller's `authorization` header, such as a Microsoft Entra ID token, is the credential.
+            (None, AzureKey::None) => return Ok(()),
+            (None, AzureKey::Env) => std::env::var("AZURE_OPENAI_API_KEY")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .ok_or_else(|| {
                     missing_azure_key(
                         "Missing API key for provider `azure` (checked: AZURE_OPENAI_API_KEY)",
                     )
-                })?
+                })?,
         };
+        request.headers.remove("authorization");
         request.set_header(header, raw);
         Ok(())
     })

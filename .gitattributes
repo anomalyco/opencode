@@ -5,7 +5,6 @@ packages/core/migration/**/snapshot.json linguist-generated
 packages/core/src/database/migration.gen.ts linguist-generated
 packages/core/src/models-dev/snapshot.txt linguist-generated
 packages/core/src/database/schema.gen.ts linguist-generated
-packages/desktop/src/main/storage/migration.gen.ts linguist-generated
 packages/protocol/openapi.json linguist-generated
 packages/client/src/promise/generated/** linguist-generated
 packages/client/src/effect/generated/** linguist-generated
@@ -26,3 +25,6 @@ packages/cli-rs/crates/ui/src/keymap/generated.rs linguist-generated
 packages/cli-rs/crates/ui/src/theme/generated/** linguist-generated
 packages/cli-rs/crates/util/fixtures/time.tsv linguist-generated
 packages/core/test/fixtures/pdf/*.pdf binary
+# OpenCode (Rune) vendored font license and PGO profiles.
+packages/desktop/apps/desktop/assets/fonts/IBMPlexMono-LICENSE.txt -text
+packages/desktop/apps/desktop/pgo/*.profdata binary

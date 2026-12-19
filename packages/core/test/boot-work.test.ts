@@ -156,8 +156,8 @@ const expected = {
   "boot + turn: git spawns not using the resolved executable": 0,
   // One step resolves the prompt hook model once, shared by the context, compaction and generate hooks.
   "turn: catalog lookups per step": 1,
-  // Azure is enabled without a resource name, so its model transform has nothing to rewrite.
-  "model rebuild: Azure model edits": 0,
+  // The context cap plugins update Azure's 12 large Claude models and 13 GPT models with long-context pricing.
+  "model rebuild: Azure model edits": 25,
 }
 
 describe("boot work", () => {

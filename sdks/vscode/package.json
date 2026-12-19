@@ -2,7 +2,7 @@
   "name": "opencode",
   "displayName": "opencode",
   "description": "opencode for VS Code",
-  "version": "2.5.1",
+  "version": "2.6.4",
   "publisher": "sst-dev",
   "repository": {
     "type": "git",
@@ -26,7 +26,8 @@
     "commands": [
       {
         "command": "opencode.openTerminal",
-        "title": "Open opencode",
+        "title": "Open Terminal",
+        "category": "OpenCode",
         "icon": {
           "light": "images/button-dark.svg",
           "dark": "images/button-light.svg"
@@ -34,7 +35,8 @@
       },
       {
         "command": "opencode.openNewTerminal",
-        "title": "Open opencode in new tab",
+        "title": "New OpenCode Terminal",
+        "category": "OpenCode",
         "icon": {
           "light": "images/button-dark.svg",
           "dark": "images/button-light.svg"
@@ -42,7 +44,8 @@
       },
       {
         "command": "opencode.addFilepathToTerminal",
-        "title": "Add Filepath to Terminal"
+        "title": "Add Filepath to Terminal",
+        "category": "OpenCode"
       }
     ],
     "menus": {

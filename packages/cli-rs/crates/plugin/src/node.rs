@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opencode_plugin_abi::{self as abi, Fence, Fenced, Line, v2};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::theme::Theme;
 use opentui::input::{MouseButton, MouseEventKind};
 use opentui::keymap::Disposer;
 use opentui::prelude::*;
@@ -370,7 +370,7 @@ pub fn add(
         abi::Node::Slot { path } => slot(parent, path),
         abi::Node::Markdown { text } => drop(parent.add(&markdown(text))),
         abi::Node::Spinner { label } => {
-            let spinner = opencode_ui::motion::Spinner::new(app).color(theme.interactive().step(200)).label(label);
+            let spinner = opencode_tui_ui::motion::Spinner::new(app).color(theme.interactive().step(200)).label(label);
             parent.add(&spinner);
         }
         abi::Node::Box {
@@ -1030,7 +1030,7 @@ pub(crate) fn color(theme: &Theme, value: Option<&abi::Color>) -> Option<Color> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opencode_ui::theme::{Catalog, ThemeMode};
+    use opencode_tui_ui::theme::{Catalog, ThemeMode};
     use opentui::testing::TestApp;
 
     #[test]
@@ -1230,7 +1230,7 @@ mod tests {
         let shown = |widths: &[u16]| {
             let app = TestApp::new(widths[0], 20);
             let (fences, dark) = (Fences::default(), theme.clone());
-            let mut renderers = opencode_ui::markdown::CodeBlockRenderers::default();
+            let mut renderers = opencode_tui_ui::markdown::CodeBlockRenderers::default();
             let render = move |block: &CodeBlock<'_>| {
                 fences.render(block, &dark, |fence| {
                     // Folds once, as a diagram does: some widths give the same rows, and a narrow one cuts them.
@@ -1241,8 +1241,8 @@ mod tests {
                 })
             };
             renderers.register("x", Rc::new(render));
-            let syntax = opencode_ui::code::syntax_theme(&theme);
-            let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
+            let syntax = opencode_tui_ui::code::syntax_theme(&theme);
+            let view = opencode_tui_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
             app.root().add(&view.set_markdown("```x\n```\n\n> ```x\n> ```"));
             app.render();
             for width in &widths[1..] {

@@ -1,10 +1,10 @@
 use opencode_parity::assert_fixture;
-use opencode_ui::dialog::{DialogKeymap, Dialogs, route_keys};
-use opencode_ui::keymap::{Keybinds, Options};
-use opencode_ui::keymap::{KeymapLayer, TuiCommand};
-use opencode_ui::select::{self, SelectAction, SelectOption, SelectProps};
-use opencode_ui::theme::{Catalog, Theme, ThemeError, ThemeMode};
-use opencode_ui::{alert, confirm, fuzzy, help, palette, path, prompt, toast};
+use opencode_tui_ui::dialog::{DialogKeymap, Dialogs, route_keys};
+use opencode_tui_ui::keymap::{Keybinds, Options};
+use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
+use opencode_tui_ui::select::{self, SelectAction, SelectOption, SelectProps};
+use opencode_tui_ui::theme::{Catalog, Theme, ThemeError, ThemeMode};
+use opencode_tui_ui::{alert, confirm, fuzzy, help, palette, path, prompt, toast};
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use std::cell::RefCell;
@@ -464,7 +464,9 @@ fn select_scrolls_as_typescript() {
             let kit = self::kit(72, 30);
             open_long(&kit);
             press(&kit, "down", count, frames);
-            let suffix = if frames { "-frames" } else { "" };
+            // Five presses before a frame scroll past the start, which OpenTUI's Rust scroll box does not keep
+            // (parity/deviations/OT2278-scroll-by-floor.md), so they land where five presses with frames do.
+            let suffix = if frames || count == 5 { "-frames" } else { "" };
             assert_fixture(&kit.app.render(), &format!("U.3/select-scroll-{count}{suffix}"));
         }
     }
