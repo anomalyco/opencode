@@ -9,6 +9,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectIcon } from "@opencode/core/project/icon"
 import { ProjectSchema } from "@opencode/core/project/schema"
 import { ProjectTable } from "@opencode/core/project/sql"
+import { WorktreeTable } from "@opencode/core/worktree/sql"
 import photon from "@silvia-odwyer/photon-node"
 import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
@@ -599,6 +600,41 @@ it.live(
       expect(cleared?.icon_url).toBeNull()
       expect(yield* ProjectIcon.refresh(filesystem, db, id)).toBeUndefined()
     }),
+)
+
+it.live("keeps an icon from another known checkout when the loading checkout has none", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const filesystem = yield* FSUtil.Service
+    const db = (yield* Database.Service).db
+    const canonical = path.join(tmp.path, "main")
+    const linked = path.join(tmp.path, "linked")
+    yield* Effect.promise(() => fs.mkdir(canonical, { recursive: true }))
+    yield* Effect.promise(() => Bun.write(path.join(linked, "favicon.svg"), svg))
+    const id = Project.ID.make("icon-flap")
+    yield* db
+      .insert(ProjectTable)
+      .values({ id, worktree: AbsolutePath.make(canonical), sandboxes: [] })
+      .run()
+    yield* db
+      .insert(WorktreeTable)
+      .values([
+        { project_id: id, directory: AbsolutePath.make(canonical) },
+        { project_id: id, directory: AbsolutePath.make(linked) },
+      ])
+      .run()
+
+    // Loading the linked checkout discovers its icon.
+    expect((yield* ProjectIcon.refresh(filesystem, db, id, linked))?.icon_url).toBe(url)
+    // Loading the canonical checkout, which has no icon, must not clear it.
+    expect(yield* ProjectIcon.refresh(filesystem, db, id, canonical)).toBeUndefined()
+    expect(yield* ProjectIcon.refresh(filesystem, db, id)).toBeUndefined()
+    expect((yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get())?.icon_url).toBe(url)
+
+    // Once no known checkout has an icon, it clears.
+    yield* Effect.promise(() => fs.rm(path.join(linked, "favicon.svg")))
+    expect((yield* ProjectIcon.refresh(filesystem, db, id, canonical))?.icon_url).toBeNull()
+  }),
 )
 
 it.live("refreshStale re-discovers active projects once per discovery version", () =>
