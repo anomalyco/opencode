@@ -15,6 +15,7 @@ import {
   footerMenuText,
   type RunFooterMenuItem,
 } from "./footer.menu"
+import { isEnter } from "../util/key"
 import { stringWidth } from "../util/string-width"
 import { monoShortcut } from "./mono"
 import type { RunFooterTheme } from "./theme"
@@ -243,7 +244,7 @@ function createSearchablePanelController<T extends PanelEntry>(input: {
       return
     }
 
-    if (name === "return") {
+    if (isEnter(event)) {
       event.preventDefault()
       const item = selected()
       if (item) {

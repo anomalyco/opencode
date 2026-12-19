@@ -162,6 +162,32 @@ test.each([16, 24, 40])(
   },
 )
 
+test("numpad enter answers mini question forms", async () => {
+  const app = await renderForm({
+    ...form,
+    fields: [
+      {
+        key: "target",
+        type: "string",
+        title: "Target",
+        options: [
+          { value: "stage", label: "Deploy to staging" },
+          { value: "prod", label: "Deploy to production" },
+        ],
+      },
+    ],
+  })
+  try {
+    await settle(app)
+    // Windows Terminal sends numpad Enter as the kitty sequence for codepoint 57414.
+    app.renderer.stdin.emit("data", Buffer.from("\x1b[57414u"))
+    await settle(app)
+    expect(app.replies[0]?.answer).toEqual({ target: "stage" })
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("advancing fields reveals the new choice without a second Enter", async () => {
   const app = await renderForm(
     {

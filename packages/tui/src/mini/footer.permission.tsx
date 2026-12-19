@@ -29,6 +29,7 @@ import {
   permissionShift,
   type PermissionOption,
 } from "./permission.shared"
+import { isEnter } from "../util/key"
 import { stringWidth } from "../util/string-width"
 import { toolFiletype } from "./tool"
 import { transparent, type RunBlockTheme, type RunFooterTheme } from "./theme"
@@ -262,7 +263,7 @@ export function RunPermissionBody(props: {
     }
 
     if (cur.submitting) {
-      if (["left", "right", "h", "l", "tab", "return", "escape"].includes(event.name)) {
+      if (["left", "right", "h", "l", "tab", "return", "kpenter", "escape"].includes(event.name)) {
         event.preventDefault()
       }
       return
@@ -286,7 +287,7 @@ export function RunPermissionBody(props: {
       return
     }
 
-    if (event.name === "return") {
+    if (isEnter(event)) {
       run(state().selected)
       event.preventDefault()
       return
