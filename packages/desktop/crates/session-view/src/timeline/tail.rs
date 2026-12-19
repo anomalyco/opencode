@@ -316,6 +316,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let interrupted = state.state == TurnTailState::Interrupted;
     let fades = state.mask.map(|_| &s.working_state().fades);
     let landing = fades.is_some_and(|f| row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)));
+    if landing && let Some(f) = fades { f.note_launched_session(session); }
     let tail_fold = if !state.thought_row && landing && reply.is_none()
         && (detail.prompt_lead != super::rhythm::PromptLead::None || detail.tail >= super::rhythm::L - crate::working::LANE_TEXT_TOP - 0.5)
         && s.smooth_timeline() && !s.reduced_motion()

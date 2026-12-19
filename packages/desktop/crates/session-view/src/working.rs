@@ -222,7 +222,10 @@ impl Working {
             self.last_activity.as_ref().filter(|(s, _)| s == session).map(|(_, a)| *a),
             handoff,
             self.steady.borrow().session_stamp(session),
-            self.fades.session_stamp(session),
+            {
+                let launched_here = self.fades.is_launched_session(session);
+                (launched_here, self.fades.session_stamp(session, is_shown || handoff.0 != 0 || launched_here || self.has_session_state(session) || self.fades.pending_gate.get() < 1.0))
+            },
             self.landings.session_stamp(session),
         )
             .hash(&mut h);

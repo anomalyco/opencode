@@ -62,6 +62,10 @@ pub struct Fades {
     /// Only the delivered prompt owns the status gate. Image matches also happen
     /// on undelivered steers and must not change that owner.
     launched: RefCell<String>,
+    /// Session whose `TurnTail` matched `launched`, so `session_stamp` keeps hashing `Phase::In`
+    /// while that turn holds shared `Live<f32>` opacity bindings (`tail::live_tracks`) and
+    /// invalidates once another session replaces `launched`.
+    launched_session: RefCell<String>,
     attachments: RefCell<Attachments>,
 }
 
@@ -81,6 +85,7 @@ impl Default for Fades {
             footer: Fade::default(),
             pending_gate: Live::new(1.0),
             launched: RefCell::default(),
+            launched_session: RefCell::default(),
             attachments: RefCell::default(),
         }
     }
@@ -158,14 +163,24 @@ impl Fades {
         })
     }
 
-    /// Narrow per-session fade state stamp (`0` when no lane fade belongs to `session`).
-    pub(super) fn session_stamp(&self, session: &str) -> u64 {
+    /// Narrow per-session fade state stamp (`0` when no relevant lane fade belongs to `session`).
+    ///
+    /// `working`, `interrupted`, and `footer` are single shared tracks overwritten by whichever
+    /// tab renders last. `Phase::Leaving` is always hashed so settling a fade-out unmounts the
+    /// exiting lane. Resting `Phase::Out` is omitted, and resting `Phase::In` is hashed only when
+    /// `include_in` is `true` (active/live/landing sessions whose cached `TurnTail` holds shared
+    /// `Live<f32>` opacity bindings that another tab can snap to `0.0`); settled tabs render with
+    /// static opacity (`tail::live_tracks == false`), so resting shared-track overwrites must not
+    /// invalidate their `session-content-*` region on Frame 2 or on warm tab returns.
+    pub(super) fn session_stamp(&self, session: &str, include_in: bool) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         let mut any = false;
         for (slot, fade) in [&self.working, &self.interrupted, &self.footer].into_iter().enumerate() {
             let st = fade.state.borrow();
-            if st.key.strip_prefix(session).is_some_and(|r| r.starts_with('\u{0}')) {
+            let relevant = matches!(st.phase, Phase::Leaving { .. })
+                || (include_in && st.phase == Phase::In);
+            if relevant && st.key.strip_prefix(session).is_some_and(|r| r.starts_with('\u{0}')) {
                 any = true;
                 (slot as u8, st.key.as_str(), std::mem::discriminant(&st.phase)).hash(&mut h);
             }
@@ -201,10 +216,21 @@ impl Fades {
     /// at 0 until it lands, noting the prompt so its own turn's lane waits for it ([`Self::launched`]).
     pub fn launch(&self, prompt: &str) -> Live<f32> {
         prompt.clone_into(&mut self.launched.borrow_mut());
+        self.launched_session.borrow_mut().clear();
         self.pending_gate.clone()
     }
     pub fn launched(&self, prompt: &str) -> bool {
         self.launched.borrow().as_str() == prompt
+    }
+    pub(crate) fn note_launched_session(&self, session: &str) {
+        let mut cur = self.launched_session.borrow_mut();
+        if cur.as_str() != session {
+            session.clone_into(&mut cur);
+        }
+    }
+    pub(super) fn is_launched_session(&self, session: &str) -> bool {
+        let cur = self.launched_session.borrow();
+        !cur.is_empty() && cur.as_str() == session
     }
     pub(crate) fn launch_attachments(&self, prompt: &str) {
         let mut a = self.attachments.borrow_mut();
