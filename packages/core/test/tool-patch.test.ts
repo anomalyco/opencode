@@ -48,10 +48,12 @@ let failRemoveErrorTarget: string | undefined
 let failWriteTarget: string | undefined
 let readsBeforeEditApproval = 0
 let editApproved = false
+let editAllowed = false
 let afterEditApproval = (): Effect.Effect<void> => Effect.void
 let formatFile = (_target: string): Effect.Effect<boolean> => Effect.succeed(false)
 
 const permission = permissionLayer({
+  allows: (input) => Effect.succeed(input.action === "edit" && editAllowed),
   assert: (input) =>
     Effect.sync(() => {
       assertions.push(input)
@@ -84,6 +86,7 @@ const reset = () => {
   failWriteTarget = undefined
   readsBeforeEditApproval = 0
   editApproved = false
+  editAllowed = false
   afterEditApproval = () => Effect.void
   formatFile = () => Effect.succeed(false)
 }
@@ -1212,6 +1215,62 @@ describe("PatchTool", () => {
               expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
             }),
           ),
+        ),
+      )
+    }),
+  )
+
+  it.live("rejects a patch whose file changed while its permission prompt waited", () =>
+    withTempDir((tmp) => {
+      reset()
+      const target = path.join(tmp.path, "changed.txt")
+      const other = path.join(tmp.path, "other.txt")
+      afterEditApproval = () => Effect.promise(() => fs.writeFile(target, "one\nfrom the editor\n")).pipe(Effect.orDie)
+      return Effect.promise(() => Promise.all([fs.writeFile(target, "one\n"), fs.writeFile(other, "two\n")])).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            executeTool(
+              registry,
+              call(
+                "*** Begin Patch\n*** Update File: other.txt\n@@\n-two\n+TWO\n*** Update File: changed.txt\n@@\n-one\n+ONE\n*** End Patch",
+              ),
+            ),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.gen(function* () {
+            expect(result).toMatchObject({
+              status: "error",
+              error: {
+                message:
+                  "patch rejected: changed.txt changed on disk while the patch waited for permission, so nothing was applied. Read it again and redo the patch.",
+              },
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("one\nfrom the editor\n")
+            expect(yield* Effect.promise(() => fs.readFile(other, "utf8"))).toBe("two\n")
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("applies an already allowed patch when its file changes after it was read", () =>
+    withTempDir((tmp) => {
+      reset()
+      editAllowed = true
+      const target = path.join(tmp.path, "changed.txt")
+      afterEditApproval = () => Effect.promise(() => fs.writeFile(target, "one\nfrom the editor\n")).pipe(Effect.orDie)
+      return Effect.promise(() => fs.writeFile(target, "one\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, (registry) =>
+            executeTool(registry, call("*** Begin Patch\n*** Update File: changed.txt\n@@\n-one\n+ONE\n*** End Patch")),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.gen(function* () {
+            expect(result).toMatchObject({ status: "completed" })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("ONE\n")
+          }),
         ),
       )
     }),

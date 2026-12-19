@@ -100,6 +100,8 @@ export const Plugin = {
               }
               const prepared: Prepared[] = []
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
+              // What each file held on disk when the patch was planned, checked again once permission is granted.
+              const read = new Map<string, { target: FileAccess.Target; text: string; bom: boolean }>()
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
                 if (!target.externalDirectory) return target
@@ -141,6 +143,7 @@ export const Plugin = {
                                   message: `patch verification failed: Failed to delete ${target.resource}: ${errorMessage(error)}`,
                                 }),
                             ),
+                            Effect.tap((content) => Effect.sync(() => read.set(file, { target, ...content }))),
                           )).text
                     prepared.push({ ...hunk, target, before, after: "" })
                     updates.set(file, { target, content: null })
@@ -166,6 +169,7 @@ export const Plugin = {
                             }),
                         ),
                       )
+                      read.set(file, { target, ...content })
                       return Bom.join(content.text, content.bom)
                     }))
                   const before = Bom.split(original).text
@@ -198,17 +202,37 @@ export const Plugin = {
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
               ])
-              yield* permission.assert({
+              const request = {
                 action: "edit",
                 resources: [...new Set(targets.map((target) => target.resource))],
                 save: [...new Set(targets.map(FileAccess.always))],
+                ...Permission.invocation(context),
+              }
+              // A patch that is already allowed writes right after reading. One that asks can wait while files change.
+              const asks = !(yield* permission.allows(request))
+              yield* permission.assert({
+                ...request,
                 metadata: {
                   filepath: targets.map((target) => target.resource).join(", "),
                   diff: patchFiles.map((file) => `${file.patch}\n`).join(""),
                   files: patchFiles,
                 },
-                ...Permission.invocation(context),
               })
+              if (asks)
+                yield* Effect.forEach(
+                  read.values(),
+                  (entry) =>
+                    FileMutation.assertUnchanged(entry.target.environment.files, entry.target.absolute, entry).pipe(
+                      Effect.catchTag("FileMutation.ChangedError", () =>
+                        Effect.fail(
+                          new ToolFailure({
+                            message: `patch rejected: ${entry.target.resource} changed on disk while the patch waited for permission, so nothing was applied. Read it again and redo the patch.`,
+                          }),
+                        ),
+                      ),
+                    ),
+                  { discard: true },
+                )
 
               yield* Effect.forEach(
                 prepared,
