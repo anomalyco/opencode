@@ -10,8 +10,8 @@ use opencode_ui::dialog::DialogSize;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{
-    Color, Cx, El, Key, KeyEvent, Spring, TextStyle, Transition, Tx, col, el, icon, row, spacer,
-    text,
+    Color, Cx, El, Key, KeyEvent, Mods, Spring, TextStyle, Transition, Tx, col, el, icon, row,
+    spacer, text,
 };
 use rune_theme_opencode::icons as ic;
 
@@ -33,9 +33,31 @@ const FEATURED: [(&str, &str); 5] = [
 ];
 
 enum Target {
-    Model { provider: String, id: String },
+    Model {
+        key: String,
+        provider: String,
+        id: String,
+    },
     Provider(String),
     AllProviders,
+}
+
+impl Target {
+    fn element_key(&self) -> String {
+        match self {
+            Self::Model { key, .. } => format!("unpaid-model-{key}"),
+            Self::Provider(id) => format!("unpaid-provider-{id}"),
+            Self::AllProviders => "unpaid-view-more-providers".to_owned(),
+        }
+    }
+
+    fn matches_key(&self, focused: &str) -> bool {
+        match self {
+            Self::Model { key, .. } => focused.strip_prefix("unpaid-model-") == Some(key.as_str()),
+            Self::Provider(id) => focused.strip_prefix("unpaid-provider-") == Some(id.as_str()),
+            Self::AllProviders => focused == "unpaid-view-more-providers",
+        }
+    }
 }
 
 /// Strips trailing `(free)` / `free` suffix (`unpaid.tsx:21`).
@@ -90,6 +112,7 @@ fn targets(host: &dyn ConnectHost) -> Vec<Target> {
     let mut out: Vec<Target> = free_models(host)
         .into_iter()
         .map(|m| Target::Model {
+            key: m.key.to_string(),
             provider: m.provider().to_owned(),
             id: m.id().to_owned(),
         })
@@ -127,7 +150,7 @@ pub fn close(host: &mut dyn ConnectHost, tx: &mut Tx) {
 
 fn activate(host: &mut dyn ConnectHost, target: Target, tx: &mut Tx) {
     match target {
-        Target::Model { provider, id } => {
+        Target::Model { provider, id, .. } => {
             host.select_free_model(&provider, &id, tx);
             close(host, tx);
         }
@@ -144,9 +167,17 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let list = targets(host);
     match ev.key {
         Key::Escape => close(host, tx),
-        Key::Down | Key::Up if !list.is_empty() => {
+        Key::Down | Key::Up if ev.mods == Mods::default() && !list.is_empty() => {
             let n = list.len();
-            let next = match (active, ev.key == Key::Down) {
+            let focused = tx.focused();
+            let current = focused
+                .and_then(|key| list.iter().position(|t| t.matches_key(key)))
+                .or_else(|| {
+                    (focused != Some("unpaid-models-close"))
+                        .then_some(active)
+                        .flatten()
+                });
+            let next = match (current, ev.key == Key::Down) {
                 (None, true) => 0,
                 (None, false) => n - 1,
                 (Some(i), true) => (i + 1) % n,
@@ -155,6 +186,10 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.instant();
             if let Modal::Unpaid { active } = &mut host.connect_mut().modal {
                 *active = Some(next);
+            }
+            if let Some(next_key) = list.get(next).map(Target::element_key) {
+                tx.scroll_into_view_in("unpaid-models-scroll", next_key.clone());
+                tx.focus_in("unpaid-models-dialog", next_key, true);
             }
         }
         Key::Enter => {
@@ -233,6 +268,10 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
             ),
         );
 
+        let autofocus_idx = current_key
+            .as_deref()
+            .and_then(|k| models.iter().position(|m| m.key.as_ref() == k))
+            .unwrap_or(0);
         for (idx, m) in models.iter().enumerate() {
             let display = display_model_name(&m.name);
             let is_current = current_key.as_deref() == Some(m.key.as_ref());
@@ -243,6 +282,7 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
                     .key(format!("unpaid-model-{}", m.key))
                     .role("button")
                     .label(display.clone())
+                    .checked(is_current)
                     .w_full()
                     .px(12.0)
                     .py(8.0)
@@ -276,6 +316,9 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
                 r = r
                     .child(spacer())
                     .child(icon(&ic::CHECK_SMALL, 16.0).color(p.icon));
+            }
+            if idx == autofocus_idx {
+                r = r.autofocus();
             }
             free_section = free_section.child(r);
         }
@@ -316,6 +359,11 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
         )
         .child(el().mt(2.0).child(ui::provider_mark(&id, p.icon)))
         .child(label_col);
+        let card = if models.is_empty() && idx == 0 {
+            card.autofocus()
+        } else {
+            card
+        };
         if p.dark {
             card.box_shadow(Pal::ring_in(p.q.border_strong))
         } else {
@@ -370,6 +418,12 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
                     .color(p.muted),
             ),
     );
+
+    let more_btn = if models.is_empty() && providers.is_empty() {
+        more_btn.autofocus()
+    } else {
+        more_btn
+    };
 
     let add_more = col()
         .key("unpaid-add-more")

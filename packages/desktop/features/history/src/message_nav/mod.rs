@@ -330,11 +330,24 @@ fn jump_by(host: &mut dyn MessageNavHost, sid: &str, current: Option<String>, of
     }
     drop(step(&mut host.message_nav_mut().cursor, Event::Jumped { session: sid, prompt: &prompt, row: &row }));
     if focus_timeline {
-        // Clear any stale caret/selection from a prior turn and focus the timeline; placing the
-        // caret directly inside a virtualized target turn (including markdown/image-only prompts)
-        // without `SelectRequest::Range` materializing offscreen rows awaits a Rune-side helper.
+        // Clear any stale caret/selection from a prior turn and focus the target turn's
+        // `turn-heading` inside its `u-{id}` row once mounted by `scroll_into_view_in`, falling
+        // back to the outer `timeline` when the prompt has no `u-{id}` bubble row (e.g. an
+        // image-only prompt).
         tx.clear_text_selection();
-        tx.focus("timeline", true);
+        let heading_row = if row.starts_with("u-") {
+            Some(row)
+        } else {
+            let user_row = format!("u-{prompt}");
+            host.timeline_rows(sid)
+                .is_some_and(|rows| rows.iter().any(|r| r.key == user_row))
+                .then_some(user_row)
+        };
+        if let Some(heading_row) = heading_row {
+            tx.focus_when_shown_in(heading_row, "turn-heading", true);
+        } else {
+            tx.focus("timeline", true);
+        }
     }
     tx.wake_after(Duration::ZERO);
 }
