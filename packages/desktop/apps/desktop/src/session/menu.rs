@@ -116,6 +116,24 @@ impl SessionMenuHost for App {
         Some((title, project))
     }
 
+    fn copy_conversation_enabled(&self, server: &ServerKey) -> bool {
+        crate::session::meta::flags::server_flag_state(self, server, "copy_conversation") == Some(true)
+    }
+
+    fn fixture_transcript(&self, server: &ServerKey, id: &str) -> Option<&opencode_kit::model::Transcript> {
+        if !matches!(*self.source, crate::Source::Fixture) || *server != self.active_server() {
+            return None;
+        }
+        self.transcripts.get(id)
+    }
+
+    fn copy_markdown(&mut self, text: String, tx: &mut Tx) {
+        tx.copy_then(text, |s: &mut App, result, _tx| match result {
+            Ok(()) => crate::status_toast::succeed(s, opencode_i18n::t!("rune.session.copyMarkdown.copied"), opencode_i18n::t!("rune.session.copyMarkdown.copiedDescription")),
+            Err(error) => crate::status_toast::fail(s, opencode_i18n::t!("rune.session.copyMarkdown.failed"), error.to_string()),
+        });
+    }
+
     fn with_server(&mut self, server: &ServerKey, f: &mut dyn FnMut(&mut dyn SessionMenuHost)) -> bool {
         crate::servers::runtime::with_server(self, server, |s| f(s)).is_some()
     }

@@ -182,6 +182,15 @@ impl Server {
         } else {
             v
         };
+        let messages = self.export_messages(session)?;
+        let name = export_filename(&info, session);
+        let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages })
+            .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
+        Ok((name, json))
+    }
+
+    /// Full message history for export and copy, oldest first. Restart once if a cursor expires.
+    pub fn export_messages(&self, session: &str) -> Result<Vec<Value>, WireError> {
         let mut messages = Vec::new();
         let mut cursor: Option<String> = None;
         let mut cursor_retried = false;
@@ -220,10 +229,7 @@ impl Server {
                 break;
             }
         }
-        let name = export_filename(&info, session);
-        let json = serde_json::to_string_pretty(&ExportPayload { info: &info, messages: &messages })
-            .map_err(|e| WireError::new("GET", &format!("/api/session/{session}/message"), WireKind::Other(e.to_string())))?;
-        Ok((name, json))
+        Ok(messages)
     }
 
     /// Forks `session` before `before` (`POST /api/session/:id/fork`).
