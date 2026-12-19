@@ -3,10 +3,11 @@ export * as ConfigEntryObserver from "./entry-observer.js"
 import type { EventDomain } from "@opencode/plugin/effect/event"
 import type { Entry } from "@opencode/schema/config"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Effect, PubSub, Stream } from "effect"
+import { Effect, FiberMap, Option, PubSub, Stream } from "effect"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
+import { Watcher } from "../../filesystem/watcher.js"
 
 export const observe = Effect.fnUntraced(function* (
   config: Config.Interface,
@@ -42,6 +43,7 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
   readonly reload: Effect.Effect<void>
 }) {
   const config = input.config
+  const watcher = Option.getOrUndefined(yield* Effect.serviceOption(Watcher.Service))
   const loaded = { documents: [] as A[] }
   const reload = input.load().pipe(
     Effect.tap((documents) => Effect.sync(() => (loaded.documents = documents))),
@@ -54,6 +56,11 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
   // so no update slips through while the debounce starts its pull.
   const changes = yield* PubSub.sliding<void>(1)
   const notify = () => PubSub.publish(changes, undefined)
+  // A source directory that is a symlink (`<root>/agents -> /elsewhere/agents`) sits outside the
+  // watched configuration roots, so the change feed never reports edits under its target.
+  const resync = watcher
+    ? yield* watchResolvedSources({ watcher, config, directories: input.directories, notify })
+    : Effect.void
   yield* config.changes().pipe(
     Stream.filterEffect((update) =>
       Effect.map(config.entries(), (entries) => isDirectorySource(entries, update.path, input.directories)),
@@ -61,17 +68,53 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
     Stream.runForEach(notify),
     Effect.forkScoped({ startImmediately: true }),
   )
-  yield* input.event
-    .subscribe({ types: ["config.updated"] })
-    .pipe(Stream.runForEach(notify), Effect.forkScoped({ startImmediately: true }))
+  yield* input.event.subscribe({ types: ["config.updated"] }).pipe(
+    Stream.runForEach(() => resync.pipe(Effect.andThen(notify()))),
+    Effect.forkScoped({ startImmediately: true }),
+  )
   const updates = yield* PubSub.subscribe(changes)
   yield* Stream.fromSubscription(updates).pipe(
     Stream.debounce("100 millis"),
     Stream.runForEach(() => reload),
     Effect.forkScoped({ startImmediately: true }),
   )
+  yield* resync
   loaded.documents = yield* input.load()
   return loaded
+})
+
+/**
+ * Watches the resolved target of every source directory that is a symlink to somewhere else, since
+ * the config watch only follows the configuration roots' own trees.
+ */
+const watchResolvedSources = Effect.fnUntraced(function* (input: {
+  readonly watcher: Watcher.Interface
+  readonly config: Config.Interface
+  readonly directories: readonly string[]
+  readonly notify: () => Effect.Effect<void>
+}) {
+  const fs = yield* FSUtil.Service
+  const targets = yield* FiberMap.make<string>()
+  return Effect.gen(function* () {
+    const resolved = new Set<string>()
+    for (const entry of yield* input.config.entries()) {
+      if (entry.type !== "directory") continue
+      for (const name of input.directories) {
+        const directory = path.join(entry.path, name)
+        const real = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+        if (real !== undefined && real !== path.resolve(directory)) resolved.add(real)
+      }
+    }
+    for (const [key] of Array.from(targets)) if (!resolved.has(key)) yield* FiberMap.remove(targets, key)
+    for (const target of resolved) {
+      yield* input.watcher
+        .subscribe({ path: target, type: "directory", ignore: FSUtil.ignoreGlobs })
+        .pipe(
+          Effect.flatMap(Stream.runForEach(() => input.notify())),
+          FiberMap.run(targets, target, { onlyIfMissing: true, startImmediately: true }),
+        )
+    }
+  })
 })
 
 // Matches anything at or under <root>/<name> for a config directory. No file-suffix
