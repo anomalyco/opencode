@@ -215,9 +215,11 @@ fn build_header_bar(
     )
 }
 
-/// Mounts the session identity header bar on `host` (`session-header-overlay`) inside its
-/// dedicated [`RetainedRegion`], falling back to an inline child when `SESSION_OVERLAY_REGIONS` is
-/// not registered (minimal unit-test hosts).
+/// Mounts the session identity header bar under `host` (`session-header-overlay`) inside a
+/// clean `session-header-retained` [`RetainedRegion`] child (keeping `scroll_bar_hover`'s
+/// `on_path` binding, pinning, paint order, fill, and `inert` on `host` so `plan_splice` never
+/// rejects the retained container with `RetainedFallbackReason::UnsupportedSubtree`). Falls back
+/// to an inline child when `SESSION_OVERLAY_REGIONS` is not registered (minimal unit-test hosts).
 pub(super) fn mount_header(s: &App, p: &Pal, host: El, mount: HeaderMount<'_>) -> El {
     let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) else {
         return host.child(build_header_bar(
@@ -230,23 +232,28 @@ pub(super) fn mount_header(s: &App, p: &Pal, host: El, mount: HeaderMount<'_>) -
     };
     let toggle_in_strip = mount.toggle_in_strip;
     let env = mount.env;
-    host.retained(&slot.header, move |s: &App, cx: &mut Cx<App>| {
-        let pal = crate::view::WindowPalette::sync_retained(s, cx);
-        let p: &Pal = &pal;
-        let _env = env.enter();
-        let Some(id) = route_session_id_untracked(s) else {
-            return col()
-                .key("session-header-empty")
-                .w_full()
-                .h(session_view::style::HEADER_H);
-        };
-        let (displayed, loading) = {
-            let _paused = rune::tracked::Paused::new();
-            (s.displayed_session(id), s.loading_session(id))
-        };
-        let header_target = displayed.unwrap_or(id);
-        build_header_bar(s, p, header_target, loading, toggle_in_strip)
-    })
+    let retained = col()
+        .key("session-header-retained")
+        .w_full()
+        .h(session_view::style::HEADER_H)
+        .retained(&slot.header, move |s: &App, cx: &mut Cx<App>| {
+            let pal = crate::view::WindowPalette::sync_retained(s, cx);
+            let p: &Pal = &pal;
+            let _env = env.enter();
+            let Some(id) = route_session_id_untracked(s) else {
+                return col()
+                    .key("session-header-empty")
+                    .w_full()
+                    .h(session_view::style::HEADER_H);
+            };
+            let (displayed, loading) = {
+                let _paused = rune::tracked::Paused::new();
+                (s.displayed_session(id), s.loading_session(id))
+            };
+            let header_target = displayed.unwrap_or(id);
+            build_header_bar(s, p, header_target, loading, toggle_in_strip)
+        });
+    host.child(retained)
 }
 
 fn build_pills(
@@ -386,7 +393,11 @@ pub(crate) fn invalidate_session_header(s: &App, tx: &mut Tx) -> bool {
     let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) else {
         return false;
     };
-    if !slot.header.is_mounted() || s.settings_open() || active_route_session_id(s).is_none() {
+    if !slot.header.is_mounted()
+        || s.settings_open()
+        || crate::plugin_host::aux_windows::has_open(s)
+        || active_route_session_id(s).is_none()
+    {
         return false;
     }
     let plugins = rune::Tracked::untracked(&s.plugins);
@@ -429,7 +440,7 @@ pub(crate) fn invalidate_session_jump_controls(s: &App, tx: &mut Tx) -> bool {
     if slot.last_jump_shown_hash.get() != shown_hash(shown) {
         return false;
     }
-    if has_pills(s, id, !child && !location_missing) != slot.last_has_pills.get() {
+    if child || location_missing || has_pills(s, id, true) != slot.last_has_pills.get() {
         return false;
     }
     tx.invalidate_region(slot.jump_controls.token());
