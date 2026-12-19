@@ -324,6 +324,7 @@ fn permission_card_frame(
         .description(said)
         .focusable(true)
         .tab_index(-1)
+        .landmark_entry()
         .w_full()
         .padding(12.0)
         .gap(10.0)
