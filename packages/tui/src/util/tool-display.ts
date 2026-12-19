@@ -17,6 +17,10 @@ function primitiveEntries(input: Record<string, unknown>, omit: readonly string[
   )
 }
 
+export function defaultToolExpansion(override: boolean | undefined, mode: "auto" | "always" | undefined) {
+  return override ?? mode === "always"
+}
+
 export function primitiveInputSummary(input: Record<string, unknown>, omit: readonly string[] = []) {
   const entries = primitiveEntries(input, omit)
   if (entries.length === 0) return ""
@@ -27,6 +31,8 @@ export type ExecuteCall = {
   tool: string
   status: "running" | "completed" | "error" | "interrupted"
   input?: Record<string, unknown>
+  output?: string
+  outputTruncated?: boolean
 }
 
 export function executeCalls(value: unknown): ExecuteCall[] {
@@ -40,7 +46,15 @@ export function executeCalls(value: unknown): ExecuteCall[] {
       (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted")
     )
       return []
-    return [{ tool, status, input: isRecord(call.input) ? call.input : undefined }]
+    return [
+      {
+        tool,
+        status,
+        input: isRecord(call.input) ? call.input : undefined,
+        ...(typeof call.output === "string" ? { output: call.output } : {}),
+        ...(call.outputTruncated === true ? { outputTruncated: true } : {}),
+      },
+    ]
   })
 }
 
