@@ -71,6 +71,7 @@ mod ops {
     pub(super) trait LandOps: 'static {
         fn ends(&self) -> &Ends;
         fn return_to_end(&mut self, session: &str);
+        fn watch_glide(&self, session: &str, tx: &mut Tx);
         fn inbox_for(&self, session: &str) -> Option<&Inbox>;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
         fn session_revert(&self, session: &str) -> Option<&str>;
@@ -88,6 +89,7 @@ mod ops {
     impl<S: TimelineHost> LandOps for S {
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
         fn return_to_end(&mut self, session: &str) { crate::jump::return_to_end(self, session); }
+        fn watch_glide(&self, session: &str, tx: &mut Tx) { crate::jump::watch_glide(self, session, tx); }
         fn inbox_for(&self, session: &str) -> Option<&Inbox> {
             <S as TimelineHost>::inbox_for(self, session)
         }
@@ -260,6 +262,7 @@ fn land_steer_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, text: 
     let prior = prior_width(s, session, local, tx);
     let was_far = s.ends().is_far_untracked(session);
     s.return_to_end(session);
+    s.watch_glide(session, tx);
     let words = text.to_owned();
     let local = local.to_owned();
     let left = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -318,6 +321,7 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
         let target = format!("scroll-{session}");
         s.return_to_end(session);
         if smooth_scroll {
+            s.watch_glide(session, tx);
             tx.scroll_to(target, 0.0, f32::MAX);
         } else {
             tx.scroll_to_y(target, f32::MAX);

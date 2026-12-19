@@ -2,7 +2,9 @@
 //! up (`session/timeline/virtualizer.tsx`, `interaction.ts`). Pressing it glides to the end, and
 //! the timeline follows new content again once it lands.
 mod bytes;
+mod glide;
 pub mod styles;
+pub use glide::{poll_glide, watch_glide};
 
 use std::collections::{HashMap, HashSet};
 
@@ -72,6 +74,8 @@ pub struct Ends {
     held: std::cell::RefCell<HashMap<String, (String, f32)>>,
     /// Each session's Jump to latest as drawn ([`Look`]), moved without a view.
     looks: std::cell::RefCell<HashMap<String, Look>>,
+    /// Active smooth return-to-end glide watch, cleared on landing, reopen, or interruption.
+    gliding: std::cell::RefCell<Option<glide::GlideWatch>>,
 }
 
 /// Jump to latest's fade and rise for one session. Crossing the threshold moves these alone
@@ -247,6 +251,7 @@ impl Ends {
         self.saved.remove(id);
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
+        self.clear_glide(id);
     }
 
     /// Bounds scroll/recall state to active sessions plus up to `max_closed` closed sessions so
@@ -276,6 +281,7 @@ impl Ends {
         self.saved.retain(|id, _| kept(id));
         self.held.borrow_mut().retain(|id, _| kept(id));
         self.looks.borrow_mut().retain(|id, _| kept(id));
+        self.retain_glide(&kept);
         self.recall.retain(&kept);
     }
 
@@ -324,6 +330,7 @@ impl Ends {
     /// transcript has the place's row ([`Ends::land`]), with Jump to latest as it was; otherwise
     /// its timeline mounts afresh on its end and follows it.
     pub fn reopen(&mut self, id: &str) {
+        self.clear_glide(id);
         let place = self.place(id);
         returning::step(&mut self.returning, returning::Event::Reopen { session: id, place: place.as_ref().map(|(row, at)| (row.as_str(), *at)) });
         if place.is_none() {
@@ -343,6 +350,7 @@ impl Ends {
         self.sync_far(id, false);
         self.held.borrow_mut().remove(id);
         self.looks.borrow_mut().remove(id);
+        self.clear_glide(id);
         true
     }
 
@@ -364,12 +372,11 @@ impl Ends {
         self.follow.remove(id);
         let (next, effect) = follow::step(cur, event);
         self.sync_far(id, next.far());
+        self.clear_glide(id);
         if next == Follow::Following {
             self.saved.remove(id);
             self.held.borrow_mut().remove(id);
-            if self.due(id) {
-                self.returning = Returning::Idle;
-            }
+            if self.due(id) { self.returning = Returning::Idle; }
         } else {
             self.follow.insert(id.to_owned(), next);
         }
@@ -483,6 +490,7 @@ fn far<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
 fn at_end<S: TimelineHost>(id: &str) -> impl Fn(&mut S, bool) -> bool + 'static {
     let id = id.to_owned();
     move |s: &mut S, at| {
+        if at { s.ends().clear_glide(&id); }
         if !s.ends().moves(&id, Event::AtEnd(at)) { return false; }
         let was_far = s.ends().is_far_untracked(&id);
         s.ends_mut().set_at_end(&id, at);
@@ -744,7 +752,7 @@ pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: u
                 if s.reduced_motion() {
                     tx.instant();
                     tx.scroll_to_y(target.clone(), f32::MAX);
-                } else { tx.scroll_to_bottom(target.clone()); }
+                } else { watch_glide(s, &session, tx); tx.scroll_to_bottom(target.clone()); }
                 if tx.by_keys() { s.focus_composer(tx); }
             });
         } else { button = button.inert(); }
