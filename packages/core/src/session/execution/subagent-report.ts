@@ -26,7 +26,10 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<SessionStore.Interface, "get" | "lastAssistantAfter" | "turnFinalAssistantsAfter" | "release">
+  readonly store: Pick<
+    SessionStore.Interface,
+    "get" | "lastAssistantAfter" | "completedAssistantsAfter" | "turnFinalAssistantsAfter" | "release"
+  >
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
@@ -143,23 +146,17 @@ export const make = (deps: Deps) => {
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
     if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
     if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
-    if (join) {
-      // A corrupt message row must not abort the release or skip the outbox row.
-      const assistants = yield* deps.store
-        .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
-        .pipe(Effect.result)
-      if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
-      if (assistants.success.length > 0) {
-        return { status: "completed", body: SubagentCompletion.texts(assistants.success) }
-      }
-      if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
-      return undefined
-    }
     // A corrupt message row must not abort the release or skip the outbox row.
-    const assistant = yield* deps.store.lastAssistantAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.result)
-    if (Result.isFailure(assistant)) return { status: "error", body: assistant.failure.message }
-    if (assistant.success !== undefined) {
-      return { status: "completed", body: SubagentCompletion.text(assistant.success) }
+    const assistants = yield* (
+      join
+        ? deps.store.turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
+        : startedSeq === undefined
+          ? deps.store.lastAssistantAfter({ sessionID }).pipe(Effect.map((last) => (last ? [last] : [])))
+          : deps.store.completedAssistantsAfter({ sessionID, afterSeq: startedSeq }).pipe(Effect.map(terminalReplies))
+    ).pipe(Effect.result)
+    if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
+    if (assistants.success.length > 0) {
+      return { status: "completed", body: SubagentCompletion.texts(assistants.success) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
     if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }
@@ -584,4 +581,13 @@ export const make = (deps: Deps) => {
   })
 
   return { started, setJoin, clear, prepare, recheck, recheckAll, restoreHeld, cancelIdle }
+}
+
+// Coalesced wakes can produce several replies before idle. Keep client tool narration
+// out of the report unless the entire busy period consisted of tool steps.
+function terminalReplies(assistants: ReadonlyArray<SessionMessage.Assistant>) {
+  const terminal = assistants.filter(
+    (message) => !message.content.some((part) => part.type === "tool" && part.executed !== true),
+  )
+  return terminal.length > 0 ? terminal : assistants.slice(-1)
 }
