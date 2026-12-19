@@ -85,7 +85,7 @@ fn pending_requests_stamp(s: &App) -> u64 {
                 resources,
                 message,
                 input,
-                can_save,
+                save,
                 required,
                 ..
             } => {
@@ -95,7 +95,7 @@ fn pending_requests_stamp(s: &App) -> u64 {
                     resources.as_slice(),
                     message.as_str(),
                     input.as_slice(),
-                    *can_save,
+                    save.as_slice(),
                     *required,
                 )
                     .hash(&mut h);

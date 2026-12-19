@@ -428,7 +428,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             resources,
             message,
             input,
-            can_save,
+            save,
             automation,
             ..
         },
@@ -499,6 +499,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         if !placeholder {
             push_resources(&mut lines, is_shell, resources);
         }
+    }
+    let can_save = !save.is_empty();
+    if action == "webfetch" && can_save {
+        lines.push((t!("ui.permission.allowAlways").to_owned(), Detail::Text));
+        push_resources(&mut lines, false, save);
     }
     let said = lines.iter().map(|(line, _)| line.as_str()).collect::<Vec<_>>().join(". ");
     let details = (!lines.is_empty()).then(|| {
