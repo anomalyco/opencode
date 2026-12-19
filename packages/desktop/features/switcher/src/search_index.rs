@@ -16,7 +16,7 @@ use opencode_kit::model::SessionInfo;
 use rune::time::Instant;
 use rune::{Latest, Tx, WakeKey, Waker};
 
-use crate::{SwitcherHost, SwitcherMode};
+use crate::{OpenFrame, SwitcherHost, SwitcherMode};
 
 mod built;
 mod snapshot;
@@ -49,8 +49,22 @@ const IDLE_POLL: Duration = Duration::from_secs(30);
 
 /// Delay (s) armed when deferring an empty-query opening-frame `session_snapshot`.
 const OPEN_DEFER_DELAY: f64 = 0.016;
+/// Maximum seconds from the first poll after open to keep deferring `session_snapshot` if
+/// `view_runs()` does not advance (for example on an occluded or viewless host).
+const OPEN_DEFER_MAX_WAIT: f64 = 0.05;
 /// Replaceable, cancellable per-window wake key for deferred opening-frame snapshots (`"sw_idxdf"`).
 pub(crate) const OPEN_DEFER_WAKE_KEY: WakeKey = WakeKey::new(0x7377_5f69_6478_6466);
+
+fn clear_open_frame(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    let was = host.switcher().open_frame;
+    if matches!(was, OpenFrame::Ready) {
+        return;
+    }
+    if matches!(was, OpenFrame::PendingArmed { .. }) {
+        tx.cancel_wake(OPEN_DEFER_WAKE_KEY);
+    }
+    host.switcher_mut().open_frame = OpenFrame::Ready;
+}
 
 /// The sessions' and projects' cells and versions, and SessionSearch::invalidate's count.
 type Version = (u64, u64, u64, u64, u64);
@@ -207,23 +221,39 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     // After the first frame, only for lists large enough to need it, while a surface searches.
     let demand = if !is_wanted(host) {
         Demand::Closed
-    } else if host.view_runs() > 1 && host.sessions().len() >= EAGER {
-        let sw = host.switcher();
-        let defer_open = sw.is_open()
-            && sw.mode != SwitcherMode::Commands
-            && sw.query().is_empty()
-            && !host.home_search_active()
-            && sw.is_open_frame(host.view_runs(), now);
-        if defer_open { Demand::DeferOpen } else { Demand::Eager }
     } else {
-        Demand::Open
+        let view_run = host.view_runs();
+        if view_run > 1 && host.sessions().len() >= EAGER {
+            let sw = host.switcher();
+            let defer_open = sw.is_open()
+                && sw.mode != SwitcherMode::Commands
+                && sw.query().is_empty()
+                && !host.home_search_active()
+                && now.is_finite()
+                && match sw.open_frame {
+                    OpenFrame::Ready => false,
+                    OpenFrame::PendingUnarmed { view_run: opened } => view_run == opened,
+                    OpenFrame::PendingArmed { view_run: opened, due, .. } => {
+                        view_run == opened && due.is_finite() && now + 1e-9 < due
+                    }
+                };
+            if defer_open { Demand::DeferOpen } else { Demand::Eager }
+        } else {
+            Demand::Open
+        }
     };
+    if demand != Demand::DeferOpen {
+        clear_open_frame(host, tx);
+    }
     // `State::Empty` ignores closed polls; skip version reads and `Instant::now()`.
     if !changed && demand == Demand::Closed && host.session_search().is_empty() {
         return false;
     }
     let version = session_version(host);
     let effect = host.session_search_mut().state.get_mut().step(Event::Poll { version, now, wall: Instant::now(), demand });
+    if !matches!(effect, Some(Effect::WakeNext)) {
+        clear_open_frame(host, tx);
+    }
     match effect {
         Some(Effect::Build) => {
             let snapshot = session_snapshot(host);
@@ -236,7 +266,20 @@ pub fn poll(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
             ss.worker.request(snapshot, |s| Built::from(s, true));
         }
         Some(Effect::WakeAt(due)) => tx.wake_at(due),
-        Some(Effect::WakeNext) => tx.wake_at_key(OPEN_DEFER_WAKE_KEY, now + OPEN_DEFER_DELAY),
+        Some(Effect::WakeNext) => match host.switcher().open_frame {
+            OpenFrame::PendingUnarmed { view_run: opened } => {
+                let due = now + OPEN_DEFER_MAX_WAIT;
+                let wake_at = (now + OPEN_DEFER_DELAY).min(due);
+                tx.wake_at_key(OPEN_DEFER_WAKE_KEY, wake_at);
+                host.switcher_mut().open_frame = OpenFrame::PendingArmed { view_run: opened, due, wake_at };
+            }
+            OpenFrame::PendingArmed { view_run: opened, due, wake_at } if now + 1e-9 >= wake_at => {
+                let next_wake = (now + OPEN_DEFER_DELAY).min(due);
+                tx.wake_at_key(OPEN_DEFER_WAKE_KEY, next_wake);
+                host.switcher_mut().open_frame = OpenFrame::PendingArmed { view_run: opened, due, wake_at: next_wake };
+            }
+            OpenFrame::Ready | OpenFrame::PendingArmed { .. } => {}
+        },
         Some(Effect::Cancel(retired)) => {
             let ss = host.session_search_mut();
             ss.worker.cancel();

@@ -18,7 +18,8 @@ pub fn open(host: &mut dyn SwitcherHost) {
 
 /// Opens the switcher in `mode`, capturing the currently focused element from `tx` for overlay return focus.
 pub fn open_with_tx(host: &mut dyn SwitcherHost, mode: SwitcherMode, tx: &mut Tx) {
-    open_mode(host, mode, tx.focused().map(str::to_owned));
+    let return_focus = tx.focused().map(str::to_owned);
+    open_mode_inner(host, mode, return_focus, Some(tx));
 }
 
 pub fn open_session_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
@@ -47,8 +48,24 @@ pub fn open_archived_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
     open_with_tx(host, SwitcherMode::Archived, tx);
 }
 
+fn cancel_defer_wakes(tx: Option<&mut Tx>, remote: bool, open: bool) {
+    let Some(tx) = tx else {
+        return;
+    };
+    if remote {
+        tx.cancel_wake(servers::REMOTE_SEEDS_WAKE_KEY);
+    }
+    if open {
+        tx.cancel_wake(crate::search_index::OPEN_DEFER_WAKE_KEY);
+    }
+}
+
 /// Opens or switches the palette to `mode`, notifying `OverlayStack` when opening from closed.
 pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>) {
+    open_mode_inner(host, mode, return_focus, None);
+}
+
+fn open_mode_inner(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>, tx: Option<&mut Tx>) {
     let (was_open, carried) = match &host.switcher().phase {
         SwitcherPhase::Open { restore_composer, restore_focus, .. } => {
             if host.switcher().mode == mode {
@@ -80,17 +97,21 @@ pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: 
         *sw.prefetched.get_mut() = None;
     }
     let (remotes, remote_seeds) = servers::open(host, open_frame);
-    {
+    let (cancel_remote_wake, cancel_open_wake) = {
         let sw = host.switcher_mut();
+        let prev_remote_armed = matches!(sw.remote_seeds, servers::RemoteSeeds::RecentArmed { .. });
+        let prev_open_armed = matches!(sw.open_frame, OpenFrame::PendingArmed { .. });
         sw.remotes = remotes;
         sw.remote_seeds = remote_seeds;
         sw.open_frame = if mode == SwitcherMode::Commands {
             OpenFrame::Ready
         } else {
-            OpenFrame::Pending { view_run: open_frame, opened_at: now }
+            OpenFrame::PendingUnarmed { view_run: open_frame }
         };
         sw.shown.step(shown::Event::Opened { now });
-    }
+        (prev_remote_armed, prev_open_armed)
+    };
+    cancel_defer_wakes(tx, cancel_remote_wake, cancel_open_wake);
     if !was_open {
         host.on_overlay_opened(OVERLAY_ID, restore_focus);
     }
@@ -129,18 +150,11 @@ fn close_inner(host: &mut dyn SwitcherHost, restore: bool, mut tx: Option<&mut T
         sw.remotes.shrink_to_fit();
         let cancel_remote_wake = matches!(sw.remote_seeds, servers::RemoteSeeds::RecentArmed { .. });
         sw.remote_seeds = servers::RemoteSeeds::Ready;
-        let cancel_open_wake = matches!(sw.open_frame, OpenFrame::Pending { .. });
+        let cancel_open_wake = matches!(sw.open_frame, OpenFrame::PendingArmed { .. });
         sw.open_frame = OpenFrame::Ready;
         (restore_composer, restore_focus, cancel_remote_wake, cancel_open_wake)
     };
-    if let Some(tx) = tx.as_deref_mut() {
-        if cancel_remote_wake {
-            tx.cancel_wake(servers::REMOTE_SEEDS_WAKE_KEY);
-        }
-        if cancel_open_wake {
-            tx.cancel_wake(crate::search_index::OPEN_DEFER_WAKE_KEY);
-        }
-    }
+    cancel_defer_wakes(tx.as_deref_mut(), cancel_remote_wake, cancel_open_wake);
     host.after_switcher_close(restore && restore_composer);
     host.on_overlay_closed(OVERLAY_ID);
     if restore
@@ -218,7 +232,7 @@ pub fn run_action(host: &mut dyn SwitcherHost, action: Action, tx: &mut Tx) {
     } else {
         None
     };
-    close(host, false);
+    close_with_tx(host, false, tx);
     if let Some(s) = pending_session {
         host.push_session(s);
     }

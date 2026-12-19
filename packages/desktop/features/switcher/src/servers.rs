@@ -288,14 +288,17 @@ fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
     let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
     let sw = host.switcher_mut();
     sw.remote_seeds = RemoteSeeds::Ready;
+    fn same_slice<T>(a: &Arc<[T]>, b: &Arc<[T]>) -> bool {
+        (a.is_empty() && b.is_empty()) || Arc::ptr_eq(a, b)
+    }
     let mut rev_changed = false;
     for seed in seeds {
         if let Some(r) = sw.remotes.iter_mut().find(|r| r.server == seed.server) {
-            let same = Arc::ptr_eq(&r.base_known, &seed.known)
+            let same = same_slice(&r.base_known, &seed.known)
                 && Arc::ptr_eq(&r.base_indexed, &seed.indexed)
-                && Arc::ptr_eq(&r.projects, &seed.projects)
-                && Arc::ptr_eq(&r.used, &seed.used)
-                && Arc::ptr_eq(&r.other, &seed.other)
+                && same_slice(&r.projects, &seed.projects)
+                && same_slice(&r.used, &seed.used)
+                && same_slice(&r.other, &seed.other)
                 && r.tag == seed.tag;
             r.tag = seed.tag;
             r.conn = seed.conn;
@@ -530,6 +533,12 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     }
     let mut changed = upgraded_visible;
     let q = q.to_owned();
+    if host.switcher().mode == SwitcherMode::Archived
+        && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready)
+        && landed.iter().any(|(_, r)| matches!(&r.items, Ok(items) if !items.is_empty()))
+    {
+        ensure_full(host, tx);
+    }
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
     let sw = host.switcher_mut();

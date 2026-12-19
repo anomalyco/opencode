@@ -304,17 +304,18 @@ pub(crate) enum Restore {
     Detached { server: ServerKey, session: String, fallback: Box<SessionInfo> },
 }
 
-/// Maximum seconds to keep deferring the opening-frame `session_snapshot` if `view_runs()`
-/// does not advance (for example on an occluded or viewless host).
-const OPEN_FRAME_MAX_DEFER_SECS: f64 = 0.05;
-
 /// Tracks whether the palette is still on the frame in which it opened so heavy full-list warmup
 /// (`session_snapshot`) waits until Frame 0 paints unless the user types first.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum OpenFrame {
     #[default]
     Ready,
-    Pending { view_run: u64, opened_at: f64 },
+    /// Opened while `view_runs() == view_run`; awaiting the first `search_index::poll` to arm its
+    /// deadline against the poll's live clock (instead of a potentially stale `host.clock()`).
+    PendingUnarmed { view_run: u64 },
+    /// Deferred on `view_run` until `view_runs()` advances or `due` (`tx.clock()` seconds) elapses,
+    /// with `OPEN_DEFER_WAKE_KEY` armed for `wake_at`.
+    PendingArmed { view_run: u64, due: f64, wake_at: f64 },
 }
 
 /// A source's answer to the request that carried `attempt`; `Err` when it failed.
@@ -401,19 +402,6 @@ pub struct Switcher {
 impl Switcher {
     pub fn is_open(&self) -> bool {
         matches!(self.phase, SwitcherPhase::Open { .. })
-    }
-
-    /// True while still on the palette's opening frame and within [`OPEN_FRAME_MAX_DEFER_SECS`].
-    pub(crate) fn is_open_frame(&self, view_run: u64, now: f64) -> bool {
-        match self.open_frame {
-            OpenFrame::Ready => false,
-            OpenFrame::Pending { view_run: opened, opened_at } => {
-                view_run == opened
-                    && now.is_finite()
-                    && opened_at.is_finite()
-                    && now < opened_at + OPEN_FRAME_MAX_DEFER_SECS
-            }
-        }
     }
 
     /// True when the switcher is open or has a pending fixture find or active archive-restore timer.

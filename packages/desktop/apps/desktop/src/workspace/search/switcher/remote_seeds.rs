@@ -5,7 +5,7 @@
 //! building a full recency map on the input frame.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use opencode_feature_switcher::{SharedRemoteSeed, insert_top_k, is_automation};
 use opencode_kernel::Slot;
@@ -91,7 +91,8 @@ fn parked_live_server(s: &mut App, key: &ServerKey) -> Option<Server> {
 }
 
 fn empty_projects_arc() -> Arc<[Project]> {
-    Arc::from([])
+    static EMPTY: OnceLock<Arc<[Project]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
 }
 
 fn read_parked_used_projects(s: &mut App, key: &ServerKey) -> UsedProjects {

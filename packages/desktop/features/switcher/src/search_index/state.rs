@@ -94,9 +94,15 @@ impl State {
                 Some(Effect::Build)
             }
             (State::Empty, Event::Poll { demand: Demand::DeferOpen, .. }) => Some(Effect::WakeNext),
-            (State::Ready { built, at, .. }, Event::Poll { version, wall, demand: Demand::DeferOpen, .. }) if built.version != version => {
-                *self = State::Ready { built, at, used: wall };
-                Some(Effect::WakeNext)
+            (State::Ready { built, at, .. }, Event::Poll { version, now, wall, demand: Demand::DeferOpen }) if built.version != version => {
+                let due = at + SETTLE;
+                if now >= due {
+                    *self = State::Ready { built, at, used: wall };
+                    Some(Effect::WakeNext)
+                } else {
+                    *self = State::Settling { built, due, used: wall };
+                    Some(Effect::WakeAt(due))
+                }
             }
             (State::Settling { built, due, .. }, Event::Poll { now, wall, demand: Demand::DeferOpen, .. }) => {
                 *self = State::Settling { built, due, used: wall };
