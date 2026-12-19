@@ -65,6 +65,37 @@ it.live(
 )
 
 it.live(
+  "lists an untracked folder on the first diff request for a cold location",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-cold-")))
+      const repo = path.join(tmp.path, "repo")
+      yield* Effect.promise(() => Bun.write(path.join(repo, "newdir", "a.ts"), "export const a = 1\n"))
+      // A repository with no commits, where Git lists the folder as one untracked `newdir/` row.
+      yield* Effect.promise(() => $`git -C ${repo} init -q`)
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const diff = (directory: string) => {
+        const url = new URL("/api/vcs/diff", "http://opencode.local")
+        url.searchParams.set("location[directory]", directory)
+        url.searchParams.set("mode", "working")
+        url.searchParams.set("untracked", "folders")
+        return Effect.promise(() => server.fetch(url).then((response) => response.json()))
+      }
+      // No wait for plugins: the first request on each cold location must not answer before the Git provider registers.
+      expect(yield* diff(repo)).toMatchObject({ data: [expect.objectContaining({ file: "newdir/" })] })
+      expect(yield* diff(path.join(repo, "newdir"))).toMatchObject({
+        data: [expect.objectContaining({ file: "newdir/a.ts", additions: 1 })],
+      })
+    }),
+  15_000,
+)
+
+it.live(
   "does not create a project directory while initializing Git",
   () =>
     Effect.gen(function* () {
