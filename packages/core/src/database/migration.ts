@@ -131,6 +131,9 @@ export function applyOnly(db: Database, input: Migration[]) {
       const nativeTransactions = db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
       const apply = db.transaction((tx) =>
         Effect.gen(function* () {
+          // `completed` was read outside this transaction, so another process sharing the database may have applied
+          // this migration since. The transaction holds SQLite's write lock (BEGIN IMMEDIATE), so re-check here.
+          if (yield* tx.get(sql`SELECT id FROM ${sql.identifier("migration")} WHERE id = ${migration.id}`)) return false
           // Durable Object SQLite rejects the foreign_keys toggle and commits any implicit turn transaction when
           // opening storage.transaction(...), so defer_foreign_keys must be enabled inside the transaction itself.
           // Note that defer_foreign_keys does not suppress ON DELETE CASCADE or SET NULL, so foreignKeys: false must
@@ -142,6 +145,7 @@ export function applyOnly(db: Database, input: Migration[]) {
           yield* tx.run(
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           )
+          return true
         }),
       )
       const run =
@@ -149,11 +153,11 @@ export function applyOnly(db: Database, input: Migration[]) {
           ? apply
           : Effect.gen(function* () {
               yield* db.run(sql`PRAGMA foreign_keys = OFF`)
-              yield* apply.pipe(
+              return yield* apply.pipe(
                 Effect.ensuring(Effect.asVoid(db.run(sql`PRAGMA foreign_keys = ON`)).pipe(Effect.orDie)),
               )
             })
-      yield* run.pipe(
+      const applied = yield* run.pipe(
         Effect.tapError((error) =>
           Effect.logError("database migration failed", {
             migration: migration.id,
@@ -162,7 +166,7 @@ export function applyOnly(db: Database, input: Migration[]) {
           }),
         ),
       )
-      yield* Effect.logInfo("database migration completed", {
+      yield* Effect.logInfo(applied ? "database migration completed" : "database migration already applied", {
         migration: migration.id,
         durationMs: Date.now() - started,
       })
