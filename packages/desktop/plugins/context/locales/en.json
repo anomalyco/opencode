@@ -81,7 +81,7 @@
   "tab.empty.title": "No context yet",
   "tab.empty.description": "Send a message to see what fills the window.",
   "tab.refreshFailed": "Refresh failed: {{error}}",
-  "warning.mismatch": "Estimates exceed model total by {{pct}}%. Showing unscaled counts.",
+  "warning.mismatch": "Unscaled estimates from stored messages exceed the provider’s prompt count by {{pct}}%. They don’t account for messages pruned by plugins.",
   "warning.drift": "Breakdown scaled down {{pct}}% to match provider prompt total (cross-model tokenizer drift).",
   "chart.map.setup": "Setup",
   "chart.map.other": "Other",
