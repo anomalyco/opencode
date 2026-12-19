@@ -8,5 +8,6 @@ These packages are not bundled with OpenCode or loaded automatically. Do not add
 | ------------------------------------------------------ | --------------------------------------- |
 | [Cloudflare artifacts](cloudflare-artifacts/README.md) | `packages/plugins/cloudflare-artifacts` |
 | [Figma](figma/README.md)                               | `packages/plugins/figma`                |
+| [Hostman](hostman/README.md)                           | `packages/plugins/hostman`              |
 | [S3 artifacts](s3-artifacts/README.md)                 | `packages/plugins/s3-artifacts`         |
 | [Vercel artifacts](vercel-artifacts/README.md)         | `packages/plugins/vercel-artifacts`     |
