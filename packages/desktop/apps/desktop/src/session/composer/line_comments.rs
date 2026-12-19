@@ -265,10 +265,16 @@ impl LineCommentsHost for App {
         }
         match origin {
             Some(CommentOrigin::Review) => {
-                self.open_review_for_session(sid, None, None, Some(path), None, tx);
+                let doc = review_doc_path(self, sid, path);
+                self.open_review_for_session(sid, None, None, Some(doc.as_str()), None, tx);
             }
             _ => {
-                self.open_workspace_file_source(sid, path, false, None, false, tx);
+                if path.starts_with('@') {
+                    let doc = review_doc_path(self, sid, path);
+                    self.open_review_for_session(sid, None, None, Some(doc.as_str()), None, tx);
+                } else {
+                    self.open_workspace_file_source(sid, path, false, None, false, tx);
+                }
             }
         }
     }
@@ -503,9 +509,60 @@ impl Feature<App> for AnnotationsFeature {
     }
 }
 
+/// Notes for a review surface: its view paths (`@root/rel`) map into canonical annotation keys
+/// (main root → bare `rel`; reference root → `@configAlias/rel`; bare Turn paths stay).
+pub(crate) fn review_notes(s: &App, sid: &str, surface: Surface) -> std::rc::Rc<host::Notes> {
+    let server = s.comment_server_for_session(sid);
+    let Some(directory) = s.session_untracked(sid).map(|info| info.directory.clone()) else {
+        return host::Notes::new(server, sid, surface);
+    };
+    let main = opencode_kit::references::main_display(&directory);
+    let roots = crate::review::annotation_roots(
+        &s.kernel.slots.untracked(&crate::review::REVIEW).refs,
+        &directory,
+    );
+    let key = move |path: &str| {
+        let Some((root, rel)) = opencode_kit::references::parse_reference_path(path) else {
+            return path.to_owned();
+        };
+        if root == main {
+            return rel.to_owned();
+        }
+        roots
+            .iter()
+            .find(|(display, _)| display == root)
+            .map(|(_, alias)| opencode_kit::references::format_reference_path(alias, rel))
+            .unwrap_or_else(|| path.to_owned())
+    };
+    host::Notes::mapped(server, sid, surface, std::rc::Rc::new(key))
+}
+
+/// The review's internal doc path for a canonical annotation key (the inverse of [`review_notes`]).
+pub(crate) fn review_doc_path(s: &App, sid: &str, key: &str) -> String {
+    let Some(directory) = s.session_untracked(sid).map(|info| info.directory.clone()) else {
+        return key.to_owned();
+    };
+    let review = s.kernel.slots.untracked(&crate::review::REVIEW);
+    let main_root = review.sessions.get(sid).and_then(|sr| sr.main_root.as_deref());
+    crate::review::annotation_doc_path(&review.refs, &directory, main_root, key)
+}
+
+/// The `(directory, relative path)` a canonical annotation key reads on the server: a main-root
+/// key resolves in the session directory; a reference key `@configAlias/rel` resolves in that
+/// reference root's own path (from the review's catalog).
+pub(crate) fn annotation_read_target(s: &App, directory: &str, key: &str) -> Option<(String, String)> {
+    let Some((root, rel)) = opencode_kit::references::parse_reference_path(key) else {
+        return Some((directory.to_owned(), key.to_owned()));
+    };
+    let review = s.kernel.slots.untracked(&crate::review::REVIEW);
+    let path = review.refs.root(root)?.path.clone();
+    Some((path, rel.to_owned()))
+}
+
 pub(crate) fn other_file_impl(s: &App, spot: &Spot) -> bool {
+    let doc = review_doc_path(s, &spot.session, &spot.path);
     let Some(sr) = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session) else { return false };
-    let Some(file) = sr.diffs.file_index(&spot.path) else { return false };
+    let Some(file) = sr.diffs.file_index(&doc) else { return false };
     sr.diffs.selection().is_some_and(|sel| sel.file != file)
 }
 
@@ -513,9 +570,10 @@ pub(crate) fn view_selection_impl(s: &App, spot: &Spot) -> Option<Range> {
     match spot.surface {
         Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(host::code_doc_selection),
         Surface::Review | Surface::Narrow => {
+            let doc = review_doc_path(s, &spot.session, &spot.path);
             let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
-            let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            host::diff_doc_file_selection(diffs, &spot.path)
+            let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&doc)? };
+            host::diff_doc_file_selection(diffs, &doc)
         }
     }
 }
@@ -531,18 +589,19 @@ pub(crate) fn set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Ra
             }
         }
         Surface::Review | Surface::Narrow => {
+            let doc = review_doc_path(s, &spot.session, &spot.path);
             let want = range.map(|r| {
                 let side = r.side.unwrap_or(Side::New);
                 let end_side = r.end_side.unwrap_or(side);
                 Range { start: r.start, end: r.end, side: Some(side), end_side: (end_side != side).then_some(end_side) }
             });
             let unchanged = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session)
-                .and_then(|sr| if spot.surface == Surface::Review { Some(&sr.diffs) } else { sr.narrow.diff(&spot.path) })
-                .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || host::diff_doc_file_selection(diffs, &spot.path) == want);
+                .and_then(|sr| if spot.surface == Surface::Review { Some(&sr.diffs) } else { sr.narrow.diff(&doc) })
+                .is_none_or(|diffs| diffs.file_index(&doc).is_none() || host::diff_doc_file_selection(diffs, &doc) == want);
             if unchanged { return; }
             let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return };
-            let diffs = if spot.surface == Surface::Review { Some(&mut sr.diffs) } else { sr.narrow.diff_mut(&spot.path) };
-            if let Some(diffs) = diffs { host::set_diff_doc_selection(diffs, &spot.path, range); }
+            let diffs = if spot.surface == Surface::Review { Some(&mut sr.diffs) } else { sr.narrow.diff_mut(&doc) };
+            if let Some(diffs) = diffs { host::set_diff_doc_selection(diffs, &doc, range); }
         }
     }
 }
@@ -551,17 +610,19 @@ pub(crate) fn line_preview_impl(s: &App, spot: &Spot, range: Range) -> Option<St
     match spot.surface {
         Surface::Files => host::code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range),
         Surface::Review | Surface::Narrow => {
+            let doc = review_doc_path(s, &spot.session, &spot.path);
             let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
-            let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            host::diff_doc_preview(diffs, &spot.path, range)
+            let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&doc)? };
+            host::diff_doc_preview(diffs, &doc, range)
         }
     }
 }
 
 pub(crate) fn showing_review_impl(s: &App, sid: &str, path: &str) -> Option<Surface> {
+    let doc = review_doc_path(s, sid, path);
     let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid)?;
-    if s.narrow() { return sr.narrow.is_open(path).then_some(Surface::Narrow); }
-    (s.is_review_active() && sr.active_path.as_deref() == Some(path)).then_some(Surface::Review)
+    if s.narrow() { return sr.narrow.is_open(&doc).then_some(Surface::Narrow); }
+    (s.is_review_active() && sr.active_path.as_deref() == Some(doc.as_str())).then_some(Surface::Review)
 }
 
 pub(crate) fn scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &mut Tx) {
@@ -572,8 +633,9 @@ pub(crate) fn scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &
             }
         }
         Surface::Review => {
+            let doc = review_doc_path(s, &spot.session, &spot.path);
             if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) {
-                host::scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
+                host::scroll_diff_doc(&mut sr.diffs, &doc, range, tx);
             }
         }
         Surface::Narrow => {}

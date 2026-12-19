@@ -197,6 +197,12 @@ impl App {
         if let Some(m) = crate::files::split::ready_module(self) { (m.note_review_branch_updated)(self, directory, branch); }
     }
 
+    /// `reference.updated`: the Review panel's reference catalog invalidates and refetches.
+    pub fn note_references_updated(&mut self) -> bool {
+        if let Some(m) = crate::files::split::ready_module(self) { return (m.note_references_updated)(self); }
+        false
+    }
+
     /// Compares `mode` in the routed session's review.
     pub fn set_review_change_mode(&mut self, mode: ChangeMode) {
         if let Some(m) = crate::files::split::ready_module(self) { (m.set_review_change_mode)(self, mode); }

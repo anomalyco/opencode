@@ -68,11 +68,7 @@ pub(super) fn segmented(a: &mut NodeArgs) -> Result<El, String> {
                     .color(if on { pal.text } else { pal.muted }),
             );
         }
-        track = track.child(if on {
-            b
-        } else {
-            a.on_press_with(b, "onChange", vec![("value", Data::String(id))])
-        });
+        track = track.child(a.on_press_with(b, "onChange", vec![("value", Data::String(id))]));
     }
     Ok(track)
 }

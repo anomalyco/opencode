@@ -292,6 +292,7 @@ pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
                     glyph,
                     active,
                     chrome::PIERRE,
+                    false,
                 )
                 .position_in_set(pos, size);
                 if !is_dir && let Some(attach) = &pick {

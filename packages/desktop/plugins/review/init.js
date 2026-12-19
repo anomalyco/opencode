@@ -42,7 +42,7 @@ module.exports = plugin.defineWindow((ctx) => {
         filter: ctx.CreateEditor(""),
         // Desktop's `layout` review style (split) and `review-panel-v2` expand mode (collapse).
         style: Store.Value("diff", { diffStyle: "split" }),
-        expand: Store.Value("panel", { expandMode: "collapse" }),
+        expand: Store.Value("panel", { expandMode: "collapse", rootsMode: "expand", rootSort: "main-first" }),
         source: Store.SessionValue("session", {}),
     };
 

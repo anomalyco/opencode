@@ -24,6 +24,7 @@ pub mod project;
 pub mod prompt;
 pub mod pty;
 pub mod quote;
+pub mod references;
 pub mod servers;
 mod session_ops;
 pub mod wire_error;

@@ -30,11 +30,26 @@ pub struct Notes {
     pub server: ServerKey,
     pub session: String,
     pub surface: Surface,
+    /// Maps a view path to its stored comment key (identity when absent): a multi-root review
+    /// view passes `@root/rel` paths while comments keep canonical workspace keys.
+    key: Option<Rc<dyn Fn(&str) -> String>>,
 }
 
 impl Notes {
     pub fn new(server: ServerKey, session: &str, surface: Surface) -> Rc<Notes> {
-        Rc::new(Notes { server, session: session.to_owned(), surface })
+        Rc::new(Notes { server, session: session.to_owned(), surface, key: None })
+    }
+
+    /// Notes whose view paths map to stored comment keys through `key`.
+    pub fn mapped(server: ServerKey, session: &str, surface: Surface, key: Rc<dyn Fn(&str) -> String>) -> Rc<Notes> {
+        Rc::new(Notes { server, session: session.to_owned(), surface, key: Some(key) })
+    }
+
+    fn canonical(&self, path: &str) -> String {
+        match &self.key {
+            Some(map) => map(path),
+            None => path.to_owned(),
+        }
     }
 
     fn spot(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
@@ -118,28 +133,31 @@ fn pointer_moved_impl(host: &mut dyn LineCommentsHost, tx: &mut Tx) {
 
 impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     fn text_selection(&self, s: &mut H, viewer: &str, dragging: bool, selected: Option<(&str, Range, bool)>, tx: &mut Tx) {
-        text_selection_impl(self, s, viewer, dragging, selected, tx);
+        let mapped = selected.map(|(path, range, backward)| (self.canonical(path), range, backward));
+        text_selection_impl(self, s, viewer, dragging, mapped.as_ref().map(|(path, range, backward)| (path.as_str(), *range, *backward)), tx);
     }
 
     fn version(&self, s: &H, path: &str) -> u64 {
-        version_impl(self, s, path)
+        version_impl(self, s, &self.canonical(path))
     }
 
     fn commented(&self, s: &H, path: &str, side: Side, line: u32) -> bool {
-        commented_impl(self, s, path, side, line)
+        commented_impl(self, s, &self.canonical(path), side, line)
     }
 
     fn commented_lines(&self, s: &H, path: &str) -> Vec<(Side, u32)> {
+        let path = self.canonical(path);
         s.line_comments()
             .session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b))
-            .map(|c| c.on_file(path).map(|it| (it.selection.anchor_side(), it.selection.anchor_line())).collect())
+            .map(|c| c.on_file(&path).map(|it| (it.selection.anchor_side(), it.selection.anchor_line())).collect())
             .unwrap_or_default()
     }
 
     fn saved_comments_version(&self, s: &H, path: &str) -> u64 {
+        let path = self.canonical(path);
         let mut h = std::hash::DefaultHasher::new();
         if let Some(session) = s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)) {
-            for c in session.on_file(path) {
+            for c in session.on_file(&path) {
                 (c.selection.anchor_side(), c.selection.anchor_line()).hash(&mut h);
             }
         }
@@ -147,7 +165,8 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn annotations(&self, s: &H, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El> {
-        super::view::annotations::<H>(s, p, &self.spot(s, path), side, line)
+        let path = self.canonical(path);
+        super::view::annotations::<H>(s, p, &self.spot(s, &path), side, line)
     }
 
     fn has_annotations(&self, s: &H, _p: &Pal, path: &str, side: Side, line: u32) -> bool {
@@ -158,11 +177,13 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn handoff(&self, s: &mut H, path: &str, h: Handoff, tx: &mut Tx) {
-        handoff_impl(self, s, path, h, tx);
+        let path = self.canonical(path);
+        handoff_impl(self, s, &path, h, tx);
     }
 
     fn plus(&self, s: &mut H, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
-        plus_impl(self, s, path, side, line, tx);
+        let path = self.canonical(path);
+        plus_impl(self, s, &path, side, line, tx);
     }
 
     fn plus_quiet(&self, s: &H) -> bool {
@@ -170,7 +191,8 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn plus_quiet_on(&self, s: &H, path: &str) -> bool {
-        s.line_comments().plus_quiet_on_matching(&self.server, &self.session, self.surface, path, |a, b| s.same_peer_key(a, b))
+        let path = self.canonical(path);
+        s.line_comments().plus_quiet_on_matching(&self.server, &self.session, self.surface, &path, |a, b| s.same_peer_key(a, b))
     }
 
     fn pointer_moved(&self, s: &mut H, tx: &mut Tx) {
@@ -178,7 +200,8 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn pose_quiet(&self, s: &H, path: &str) -> bool {
-        pose_quiet_matching(s.line_comments(), &self.server, &self.session, self.surface, path, |a, b| s.same_peer_key(a, b))
+        let path = self.canonical(path);
+        pose_quiet_matching(s.line_comments(), &self.server, &self.session, self.surface, &path, |a, b| s.same_peer_key(a, b))
     }
 }
 
