@@ -435,9 +435,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function decodePercent(s) {
-        return s.replace(/%([0-9a-fA-F]{2})/g, (match, hex) => {
-            const byte = parseInt(hex, 16);
-            return Number.isFinite(byte) && byte >= 32 ? String.fromCharCode(byte) : match;
+        return s.replace(/(?:%[2-9a-fA-F][0-9a-fA-F])+/g, (run) => {
+            try {
+                return decodeURIComponent(run);
+            } catch (_e) {
+                return run;
+            }
         });
     }
 
