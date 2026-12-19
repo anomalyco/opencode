@@ -1992,6 +1992,8 @@ fn write_pty(
 struct PtyStop {
     master: OwnedFd,
     stop: io::PipeReader,
+    /// The last wait returned on an error or hang-up alone.
+    faulted: std::cell::Cell<bool>,
 }
 
 #[cfg(unix)]
@@ -2009,7 +2011,26 @@ impl PtyStop {
                 Err(Errno::EINTR) => continue,
                 Err(error) => return Err(error.into()),
             }
-            return Ok(fds[1].revents().is_none_or(|events| events.is_empty()));
+            if !fds[1].revents().is_none_or(|events| events.is_empty()) {
+                return Ok(false);
+            }
+            let master = fds[0].revents().unwrap_or(PollFlags::empty());
+            if master.contains(PollFlags::POLLNVAL) {
+                return Err(io::Error::other("PTY master is not pollable"));
+            }
+            // An error or hang-up alone lets the read or write report it
+            // (EIO, EOF). If that still finds nothing ready, `poll` would
+            // keep returning at once, so fail instead of spinning.
+            if master.intersects(events) {
+                self.faulted.set(false);
+            } else if master.intersects(PollFlags::POLLERR | PollFlags::POLLHUP)
+                && self.faulted.replace(true)
+            {
+                return Err(io::Error::other(
+                    "PTY master reported an error but is not ready",
+                ));
+            }
+            return Ok(true);
         }
     }
 }
@@ -2034,10 +2055,12 @@ fn pty_stops(master: &dyn MasterPty) -> Result<(PtyStop, PtyStop, io::PipeWriter
     let writer = PtyStop {
         master: fd.try_clone_to_owned()?,
         stop: stop.try_clone()?,
+        faulted: Default::default(),
     };
     let reader = PtyStop {
         master: fd.try_clone_to_owned()?,
         stop,
+        faulted: Default::default(),
     };
     Ok((writer, reader, stop_writer))
 }
