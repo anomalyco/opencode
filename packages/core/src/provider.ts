@@ -132,6 +132,13 @@ export function tls(settings: Readonly<Record<string, unknown>>) {
   return value?.cert && value.key ? value : undefined
 }
 
+const decodeProxy = Schema.decodeUnknownOption(Provider.Proxy)
+
+/** The HTTP(S) proxy a provider's requests go through, replacing the environment's proxy variables. */
+export function proxy(settings: Readonly<Record<string, unknown>>) {
+  return Option.getOrUndefined(decodeProxy(settings.proxy))
+}
+
 export const Request = Provider.Request
 export type Request = Provider.Request
 

@@ -48,13 +48,16 @@ export const prepareJson = <Body>(input: TransportPrepareInput<Body>) =>
     ),
   )
 
-export const execute = (base: Execute, http: Pick<RequestHttpOptions, "tls" | "timeout"> | undefined): Execute =>
-  RequestExecutor.withTimeout(RequestExecutor.withTls(base, http?.tls), http?.timeout)
+export const execute = (base: Execute, http: Pick<RequestHttpOptions, "tls" | "proxy" | "timeout"> | undefined): Execute =>
+  RequestExecutor.withTimeout(
+    RequestExecutor.withProxy(RequestExecutor.withTls(base, http?.tls), http?.proxy),
+    http?.timeout,
+  )
 
 export const run = (
   base: Execute,
   request: HttpClientRequest.HttpClientRequest,
-  http: Pick<RequestHttpOptions, "tls" | "timeout" | "fetch"> | undefined,
+  http: Pick<RequestHttpOptions, "tls" | "proxy" | "timeout" | "fetch"> | undefined,
   middleware?: HttpMiddleware,
 ) => execute(base, http)(request, RequestExecutor.withFetch(http?.fetch, middleware))
 

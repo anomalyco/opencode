@@ -801,7 +801,7 @@ it.effect("sends AI SDK requests directly when no HTTP hook middleware is attach
   }),
 )
 
-it.effect("sends each request through the provider's own fetch, unless a client certificate is set", () =>
+it.effect("sends each request through the provider's own fetch, with its proxy, unless a client certificate is set", () =>
   Effect.gen(function* () {
     const inits: Array<BunFetchRequestInit | undefined> = []
     const custom = Object.assign(
@@ -815,6 +815,13 @@ it.effect("sends each request through the provider's own fetch, unless a client 
     if (sender === undefined) return yield* Effect.die("expected the provider's fetch")
     yield* Effect.promise(() => sender("https://example.test", { method: "POST" }))
     expect(inits).toMatchObject([{ method: "POST", timeout: false }])
+    const proxied = AISDK.requestFetch({ fetch: custom, proxy: "http://proxy.test:8080" })
+    if (proxied === undefined) return yield* Effect.die("expected the provider's fetch")
+    yield* Effect.promise(() => proxied("https://example.test", { method: "POST" }))
+    expect(inits).toMatchObject([
+      { method: "POST", timeout: false },
+      { method: "POST", timeout: false, proxy: "http://proxy.test:8080" },
+    ])
     expect(AISDK.requestFetch({ fetch: custom, tls: { cert: "cert", key: "key" } })).toBeUndefined()
     expect(AISDK.requestFetch({})).toBeUndefined()
   }),

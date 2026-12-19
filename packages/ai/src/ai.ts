@@ -111,4 +111,10 @@ export const withMiddleware = RequestExecutor.withMiddleware
  */
 export const CurrentTls = RequestExecutor.CurrentTls
 
+/**
+ * The proxy URL (`http.proxy`) of the request being sent. An `HttpClient` that routes through a provider's proxy
+ * reads it; the default fetch client ignores it.
+ */
+export const CurrentProxy = RequestExecutor.CurrentProxy
+
 export * as AI from "./ai.js"
