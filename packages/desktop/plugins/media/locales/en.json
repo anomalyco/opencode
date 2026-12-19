@@ -27,7 +27,5 @@
   "empty": "No matching files in this session.",
   "failed": "Couldn’t load session media. Check the connection and the server’s session_asset setting.",
   "retry": "Retry",
-  "newer": "Newer",
-  "older": "Older",
   "refresh": "Refresh"
 }
