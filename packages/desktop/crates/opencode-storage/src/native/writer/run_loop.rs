@@ -388,10 +388,10 @@ impl Writer {
         // no unexpected DB/WAL mutation occurred during close, then write the final stamp.
         drop(self);
         if let Some((db, bytes, db_len, wal_len)) = handoff {
-            if handoff_packet::lengths_of(&db) == Some((db_len, wal_len)) {
-                if handoff_packet::write(&db, &bytes) {
-                    rune_core::marks::mark("writer.boot_handoff");
-                }
+            if handoff_packet::lengths_of(&db) == Some((db_len, wal_len))
+                && handoff_packet::write(&db, &bytes)
+            {
+                rune_core::marks::mark("writer.boot_handoff");
             } else {
                 handoff_packet::remove(&db);
             }
