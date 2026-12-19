@@ -315,7 +315,8 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
     for (info, facts) in children {
         let id = info.id.as_str();
         let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&Key::Session(info.id.clone())));
-        let mut row = session_row(info, &facts, cx.state.cost(&info.id), depth, fold, info.id == *cx.session, cx.tree.names);
+        let mut row =
+            session_row(info, &facts, cx.state.cost(&info.id), depth, fold, info.id == *cx.session, cx.tree.names);
         // A folded branch counts what it hides, unless it asks itself: the agents working in it, else its rows.
         if fold == Some(false) && !facts.glyph.attention() {
             let hidden = match facts.below {

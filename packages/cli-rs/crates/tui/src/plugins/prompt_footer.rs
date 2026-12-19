@@ -260,9 +260,8 @@ impl Footer {
             self.child = session.map(|session| session.info.parent_id.is_some());
         }
         let child = self.child.unwrap_or(false);
-        // Only Quiet's own prompt counts the work as its live line does and fades its pill, and only while there is one.
-        // It reads where the reader is as it draws: the transcript wakes the footer alone as they scroll Quiet's line
-        // away and back while work runs.
+        // In Quiet, both root prompts and child strips host the pill natively and count the work as the live line does.
+        // The transcript wakes the footer alone as the reader scrolls Quiet's line away and back while work runs.
         let quiet = self.quiet;
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
@@ -292,7 +291,7 @@ impl Footer {
             // A read-only child's strip keeps only its numbers; its keys sit beside them.
             hints: self.hints && !child,
             quiet,
-            // In Quiet the pill shows only while scrolled away; a child's strip keeps it beside its own status.
+            // In Quiet the pill shows only while scrolled away (on both root prompts and child strips).
             hidden,
             status_label: if quiet
                 && !hidden
@@ -372,8 +371,8 @@ fn view(model: &Model, session: &str) -> Node {
     // The pill: the spinner's cell and the one-cell gap its empty label keeps, then the label.
     let live_width = pill
         .as_ref()
-        .map(|(label, _)| 2 + label.width())
-        .or_else(|| model.status_label.as_ref().map(|label| 2 + label.width()))
+        .map(|(label, _)| 2 + string_width(label))
+        .or_else(|| model.status_label.as_ref().map(|label| 2 + string_width(label)))
         .unwrap_or(0);
     let budget = room(model.width).saturating_sub(if live_width > 0 { live_width + 2 } else { 0 });
     let hint_fits = commands.is_some() && hint_width <= budget;
@@ -400,7 +399,7 @@ fn view(model: &Model, session: &str) -> Node {
     let shrink = !busy || !(details && usage);
     if busy {
         let mut status = Vec::new();
-        // In Quiet, `prompt::editor` hosts the pill natively with Living 3×3 right before this slot, so skip the
+        // In Quiet, the host (`prompt::editor` or `subagents::chrome`) renders the pill with Living 3×3 right before this slot, so skip the
         // Braille node here while keeping its `live_width` reservation above.
         let inline_pill = pill.as_ref().filter(|_| !model.quiet);
         if let Some((label, tab)) = inline_pill {

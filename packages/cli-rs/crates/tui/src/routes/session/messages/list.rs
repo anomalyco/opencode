@@ -1882,7 +1882,10 @@ impl Inner {
                     let above: HashSet<RowKey> = model.specs[..model.window_start()]
                         .iter()
                         .map(|spec| match spec.key() {
-                            RowKey::Part(key, _) | RowKey::Footer(key) | RowKey::TurnUsage(key) => RowKey::Message(key),
+                            RowKey::Part(key, _)
+                            | RowKey::Footer(key)
+                            | RowKey::TurnUsage(key)
+                            | RowKey::Reply(key) => RowKey::Message(key),
                             key => key,
                         })
                         .collect();

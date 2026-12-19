@@ -2,7 +2,7 @@
 
 use super::activity::{ActivityColors, ActivityFrame, ActivityState, Field, FieldKey, P_FLOOR, P_PEAK};
 use super::running;
-use crate::theme::srgb_to_linear;
+use crate::theme::{linear_to_srgb, srgb_to_linear};
 use base64::Engine;
 use opencode_util::rng::SplitMix64;
 use opentui::App;
@@ -79,8 +79,17 @@ impl Ticker {
     }
 
     fn dispatch(self: &Rc<Self>, cx: &mut Cx<'_>) {
+        struct Guard<'a>(&'a Rc<Ticker>);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.cancelled.borrow_mut().clear();
+                self.0.dispatching.set(false);
+                self.0.ensure_running();
+            }
+        }
         self.dispatching.set(true);
         self.cancelled.borrow_mut().clear();
+        let _guard = Guard(self);
         let batch = std::mem::take(&mut *self.subs.borrow_mut());
         let mut kept = Vec::with_capacity(batch.len());
         for (id, mut callback) in batch {
@@ -91,11 +100,13 @@ impl Ticker {
                 kept.push((id, callback));
             }
         }
+        let cancelled = self.cancelled.borrow();
+        if !cancelled.is_empty() {
+            kept.retain(|(id, _)| !cancelled.contains(id));
+        }
+        drop(cancelled);
         kept.append(&mut *self.subs.borrow_mut());
         *self.subs.borrow_mut() = kept;
-        self.cancelled.borrow_mut().clear();
-        self.dispatching.set(false);
-        self.ensure_running();
     }
 
     fn stop_all(&self) {
@@ -127,8 +138,8 @@ const FRAMES_PER_PUMP: usize = 12;
 const MAX_CACHED_LOOPS: usize = 12;
 /// Maximum total steady frames across all cached loops (keeps >= 128 slots of headroom inside the 1024-slot counter).
 const MAX_CACHED_FRAMES: usize = 896;
-/// Bounded cache for morph, arrival-impulse, dimmed, warmup (up to 20 staggered popup rows), and static poses.
-const TRANSIENT_POSES: usize = 48;
+/// Bounded LRU cache for morph, arrival-impulse, dimmed steady loops (up to Retry 67 + Thinking 42), warmup, and static poses.
+const TRANSIENT_POSES: usize = 128;
 /// Airy circular Micro 3×3 geometry centered vertically at 50%, with subtle energy-driven radius swell.
 const Y_OPT: f64 = 0.50;
 const PITCH: f64 = 5.6;
@@ -162,16 +173,20 @@ pub fn placeholder_color(id: u32) -> Color {
 /// Preserves chromatic spinner colors (such as the current-session teal marker or info/warning tones), and substitutes
 /// the widened `Ramp::quiet` neutral ink for achromatic or default-foreground colors so `system` theme stays crisp.
 pub fn resolve_spinner_ink(requested: Color, default_neutral: Color) -> Color {
-    if requested == Color::DEFAULT_FOREGROUND || requested.a == 0 {
+    if requested == Color::DEFAULT_FOREGROUND {
         return Color::rgb(default_neutral.r, default_neutral.g, default_neutral.b);
+    }
+    if requested.a == 0 {
+        return Color::TRANSPARENT;
     }
     let max = requested.r.max(requested.g).max(requested.b);
     let min = requested.r.min(requested.g).min(requested.b);
-    if max - min <= 12 {
-        Color::rgb(default_neutral.r, default_neutral.g, default_neutral.b)
+    let (r, g, b) = if max - min <= 12 {
+        (default_neutral.r, default_neutral.g, default_neutral.b)
     } else {
-        Color::rgb(requested.r, requested.g, requested.b)
-    }
+        (requested.r, requested.g, requested.b)
+    };
+    Color::rgba(r, g, b, requested.a)
 }
 
 const SALT_BITS: u32 = 12;
@@ -407,12 +422,13 @@ impl ActivitySprites {
             let entry = uploads.remove(pos);
             uploads.push(entry);
         } else {
-            let mut total_frames: usize = uploads.iter().map(|(_, upload)| upload.ids.len()).sum();
+            let reserved = |existing: &SteadyKey, upload: &Upload| upload.ids.len().max(frames_for(existing.state));
+            let mut total_frames: usize = uploads.iter().map(|(existing, upload)| reserved(existing, upload)).sum();
             let mut evicted_any = false;
             while !uploads.is_empty() && (uploads.len() >= MAX_CACHED_LOOPS || total_frames + total > MAX_CACHED_FRAMES)
             {
-                let (_, evicted) = uploads.remove(0);
-                total_frames = total_frames.saturating_sub(evicted.ids.len());
+                let (evicted_key, evicted) = uploads.remove(0);
+                total_frames = total_frames.saturating_sub(reserved(&evicted_key, &evicted));
                 self.pending_delete.borrow_mut().extend(evicted.ids.into_iter().map(|id| (id, drawn.target.tmux)));
                 evicted_any = true;
             }
@@ -492,11 +508,23 @@ impl ActivitySprites {
                 return upload.ids.get(frame_at(state, frame.phase())).copied();
             }
         }
-        let field = frame.field();
+        let field = if frame.is_steady_pose() {
+            let state = frame.state.normalized();
+            let quantized = frame_at(state, frame.phase()) as f64 / frames_for(state) as f64;
+            let mut steady = ActivityFrame::steady(state, quantized);
+            steady.set_mark_scale(frame.mark_scale());
+            steady.field()
+        } else {
+            frame.field()
+        };
         let key = PoseKey { field: field.key(), ink, background };
         let mut poses = self.poses.borrow_mut();
-        if let Some((_, id)) = poses.iter().find(|(pose, _)| *pose == key) {
-            return Some(*id);
+        if let Some(pos) = poses.iter().position(|(pose, _)| *pose == key)
+            && let Some(entry) = poses.remove(pos)
+        {
+            let id = entry.1;
+            poses.push_back(entry);
+            return Some(id);
         }
         if poses.len() >= TRANSIENT_POSES
             && let Some((_, old)) = poses.pop_front()
@@ -643,22 +671,24 @@ fn place_image(bytes: &mut Vec<u8>, id: u32, target: KittyTarget, rgba: &[u8]) {
     encode_kitty_command(bytes, &format!("a=p,U=1,q=2,i={id},c=1,r=1"), b"", target.tmux);
 }
 
-fn luma_srgb(color: Color) -> f64 {
-    (0.2126 * f64::from(color.r) + 0.7152 * f64::from(color.g) + 0.0722 * f64::from(color.b)) / 255.0
+fn luma_linear(color: Color) -> f64 {
+    0.2126 * srgb_to_linear(f64::from(color.r) / 255.0)
+        + 0.7152 * srgb_to_linear(f64::from(color.g) / 255.0)
+        + 0.0722 * srgb_to_linear(f64::from(color.b) / 255.0)
 }
 
 /// Solves straight RGBA alpha so linear-light compositing (Ghostty) lands on the perceptual sRGB mix `p` between
 /// `background` and `foreground`, on both dark and light themes.
 fn perceptual_alpha(p: f64, background: Color, foreground: Color) -> f64 {
-    let p = p.clamp(0.0, 1.0);
+    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if p <= 0.0 {
         return 0.0;
     }
-    let (bg_s, fg_s) = (luma_srgb(background), luma_srgb(foreground));
-    let (bg_l, fg_l) = (srgb_to_linear(bg_s), srgb_to_linear(fg_s));
+    let (bg_l, fg_l) = (luma_linear(background), luma_linear(foreground));
     if (fg_l - bg_l).abs() < 1e-6 {
         return p;
     }
+    let (bg_s, fg_s) = (linear_to_srgb(bg_l), linear_to_srgb(fg_l));
     let target_l = srgb_to_linear(bg_s + (fg_s - bg_s) * p);
     ((target_l - bg_l) / (fg_l - bg_l)).clamp(0.0, 1.0)
 }

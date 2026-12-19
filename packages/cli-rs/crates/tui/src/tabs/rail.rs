@@ -574,7 +574,14 @@ impl Component for Rail {
                     feedback.unwrap_or(if runs { active_number } else { foreground })
                 };
                 let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
-                    tab_spinner_cell(&tui, animations, color, &self.sprites_claimed)
+                    let spinner_ink = if item.selected {
+                        theme.text.base
+                    } else if unread {
+                        unread_glyph
+                    } else {
+                        feedback.unwrap_or(active_number)
+                    };
+                    tab_spinner_cell(&tui, animations, spinner_ink, pulse_bg, &self.sprites_claimed)
                 } else {
                     None
                 };
@@ -703,7 +710,8 @@ impl Component for Rail {
                 number
             };
             let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
-                tab_spinner_cell(&tui, animations, indicator_color, &self.sprites_claimed)
+                let spinner_ink = if !item.selected && unread { unread_glyph } else { active_number };
+                tab_spinner_cell(&tui, animations, spinner_ink, pulse_bg, &self.sprites_claimed)
             } else {
                 None
             };

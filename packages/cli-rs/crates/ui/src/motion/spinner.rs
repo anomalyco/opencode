@@ -12,6 +12,7 @@ use std::time::Duration;
 
 type AppKey = (u64, u32, u32);
 type SpinnerResolve = Rc<dyn Fn() -> (Option<KittyTarget>, Color, Color)>;
+type SpinnerRelease = Rc<dyn Fn(bool)>;
 
 /// Per-`App` Kitty 3×3 replacement provider for default Braille [`Spinner`] instances.
 #[derive(Clone)]
@@ -19,6 +20,8 @@ pub struct SpinnerHook {
     pub sprites: Rc<ActivitySprites>,
     /// Returns `(target, default_neutral_ink, background)` on demand (no dim suppression: dialog spinners are foreground).
     pub resolve: SpinnerResolve,
+    /// Optional host callback run after `sprites.release()` with whether queued deletions flushed cleanly.
+    pub on_release: Option<SpinnerRelease>,
 }
 
 thread_local! {
@@ -34,14 +37,11 @@ fn app_key(app: &App) -> AppKey {
 /// tests never bleed into each other).
 pub fn set_spinner_hook(app: &App, hook: Option<SpinnerHook>) {
     let key = app_key(app);
-    HOOKS.with_borrow_mut(|hooks| match hook {
-        Some(hook) => {
-            hooks.insert(key, hook);
-        }
-        None => {
-            hooks.remove(&key);
-        }
+    let old = HOOKS.with_borrow_mut(|hooks| match hook {
+        Some(hook) => hooks.insert(key, hook),
+        None => hooks.remove(&key),
     });
+    drop(old);
     app.request_redraw();
 }
 
@@ -115,6 +115,7 @@ struct SpinnerView {
     kitty_tick: Rc<RefCell<Option<ActivityTick>>>,
     claimed: Cell<bool>,
     claimed_sprites: RefCell<Option<Rc<ActivitySprites>>>,
+    claimed_release: RefCell<Option<SpinnerRelease>>,
     interval: Duration,
     color: SpinnerColor,
     label: Option<String>,
@@ -134,10 +135,14 @@ impl SpinnerView {
 
     fn release_claim(&self) {
         self.stop_kitty_tick();
+        let on_release = self.claimed_release.borrow_mut().take();
         if self.claimed.replace(false)
             && let Some(sprites) = self.claimed_sprites.borrow_mut().take()
         {
-            let _ = sprites.release();
+            let flushed = sprites.release();
+            if let Some(on_release) = on_release {
+                on_release(flushed);
+            }
         }
     }
 }
@@ -158,6 +163,7 @@ impl Spinner {
             kitty_tick: Rc::default(),
             claimed: Cell::new(false),
             claimed_sprites: RefCell::new(None),
+            claimed_release: RefCell::new(None),
             interval: SPINNER_INTERVAL,
             color: SpinnerColor::Solid(Color::DEFAULT_FOREGROUND),
             label: None,
@@ -330,38 +336,24 @@ impl Component for SpinnerView {
         let base = self.color.base();
         if self.default_braille
             && self.sequence.is_none()
+            && self.shimmer.is_none()
+            && self.interval == SPINNER_INTERVAL
+            && self.still == "⋯"
             && matches!(self.color, SpinnerColor::Solid(_))
             && let Some(hook) = spinner_hook(&self.app)
         {
             let (target, neutral, background) = (hook.resolve)();
             if target.is_some() {
-                // Hand timing over to the single shared ActivitySprites ticker so all spinners repaint in lockstep.
-                self.motion.stop();
+                if self.claimed_sprites.borrow().as_ref().is_some_and(|prev| !Rc::ptr_eq(prev, &hook.sprites)) {
+                    self.release_claim();
+                }
                 self.drawn.set(self.app.frame_number());
                 if !self.claimed.replace(true) {
                     hook.sprites.acquire();
                     *self.claimed_sprites.borrow_mut() = Some(hook.sprites.clone());
+                    *self.claimed_release.borrow_mut() = hook.on_release.clone();
                 }
                 let moving = self.moving();
-                if moving {
-                    if self.kitty_tick.borrow().is_none() {
-                        let drawn = Rc::downgrade(&self.drawn);
-                        let anim = Rc::downgrade(&self.animations);
-                        let slot = Rc::downgrade(&self.kitty_tick);
-                        *self.kitty_tick.borrow_mut() = Some(hook.sprites.subscribe(move |cx| {
-                            let keep = running()
-                                && anim.upgrade().is_some_and(|a| a.get())
-                                && drawn.upgrade().is_some_and(|d| d.get() >= cx.app().frame_number());
-                            if !keep && let Some(slot) = slot.upgrade() {
-                                let old = slot.borrow_mut().take();
-                                drop(old);
-                            }
-                            keep
-                        }));
-                    }
-                } else {
-                    self.stop_kitty_tick();
-                }
                 let ink = resolve_spinner_ink(base, neutral);
                 let ready = hook.sprites.pump_colored(ActivityState::Thinking, ink, background, target, moving);
                 let phase = if moving { hook.sprites.phase(ActivityState::Thinking, self.app.now()) } else { 0.0 };
@@ -369,6 +361,27 @@ impl Component for SpinnerView {
                     && let Some((cell, fg)) =
                         hook.sprites.steady_placeholder(ActivityState::Thinking, phase, ink, background, 1.0)
                 {
+                    // Hand timing over to the single shared ActivitySprites ticker so all spinners repaint in lockstep.
+                    self.motion.stop();
+                    if moving {
+                        if self.kitty_tick.borrow().is_none() {
+                            let drawn = Rc::downgrade(&self.drawn);
+                            let anim = Rc::downgrade(&self.animations);
+                            let slot = Rc::downgrade(&self.kitty_tick);
+                            *self.kitty_tick.borrow_mut() = Some(hook.sprites.subscribe(move |cx| {
+                                let keep = running()
+                                    && anim.upgrade().is_some_and(|a| a.get())
+                                    && drawn.upgrade().is_some_and(|d| d.get() >= cx.app().frame_number());
+                                if !keep && let Some(slot) = slot.upgrade() {
+                                    let old = slot.borrow_mut().take();
+                                    drop(old);
+                                }
+                                keep
+                            }));
+                        }
+                    } else {
+                        self.stop_kitty_tick();
+                    }
                     painter.text(0, 0, cell, Style::new().fg(fg).bg(Color::TRANSPARENT));
                     if let Some(label) = &self.label
                         && !label.is_empty()
@@ -377,6 +390,7 @@ impl Component for SpinnerView {
                     }
                     return;
                 }
+                self.stop_kitty_tick();
             } else {
                 self.release_claim();
             }

@@ -179,6 +179,7 @@ pub(super) fn tab_spinner_cell(
     tui: &Tui,
     animations: bool,
     requested: Color,
+    surface: Color,
     claimed: &Cell<bool>,
 ) -> Option<(&'static str, Color)> {
     if !tui.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT) {
@@ -191,7 +192,7 @@ pub(super) fn tab_spinner_cell(
         sprites.acquire();
     }
     let page = tui.page();
-    let bg = crate::routes::session::quiet::page_background(tui, &page);
+    let bg = crate::routes::session::quiet::resolve_background(tui, surface);
     let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
     let ink = opencode_tui_ui::motion::resolve_spinner_ink(requested, neutral);
     if !sprites.pump_colored(opencode_tui_ui::motion::ActivityState::Thinking, ink, bg, target, animations && !dimmed) {
@@ -616,7 +617,9 @@ impl Component for Strip {
                 number
             };
             let kitty_cell = if !numbers && status.attention.is_none() && status.runs() {
-                tab_spinner_cell(&tui, animations, indicator_color, &self.sprites_claimed)
+                // Keep the sprite ink untinted by the 20 Hz pulse sweep or unread fade so tabs share steady LRU loops.
+                let spinner_ink = if !selected && unread { unread_color } else { palette.active_number };
+                tab_spinner_cell(&tui, animations, spinner_ink, background, &self.sprites_claimed)
             } else {
                 None
             };

@@ -501,6 +501,9 @@ impl Tui {
     pub(crate) fn sync_spinner_hook(&self) {
         if !self.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT) {
             opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
+            if self.frame.activity_if_init().is_none_or(|sprites| !sprites.is_active()) {
+                crate::frame::ring::forget_placeholders(self);
+            }
             return;
         }
         crate::frame::ring::watch_placeholders(self);
@@ -516,9 +519,21 @@ impl Tui {
             let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
             (target, neutral, bg)
         });
+        let release_tui = self.weak();
+        let release_sprites = Rc::downgrade(&sprites);
+        let on_release = Some(Rc::new(move |flushed| {
+            let Some(tui) = release_tui.upgrade() else { return };
+            if flushed {
+                crate::frame::ring::forget_placeholders(&tui);
+            } else if let Some(sprites) = release_sprites.upgrade()
+                && sprites.has_pending_deletes()
+            {
+                crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites, release_tui.clone(), 40);
+            }
+        }) as Rc<dyn Fn(bool)>);
         opencode_tui_ui::motion::set_spinner_hook(
             &self.app,
-            Some(opencode_tui_ui::motion::SpinnerHook { sprites, resolve }),
+            Some(opencode_tui_ui::motion::SpinnerHook { sprites, resolve, on_release }),
         );
     }
 }
@@ -1033,7 +1048,9 @@ fn install_theme(tui: &Rc<Tui>) {
         tui.theme_changed();
         // A custom transparent theme resolves to the same Theme struct even when OSC 11 changed; refresh contrast.
         if before.background.base.a < u8::MAX && tui.painted.get() == before {
+            crate::features::startup::restyle_loading(&tui);
             tui.restyle_route();
+            tui.app.request_redraw();
         }
     }));
     let pending = tui.keymap.keymap().on_pending_sequence(bind!(tui, |tui, sequence| {

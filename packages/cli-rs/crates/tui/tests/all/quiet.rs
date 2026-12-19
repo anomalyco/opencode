@@ -385,21 +385,21 @@ fn quiet_live_line_recolors_and_clears_on_unmount() {
     assert!(!h.app.text().contains("Running command"), "{}", h.app.text());
 }
 
-/// With animations on, finishing holds for Quiet's 400 ms settle, fades out over 280 ms, then hides without lingering;
+/// With animations on, finishing holds for Quiet's 400 ms settle, fades out over 240 ms, then hides without lingering;
 /// a permission request hides it immediately even mid-fade-out.
 #[test]
 fn quiet_live_line_fades_out_on_finish_and_hides_immediately_on_permission() {
     let h = mount_animated(true, single_tool("shell", false), "Working on it.");
     h.wait_for("Running command");
     status(&h, SessionStatus::Idle);
-    // Still settling at 300 ms, mid-fade-out at 500 ms (400 ms settle + ~100 ms of 280 ms fade).
+    // Still settling at 300 ms, mid-fade-out at 500 ms (400 ms settle + ~100 ms of 240 ms fade).
     h.app.advance(Duration::from_millis(300));
     h.app.render();
     assert!(h.app.text().contains("Running command"), "still settling:\n{}", h.app.text());
     h.app.advance(Duration::from_millis(200));
     h.app.render();
     assert!(h.app.text().contains("Running command"), "still fading out:\n{}", h.app.text());
-    // Gone after the 280 ms fade finishes.
+    // Gone after the 240 ms fade finishes.
     h.app.advance(Duration::from_millis(250));
     h.app.render();
     assert!(!h.app.text().contains("Running command"), "must vanish after fade:\n{}", h.app.text());
@@ -418,4 +418,59 @@ fn quiet_live_line_fades_out_on_finish_and_hides_immediately_on_permission() {
     h.tui.data.apply(vec![serde_json::from_value::<V2Event>(asked).unwrap()]);
     h.app.advance(Duration::from_millis(1));
     assert!(!h.app.text().contains("Running command"), "permission hides immediately:\n{}", h.app.text());
+}
+
+/// Scrolling up while a solo session runs (no background work) shows its settled action in the footer pill, and a
+/// permission request hides the pill immediately.
+#[test]
+fn scrolled_up_solo_working_pill_hides_on_permission() {
+    let h = mount(true, "low");
+    h.wait_for("Running command");
+    for _ in 0..3 {
+        h.dispatch("session.line.up");
+    }
+    h.wait("solo working pill on footer row", || {
+        let text = h.app.text();
+        text.lines().rev().find(|line| !line.trim().is_empty()).is_some_and(|line| line.contains("Running command"))
+    });
+    let asked = json!({
+        "id": "evt_perm_pill", "created": 11, "type": "permission.asked",
+        "data": { "id": "perm_pill", "sessionID": SESSION, "action": "shell", "resources": ["ls"], "save": [] },
+    });
+    h.tui.data.apply(vec![serde_json::from_value::<V2Event>(asked).unwrap()]);
+    h.app.advance(Duration::from_millis(1));
+    assert!(!h.app.text().contains("Running command"), "permission must hide solo pill:\n{}", h.app.text());
+}
+
+/// In Quiet, a working child session omits the duplicate left scanner/spinner on its strip while the live line shows.
+#[test]
+fn child_strip_omits_duplicate_left_spinner_in_quiet() {
+    let parent = support::test_session("ses_parent", "Parent");
+    let child = support::merge(
+        support::test_session(SESSION, "Child task"),
+        json!({ "agent": "explore", "parentID": "ses_parent" }),
+    );
+    let mut r = routes(single_tool("shell", false));
+    r.retain(|route| route.path != "/api/session/ses_a");
+    r.extend([
+        MemoryRoute::json("GET", "/api/session/ses_parent", 200, &json!({ "data": parent })),
+        MemoryRoute::json("GET", "/api/session/ses_a", 200, &json!({ "data": child })),
+        MemoryRoute::json("GET", "/api/session/ses_parent/children", 200, &json!({ "data": [child] })),
+    ]);
+    let config = json!({
+        "animations": false,
+        "tabs": { "enabled": false },
+        "session": { "sidebar": "hide", "verbosity": "low" },
+        "experimental": { "quiet-transcript": true },
+    });
+    let deps = Deps {
+        config: support::config(support::decode(&config.to_string())),
+        ..support::deps(Arc::new(Memory::new(r)))
+    };
+    let h = support::mount_still(100, 30, deps);
+    h.tui.data.set_status(&SessionID(SESSION.into()), SessionStatus::Running);
+    h.tui.navigate(support::session_route(SESSION));
+    let screen = h.wait_for_all(&["Running command", "┃  Explore", "ctrl+d"]);
+    assert!(!screen.contains("[⋯]"), "child strip must omit scanner in Quiet:\n{screen}");
+    assert_eq!(screen.matches('⠋').count(), 1, "only Quiet's live line should spin:\n{screen}");
 }

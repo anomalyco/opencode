@@ -90,8 +90,9 @@ impl Ramp {
                 // Themes such as `system` place `text.muted` almost on top of `text.base` (e.g. ΔL ≈ 0.03 vs 0.35 in
                 // the built-in `opencode` theme). Widen toward the 4.5:1 WCAG floor first, then toward `endpoint`, so
                 // the 3×3 mark and Quiet Ink label keep the workshop's contrast without altering themes with wide spans.
+                let bg_l = to_oklch(background).l;
                 let travel = (crest.l - base.l) * direction;
-                if travel < MIN_TRAVEL {
+                if travel < MIN_TRAVEL && (base.l - bg_l) * direction >= 0.0 {
                     let floor = readable(gray(background), background, endpoint).0.l;
                     let slack = ((base.l - floor) * direction).max(0.0);
                     base.l -= direction * (MIN_TRAVEL - travel).min(slack);
@@ -120,5 +121,34 @@ impl Ramp {
             return self.resting;
         }
         readable(blend(self.base, self.crest, amount), self.background, self.endpoint).1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_ramp_widens_narrow_span_and_preserves_wide_dark_theme() {
+        let bg = Color::rgb(24, 24, 24);
+        let narrow_ink = Color::rgb(229, 229, 229);
+        let narrow_text = Color::rgb(220, 220, 220);
+        assert!((to_oklch(narrow_ink).l - to_oklch(narrow_text).l - 0.029).abs() < 0.01);
+        let widened = Ramp::quiet(narrow_ink, narrow_text, bg, None);
+        assert!(widened.crest.l - widened.base.l >= 0.30 - 1e-6);
+        assert!(contrast(widened.at(0.0), bg) >= MIN_CONTRAST);
+
+        // Wide opencode dark theme stays untouched.
+        let dark_bg = Color::rgb(16, 16, 20);
+        let wide_ink = Color::rgb(238, 238, 238);
+        let wide_text = Color::rgb(138, 138, 138);
+        let wide = Ramp::quiet(wide_ink, wide_text, dark_bg, None);
+        assert_eq!(wide.at(0.0), wide_text);
+        assert_eq!(wide.at(1.0), wide_ink);
+
+        // Opposite-side valid foreground on mid-gray stays dark instead of jumping across to white.
+        let mid = Color::rgb(0x75, 0x75, 0x75);
+        let opposite = Ramp::quiet(Color::rgb(1, 1, 1), Color::rgb(0, 0, 0), mid, None);
+        assert!(opposite.at(0.5).r < 32, "{:?}", opposite.at(0.5));
     }
 }

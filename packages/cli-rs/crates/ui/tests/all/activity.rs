@@ -1,12 +1,12 @@
 use opencode_tui_ui::motion::{
     ACTIVITY_FADE, ACTIVITY_MORPH, Activity, ActivityColors, ActivityLine, ActivitySprites, ActivityState, KittyTarget,
-    SPINNER_FRAMES, SPINNER_INTERVAL, balanced_opacity, encode_kitty_command, instance_salt, set_running,
-    steady_image_id, transient_image_id,
+    SPINNER_FRAMES, SPINNER_INTERVAL, balanced_opacity, encode_kitty_command, instance_salt, resolve_spinner_ink,
+    set_running, steady_image_id, transient_image_id,
 };
 use opentui::AppOptions;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -56,24 +56,31 @@ fn drain_output(app: &TestApp) -> Vec<u8> {
 
 #[test]
 fn opacity_envelope_periods_and_contrast_floor_hold() {
-    assert!((balanced_opacity(0.0) - 0.18).abs() < 1e-12);
-    assert!((balanced_opacity(1.0) - 0.78).abs() < 1e-12);
-    assert!((balanced_opacity(-5.0) - 0.18).abs() < 1e-12);
-    assert!((balanced_opacity(9.0) - 0.78).abs() < 1e-12);
-    assert!((balanced_opacity(f64::NAN) - 0.18).abs() < 1e-12);
+    assert!((balanced_opacity(0.0) - 0.11).abs() < 1e-12);
+    assert!((balanced_opacity(1.0) - 0.88).abs() < 1e-12);
+    assert!((balanced_opacity(-5.0) - 0.11).abs() < 1e-12);
+    assert!((balanced_opacity(9.0) - 0.88).abs() < 1e-12);
+    assert!((balanced_opacity(f64::NAN) - 0.11).abs() < 1e-12);
+    assert_eq!(ACTIVITY_MORPH, Duration::from_millis(200));
+    assert_eq!(ACTIVITY_FADE, Duration::from_millis(240));
 
     let expected = [
-        (ActivityState::Thinking, 3284),
-        (ActivityState::Reading, 1940),
-        (ActivityState::Running, 1642),
-        (ActivityState::Editing, 2090),
-        (ActivityState::Agents { agent_count: 3 }, 2985),
-        (ActivityState::Retry, 4776),
-        (ActivityState::NeedsYou, 4179),
+        (ActivityState::Thinking, 1400),
+        (ActivityState::Reading, 1050),
+        (ActivityState::Running, 850),
+        (ActivityState::Editing, 1150),
+        (ActivityState::Agents { agent_count: 3 }, 1500),
+        (ActivityState::Retry, 2200),
+        (ActivityState::NeedsYou, 1650),
     ];
     for (state, ms) in expected {
         assert_eq!(state.period().round() as u64, ms, "{state:?}");
     }
+    let sample = |n| Activity::new(ActivityState::Agents { agent_count: n }).frame(Duration::from_millis(120)).dots();
+    assert_eq!(sample(0), sample(1));
+    assert_eq!(sample(99), sample(9));
+    assert_ne!(sample(1), sample(5));
+    assert_ne!(sample(5), sample(9));
 
     for bg in [Color::rgb(0, 0, 0), Color::rgb(24, 24, 28), Color::rgb(118, 118, 118), Color::rgb(255, 255, 255)] {
         let colors = ActivityColors { background: bg, ..dark_colors() };
@@ -110,7 +117,7 @@ fn working_states_are_neutral_and_warning_states_are_amber_with_expected_fallbac
 }
 
 #[test]
-fn cross_blend_morphs_over_300ms_and_fade_out_holds_pose_over_280ms() {
+fn cross_blend_morphs_over_200ms_and_fade_out_holds_pose_over_240ms() {
     let mut activity = Activity::new(ActivityState::Thinking);
     let t0 = Duration::from_secs(1);
     let from_mid = Activity::new(ActivityState::Thinking).frame(t0 + ACTIVITY_MORPH / 2).dots();
@@ -139,10 +146,10 @@ fn cross_blend_morphs_over_300ms_and_fade_out_holds_pose_over_280ms() {
     {
         activity.select(state, t0 + ACTIVITY_MORPH + Duration::from_millis(20 * i as u64), true);
         let sample = activity.frame(t0 + ACTIVITY_MORPH + Duration::from_millis(20 * i as u64 + 10));
-        assert!(sample.dots().into_iter().all(|d| d.is_finite() && (0.18 - 1e-9..=0.78 + 1e-9).contains(&d)));
+        assert!(sample.dots().into_iter().all(|d| d.is_finite() && (0.11 - 1e-9..=0.88 + 1e-9).contains(&d)));
     }
 
-    // 280 ms fade-out freezes the pose and ignores duplicate finish calls.
+    // 240 ms fade-out freezes the pose and ignores duplicate finish calls.
     let tf = Duration::from_secs(5);
     let frozen = activity.frame(tf).dots();
     activity.finish(tf, true);
@@ -199,14 +206,14 @@ fn animations_off_is_static_with_zero_timers_and_fade_in_does_not_dismiss() {
     let after = app.idle(Duration::from_secs(2));
     assert_eq!((after.frames, after.wakeups), (0, 0), "no timer after fade-out: {after:?}");
 
-    // A finish fired after a long unrendered gap measures its 280 ms fade from the finish instant, not the last frame.
+    // A finish fired after a long unrendered gap measures its 240 ms fade from the finish instant, not the last frame.
     line.show(ActivityState::Thinking, "Thinking".into(), dark_colors());
     app.render();
     let timer_line = line.clone();
     app.app().set_timeout(Duration::from_millis(400), move |_| timer_line.finish());
     app.advance(Duration::from_millis(450));
     app.render();
-    assert!(line.is_active(), "only 50 ms into the 280 ms fade");
+    assert!(line.is_active(), "only 50 ms into the 240 ms fade");
     app.advance(Duration::from_millis(250));
     app.render();
     assert!(!line.is_active(), "300 ms after finish must be rested");
@@ -294,10 +301,13 @@ fn kitty_ids_are_disjoint_and_drop_emits_deletions() {
         assert!((0xc0_0000..=0xff_ffff).contains(&first_id), "unexpected id {first_id:#x}");
         assert_eq!(sprites.cell(), Some((10, 20)));
 
-        // While dimmed under a backdrop, fall back to ANSI without dropping the cached image.
+        // While dimmed under a backdrop, stay on a Kitty placeholder (0.42x transient ID) without flashing Braille.
         dimmed.set(true);
         let dim_frame = app.render();
-        assert!(dim_frame.text().starts_with("⠋ Thinking"), "{:?}", dim_frame.text());
+        assert!(dim_frame.text().starts_with('\u{10EEEE}'), "{:?}", dim_frame.text());
+        let dim_id = id_of(dim_frame.cell(0, 0).unwrap().fg);
+        assert_ne!(dim_id, first_id);
+        assert!((0xc0_0000..=0xff_ffff).contains(&dim_id), "unexpected dimmed id {dim_id:#x}");
         assert_eq!(sprites.cell(), Some((10, 20)));
         dimmed.set(false);
         assert_eq!(id_of(app.render().cell(0, 0).unwrap().fg), first_id);
@@ -372,7 +382,7 @@ fn disabling_animations_mid_morph_settles_deterministically_and_hide_cancels_on_
     app.render();
     assert_eq!(rested.get(), 0);
 
-    // Off-screen fade-out preserves the full 280 ms deadline instead of collapsing on the first unpainted tick.
+    // Off-screen fade-out preserves the full 240 ms deadline instead of collapsing on the first unpainted tick.
     set_running(app.app(), true);
     let holder = View::new(app.app());
     line.detach();
@@ -390,7 +400,7 @@ fn disabling_animations_mid_morph_settles_deterministically_and_hide_cancels_on_
     assert!(!line.is_active(), "off-screen fade must finish by 320 ms");
     assert_eq!(rested.get(), 1);
 
-    // Changing state while parked keeps `synced` cleared so revealing 1 s later begins the 300 ms morph at reveal.
+    // Changing state while parked keeps `synced` cleared so revealing 1 s later begins the 200 ms morph at reveal.
     let parked_app = test_app(32);
     let parked_holder = View::new(parked_app.app());
     let parked_line = ActivityLine::new(
@@ -411,7 +421,7 @@ fn disabling_animations_mid_morph_settles_deterministically_and_hide_cancels_on_
         parked_app.render();
         parked_app.advance(Duration::from_millis(20));
     }
-    // Change to Running while hidden, flush the label layout update, then wait 1 s (well past 300 ms morph).
+    // Change to Running while hidden, flush the label layout update, then wait 1 s (well past 200 ms morph).
     parked_line.show(ActivityState::Running, "Running".into(), dark_colors());
     parked_app.render();
     let idle = parked_app.idle(Duration::from_secs(1));
@@ -440,4 +450,48 @@ fn disabling_animations_mid_morph_settles_deterministically_and_hide_cancels_on_
     ref_app.render();
     ref_line.show(ActivityState::Running, "Running".into(), dark_colors());
     assert_eq!(at_reveal, row_fgs(&ref_app), "morph must not advance while parked");
+}
+
+#[test]
+fn shared_ticker_stops_on_last_unsubscribe_and_stays_in_lockstep() {
+    let app = test_app(16);
+    set_running(app.app(), true);
+    let sprites = Rc::new(ActivitySprites::new(app.app()));
+    let now = app.app().now() + Duration::from_millis(250);
+    assert_eq!(sprites.phase(ActivityState::Thinking, now), sprites.phase(ActivityState::Thinking, now));
+    assert_eq!(sprites.frame_index(ActivityState::Thinking, now), sprites.frame_index(ActivityState::Thinking, now));
+
+    let hits = Rc::new(Cell::new(0_u32));
+    let (h1, h2) = (hits.clone(), hits.clone());
+    let first = Rc::new(RefCell::new(Some(sprites.subscribe(move |_| {
+        h1.set(h1.get() + 1);
+        true
+    }))));
+    let drop_first = first.clone();
+    let second = sprites.subscribe(move |_| {
+        h2.set(h2.get() + 10);
+        // Dropping an earlier subscriber during dispatch must not leave it as a zombie on subsequent ticks.
+        drop(drop_first.borrow_mut().take());
+        true
+    });
+    app.render();
+    for _ in 0..4 {
+        app.advance(Duration::from_millis(40));
+        app.render();
+    }
+    let before_drop = hits.get();
+    assert_eq!(before_drop % 10, 1, "first subscriber must stop after cross-cancel: {before_drop}");
+    assert!(before_drop >= 20, "second subscriber must keep running: {before_drop}");
+    drop(second);
+    let idle = app.idle(Duration::from_secs(1));
+    assert_eq!((idle.frames, idle.wakeups), (0, 0), "ticker must stop on last unsubscribe: {idle:?}");
+}
+
+#[test]
+fn resolve_spinner_ink_preserves_alpha_and_transparent() {
+    let neutral = Color::rgb(220, 220, 220);
+    assert_eq!(resolve_spinner_ink(Color::DEFAULT_FOREGROUND, neutral), neutral);
+    assert_eq!(resolve_spinner_ink(Color::TRANSPARENT, neutral), Color::TRANSPARENT);
+    assert_eq!(resolve_spinner_ink(Color::rgba(200, 120, 40, 153), neutral), Color::rgba(200, 120, 40, 153));
+    assert_eq!(resolve_spinner_ink(Color::rgba(100, 100, 100, 153), neutral), Color::rgba(220, 220, 220, 153));
 }

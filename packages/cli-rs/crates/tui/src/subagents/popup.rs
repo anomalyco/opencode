@@ -27,7 +27,7 @@ use opencode_tui_ui::motion::{
 use opentui::widget::Input;
 
 use super::tree::{Key, Row, Show, Tone, Tree};
-use super::{Glyph, cut, width};
+use super::{Glyph, cut};
 use crate::prelude::*;
 
 /// The most rows the popup paints.
@@ -830,9 +830,9 @@ impl Popup {
             (Some(start), _) => super::clock((now - start) / 1000.0),
             (None, _) => row.badge.clone(),
         };
-        let badge_len = |cost: Option<&str>, status: &str| match (cost, width(status)) {
-            (Some(cost), 0) => width(cost),
-            (Some(cost), status_w) => width(cost) + width(" · ") + status_w,
+        let badge_len = |cost: Option<&str>, status: &str| match (cost, string_width(status)) {
+            (Some(cost), 0) => string_width(cost),
+            (Some(cost), status_w) => string_width(cost) + string_width(" · ") + status_w,
             (None, status_w) => status_w,
         };
         // Badges (including optional spend) share one width where models show beside them, so models line up.
@@ -845,15 +845,14 @@ impl Popup {
         let quiet = tui.settings.info().experiment(crate::routes::session::grouping::QUIET_TRANSCRIPT);
         let has_working = state.rows.iter().skip(state.offset).take(cap).any(|row| row.glyph == Some(Glyph::Working));
         let popup_state = if tab == Tab::Subagents { ActivityState::Thinking } else { ActivityState::Running };
-        let kitty: Option<(Rc<ActivitySprites>, f64, Color, Color, Option<opencode_tui_ui::motion::KittyTarget>)> =
-            if quiet && has_working {
+        let target = if quiet && has_working { crate::frame::ring::activity_placeholders(&tui).0 } else { None };
+        let kitty: Option<(Rc<ActivitySprites>, f64, Color, Color, opencode_tui_ui::motion::KittyTarget)> =
+            if let Some(target) = target {
                 self.acquire_sprites(&tui);
                 let sprites = tui.frame.activity(&tui.app);
-                let page = tui.page();
-                let bg = crate::routes::session::quiet::page_background(&tui, &page);
-                let (neutral, _, _) = ActivityColors::new(&page, bg).palette();
-                let target = crate::frame::ring::activity_placeholders(&tui).0;
-                let ready = sprites.pump_colored(popup_state, neutral, bg, target, animations);
+                let bg = crate::routes::session::quiet::page_background(&tui, theme);
+                let (neutral, _, _) = ActivityColors::new(theme, bg).palette();
+                let ready = sprites.pump_colored(popup_state, neutral, bg, Some(target), animations);
                 let phase = if animations { sprites.phase(popup_state, tui.app.now()) } else { 0.0 };
                 ready.then_some((sprites, phase, neutral, bg, target))
             } else {
@@ -861,7 +860,7 @@ impl Popup {
                 None
             };
         let using_kitty = kitty.is_some();
-        let (mut live, mut clocks) = (false, false);
+        let (mut live, mut clocks, mut fell_back) = (false, false, false);
         for (slot_index, slot) in view.slots.iter().enumerate() {
             let index = state.offset + slot_index;
             let Some(row) = state.rows.get(index).filter(|_| slot_index < cap) else {
@@ -897,8 +896,8 @@ impl Popup {
             let room = |right: usize| inner.saturating_sub(right + 2 + prefix + string_width(&parent));
             // The model shows wherever the title keeps its room beside it: all of a short one, 24 cells of a long one.
             let title = string_width(&row.title).clamp(1, 24);
-            let model = row.model.as_ref().filter(|model| room(total_badge_w + width(model) + 2) >= title);
-            let right_width = total_badge_w + model.map_or(0, |model| width(model) + 2);
+            let model = row.model.as_ref().filter(|model| room(total_badge_w + string_width(model) + 2) >= title);
+            let right_width = total_badge_w + model.map_or(0, |model| string_width(model) + 2);
             let mut right = Vec::new();
             if let Some(model) = model {
                 right.push(Span::styled(format!("{model}  "), Style::new().fg(dim)));
@@ -926,11 +925,13 @@ impl Popup {
                 let placeholder = if glyph == Glyph::Working
                     && let Some((sprites, phase, neutral, bg, target)) = &kitty
                 {
+                    let row_bg =
+                        if focused { crate::routes::session::quiet::resolve_background(&tui, background) } else { *bg };
                     let ink = resolve_spinner_ink(if focused { foreground } else { glyph.color(theme) }, *neutral);
-                    if ink != *neutral {
-                        let _ = sprites.pump_colored(popup_state, ink, *bg, *target, animations);
+                    if ink != *neutral || row_bg != *bg {
+                        let _ = sprites.pump_colored(popup_state, ink, row_bg, Some(*target), animations);
                     }
-                    sprites.steady_placeholder(popup_state, *phase, ink, *bg, 1.0)
+                    sprites.steady_placeholder(popup_state, *phase, ink, row_bg, 1.0)
                 } else {
                     None
                 };
@@ -938,6 +939,9 @@ impl Popup {
                     spans.push(Span::styled(cell, Style::new().fg(fg)));
                     spans.push(Span::raw(" "));
                 } else {
+                    if glyph == Glyph::Working {
+                        fell_back = true;
+                    }
                     let symbol = if glyph == Glyph::Working { spinner } else { glyph.symbol() };
                     spans.push(Span::styled(
                         format!("{symbol} "),
@@ -962,7 +966,7 @@ impl Popup {
         tui.app.request_redraw();
         // When using Kitty 3×3 with animations on, share ActivitySprites's single 30 fps ticker (which also keeps
         // elapsed clocks current); otherwise run the 80 ms Braille or 1 s clock timer.
-        if animations && live && using_kitty {
+        if animations && live && using_kitty && !fell_back {
             if let Some(timer) = self.timer.take() {
                 tui.app.cancel_timer(timer);
             }

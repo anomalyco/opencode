@@ -388,16 +388,15 @@ impl Prompt {
             }
             self.inner.refresh(tui);
             self.inner.submit_startup(tui);
-        } else if changes.all()
+        } else if (changes.all()
             || changes.any(Touched::INFO | Touched::STATUS | Touched::JOBS | Touched::PERMISSIONS | Touched::FORMS)
             || changes.any_location_parts(opencode_store::Parts::catalogs(&[opencode_store::Catalog::Shell]))
             || (changes.has(session, Touched::CONTENT | Touched::SHAPE)
                 && self.inner.is_quiet(tui)
-                && crate::plugins::host::is_scrolled_away(tui, session))
+                && crate::plugins::host::is_scrolled_away(tui, session)))
+            && self.inner.sync_quiet_pill(tui, false)
         {
-            if self.inner.sync_quiet_pill(tui, false) {
-                self.inner.notify_footer_slots(tui, &abi::Changed { local: true, ..abi::Changed::default() });
-            }
+            self.inner.notify_footer_slots(tui, &abi::Changed { local: true, ..abi::Changed::default() });
         }
     }
 

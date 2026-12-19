@@ -274,7 +274,7 @@ impl ActivityColors {
     }
 }
 
-/// Cross-blends settled activity states over 300 ms and holds the final pose while fading out over 280 ms.
+/// Cross-blends settled activity states over 200 ms and holds the final pose while fading out over 240 ms.
 /// Callers (such as Quiet's live line) own any outer settle debounce.
 pub struct Activity {
     current: ActivityState,
@@ -304,7 +304,7 @@ impl Activity {
         Some(end.saturating_sub(now))
     }
 
-    /// Transitions immediately when still or waking from a fade-out, otherwise starts a 300 ms cross-blend.
+    /// Transitions immediately when still or waking from a fade-out, otherwise starts a 200 ms cross-blend.
     pub fn select(&mut self, state: ActivityState, now: Duration, moving: bool) {
         let state = state.normalized();
         if !moving || self.fade.is_some() {
@@ -317,7 +317,7 @@ impl Activity {
         }
     }
 
-    /// Holds the pose at `now` while fading opacity to 0 over 280 ms. Repeated calls while moving never restart it.
+    /// Holds the pose at `now` while fading opacity to 0 over 240 ms. Repeated calls while moving never restart it.
     pub fn finish(&mut self, now: Duration, moving: bool) {
         if moving {
             self.fade.get_or_insert((now, now.saturating_add(ACTIVITY_FADE)));
@@ -381,9 +381,9 @@ pub struct ActivityFrame<'a> {
     pub opacity: f64,
     /// Extra perceptual scale applied only to the Kitty sprite (e.g. dimmed under a modal backdrop; text is dimmed by OpenTUI).
     mark_scale: f64,
-    /// `0.0..1.0` progress through the 280 ms arrival brightness lift + center-out ripple.
+    /// `0.0..1.0` progress through the 220 ms arrival brightness lift + center-out ripple.
     impulse_u: Option<f64>,
-    /// `0.0..1.0` progress through the 240 ms L→R label entrance sweep.
+    /// `0.0..1.0` progress through the 190 ms L→R label entrance sweep.
     sweep_u: Option<f64>,
     now: Duration,
     wave_now: Duration,
@@ -415,8 +415,16 @@ impl ActivityFrame<'_> {
         self.mark_scale = unit(scale);
     }
 
+    pub(super) fn mark_scale(&self) -> f64 {
+        self.mark_scale
+    }
+
+    pub(super) fn is_steady_pose(&self) -> bool {
+        self.progress >= 1.0 && self.opacity >= 1.0 && self.impulse_u.is_none()
+    }
+
     pub(super) fn is_steady(&self) -> bool {
-        self.progress >= 1.0 && self.opacity >= 1.0 && self.mark_scale >= 1.0 && self.impulse_u.is_none()
+        self.is_steady_pose() && self.mark_scale >= 1.0
     }
 
     pub fn resting(&self) -> bool {
@@ -529,7 +537,7 @@ impl ActivityFrame<'_> {
     }
 }
 
-/// Host lookup called on paint: `(target, dimmed)` where `dimmed` falls back to ANSI so the cell dims under backdrops.
+/// Host lookup called on paint: `(target, dimmed)` where `dimmed` keeps Kitty placeholders scaled by `DIM_MARK_SCALE`.
 pub type TargetFn = Box<dyn Fn() -> (Option<KittyTarget>, bool)>;
 
 struct Driver {
@@ -544,8 +552,8 @@ struct Driver {
     active: Cell<bool>,
     rest_gen: Cell<u64>,
     fade_timer: Cell<Option<TimerId>>,
-    /// Shared-epoch timestamp frozen when fade-out starts so the mark holds its exact pose while fading.
-    fade_loop_now: Cell<Option<Duration>>,
+    /// `(shared_epoch, local_clock)` frozen when fade-out starts so the mark, wave, and arrival hold their exact pose.
+    fade_frozen: Cell<Option<(Duration, Duration)>>,
     activity: RefCell<Activity>,
     handoff: Cell<Option<(Duration, Duration)>>,
     /// `(started_at, label_changed)` for the arrival impulse + L→R label entrance sweep.
@@ -603,8 +611,11 @@ impl Driver {
             if driver.rest_gen.get() != generation || !driver.active.get() {
                 return;
             }
-            if !running() || driver.activity.borrow().frame(driver.now()).resting() {
+            let remaining = driver.activity.borrow().fade_remaining(driver.now());
+            if !running() || remaining.is_none_or(|left| left.is_zero()) {
                 driver.rest();
+            } else if let Some(remaining) = remaining {
+                driver.schedule_fade_deadline(remaining);
             }
         });
         self.fade_timer.set(Some(id));
@@ -614,7 +625,7 @@ impl Driver {
     fn freeze_still(self: &Rc<Self>) -> bool {
         self.cancel_tick();
         self.cancel_fade_timer();
-        self.fade_loop_now.set(None);
+        self.fade_frozen.set(None);
         self.clock.set(Duration::ZERO);
         self.synced.set(None);
         self.handoff.set(None);
@@ -692,7 +703,7 @@ impl Driver {
     fn rest(self: &Rc<Self>) {
         self.cancel_tick();
         self.cancel_fade_timer();
-        self.fade_loop_now.set(None);
+        self.fade_frozen.set(None);
         if !self.active.replace(false) {
             return;
         }
@@ -750,7 +761,7 @@ impl ActivityLine {
             active: Cell::new(false),
             rest_gen: Cell::new(0),
             fade_timer: Cell::new(None),
-            fade_loop_now: Cell::new(None),
+            fade_frozen: Cell::new(None),
             activity: RefCell::new(Activity::new(ActivityState::Thinking)),
             handoff: Cell::new(None),
             arrival: Cell::new(None),
@@ -765,20 +776,20 @@ impl ActivityLine {
         Self { widget, driver }
     }
 
-    /// Shows `state` and `label`, morphing over 300 ms when already live and animations are enabled.
+    /// Shows `state` and `label`, morphing over 200 ms when already live and animations are enabled.
     pub fn show(&self, state: ActivityState, label: String, colors: ActivityColors) {
         let moving = running();
         let normalized = state.normalized();
         self.driver.rest_gen.set(self.driver.rest_gen.get().wrapping_add(1));
         self.driver.cancel_fade_timer();
-        self.driver.fade_loop_now.set(None);
+        self.driver.fade_frozen.set(None);
         let was_active = self.driver.active.replace(true);
         if !was_active {
             self.driver.parked.set(false);
         }
         let color_changed = self.driver.colors.replace(colors) != colors;
         let mut current_label = self.driver.label.borrow_mut();
-        let label_changed = *current_label != label;
+        let label_changed = current_label.trim_end() != label.trim_end();
         if label_changed {
             *current_label = label;
         }
@@ -847,7 +858,7 @@ impl ActivityLine {
         self.touch();
     }
 
-    /// Begins the 280 ms soft fade-out, calling `on_rest` once hidden.
+    /// Begins the 240 ms soft fade-out, calling `on_rest` once hidden.
     pub fn finish(&self) {
         if !self.driver.active.get() {
             return;
@@ -858,8 +869,8 @@ impl ActivityLine {
             return;
         }
         let now = self.driver.now();
-        if self.driver.fade_loop_now.get().is_none() {
-            self.driver.fade_loop_now.set(Some(self.driver.sprites.elapsed(self.driver.app.now())));
+        if self.driver.fade_frozen.get().is_none() {
+            self.driver.fade_frozen.set(Some((self.driver.sprites.elapsed(self.driver.app.now()), now)));
         }
         self.driver.activity.borrow_mut().finish(now, true);
         self.driver.start();
@@ -876,7 +887,7 @@ impl ActivityLine {
         self.driver.rest_gen.set(self.driver.rest_gen.get().wrapping_add(1));
         self.driver.cancel_tick();
         self.driver.cancel_fade_timer();
-        self.driver.fade_loop_now.set(None);
+        self.driver.fade_frozen.set(None);
         let was_active = self.driver.active.replace(false);
         self.driver.parked.set(false);
         self.driver.synced.set(None);
@@ -942,22 +953,20 @@ impl Driver {
         }
         // Lock steady-state dot loop phase to the shared atlas epoch (zero jump on scroll handoff and lockstep with
         // sidebar tabs/popups), while keeping morph, impulse, sweep, wave_origin, and fade on the local clock.
-        if moving {
-            frame.now = if activity.is_fading() {
-                self.fade_loop_now.get().unwrap_or(clock)
-            } else {
-                self.sprites.elapsed(self.app.now())
-            };
+        let fading = activity.is_fading();
+        let (loop_now, pose_clock) = if fading {
+            self.fade_frozen.get().unwrap_or((clock, clock))
         } else {
-            frame.now = Duration::ZERO;
-        }
+            (self.sprites.elapsed(self.app.now()), clock)
+        };
+        frame.now = if moving { loop_now } else { Duration::ZERO };
         frame.opacity *= self.handoff_level(clock);
         if moving && let Some(origin) = self.wave_origin.get() {
-            frame.wave_now = clock.saturating_sub(origin);
+            frame.wave_now = pose_clock.saturating_sub(origin);
             frame.wave_shifted = true;
         }
         if moving && let Some((start, label_changed)) = self.arrival.get() {
-            let elapsed = clock.saturating_sub(start);
+            let elapsed = pose_clock.saturating_sub(start);
             let impulse = (elapsed < ARRIVAL_IMPULSE).then(|| millis(elapsed) / millis(ARRIVAL_IMPULSE));
             let sweep = (label_changed && elapsed < ARRIVAL_SWEEP).then(|| millis(elapsed) / millis(ARRIVAL_SWEEP));
             if impulse.is_none() && sweep.is_none() {

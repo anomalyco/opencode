@@ -226,6 +226,7 @@ impl Chrome {
                 && inner.sync_quiet_pill(tui, false)
             {
                 inner.notify_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+                inner.render();
             }
             return;
         }
@@ -284,6 +285,7 @@ impl Chrome {
             inner.render();
         } else if child && inner.sync_quiet_pill(tui, false) {
             inner.notify_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+            inner.render();
         }
     }
 

@@ -73,9 +73,7 @@ pub(crate) fn watch_placeholders(tui: &Tui) {
     let _ = way(tui);
     tui.frame.ring.told_activity.set(Some(current_placeholders(tui)));
     watch(tui);
-    if tui.frame.ring.poll_timer.get().is_none() {
-        poll(tui, 20);
-    }
+    poll(tui, 20);
 }
 
 /// The current Kitty `U=1` placeholder target (matching `decide`, plus `EXPLICIT_WIDTH` since OpenTUI 0.9.14 /

@@ -705,9 +705,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if let Some(tui) = self.tui.upgrade() {
-            crate::plugins::host::set_quiet_status(&tui, &self.session, None);
-        }
+        self.publish_status(None);
         self.stop();
         self.indicator.hide();
         self.release();
@@ -933,6 +931,10 @@ pub(crate) fn retry_flush(app: App, sprites: Rc<ActivitySprites>, tui: Weak<Tui>
             }
         } else if left > 1 {
             retry_flush(cx.app().clone(), sprites, tui, left - 1);
+        } else if !sprites.is_active()
+            && let Some(tui) = tui.upgrade()
+        {
+            crate::frame::ring::forget_placeholders(&tui);
         }
     });
 }

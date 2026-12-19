@@ -35,7 +35,7 @@
 - **A subagent's chrome.** A subagent's session has no prompt (`subagents/chrome.rs`). A one-row breadcrumb heads it
   (`Parent › Title` at depth 1, `… › Parent › Title` deeper; the parent clickable; `k/N` among its siblings), and a
   one-row strip stands in the prompt's place between the prompt box's half-cell caps, its bottom cap on the screen's
-  last row: the state (a scanner while it works, `✓ done 0:12`, `✕ failed`, `■ stopped`, `! needs permission`), the
+  last row: the state (a scanner while it works, omitted in Quiet per X06-quiet-transcript, `✓ done 0:12`, `✕ failed`, `■ stopped`, `! needs permission`), the
   model and provider, the root's own footer surface for this session, and `ctrl+d stop  esc back`. `esc` and `↑` go
   to the parent, `←` and `→` to its siblings, and `ctrl+d` twice stops it and what works below it. A dock that asks
   keeps `esc`, and the strip then says `esc reject`.
