@@ -10,6 +10,8 @@ import { Generate } from "@opencode/core/generate"
 import { BlobStore } from "@opencode/core/blob-store"
 import { KV } from "@opencode/core/kv"
 import { VideoGeneration } from "@opencode/core/video-generation"
+import { Location } from "@opencode/core/location"
+import { AbsolutePath } from "@opencode/core/schema"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { VideoID, type VideoJob } from "@opencode/schema/generate"
@@ -157,6 +159,11 @@ it.effect("waits for a job to finish and cancels a running one", () =>
       yield* generations.cancel(slow.id)
       expect(yield* generations.wait(slow.id)).toMatchObject({ status: "error", reason: "cancelled" })
       expect(state.cancelled).toEqual(["remote_2"])
+
+      // Polling, downloading and cancellation read the saved job and must stay on its stateless instance.
+      const locations = yield* LocationServiceMap.Service
+      const base = Location.Ref.make({ directory: AbsolutePath.make(path.join(dir, "config")) })
+      expect((yield* locations.contextEffectOption(base))._tag).toBe("None")
 
       // A refusal won't change on a second download, so it isn't retried.
       const refused = yield* generations.start({ model, prompt: "a riot" })
