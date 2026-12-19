@@ -29,6 +29,7 @@ mod profile;
 mod sqlite;
 use damaged::{adopt_shown, damaged, keep_damaged};
 use owed::{Owe, attach_journal, owned_journal};
+pub(super) use sqlite::reopen_existing;
 use sqlite::{Lock, stage_b};
 use crate::cache::{Cache, OutboxCache};
 use crate::Storage;
