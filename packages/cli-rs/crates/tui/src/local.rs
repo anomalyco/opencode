@@ -494,6 +494,18 @@ impl Local {
         self.model_index().is_some_and(|index| index.contains(&model.provider_id, &model.model_id))
     }
 
+    /// Whether a model the setup names, the agent's pin or the config, is still missing from the catalog: the startup
+    /// window where the prompt footer would flash a placeholder or a fallback model. A setup that names none, such as
+    /// a fresh install, is not pending, so its no-provider onboarding copy keeps rendering.
+    pub fn model_pending(&self) -> bool {
+        let expected = self
+            .agent()
+            .and_then(|agent| agent.model)
+            .map(|model| Model::new(&model.provider_id.0, &model.id))
+            .or_else(|| self.configured().map(|selection| selection.model));
+        awaiting(expected, |model| self.is_valid(model))
+    }
+
     pub fn agents(&self) -> Vec<AgentInfo> {
         self.catalog(|data| listed(data).cloned().collect())
     }
@@ -961,6 +973,11 @@ fn listed(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Clo
     primary(data).filter(|agent| !agent.hidden)
 }
 
+/// Whether `expected` names a model `indexed` does not have yet; see [`Local::model_pending`].
+fn awaiting(expected: Option<Model>, indexed: impl FnOnce(&Model) -> bool) -> bool {
+    expected.is_some_and(|model| !indexed(&model))
+}
+
 /// Any stored or detected connection, or a listed provider with models beyond the keyless OpenCode catalog, such as
 /// one declared only in config. Matches `hasConnectedProvider` in `packages/tui/src/util/connected-provider.ts`.
 pub fn has_connected_provider(
@@ -1006,6 +1023,19 @@ mod tests {
             "limit": { "context": 128000, "output": 4096 },
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn awaiting_only_hides_a_named_model_that_is_not_indexed() {
+        let named = || Model::new("dl", "deepseek");
+        // A fresh install names no model: the onboarding copy keeps rendering.
+        assert!(!awaiting(None, |_| false));
+        // The startup window: named but not indexed yet.
+        assert!(awaiting(Some(named()), |_| false));
+        // Indexed: render it.
+        assert!(!awaiting(Some(named()), |_| true));
+        // Only the named model counts as indexed.
+        assert!(awaiting(Some(named()), |model| model.model_id == "other"));
     }
 
     #[test]
