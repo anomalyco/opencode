@@ -21965,6 +21965,9 @@
               "rich_media": {
                 "type": "boolean"
               },
+              "permission_details": {
+                "type": "boolean"
+              },
               "mcp_apps": {
                 "type": "boolean"
               },
