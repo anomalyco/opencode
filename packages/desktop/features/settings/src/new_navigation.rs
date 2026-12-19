@@ -73,6 +73,18 @@ named_enum! {
 }
 
 named_enum! {
+    ProjectRowAction {
+        Pin => "pin", "navigation.rowAction.pin",
+        Edit => "edit", "dialog.project.edit.title",
+        Close => "close", "common.close",
+    } optional
+}
+
+pub fn toggle_project_action(list: &[ProjectRowAction], action: ProjectRowAction, on: bool) -> Vec<ProjectRowAction> {
+    ProjectRowAction::ALL.into_iter().filter(|&a| if a == action { on } else { list.contains(&a) }).collect()
+}
+
+named_enum! {
     /// What the Hide quick action does: ask each time, or always the one picked (`hide:<name>`).
     HideAction {
         Ask => "ask", "rune.navigation.hide.ask",
@@ -125,6 +137,7 @@ pub struct NavigationSettings {
     /// A folded section's or group's header counts the sessions in it.
     pub show_count: bool,
     pub row_actions: Vec<RowAction>,
+    pub project_actions: Vec<ProjectRowAction>,
     pub hide_action: HideAction,
     /// Always off: the menu doesn't offer subagents, so a saved value is ignored.
     pub subagents: bool,
@@ -139,8 +152,8 @@ impl Default for NavigationSettings {
         Self {
             mode: NavMode::Tabs,
             sidebar_sort: SidebarSort::Recent,
-            group_by: GroupBy::None,
-            manual_group_by: ManualGroupBy::None,
+            group_by: GroupBy::Project,
+            manual_group_by: ManualGroupBy::Project,
             row_details: RowDetails::Compact,
             row_layout: None,
             show_project: false,
@@ -148,6 +161,7 @@ impl Default for NavigationSettings {
             show_time: false,
             show_count: true,
             row_actions: Vec::new(),
+            project_actions: vec![ProjectRowAction::Pin, ProjectRowAction::Edit],
             hide_action: HideAction::Ask,
             subagents: false,
             archived: false,
@@ -218,6 +232,7 @@ impl NavigationSettings {
             "showTime": self.show_time,
             "showCount": self.show_count,
             "rowActions": actions,
+            "projectActions": self.project_actions.iter().map(|action| action.name()).collect::<Vec<_>>(),
             "hideAction": self.hide_action.name(),
             "subagents": self.subagents,
         });
@@ -252,6 +267,10 @@ impl NavigationSettings {
             show_count: v["showCount"].as_bool().unwrap_or(d.show_count),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             row_actions: actions,
+            project_actions: v["projectActions"]
+                .as_array()
+                .map(|actions| actions.iter().filter_map(|x| x.as_str().and_then(ProjectRowAction::parse)).collect())
+                .unwrap_or(d.project_actions),
             hide_action: HideAction::parse(v["hideAction"].as_str()),
             subagents: false,
             archived: false,

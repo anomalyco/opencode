@@ -9,7 +9,7 @@ pub mod hide;
 pub mod layout_editor;
 pub mod list;
 pub mod model;
-pub(crate) mod pin_drag;
+pub(crate) mod pin_drag; pub(crate) mod project_actions; pub(crate) mod project_order;
 pub(crate) mod row;
 pub(crate) mod row_actions;
 pub mod source;

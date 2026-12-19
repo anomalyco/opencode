@@ -89,6 +89,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             projectless,
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
+            (&s.settings.new_navigation.project_actions, super::super::project_order::version()),
             session_view::style::hover_none(),
         )
             .hash(&mut h);
@@ -130,6 +131,12 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let place = match (heading, proj, menu_server) {
             (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), Place::Project(pr.clone()))),
             (SectionHeading::Project { project_id: None, .. }, _, Some(srv)) if projectless => Some((srv.clone(), Place::Scratch)),
+            _ => None,
+        };
+        let project_actions = match heading {
+            SectionHeading::Project { server: Some(server), project_id: Some(project), .. } => {
+                super::super::project_actions::buttons(s, p, server, project)
+            }
             _ => None,
         };
         let sec_id = sec.id.clone();
@@ -203,7 +210,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 .child(title_el)
                 .child(spacer())
                 .child(text(running).font(section_head::LABEL).color(p.faint))
-                .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
+                .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted))
+                .children(project_actions);
             hdr = hdr.child(end);
         } else {
             if sec.collapsible {
@@ -224,7 +232,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             } else {
                 hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
             };
-            hdr = hdr.child(end);
+            hdr = hdr.children(project_actions).child(end);
         }
         // A project's group moves by its header (`group_drag`).
         if matches!(heading, SectionHeading::Project { .. }) {

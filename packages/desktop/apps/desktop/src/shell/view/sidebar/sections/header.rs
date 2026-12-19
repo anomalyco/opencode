@@ -247,6 +247,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
         (status, hidden_sec, s.settings.new_navigation.show_count),
         (section.id == sec::model::GROUP).then(|| crate::start_location::no_project(s)),
+        (&s.settings.new_navigation.project_actions, crate::shell::navigation::project_order::version()),
         (hd.direct, hd.member, hd.dissolving, shift_bits),
     )
         .hash(&mut h);
@@ -257,7 +258,18 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
             let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
             let action = match group.then(|| group_place(s, section, tabs, project)).flatten() {
-                Some((server, place)) => Some(project_head::new_button(p, super::row::SLOT, server, place)),
+                Some((server, place)) => match (&place, project) {
+                    (Place::Project(pr), _) => {
+                        let new = project_head::new_button(p, super::row::SLOT, server.clone(), place.clone());
+                        let actions =
+                            crate::shell::navigation::project_actions::buttons(s, p, &server, &pr.id);
+                        Some(match actions {
+                            Some(actions) => row().gap(2.0).center_y().child(actions).child(new),
+                            None => new,
+                        })
+                    }
+                    _ => Some(project_head::new_button(p, super::row::SLOT, server, place)),
+                },
                 None => (!group).then(|| remove_button(p, &section.id)),
             };
             let slot = match action {
