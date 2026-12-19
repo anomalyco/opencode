@@ -51,10 +51,46 @@ export const substitute = Effect.fn("ConfigVariable.substitute")(function* (inpu
   return yield* substituteFiles(input, replaceEnv(input.text, input.env, true))
 })
 
+/** Ranges of // and block comments, skipping anything inside a JSON string. */
+const commentRanges = (text: string) => {
+  const ranges: Array<{ start: number; end: number }> = []
+  let inString = false
+  let escaped = false
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (char === "\\") escaped = true
+      else if (char === '"') inString = false
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      continue
+    }
+    if (char !== "/") continue
+    if (text[index + 1] === "/") {
+      const start = index
+      index += 2
+      while (index < text.length && text[index] !== "\n" && text[index] !== "\r") index++
+      ranges.push({ start, end: index })
+      continue
+    }
+    if (text[index + 1] !== "*") continue
+    const start = index
+    index += 2
+    while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index++
+    index++
+    ranges.push({ start, end: Math.min(index + 1, text.length) })
+  }
+  return ranges
+}
+
 const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, text: string) {
   const fs = yield* FSUtil.Service
   const configDir = input.type === "path" ? path.dirname(input.path) : input.dir
   const configSource = input.type === "path" ? input.path : input.source
+  const comments = commentRanges(text)
   let out = ""
   let cursor = 0
 
@@ -63,9 +99,7 @@ const substituteFiles = Effect.fnUntraced(function* (input: SubstituteInput, tex
     const index = match.index
     out += text.slice(cursor, index)
 
-    const lineStart = text.lastIndexOf("\n", index - 1) + 1
-    const prefix = text.slice(lineStart, index).trimStart()
-    if (prefix.startsWith("//")) {
+    if (comments.some((range) => index >= range.start && index < range.end)) {
       out += token
       cursor = index + token.length
       continue
