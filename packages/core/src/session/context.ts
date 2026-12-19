@@ -46,6 +46,7 @@ import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
+import { ReasoningReplay } from "./reasoning-replay.js"
 import { SessionBlob } from "./blob.js"
 import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
@@ -140,6 +141,7 @@ const layer = Layer.effect(
     const agentRunner = yield* CodeModeAgents.Service
     const websearch = yield* WebSearch.Service
     const signatures = yield* ThinkingSignature.Service
+    const reasoningReplay = yield* ReasoningReplay.Service
 
     const resolveModel = (
       session: SessionSchema.Info,
@@ -303,7 +305,10 @@ const layer = Layer.effect(
     ) {
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
       const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
-      const messages = history.entries.map((entry) => entry.message)
+      const messages = reasoningReplay.apply(
+        session.id,
+        history.entries.map((entry) => entry.message),
+      )
       return { model, initial: history.initial, messages, attachmentPaths: yield* attachmentPaths(messages) }
     })
 
@@ -378,6 +383,7 @@ export const node = makeLocationNode({
     SessionStore.node,
     SkillInstructions.node,
     ThinkingSignature.node,
+    ReasoningReplay.node,
     Tool.node,
     WebSearch.node,
   ],
