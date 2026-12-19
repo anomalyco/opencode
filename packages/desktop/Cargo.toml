@@ -29,6 +29,7 @@ members = [
     "features/open-in",
     "features/panels",
     "features/plugin-boot",
+    "features/plugin-dormancy",
     "features/projects",
     "features/restore",
     "features/review",

@@ -39,7 +39,7 @@ fn is_new_tab_slot(e: &Entry) -> bool {
 }
 
 /// Whether `record`'s plugin must run for a session's New tab view to list its entries.
-pub(in super::super) fn launcher_needs(record: &Record) -> bool {
+pub fn launcher_needs(record: &Record) -> bool {
     let asks = |e: &Entry, name: &str| e.fns.iter().any(|f| f == name);
     let panel = record.window.get("panels").is_some_and(|es| {
         es.iter().any(|e| !asks(e, "list") && asks(e, "enabled") && e.spec.get("launcher").and_then(|v| v.as_bool()) != Some(false))
@@ -49,7 +49,7 @@ pub(in super::super) fn launcher_needs(record: &Record) -> bool {
 }
 
 /// Recorded `code_blocks` languages (`Some(empty)` when none; `None` when any lacks static strings).
-pub(in super::super) fn code_block_languages(record: &Record) -> Option<Vec<&str>> {
+pub fn code_block_languages(record: &Record) -> Option<Vec<&str>> {
     let Some(blocks) = record.window.get("code_blocks").filter(|es| !es.is_empty()) else { return Some(Vec::new()) };
     let mut out = Vec::new();
     for entry in blocks {
@@ -74,7 +74,7 @@ pub(in super::super) fn record_for(host: &mut dyn PluginDormancyHost, id: &str, 
 }
 
 /// Notes what plugin `i` contributed as it started, for its next launch's record.
-pub(super) fn note_started(host: &mut dyn PluginDormancyHost, i: usize) {
+pub fn note_started(host: &mut dyn PluginDormancyHost, i: usize) {
     let Some((id, record)) = host.build_started_record(i) else { return };
     let now = host.clock_secs(HostClock::Window);
     host.warmth_untracked().note_started(&id, now);
@@ -82,7 +82,7 @@ pub(super) fn note_started(host: &mut dyn PluginDormancyHost, i: usize) {
 }
 
 /// Writes the records back when changed (the storage writer commits off the app thread).
-pub(super) fn save(host: &mut dyn PluginDormancyHost) {
+pub fn save(host: &mut dyn PluginDormancyHost) {
     // Read before it's taken: a write to the host rebuilds every region showing it.
     if !host.records(ReadMode::Tracked).is_dirty() { return; }
     #[cfg(target_arch = "wasm32")]
@@ -93,7 +93,7 @@ pub(super) fn save(host: &mut dyn PluginDormancyHost) {
 }
 
 /// Puts plugin `i` to sleep with `record`: its contributions come from it until it starts.
-pub(in super::super) fn doze(host: &mut dyn PluginDormancyHost, i: usize, record: Record, background: bool) {
+pub fn doze(host: &mut dyn PluginDormancyHost, i: usize, record: Record, background: bool) {
     let id = host.install_dormant_contribs(i, contribs_of(&record.window));
     let wait = if background { Wait::Idle } else { Wait::FirstUse };
     host.asleep_mut().insert(id, Asleep { record, wait, ..Asleep::default() });
@@ -104,7 +104,7 @@ pub(in super::super) fn doze(host: &mut dyn PluginDormancyHost, i: usize, record
 }
 
 /// One window's dormant app half `id` is gone (started, turned off, or window closed).
-pub(super) fn release_app_half(id: &str) {
+pub fn release_app_half(id: &str) {
     APP_HALVES.with_borrow_mut(|a| {
         if let Some(at) = a.iter().position(|(owner, _)| owner == id) { a.remove(at); }
     });
@@ -128,7 +128,7 @@ fn wake_mark(id: &str) -> &'static str {
 }
 
 /// Runs `f` on each dormant app half's recorded contributions once per plugin, skipping `running`.
-pub(super) fn each_app_half<R>(running: &[String], mut f: impl FnMut(&str, &Contribs) -> Option<R>) -> Vec<R> {
+pub fn each_app_half<R>(running: &[String], mut f: impl FnMut(&str, &Contribs) -> Option<R>) -> Vec<R> {
     APP_HALVES.with_borrow(|a| {
         let mut seen: Vec<&str> = Vec::new();
         let mut out = Vec::new();
@@ -165,7 +165,7 @@ fn wake_ids(host: &mut dyn PluginDormancyHost, ids: impl IntoIterator<Item = Str
 }
 
 /// Starts plugin `id` now, for `why`, if it's dormant; true when it was and runs now.
-pub(super) fn wake(host: &mut dyn PluginDormancyHost, id: &str, why: Why) -> bool {
+pub fn wake(host: &mut dyn PluginDormancyHost, id: &str, why: Why) -> bool {
     if debug_held(id) || (why != Why::Use && host.query(Q::EngineFailed)) { return false; }
     let Some(i) = host.find_plugin(id, ReadMode::Tracked).filter(|&i| host.plugin_slot(i, ReadMode::Tracked).life == PluginLife::Dormant) else { return false };
     if why == Why::Use { host.run(A::MarkEngineExplicit); }
@@ -196,7 +196,7 @@ pub(super) fn wake(host: &mut dyn PluginDormancyHost, id: &str, why: Why) -> boo
 }
 
 /// Plugin `id` was turned off or replaced while dormant: its recorded contributions go with it.
-pub(super) fn forget(host: &mut dyn PluginDormancyHost, id: &str) {
+pub fn forget(host: &mut dyn PluginDormancyHost, id: &str) {
     host.catch_up_mut().remove(id);
     host.run(A::ForgetDesktopState(id));
     if host.asleep_mut().remove(id).is_some() {
@@ -206,7 +206,7 @@ pub(super) fn forget(host: &mut dyn PluginDormancyHost, id: &str) {
     }
 }
 
-pub(in super::super) fn wake_owners_with_id(
+pub fn wake_owners_with_id(
     host: &mut dyn PluginDormancyHost,
     owns: &dyn Fn(&dyn PluginDormancyHost, &str, &Contribs) -> bool,
 ) -> bool {
@@ -223,7 +223,7 @@ pub(in super::super) fn wake_owners_with_id(
 }
 
 /// Wakes, now, each dormant plugin whose recorded signals contain `signal`; true when one woke.
-pub(super) fn wake_signal(host: &mut dyn PluginDormancyHost, signal: &str) -> bool {
+pub fn wake_signal(host: &mut dyn PluginDormancyHost, signal: &str) -> bool {
     let ids: Vec<String> = host
         .asleep(ReadMode::Tracked)
         .iter()
@@ -235,7 +235,7 @@ pub(super) fn wake_signal(host: &mut dyn PluginDormancyHost, signal: &str) -> bo
 
 /// The palette, slash list, or a menu is opening: adopts queued built-ins for `kind` and wakes
 /// dormant plugins whose rows answer one of `fns`.
-pub(super) fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
+pub fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&str]) -> bool {
     host.run(A::DozeOwed);
     let adopted = match kind {
         "commands" => host.run_bool(BoolAction::AdoptLaterKinds(&["Command"])),
@@ -256,7 +256,7 @@ pub(super) fn wake_kind(host: &mut dyn PluginDormancyHost, kind: &str, fns: &[&s
 }
 
 /// Whether dormant plugin `id`'s recorded contribution `key` of `kind` handed over function `name`.
-pub(super) fn recorded_fn(host: &dyn PluginDormancyHost, id: &str, kind: &str, key: &str, name: &str) -> bool {
+pub fn recorded_fn(host: &dyn PluginDormancyHost, id: &str, kind: &str, key: &str, name: &str) -> bool {
     host.asleep(ReadMode::Untracked)
         .get(id)
         .and_then(|a| a.record.window.get(kind))
@@ -265,7 +265,7 @@ pub(super) fn recorded_fn(host: &dyn PluginDormancyHost, id: &str, kind: &str, k
 
 /// The side region's New tab view or `+` menu is opening: adopts queued launcher built-ins and
 /// wakes dormant plugins whose entries require a live VM.
-pub(super) fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
+pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
     host.run(A::DozeOwed);
     let adopted = host.run_bool(BoolAction::AdoptLaterKinds(&["Panel", "MenuItem", "Slot"]));
     let ids: Vec<String> = host
@@ -290,8 +290,8 @@ fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) {
     }
 }
 
-pub(super) fn want(host: &dyn PluginDormancyHost, id: &str) { want_at(host, id, Wait::Idle); }
-pub(super) fn want_now(host: &dyn PluginDormancyHost, id: &str) { want_at(host, id, Wait::Next); }
+pub fn want(host: &dyn PluginDormancyHost, id: &str) { want_at(host, id, Wait::Idle); }
+pub fn want_now(host: &dyn PluginDormancyHost, id: &str) { want_at(host, id, Wait::Next); }
 
 fn wants(host: &dyn PluginDormancyHost, id: &str, to: Wait) -> bool {
     if (id == "debug" && !host.query(Q::DebugBarShown)) || host.query(Q::EngineFailed) { return false; }
@@ -334,7 +334,7 @@ fn for_session(host: &dyn PluginDormancyHost, session: &str, include_goal: bool)
 
 /// Routes to `session`: prunes mismatched badges, refreshes `goal` warmth if running and needed,
 /// adopts deferred plugins for `session`, and wakes what its screen draws.
-pub(super) fn wake_for_route(host: &mut dyn PluginDormancyHost, session: &str) {
+pub fn wake_for_route(host: &mut dyn PluginDormancyHost, session: &str) {
     host.run(A::PruneMismatchedBadges);
     if !host.asleep(ReadMode::Untracked).contains_key("goal") && host.query(Q::GoalNeedsWake(session)) {
         dormant_sweep::note_in_use(host, "goal");
@@ -345,7 +345,7 @@ pub(super) fn wake_for_route(host: &mut dyn PluginDormancyHost, session: &str) {
 }
 
 /// A session row was hovered or highlighted: queues what its screen draws at `Wait::Next`.
-pub(super) fn near_session(host: &dyn PluginDormancyHost, session: &str) {
+pub fn near_session(host: &dyn PluginDormancyHost, session: &str) {
     if host.query(Q::EngineFailed) { return; }
     let mut asked = host.asked(ReadMode::Tracked).borrow_mut();
     for id in for_session(host, session, true) {
@@ -354,7 +354,7 @@ pub(super) fn near_session(host: &dyn PluginDormancyHost, session: &str) {
 }
 
 /// Queues sleeping plugins with a composer pill at `Wait::Next`; returns true when any was queued.
-pub(super) fn want_pills(host: &dyn PluginDormancyHost) -> bool {
+pub fn want_pills(host: &dyn PluginDormancyHost) -> bool {
     if host.query(Q::EngineFailed) { return false; }
     let mut asked = host.asked(ReadMode::Tracked).borrow_mut();
     let session = host.text(HostText::ActiveSessionId);
@@ -375,7 +375,7 @@ pub(super) fn want_pills(host: &dyn PluginDormancyHost) -> bool {
 }
 
 /// Keeps server event `ty` from `server_id` for each dormant plugin that listened for it.
-pub(super) fn buffer_event(host: &dyn PluginDormancyHost, server_id: &str, ty: &str, data: &Arc<Value>) {
+pub fn buffer_event(host: &dyn PluginDormancyHost, server_id: &str, ty: &str, data: &Arc<Value>) {
     for a in host.asleep(ReadMode::Tracked).values().filter(|a| a.record.events.iter().any(|p| ty.starts_with(p.as_str()))) {
         let mut events = a.events.borrow_mut();
         if events.len() >= KEPT_EVENTS && let Some((_, _, old)) = events.pop_front() {
@@ -386,12 +386,12 @@ pub(super) fn buffer_event(host: &dyn PluginDormancyHost, server_id: &str, ty: &
 }
 
 /// Whether a dormant plugin listened for server event `ty`.
-pub(super) fn listens(host: &dyn PluginDormancyHost, ty: &str) -> bool {
+pub fn listens(host: &dyn PluginDormancyHost, ty: &str) -> bool {
     host.asleep(ReadMode::Untracked).values().any(|a| a.record.events.iter().any(|p| ty.starts_with(p.as_str())))
 }
 
 /// Untracked readiness query so `Wait::Idle` plugins arm a single keyed wake without breaking quiescence.
-pub(in super::super) fn readiness(host: &dyn PluginDormancyHost, input_waiting: bool) -> DormantReadiness {
+pub fn readiness(host: &dyn PluginDormancyHost, input_waiting: bool) -> DormantReadiness {
     if host.query(Q::EngineFailed) { return DormantReadiness::Idle; }
     if host.query(Q::HasReadyAsked) { return DormantReadiness::ReadyNow; }
     let needs_surface = dormant_sweep::has_shown_dormant_settings(host) || host.query(Q::HasShownDormantPane);
@@ -411,7 +411,7 @@ pub(in super::super) fn readiness(host: &dyn PluginDormancyHost, input_waiting: 
 }
 
 /// Syncs this window's unique keyed dormant wake for `readiness` and returns the armed `tx.clock()` deadline.
-pub(in super::super) fn sync_idle_wake(host: &dyn PluginDormancyHost, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> {
+pub fn sync_idle_wake(host: &dyn PluginDormancyHost, readiness: DormantReadiness, tx: &mut Tx) -> Option<f64> {
     host.idle_wake_untracked().sync(readiness, tx)
 }
 
@@ -495,7 +495,7 @@ fn step_wait(host: &mut dyn PluginDormancyHost, tx: &mut Tx, wait: Wait, why: Wh
 }
 
 /// Precompiles sleeping plugins off-thread and starts at most one ready plugin per turn.
-pub(super) fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
+pub fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
     if host.query(Q::EngineFailed) {
         let _ = sync_idle_wake(host, DormantReadiness::Idle, tx);
         return false;
@@ -559,7 +559,7 @@ pub(super) fn poll(host: &mut dyn PluginDormancyHost, tx: &mut Tx) -> bool {
 
 /// The language changed: records in the old one name things in it, so every dormant plugin starts
 /// in idle time and records itself again.
-pub(super) fn locale_changed(host: &mut dyn PluginDormancyHost) {
+pub fn locale_changed(host: &mut dyn PluginDormancyHost) {
     for a in host.asleep_mut().values_mut() {
         a.wait = a.wait.max(Wait::Idle);
     }

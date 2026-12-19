@@ -44,7 +44,7 @@ fn plugin_matches_settings_page(
 }
 
 /// Whether dormant `record` of plugin `id` draws on the active Settings page (when Settings is open).
-pub(in super::super) fn record_matches_active_settings_page(
+pub fn record_matches_active_settings_page(
     host: &dyn PluginDormancyHost,
     id: &str,
     record: &Record,
@@ -166,7 +166,7 @@ pub(in super::super) fn has_shown_dormant_settings(host: &dyn PluginDormancyHost
 /// Settings page (warm launches already have dormant records from `doze_owed`), wakes only
 /// dormant plugins contributing to the active page, and retries any matching bundled settings
 /// plugin killed by a startup watchdog.
-pub(in super::super) fn wake_settings(host: &mut dyn PluginDormancyHost) -> bool {
+pub fn wake_settings(host: &mut dyn PluginDormancyHost) -> bool {
     host.run(DormancyAction::DozeOwed);
     let Some(active_page) = host.active_settings_page().map(SettingsPage::into_owned) else {
         return false;
