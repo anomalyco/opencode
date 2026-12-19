@@ -265,7 +265,9 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                     let shift = existing.filter(|&i| {
                         prepended > 0 && from > prepended && !entries[i].first_id.is_empty()
                             && t.messages.get(prepended).is_some_and(|m| m.id() == entries[i].first_id)
-                            && (from != usize::MAX || entries[i].msg_len.checked_add(prepended) == Some(t.messages.len()))
+                            && entries[i].msg_len.checked_add(prepended).is_some_and(|n| {
+                                if from == usize::MAX { t.messages.len() == n } else { t.messages.len() >= n }
+                            })
                     }).map_or(0, |_| prepended);
                     let from = if shift > 0 || prepended == 0 { from } else { 0 };
                     let idx = match existing {

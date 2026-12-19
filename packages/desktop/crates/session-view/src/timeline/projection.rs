@@ -487,7 +487,7 @@ fn update(
     // A host without an edit range conservatively reports 0. Historical content edits must
     // invalidate even when they preserve every row key and structural message stamp.
     if shifted || dirty <= k.newest.0.start || inp.shown() < k.newest.0.end
-        || (!verified_prepend && k.tail.is_older() != tail.is_older()) || k.tail.is_busy() != tail.is_busy()
+        || k.tail.is_older() != tail.is_older() || k.tail.is_busy() != tail.is_busy()
         || (!tail.is_busy() && (!can_shift_newest || dirty < usize::MAX) && (k.version != version || tail_changed))
     {
         k.heights_generation = next_heights_generation();

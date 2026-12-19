@@ -78,8 +78,12 @@ impl EditRing {
             if span.to_edit <= since_local { continue; }
             match span.kind {
                 EditKind::Prepend(by) => {
-                    prepended = prepended.saturating_add(by);
-                    if dirty != usize::MAX { dirty = dirty.saturating_add(by); }
+                    let Some(next_p) = prepended.checked_add(by) else { return Some((0, 0)); };
+                    prepended = next_p;
+                    if dirty != usize::MAX {
+                        let Some(next_d) = dirty.checked_add(by).filter(|&d| d < usize::MAX) else { return Some((0, 0)); };
+                        dirty = next_d;
+                    }
                 }
                 EditKind::From(at) => {
                     if at < prepended { return Some((0, 0)); }
