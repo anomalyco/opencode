@@ -476,7 +476,7 @@ impl BrowserHost {
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, None, access, pressed, true)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, None, access, None, pressed, true)
     }
 
     /// Like [`Self::surface_el`], using read-only `read` on pointer move, hover, wheel, drag move,
@@ -494,7 +494,18 @@ impl BrowserHost {
         access: fn(&mut S) -> &mut BrowserHost,
         pressed: fn(&mut S, u64),
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed, true)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, None, pressed, true)
+    }
+
+    /// Like [`Self::surface_el_with_read`], wrapping non-semantic viewport sync mutations in
+    /// `sync_layout` so callers can absorb the resulting `Tracked` version bump.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn surface_el_with_read_and_layout<S: 'static>(
+        &self, key: impl Into<String>, surface_id: u64, tab_id: u64, scale: f32, view_zoom: f32,
+        read: fn(&S) -> &BrowserHost, access: fn(&mut S) -> &mut BrowserHost,
+        sync_layout: fn(&mut S, &mut dyn FnMut(&mut BrowserHost)), pressed: fn(&mut S, u64),
+    ) -> El {
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, Some(sync_layout), pressed, true)
     }
 
     /// Embedded pages shorter than their scroll container may leave wheel input to their parent.
@@ -504,10 +515,10 @@ impl BrowserHost {
         read: fn(&S) -> &BrowserHost, access: fn(&mut S) -> &mut BrowserHost, pressed: fn(&mut S, u64),
         capture_wheel: bool,
     ) -> El {
-        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, pressed, capture_wheel)
+        self.surface_el_inner(key.into(), surface_id, tab_id, scale, view_zoom, Some(read), access, None, pressed, capture_wheel)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn surface_el_inner<S: 'static>(
         &self,
         key_str: String,
@@ -517,6 +528,7 @@ impl BrowserHost {
         view_zoom: f32,
         read: Option<fn(&S) -> &BrowserHost>,
         access: fn(&mut S) -> &mut BrowserHost,
+        sync_layout: Option<fn(&mut S, &mut dyn FnMut(&mut BrowserHost))>,
         pressed: fn(&mut S, u64),
         capture_wheel: bool,
     ) -> El {
@@ -580,10 +592,10 @@ impl BrowserHost {
             // with a rest-only poll fallback while `on_drawn_layout_tx` handles open-feedback rest.
             .drawn_rect_into(&drawn_rect)
             .on_drawn_layout_tx(move |s: &mut S, rect, tx| {
-                viewport::on_surface_layout(s, host_key, probe_drawn.as_ref(), read, access, (tab_id, scale, z, false), rect, tx);
+                viewport::on_surface_layout(s, host_key, probe_drawn.as_ref(), read, access, sync_layout, (tab_id, scale, z, false), rect, tx);
             })
             .on_layout_tx(move |s: &mut S, rect, tx| {
-                viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, (tab_id, scale, z, true), rect, tx);
+                viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, sync_layout, (tab_id, scale, z, true), rect, tx);
             })
             .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
                 let stamp = SecondaryUpStamp::from_pointer(&p, tx);
