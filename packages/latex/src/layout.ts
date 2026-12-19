@@ -162,6 +162,8 @@ function layoutNode(node: MathNode, context: LayoutContext): Box {
       return layoutFraction(node, context)
     case "root":
       return layoutRoot(node.body, node.index, context)
+    case "boxed":
+      return layoutBoxed(node.body, context)
     case "scripts":
       return layoutScripts(node, context)
     case "delimited":
@@ -244,6 +246,22 @@ function layoutRoot(bodyNode: MathNode, indexNode: MathNode | undefined, context
   setCell(result, bodyX - 1, height - 1, "╯", context.style)
   overlay(result, body, bodyX, top + 1)
   if (index) overlay(result, index, 0, 0)
+  return result
+}
+
+function layoutBoxed(bodyNode: MathNode, context: LayoutContext): Box {
+  const body = layoutNode(bodyNode, context)
+  const result = blank(body.width + 4, body.height + 2, body.baseline + 1)
+  overlay(result, body, 2, 1)
+  for (const y of [0, result.height - 1]) {
+    drawHorizontal(result, y, 1, result.width - 2, "─", context.style)
+    setCell(result, 0, y, y === 0 ? "┌" : "└", context.style)
+    setCell(result, result.width - 1, y, y === 0 ? "┐" : "┘", context.style)
+  }
+  for (let y = 1; y < result.height - 1; y++) {
+    setCell(result, 0, y, "│", context.style)
+    setCell(result, result.width - 1, y, "│", context.style)
+  }
   return result
 }
 

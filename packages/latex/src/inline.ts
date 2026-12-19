@@ -60,6 +60,8 @@ export function linear(node: MathNode): MathNode {
     case "variant":
     case "color":
       return { ...node, body: linear(node.body) }
+    case "boxed":
+      return linear(node.body)
     case "operator":
       return { ...node, limits: false }
     case "symbol":

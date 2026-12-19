@@ -16,6 +16,8 @@ test.each([
   ["x_{ij}^{ab}", "xᵃᵇᵢⱼ"],
   ["x^{\\frac{1}{2}}", "x^(1/2)"],
   ["\\mathbb{R}^n", "ℝⁿ"],
+  ["\\boxed{x}", "x"],
+  ["\\boxed{\\frac{a}{b}}", "a/b"],
   ["\\alpha+\\beta", "α + β"],
 ])("renders %s on one row", (source, expected) => {
   expect(inlineLatexText(source)).toBe(expected)
