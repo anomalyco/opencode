@@ -5,7 +5,7 @@
 //! a folder's opens or shuts, and a secondary click offers the apps that open the path.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -32,46 +32,100 @@ const MONO_COUNT: rune::TextStyle = rune::TextStyle::new(11.0, 450.0).mono().lh(
 
 static NEXT_TREE_HANDLE: AtomicU64 = AtomicU64::new(1);
 
-/// Per-handle filter/closed state for `FileTreeModel.SetFilter` and `FileTreeModel.Close`.
+/// Per-handle active filter state for `FileTreeModel.SetFilter`.
 ///
-/// Populated lazily on `SetFilter` or `Close` so ephemeral handles created on each render (such as
-/// `DiffDocument.Tree()` or `Workspace.OpenTree()`) never allocate host state or exhaust the cap.
+/// Populated lazily only when a handle carries a non-empty filter so ephemeral handles created on
+/// each render (such as `DiffDocument.Tree()` or `Workspace.OpenTree()`) never allocate host state
+/// or consume entries against the cap.
 #[derive(Default)]
 pub struct TreeHandleState {
     pub owner: String,
     pub vm: Option<u64>,
     pub filter: String,
-    pub closed: bool,
 }
 
-const MAX_LIVE_TREE_HANDLES: usize = 256;
+/// Maximum concurrent non-empty `FileTreeModel.SetFilter` entries retained per live plugin VM.
+///
+/// Follows the non-evicting per-plugin cap convention in `plugin_host` (e.g. `services/ui.rs`):
+/// once full, new distinct filter entries are ignored rather than silently dropping active filters.
+const MAX_ACTIVE_TREE_FILTERS_PER_VM: usize = 1024;
 
-fn caller_owner(ctx: &HostCtx<'_>) -> (String, Option<u64>) {
-    vmx_of(ctx)
-        .map(|vmx| (vmx.half.id.to_string(), (vmx.vm.get() != 0).then(|| vmx.vm.get())))
-        .unwrap_or_default()
+/// Compact set of explicitly closed `FileTreeModel` handle IDs for a single plugin VM.
+///
+/// Adjacent IDs coalesce into inclusive `[start, end]` ranges so repeated open/close sequences
+/// stay O(1) in memory while preserving exact membership (never reopening a closed handle and
+/// never closing an older handle left open out of order) until [`reap_plugin`] tears down the VM.
+#[derive(Default)]
+struct ClosedHandles {
+    ranges: BTreeMap<u64, u64>,
 }
 
-fn evict_for_insert(map: &mut FxHashMap<u64, TreeHandleState>, incoming: u64) {
-    if map.contains_key(&incoming) || map.len() < MAX_LIVE_TREE_HANDLES {
-        return;
+impl ClosedHandles {
+    fn contains(&self, id: u64) -> bool {
+        self.ranges.range(..=id).next_back().is_some_and(|(_, &end)| id <= end)
     }
-    // Prefer evicting the oldest closed tombstone before an active filtered handle.
-    let victim = map
-        .iter()
-        .filter_map(|(&id, st)| st.closed.then_some(id))
-        .min()
-        .or_else(|| map.keys().copied().min());
-    if let Some(old_id) = victim {
-        map.remove(&old_id);
+
+    fn insert(&mut self, id: u64) {
+        if self.contains(id) {
+            return;
+        }
+        let prev_start = id.checked_sub(1).and_then(|prev| {
+            self.ranges
+                .range(..=prev)
+                .next_back()
+                .filter(|&(_, &end)| end == prev)
+                .map(|(&start, _)| start)
+        });
+        let next_end = id.checked_add(1).and_then(|next| self.ranges.remove(&next));
+        self.ranges.insert(prev_start.unwrap_or(id), next_end.unwrap_or(id));
     }
+
+    fn estimated_bytes(&self) -> usize {
+        self.ranges.len().saturating_mul(std::mem::size_of::<(u64, u64)>() * 2)
+    }
+}
+
+fn caller_owner(ctx: &HostCtx<'_>) -> Option<(String, u64, u64)> {
+    let vmx = vmx_of(ctx)?;
+    let vm = vmx.vm.get();
+    (vm != 0).then(|| (vmx.half.id.to_string(), vmx.half.instance_id, vm))
+}
+
+fn is_owner_vm_live(app: &App, plugin: &str, half_instance: u64, vm: u64) -> bool {
+    rune::Tracked::untracked(&app.plugins).list.iter().any(|pl| {
+        pl.half.id.as_ref() == plugin
+            && pl.half.instance_id == half_instance
+            && pl.running()
+            && pl.adopted_script().is_some_and(|sc| sc.vm_id() == Some(vm))
+    })
+}
+
+fn active_count_for_vm(map: &FxHashMap<u64, TreeHandleState>, owner: &str, vm: u64) -> usize {
+    map.values().filter(|st| st.vm == Some(vm) && st.owner == owner).count()
+}
+
+fn is_reaped_vm(owner: &str, vm: Option<u64>, plugin: &str, keep_vm: Option<u64>) -> bool {
+    owner == plugin && keep_vm.is_none_or(|k| vm != Some(k))
 }
 
 pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
+    let has_match = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES).is_some_and(|slot| {
+        slot.handles.borrow().values().any(|v| is_reaped_vm(&v.owner, v.vm, plugin, keep_vm))
+            || slot.closed.keys().any(|(owner, vm)| is_reaped_vm(owner, Some(*vm), plugin, keep_vm))
+    });
+    if !has_match {
+        return;
+    }
     let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
-    slot.handles
-        .get_mut()
-        .retain(|_, v| v.owner != plugin || (keep_vm.is_some() && v.vm == keep_vm));
+    let handles = slot.handles.get_mut();
+    handles.retain(|_, v| !is_reaped_vm(&v.owner, v.vm, plugin, keep_vm));
+    if handles.is_empty() {
+        handles.shrink_to_fit();
+    }
+    slot.closed.retain(|(owner, vm), _| !is_reaped_vm(owner, Some(*vm), plugin, keep_vm));
+    if slot.closed.is_empty() {
+        slot.closed.shrink_to_fit();
+    }
 }
 
 pub fn estimated_bytes(app: &App) -> usize {
@@ -81,13 +135,26 @@ pub fn estimated_bytes(app: &App) -> usize {
     for st in map.values() {
         total = total.saturating_add(st.owner.capacity()).saturating_add(st.filter.capacity());
     }
+    total = total.saturating_add(slot.closed.capacity().saturating_mul(
+        std::mem::size_of::<(String, u64)>() + std::mem::size_of::<ClosedHandles>() + 1,
+    ));
+    for ((owner, _), set) in &slot.closed {
+        total = total.saturating_add(owner.capacity()).saturating_add(set.estimated_bytes());
+    }
     total
 }
 
-/// Per-window slot holding `FileTreeModel` handle states (zero `struct App` fields).
+/// Per-window slot holding `FileTreeModel` active filter and closed state (zero `struct App` fields).
 #[derive(Default)]
 pub struct PluginTreeHandles {
     pub handles: RefCell<FxHashMap<u64, TreeHandleState>>,
+    closed: FxHashMap<(String, u64), ClosedHandles>,
+}
+
+impl PluginTreeHandles {
+    fn is_closed(&self, id: u64) -> bool {
+        self.closed.values().any(|set| set.contains(id))
+    }
 }
 
 /// Kernel slot storing per-handle `FileTreeModel` filter and closed state.
@@ -234,29 +301,43 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
 
     method(ctx, obj, "SetFilter", move |ctx, args| {
         let query = arg_str(ctx, args, 0).unwrap_or_default();
-        let (owner, vm) = caller_owner(ctx);
+        let Some((owner, half_instance, vm)) = caller_owner(ctx) else {
+            return Ok(Val::UNDEFINED);
+        };
         let _ok = with_app("FileTreeModel.SetFilter", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                let unchanged = s
-                    .kernel
-                    .slots
-                    .try_untracked(&PLUGIN_TREE_HANDLES)
-                    .is_none_or(|slot| {
-                        slot.handles.borrow().get(&handle_id).map_or_else(
-                            || query.is_empty(),
-                            |entry| entry.closed || entry.filter == query,
-                        )
-                    });
-                if unchanged {
+                if !is_owner_vm_live(s, &owner, half_instance, vm) {
+                    return;
+                }
+                let no_op = s.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES).is_none_or(|slot| {
+                    if slot.is_closed(handle_id) {
+                        return true;
+                    }
+                    let map = slot.handles.borrow();
+                    match map.get(&handle_id) {
+                        Some(entry) => entry.filter == query,
+                        None => {
+                            query.is_empty()
+                                || (map.len() >= MAX_ACTIVE_TREE_FILTERS_PER_VM
+                                    && active_count_for_vm(&map, &owner, vm)
+                                        >= MAX_ACTIVE_TREE_FILTERS_PER_VM)
+                        }
+                    }
+                });
+                if no_op {
                     return;
                 }
                 let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
                 let map = slot.handles.get_mut();
                 if query.is_empty() {
                     map.remove(&handle_id);
+                    if map.is_empty() {
+                        map.shrink_to_fit();
+                    }
+                } else if let Some(entry) = map.get_mut(&handle_id) {
+                    entry.filter = query;
                 } else {
-                    evict_for_insert(map, handle_id);
-                    map.insert(handle_id, TreeHandleState { owner, vm, filter: query, closed: false });
+                    map.insert(handle_id, TreeHandleState { owner, vm: Some(vm), filter: query });
                 }
                 tx.instant();
                 crate::plugin_host::bump();
@@ -266,21 +347,29 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "Close", move |ctx, _| {
-        let (owner, vm) = caller_owner(ctx);
+        let Some((owner, half_instance, vm)) = caller_owner(ctx) else {
+            return Ok(Val::UNDEFINED);
+        };
         let _ok = with_app("FileTreeModel.Close", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if !is_owner_vm_live(s, &owner, half_instance, vm) {
+                    return;
+                }
                 let already_closed = s
                     .kernel
                     .slots
                     .try_untracked(&PLUGIN_TREE_HANDLES)
-                    .is_none_or(|slot| slot.handles.borrow().get(&handle_id).is_some_and(|e| e.closed));
+                    .is_none_or(|slot| slot.is_closed(handle_id));
                 if already_closed {
                     return;
                 }
                 let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
-                let map = slot.handles.get_mut();
-                evict_for_insert(map, handle_id);
-                map.insert(handle_id, TreeHandleState { owner, vm, filter: String::new(), closed: true });
+                let handles = slot.handles.get_mut();
+                handles.remove(&handle_id);
+                if handles.is_empty() {
+                    handles.shrink_to_fit();
+                }
+                slot.closed.entry((owner, vm)).or_default().insert(handle_id);
                 tx.instant();
                 crate::plugin_host::bump();
             }));
@@ -309,18 +398,19 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             .data("tree")
             .and_then(|d| d.get("handleId").as_i64())
             .and_then(|n| u64::try_from(n).ok());
-        let handle_state = handle_id.and_then(|id| {
-            app.kernel
-                .slots
-                .try_get(&PLUGIN_TREE_HANDLES)
-                .and_then(|s| s.handles.borrow().get(&id).map(|st| (st.closed, st.filter.clone())))
-        });
-        if matches!(handle_state, Some((true, _))) {
-            return Ok(el());
-        }
+        let handle_filter = if let Some(id) = handle_id
+            && let Some(slot) = app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES)
+        {
+            if slot.is_closed(id) {
+                return Ok(el());
+            }
+            slot.handles.borrow().get(&id).map(|st| st.filter.clone())
+        } else {
+            None
+        };
         let filter = match a.string("filter") {
             Some(f) => f.trim().to_owned(),
-            None => handle_state.map_or_else(String::new, |(_, f)| f.trim().to_owned()),
+            None => handle_filter.map_or_else(String::new, |f| f.trim().to_owned()),
         };
         if handle_field(a, "tree", "kind").as_deref() == Some("custom-diff") {
             let owner = cx::rendering().unwrap_or_default();
