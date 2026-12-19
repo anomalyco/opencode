@@ -863,12 +863,12 @@ function App() {
           const current =
             route.data.type === "session"
               ? (data.session.get(route.data.sessionID)?.location ?? location.ref)
-              : undefined
+              : location.ref
           sessionTabs.close()
           route.navigate({
             type: "home",
             location: newSessionLocation(
-              config.data.session.new_location,
+              "inherit",
               data.location.default().directory,
               current,
               location.error?.location,
