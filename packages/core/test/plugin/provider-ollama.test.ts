@@ -114,6 +114,32 @@ describe("OllamaPlugin", () => {
     ),
   )
 
+  it.live("lists the first discovery's models once the plugin has activated", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: async (request) => {
+            // Discovery lands just after activation, as it does for a session resumed at startup.
+            await Bun.sleep(50)
+            if (request.method === "GET") return Response.json({ models: [summary("qwen3:8b", "digest", "qwen3")] })
+            decodeShowRequest(await request.json())
+            return Response.json(show({ family: "qwen3", capabilities: ["completion", "tools"], context: 32_768 }))
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          const modelState = yield* Model.Service
+          yield* addPlugin(server.url.origin)
+          expect(yield* modelState.get(Provider.ID.make("ollama"), Model.ID.make("qwen3:8b"))).toMatchObject({
+            limit: { context: 32_768 },
+          })
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.live("refreshes changed digests and retains inventory through transient failures", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {

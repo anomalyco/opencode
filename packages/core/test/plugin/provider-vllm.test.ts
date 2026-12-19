@@ -9,7 +9,7 @@ import { make, VLLMPlugin } from "@opencode/core/plugin/provider/vllm"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { describe, expect } from "bun:test"
-import { Duration, Effect, Layer, Logger, Schema } from "effect"
+import { Duration, Effect, Fiber, Layer, Logger, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
@@ -122,10 +122,12 @@ describe("VLLMPlugin", () => {
       ({ arrived, release, server }) =>
         Effect.gen(function* () {
           const modelState = yield* Model.Service
-          yield* addPlugin(server.url.origin)
+          const activation = yield* addPlugin(server.url.origin).pipe(Effect.forkChild)
           yield* Effect.promise(() => arrived.promise)
           // The request is still open after ten seconds, as it is for a remote host that is slow to connect.
           yield* TestClock.adjust("10 seconds")
+          // Activation stops waiting for it, and the request goes on in the background.
+          yield* Fiber.join(activation)
           release.resolve()
           expect(
             yield* eventually(
@@ -182,6 +184,7 @@ describe("VLLMPlugin", () => {
                 }),
               ]),
             ),
+            Effect.forkChild,
           )
           yield* Effect.promise(() => arrived.promise)
 
