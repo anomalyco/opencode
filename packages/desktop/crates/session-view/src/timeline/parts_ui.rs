@@ -186,27 +186,43 @@ pub(super) fn wrap_bubble_row(
 }
 
 /// Share the hover target across the run and the space from the last bubble to the buttons.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prompt_footer(
     p: &Pal,
     copy: Option<El>,
     actions: Option<El>,
     sent: Option<String>,
+    agent: Option<String>,
     hover: String,
     open: bool,
     compact: bool,
 ) -> Option<El> {
     use super::super::rhythm;
-    if copy.is_none() && actions.is_none() && sent.is_none() {
+    if copy.is_none() && actions.is_none() && sent.is_none() && agent.is_none() {
         return None;
     }
-    let time = sent.map(|label| {
-        text(label)
-            .key("sent")
-            .font(super::META)
-            .color(p.faint)
-            .a11y_hidden()
+    let meta = {
+        let mut meta = row()
+            .key("prompt-meta")
+            .h(crate::working::COPY)
+            .gap(4.0)
+            .center_y()
             .ml(4.0)
-    });
+            .a11y_hidden();
+        let mut any = false;
+        if let Some(label) = agent {
+            meta = meta.child(text(label).key("agent").font(super::META).color(p.faint));
+            any = true;
+        }
+        if let Some(label) = sent {
+            if any {
+                meta = meta.child(text("\u{00b7}").key("sep").font(super::META).color(p.faint));
+            }
+            meta = meta.child(text(label).key("sent").font(super::META).color(p.faint));
+            any = true;
+        }
+        any.then_some(meta)
+    };
     let items = row()
         .key("prompt-footer-items")
         .h(crate::working::COPY)
@@ -214,7 +230,7 @@ pub(super) fn prompt_footer(
         .center_y()
         .children(copy)
         .children(actions)
-        .children(time);
+        .children(meta);
     let items = if open || crate::style::hover_none() {
         items.opacity(1.0).opacity_motion(INSTANT)
     } else {
@@ -413,15 +429,57 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
 
 pub(super) struct TurnFooterFacts<'a> {
     pub(super) narrow: bool,
+    pub(super) agent: Option<&'a str>,
     pub(super) model: Option<&'a model::ModelRef>,
     pub(super) duration: Option<(i64, i64)>,
     pub(super) tps: Option<f64>,
 }
 
+/// The agent name metadata shows, as v2.4.x's `agent-label.ts`: first letter uppercased.
+pub(super) fn agent_label(agent: Option<&str>) -> Option<String> {
+    agent.filter(|a| !a.is_empty()).map(model::capitalize)
+}
+
+/// The agent a prompt's footer names: the turn's last reply agent, else the agent its metadata
+/// carries, else the latest agent selected before it (`indexUserContext`, `message-content.tsx`).
+pub(super) fn user_agent_label(t: &Transcript, id: &str) -> Option<String> {
+    let index = t.hot_index_of(id)?;
+    let end = t.next_turn_boundary_from(index + 1).unwrap_or(t.messages.len());
+    let reply = t.messages[index + 1..end].iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => a.agent.as_deref().filter(|a| !a.is_empty()),
+        _ => None,
+    });
+    if let Some(agent) = reply {
+        return agent_label(Some(agent));
+    }
+    if let Some(agent) = model::user_agent(id) {
+        return agent_label(Some(agent.as_str()));
+    }
+    let prior = t.messages[..index].iter().rev().find_map(|m| match m {
+        Message::Assistant(a) => a.agent.as_deref().filter(|a| !a.is_empty()),
+        Message::Notice(n) => match &n.kind {
+            model::NoticeKind::Agent { agent, .. } => Some(agent.as_str()).filter(|a| !a.is_empty()),
+            _ => None,
+        },
+        _ => None,
+    });
+    agent_label(prior)
+}
+
 #[inline(never)]
 pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFacts<'_> {
     let narrow = crate::style::narrow();
-    // A narrow window leaves out the model (`message-content.tsx:1172`).
+    let prompt = t.prev_turn_boundary_before(message);
+    let from = prompt.map_or(0, |i| i + 1);
+    // A narrow window leaves out the agent and model (`message-content.tsx:1172`).
+    let agent = (!narrow)
+        .then(|| {
+            t.messages[from..=message].iter().rev().find_map(|m| match m {
+                Message::Assistant(a) => a.agent.as_deref().filter(|a| !a.is_empty()),
+                _ => None,
+            })
+        })
+        .flatten();
     let model = (!narrow)
         .then(|| {
             t.messages[..=message].iter().rev().find_map(|m| match m {
@@ -431,12 +489,10 @@ pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFac
         })
         .flatten()
         .filter(|m| !m.id.is_empty() || !m.provider.is_empty());
-    let prompt = t.prev_turn_boundary_before(message);
     let started = prompt.and_then(|i| match &t.messages[i] {
         Message::User { id, .. } => model::user_created(id),
         _ => None,
     });
-    let from = prompt.map_or(0, |i| i + 1);
     let first_step = t.messages[from..=message].iter().find_map(|m| match m {
         Message::Assistant(a) if a.created > 0 => Some(a.created),
         _ => None,
@@ -459,6 +515,7 @@ pub(super) fn turn_footer_facts(t: &Transcript, message: usize) -> TurnFooterFac
     let tps = t.tokens_per_second(last);
     TurnFooterFacts {
         narrow,
+        agent,
         model,
         duration,
         tps,
@@ -482,6 +539,7 @@ pub(super) fn hash_reply_meta(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     facts.narrow.hash(&mut h);
+    facts.agent.hash(&mut h);
     if let Some(m) = facts.model {
         (true, model_name.unwrap_or_default(), &m.variant).hash(&mut h);
     } else {
@@ -508,6 +566,9 @@ pub(super) fn build_reply_meta(
     now_min: Option<i64>,
 ) -> Vec<(String, bool, Option<String>)> {
     let mut items = Vec::new();
+    if let Some(agent) = agent_label(facts.agent) {
+        items.push((agent, false, None));
+    }
     if let Some(m) = facts.model {
         items.push((model_name.unwrap_or_default(), false, None));
         if let Some(variant) = capitalize_variant(&m.variant) {

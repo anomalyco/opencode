@@ -270,7 +270,7 @@ mod ops {
     use rune::{Color, El, PointerPress, TextHighlight, Tx};
     use super::{
         Fold, FoldViewArgs, MdBubbleArgs, copy_prompt_button, on_bubble_link,
-        on_bubble_link_secondary, prompt_hover, prompt_run, resolve_fold, resolve_fold_scan,
+        on_bubble_link_secondary, prompt_agent, prompt_hover, prompt_run, resolve_fold, resolve_fold_scan,
     };
     use crate::TimelineHost;
     use crate::disclosure::Disclosures;
@@ -307,7 +307,7 @@ mod ops {
         fn on_message(&self, face: El, session: &str, id: &str) -> El;
         fn user_status(&self, p: &Pal, id: &str) -> Option<El>;
         fn assistive(&self) -> bool;
-        fn prompt_run_info(&self, session: &str, id: &str, assistive: bool) -> (String, bool, Option<usize>);
+        fn prompt_run_info(&self, session: &str, id: &str, assistive: bool) -> (String, bool, Option<usize>, Option<String>);
         fn copy_prompt_button(&self, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El;
         fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El>;
         fn now_minute_ms(&self) -> i64;
@@ -363,13 +363,13 @@ mod ops {
         fn on_message(&self, face: El, session: &str, id: &str) -> El { crate::images::menu::on_message::<S>(face, session, id) }
         fn user_status(&self, p: &Pal, id: &str) -> Option<El> { <S as TimelineHost>::user_status(self, p, id) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
-        fn prompt_run_info(&self, session: &str, id: &str, assistive: bool) -> (String, bool, Option<usize>) {
+        fn prompt_run_info(&self, session: &str, id: &str, assistive: bool) -> (String, bool, Option<usize>, Option<String>) {
             <S as TimelineHost>::with_transcript(self, session, |t| {
                 let (end, compact) = prompt_run(t, id).unwrap_or((id, false));
                 let turn = assistive.then(|| t.hot_index_of(id).map(|i| super::super::turn_of::message_turn(t, i))).flatten();
-                (prompt_hover(end), compact, turn)
+                (prompt_hover(end), compact, turn, prompt_agent(t, id))
             })
-            .unwrap_or_else(|| (prompt_hover(id), false, None))
+            .unwrap_or_else(|| (prompt_hover(id), false, None, None))
         }
         fn copy_prompt_button(&self, p: &Pal, session: &str, id: &str, body: &str, turn: Option<usize>) -> El { copy_prompt_button(self, p, session, id, body, turn) }
         fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> { <S as TimelineHost>::user_actions(self, p, session, id) }
@@ -483,12 +483,12 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         return ui::wrap_bubble_row(face, status, None, over, moving_fold, definite_width);
     }
     let assistive = s.assistive();
-    let (hover, compact, turn) = s.prompt_run_info(session, id, assistive);
+    let (hover, compact, turn, agent) = s.prompt_run_info(session, id, assistive);
     let face = face.hover_group_shared(hover.clone());
     let footer = (!below).then(|| {
         let copy = has_body.then(|| s.copy_prompt_button(p, session, id, body, turn));
         let actions = s.user_actions(p, session, id);
-        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
+        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), agent, hover, open, compact)
     });
     ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width)
 }
@@ -509,13 +509,20 @@ fn prompt_run<'t>(t: &'t Transcript, id: &str) -> Option<(&'t str, bool)> {
     Some((t.messages[i].id(), matches!(t.messages.get(i + 1), Some(Message::User { .. }))))
 }
 
-/// What a delivered prompt's row memo keys on for its footer: its sent time, the run it ends,
+/// The agent name a delivered prompt's footer shows; a narrow window leaves it out with the model
+/// (`message-content.tsx:312-348`).
+fn prompt_agent(t: &Transcript, id: &str) -> Option<String> {
+    (!crate::style::narrow()).then(|| ui::user_agent_label(t, id)).flatten()
+}
+
+/// What a delivered prompt's row memo keys on for its footer: its sent time, agent, the run it ends,
 /// whether its Copy just copied, and the host's actions.
 pub(super) fn footer_stamp<S: TimelineHost>(s: &S, t: &Transcript, id: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
         sent_label(id, s.now_minute_ms()),
+        prompt_agent(t, id),
         prompt_run(t, id),
         with_prefixed_key("copy-u-", id, |k| crate::copied::is_copied(s, k)),
         s.user_actions_version(&t.session, id),

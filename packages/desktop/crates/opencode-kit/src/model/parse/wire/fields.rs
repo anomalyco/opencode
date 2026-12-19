@@ -397,12 +397,13 @@ seq_visitor!('de, WireCommentSeq, WireCommentSeq(None), |seq| {
 });
 
 /// Streaming zero-DOM decoder for user message `"metadata"` (`displayText`, `comments`,
-/// `attachments`).
+/// `attachments`, `agent`).
 #[derive(Default)]
 pub(super) struct WireUserMetadata<'de> {
     pub(super) display_text: Option<String>,
     pub(super) comments: Option<Vec<crate::quote::PromptComment>>,
     pub(super) attachments: Option<Vec<WireMetaAttachment<'de>>>,
+    pub(super) agent: Option<String>,
 }
 
 map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
@@ -412,6 +413,7 @@ map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
             "displayText" => out.display_text = map.next_value::<Atom<'de>>()?.into_string(),
             "comments" => out.comments = map.next_value::<WireCommentSeq>()?.0,
             "attachments" => out.attachments = map.next_value::<WireMetaAttachmentSeq<'de>>()?.0,
+            "agent" => out.agent = map.next_value::<Atom<'de>>()?.into_string(),
             _ => {
                 map.next_value::<IgnoredAny>()?;
             }
