@@ -56,6 +56,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Error classification:** classified deterministic Jinja and chat-template failures (including HTTP 500 responses from servers such as `llama.cpp`) as non-retryable `InvalidRequest` errors.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
