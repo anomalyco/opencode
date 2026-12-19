@@ -104,8 +104,9 @@ const ACTIVE_VEC_CUSHION: usize = 8;
 pub(super) const UNPACK_GRACE: Duration = Duration::from_secs(30);
 /// Pacing between consecutive 1-chunk pack ticks when more chunks remain eligible.
 pub(super) const CHUNK_PACE: Duration = Duration::from_millis(250);
-/// Per-frame budget for draining local RAM cold chunks while returning to a saved scroll place.
-const COLD_UNPACK_RETURN_BUDGET: Duration = Duration::from_millis(4);
+/// Maximum uncompressed raw cold-chunk bytes unpacked in one `read_toward_place` tick
+/// (always unpacking at least the newest chunk so oversized single turns still progress).
+const COLD_UNPACK_RETURN_MAX_BYTES: usize = 512 * 1024;
 /// Quiet input window after user scroll/click/key before native desktop scans 40 tabs for cold packing.
 #[cfg(not(target_arch = "wasm32"))]
 const NATIVE_PACK_INPUT_IDLE: Duration = Duration::from_millis(750);
@@ -201,51 +202,72 @@ pub fn unpack_cold_for_revert(host: &mut dyn ColdPackHost, id: &str, boundary: &
     added > 0
 }
 
+fn return_unpack_start(chunks: &[ColdChunk], stop_idx: usize) -> Option<usize> {
+    let mut from_idx = chunks.len().checked_sub(1)?;
+    let stop_idx = stop_idx.min(from_idx);
+    let mut raw_bytes = chunks[from_idx].raw_len();
+    while from_idx > stop_idx {
+        let next = from_idx - 1;
+        let next_bytes = raw_bytes.saturating_add(chunks[next].raw_len());
+        if next_bytes > COLD_UNPACK_RETURN_MAX_BYTES {
+            break;
+        }
+        from_idx = next;
+        raw_bytes = next_bytes;
+    }
+    Some(from_idx)
+}
+
 /// A place coming back whose row is older than what's loaded (`session_view::returning`)
-/// unpacks local cold chunks one at a time within a 4 ms frame budget (checking `land_place`
-/// once the indexed target chunk is reached), then reads HTTP history a page at a time —
-/// giving up immediately only when live history is explicitly `Exhausted`.
+/// unpacks one bounded suffix batch of local cold chunks per tick (up to
+/// `COLD_UNPACK_RETURN_MAX_BYTES` raw or the indexed target chunk, whichever is smaller; always
+/// at least one chunk), checking `land_place` once the target chunk is reached, then reads HTTP
+/// history a page at a time — giving up immediately only when live history is explicitly
+/// `Exhausted`.
 pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> bool {
-    let (is_due, target_idx) = {
+    let (is_due, target_idx, has_cold) = {
         let refs = host.refs();
         let is_due = refs.ends.due(id);
-        let target_idx = is_due
+        let transcript = refs.transcripts.get(id);
+        let has_cold = transcript.is_some_and(Transcript::has_cold);
+        let target_idx = (is_due && has_cold)
             .then(|| {
-                refs.ends.due_row(id).and_then(|row| {
-                    refs.transcripts
-                        .get(id)
-                        .filter(|t| t.has_cold())
-                        .and_then(|t| due_row_cold_chunk(t, row))
-                })
+                refs.ends
+                    .due_row(id)
+                    .and_then(|row| transcript.and_then(|t| due_row_cold_chunk(t, row)))
             })
             .flatten();
-        (is_due, target_idx)
+        (is_due, target_idx, has_cold)
     };
-    let started = Instant::now();
     let mut unpacked_any = false;
-    while host.refs().transcripts.get(id).is_some_and(Transcript::has_cold) {
+    if has_cold {
         let mut added = 0;
         let mut left = 0;
+        let stop_idx = target_idx.unwrap_or(if is_due { 0 } else { usize::MAX });
         host.edit_transcript(id, &mut |t| {
-            added = t.unpack_latest_cold();
+            let chunks = t.cold_chunks();
+            let len = chunks.len();
+            let from_idx = return_unpack_start(chunks, stop_idx)?;
+            added = if from_idx + 1 == len {
+                t.unpack_latest_cold()
+            } else {
+                t.unpack_from(from_idx)
+            };
             left = t.cold_chunks().len();
             (added > 0).then_some(0)
         });
-        if added == 0 {
-            break;
-        }
-        unpacked_any = true;
-        let reached = target_idx.is_none_or(|idx| left <= idx);
-        if reached && host.page_action(id, PageAction::LandOrProgress, tx) {
-            return true;
-        }
-        if !host.refs().ends.due(id) {
-            if !reached {
-                host.page_action(id, PageAction::NoteLanded, tx);
+        if added > 0 {
+            unpacked_any = true;
+            let reached = target_idx.is_none_or(|idx| left <= idx);
+            if reached && host.page_action(id, PageAction::LandOrProgress, tx) {
+                return true;
             }
-            return true;
-        }
-        if started.elapsed() >= COLD_UNPACK_RETURN_BUDGET {
+            if !host.refs().ends.due(id) {
+                if !reached {
+                    host.page_action(id, PageAction::NoteLanded, tx);
+                }
+                return true;
+            }
             if !reached {
                 host.page_action(id, PageAction::NoteLandedAndProgress, tx);
             }
@@ -253,7 +275,6 @@ pub fn read_toward_place(host: &mut dyn ColdPackHost, id: &str, tx: &mut Tx) -> 
                 tx.wake_after(Duration::ZERO);
                 return true;
             }
-            break;
         }
     }
     let has_cold = host.refs().transcripts.get(id).is_some_and(Transcript::has_cold);

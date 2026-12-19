@@ -320,6 +320,33 @@ fn compress_into_scratch(bytes: &[u8], scratch: &mut Vec<u8>) -> Option<usize> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn decompress_into_scratch(data: &[u8], raw_len: usize, scratch: &mut Vec<u8>) -> Option<usize> {
+    scratch.clear();
+    ColdStr::reserve_tls_scratch(scratch, raw_len);
+    let tls = ZSTD_DECOMPRESSOR.try_with(|cell| {
+        let Ok(mut slot) = cell.try_borrow_mut() else {
+            return None;
+        };
+        if slot.is_none() {
+            let Ok(d) = zstd::bulk::Decompressor::new() else {
+                return Some(None);
+            };
+            *slot = Some(d);
+        }
+        let Some(decompressor) = slot.as_mut() else {
+            return Some(None);
+        };
+        Some(decompressor.decompress_to_buffer(data, &mut *scratch).ok())
+    });
+    match tls {
+        Ok(Some(res)) => res,
+        Ok(None) | Err(_) => {
+            zstd::bulk::Decompressor::new().ok()?.decompress_to_buffer(data, scratch).ok()
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn decompress_into_slice(data: &[u8], dst: &mut [u8]) -> Option<usize> {
     let tls = ZSTD_DECOMPRESSOR.try_with(|cell| {
         let Ok(mut slot) = cell.try_borrow_mut() else {
@@ -389,6 +416,36 @@ impl ColdStr {
             let written = compress_into_scratch(bytes, scratch)?;
             Some(f(&scratch[..written]))
         })
+    }
+
+    /// Decompresses `bytes` (expecting exactly `raw_len` bytes) into this thread's bounded
+    /// `ZSTD_OUT_SCRATCH` buffer using the cached `ZSTD_DECOMPRESSOR` context, then hands the
+    /// decoded slice to `f` without allocating a per-call decompressor or output `Vec`.
+    /// Oversized buffers above [`Self::MAX_TLS_SCRATCH_CAP`] are freed when `f` returns, and
+    /// re-entrant borrows fall back to a one-off decompressor/buffer.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_zstd_decompressed_tls<R>(
+        bytes: &[u8],
+        raw_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        with_tls_scratch(&ZSTD_OUT_SCRATCH, |scratch| {
+            let written = decompress_into_scratch(bytes, raw_len, scratch)?;
+            (written == raw_len).then(|| f(&scratch[..written]))
+        })
+    }
+
+    /// Decompresses raw DEFLATE `bytes` (expecting exactly `raw_len` bytes) via `rune_deflate`
+    /// and hands the decoded slice to `f`, avoiding persistent TLS scratch retention in grow-only
+    /// `wasm32` linear memory.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn with_zstd_decompressed_tls<R>(
+        bytes: &[u8],
+        raw_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let out = rune_deflate::decompress_raw_limit(bytes, raw_len).ok()?;
+        (out.len() == raw_len).then(|| f(&out))
     }
 
     #[inline]
