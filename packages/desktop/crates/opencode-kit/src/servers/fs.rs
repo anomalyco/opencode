@@ -148,11 +148,12 @@ async fn list_server_inner(
 }
 
 /// `GET /api/fs/find` paths streamed directly from UTF-8 JSON bytes without building a
-/// `serde_json::Value` DOM. When `files_only` is true, requests `&type=file` and skips
-/// `"directory"` entries; `limit` appends `&limit=<n>`.
-pub async fn find_paths(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Vec<String>, WireError> {
+/// `serde_json::Value` DOM. Returns `Ok(None)` when the JSON payload has no `"data"` array and
+/// is not itself an array (leaving malformed envelopes uncached). When `files_only` is true,
+/// requests `&type=file` and skips `"directory"` entries; `limit` appends `&limit=<n>`.
+pub async fn find_paths_opt(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Option<Vec<String>>, WireError> {
     let ticket = match find::lookup(&server.base, server.auth_header(), directory, query, files_only, limit) {
-        find::Lookup::Hit(paths) => return Ok(paths),
+        find::Lookup::Hit(paths) => return Ok(Some(paths)),
         find::Lookup::Miss(ticket) => ticket,
     };
     let mut url = format!(
@@ -168,8 +169,16 @@ pub async fn find_paths(server: &Server, directory: &str, query: &str, files_onl
         url.push_str(&limit.to_string());
     }
     let paths = server.get_json_within_with(&url, LIST_TIMEOUT, |bytes| wire::parse_find_paths_bytes(bytes, files_only)).await?;
-    ticket.store(&paths);
+    if let Some(paths) = &paths {
+        ticket.store(paths);
+    }
     Ok(paths)
+}
+
+/// `GET /api/fs/find` paths (see [`find_paths_opt`]), treating payloads without a `"data"` or
+/// top-level array as an empty list.
+pub async fn find_paths(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Vec<String>, WireError> {
+    Ok(find_paths_opt(server, directory, query, files_only, limit).await?.unwrap_or_default())
 }
 
 /// `GET /api/fs/list` direct `(path, is_dir)` pairs streamed directly from UTF-8 JSON bytes.

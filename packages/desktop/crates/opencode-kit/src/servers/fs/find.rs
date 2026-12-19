@@ -1,9 +1,11 @@
 //! Bounded process-wide positive TTL + LRU cache for `GET /api/fs/find` path lists.
 //!
-//! Only `Ok(paths)` responses within `MAX_BYTES` are cached (errors, timeouts, and oversized
-//! responses are returned uncached). Entries are keyed by normalized `(endpoint, auth_digest,
-//! dir, query, files_only, limit)` so raw authorization headers are never stored, and expire
-//! after `TTL` or on invalidation of an overlapping directory/file or server.
+//! Only `Ok(Some(paths))` responses within `MAX_BYTES` are cached (errors, timeouts, malformed
+//! non-array envelopes, and oversized responses are returned uncached without evicting existing
+//! entries). Entries are keyed by `(endpoint, auth_digest, win, dir, query, files_only, limit)` so
+//! raw authorization headers are never stored and POSIX path identity (backslashes and whitespace)
+//! stays intact, expiring after `TTL` or on invalidation of an overlapping directory/file or
+//! server.
 
 #![forbid(unsafe_code)]
 
@@ -14,18 +16,118 @@ use std::time::Duration;
 use rune_core::time::Instant;
 use rustc_hash::FxHashMap;
 
-use super::cache::{
-    AuthKey, auth_key, fold_for, is_abs, is_prefix, is_win, join_abs, norm_dir, norm_rel, shrink,
-};
+use super::cache::{AuthKey, auth_key, is_prefix, shrink};
 
 const TTL: Duration = Duration::from_secs(30);
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 1 << 20;
 
+fn is_windows_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+        || path.starts_with("\\\\")
+}
+
+fn is_win_root(s: &str) -> bool {
+    let b = s.as_bytes();
+    s == "//" || (b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
+}
+
+fn find_norm_dir(dir: &str, win: bool) -> String {
+    if !win {
+        let mut out = dir.to_owned();
+        while out.len() > 1 && out.ends_with('/') {
+            out.pop();
+        }
+        return out;
+    }
+    let unc = dir.starts_with("\\\\");
+    let mut out = String::with_capacity(dir.len());
+    let rest = if unc {
+        out.push_str("//");
+        dir.trim_start_matches(['\\', '/'])
+    } else {
+        dir
+    };
+    for ch in rest.chars() {
+        let c = if ch == '\\' { '/' } else { ch };
+        if !(c == '/' && out.ends_with('/')) {
+            out.push(c);
+        }
+    }
+    while out.ends_with('/') && !is_win_root(&out) {
+        out.pop();
+    }
+    if out.is_ascii() {
+        out.make_ascii_lowercase();
+        out
+    } else {
+        out.to_lowercase()
+    }
+}
+
+fn find_norm_rel(rel: &str, dir_win: bool, rel_win: bool) -> String {
+    if rel_win {
+        return find_norm_dir(rel, true);
+    }
+    if !dir_win && rel.starts_with('/') {
+        return find_norm_dir(rel, false);
+    }
+    let mut out = if dir_win {
+        let mut buf = String::with_capacity(rel.len());
+        for ch in rel.chars() {
+            let c = if ch == '\\' { '/' } else { ch };
+            if !(c == '/' && buf.ends_with('/')) {
+                buf.push(c);
+            }
+        }
+        if buf.is_ascii() {
+            buf.make_ascii_lowercase();
+            buf
+        } else {
+            buf.to_lowercase()
+        }
+    } else {
+        rel.to_owned()
+    };
+    while out.starts_with("./") {
+        out.drain(..2);
+    }
+    if out == "." {
+        out.clear();
+    }
+    while out.ends_with('/') {
+        out.pop();
+    }
+    out
+}
+
+fn find_join(dir: &str, dir_win: bool, rel: &str, rel_win: bool) -> Option<(String, bool)> {
+    if rel_win || (!dir_win && rel.starts_with('/')) {
+        return Some((rel.to_owned(), rel_win));
+    }
+    if !(dir_win || dir.starts_with('/')) || rel.split('/').any(|s| s == "..") {
+        return None;
+    }
+    let joined = if rel.is_empty() {
+        dir.to_owned()
+    } else if dir.ends_with('/') {
+        format!("{dir}{rel}")
+    } else {
+        format!("{dir}/{rel}")
+    };
+    Some((joined, dir_win))
+}
+
+fn dirs_overlap(a: &str, a_win: bool, b: &str, b_win: bool) -> bool {
+    !a.is_empty() && !b.is_empty() && a_win == b_win && (is_prefix(a, b) || is_prefix(b, a))
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FindKey {
     ep: String,
     auth: AuthKey,
+    win: bool,
     dir: String,
     query: String,
     files_only: bool,
@@ -41,10 +143,12 @@ impl FindKey {
         files_only: bool,
         limit: Option<usize>,
     ) -> Self {
+        let win = is_windows_path(dir);
         Self {
             ep: ep.trim().trim_end_matches('/').to_owned(),
             auth: auth_key(auth),
-            dir: norm_dir(dir),
+            win,
+            dir: find_norm_dir(dir, win),
             query: query.to_owned(),
             files_only,
             limit,
@@ -93,13 +197,6 @@ fn entry_bytes(key: &FindKey, paths: &[String], paths_cap: usize, use_cap: bool)
         total = total.saturating_add(if use_cap { path.capacity() } else { path.len() });
     }
     total
-}
-
-fn remove_key(st: &mut State, key: &FindKey) {
-    if let Some(prev) = st.entries.remove(key) {
-        st.bytes = st.bytes.saturating_sub(prev.bytes);
-        shrink(&mut st.entries);
-    }
 }
 
 impl State {
@@ -167,22 +264,19 @@ pub(super) fn lookup(
 
 impl Ticket {
     pub(super) fn store(self, paths: &[String]) {
-        let stored = if entry_bytes(&self.key, paths, paths.len(), false) > MAX_BYTES {
-            None
-        } else {
-            let vec = paths.to_vec();
-            let size = entry_bytes(&self.key, &vec, vec.capacity(), true);
-            (size <= MAX_BYTES).then_some((vec, size))
-        };
+        if entry_bytes(&self.key, paths, paths.len(), false) > MAX_BYTES {
+            return;
+        }
+        let vec = paths.to_vec();
+        let entry_size = entry_bytes(&self.key, &vec, vec.capacity(), true);
+        if entry_size > MAX_BYTES {
+            return;
+        }
         let now = Instant::now();
         let mut st = lock();
         if st.epoch != self.epoch {
             return;
         }
-        let Some((vec, entry_size)) = stored else {
-            remove_key(&mut st, &self.key);
-            return;
-        };
         let State {
             entries,
             bytes,
@@ -229,33 +323,30 @@ impl Ticket {
     }
 }
 
-fn dirs_overlap(a: &str, b: &str) -> bool {
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    is_prefix(a, &fold_for(b, a)) || is_prefix(b, &fold_for(a, b))
-}
-
 fn invalidate_path(endpoint: &str, dir: &str, rel: &str, skip_both_empty: bool) {
     let Some(cell) = CACHE.get() else { return };
     let ep = endpoint.trim().trim_end_matches('/');
-    let d = norm_dir(dir);
-    let r = norm_rel(rel, is_win(&d));
+    let d_win = is_windows_path(dir);
+    let d = find_norm_dir(dir, d_win);
+    let r_win = is_windows_path(rel);
+    let r = find_norm_rel(rel, d_win, r_win);
     if skip_both_empty && d.is_empty() && r.is_empty() {
         return;
     }
-    let abs = join_abs(&d, &r);
-    let rel_is_abs = is_abs(&r);
+    let target = find_join(&d, d_win, &r, r_win);
+    let rel_abs = r_win || (!d_win && r.starts_with('/'));
     cell.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .prune(|k| {
             if k.ep != ep {
                 return true;
             }
-            let matched = match abs.as_deref() {
-                Some(target) => dirs_overlap(&k.dir, target),
+            let matched = match &target {
+                Some((t, t_win)) => dirs_overlap(&k.dir, k.win, t, *t_win),
                 None => {
-                    !rel_is_abs && (dirs_overlap(&k.dir, &d) || (d.is_empty() && k.dir.is_empty()))
+                    !rel_abs
+                        && (dirs_overlap(&k.dir, k.win, &d, d_win)
+                            || (d.is_empty() && k.dir.is_empty()))
                 }
             };
             !matched

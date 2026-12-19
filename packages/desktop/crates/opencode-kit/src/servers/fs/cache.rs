@@ -683,7 +683,7 @@ pub(crate) fn normalize_rel_dir(dir: &str, rel_dir: &str) -> String {
     norm_rel(rel_dir, is_win(&norm_dir(dir)))
 }
 
-pub(super) fn norm_dir(dir: &str) -> String {
+fn norm_dir(dir: &str) -> String {
     let mut out = normalize(dir.trim());
     while out.ends_with('/') && !is_root(&out) {
         out.pop();
@@ -691,7 +691,7 @@ pub(super) fn norm_dir(dir: &str) -> String {
     if is_win(&out) { fold_win(out) } else { out }
 }
 
-pub(super) fn norm_rel(rel: &str, fold: bool) -> String {
+fn norm_rel(rel: &str, fold: bool) -> String {
     let mut out = normalize(rel.trim());
     while out.starts_with("./") {
         out.drain(..2);
@@ -715,15 +715,15 @@ fn is_root_slash(s: &str, slash: usize) -> bool {
         || (slash == 2 && has_drive_prefix(s.as_bytes()))
 }
 
-pub(super) fn is_win(s: &str) -> bool {
+fn is_win(s: &str) -> bool {
     has_drive_prefix(s.as_bytes()) || s.starts_with("//")
 }
 
-pub(super) fn is_abs(s: &str) -> bool {
+fn is_abs(s: &str) -> bool {
     s.starts_with('/') || has_drive_prefix(s.as_bytes())
 }
 
-pub(super) fn join_abs<'a>(dir: &str, rel: &'a str) -> Option<Cow<'a, str>> {
+fn join_abs<'a>(dir: &str, rel: &'a str) -> Option<Cow<'a, str>> {
     if is_abs(rel) {
         Some(Cow::Borrowed(rel))
     } else if is_abs(dir) && !rel.split('/').any(|s| s == "..") {
@@ -767,7 +767,7 @@ fn fold_win(mut s: String) -> String {
     }
 }
 
-pub(super) fn fold_for<'a>(path: &'a str, reference: &str) -> Cow<'a, str> {
+fn fold_for<'a>(path: &'a str, reference: &str) -> Cow<'a, str> {
     if is_win(reference) && path.bytes().any(|b| !b.is_ascii() || b.is_ascii_uppercase()) {
         Cow::Owned(if path.is_ascii() {
             path.to_ascii_lowercase()

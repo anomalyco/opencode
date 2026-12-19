@@ -477,9 +477,9 @@ async fn try_live_find(
     query: &str,
     limit: usize,
 ) -> Option<Vec<String>> {
-    let raw = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit))
+    let raw = opencode_kit::servers::fs::find_paths_opt(server, directory, query, true, Some(limit))
         .await
-        .ok()?;
+        .ok()??;
     let mut seen = std::collections::HashSet::with_capacity(raw.len());
     let mut out = Vec::with_capacity(raw.len());
     for path in raw {

@@ -59,6 +59,7 @@ pub(crate) struct FindFetch {
     pub(crate) server_base: String,
     pub(crate) fetch: AsyncLatest<crate::FindBatch>,
     pub(crate) active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) route_driven: bool,
 }
 
 impl FindFetch {
@@ -110,36 +111,33 @@ fn reset_cancelled_searches(pane: &mut crate::FilesPane, removed: Vec<String>) -
 }
 
 /// Asks the server for `session_id`'s files that match `query`, once per query.
-/// Keeps at most one foreground `FindFetch` (for the checked-out active session) and coalesces
-/// requests arriving while route side effects are armed into `FilesPane::deferred_search`.
-pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &str, query: &str) {
+/// Route-driven calls require the checked-out active session, cancel stale route-driven fetches
+/// for other sessions, and coalesce into `FilesPane::deferred_search` while side effects are armed.
+pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &str, query: &str, route_driven: bool) {
     let q = query.trim();
-    if q.is_empty() || host.checked_out_active_session_id() != Some(session_id) {
-        if host.files_untracked().deferred_search.as_ref().is_some_and(|(s, _)| s == session_id) {
-            host.files_mut().deferred_search = None;
-        }
+    if q.is_empty() || (route_driven && host.checked_out_active_session_id() != Some(session_id)) {
+        if host.files_untracked().deferred_search_query(session_id).is_some() { host.files_mut().deferred_search = None; }
         return;
     }
     let Some((srv, directory)) = crate::ops::live_server_and_dir(host, session_id) else { return };
     let server_base = crate::watch::normalize_server_base(&srv.base).to_owned();
     if server_base.is_empty() { return; }
-    let deferred = host.is_route_side_effects_armed();
-    let (has_other, has_deferred, already_deferred, already_asked) = {
+    let deferred = route_driven && host.is_route_side_effects_armed();
+    let (has_other, clear_def, already_deferred, already_asked) = {
         let f = host.files_untracked();
+        let cur_def = f.deferred_search.as_ref().map(|(s, _)| s == session_id);
         (
-            f.find_fetches.keys().any(|other| other != session_id),
-            f.deferred_search.is_some(),
+            route_driven && f.find_fetches.iter().any(|(other, e)| other != session_id && e.route_driven),
+            if route_driven { cur_def.is_some() } else { cur_def == Some(true) },
             f.has_deferred_search(session_id, q),
             f.sessions.get(session_id).is_some_and(|ws| ws.search.asked() == Some(q)),
         )
     };
-    if !has_other && ((already_asked && !has_deferred) || (deferred && already_deferred && !already_asked)) {
-        return;
-    }
+    if !has_other && ((already_asked && !clear_def) || (deferred && already_deferred && !already_asked)) { return; }
     let pane = host.files_mut();
     if has_other {
         let mut removed = Vec::new();
-        pane.find_fetches.retain(|other, entry| if other != session_id { entry.cancel(); removed.push(other.clone()); false } else { true });
+        pane.find_fetches.retain(|other, e| if other != session_id && e.route_driven { e.cancel(); removed.push(other.clone()); false } else { true });
         crate::shrink_if_empty(&mut pane.find_fetches);
         reset_cancelled_searches(pane, removed);
     }
@@ -147,7 +145,7 @@ pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &
         if already_asked { pane.deferred_search = None; } else if !already_deferred { pane.deferred_search = Some((session_id.to_owned(), q.to_owned())); }
         return;
     }
-    pane.deferred_search = None;
+    if route_driven { pane.deferred_search = None; } else { pane.clear_deferred_search(session_id); }
     let (sid, q) = (session_id.to_owned(), q.to_owned());
     let seq = {
         let ws = pane.sessions.entry(sid.clone()).or_default();
@@ -156,7 +154,7 @@ pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &
         ws.search_seq = pane.find_seq;
         pane.find_seq
     };
-    submit_file_search(pane, sid, server_base, srv, directory, seq, q);
+    submit_file_search(pane, sid, server_base, (srv, directory), seq, q, route_driven);
 }
 
 /// Submits (or supersedes) `sid`'s per-session [`rune::Latest`] file search with a 100 ms debounce.
@@ -164,10 +162,10 @@ fn submit_file_search(
     pane: &mut crate::FilesPane,
     sid: String,
     server_base: String,
-    srv: Server,
-    directory: String,
+    (srv, directory): (Server, String),
     seq: u64,
     query: String,
+    route_driven: bool,
 ) {
     let active = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let waker = pane.waker.as_ref();
@@ -177,15 +175,14 @@ fn submit_file_search(
             entry.active.store(false, std::sync::atomic::Ordering::Release);
             entry.active = std::sync::Arc::clone(&active);
             entry.server_base = server_base;
+            entry.route_driven = route_driven;
             entry
         }
         std::collections::hash_map::Entry::Vacant(v) => v.insert(FindFetch {
             server_base,
-            fetch: waker
-                .cloned()
-                .map_or_else(AsyncLatest::default, AsyncLatest::new)
-                .debounce(std::time::Duration::from_millis(100)),
+            fetch: waker.cloned().map_or_else(AsyncLatest::default, AsyncLatest::new).debounce(std::time::Duration::from_millis(100)),
             active: std::sync::Arc::clone(&active),
+            route_driven,
         }),
     };
     entry.fetch.request((srv, directory, sid, seq, query, active), |(srv, dir, sid, seq, q, active)| {
@@ -207,7 +204,7 @@ pub(crate) fn poll_file_searches(host: &mut dyn crate::FilesHost) -> bool {
         let active = host.checked_out_active_session_id();
         let files = host.files();
         for (sid, entry) in &files.find_fetches {
-            let searching = active == Some(sid.as_str())
+            let searching = (!entry.route_driven || active == Some(sid.as_str()))
                 && files
                     .sessions
                     .get(sid)
@@ -263,15 +260,6 @@ pub(crate) fn poll_file_searches(host: &mut dyn crate::FilesHost) -> bool {
 }
 
 impl crate::FilesPane {
-    /// Whether `(sid, query)` is queued in `deferred_search` awaiting route settle.
-    pub fn has_deferred_search(&self, sid: &str, query: &str) -> bool {
-        self.deferred_search.as_ref().is_some_and(|(s, q)| s == sid && q == query)
-    }
-
-    pub(crate) fn clear_deferred_search(&mut self, sid: &str) {
-        if self.deferred_search.as_ref().is_some_and(|(s, _)| s == sid) { self.deferred_search = None; }
-    }
-
     fn deferred_matches_server(&self, base: &str) -> bool {
         self.deferred_search.as_ref().is_some_and(|(sid, _)| self.sessions.get(sid).is_none_or(|ws| !ws.bound_to_other_server(base)))
     }

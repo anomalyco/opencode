@@ -780,5 +780,11 @@ pub fn request_sidebar_file_search(host: &mut dyn FilesHost) {
 
 /// Asks the server for `session_id`'s files that match `query`, once per query.
 pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
-    crate::data::request_file_search(host, session_id, query);
+    crate::data::request_file_search(host, session_id, query, false);
+}
+
+/// Route-driven active-session file search used by the workspace tree view: defers while route
+/// side effects are armed and cancels stale route-driven fetches for other sessions.
+pub fn request_tree_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
+    crate::data::request_file_search(host, session_id, query, true);
 }

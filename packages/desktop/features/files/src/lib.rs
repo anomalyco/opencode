@@ -646,6 +646,20 @@ impl FilesPane {
         self.sessions.get(sid).unwrap_or(&self.empty_session)
     }
 
+    /// Returns the trimmed query deferred for `sid`, if any.
+    pub fn deferred_search_query(&self, sid: &str) -> Option<&str> {
+        self.deferred_search.as_ref().filter(|(s, _)| s == sid).map(|(_, q)| q.as_str())
+    }
+    /// Whether `(sid, query)` is queued in `deferred_search` awaiting route settle.
+    pub fn has_deferred_search(&self, sid: &str, query: &str) -> bool { self.deferred_search_query(sid) == Some(query) }
+    pub(crate) fn clear_deferred_search(&mut self, sid: &str) {
+        if self.deferred_search_query(sid).is_some() { self.deferred_search = None; }
+    }
+    /// Clears `deferred_search` only when it still matches `(sid, expected_query)`.
+    pub fn clear_deferred_search_if(&mut self, sid: &str, expected_query: &str) {
+        if self.has_deferred_search(sid, expected_query) { self.deferred_search = None; }
+    }
+
     pub fn reply_version(&self, sid: &str) -> u64 {
         self.replies.version(sid)
     }
