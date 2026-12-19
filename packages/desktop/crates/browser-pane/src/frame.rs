@@ -151,6 +151,43 @@ impl TabSurface {
         }
     }
 
+    /// Releases retained CPU frame storage (`ByteFrame` on `NativeSurface` or `Pixels` RGBA)
+    /// without disturbing GPU-backed shared textures (`SharedTexture`, `IOSurface`, `dmabuf`).
+    /// Returns `true` when a retained CPU frame buffer was cleared.
+    pub fn release_cpu_frame(&self) -> bool {
+        let (released, wake_needed) = {
+            let mut state = self.backing.lock().unwrap_or_else(PoisonError::into_inner);
+            let had_cpu = match state.backing {
+                CpuBacking::Native => {
+                    let matches = state.frame_id != 0
+                        && self
+                            .surface
+                            .latest()
+                            .is_some_and(|latest| latest.id == state.frame_id);
+                    if matches {
+                        self.surface.clear();
+                    }
+                    matches
+                }
+                CpuBacking::Pixels => {
+                    let had = self.cpu_pixels.size() != (0, 0);
+                    if had {
+                        self.cpu_pixels.set(0, 0, Vec::new());
+                    }
+                    had
+                }
+                CpuBacking::None => return false,
+            };
+            state.clear_active();
+            let wake = self.downscaled.swap(false, Ordering::AcqRel);
+            (had_cpu, wake)
+        };
+        if wake_needed {
+            self.wake_if_set();
+        }
+        released
+    }
+
     /// Releases whichever frame backing became inactive when the window's settled `RenderTier`
     /// switched between pure CPU (`Pixels`) and GPU (`NativeSurface`) presentation, updating
     /// backing storage and `cpu_frame_bytes` atomically under the same lock.

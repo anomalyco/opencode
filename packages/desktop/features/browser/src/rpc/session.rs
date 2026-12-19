@@ -518,8 +518,14 @@ impl SessionAttachment {
 
     /// Stores a capture while bounding BOTH per-tab count (<= 16) and session-wide memory
     /// (<= 16 MiB) via FIFO/LRU eviction, never self-evicting the newly inserted capture.
-    pub fn record_capture(&mut self, host_id: u64, file: CapturedFile) {
+    pub fn record_capture(&mut self, host_id: u64, mut file: CapturedFile) {
         self.last_activity = Instant::now();
+        const SHRINK_CAPTURE_ABOVE: usize = 64 * 1024;
+        if file.bytes.capacity() > SHRINK_CAPTURE_ABOVE
+            && file.bytes.capacity() > file.bytes.len().saturating_add(file.bytes.len() / 8)
+        {
+            file.bytes.shrink_to_fit();
+        }
         let keep_id = file.id.clone();
         self.capture_lru.push_back((host_id, keep_id.clone()));
         let list = self.captures.entry(host_id).or_default();
@@ -536,7 +542,7 @@ impl SessionAttachment {
             let Some(evicted) = captures::evict_oldest_capture_except(self, Some((host_id, &keep_id))) else {
                 break;
             };
-            total = total.saturating_sub(evicted.bytes.len());
+            total = total.saturating_sub(evicted.bytes.capacity());
             evicted_files.push(evicted);
         }
         captures::offload_files(evicted_files);
