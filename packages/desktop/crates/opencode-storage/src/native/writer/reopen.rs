@@ -26,7 +26,7 @@ pub(super) const COOLDOWN: Duration = Duration::from_secs(5);
 /// On-disk target recorded at boot (and kept in sync when the writer legitimately updates
 /// `PRAGMA user_version`, such as the schema-2 search migration or deferred import flags).
 #[derive(Clone, Debug)]
-struct Target {
+pub(super) struct Target {
     path: PathBuf,
     version: u32,
     file: dbfile::FileId,

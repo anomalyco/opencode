@@ -64,6 +64,7 @@ impl Writer {
         self.gc = gc;
         self.gc_effects(effects);
         let mut idle_heap = IdleHeap::Clean { last: None };
+        let mut search_backoff: Option<Instant> = None;
         loop {
             // Take what's queued, then say whether a buffer's timer will wake this thread: until
             // it does, coalesced writes are queued without a wake.
@@ -85,9 +86,12 @@ impl Writer {
                     };
                     if let Some(query) = query {
                         let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
-                        if matches!(self.search, search::State::Ready(search::Work::Cooling)) {
+                        if matches!(self.search, search::State::Ready(search::Work::Cooling))
+                            && search_backoff.is_none_or(|until| Instant::now() >= until)
+                        {
                             self.search.promote();
                             self.timers.insert("search", None);
+                            search_backoff = None;
                         }
                         let needs_conn = !matches!(self.search, search::State::Unavailable(_));
                         if needs_conn && self.ensure_connected().is_err() {
@@ -152,11 +156,14 @@ impl Writer {
                                     }
                                 } else if !self.is_detached() {
                                     if self.reopen.can_recover() {
+                                        let until = Instant::now() + super::reopen::COOLDOWN;
                                         self.search = search::State::Ready(search::Work::Cooling);
-                                        self.timers.insert("search", Some((self.seq.next(), Instant::now() + super::reopen::COOLDOWN)));
-                                    } else {
-                                        self.search = search::State::Unavailable(e.to_string());
+                                        self.timers.insert("search", Some((self.seq.next(), until)));
+                                        search_backoff = Some(until);
+                                        // Keep waiting live queries queued until cooldown retries indexing.
+                                        continue;
                                     }
+                                    self.search = search::State::Unavailable(e.to_string());
                                 }
                             }
                             Err(e) => self.search = search::State::Unavailable(e.to_string()),
