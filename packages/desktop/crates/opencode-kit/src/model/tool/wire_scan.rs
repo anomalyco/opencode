@@ -409,6 +409,24 @@ pub(super) fn scan_metadata_with_filediff(
     keep_meta_out: bool,
     compress: bool,
 ) -> (ToolPayloadInner, bool) {
+    scan_metadata_inner(tool_name, input_raw, input, metadata_raw, shared_raw, wire_content_out, None, preset_meta_out, wire_error, wire_ran, keep_meta_out, compress)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn scan_metadata_inner(
+    tool_name: &str,
+    input_raw: ColdStr,
+    input: InputScanResult,
+    metadata_raw: &str,
+    shared_raw: Option<&Arc<str>>,
+    wire_content_out: Option<&str>,
+    wire_content_pre: Option<super::output_scan::PlainAsciiScan>,
+    preset_meta_out: Option<Box<str>>,
+    wire_error: Option<Box<str>>,
+    wire_ran: Option<i64>,
+    keep_meta_out: bool,
+    compress: bool,
+) -> (ToolPayloadInner, bool) {
     let wire_has_content = wire_content_out.is_some();
     let splice_file_diffs = splices_file_diff_meta(tool_name);
     let splice_tool_calls = splices_tool_calls_meta(tool_name);
@@ -630,6 +648,7 @@ pub(super) fn scan_metadata_with_filediff(
         settled_output,
         meta.f.job_id.as_str(),
         count_lines,
+        wire_content_out.and(wire_content_pre),
     );
     let summary = meta.finish(input, metadata_hash, out_facts);
 

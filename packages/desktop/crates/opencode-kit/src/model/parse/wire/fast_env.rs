@@ -21,6 +21,7 @@ use super::envelope::{RawEnvelope, parse_envelope_parallel};
 use super::fields::WireEnvTime;
 use super::part::WirePartTime;
 use super::stream::{ScanOutcome, scan_value_end};
+use crate::model::tool::PlainAsciiScan;
 use crate::model::{Message, Part, ProseText, ToolPayload, ToolStatus};
 
 const MIN_FAST_BYTES: usize = 1024;
@@ -132,9 +133,16 @@ fn sanitize_and_validate_raw(raw: &[u8]) -> Option<Cow<'_, str>> {
     Some(cow)
 }
 
-/// Unescapes a JSON string starting at opening `"` into `scratch`, returning the written length.
-/// Returns `None` on `\uXXXX`, invalid escape, control char `< 0x20`, or unterminated string.
-fn unescape_swar_into(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Option<usize> {
+/// Unescapes a JSON string starting at opening `"` into `scratch`, returning `(len, pre_scan)`.
+/// When `TRACK_FACTS` is true, `pre_scan` is `Some(PlainAsciiScan { lf_count })` whenever no byte
+/// `>= 0x80` and no `\r` escape was seen (and thus no `0x1b` ESC or `U+009B` C1 CSI, since `< 0x20`
+/// and `\uXXXX` are rejected; non-ASCII bytes after the closing `"` in the final 8-byte word only
+/// yield a conservative `None`).
+fn unescape_swar_into<const TRACK_FACTS: bool>(
+    bytes: &[u8],
+    pos: &mut usize,
+    scratch: &mut Vec<u8>,
+) -> Option<(usize, Option<PlainAsciiScan>)> {
     skip_ws(bytes, pos);
     if *bytes.get(*pos)? != b'"' {
         return None;
@@ -147,8 +155,14 @@ fn unescape_swar_into(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> O
     let dst = &mut scratch[..n];
     let mut i = 0usize;
     let mut w = 0usize;
+    let mut lf = 0usize;
+    let mut hi = 0u64;
+    let mut has_cr = false;
     while i + 8 <= n {
         let word = u64::from_le_bytes(src[i..i + 8].try_into().ok()?);
+        if TRACK_FACTS {
+            hi |= word;
+        }
         dst[w..w + 8].copy_from_slice(&src[i..i + 8]);
         let m = special_mask(word);
         if m == 0 {
@@ -163,12 +177,19 @@ fn unescape_swar_into(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> O
         let b = src[i];
         if b == b'"' {
             *pos += 1 + i + 1;
-            return Some(w);
+            let pre = (TRACK_FACTS && !has_cr && (hi & 0x8080_8080_8080_8080) == 0)
+                .then_some(PlainAsciiScan { lf_count: lf });
+            return Some((w, pre));
         }
         if b < 0x20 {
             return None;
         }
-        dst[w] = decode_escape(*src.get(i + 1)?)?;
+        let esc = *src.get(i + 1)?;
+        dst[w] = decode_escape(esc)?;
+        if TRACK_FACTS {
+            lf += usize::from(esc == b'n');
+            has_cr |= esc == b'r';
+        }
         i += 2;
         w += 1;
     }
@@ -176,16 +197,26 @@ fn unescape_swar_into(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> O
         let b = src[i];
         if b == b'"' {
             *pos += 1 + i + 1;
-            return Some(w);
+            let pre = (TRACK_FACTS && !has_cr && (hi & 0x8080_8080_8080_8080) == 0)
+                .then_some(PlainAsciiScan { lf_count: lf });
+            return Some((w, pre));
         }
         if b < 0x20 {
             return None;
         }
         if b == b'\\' {
-            dst[w] = decode_escape(*src.get(i + 1)?)?;
+            let esc = *src.get(i + 1)?;
+            dst[w] = decode_escape(esc)?;
+            if TRACK_FACTS {
+                lf += usize::from(esc == b'n');
+                has_cr |= esc == b'r';
+            }
             i += 2;
             w += 1;
         } else {
+            if TRACK_FACTS {
+                hi |= u64::from(b);
+            }
             dst[w] = b;
             i += 1;
             w += 1;
@@ -215,7 +246,7 @@ fn read_text_part(
                 if key != "text" || text_len.is_some() {
                     return None;
                 }
-                text_len = Some(unescape_swar_into(bytes, pos, scratch)?);
+                text_len = Some(unescape_swar_into::<false>(bytes, pos, scratch)?.0);
             }
             _ => return None,
         }
@@ -235,7 +266,7 @@ fn read_tool_state_content(
     bytes: &[u8],
     pos: &mut usize,
     scratch: &mut Vec<u8>,
-) -> Option<Option<usize>> {
+) -> Option<Option<(usize, Option<PlainAsciiScan>)>> {
     take_byte(bytes, pos, b'[')?;
     skip_ws(bytes, pos);
     if *bytes.get(*pos)? == b']' {
@@ -245,7 +276,7 @@ fn read_tool_state_content(
     // Only fast-path a single `{"type":"text","text":"..."}` item (fall back on attachments/multi).
     take_byte(bytes, pos, b'{')?;
     let mut seen_type = false;
-    let mut text_len: Option<usize> = None;
+    let mut text_len: Option<(usize, Option<PlainAsciiScan>)> = None;
     let mut first = true;
     loop {
         skip_ws(bytes, pos);
@@ -268,7 +299,7 @@ fn read_tool_state_content(
                 seen_type = true;
             }
             "text" if text_len.is_none() => {
-                text_len = Some(unescape_swar_into(bytes, pos, scratch)?);
+                text_len = Some(unescape_swar_into::<true>(bytes, pos, scratch)?);
             }
             _ => return None,
         }
@@ -289,7 +320,7 @@ fn read_tool_part(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Optio
     let mut status: Option<ToolStatus> = None;
     let mut input_raw: Option<&[u8]> = None;
     let mut meta_raw: Option<&[u8]> = None;
-    let mut content_len: Option<Option<usize>> = None;
+    let mut content_len: Option<Option<(usize, Option<PlainAsciiScan>)>> = None;
 
     loop {
         skip_ws(bytes, pos);
@@ -372,20 +403,21 @@ fn read_tool_part(bytes: &[u8], pos: &mut usize, scratch: &mut Vec<u8>) -> Optio
         Some(raw) => sanitize_and_validate_raw(raw)?,
         None => Cow::Borrowed("null"),
     };
-    let content_out = match content_len.flatten() {
-        Some(len) => Some(std::str::from_utf8(&scratch[..len]).ok()?),
-        None => None,
+    let (content_out, content_pre) = match content_len.flatten() {
+        Some((len, pre)) => (Some(std::str::from_utf8(&scratch[..len]).ok()?), pre),
+        None => (None, None),
     };
     let id = id.unwrap_or_default().to_owned();
     let name = name.unwrap_or_default();
     let status = status.unwrap_or(ToolStatus::Pending);
     let settled = matches!(status, ToolStatus::Completed | ToolStatus::Error);
     let ran = time.ran.or(time.created);
-    let payload = ToolPayload::from_preview_borrowed(
+    let payload = ToolPayload::from_preview_borrowed_prescanned(
         name,
         &input,
         &meta,
         content_out,
+        content_pre,
         None,
         None,
         ran,

@@ -9,6 +9,7 @@ pub mod codemode;
 mod cold_str;
 mod input;
 mod output_scan;
+pub(super) use output_scan::PlainAsciiScan;
 mod prepared;
 pub mod summary;
 mod tail;
@@ -243,6 +244,21 @@ impl ToolPayload {
         ran: Option<i64>,
         settled: bool,
     ) -> Self {
+        Self::from_preview_borrowed_prescanned(name, input_raw, metadata_raw, content_output, None, meta_output, error, ran, settled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_preview_borrowed_prescanned(
+        name: &str,
+        input_raw: &str,
+        metadata_raw: &str,
+        content_output: Option<&str>,
+        content_pre: Option<PlainAsciiScan>,
+        meta_output: Option<&str>,
+        error: Option<&str>,
+        ran: Option<i64>,
+        settled: bool,
+    ) -> Self {
         if !matches!(metadata_raw, "null" | "{}") {
             let in_scan = calls_scan::scan_input_json(name, input_raw);
             let input_cold = if settled {
@@ -250,12 +266,14 @@ impl ToolPayload {
             } else {
                 ColdStr::from_raw_json_plain(input_raw)
             };
-            let inner = wire_scan::scan_metadata_with_input(
+            let (inner, _) = wire_scan::scan_metadata_inner(
                 name,
                 input_cold,
                 in_scan,
                 metadata_raw,
+                None,
                 content_output,
+                content_pre,
                 meta_output.map(Box::from),
                 error.map(Box::from),
                 ran,
@@ -277,7 +295,7 @@ impl ToolPayload {
             error,
         );
         let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
-        let out_facts = output_scan::scan_output_facts(name, content_output.or(meta_output), None, true);
+        let out_facts = output_scan::scan_output_facts(name, content_output.or(meta_output), None, true, content_output.and(content_pre));
         let wire_error: Option<Box<str>> = error.map(Box::from);
         let summary = summary::MetaSummaryBuilder::with_wire(wire_error.clone(), ran).finish(
             in_scan,
