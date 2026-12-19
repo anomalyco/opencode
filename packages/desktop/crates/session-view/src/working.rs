@@ -176,6 +176,7 @@ impl Working {
     }
 
     pub fn forget_session(&mut self, session: &str) {
+        self.fades.retain_sessions(&|id| id != session);
         self.landings.retain(|id| id != session);
         self.session_transitions.remove(session);
         self.since.remove(session);
@@ -185,10 +186,13 @@ impl Working {
     }
 
     pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool {
-        self.session_transitions.keys().any(|s| !keep(s)) || self.landings.has_prunable(keep)
+        self.session_transitions.keys().any(|s| !keep(s))
+            || self.landings.has_prunable(keep)
+            || self.fades.has_prunable_sessions(keep)
     }
 
     pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) {
+        let _ = self.fades.retain_sessions(keep);
         self.landings.retain(keep);
         let before = self.session_transitions.len();
         self.session_transitions.retain(|s, _| keep(s));
@@ -222,10 +226,7 @@ impl Working {
             self.last_activity.as_ref().filter(|(s, _)| s == session).map(|(_, a)| *a),
             handoff,
             self.steady.borrow().session_stamp(session),
-            {
-                let launched_here = self.fades.is_launched_session(session);
-                (launched_here, self.fades.session_stamp(session, is_shown || handoff.0 != 0 || launched_here || self.has_session_state(session) || self.fades.pending_gate.get() < 1.0))
-            },
+            self.fades.session_stamp(session),
             self.landings.session_stamp(session),
         )
             .hash(&mut h);
