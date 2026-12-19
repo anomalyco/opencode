@@ -29,6 +29,10 @@ use crate::{App, Route, Source};
 /// Mirrors `Goal.MAX_OBJECTIVE` in `packages/schema/src/goal.ts`; the server rejects longer goals.
 pub(crate) const MAX_OBJECTIVE: usize = 4_000;
 pub(crate) const OVERLAY_ID: &str = "dialog.goal_overflow";
+/// How long a fixture run simulates the rewrite RPC before applying its demo result.
+const FIXTURE_REWRITE_MS: u64 = 2_400;
+/// Target size for a fixture run's demo rewrite; sentence boundaries keep it readable.
+const FIXTURE_DEMO_LIMIT: usize = 700;
 
 #[derive(Default)]
 pub(crate) struct GoalGuard {
@@ -36,6 +40,15 @@ pub(crate) struct GoalGuard {
     issued: u64,
     /// The composer/route identity last reflected in `state`, so idle polls stay O(1).
     stamp: Cell<Option<u64>>,
+}
+
+/// Who completes a rewrite: the live server's RPC, a story held for inspection, or a fixture
+/// run's scheduled demo result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Completion {
+    Remote,
+    Story,
+    Fixture { due_ms: u64, objective: Box<str> },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -49,6 +62,7 @@ pub(crate) enum State {
         original: String,
         target: String,
         count: usize,
+        completion: Completion,
     },
 }
 
@@ -63,6 +77,7 @@ pub(crate) enum Event {
         objective: String,
         target: String,
         count: usize,
+        completion: Completion,
     },
     RewriteFinished { attempt: u64, result: Result<String, String> },
     Cancel,
@@ -188,15 +203,15 @@ pub(crate) fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             _ => Vec::new(),
         },
-        E::Rewrite { attempt, original, objective, target, count } => match *state {
+        E::Rewrite { attempt, original, objective, target, count, completion } => match *state {
             State::Overflow { .. } => {
-                *state = State::Rewriting { attempt, original, target, count };
+                *state = State::Rewriting { attempt, original, target, count, completion };
                 vec![F::StartRewrite { attempt, objective }]
             }
             _ => Vec::new(),
         },
         E::RewriteFinished { attempt, result } => match state.clone() {
-            State::Rewriting { attempt: current, original, target, count } if current == attempt => match result {
+            State::Rewriting { attempt: current, original, target, count, .. } if current == attempt => match result {
                 Ok(objective) => {
                     *state = State::Idle;
                     vec![F::ApplyRewrite { target, original, objective }]
@@ -344,9 +359,23 @@ pub(crate) fn refresh(s: &mut App, tx: &mut Tx) -> bool {
     changed | dispatch(s, Event::Checked { overflow: overflow_count(s) }, tx)
 }
 
-fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let stamp = sync_stamp(s);
     if s.kernel.slots.untracked(&GOAL_GUARD).stamp.get() == Some(stamp) {
+        let state = s.kernel.slots.untracked(&GOAL_GUARD).state.clone();
+        if let State::Rewriting {
+            attempt,
+            completion: Completion::Fixture { due_ms, objective },
+            ..
+        } = state
+        {
+            let due = due_ms as f64 / 1000.0;
+            if now + 1e-9 >= due {
+                let result = validate_rewrite(objective.into_string());
+                return dispatch(s, Event::RewriteFinished { attempt, result }, tx);
+            }
+            tx.wake_at(due);
+        }
         return false;
     }
     refresh(s, tx)
@@ -381,14 +410,24 @@ pub(crate) fn start_rewrite(s: &mut App, tx: &mut Tx) {
         slot.issued = slot.issued.wrapping_add(1).max(1);
         slot.issued
     };
+    let objective = overflow.objective;
+    let completion = if matches!(*s.source, Source::Live { .. }) {
+        Completion::Remote
+    } else if s.fixture_run.stage.is_some() {
+        Completion::Story
+    } else {
+        let due_ms = (*s.clock * 1000.0).round() as u64 + FIXTURE_REWRITE_MS;
+        Completion::Fixture { due_ms, objective: demo_rewrite(&objective).into_boxed_str() }
+    };
     dispatch(
         s,
         Event::Rewrite {
             attempt,
             original,
-            objective: overflow.objective,
+            objective,
             target,
             count: overflow.count,
+            completion,
         },
         tx,
     );
@@ -473,15 +512,12 @@ fn launch_rewrite(s: &mut App, attempt: u64, objective: String, tx: &mut Tx) {
     s.composer.focused = true;
     tx.focus("prompt", false);
     if !matches!(*s.source, Source::Live { .. }) {
-        // A story keeps showing the rewrite animation so its state can be inspected.
-        if s.fixture_run.stage.is_some() {
-            return;
+        // A fixture run completes via `poll` at its scheduled time; a story holds the animation.
+        if let State::Rewriting { completion: Completion::Fixture { due_ms, .. }, .. } =
+            s.kernel.slots.untracked(&GOAL_GUARD).state
+        {
+            tx.wake_at(due_ms as f64 / 1000.0);
         }
-        let objective = trim_to_limit(&objective);
-        s.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-            let result = validate_rewrite(objective);
-            dispatch(s, Event::RewriteFinished { attempt, result }, tx);
-        }));
         return;
     }
     s.job_async(move |srv| async move {
@@ -528,6 +564,25 @@ fn wire_message(error: &WireError) -> String {
         WireKind::Status { message: Some(message), .. } | WireKind::Other(message) => message.trim().to_owned(),
         _ => String::new(),
     }
+}
+
+/// A fixture run has no model to ask, so its demo rewrite keeps the opening sentences that fit a
+/// concise size; unsplittable prose falls back to what fits the server limit.
+fn demo_rewrite(text: &str) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for sentence in text.split_inclusive(". ") {
+        let width = sentence.encode_utf16().count();
+        if used > 0 && used + width > FIXTURE_DEMO_LIMIT {
+            break;
+        }
+        if used == 0 && width > FIXTURE_DEMO_LIMIT {
+            return trim_to_limit(text);
+        }
+        out.push_str(sentence);
+        used += width;
+    }
+    out.trim_end().to_owned()
 }
 
 /// A fixture run has no model to ask, so its demo rewrite keeps what fits the limit.
