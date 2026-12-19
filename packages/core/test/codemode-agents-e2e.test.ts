@@ -391,6 +391,15 @@ const narrationThenTool = (narration: string, textID: string, callID: string, na
     StreamEvent.toolCall({ id: callID, name, input }),
   )
 
+/** A child reply cut off by the output token limit, which the runner continues in a new assistant message. */
+const truncated = (value: string, id: string) =>
+  TestLLM.complete(
+    { reason: "length" },
+    StreamEvent.textStart({ id }),
+    StreamEvent.textDelta({ id, text: value }),
+    StreamEvent.textEnd({ id }),
+  )
+
 describe("agent()", () => {
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>
     Effect.gen(function* () {
@@ -505,6 +514,18 @@ describe("agent()", () => {
       expect(JSON.stringify(parent.system)).toContain("await agent(")
       expect(JSON.stringify(child.system)).toContain("## llm() in Code Mode")
       expect(JSON.stringify(child.system)).not.toContain("await agent(")
+    }),
+  )
+
+  e2e.live("without a schema returns every segment of an answer continued after the output token limit", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(`return await agent("Write a long report", { agent: "reviewer" })`, {
+        reviewer: [truncated("Part one.", "part-1"), TestLLM.text("Part two.", "part-2")],
+      })
+      expect(result).toBe("Part one.\n\nPart two.")
+      const child = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(text(child[1]!)).toContain("output token limit")
     }),
   )
 
@@ -816,6 +837,29 @@ describe("agent.start() worker handles", () => {
     }),
   )
 
+  e2e.live("ask() without a schema returns every segment of an answer continued after the output token limit", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const result = yield* h.run(
+        [
+          `const w = await agent.start({ agent: "reviewer" })`,
+          `const first = await w.ask("Turn 1")`,
+          `const second = await w.ask("Turn 2")`,
+          `await w.close()`,
+          `return { first, second }`,
+        ].join("\n"),
+        {
+          reviewer: [
+            TestLLM.text("Turn 1 reply", "turn-1"),
+            truncated("Part one.", "part-1"),
+            TestLLM.text("Part two.", "part-2"),
+          ],
+        },
+      )
+      expect(JSON.parse(result)).toEqual({ first: "Turn 1 reply", second: "Part one.\n\nPart two." })
+    }),
+  )
+
   e2e.live("w.stop() cancels an active turn and queued asks while keeping the handle open", () =>
     Effect.gen(function* () {
       const h = yield* harness()
@@ -1114,6 +1158,31 @@ describe("subagent_join", () => {
       }),
     )
   }
+
+  e2e.live("agent() keeps every output-limit segment of each turn's final answer", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(`return await agent("Do work", { agent: "reviewer" })`, {
+          reviewer: [
+            TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+            truncated("Turn 1 part one.", "turn-1-part-1"),
+            TestLLM.text("Turn 1 part two.", "turn-1-part-2"),
+            truncated("Turn 2 part one.", "turn-2-part-1"),
+            TestLLM.text("Turn 2 part two.", "turn-2-part-2"),
+          ],
+        }),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      yield* finishBackground(h, job)
+      expect(yield* Fiber.join(runFiber)).toBe(
+        "Turn 1 part one.\n\nTurn 1 part two.\n\nTurn 2 part one.\n\nTurn 2 part two.",
+      )
+    }),
+  )
 
   e2e.live("agent() does not join a persistent shell and stops it on close", () =>
     Effect.gen(function* () {

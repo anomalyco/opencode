@@ -43,6 +43,30 @@ export function texts(messages: ReadonlyArray<SessionMessage.Info>) {
   )
 }
 
+/**
+ * The final answer of each turn in `messages` (oldest first): the last completed, error-free assistant message before
+ * each `idle` (and at the end), preceded by the segments the runner continued past an output token limit (finish
+ * `length`, which writes no idle before its continuation). Other message types are skipped.
+ */
+export function turnFinalAssistants(messages: ReadonlyArray<SessionMessage.Info>) {
+  const finals: SessionMessage.Assistant[] = []
+  let turn: SessionMessage.Assistant[] = []
+  const settle = () => {
+    const last = turn.at(-1)
+    if (last?.time.completed !== undefined && last.error === undefined) finals.push(...turn)
+    turn = []
+  }
+  for (const message of messages) {
+    if (message.type === "assistant") {
+      turn = turn.at(-1)?.finish === "length" ? [...turn, message] : [message]
+      continue
+    }
+    if (message.type === "idle") settle()
+  }
+  settle()
+  return finals
+}
+
 /** `value` on one line, with runs of whitespace collapsed. */
 export const clean = (value: string) => value.replace(/\s+/g, " ").trim()
 
