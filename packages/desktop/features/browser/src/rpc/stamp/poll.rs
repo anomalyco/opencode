@@ -323,7 +323,7 @@ pub(in super::super) fn route_defer_eligible(
         return !matches!(
             att.attach.state,
             AttachState::Idle
-                | AttachState::Suspended
+                | AttachState::Suspended { .. }
                 | AttachState::Blocked {
                     reason: BlockReason::Replaced | BlockReason::RemoteUnproxied,
                 }

@@ -99,8 +99,10 @@ pub enum AttachState {
     /// closed with `rpc.unavailable` on idle Location eviction, repeated stream prewarm failures,
     /// or `PLUGINS_WAIT` expiring while `opencode.browser` remained listed active / after a prior
     /// attach). Holds no retry timer so evicted idle Locations stay unloaded; resumes on `Take`,
-    /// `Wake`, `PluginUpdated`, `ServerConnected`, or `SessionMoved`.
-    Suspended,
+    /// `Wake`, `PluginUpdated`, `ServerConnected`, or `SessionMoved`. `attempt` records the
+    /// in-flight HTTP attach attempt when suspended via stream-prewarm exhaustion so a late HTTP
+    /// `Replaced`/`Missing` for that attempt still transitions to `Blocked`.
+    Suspended { attempt: Option<u64> },
     /// Server returned `rpc.unavailable` (browser plugin not loaded/enabled yet; `PRE-08` `#63500`).
     /// Retries immediately on `PluginUpdated` or `ServerConnected`.
     Unavailable,
@@ -190,8 +192,9 @@ pub struct AttachMachine {
     /// `StreamActivated` or explicit recovery events, never on mere `Attached`).
     stream_prewarm_failures: u32,
     /// True once this session has attached on a modern server; keeps local `rune_mcp` `browser_*`
-    /// suppressed across transient `Backoff`/`Connecting` reconnects until `Unsupported` or
-    /// `Unavailable` proves the server no longer serves `experimental.browser`.
+    /// suppressed across transient `Backoff`/`Connecting` reconnects and persists across
+    /// `Suspended` so a failed wake with an empty plugin inventory stays `Suspended`, until
+    /// `Unsupported`, `Unavailable`, `Blocked::Missing`, `Incompatible`, or `Dispose` clears it.
     ever_attached: bool,
 }
 
@@ -215,7 +218,7 @@ impl AttachMachine {
             | AttachState::Loading { failures, .. }
             | AttachState::Backoff { failures, .. } => self.ever_attached && failures <= 2,
             AttachState::Idle
-            | AttachState::Suspended
+            | AttachState::Suspended { .. }
             | AttachState::Unavailable
             | AttachState::Unsupported
             | AttachState::Blocked { reason: BlockReason::Missing | BlockReason::RemoteUnproxied }
@@ -230,7 +233,7 @@ impl AttachMachine {
             self.state,
             AttachState::Attached { .. }
                 | AttachState::Backoff { .. }
-                | AttachState::Suspended
+                | AttachState::Suspended { .. }
                 | AttachState::Unavailable
                 | AttachState::Unsupported
                 | AttachState::Blocked { .. }
@@ -308,7 +311,7 @@ impl AttachMachine {
                     AttachState::Idle
                     | AttachState::Connecting { .. }
                     | AttachState::Loading { .. }
-                    | AttachState::Suspended
+                    | AttachState::Suspended { .. }
                     | AttachState::Unavailable
                     | AttachState::Unsupported
                     | AttachState::Backoff { .. } => self.start_attach(now),
@@ -325,7 +328,7 @@ impl AttachMachine {
                         Vec::new()
                     }
                     AttachState::Loading { .. }
-                    | AttachState::Suspended
+                    | AttachState::Suspended { .. }
                     | AttachState::Unavailable
                     | AttachState::Unsupported
                     | AttachState::Backoff { .. } => self.start_attach_throttled(now),
@@ -347,12 +350,12 @@ impl AttachMachine {
                 self.stream_prewarm_failures = 0;
                 match &self.state {
                     AttachState::Blocked { reason: BlockReason::Replaced } => self.start_attach(now),
-                    AttachState::Suspended => self.start_attach_throttled(now),
+                    AttachState::Suspended { .. } => self.start_attach_throttled(now),
                     _ => Vec::new(),
                 }
             }
             AttachEvent::Wake => match &self.state {
-                AttachState::Suspended => {
+                AttachState::Suspended { .. } => {
                     self.stream_prewarm_failures = 0;
                     self.start_attach_throttled(now)
                 }
@@ -547,7 +550,9 @@ impl AttachMachine {
     }
 
     fn settle_unattached(&mut self, next: AttachState, was_attached: bool, effects: &mut Vec<AttachEffect>) {
-        self.ever_attached = false;
+        if !matches!(&next, AttachState::Suspended { .. }) {
+            self.ever_attached = false;
+        }
         self.state = next;
         if was_attached {
             effects.push(AttachEffect::SetMcpSuppressed { suppressed: false });
@@ -571,9 +576,14 @@ impl AttachMachine {
             return Vec::new();
         }
         // A late `AttachEnded { Replaced | Missing }` can arrive after `StreamEnded` moved the
-        // same attempt into `Backoff`; honour it so two windows never steal an attachment in a loop.
+        // same attempt into `Backoff` or `Suspended`; honour it so two windows never steal an
+        // attachment in a loop or via `Wake`.
         if !from_stream
-            && matches!(&self.state, AttachState::Backoff { attempt: cur, .. } if *cur == attempt)
+            && matches!(
+                &self.state,
+                AttachState::Backoff { attempt: cur, .. } | AttachState::Suspended { attempt: Some(cur) }
+                    if *cur == attempt
+            )
         {
             match outcome {
                 AttachOutcome::Replaced => {
@@ -653,7 +663,7 @@ impl AttachMachine {
                     return effects;
                 }
                 let next = if was_attached || self.ever_attached || reload_until.is_some() {
-                    AttachState::Suspended
+                    AttachState::Suspended { attempt: None }
                 } else {
                     AttachState::Unavailable
                 };
@@ -667,7 +677,11 @@ impl AttachMachine {
                 if from_stream && was_attached && !was_stream_active {
                     self.stream_prewarm_failures = self.stream_prewarm_failures.saturating_add(1);
                     if self.stream_prewarm_failures >= MAX_CONSECUTIVE_STREAM_FAILURES {
-                        self.settle_unattached(AttachState::Suspended, was_attached, &mut effects);
+                        self.settle_unattached(
+                            AttachState::Suspended { attempt: Some(attempt) },
+                            was_attached,
+                            &mut effects,
+                        );
                         effects.push(AttachEffect::SettlePromptGates);
                         return effects;
                     }

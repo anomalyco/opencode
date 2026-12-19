@@ -34,6 +34,19 @@ pub(super) fn session_suppressed(
     false
 }
 
+/// Whether `state` proves the server serves `experimental.browser` (`Suspended` is entered only
+/// after an accepted attach or while `GET /api/plugin` listed `opencode.browser` active).
+fn proves_modern_server(state: &AttachState) -> bool {
+    matches!(
+        state,
+        AttachState::Attached { .. }
+            | AttachState::Suspended { .. }
+            | AttachState::Blocked {
+                reason: BlockReason::Replaced | BlockReason::Missing,
+            }
+    )
+}
+
 /// Order-deterministic digest of every `BrowserRpcState` field read by UI-facing helpers
 /// (`server_for_session` and `is_mcp_browser_suppressed`), so `ui_tracked` bumps only when
 /// UI-visible session ownership or suppression state actually changes.
@@ -45,13 +58,12 @@ pub(super) fn ui_visible_digest(st: &BrowserRpcState) -> u64 {
         k.hash(&mut h);
         sid.hash(&mut h);
         att.attach.suppresses_local_mcp().hash(&mut h);
-        let server_class: u8 = match att.attach.state {
-            AttachState::Attached { .. }
-            | AttachState::Blocked {
-                reason: BlockReason::Replaced | BlockReason::Missing,
-            } => 2,
-            AttachState::Unsupported | AttachState::Unavailable => 1,
-            _ => 0,
+        let server_class: u8 = if proves_modern_server(&att.attach.state) {
+            2
+        } else if matches!(att.attach.state, AttachState::Unsupported | AttachState::Unavailable) {
+            1
+        } else {
+            0
         };
         server_class.hash(&mut h);
     }
@@ -70,13 +82,7 @@ pub(super) fn server_suppressed(st: &BrowserRpcState, server_key: &ServerKey) ->
         if k != server_key {
             continue;
         }
-        if matches!(
-            att.attach.state,
-            AttachState::Attached { .. }
-                | AttachState::Blocked {
-                    reason: BlockReason::Replaced | BlockReason::Missing,
-                }
-        ) {
+        if proves_modern_server(&att.attach.state) {
             return true;
         }
         if matches!(att.attach.state, AttachState::Unsupported | AttachState::Unavailable) {
@@ -172,17 +178,10 @@ pub(super) fn sync_mcp_suppression(app: &mut dyn BrowserRpcHost) {
         let mut session_proofs: BTreeMap<&ServerKey, (&Server, bool)> = BTreeMap::new();
         let mut suppressed_count = 0usize;
         for ((k, _), att) in &st.sessions {
-            match att.attach.state {
-                AttachState::Attached { .. }
-                | AttachState::Blocked {
-                    reason: BlockReason::Replaced | BlockReason::Missing,
-                } => {
-                    session_proofs.insert(k, (&att.server, true));
-                }
-                AttachState::Unsupported | AttachState::Unavailable => {
-                    session_proofs.entry(k).or_insert((&att.server, false));
-                }
-                _ => {}
+            if proves_modern_server(&att.attach.state) {
+                session_proofs.insert(k, (&att.server, true));
+            } else if matches!(att.attach.state, AttachState::Unsupported | AttachState::Unavailable) {
+                session_proofs.entry(k).or_insert((&att.server, false));
             }
             if att.attach.suppresses_local_mcp() {
                 suppressed_count += 1;

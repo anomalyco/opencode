@@ -225,7 +225,7 @@ pub fn person_came(app: &mut dyn BrowserRpcHost, session_id: &str) {
         };
         found.filter(|k| {
             st.sessions.get(k).is_some_and(|att| {
-                !matches!(att.attach.state, AttachState::Suspended) || is_sse_ready(app, st, &k.0)
+                !matches!(att.attach.state, AttachState::Suspended { .. }) || is_sse_ready(app, st, &k.0)
             })
         })
     };
@@ -254,7 +254,7 @@ pub(super) fn wake_suspended(app: &mut dyn BrowserRpcHost, server_key: &ServerKe
         st.sessions
             .iter()
             .find(|((k, sid), _)| k == server_key && sid.as_str() == session_id)
-            .is_some_and(|(_, att)| matches!(att.attach.state, AttachState::Suspended))
+            .is_some_and(|(_, att)| matches!(att.attach.state, AttachState::Suspended { .. }))
             && is_sse_ready(app, st, server_key)
     };
     if !should_wake {
@@ -280,7 +280,7 @@ pub fn wake_tab_suspended(app: &mut dyn BrowserRpcHost, host_id: u64) {
     }
     let target = {
         let st = app.rpc_untracked();
-        if !st.sessions.values().any(|att| matches!(att.attach.state, AttachState::Suspended)) {
+        if !st.sessions.values().any(|att| matches!(att.attach.state, AttachState::Suspended { .. })) {
             return;
         }
         app.browser_untracked()
