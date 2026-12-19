@@ -37,7 +37,7 @@ const FLAG_MAY_HAVE_VIDEO_LINK: u16 = 1 << 9;
 const FLAG_MAY_HAVE_INLINE_MEDIA: u16 = 1 << 10;
 const FLAG_HAS_PIPE: u16 = 1 << 11;
 
-/// Fast, per-process-seeded 64-bit XXH3 content hash shared by [`ProseText`], [`ReasoningText`],
+/// Fast, per-process-seeded 64-bit XXH3 content hash shared by [`ProseText`], [`super::ReasoningText`],
 /// and in-memory UI caches/stamps (never persisted across runs).
 #[inline]
 pub fn content_hash_bytes(bytes: &[u8]) -> u64 {
