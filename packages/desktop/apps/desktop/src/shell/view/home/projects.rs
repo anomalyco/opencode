@@ -1,6 +1,9 @@
+use std::rc::Rc;
+
 use super::*;
 use crate::popup::MenuButton as _;
 use crate::popup::{self, Item, Menu};
+use opencode_ui::virtual_key::with_stack_key_parts;
 use opencode_kit::servers::ServerKey;
 use opencode_i18n::t;
 
@@ -51,7 +54,7 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
     } else {
         for proj in used {
             let active = selected.is_some_and(|sel| opencode_servers::home::same_directory_key(&sel.directory) == opencode_servers::home::same_directory_key(&proj.directory));
-            rows = rows.child(project_row(s, p, server, proj, active, row_w));
+            rows = rows.child(project_row_inner(s, p, server, proj, active, failed, row_w));
         }
     }
     if !wide {
@@ -126,16 +129,19 @@ fn menu_key(server: &ServerKey, id: &str, dir: &str) -> String {
 /// and New session (small ghost-muted IconButtons, `right-1 gap-1 pl-2`) over an 8 pt fade into
 /// the row's surface. A click scopes Home to it; a right-click opens its menu.
 pub(super) fn project_row(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project, active: bool, width: f32) -> El {
-    let menu = menu_key(server, &proj.id, &proj.directory);
-    let menu_open = s.popup.open_at(&menu);
     let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == *server && v.failed());
+    project_row_inner(s, p, server, proj, active, failed, width)
+}
+
+fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project, active: bool, failed: bool, width: f32) -> El {
+    let menu_open = s.popup.is_open()
+        && with_stack_key_parts(&["hp-menu-", server.as_str(), "-", proj.id.as_str(), "-", proj.directory.as_str()], |menu| s.popup.open_at(menu));
     let hover_none = session_view::style::hover_none();
     let _ = &*s.appearance_state.icons;
     let icons_ver = (
         rune::Tracked::id(&s.appearance_state.icons),
         rune::Tracked::version(&s.appearance_state.icons),
     );
-    let row_key = format!("hp-{server}-{}-{}", proj.id, proj.directory);
     let row_ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -158,73 +164,79 @@ pub(super) fn project_row(s: &App, p: &Pal, server: &ServerKey, proj: &model::Pr
             .hash(&mut h);
         h.finish()
     };
-    rune::memo(row_key.as_str(), row_ver, || {
-        let (menu_id, ctx_id, menu_dir, ctx_dir, new_dir, dir) = (proj.id.clone(), proj.id.clone(), proj.directory.clone(), proj.directory.clone(), proj.directory.clone(), proj.directory.clone());
-        let (menu_server, ctx_server, new_server, click_server) = (server.clone(), server.clone(), server.clone(), server.clone());
-        let surface = if active { p.layer3 } else { p.layer1 };
-        // `pl-2`, two 20 pt buttons `gap-1`: the fade runs over the first 8.
-        let actions_w = 8.0 + 20.0 + 4.0 + 20.0;
-        let actions = row()
-            .key("actions")
-            // 2 clear of the row's top and bottom, where the row's inset focus ring runs.
-            .pin(None, Some(2.0), Some(4.0), Some(2.0))
-            .w(actions_w)
-            .pl(8.0)
-            .gap(4.0)
-            .center_y()
-            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, surface.alpha(0.0)), (8.0 / actions_w, surface), (1.0, surface)])
-            .child(
-                icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
-                    .menu_button(menu.clone(), move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_server, &menu_id, &menu_dir, tx)),
-            )
-            .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), t!("command.session.new"), &ic::EDIT, false).on_press(move |s: &mut App, tx: &mut Tx| {
-                crate::servers::runtime::switch(s, &new_server);
-                s.new_session_in(&new_dir, tx);
-            }));
-        // The nav button: hovered itself, its label goes to the text colour; the pointer on the
-        // actions leaves it muted while the row keeps its hover surface. Unreachable servers dim and
-        // disable selection (`home/projects/view.tsx`: `disabled={serverUnreachable()}` `disabled:opacity-60`).
-        let nav = row()
-            .key("nav")
-            .role("button")
-            .label(proj.name.clone())
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(28.0)
-            .px(6.0)
-            .gap(8.0)
-            .center_y()
-            .radius(6.0)
-            .focus_inset(p)
-            .hover_group()
-            .child(crate::icons::badge(s, p, Some(proj), &proj.name))
-            .child(text(proj.name.clone()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
-        let nav = if failed {
-            nav.opacity(0.6).disabled(true)
-        } else {
-            nav.on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                crate::projects::home::toggle(s, &click_server, &dir);
-                s.project_state.home_menu_open = false;
-                super::picked(s, tx);
-            })
-        };
-        let mut r = row()
-            .key(row_key.clone())
-            .w(width)
-            .h(28.0)
-            .center_y()
-            .radius(6.0)
-            .hover_group()
-            .hover(surface)
-            .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_menu(s, &ctx_server, &ctx_id, &ctx_dir, tx))
-            .child(nav)
-            .child(if menu_open || hover_none { actions } else { actions.group_opacity(0.0, 1.0) });
-        if active || menu_open {
-            r = r.fill(surface);
-        }
-        r
+    with_stack_key_parts(&["hp-", server.as_str(), "-", proj.id.as_str(), "-", proj.directory.as_str()], |row_key| {
+        rune::memo(row_key, row_ver, || {
+            let menu = menu_key(server, &proj.id, &proj.directory);
+            let id: Rc<str> = Rc::from(proj.id.as_str());
+            let dir: Rc<str> = Rc::from(proj.directory.as_str());
+            let (menu_id, ctx_id) = (Rc::clone(&id), id);
+            let (menu_dir, ctx_dir, new_dir) = (Rc::clone(&dir), Rc::clone(&dir), Rc::clone(&dir));
+            let (menu_server, ctx_server, new_server, click_server) = (server.clone(), server.clone(), server.clone(), server.clone());
+            let surface = if active { p.layer3 } else { p.layer1 };
+            // `pl-2`, two 20 pt buttons `gap-1`: the fade runs over the first 8.
+            let actions_w = 8.0 + 20.0 + 4.0 + 20.0;
+            let actions = row()
+                .key("actions")
+                // 2 clear of the row's top and bottom, where the row's inset focus ring runs.
+                .pin(None, Some(2.0), Some(4.0), Some(2.0))
+                .w(actions_w)
+                .pl(8.0)
+                .gap(4.0)
+                .center_y()
+                .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, surface.alpha(0.0)), (8.0 / actions_w, surface), (1.0, surface)])
+                .child(
+                    icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
+                        .menu_button(menu, move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_server, &menu_id, &menu_dir, tx)),
+                )
+                .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), t!("command.session.new"), &ic::EDIT, false).on_press(move |s: &mut App, tx: &mut Tx| {
+                    crate::servers::runtime::switch(s, &new_server);
+                    s.new_session_in(&new_dir, tx);
+                }));
+            // The nav button: hovered itself, its label goes to the text colour; the pointer on the
+            // actions leaves it muted while the row keeps its hover surface. Unreachable servers dim and
+            // disable selection (`home/projects/view.tsx`: `disabled={serverUnreachable()}` `disabled:opacity-60`).
+            let nav = row()
+                .key("nav")
+                .role("button")
+                .label(proj.name.clone())
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .h(28.0)
+                .px(6.0)
+                .gap(8.0)
+                .center_y()
+                .radius(6.0)
+                .focus_inset(p)
+                .hover_group()
+                .child(crate::icons::badge(s, p, Some(proj), &proj.name))
+                .child(text(proj.name.clone()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
+            let nav = if failed {
+                nav.opacity(0.6).disabled(true)
+            } else {
+                nav.on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    crate::projects::home::toggle(s, &click_server, &dir);
+                    s.project_state.home_menu_open = false;
+                    super::picked(s, tx);
+                })
+            };
+            let mut r = row()
+                .key(row_key)
+                .w(width)
+                .h(28.0)
+                .center_y()
+                .radius(6.0)
+                .hover_group()
+                .hover(surface)
+                .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_menu(s, &ctx_server, &ctx_id, &ctx_dir, tx))
+                .child(nav)
+                .child(if menu_open || hover_none { actions } else { actions.group_opacity(0.0, 1.0) });
+            if active || menu_open {
+                r = r.fill(surface);
+            }
+            r
+        })
     })
 }
 
@@ -484,7 +496,7 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
         let mut list = col().key("home-projects-options").w_full().gap(4.0);
         for proj in s.used_projects() {
             let active = selected_dir.as_deref() == Some(opencode_servers::home::same_directory_key(&proj.directory).as_str());
-            list = list.child(project_row(s, p, server, proj, active, row_w));
+            list = list.child(project_row_inner(s, p, server, proj, active, failed, row_w));
         }
         let add = nav_row(p, "hpm-add", &ic::FOLDER_ADD_LEFT, t!("home.project.add")).w_full().mt(4.0);
         let add = if failed {

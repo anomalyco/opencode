@@ -4,14 +4,16 @@
 //! slot pinned 4 pt from the pill's end so inactive titles lose zero width.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use super::*;
 use crate::session_menu::Target;
-use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H, stack_key};
+use crate::shell::navigation::row::{AgeBucket, Design, LINE_GAP, Shown, TWO_LINE_H};
 use crate::shell::navigation::row_actions::{ACTION_BTN, ACTION_GAP, ActionRow, action_bar, actions_clear, visible_action_count};
 use opencode_feature_settings::new_navigation::RowAction;
 use crate::tabs::sections::{self as sec, LIVE};
 use opencode_i18n::t;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, PointerPress};
 use rune_kit::shell::TabItemStatus;
 
@@ -332,6 +334,7 @@ fn build_pill(
     s: &App,
     p: &Pal,
     m: &TabMeta<'_>,
+    uid: Option<&Rc<str>>,
     sidebar_w: f32,
     touch_cap: Option<u8>,
     show_hints: bool,
@@ -449,7 +452,7 @@ fn build_pill(
             .center().radius(9.0).fill(p.bg_accent).a11y_hidden().child(text(n.to_string()).font(BADGE_FONT).color(Color::WHITE)))),
         None if preview_only => status.map(|st| cut(tail_box().child(in_slot(st)))),
         None => {
-            let close_uid = m.uid.to_owned();
+            let close_uid: Rc<str> = uid.map_or_else(|| Rc::from(m.uid), Rc::clone);
             let close = row()
                 .key(format!("sec-close-{}", m.uid))
                 .role("button")
@@ -559,7 +562,7 @@ pub(super) fn preview_tab(
     let shown = super::look::shown(s);
     let now_minute_ms = shown.time.then(|| s.now_minute_ms());
     let meta = tab_meta(s, t, nav_order, active, None, true, shown, now_minute_ms, &[], bare);
-    let built = build_pill(s, p, &meta, 0.0, None, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
+    let built = build_pill(s, p, &meta, None, 0.0, None, show_hints, session_view::style::hover_none(), None, lifted, drag_count, true, bare);
     let row_h = built.row_h;
     let two = row_h > super::ROW_H;
     let stacked = drag_count.map(|_| {
@@ -603,14 +606,15 @@ fn build_tab_row(
     let is_editing = editing.is_some();
     let has_avatar = m.draft || (!place.bare && m.line2.design.tile());
     let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if has_avatar { with_av } else { no_av });
-    let built = build_pill(s, p, m, ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
+    let uid: Rc<str> = Rc::from(m.uid);
+    let built = build_pill(s, p, m, Some(&uid), ctx.sidebar_w, touch_cap, ctx.show_hints, ctx.hover_none, editing, false, None, false, place.bare);
     let row_h = built.row_h;
-    let anchor = format!("sec-tab-{}", m.uid);
+    let anchor: Rc<str> = with_prefixed_key("sec-tab-", m.uid, |k| Rc::from(k));
     let layout_key = format!("row:{}", m.uid);
     let show_draft = m.has_draft && !is_editing;
     let mut r = built
         .pill
-        .key(anchor.clone())
+        .key(&anchor)
         .role("tab")
         .label(m.face.title.clone())
         .focus_selected(m.active)
@@ -630,11 +634,9 @@ fn build_tab_row(
             s.kernel.slots.untracked(&LIVE).rects.borrow_mut().insert(layout_key.clone(), r);
         });
     if !is_editing {
-        let press_uid = m.uid.to_owned();
-        let middle_uid = m.uid.to_owned();
-        let hover_uid = m.uid.to_owned();
-        let drag_uid = m.uid.to_owned();
-        let menu_uid = m.uid.to_owned();
+        let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) =
+            (Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid), Rc::clone(&uid));
+        let hover_anchor = Rc::clone(&anchor);
         let target = m.target.clone();
         r = r
             .on_press(move |s: &mut App, tx: &mut Tx| sec::press(s, &press_uid, tx))
@@ -648,13 +650,11 @@ fn build_tab_row(
             })
             .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                 s.hover_prefetch(&hover_uid, inside, tx);
-                s.preview_hover_at(&hover_uid, &anchor, inside, tx);
+                s.preview_hover_at(&hover_uid, &hover_anchor, inside, tx);
             })
             .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::tab_drag(s, &drag_uid, index, d, tx))
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let focus_uid = m.uid.to_owned();
-    let focus_anchor = format!("sec-tab-{}", m.uid);
     let mut slot = el()
         .key(slot_key.to_owned())
         .w_full()
@@ -670,7 +670,7 @@ fn build_tab_row(
     }
     slot = slot
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
-            sec::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
+            sec::on_band_focus(s, &uid, &anchor, focused, tx);
         })
         .child(r);
     if m.muted {
@@ -699,11 +699,10 @@ pub(super) fn tab_row(
     let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(uid), ctx.menu_on, false, ctx.shown, ctx.now_minute_ms, ctx.actions, place.bare);
     let editing = crate::session_menu_view::field(s, p, &meta.target, UI_MED);
     let shift = if place.hidden { 0.0 } else { sec::state(s).drag.tab_shift(uid) };
-    let (mut slot_buf, mut slot_ov) = ([0u8; 160], String::new());
-    let slot_key = stack_key(&mut slot_buf, &mut slot_ov, "sec-slot-", uid);
-
     if editing.is_some() || place.hidden || place.over || shift != 0.0 {
-        return build_tab_row(s, p, &meta, index, ctx, place, shift, slot_key, editing);
+        return with_prefixed_key("sec-slot-", uid, |slot_key| {
+            build_tab_row(s, p, &meta, index, ctx, place, shift, slot_key, editing)
+        });
     }
 
     let touch_fit_count = ctx.touch_caps.and_then(|(with_av, no_av)| {
@@ -729,5 +728,7 @@ pub(super) fn tab_row(
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
     )
         .hash(&mut h);
-    rune::memo(slot_key, h.finish(), || build_tab_row(s, p, &meta, index, ctx, place, 0.0, slot_key, None))
+    with_prefixed_key("sec-slot-", uid, |slot_key| {
+        rune::memo(slot_key, h.finish(), || build_tab_row(s, p, &meta, index, ctx, place, 0.0, slot_key, None))
+    })
 }

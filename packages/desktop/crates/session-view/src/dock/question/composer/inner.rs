@@ -7,7 +7,7 @@ use super::super::shared::{
     OptionContent, QUESTION, attach_option_content, details_scroll, prompt_text,
 };
 use super::super::{Enter, Problem, digit_option, enter, focus_in_options, submit_keys};
-use super::{FOOTER_H, answer_label};
+use super::FOOTER_H;
 use crate::dock::{Variant, button, flat};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
@@ -70,6 +70,7 @@ pub(super) fn build_options_list(
         .label(params.text_of.to_owned())
         .multiselectable(params.multi)
         .focusable(params.live)
+        .landmark_entry()
         .no_focus_ring();
     if let Some(idx) = params.active {
         list_el = list_el.active_descendant(format!("q-opt-{idx}"));
@@ -185,9 +186,9 @@ pub(super) fn custom_mark_face(
     let ease = mark_ease(reduced);
     let btn = row()
         .key("question-custom-mark")
-        .role(if multi { "checkbox" } else { "radio" })
+        .role("checkbox")
         .checked(custom_chosen)
-        .label_static(answer_label())
+        .label_static(opencode_i18n::t!("rune.browser.prompt.value"))
         .ml(if mark_shown { 8.0 } else { 0.0 })
         .size(if mark_shown { 16.0 } else { 0.0 }, 28.0)
         .opacity(if mark_shown { 1.0 } else { 0.0 })

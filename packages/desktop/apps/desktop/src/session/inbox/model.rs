@@ -354,24 +354,69 @@ fn prune_stale_asked(s: &mut App) {
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Every poll comes here: the inbox is written only when an answered request leaves it.
     prune_stale_asked(s);
-    // The new-session page names its folder's branch (`NewSessionBranch`); an explicit draft on
-    // screen always loads its branch, while passive Home/Inbox rows stay on `observe`.
-    let draft_dir = matches!(*s.route, crate::Route::Draft(_)).then(|| s.draft_branch_dir().to_owned());
-    // Home row under the pointer (`hovered`) and Alt-held locations (`alt-hold.ts`) load branches too.
-    let (hovered, revealed) = if s.route == crate::Route::Home {
-        let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-        let hovered = hs.hovered.as_deref()
-            .and_then(|id| s.session(id).or_else(|| hs.loaded.iter().find(|x| x.id == id)))
-            .map(|i| i.directory.clone());
-        let revealed = if hs.alt_held { s.home_sessions(None).iter().map(|i| i.directory.clone()).collect() } else { Vec::new() };
-        (hovered, revealed)
-    } else {
-        (None, Vec::new())
-    };
-    let nav_dirs = crate::shell::navigation::source::branch_dirs(s);
+    let (has_candidate, draft_dir, to_observe) = collect_branch_work(s);
     let archived = needs_archived(s) && load_archived(s, now, tx);
-    if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() && nav_dirs.is_empty() { return archived; }
-    archived | sync_branches(s, draft_dir, hovered.into_iter().chain(revealed).chain(nav_dirs), now, tx)
+    if !has_candidate { return archived; }
+    archived | sync_branches(s, draft_dir, to_observe, now, tx)
+}
+
+/// Read-only branch candidate scan for [`poll`]: checks borrowed `&str` directories against
+/// `branches` before allocating `String`s, while still reporting `has_candidate = true` whenever
+/// a Draft, Home, or navigation source is present so `sync_branches` can drain in-flight work.
+fn collect_branch_work(s: &App) -> (bool, Option<String>, Vec<String>) {
+    let route = rune::Tracked::untracked(&s.route);
+    let is_draft = matches!(*route, crate::Route::Draft(_));
+    let is_home = *route == crate::Route::Home;
+    let mut has_candidate = is_draft;
+    let mut draft_dir = None;
+    let mut to_observe = Vec::new();
+    if is_draft || is_home {
+        let server = crate::servers::runtime::active(s);
+        let branches = rune::Tracked::untracked(&s.sidebar_inbox.branches);
+        if is_draft {
+            // The new-session page names its folder's branch (`NewSessionBranch`); an explicit
+            // draft on screen always loads its branch, while passive Home/Inbox rows stay on
+            // `observe`.
+            let dir = s.draft_branch_dir();
+            if branches.needs_draft(server, Some(dir)) {
+                draft_dir = Some(dir.to_owned());
+            }
+        } else {
+            // Home row under the pointer (`hovered`) and Alt-held locations (`alt-hold.ts`) load branches too.
+            let hs = s.kernel.slots.untracked(&crate::home_search::HOME_SEARCH);
+            if let Some(info) = hs
+                .hovered
+                .as_deref()
+                .and_then(|id| s.session_untracked(id).or_else(|| hs.loaded.iter().find(|x| x.id == id)))
+            {
+                has_candidate = true;
+                if branches.needs_observe(server, info.directory.as_str()) {
+                    to_observe.push(info.directory.clone());
+                }
+            }
+            if hs.alt_held {
+                for info in s.home_sessions(None) {
+                    has_candidate = true;
+                    if branches.needs_observe(server, info.directory.as_str()) {
+                        to_observe.push(info.directory.clone());
+                    }
+                }
+            }
+        }
+    }
+    let branches = rune::Tracked::untracked(&s.sidebar_inbox.branches);
+    let (nav_candidate, nav_dirs) = crate::shell::navigation::source::branch_dirs(s, |server, dir| {
+        branches.needs_observe(server, dir)
+    });
+    has_candidate |= nav_candidate;
+    if !nav_dirs.is_empty() {
+        if to_observe.is_empty() {
+            to_observe = nav_dirs;
+        } else {
+            to_observe.extend(nav_dirs);
+        }
+    }
+    (has_candidate, draft_dir, to_observe)
 }
 
 /// Read-only guard around `s.sidebar_inbox.branches` so idle polls never take `DerefMut` on
@@ -379,23 +424,23 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 fn sync_branches(
     s: &mut App,
     draft_dir: Option<String>,
-    observe_dirs: impl IntoIterator<Item = String>,
+    to_observe: Vec<String>,
     now: f64,
     tx: &mut Tx,
 ) -> bool {
-    let (needs_draft, to_observe, needs_poll) = {
-        let (server, branches) = (crate::servers::runtime::active(s), rune::Tracked::untracked(&s.sidebar_inbox.branches));
-        let needs_draft = branches.needs_draft(server, draft_dir.as_deref());
-        let to_observe: Vec<_> = observe_dirs.into_iter().filter(|dir| branches.needs_observe(server, dir)).collect();
-        let needs_poll = needs_draft || !to_observe.is_empty() || !branches.is_quiet(server, &s.source, now);
-        (needs_draft, to_observe, needs_poll)
-    };
+    let needs_poll = draft_dir.is_some()
+        || !to_observe.is_empty()
+        || !rune::Tracked::untracked(&s.sidebar_inbox.branches).is_quiet(
+            crate::servers::runtime::active(s),
+            rune::Tracked::untracked(&s.source),
+            now,
+        );
     if !needs_poll { return false; }
     let server = crate::servers::runtime::active(s).clone();
-    if needs_draft { s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir); }
+    if draft_dir.is_some() { s.sidebar_inbox.branches.enqueue_draft(&server, draft_dir); }
     if !to_observe.is_empty() { s.sidebar_inbox.branches.observe(&server, to_observe); }
     let waker = (*s.waker).clone();
-    s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
+    s.sidebar_inbox.branches.poll(&server, rune::Tracked::untracked(&s.source), waker.as_ref(), now, tx)
 }
 
 #[cfg(feature = "perf-monitor")]

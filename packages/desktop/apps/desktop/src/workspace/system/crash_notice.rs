@@ -94,6 +94,9 @@ pub fn note_skipped(state: &mut State, server: ServerKey, id: String, title: Str
 }
 
 pub fn toast_closed(s: &mut App, id: u64) {
+    if !matches!(s.kernel.slots.untracked(&CRASH_NOTICE), State::Shown { toast_id, .. } if *toast_id == id) {
+        return;
+    }
     let _ = step(s.kernel.slots.get_mut(&CRASH_NOTICE), Event::ToastClosed { id });
 }
 

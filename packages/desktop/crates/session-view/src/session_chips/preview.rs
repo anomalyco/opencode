@@ -213,9 +213,57 @@ pub(crate) fn abbreviate_id(id: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+mod ops {
+    use super::ChipPreview;
+    use crate::TimelineHost;
+
+    pub(super) trait ChipPreviewOps: 'static {
+        fn clock(&self) -> f64;
+        fn has_chip_preview(&self) -> bool;
+        fn active_session_id(&self) -> Option<&str>;
+        fn chip_preview_untracked(&self) -> Option<&ChipPreview>;
+        fn chip_preview_mut(&mut self) -> Option<&mut ChipPreview>;
+    }
+
+    const _: Option<&dyn ChipPreviewOps> = None;
+
+    impl<S: TimelineHost> ChipPreviewOps for S {
+        fn clock(&self) -> f64 {
+            <S as TimelineHost>::clock(self)
+        }
+
+        fn has_chip_preview(&self) -> bool {
+            <S as TimelineHost>::HAS_CHIP_PREVIEW
+        }
+
+        fn active_session_id(&self) -> Option<&str> {
+            <S as TimelineHost>::active_session_id(self)
+        }
+
+        fn chip_preview_untracked(&self) -> Option<&ChipPreview> {
+            <S as TimelineHost>::chip_preview_untracked(self)
+        }
+
+        fn chip_preview_mut(&mut self) -> Option<&mut ChipPreview> {
+            <S as TimelineHost>::chip_preview_mut(self)
+        }
+    }
+}
+
 /// Handles `on_link_hover` for Markdown and plain-text session chips.
+#[inline]
 pub fn on_link_hover<S: TimelineHost>(
     s: &mut S,
+    url: Option<&str>,
+    rect: Option<[f32; 4]>,
+    tx: &mut Tx,
+) {
+    on_link_hover_inner(s, url, rect, tx);
+}
+
+#[inline(never)]
+fn on_link_hover_inner(
+    s: &mut dyn ops::ChipPreviewOps,
     url: Option<&str>,
     rect: Option<[f32; 4]>,
     tx: &mut Tx,
@@ -229,7 +277,7 @@ pub fn on_link_hover<S: TimelineHost>(
         (Some(preview), Some((id, rect))) => preview.state.hover_is_noop(id, rect, s.active_session_id(), now),
         (Some(preview), None) => matches!(preview.state, State::Idle | State::Warm { .. }),
         (None, None) => true,
-        (None, Some(_)) => !S::HAS_CHIP_PREVIEW,
+        (None, Some(_)) => !s.has_chip_preview(),
     };
     if noop {
         return;
@@ -250,7 +298,13 @@ pub fn on_link_hover<S: TimelineHost>(
 }
 
 /// Immediately closes any open or pending session-chip hover card.
+#[inline]
 pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+    dismiss_inner(s, tx);
+}
+
+#[inline(never)]
+fn dismiss_inner(s: &mut dyn ops::ChipPreviewOps, tx: &mut Tx) {
     if s.chip_preview_untracked().is_none_or(|p| matches!(p.state, State::Idle)) {
         return;
     }
@@ -261,7 +315,13 @@ pub fn dismiss<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 }
 
 /// Advances the hover-dwell timer and dismisses stale cards after a session switch.
+#[inline]
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    poll_inner(s, now, tx)
+}
+
+#[inline(never)]
+fn poll_inner(s: &mut dyn ops::ChipPreviewOps, now: f64, tx: &mut Tx) -> bool {
     let session_matches = {
         let Some(preview) = s.chip_preview_untracked() else {
             return false;

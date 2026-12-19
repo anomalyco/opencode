@@ -314,6 +314,21 @@ impl CodeDocState {
         Some(built)
     }
 
+    /// Whether [`Self::poll_highlights`] has web-upgrade, settled, or recoverable work to run.
+    pub fn needs_highlight_poll(&self) -> bool {
+        if self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
+            && self.has_fallback_auto_chunks()
+        {
+            return true;
+        }
+        if !self.has_pending.get() {
+            return false;
+        }
+        settled_epoch() != self.last_hl_epoch.get()
+            || (!has_job_for(SessionKey::File(self.syntax_doc.id()), self.content_id)
+                && queue_has_capacity())
+    }
+
     /// Refreshes cached `Pending` chunks whose lines settled in the background syntax worker.
     /// Returns `true` when at least one chunk changed (bumping `self.rev`).
     pub fn poll_highlights(&mut self) -> bool {

@@ -6,6 +6,7 @@ mod slot;
 use std::rc::Rc;
 
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Cx, El, Tx, el};
 
 use self::frame::{
@@ -135,13 +136,6 @@ pub fn side_region<H: PanelsHost + 'static>(
                 tx.live_only();
             });
         if side_mounted(host) {
-            let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
-            let body_key = super::pane::stack_region_key(
-                &mut body_key_buf,
-                &mut body_key_owned,
-                "side-body-",
-                host.active_session_id().unwrap_or("none"),
-            );
             let measured = if !prep.col_open {
                 side.col_drag_h.get()
             } else if prep.resizing_bottom {
@@ -171,27 +165,33 @@ pub fn side_region<H: PanelsHost + 'static>(
             );
             let bottom_corners = open.bottom_corners;
             // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
-            let body = rune::region_with(body_key, open.body_inputs, || {
-                let inner = match open.reg.as_deref() {
-                    Some(reg) => region_body(
-                        host,
-                        p,
-                        reg,
-                        open.panes,
-                        open.body_w,
-                        open.exact_col_h,
-                        open.body_col_h,
-                        scale,
-                        open.ratio,
-                        open.pose_target,
-                        open.held,
-                        (open.cs_key.as_deref(), open.csp_key.as_deref()),
-                        (open.pane_visible, open.body_in_strip, open.unlisted),
-                    ),
-                    None => empty_side_body(),
-                };
-                wrap_side_body_inner(inner)
-            });
+            let body = with_prefixed_key(
+                "side-body-",
+                host.active_session_id().unwrap_or("none"),
+                |body_key| {
+                    rune::region_with(body_key, open.body_inputs, || {
+                        let inner = match open.reg.as_deref() {
+                            Some(reg) => region_body(
+                                host,
+                                p,
+                                reg,
+                                open.panes,
+                                open.body_w,
+                                open.exact_col_h,
+                                open.body_col_h,
+                                scale,
+                                open.ratio,
+                                open.pose_target,
+                                open.held,
+                                (open.cs_key.as_deref(), open.csp_key.as_deref()),
+                                (open.pane_visible, open.body_in_strip, open.unlisted),
+                            ),
+                            None => empty_side_body(),
+                        };
+                        wrap_side_body_inner(inner)
+                    })
+                },
+            );
             card = card.child(wrap_body_clip(p, body, !sliding, bottom_corners));
         }
         finish_side_card(card, prep.col_open, shown)

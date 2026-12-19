@@ -410,6 +410,9 @@ impl App {
 
     /// A replaced server half drops its reply channel. Drop its hydration state too.
     pub(crate) fn forget_server_jobs(&mut self, key: &ServerKey) {
+        if self.kernel.slots.try_untracked(&SHELLS).is_none_or(|s| !s.jobs.contains_key(key.as_str())) {
+            return;
+        }
         if let Some(tracker) = self.kernel.slots.get_mut(&SHELLS).jobs.remove(key.as_str())
             && tracker.running().any(|job| job.is_working_background())
         {

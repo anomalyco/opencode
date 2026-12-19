@@ -112,7 +112,11 @@ impl FallbackText {
     }
 
     /// Inserts the saved text (or rich HTML, preserving Rune mention pills) at the caret.
-    pub fn apply<S: ComposerHost>(self, s: &mut S, tx: &mut Tx) {
+    #[inline]
+    pub fn apply<S: ComposerHost>(self, s: &mut S, tx: &mut Tx) { self.apply_inner(s, tx); }
+
+    #[inline(never)]
+    fn apply_inner(self, s: &mut dyn super::ops::ComposerOps, tx: &mut Tx) {
         let edit = s.composer_edit_mut();
         match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
             Some(html) if self.own_pills => {
@@ -222,6 +226,7 @@ pub fn next_pasted_name(kind: &str, ext: &str, taken: impl Fn(&str) -> bool) -> 
 /// staging them as an uploaded path attachment when the selected model cannot read images inline
 /// (falling back to a rejection toast when the host cannot stage them) and enforcing the 20 MiB
 /// inline limit otherwise.
+#[inline]
 pub fn try_attach_pasted_image<S: ComposerHost>(
     s: &mut S,
     mime: &str,
@@ -231,8 +236,17 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
     if s.composer_shell_mode() {
         return PasteOutcome::Unhandled;
     }
-    let bytes: std::sync::Arc<[u8]> = bytes.into();
-    if bytes.is_empty() {
+    try_attach_pasted_image_inner(s, mime, ext, bytes.into())
+}
+
+#[inline(never)]
+fn try_attach_pasted_image_inner(
+    s: &mut dyn super::ops::ComposerOps,
+    mime: &str,
+    ext: &str,
+    bytes: std::sync::Arc<[u8]>,
+) -> PasteOutcome {
+    if s.composer_shell_mode() || bytes.is_empty() {
         return PasteOutcome::Unhandled;
     }
     let accepts = s.composer_accepts_images();
@@ -266,6 +280,7 @@ pub fn try_attach_pasted_image<S: ComposerHost>(
 }
 
 /// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`.
+#[inline]
 pub fn attach_pasted_image<S: ComposerHost>(
     s: &mut S,
     mime: &str,
@@ -277,7 +292,16 @@ pub fn attach_pasted_image<S: ComposerHost>(
 
 /// Synchronously attaches files or a pre-decoded PNG image from `content`, reporting whether an
 /// attachment landed or was explicitly rejected.
+#[inline]
 pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> PasteOutcome {
+    paste_immediate_outcome_inner(s, content)
+}
+
+#[inline(never)]
+fn paste_immediate_outcome_inner(
+    s: &mut dyn super::ops::ComposerOps,
+    content: &ClipboardContent,
+) -> PasteOutcome {
     if s.composer_shell_mode() {
         return PasteOutcome::Unhandled;
     }
@@ -285,60 +309,87 @@ pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardCo
         return PasteOutcome::Attached;
     }
     let Some(img) = content.image() else { return PasteOutcome::Unhandled };
-    try_attach_pasted_image(s, "image/png", "png", img.png())
+    let png = img.png();
+    if png.is_empty() {
+        return PasteOutcome::Unhandled;
+    }
+    try_attach_pasted_image_inner(s, "image/png", "png", png.into())
 }
 
 /// Synchronously attaches files or a pre-decoded PNG image from `content`.
+#[inline]
 pub fn paste_immediate<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> bool {
-    paste_immediate_outcome(s, content) == PasteOutcome::Attached
+    paste_immediate_outcome_inner(s, content) == PasteOutcome::Attached
 }
 
-/// Pastes files or an image from the clipboard into the host's composer attachments.
-pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn paste_sync(
+    s: &mut dyn super::ops::ComposerOps,
+    content: &ClipboardContent,
+    tx: &mut Tx,
+) -> Option<bool> {
     // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
     // text field paste the text instead of attaching the rendered image (`opencode#68197`).
     // Shell mode (`!`) accepts only text, never binary or file attachments.
     if s.composer_shell_mode() || is_rich_text_paste(content) {
-        return false;
+        return Some(false);
     }
-    match paste_immediate_outcome(s, content) {
+    match paste_immediate_outcome_inner(s, content) {
         PasteOutcome::Attached => {
             tx.follow_edge();
-            return true;
+            Some(true)
         }
         PasteOutcome::Rejected => {
             tx.instant();
-            return true;
+            Some(true)
         }
-        PasteOutcome::Unhandled => {}
+        PasteOutcome::Unhandled => None,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn finish_clipboard_image(
+    s: &mut dyn super::ops::ComposerOps,
+    mime: &str,
+    ext: &str,
+    data: Option<Vec<u8>>,
+    fallback: Option<FallbackText>,
+    tx: &mut Tx,
+) {
+    if !s.composer_shell_mode()
+        && let Some(bytes) = data.filter(|b| has_image_magic(mime, b))
+    {
+        match try_attach_pasted_image_inner(s, mime, ext, bytes.into()) {
+            PasteOutcome::Attached => {
+                tx.animated();
+                tx.follow_edge();
+            }
+            PasteOutcome::Rejected => tx.instant(),
+            PasteOutcome::Unhandled => {
+                if let Some(fb) = fallback {
+                    fb.apply_inner(s, tx);
+                }
+            }
+        }
+    } else if let Some(fb) = fallback {
+        fb.apply_inner(s, tx);
+    }
+}
+
+/// Pastes files or an image from the clipboard into the host's composer attachments.
+pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    if let Some(handled) = paste_sync(s, content, tx) {
+        return handled;
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
         let fallback = FallbackText::from_content(content);
         tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
-            if !s.composer_shell_mode()
-                && let Some(bytes) = data.filter(|b| has_image_magic(mime, b))
-            {
-                match try_attach_pasted_image(s, mime, ext, bytes) {
-                    PasteOutcome::Attached => {
-                        tx.animated();
-                        tx.follow_edge();
-                    }
-                    PasteOutcome::Rejected => tx.instant(),
-                    PasteOutcome::Unhandled => {
-                        if let Some(fb) = fallback {
-                            fb.apply(s, tx);
-                        }
-                    }
-                }
-            } else if let Some(fb) = fallback {
-                fb.apply(s, tx);
-            }
+            finish_clipboard_image(s, mime, ext, data, fallback, tx);
         });
         return true;
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = tx;
     false
 }
 
@@ -353,24 +404,30 @@ pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
 
 /// A direct send has already appended its user message. A busy send or edited
 /// steer only exists in the inbox, even though it flies to the same bubble key.
-fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<(bool, bool)> {
-    s.with_transcript(session, |t| match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
-        Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
-        _ => None,
-    }).flatten()
+#[inline(never)]
+fn transcript_prompt(s: &dyn super::ops::LandOps, session: &str, local: &str) -> Option<(bool, bool)> {
+    let mut found = None;
+    s.visit_transcript(session, &mut |t| {
+        found = match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
+            Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
+            _ => None,
+        };
+    });
+    found
 }
 
 /// The first prompt starts in the middle of the window. Start Working's wipe
 /// once the bubble has cleared the lane, not at the end of its spring tail.
 /// The launch still releases the gate if either element disappears.
-fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
+#[inline(never)]
+fn reveal_when_clear(s: &dyn super::ops::LandOps, tx: &mut Tx, prompt: String) {
     let bottom = std::rc::Rc::new(std::cell::Cell::new(None));
     let drawn_bottom = bottom.clone();
-    tx.read_presented(format!("u-{prompt}/bubble"), move |_: &mut S, drawn, tx| {
+    s.read_presented(tx, format!("u-{prompt}/bubble"), Box::new(move |_, drawn, tx| {
         tx.live_only();
         drawn_bottom.set(drawn.map(|([_, y, _, h], _)| y + h));
-    });
-    tx.read_presented(format!("tail-{prompt}/lane/status"), move |s: &mut S, drawn, tx| {
+    }));
+    s.read_presented(tx, format!("tail-{prompt}/lane/status"), Box::new(move |s, drawn, tx| {
         tx.live_only();
         let fades = &s.working_state().fades;
         if !fades.launched(&prompt) || fades.pending_gate.get() != 0.0 { return; }
@@ -378,13 +435,25 @@ fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
         if edge + 4.0 <= top {
             fades.pending_gate.set(1.0);
         } else {
-            reveal_when_clear::<S>(tx, prompt);
+            reveal_when_clear(s, tx, prompt);
         }
-    });
+    }));
 }
 
+#[inline]
 pub(super) fn launch_prompt<S: crate::TimelineHost>(
     s: &mut S,
+    session: &str,
+    local: &str,
+    from: &str,
+    tx: &mut Tx,
+) {
+    launch_prompt_inner(s, session, local, from, tx);
+}
+
+#[inline(never)]
+fn launch_prompt_inner(
+    s: &dyn super::ops::LandOps,
     session: &str,
     local: &str,
     from: &str,
@@ -407,10 +476,10 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     if prompt == Some((true, true)) && refs.is_empty() && files.is_empty() && from == "prompt" {
         // Read the first flight frame after the send has committed.
         let prompt = local.to_owned();
-        tx.read_presented(from, move |_: &mut S, _, tx| {
+        s.read_presented(tx, from.to_owned(), Box::new(move |s, _, tx| {
             tx.live_only();
-            reveal_when_clear::<S>(tx, prompt);
-        });
+            reveal_when_clear(s, tx, prompt);
+        }));
     }
     let mut launch = |source: String, target: String| {
         if let Some(gate) = &gate {

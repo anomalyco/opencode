@@ -8,6 +8,7 @@ use opencode_ui::model_paint::Event as PaintEvent;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_stack_key_parts};
 use rune::{
     Align, Color, Drag, El, EscapeBand, Key, KeyEvent, Phase, PointerButton, Side, TextEdit,
     TextStyle, Transition, Tx, col, el, icon, row, text,
@@ -328,8 +329,7 @@ pub(super) fn section_menu_keys(pk: &Pickers, sec: &ManageSection<'_>) -> Vec<St
 #[inline(never)]
 pub(super) fn section_frame(p: &Pal, category: &str, header_el: El, rows_el: Option<El>) -> El {
     // `provider-model-group` (`settings.css`): `bg-layer-01`, 8 pt radius, inset 0.5 pt `border-muted`.
-    col()
-        .key(format!("manage-provider-{category}"))
+    with_prefixed_key("manage-provider-", category, |k| col().key(k))
         .w_full()
         .radius(8.0)
         .fill(p.layer1)
@@ -556,10 +556,14 @@ pub(super) fn finish_provider_menu(
 
 #[inline(never)]
 pub(super) fn gap_el(category: &str, first: usize, count: usize) -> El {
-    el().key(format!("manage-gap-{category}-{first}"))
-        .w_full()
-        .h(count as f32 * MANAGE_ROW_H)
-        .transition(Transition::none())
+    let mut first_buf = [0u8; 32];
+    let first_suffix = format_index_key(b"-", first, &mut first_buf);
+    with_stack_key_parts(&["manage-gap-", category, first_suffix.as_ref()], |k| {
+        el().key(k)
+    })
+    .w_full()
+    .h(count as f32 * MANAGE_ROW_H)
+    .transition(Transition::none())
 }
 
 #[inline(never)]

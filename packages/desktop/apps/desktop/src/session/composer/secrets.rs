@@ -6,6 +6,7 @@ use opencode_kit::model::{AttachedSecret, parse_secret_command_name};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::secret_bar::{self, BarState, ProjectOption};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Tx, el};
 use rustc_hash::FxHashMap;
 use session_view::composer::attachments::{remove_button, secret_card};
@@ -471,7 +472,7 @@ pub(crate) fn chips(s: &App, p: &Pal) -> Vec<El> {
             let remove = remove_button(p, &sec.name, 160.0, move |s: &mut App| {
                 s.kernel.slots.get_mut(&COMPOSER_SECRETS).detach(&scope_for_remove, &remove_name);
             });
-            el().key(format!("secret-{}", sec.name))
+            with_prefixed_key("secret-", &sec.name, |k| el().key(k))
                 .self_start()
                 .radius(6.0)
                 .hover_group_focus()

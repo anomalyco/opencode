@@ -736,7 +736,7 @@ impl App {
         }
     }
 
-    fn forget_draft_history(&mut self, draft: &str) {
+    pub(crate) fn forget_draft_history(&mut self, draft: &str) {
         self.sync_history();
         self.nav.forget(|p| matches!(&p.route, Route::Draft(id) if id == draft));
     }

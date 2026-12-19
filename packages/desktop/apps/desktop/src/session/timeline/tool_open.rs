@@ -11,6 +11,7 @@ use rune_kit::diff::{FileDiff, LineKind, Side, parse};
 use serde_json::Value;
 
 use opencode_kit::model::ToolStatus;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::App;
 use crate::palette::Pal;
@@ -206,8 +207,7 @@ pub fn action(s: &App, p: &Pal, session: &str, call: &session_view::tools::Call)
     let t = Target::File { path, lines };
     let step = id.to_owned();
     let ink = if s.tool_step_showing(id) { p.text } else { p.icon_muted };
-    Some(rune::row()
-        .key(format!("open-{id}"))
+    Some(with_prefixed_key("open-", id, |k| rune::row().key(k))
         .role("button")
         .label(format!("{} {}", crate::turns::tool_title(name), t.path()))
         .help(t.tooltip())
@@ -436,7 +436,9 @@ impl App {
             }
         };
         // Focus stays in the timeline, as a link's click leaves it.
-        self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        if self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|s| s.focus.is_focused()) {
+            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        }
         *self.workspace_panes.tool_open = Some(Opened { session: sid, step: step.to_owned(), tab, before });
         // Once more over the whole open: a closed side region flies open on `SIDE_SPRING` even
         // after a second tab or a scroll to a line asked for `tx.instant()`; an open one switches
@@ -473,7 +475,9 @@ impl App {
         } else {
             self.session_side_mut(&o.session).visibility.step(false);
         }
-        self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        if self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|s| s.focus.is_focused()) {
+            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+        }
         true
     }
 }

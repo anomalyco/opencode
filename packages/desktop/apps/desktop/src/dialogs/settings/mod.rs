@@ -393,6 +393,7 @@ impl SettingsHost for App {
                 title: c.title.to_owned(),
                 section: c.section,
                 chord: c.chord,
+                keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
             })

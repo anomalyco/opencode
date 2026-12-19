@@ -1,6 +1,8 @@
 //! Launch renderer resolution (`--renderer`, `RUNE_CPU_FIRST`, saved `settings.renderer`),
 //! `wasm32` `globalThis.RUNE_CPU_FIRST` parity, and crash-safe GPU startup recovery.
 
+#![forbid(unsafe_code)]
+
 use std::sync::OnceLock;
 
 use opencode_feature_settings::{Renderer, RendererOverride};
@@ -55,13 +57,14 @@ pub fn renderer_override() -> Option<RendererOverride> {
 pub fn launch_renderer() -> Renderer {
     static LAUNCH: OnceLock<Renderer> = OnceLock::new();
     *LAUNCH.get_or_init(|| {
-        crate::init_features();
+        let env = super::adapter::launch_env();
+        (env.init_features)();
         if let Some(renderer) = explicit_renderer_arg() {
             return renderer;
         }
-        if crate::arg("--fixture").is_some()
-            || crate::demo::requested()
-            || (crate::headless() && !crate::flag("--live") && !crate::launch::deferred())
+        if super::cli_arg("--fixture").is_some()
+            || (env.demo_requested)()
+            || (rune::is_headless() && !super::cli_flag("--live") && !(env.launch_deferred)())
         {
             return Renderer::default();
         }
@@ -70,14 +73,14 @@ pub fn launch_renderer() -> Renderer {
             Some(renderer) => renderer,
             None => {
                 let renderer = super::load_cached_settings().renderer;
-                boot_marker::sync(renderer, crate::attended());
+                boot_marker::sync(renderer, (env.attended)());
                 renderer
             }
         };
         #[cfg(target_arch = "wasm32")]
         let saved = super::load_cached_settings().renderer;
         #[cfg(not(target_arch = "wasm32"))]
-        if saved == Renderer::Gpu && env_renderer_override().is_none() && crate::attended() {
+        if saved == Renderer::Gpu && env_renderer_override().is_none() && (env.attended)() {
             return gpu_probe::on_launch_saved_gpu();
         }
         saved
@@ -197,7 +200,7 @@ mod boot_marker {
     static PENDING_SYNC: AtomicU8 = AtomicU8::new(UNKNOWN);
 
     fn path() -> Option<PathBuf> {
-        crate::dirs::data().map(|d| d.join(MARKER))
+        (super::super::adapter::launch_env().data_dir)().map(|d| d.join(MARKER))
     }
 
     const fn encode(renderer: Renderer) -> u8 {
@@ -285,7 +288,7 @@ mod boot_marker {
             PENDING_SYNC.store(UNKNOWN, Ordering::Release);
             return;
         }
-        if crate::storage::flush_confirmed(opencode_storage::FlushReason::Close) {
+        if (super::super::adapter::launch_env().storage_flush_close_confirmed)() {
             PENDING_SYNC.store(UNKNOWN, Ordering::Release);
             sync(renderer, true);
         } else {
@@ -297,10 +300,11 @@ mod boot_marker {
         let Some(renderer) = decode(PENDING_SYNC.load(Ordering::Acquire)) else {
             return;
         };
-        if !crate::storage::on_disk() || !crate::storage::boot_writes_drained() {
+        let env = super::super::adapter::launch_env();
+        if !(env.storage_on_disk)() || !(env.storage_boot_writes_drained)() {
             return;
         }
-        if crate::storage::flush_confirmed(opencode_storage::FlushReason::Close) {
+        if (env.storage_flush_close_confirmed)() {
             let byte = encode(renderer);
             if PENDING_SYNC.compare_exchange(byte, UNKNOWN, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 sync(renderer, true);
@@ -425,7 +429,7 @@ mod gpu_probe {
     static PROBE: AtomicU8 = AtomicU8::new(State::Inactive as u8);
 
     fn marker_path() -> Option<PathBuf> {
-        crate::dirs::data().map(|d| d.join(MARKER))
+        (super::super::adapter::launch_env().data_dir)().map(|d| d.join(MARKER))
     }
 
     fn marker_exists() -> bool {
@@ -558,7 +562,8 @@ mod gpu_probe {
         if State::from_u8(PROBE.load(Ordering::Acquire)) != State::Recovered {
             return;
         }
-        if !crate::storage::on_disk() || !crate::storage::boot_writes_drained() {
+        let env = super::super::adapter::launch_env();
+        if !(env.storage_on_disk)() || !(env.storage_boot_writes_drained)() {
             return;
         }
         let mut flushing = State::Recovered;
@@ -576,13 +581,13 @@ mod gpu_probe {
         {
             return;
         }
-        let mut saved = crate::appearance::load_cached_settings();
+        let mut saved = super::super::load_cached_settings();
         if saved.renderer != Renderer::Auto {
             saved.renderer = Renderer::Auto;
-            crate::settings::save(&saved);
-            crate::appearance::invalidate_settings_cache();
+            opencode_feature_settings::save(&saved);
+            super::super::invalidate_settings_cache();
         }
-        let confirmed = crate::storage::flush_confirmed(opencode_storage::FlushReason::Close);
+        let confirmed = (env.storage_flush_close_confirmed)();
         let mut next = flushing;
         let finish_effect = step(
             &mut next,

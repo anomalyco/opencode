@@ -14,6 +14,7 @@ mod shell;
 use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Cursor, Cx, El, PointerButton, el, row};
 use terminal::TerminalSnapshot;
 
@@ -227,7 +228,7 @@ fn populate_screen_layer(
                     } else {
                         p.accent.alpha(0.28)
                     };
-                    el().key(format!("terminal-find-hit-{i}"))
+                    with_u64_key("terminal-find-hit-", i as u64, |k| el().key(k))
                         .absolute(x, y)
                         .size(w, cfg.cell_h)
                         .fill(fill)
@@ -355,8 +356,7 @@ fn prepare_viewport(
             let x = (f32::from(left) * layout.cell_w).min((clip_w - 90.0).max(0.0));
             (x, y)
         });
-    let canvas_base = el()
-        .key(format!("terminal-canvas-{}", tab.id))
+    let canvas_base = with_prefixed_key("terminal-canvas-", &tab.id, |k| el().key(k))
         .w(clip_w)
         .h(avail_h)
         .clip_soft(0.0);

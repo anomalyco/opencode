@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -72,6 +73,54 @@ pub(super) fn flush_all(web: &Rc<RefCell<Web>>, reason: FlushReason) -> usize {
     rows
 }
 
+/// Exact UTF-8 byte length of a JSON-encoded string under `serde_json`'s `CompactFormatter`
+/// (control bytes `0x00..=0x1F`, `"`, and `\\` are escaped; non-ASCII UTF-8 passes through verbatim).
+fn json_str_wire_len(s: &str) -> usize {
+    let extra = s.bytes().fold(0usize, |acc, b| {
+        acc.saturating_add(match b {
+            b'"' | b'\\' | 0x08..=0x0A | 0x0C | 0x0D => 1,
+            0x00..=0x07 | 0x0B | 0x0E..=0x1F => 5,
+            _ => 0,
+        })
+    });
+    s.len().saturating_add(2).saturating_add(extra)
+}
+
+/// Exact UTF-8 byte length of `serde_json::to_string(v)` without allocating.
+/// Callers pass values decoded by `serde_json::from_str`, so nesting depth is already bounded.
+fn json_val_wire_len(v: &JsonValue) -> usize {
+    match v {
+        JsonValue::Null => 4,
+        JsonValue::Bool(true) => 4,
+        JsonValue::Bool(false) => 5,
+        JsonValue::String(s) => json_str_wire_len(s),
+        JsonValue::Number(n) => {
+            struct CountWriter(usize);
+            impl fmt::Write for CountWriter {
+                fn write_str(&mut self, s: &str) -> fmt::Result {
+                    self.0 = self.0.saturating_add(s.len());
+                    Ok(())
+                }
+            }
+            let mut w = CountWriter(0);
+            let Ok(()) = fmt::write(&mut w, format_args!("{n}")) else { return 0 };
+            w.0
+        }
+        JsonValue::Array(a) => a.iter().fold(
+            2usize.saturating_add(a.len().saturating_sub(1)),
+            |acc, item| acc.saturating_add(json_val_wire_len(item)),
+        ),
+        JsonValue::Object(m) => m.iter().fold(
+            2usize.saturating_add(m.len().saturating_sub(1)),
+            |acc, (k, val)| {
+                acc.saturating_add(json_str_wire_len(k))
+                    .saturating_add(1)
+                    .saturating_add(json_val_wire_len(val))
+            },
+        ),
+    }
+}
+
 /// Synchronously snapshots all currently buffered or in-flight `Cmd::Doc` entries into
 /// `localStorage` so closing or freezing the tab mid-IDB-transaction never loses typed drafts.
 fn snapshot_draft_journal(web: &Rc<RefCell<Web>>) {
@@ -93,22 +142,23 @@ fn snapshot_draft_journal(web: &Rc<RefCell<Web>>) {
         .flatten()
         .and_then(|raw| serde_json::from_str::<Map<String, JsonValue>>(&raw).ok())
         .unwrap_or_default();
-    let mut approx_bytes: usize = map.iter().map(|(k, v)| k.len() + v.to_string().len()).sum();
+    let mut approx_bytes: usize = map.iter().fold(0usize, |acc, (k, v)| {
+        acc.saturating_add(k.len()).saturating_add(json_val_wire_len(v))
+    });
     for (k, v) in pending {
-        let is_tombstone = v.is_none();
+        let old_size = map.get(&k).map_or(0, |old| k.len().saturating_add(json_val_wire_len(old)));
+        let new_size = k.len().saturating_add(v.as_deref().map_or(4, json_str_wire_len));
+        let next_bytes = approx_bytes
+            .saturating_sub(old_size)
+            .saturating_add(new_size);
+        if v.is_some() && next_bytes > MAX_JOURNAL_BYTES {
+            continue;
+        }
+        approx_bytes = next_bytes;
         let val = match v {
             Some(text) => JsonValue::String(text.to_string()),
             None => JsonValue::Null,
         };
-        let old_size = map.get(&k).map_or(0, |old| k.len() + old.to_string().len());
-        let new_size = k.len() + val.to_string().len();
-        let next_bytes = approx_bytes
-            .saturating_sub(old_size)
-            .saturating_add(new_size);
-        if !is_tombstone && next_bytes > MAX_JOURNAL_BYTES {
-            continue;
-        }
-        approx_bytes = next_bytes;
         map.insert(k, val);
     }
     if let Ok(encoded) = serde_json::to_string(&map)

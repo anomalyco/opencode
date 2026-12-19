@@ -2,6 +2,7 @@
 
 use opencode_ui::palette::Pal;
 use opencode_ui::popover as pop;
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -102,7 +103,7 @@ fn list_section_inner(
         let flush_gap = |body: El, skipped: &mut Option<(usize, usize)>| -> El {
             if let Some((first, count)) = skipped.take() {
                 body.child(
-                    el().key(format!("preset-gap-{first}"))
+                    with_u64_key("preset-gap-", first as u64, |k| el().key(k))
                         .w_full()
                         .h(count as f32 * PRESET_ROW_H)
                         .transition(Transition::none()),

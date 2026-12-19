@@ -5,7 +5,7 @@
 //! `components/crx_file/{crx3.proto,crx_verifier.cc}`.
 
 #[cfg(not(target_arch = "wasm32"))]
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 pub use crate::manifest::{constant_time_eq, encode_id, extension_id, is_valid_ext_id};
 use crate::StoreKind;

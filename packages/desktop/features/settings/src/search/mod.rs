@@ -6,6 +6,7 @@
 //! (`settings.search.focus`) focuses the field; Escape clears it, then leaves Settings. The same
 //! index answers the command palette's Settings results ([`palette`], [`reveal`]).
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use opencode_i18n::{key, t};
@@ -299,14 +300,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         add(Page::General, "terminal-marks-pwsh", key!("rune.settings.general.row.terminalMarks.search"), None, None, "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
     }
     add(Page::General, "terminal-placement", key!("rune.settings.general.row.terminalPlacement.title"), None, Some(key!("rune.settings.general.row.terminalPlacement.description")), "terminal dock side bottom");
-    add(
-        Page::Shortcuts,
-        "terminal-leader-key",
-        key!("rune.settings.shortcuts.leader.title"),
-        None,
-        Some(key!("rune.settings.shortcuts.leader.description")),
-        "leader terminal prefix shortcuts keybind chord tmux",
-    );
     if pages::experimental::mcp_apps_visible(s) {
         add(
             Page::Experimental,
@@ -327,10 +320,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         e.subtab = Some(tab);
         out.push(e);
     }
-    for b in keymap::all().iter().filter(|b| b.listed) {
-        let target = format!("shortcut-{}", b.id);
-        out.push(entry(format!("shortcut:{}", b.id), &Page::Shortcuts, &b.title(), Page::Shortcuts.label(), Some(&target), "shortcut keybind", "", false));
-    }
+    append_shortcut_entries(s, &mut out);
     plugin_entries(s, inputs.plugin_search, inputs.resolved_pages, &mut out);
     for e in out.iter_mut().filter(|e| e.page.per_server() || e.target.as_deref() == Some("settings-shell")) {
         if multiple {
@@ -396,6 +386,70 @@ fn entry(id: String, page: &Page, title: &str, where_: &str, target: Option<&str
         project: None,
         icon: page.icon(),
         server: None,
+    }
+}
+
+/// Appends the terminal leader key and every listed shortcut from `cached_shortcut_entries(s)`
+/// with live chord labels and searchable keywords (command id, formatted labels, or unassigned).
+fn append_shortcut_entries(s: &dyn SettingsHost, out: &mut Vec<Entry>) {
+    let shortcuts_label = Page::Shortcuts.label();
+    let unassigned = t!("settings.shortcuts.unassigned");
+    let leader_label = s.settings().terminal_leader_key().map(keymap::label).unwrap_or_default();
+    let mut leader_keywords = String::from("leader terminal prefix shortcuts keybind chord tmux ");
+    leader_keywords.push_str(if leader_label.is_empty() { unassigned } else { &leader_label });
+    let leader_where = if leader_label.is_empty() {
+        Cow::Borrowed(shortcuts_label)
+    } else {
+        Cow::Owned(format!("{shortcuts_label} · {leader_label}"))
+    };
+    out.push(entry(
+        format!("{}:terminal-leader-key", Page::Shortcuts.id()),
+        &Page::Shortcuts,
+        t!("rune.settings.shortcuts.leader.title"),
+        &leader_where,
+        Some("terminal-leader-key"),
+        &leader_keywords,
+        t!("rune.settings.shortcuts.leader.description"),
+        false,
+    ));
+    let cached = pages::shortcuts::cached_shortcut_entries(s);
+    let mut keywords = String::with_capacity(64);
+    for e in cached.entries.iter() {
+        keywords.clear();
+        keywords.push_str("shortcut keybind ");
+        keywords.push_str(&e.id);
+        let mut first_label = "";
+        for raw in e.labels.iter() {
+            let chord_label: &str = raw.as_ref();
+            if chord_label.is_empty() {
+                continue;
+            }
+            if first_label.is_empty() {
+                first_label = chord_label;
+            }
+            keywords.push(' ');
+            keywords.push_str(chord_label);
+        }
+        if first_label.is_empty() {
+            keywords.push(' ');
+            keywords.push_str(unassigned);
+        }
+        let target = format!("shortcut-{}", e.id);
+        let where_ = if first_label.is_empty() {
+            Cow::Borrowed(shortcuts_label)
+        } else {
+            Cow::Owned(format!("{shortcuts_label} · {first_label}"))
+        };
+        out.push(entry(
+            format!("shortcut:{}", e.id),
+            &Page::Shortcuts,
+            &e.title,
+            &where_,
+            Some(&target),
+            &keywords,
+            "",
+            false,
+        ));
     }
 }
 
@@ -625,6 +679,7 @@ pub fn palette_settings(s: &dyn SettingsHost, query: &str) -> Vec<Entry> {
 pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::SettingsSearch.matches_tx(ev, tx) {
         tx.instant();
+        crate::pages::shortcuts::cancel_on_input_focus(s, tx);
         let pages = s.settings_pages_mut();
         pages.search.focused = false;
         pages.shortcuts.filter.focused = false;

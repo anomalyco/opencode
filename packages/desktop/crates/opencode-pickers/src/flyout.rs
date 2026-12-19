@@ -9,11 +9,12 @@ use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::UI;
-use rune::{Align, Color, El, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{Align, Color, El, Key, KeyEvent, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::hover::ModelHover;
-use super::{Kind, PickerHost};
+use super::{Kind, PickerHost, Pickers};
 
 /// `FLYOUT_WIDTH_PX` floor; expands up to `MAX_W` so longer localized labels fit cleanly.
 const W: f32 = 160.0;
@@ -52,11 +53,8 @@ pub fn anchor<S: PickerHost>(s: &S, key: &str) -> Option<El> {
     Some(el().key("effort-anchor").pin(Some(0.0), Some(-MENU.inset), Some(0.0), None).h(0.0).transition(Transition::none()))
 }
 
-/// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
-/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#picker-search`
-/// so VoiceOver and UI Automation announce flyout navigation while focus remains in the search box.
-pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
-    let pk = s.pickers();
+#[inline(never)]
+fn active_option_key_in(pk: &Pickers) -> Option<String> {
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
     let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
@@ -64,6 +62,14 @@ pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
         0 => "effort-default".to_owned(),
         i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
     })
+}
+
+/// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
+/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#effort-flyout`
+/// while keyboard focus sits on the flyout `menu`.
+#[inline]
+pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
+    active_option_key_in(s.pickers())
 }
 
 /// The flyout, when one is open.
@@ -117,7 +123,23 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
         .map_or(MAX_W, |r| MAX_W.min((r[2] - 2.0 * MARGIN).max(0.0)));
     let flyout_w = flyout_w.ceil().clamp(W.min(max_w), max_w);
     list = list.child(details(p, model, summary));
-    let menu = super::hover::flyout::<S>(pop::surface::<S>(p, MENU, "effort-flyout", opencode_i18n::t!("ui.promptInput.chooseVariant")).w(flyout_w).child(list));
+    let mut menu = pop::surface::<S>(p, MENU, "effort-flyout", opencode_i18n::t!("ui.promptInput.chooseVariant"))
+        .w(flyout_w)
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
+        .focus_return("picker-search")
+        .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
+            if !focused && s.pickers().hover.option().is_some() {
+                s.pickers_mut().hover.clear_option();
+                tx.instant();
+            }
+        })
+        .on_key(menu_key::<S>);
+    if let Some(id) = keyed {
+        menu = menu.active_descendant(id);
+    }
+    let menu = super::hover::flyout::<S>(menu.child(list));
     let mut placed = menu.anchored("effort-anchor", Side::Right, Align::Start, GAP).anchored_round();
     // Match Official `placeFlyout` (`select-dialog-machine.ts:554-572`): keep full flyout width
     // and slide inward over the dialog layer when neither side has room (instead of shrinking
@@ -126,6 +148,39 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
         placed = placed.offset(dx, 0.0).offset_motion(rune::Anim::INSTANT);
     }
     Some(placed)
+}
+
+/// Routes keys while `#effort-flyout` holds focus: picker/flyout navigation runs first, and plain
+/// typing or Backspace/Delete returns focus to `#picker-search` so filtering works identically.
+fn menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let ext = tx.key_modifier_state();
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.logo && !ext.hyper() && !ext.xkb_meta();
+    if s.pickers().hover.is_composing() {
+        return plain;
+    }
+    if s.picker_key(ev, tx) {
+        return true;
+    }
+    let typing = plain
+        && match &ev.key {
+            Key::Text(t) => !t.is_empty() && !t.chars().any(char::is_control),
+            Key::Backspace | Key::Delete => true,
+            _ => false,
+        };
+    if typing {
+        if s.pickers().hover.option().is_some() {
+            s.flyout_event(super::hover::machine::Event::Keyboard { id: None }, tx);
+            s.pickers_mut().hover.suppress_reopen();
+        }
+        let pk = s.pickers_mut();
+        pk.search.focused = true;
+        pk.search.key(ev, None);
+        pk.query_changed();
+        tx.focus("picker-search", false);
+        tx.instant();
+        return true;
+    }
+    s.picker_search_key(ev, tx)
 }
 
 /// Horizontal slide needed when neither side of `"effort-anchor"` fits `w` inside the dialog
@@ -179,7 +234,7 @@ fn item<S: PickerHost>(
     if let Some(c) = checked {
         r = r.checked(c);
     }
-    row().key(format!("{id}-inset")).w_full().px(MENU.inset).child(r)
+    with_prefixed_key(id, "-inset", |k| row().key(k)).w_full().px(MENU.inset).child(r)
 }
 
 /// Full-width single-device-pixel hairline with 4 pt breathing room above and below so an

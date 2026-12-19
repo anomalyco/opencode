@@ -13,7 +13,7 @@ use rune::Tracked;
 use rune::time::Instant;
 
 use super::bridge;
-use super::cold_pack::{NearTopState, ParkedFingerprint};
+use super::cold_pack::{NearTopState, ParkedFingerprint, parked_readiness};
 use super::machines::{History, HistoryEvent, OpenEvent, Stall};
 use super::{DeliveredOutcome, Pages, is_timed_history};
 use crate::tick::ParkedReadiness;
@@ -205,7 +205,7 @@ impl crate::App {
                 }
                 let cold_pack = pages.cold_pack.borrow();
                 let parked = cur.parked();
-                if !matches!(cold_pack.parked_readiness(parked, anchor), ParkedReadiness::Idle) {
+                if !matches!(parked_readiness(&cold_pack, parked, anchor), ParkedReadiness::Idle) {
                     return false;
                 }
                 if !cold_pack.is_compressing() {
@@ -505,7 +505,7 @@ impl crate::App {
             let now_inst = Instant::now();
             let parked = stamp.parked();
             let cold_pack = Tracked::untracked(&self.pages).cold_pack.borrow();
-            let readiness = cold_pack.parked_readiness(parked, now_inst);
+            let readiness = parked_readiness(&cold_pack, parked, now_inst);
             let cur_epoch = (rune::tracked::current_mutation_epoch(), self.checkout.version());
             let certified_tracked_epoch = match readiness {
                 ParkedReadiness::Idle => (!cold_pack.is_compressing()).then_some(cur_epoch),

@@ -44,8 +44,9 @@ pub use draft_doc::{
 };
 pub use host::RestoreHost;
 pub use parked::{
-    ContextFile, DehydratedFile, Parked, ParkedFile, composer_holds, composer_parked,
-    draft_has_content, draft_parked, drop_shown_draft, land_inline, land_upload, park_draft, park_shown_draft,
+    ContextFile, DehydratedFile, DraftPromotion, Parked, ParkedFile, composer_holds, composer_parked,
+    draft_has_content, draft_parked, drop_shown_draft, land_inline, land_upload, park_draft,
+    park_shown_draft, promote_draft_state, prune_promoted_sessions, resolve_promoted_draft,
 };
 pub use persist::{draft_document_of, draft_documents, draft_tab_key, poll_persist_tick, poll_restore, poll_restore_debounced, poll_restore_now};
 pub use places::{Kept as KeptPlaces, flush_places, land_place, poll_places, restore_places};

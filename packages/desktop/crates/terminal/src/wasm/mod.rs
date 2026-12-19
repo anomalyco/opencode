@@ -229,8 +229,11 @@ impl WasmVtCore {
         StepOutcome::Unsupported
     }
 
-    pub(crate) fn clear_scrollback(&mut self) {
+    pub(crate) fn clear_screen(&mut self) {
+        // Reuse the existing `term_clear_scrollback` export so the 30-export `terminal.wasm` ABI
+        // stays unchanged; the guest runs `VtCore::clear_screen`.
         self.inst.call_void0(&self.inst.term_clear_scrollback);
+        self.last_viewport_rows.clear();
         self.trim_row_cache();
     }
 

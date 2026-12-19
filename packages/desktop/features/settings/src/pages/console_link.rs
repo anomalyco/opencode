@@ -7,6 +7,7 @@ use opencode_kit::integration::{McpServer, McpStatus};
 use opencode_kit::model::{ConsoleMcp, ConsoleMcpLinks, ConsoleWorkspace, SkillInfo, console_mcp_links, console_skill_link, console_workspace};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets;
 use rune::{Cursor, El, Icon, Span, TextStyle, Tx, icon, row, text};
 use rune_kit::{ButtonVariant, ControlSize};
@@ -241,8 +242,7 @@ pub fn load_failed<H: SettingsHost + 'static>(
         .center_y()
         .child(text(message.to_owned()).font(BODY).color(p.danger))
         .child(
-            text(retry.to_owned())
-                .key(format!("{key}-retry"))
+            with_prefixed_key(key, "-retry", |k| text(retry.to_owned()).key(k))
                 .role("button")
                 .label(retry.to_owned())
                 .font(BODY)

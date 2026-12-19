@@ -72,7 +72,10 @@ pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
 /// Keys for the native views on screen: the terminal that has the keyboard, the panel sidebar's
 /// toggle, then the review's diff and the open file.
 pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    terminal::key(app, ev, tx) || sidebar::key(app, ev, tx) || diff::key(app, ev, tx) || files::key(app, ev, tx)
+    terminal::key(app, ev, tx)
+        || (!crate::keys::is_bare_escape(ev, tx) && sidebar::key(app, ev, tx))
+        || diff::key(app, ev, tx)
+        || files::key(app, ev, tx)
 }
 
 /// Order-independent multiset accumulator combining count, XOR, and `wrapping_add` over

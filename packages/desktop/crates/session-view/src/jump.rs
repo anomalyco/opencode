@@ -6,6 +6,7 @@ pub mod styles;
 
 use std::collections::{HashMap, HashSet};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Live, Tx, col, el, row, spacer, text};
 use rune_kit::ScrollBar;
 use rune_knobs::Group;
@@ -114,6 +115,7 @@ struct Look {
     footer: crate::fold::Footer,
     moved: std::rc::Rc<std::cell::Cell<Moved>>,
     lifts: std::rc::Rc<std::cell::Cell<(LiftSlot, LiftSlot)>>,
+    fit: std::rc::Rc<std::cell::Cell<Fit>>,
 }
 
 /// The last move a [`Look`] made.
@@ -138,6 +140,7 @@ impl Look {
             footer: crate::fold::Footer::new(),
             moved: std::rc::Rc::new(std::cell::Cell::new(Moved { shown, rise, at: f64::NEG_INFINITY, by_in: false })),
             lifts: std::rc::Rc::new(std::cell::Cell::new((LiftSlot::Unmounted, LiftSlot::Unmounted))),
+            fit: std::rc::Rc::new(std::cell::Cell::new(Fit::Measuring)),
         }
     }
 
@@ -326,6 +329,19 @@ impl Ends {
         }
     }
 
+    /// Reopens `id` without taking `&mut self` (avoiding a write bump on `Tracked<Ends>`) when
+    /// `returning` is `Idle` and `id` already has no `follow` or `saved` entry to remove.
+    pub fn try_reopen_at_end(&self, id: &str) -> bool {
+        if self.returning.due().is_some() || self.follow.contains_key(id) || self.saved.contains_key(id) {
+            return false;
+        }
+        self.recall.clear_viewport(id);
+        self.sync_far(id, false);
+        self.held.borrow_mut().remove(id);
+        self.looks.borrow_mut().remove(id);
+        true
+    }
+
     /// Session `id`'s transcript has its coming place's row: put the place back in this commit,
     /// so the frame that first draws its rows draws them there, a virtual row out of the mounted
     /// window included (`Tx::scroll_key_to`).
@@ -460,7 +476,11 @@ pub fn face(p: &Pal, knobs: &rune_knobs::Knobs) -> El {
 #[derive(Clone, Copy, PartialEq)]
 enum Fit { Measuring, Beside, Above }
 
-fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32) -> f32) -> Fit {
+fn fit(pills_key: &str, style: styles::JumpStyle, last: &std::cell::Cell<Fit>, required: impl FnOnce(f32, f32) -> f32) -> Fit {
+    if crate::timeline::hold_layout_rects(&[pills_key, "activity-lane"]) {
+        if style.fixed_width().is_none() { let _ = crate::timeline::keep_layout_rect("jump-latest"); }
+        return last.get();
+    }
     let quant4 = |r: [f32; 4]| (r[2] * 0.25).ceil() * 4.0;
     let pills = rune::memo::layout_with(pills_key, quant4);
     let button = style.fixed_width()
@@ -468,21 +488,23 @@ fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32
         .or_else(|| rune::memo::layout_with("jump-latest", quant4));
     let need = pills.zip(button).map(|(p, b)| required(p, b));
     let crowded = rune::memo::layout_with("activity-lane", move |r| need.is_some_and(|w| w > quant4(r)));
-    match (need, crowded) {
+    let out = match (need, crowded) {
         (Some(_), Some(false)) => Fit::Beside,
         (Some(_), Some(true)) => Fit::Above,
         _ => Fit::Measuring,
-    }
+    };
+    last.set(out);
+    out
 }
 
 /// `None` puts the button in the activity row; otherwise centre it at this lift.
-fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle, lift: f32) -> (Option<f32>, Fit) {
+fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle, lift: f32, last: &std::cell::Cell<Fit>) -> (Option<f32>, Fit) {
     let align = s.lane_align();
     let centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
     let room = match pills_key {
         None => Fit::Beside,
         Some(_) if centre && align == Align::Center => Fit::Above,
-        Some(key) => fit(key, style, |pills, button| {
+        Some(key) => fit(key, style, last, |pills, button| {
             if centre {
                 2.0 * (pills + GAP) + button
             } else if align == Align::Center {
@@ -533,11 +555,11 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         );
     }
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
-    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header. When this session
-    // has an open, shutting, or default-open sticky disclosure, `timeline_with_top` mounts a
-    // sticky-exempt `ScrollFade::below_sticky()` inside `scroll-{id}` instead so scrolled rows
-    // still fade while pinned disclosure headers remain crisp and undimmed.
-    let fade_top = top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id);
+    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header. Only when a sticky
+    // disclosure header is physically clamped at the top edge does `timeline_with_top` swap to a
+    // sticky-exempt `ScrollFade::below_sticky()` inside `scroll-{id}`; otherwise this stationary
+    // sibling overlay stays `PoseOnly`-safe while offscreen disclosures remain expanded.
+    let fade_top = top > 0.0 && !s.ends().recall.marks(id).has_clamped_sticky();
     // A lifted image paints above the overlay. Let it inherit the ramp until it lands,
     // then return to the fixed overlay so scrolling can reuse the retained layer.
     let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
@@ -570,8 +592,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
     });
     // Matched images inherit the stage clip as they lift and land. Keep the scrollport
     // full-height so its header spacer, scroll anchors and scrollbar stay in place.
-    let stage = col()
-        .key(format!("timeline-stage-{id}"))
+    let stage = with_prefixed_key("timeline-stage-", id, |k| col().key(k))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -579,8 +600,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .mt(top)
         .clip_fade_linear(0.0, if landing { TOP_FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
         .child(scroll.mt(-top));
-    let fade = col()
-        .key(format!("timeline-fade-{id}"))
+    let fade = with_prefixed_key("timeline-fade-", id, |k| col().key(k))
         .grow(1.0)
         .shrink()
         .min_h(0.0)
@@ -671,7 +691,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     };
     let (activity, overlay, pills_bottom, centre_dy, room) = match styles::placement(style) {
         styles::Placement::Floating { lift } => {
-            let (offset, room) = floating_fit(s, has_pills.then_some(pills_key.as_str()), style, lift);
+            let (offset, room) = floating_fit(s, has_pills.then_some(pills_key.as_str()), style, lift, &look.fit);
             if let Some(y) = offset {
                 let centred = row().key("jump-centre").pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                     .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(button);
@@ -686,7 +706,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
             } else if align == Align::End {
                 Fit::Above
             } else {
-                fit(&pills_key, style, |pills, button| {
+                fit(&pills_key, style, &look.fit, |pills, button| {
                     let sides = if align == Align::Center { 2.0 } else { 1.0 };
                     pills + sides * (end_inset + button + GAP)
                 })

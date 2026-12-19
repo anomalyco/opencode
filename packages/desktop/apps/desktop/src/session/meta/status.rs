@@ -13,15 +13,14 @@
 
 use opencode_kit::client::Request;
 use opencode_kit::model::{Pending, SessionInfo};
+pub use opencode_runtime::machines::request_reads::RequestReads;
+use opencode_runtime::machines::request_reads::{
+    ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key,
+};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{App, Route, Source};
-
-mod reads;
-
-pub use reads::RequestReads;
-use reads::{ReadEffect, ReadEvent, ReadKey, StatusPollCache, StatusPollStamp, read_key};
 
 /// A session's marks wherever it's listed (`useSessionTabAvatarState` for a root).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -233,6 +232,33 @@ impl App {
         self.has_live_family(root)
             || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
+    }
+
+    /// Untracked set of root session IDs with active execution (running, resuming steer/compaction
+    /// inbox work via [`crate::stop::resuming`], or a pending permission request), matching
+    /// [`Self::family_busy`] without counting parked queued-only prompts as busy.
+    pub(crate) fn busy_roots_untracked(&self) -> FxHashSet<&str> {
+        let running = rune::Tracked::untracked(&self.running);
+        let inboxes = rune::Tracked::untracked(&self.inboxes);
+        let pending = rune::Tracked::untracked(&self.pending);
+        if running.is_empty() && inboxes.is_empty() && pending.is_empty() {
+            return FxHashSet::default();
+        }
+        let mut roots = FxHashSet::default();
+        for id in running {
+            roots.insert(self.root_of(id));
+        }
+        for (id, inbox) in inboxes {
+            if crate::stop::resuming(inbox) {
+                roots.insert(self.root_of(id));
+            }
+        }
+        for p in pending {
+            if matches!(p, Pending::Permission { .. }) {
+                roots.insert(self.root_of(p.session()));
+            }
+        }
+        roots
     }
 
     /// Ordinary queued prompts stay parked after interrupt (packages/core/src/session/execution.ts).

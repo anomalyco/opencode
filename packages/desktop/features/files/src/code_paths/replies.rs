@@ -2,6 +2,8 @@
 //! reason to run the view again. Only an answer that turns plain code into a link is one.
 //! The same store holds a reply's media checks (`media.rs`), asked with their own resolver.
 
+mod read;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -9,11 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use rune::Waker;
 use rune::time::Instant;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::resolve::{MAX_MISSING_PARENTS, MissingParents, ResolveOutcome};
 use super::syntax::{file_link, is_absolute_link, strip_parent_prefix};
@@ -163,10 +164,11 @@ impl Paths {
         });
     }
 
+    #[inline(never)]
     fn reset_negative(
         &mut self,
-        clear_entry: impl Fn(&str, &str, &str) -> bool,
-        clear_parent: impl Fn(&str) -> bool,
+        clear_entry: &dyn Fn(&str, &str, &str) -> bool,
+        clear_parent: &dyn Fn(&str) -> bool,
     ) -> bool {
         let (dir, home) = (self.directory.as_str(), self.home.as_str());
         let mut changed = self.missing_location_at.take().is_some();
@@ -334,7 +336,13 @@ impl Default for Replies {
 }
 
 impl Replies {
+    #[inline]
     pub(crate) fn retain(&self, keep: impl Fn(&str) -> bool) {
+        self.retain_dyn(&keep);
+    }
+
+    #[inline(never)]
+    fn retain_dyn(&self, keep: &dyn Fn(&str) -> bool) {
         self.sessions.borrow_mut().retain(|sid, _| keep(sid));
     }
 
@@ -367,7 +375,7 @@ impl Replies {
             }
             paths.full_neg_gen = paths.full_neg_gen.wrapping_add(1);
             paths.clear_recent_created();
-            if paths.reset_negative(|_, _, _| true, |_| true) && shown == Some(sid.as_str()) {
+            if paths.reset_negative(&|_: &str, _: &str, _: &str| true, &|_: &str| true) && shown == Some(sid.as_str()) {
                 shown_changed = true;
             }
         }
@@ -405,8 +413,8 @@ impl Replies {
                 if fold { Cow::Owned(rel.to_ascii_lowercase()) } else { Cow::Borrowed(&rel) };
             let created = CreatedPath { rel_cmp: &rel_cmp, rel: &rel, file, fold };
             if paths.reset_negative(
-                |code, dir, home| code_may_match_created(code, &created, dir, home),
-                |parent| parent_matches_created(parent, &rel_cmp),
+                &|code: &str, dir: &str, home: &str| code_may_match_created(code, &created, dir, home),
+                &|parent: &str| parent_matches_created(parent, &rel_cmp),
             ) && shown == Some(sid.as_str())
             {
                 shown_changed = true;
@@ -422,6 +430,7 @@ impl Replies {
     /// `directory` and `home` are what the answers hold for: another of any starts the session
     /// over. `resolver` builds what answers one code, and runs only when there is one to ask.
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     pub(super) fn read(
         &self,
         sid: &str,
@@ -432,154 +441,14 @@ impl Replies {
         wake: Option<&Waker>,
         resolver: impl FnOnce(&str) -> Resolver,
     ) -> Option<Vec<(String, ReplyMatch)>> {
-        let now = Instant::now();
-        let attempt = self.attempt.get().wrapping_add(1);
-        self.attempt.set(attempt);
-        let mut ask = Vec::new();
-        let mut found = Vec::new();
-        let mut sessions = self.sessions.borrow_mut();
-        let directory = directory();
-        let paths = if let Some(existing) = sessions.get_mut(sid) {
-            if existing.base != base || existing.directory != directory || existing.home != home {
-                *existing = Paths::new(base, &directory, home, attempt);
-            }
-            existing
-        } else {
-            if sessions.len() >= MAX_SESSIONS
-                && let Some(old) = sessions.iter().min_by_key(|(_, p)| p.used).map(|(k, _)| k.clone())
-            {
-                sessions.remove(&old);
-            }
-            sessions
-                .entry(sid.to_owned())
-                .or_insert_with(|| Paths::new(base, &directory, home, attempt))
-        };
-        paths.used = attempt;
-        paths.dirty = false;
-        if paths.entries.len() >= MAX_CODES || paths.bytes >= MAX_KEY_BYTES {
-            paths.expire(now);
-        }
-        let location_missing = paths.missing_location_at.is_some_and(|at| {
-            now.duration_since(at) < MISSING_LOCATION_FOR
-        });
-        if !location_missing {
-            paths.missing_location_at = None;
-        }
-        for code in codes {
-            match paths.entries.get_mut(&code) {
-                Some(Check::Checking { prev, .. }) => {
-                    if let Some(hit) = prev {
-                        found.push((code, hit.clone()));
-                    }
-                }
-                Some(Check::Answer { result, miss, at: Some(at) })
-                    if now.duration_since(*at) < answer_ttl(result, *miss) =>
-                {
-                    if let Some(hit) = result {
-                        found.push((code, hit.clone()));
-                    }
-                }
-                Some(Check::Answer { result, .. }) if location_missing => {
-                    if let Some(hit) = result {
-                        found.push((code, hit.clone()));
-                    }
-                }
-                Some(slot) => {
-                    let prev = match slot {
-                        Check::Answer { result, .. } => result.take(),
-                        Check::Checking { .. } => None,
-                    };
-                    if let Some(hit) = &prev {
-                        found.push((code.clone(), hit.clone()));
-                    }
-                    *slot = Check::Checking { attempt, prev };
-                    ask.push(code);
-                }
-                None if location_missing => {}
-                None => {
-                    if paths.entries.len() >= MAX_CODES || code.len() > MAX_KEY_BYTES.saturating_sub(paths.bytes) {
-                        continue;
-                    }
-                    paths.bytes += code.len();
-                    paths.entries.insert(code.clone(), Check::Checking { attempt, prev: None });
-                    ask.push(code);
-                }
-            }
-        }
-        if !ask.is_empty() {
-            if !paths.missing_parents.is_empty() {
-                paths.prune_missing_parents(now);
-            }
-            let seeded: FxHashSet<String> = paths.missing_parents.keys().cloned().collect();
-            let (generation, neg_gen, full_neg_gen, file_neg_gen) =
-                (paths.generation, paths.neg_gen, paths.full_neg_gen, paths.file_neg_gen);
-            let (out, queued_bytes, wake, resolve, session) = (
-                self.out.clone(),
-                Arc::clone(&self.queued_bytes),
-                wake.cloned(),
-                resolver(&paths.directory),
-                sid.to_owned(),
-            );
-            let started = spawn_async("reply-code-links", async move {
-                let mut guard = ReplyGuard {
-                    out,
-                    queued_bytes,
-                    wake,
-                    sid: session,
-                    attempt,
-                    generation,
-                    neg_gen,
-                    full_neg_gen,
-                    file_neg_gen,
-                    entries: ask.into_iter().map(|code| (code, None, MissKind::Failed)).collect(),
-                    missing_parents: Vec::new(),
-                    missing_location: false,
-                    done: false,
-                };
-                let mut missing = MissingParents::seeded(seeded);
-                for idx in 0..guard.entries.len() {
-                    match resolve.resolve(guard.entries[idx].0.as_str(), &mut missing).await {
-                        ResolveOutcome::Found(hit) => {
-                            guard.entries[idx].1 = Some(hit);
-                            guard.entries[idx].2 = MissKind::Missing;
-                        }
-                        ResolveOutcome::Missing => {
-                            guard.entries[idx].1 = None;
-                            guard.entries[idx].2 = MissKind::Missing;
-                        }
-                        ResolveOutcome::Failed => {
-                            guard.entries[idx].1 = None;
-                            guard.entries[idx].2 = MissKind::Failed;
-                        }
-                        ResolveOutcome::MissingLocation => {
-                            guard.missing_location = true;
-                            for rest in &mut guard.entries[idx..] {
-                                rest.1 = None;
-                                rest.2 = MissKind::Missing;
-                            }
-                            break;
-                        }
-                    }
-                }
-                guard.missing_parents = missing.into_added();
-                guard.finish();
-            });
-            if started.is_err() {
-                paths.entries.retain(|key, c| {
-                    let failed = matches!(c, Check::Checking { attempt: a, .. } if *a == attempt);
-                    if !failed {
-                        return true;
-                    }
-                    if let Check::Checking { prev: Some(hit), .. } = c {
-                        *c = Check::Answer { result: Some(hit.clone()), miss: MissKind::Failed, at: Some(now) };
-                        return true;
-                    }
-                    paths.bytes = paths.bytes.saturating_sub(key.len());
-                    false
-                });
-            }
-        }
-        (!found.is_empty()).then_some(found)
+        let mut dir = Some(directory);
+        let mut resolve = Some(resolver);
+        self.read_dyn(
+            read::ReadTarget { sid, base, home, wake },
+            codes,
+            &mut || dir.take().map_or_else(String::new, |f| f()),
+            &mut |d: &str| resolve.take().map(|f| f(d)),
+        )
     }
 
     /// Approximate heap bytes retained by cached reply/media path checks and any queued worker

@@ -13,6 +13,7 @@ use std::time::Duration;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, badge};
 use opencode_ui::model_paint::Event as PaintEvent;
 use rune::{Align, Color, Cursor, Drag, DragHandler, El, Phase, PointerButton, Tx, col, el, icon, row, rule, text};
@@ -416,10 +417,8 @@ fn collect_console_nested<'a, 'm>(split: &'a opencode_kit::model::FreeSplit<'m>,
     split.groups.iter().filter(|x| cg.contains(&x.category)).map(|x| (&x.category, &x.items)).collect()
 }
 
-#[inline(never)]
-fn provider_section_keys(category: &str) -> (String, String) {
-    (format!("settings-models-provider-{category}"), format!("settings-models-group-menu-{category}"))
-}
+const PROVIDER_KEY_PREFIX: &str = "settings-models-provider-";
+const GROUP_MENU_KEY_PREFIX: &str = "settings-models-group-menu-";
 
 #[inline(never)]
 fn provider_trigger_key(category: &str) -> String {
@@ -438,11 +437,6 @@ fn apply_provider_visibility_pick(s: &mut dyn SettingsHost, pid: &str, free: boo
         Some("disable") => set_provider_visibility(s, pid, false, free, tx),
         _ => {}
     }
-}
-
-#[inline(never)]
-fn model_row_key(key: &str) -> String {
-    format!("settings-model-{key}")
 }
 
 #[inline(never)]
@@ -589,8 +583,7 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
     searching: bool,
     trailing_mb: bool,
 ) -> El {
-    let (key, anchor) = provider_section_keys(provider);
-    let menu_open = s.popup().open_at(&anchor);
+    let menu_open = with_prefixed_key(GROUP_MENU_KEY_PREFIX, provider, |a| s.popup().open_at(a));
     let name = models.first().map(|m| m.group.as_str());
     let rows_hash = open.then(|| models_digest(s, models));
     let version = (
@@ -605,14 +598,17 @@ fn console_provider_card<H: SettingsHost + PopupHost + 'static>(
         opencode_i18n::locale().id(),
         opencode_ui::style::settled_software(),
     );
-    rune::memo(key, version, || {
-        build_console_provider_card(s, p, provider, models, open, searching, trailing_mb, anchor, menu_open)
+    with_prefixed_key(PROVIDER_KEY_PREFIX, provider, |key| {
+        rune::memo(key, version, || {
+            let anchor = format!("{GROUP_MENU_KEY_PREFIX}{provider}");
+            build_console_provider_card(s, p, provider, models, open, searching, trailing_mb, anchor, menu_open)
+        })
     })
 }
 
 #[inline(never)]
 fn console_provider_trigger_face(p: &Pal, provider: &str, name: &str, open: bool) -> El {
-    row().key(format!("settings-models-trigger-{provider}")).role("button").label(name.to_owned()).expanded(open)
+    with_prefixed_key("settings-models-trigger-", provider, |k| row().key(k)).role("button").label(name.to_owned()).expanded(open)
         .grow(1.0).shrink().min_w(0.0).min_h(48.0).px(16.0).py(12.0).gap(8.0).center_y().radius(8.0).focus_inset(p)
         .child(widgets::provider_mark(provider, p.icon))
         .child(text(name.to_owned()).font(NAME).color(p.text).truncate().shrink().min_w(0.0))
@@ -686,8 +682,7 @@ fn group<H: SettingsHost + PopupHost + 'static>(
     open: bool,
     searching: bool,
 ) -> El {
-    let (key, anchor) = provider_section_keys(category);
-    let menu_open = s.popup().open_at(&anchor);
+    let menu_open = with_prefixed_key(GROUP_MENU_KEY_PREFIX, category, |a| s.popup().open_at(a));
     let provider_id = models.first().map_or(category, |m| m.provider());
     let group_name = (!free).then(|| models.first().map(|m| m.group.as_str()));
     let rows_hash = open.then(|| models_digest(s, models));
@@ -704,8 +699,11 @@ fn group<H: SettingsHost + PopupHost + 'static>(
         opencode_i18n::locale().id(),
         opencode_ui::style::settled_software(),
     );
-    rune::memo(key, version, || {
-        build_group(s, p, category, models, free, open, searching, anchor, menu_open)
+    with_prefixed_key(PROVIDER_KEY_PREFIX, category, |key| {
+        rune::memo(key, version, || {
+            let anchor = format!("{GROUP_MENU_KEY_PREFIX}{category}");
+            build_group(s, p, category, models, free, open, searching, anchor, menu_open)
+        })
     })
 }
 
@@ -746,7 +744,9 @@ fn build_group<H: SettingsHost + PopupHost + 'static>(
 fn model_row<H: SettingsHost + 'static>(s: &H, p: &Pal, m: &Model) -> El {
     let shown = s.model_visible(m);
     let version = (&*m.key, &*m.name, shown, super::pal_key(p), opencode_i18n::locale().id());
-    rune::memo(model_row_key(&m.key), version, || build_model_row::<H>(p, m, shown))
+    with_prefixed_key("settings-model-", &m.key, |key| {
+        rune::memo(key, version, || build_model_row::<H>(p, m, shown))
+    })
 }
 
 #[inline(never)]

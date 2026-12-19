@@ -55,6 +55,12 @@ struct ClickCallback {
     func: JsFn,
 }
 
+impl ClickCallback {
+    fn matches_reap(&self, plugin_id: &str, keep_vm: Option<u64>) -> bool {
+        &*self.plugin_id == plugin_id && (keep_vm.is_none() || self.vm_id != keep_vm)
+    }
+}
+
 /// Per-window kernel slot holding window-half notification `onClick` callbacks.
 #[derive(Default)]
 pub struct PluginNotifications {
@@ -77,15 +83,22 @@ impl PluginNotifications {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn contains(&self, id: u64) -> bool {
+        self.callbacks.contains_key(&id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn remove(&mut self, id: u64) -> Option<ClickCallback> {
         self.order.retain(|&k| k != id);
         self.callbacks.remove(&id)
     }
 
+    fn has_reapable(&self, plugin_id: &str, keep_vm: Option<u64>) -> bool {
+        self.callbacks.values().any(|cb| cb.matches_reap(plugin_id, keep_vm))
+    }
+
     fn reap(&mut self, plugin_id: &str, keep_vm: Option<u64>) {
-        self.callbacks.retain(|_, cb| {
-            !(&*cb.plugin_id == plugin_id && (keep_vm.is_none() || cb.vm_id != keep_vm))
-        });
+        self.callbacks.retain(|_, cb| !cb.matches_reap(plugin_id, keep_vm));
         self.order.retain(|id| self.callbacks.contains_key(id));
     }
 }
@@ -228,7 +241,14 @@ pub fn deliver(app: &mut App, plugin: &Rc<str>, req: NotifyRequest) {
             if let Some((kind, id, _)) = registered {
                 match kind {
                     plugin::Kind::Window => {
-                        app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).remove(id);
+                        if app
+                            .kernel
+                            .slots
+                            .try_untracked(&PLUGIN_NOTIFICATIONS)
+                            .is_some_and(|s| s.contains(id))
+                        {
+                            app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).remove(id);
+                        }
                     }
                     plugin::Kind::App => {
                         APP_CALLBACKS.with_borrow_mut(|s| s.remove(id));
@@ -289,6 +309,14 @@ pub fn on_clicked(app: &mut App, plugin_id: &str, callback_id: &str, tx: &mut Tx
             return;
         }
         let Ok(id) = raw_id.parse::<u64>() else { return };
+        if !app
+            .kernel
+            .slots
+            .try_untracked(&PLUGIN_NOTIFICATIONS)
+            .is_some_and(|s| s.contains(id))
+        {
+            return;
+        }
         let Some(cb) = app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).remove(id) else {
             return;
         };
@@ -323,7 +351,14 @@ pub fn on_clicked(app: &mut App, plugin_id: &str, callback_id: &str, tx: &mut Tx
 
 /// Reaps window-half notification callbacks (and OS toasts on full stop) for `plugin_id`.
 pub fn reap_window(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
-    app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).reap(plugin_id, keep_vm);
+    if app
+        .kernel
+        .slots
+        .try_untracked(&PLUGIN_NOTIFICATIONS)
+        .is_some_and(|n| n.has_reapable(plugin_id, keep_vm))
+    {
+        app.kernel.slots.get_mut(&PLUGIN_NOTIFICATIONS).reap(plugin_id, keep_vm);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if keep_vm.is_none() {
         crate::notifications::clear_plugin_notifications(app, plugin_id);

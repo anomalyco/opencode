@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 getrandom = "0.4"
+memchr = "2"
 net-trust = { path = "../net-trust" }
 rune-core.workspace = true
 rune-text.workspace = true

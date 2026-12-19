@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::Slot;
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, RetainedRegion, Transition, col};
 
 /// Per-window isolated [`RetainedRegion`] handles for the session composer, draft composer, and
@@ -537,7 +538,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     let queue_stamp = (!is_child && !missing)
         .then(|| {
             let mut qh = DefaultHasher::new();
-            (pal_key, locale_id, dock_w_bits, queue_key).hash(&mut qh);
+            (pal_key, locale_id, dock_w_bits, queue_key, crate::keymap::overrides::version()).hash(&mut qh);
             qh.finish()
         })
         .unwrap_or(0);
@@ -583,6 +584,12 @@ pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
         None,
     );
     composer_dock_with(s, p, stamp)
+}
+
+fn hex_u64(dh: u64, buf: &mut [u8; 16]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (i, byte) in buf.iter_mut().enumerate() { *byte = HEX[((dh >> (60 - i * 4)) & 0xf) as usize]; }
+    std::str::from_utf8(buf).unwrap_or_default()
 }
 
 pub(in crate::shell::view) fn composer_dock_with(
@@ -632,22 +639,18 @@ pub(in crate::shell::view) fn composer_dock_with(
         && let Route::Session { id, .. } = rune::Tracked::untracked(&s.route)
     {
         let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
-        let (mut child_buf, mut child_owned) = ([0u8; 160], String::new());
-        let child_key = match active_dock_region {
-            Some(dh) => { child_owned = format!("composer-child-{id}-{dh:016x}"); child_owned.as_str() }
-            None => super::super::session::stack_region_key(&mut child_buf, &mut child_owned, "composer-child-", id),
+        let build = |child_key: &str| -> El {
+            rune::region_with(child_key, (dock_hash, true, render_epoch), || {
+                let req_dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
+                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                let status = crate::subagents::reply::status_line(s, p, id);
+                col().transition(Transition::none()).w_full().center().children(req_dock).children(status)
+            })
         };
-        let child = rune::region_with(child_key, (dock_hash, true, render_epoch), || {
-            let req_dock = session_view::composer::request_dock(s, p).map(|el| el.mb(8.0));
-            if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-            let status = crate::subagents::reply::status_line(s, p, id);
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .children(req_dock)
-                .children(status)
-        });
+        let child = match active_dock_region {
+            None => with_prefixed_key("composer-child-", id, build),
+            Some(dh) => { let mut hex = [0u8; 16]; with_stack_key_parts(&["composer-child-", id.as_str(), "-", hex_u64(dh, &mut hex)], build) }
+        };
         return dock.child(child);
     }
     // A session whose folder is gone shows its card in the composer's place, and nothing
@@ -663,19 +666,19 @@ pub(in crate::shell::view) fn composer_dock_with(
         _ => None,
     };
     let above = (has_go_limit || free_limited).then(|| {
-        let (mut above_buf, mut above_owned) = ([0u8; 160], String::new());
-        let above_key = super::super::session::stack_region_key(&mut above_buf, &mut above_owned, "composer-above-", target);
-        rune::region_with(above_key, above_hash, || {
-            let go_tray = match rune::Tracked::untracked(&s.route) {
-                Route::Session { id, .. } if has_go_limit => crate::go_limit::tray(s, p, id),
-                _ => None,
-            };
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .children(go_tray)
-                .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
+        with_prefixed_key("composer-above-", target, |above_key| {
+            rune::region_with(above_key, above_hash, || {
+                let go_tray = match rune::Tracked::untracked(&s.route) {
+                    Route::Session { id, .. } if has_go_limit => crate::go_limit::tray(s, p, id),
+                    _ => None,
+                };
+                col()
+                    .transition(Transition::none())
+                    .w_full()
+                    .center()
+                    .children(go_tray)
+                    .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
+            })
         })
     });
     let plugin_before = (!missing)
@@ -694,37 +697,34 @@ pub(in crate::shell::view) fn composer_dock_with(
         .flatten();
     let body = if missing {
         if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
-        let (mut miss_buf, mut miss_owned) = ([0u8; 160], String::new());
-        let miss_key = super::super::session::stack_region_key(&mut miss_buf, &mut miss_owned, "composer-missing-", target);
-        rune::region_with(miss_key, (dock_hash, true), || {
-            col()
-                .transition(Transition::none())
-                .w_full()
-                .center()
-                .child(crate::location_missing::panel(s, p))
+        with_prefixed_key("composer-missing-", target, |miss_key| {
+            rune::region_with(miss_key, (dock_hash, true), || {
+                col().transition(Transition::none()).w_full().center().child(crate::location_missing::panel(s, p))
+            })
         })
     } else {
         // Plain composer stays on `"composer-body"`; active docks use a per-(session, server,
         // request) region key so Rune never reuses retained dock elements or handlers across tabs.
         let render_epoch = s.kernel.slots.try_untracked(&crate::question::QUESTION).map_or(0, |d| d.prepare_region(active_dock_region));
-        let body_key_owned;
-        let body_key = match active_dock_region {
-            Some(dh) => { body_key_owned = format!("composer-body-dock-{dh:016x}"); body_key_owned.as_str() }
-            None => "composer-body",
+        let build_body = |body_key: &str| {
+            if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
+                rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
+                    let inner = composer_retained(s, p, &slot.region);
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    col().transition(Transition::none()).w_full().center().child(inner)
+                })
+            } else {
+                let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
+                rune::memo(body_key, body_ver, || {
+                    let inner = composer(s, p);
+                    if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
+                    col().transition(Transition::none()).w_full().center().child(inner)
+                })
+            }
         };
-        if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
-            rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
-                let inner = composer_retained(s, p, &slot.region);
-                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                col().transition(Transition::none()).w_full().center().child(inner)
-            })
-        } else {
-            let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
-            rune::memo(body_key, body_ver, || {
-                let inner = composer(s, p);
-                if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                col().transition(Transition::none()).w_full().center().child(inner)
-            })
+        match active_dock_region {
+            None => build_body("composer-body"),
+            Some(dh) => { let mut hex = [0u8; 16]; with_prefixed_key("composer-body-dock-", hex_u64(dh, &mut hex), build_body) }
         }
     };
     dock.children(queue).children(above).children(plugin_before).child(body)

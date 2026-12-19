@@ -12,6 +12,7 @@ use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::INSTANT;
 use opencode_ui::tab::TabExt;
+use opencode_ui::virtual_key::with_sanitized_key;
 
 use crate::data::{file_tab_key, file_tab_path};
 use crate::{FilesHost, ops, view, viewer};
@@ -99,6 +100,7 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
         .child(col().key("narrow-files-body").w_full().grow(1.0).min_h(0.0).child(body))
 }
 
+
 /// `session-mobile-files-header`: All files (`Button` small ghost, `mx-2`), then the open files
 /// as line tabs, under the strip's 1 px `border-base` rule.
 fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selected: Option<&str>) -> El {
@@ -128,8 +130,7 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             let (pick, close, mid, sid) = (id.clone(), id.clone(), id.clone(), sid.to_owned());
             let (sid2, sid3) = (sid.clone(), sid.clone());
             strip.child(
-                row()
-                    .key(format!("narrow-files-tab-{}", id.replace(['/', '\\', ':'], "_")))
+                with_sanitized_key("narrow-files-tab-", id, |k| row().key(k))
                     .role("tab")
                     .label(name.clone())
                     .focus_selected(on)

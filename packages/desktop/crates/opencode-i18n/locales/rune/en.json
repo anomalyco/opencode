@@ -856,5 +856,14 @@
   "rune.settings.server.starting.description": "{{server}} is starting. Its settings will appear here once it is ready.",
   "rune.sidebar.unsentDraft": "Unsent draft",
   "rune.settings.shortcuts.recordKeys": "Record keys",
-  "rune.settings.shortcuts.stopRecording": "Stop recording"
+  "rune.settings.shortcuts.stopRecording": "Stop recording",
+  "rune.settings.shortcuts.addKeyFor": "Add a key to {{title}}",
+  "rune.settings.shortcuts.replace": "Replace",
+  "rune.settings.shortcuts.replaceFor": "Replace shortcut for {{title}}",
+  "rune.settings.shortcuts.resetFor": "Reset {{title}} shortcut",
+  "rune.settings.shortcuts.unbindFor": "Unbind {{title}} shortcut",
+  "rune.command.prompt.newline": "Insert newline",
+  "rune.command.prompt.submit": "Send prompt",
+  "rune.settings.followUp.unbound": "Choose whether to queue follow-ups or steer the current turn.",
+  "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key, Enter, or a function key for prompt shortcuts."
 }

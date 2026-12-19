@@ -60,13 +60,8 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
     if closing_uid(s, uid) {
         return;
     }
-    let was_coming = {
-        let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
-        let before = pending.coming.len();
-        pending.coming.retain(|u| u != uid);
-        pending.coming.len() < before
-    };
-    if was_coming {
+    if s.kernel.slots.untracked(&STRIP_MOTION).coming.iter().any(|u| u == uid) {
+        s.kernel.slots.get_mut(&STRIP_MOTION).coming.retain(|u| u != uid);
         s.close_tab(uid, tx);
         return;
     }

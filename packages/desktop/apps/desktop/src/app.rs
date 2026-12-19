@@ -534,7 +534,7 @@ impl App {
             m
         });
         let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
-        self.projects.sort_by_key(|p| std::cmp::Reverse(key(p)));
+        self.projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
     }
 
     /// Effective UI scale combining window zoom and OS text scale (`packages/app/src/settings/model.tsx`
@@ -573,10 +573,10 @@ impl App {
     /// (between `key_band::MID` and `knobs::key`) and calls [`Self::shortcut_without_dictation`] so
     /// one key press never evaluates `dictation::key` twice.
     pub fn shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        shortcuts::dispatch_shortcut(self, ev, tx, true)
+        shortcuts::dispatch_shortcut(self, ev, tx, true, true)
     }
     pub(crate) fn shortcut_without_dictation(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        shortcuts::dispatch_shortcut(self, ev, tx, false)
+        shortcuts::dispatch_shortcut(self, ev, tx, false, false)
     }
 
     pub fn live(&self) -> bool { matches!(*self.source, Source::Live { .. }) }

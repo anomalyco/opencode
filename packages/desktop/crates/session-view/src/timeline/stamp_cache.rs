@@ -27,7 +27,7 @@ use super::group_hash::plan::Dependencies;
 use super::group_hash::{BaseStamp, LookStamp, TurnStamp};
 use super::lru::{OwnedSessionKey, SessionLru, sync_opt_str};
 use super::row_build::RowShell;
-use super::{Projection, RowContent, RowSpec, TurnRowKind};
+use super::{Projection, RowSpec};
 use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::turns::Step;
@@ -451,6 +451,19 @@ pub(super) fn store<S: TimelineHost>(
     );
 }
 
+macro_rules! store_host {
+    ($s:expr, $t:expr, $r:expr, $proj:expr, $ctx:expr) => {
+        &inner::StoreHost {
+            source_id: $s.transcript_source_id(),
+            version: $s.transcript_version(&$t.session),
+            expanded: $s.expanded(),
+            sig: &|| spec_sig($s, $t, $r, $proj, $ctx),
+            action_stamp: &|ids: &[Box<str>]| action_stamp($s, ids),
+            changed_from: &|since: u64| $s.transcript_changed_from(&$t.session, since),
+        }
+    };
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn store_with_files<S: TimelineHost>(
     s: &S,
@@ -467,33 +480,9 @@ pub(super) fn store_with_files<S: TimelineHost>(
     script_file_ver: Option<u64>,
     action_ids: Box<[Box<str>]>,
 ) {
-    let disc_check = if matches!(&r.content, RowContent::Turn { detail, .. } if matches!(detail.kind, TurnRowKind::Calls { .. }))
-    {
-        RowDiscCheck::Calls(super::group_hash::ids_disclosure_stamp(
-            s.expanded(),
-            &t.session,
-            None,
-            &action_ids,
-            &[],
-        ))
-    } else {
-        RowDiscCheck::None
-    };
-    insert(
-        s,
-        t,
-        r,
-        proj,
-        ctx,
-        write,
-        ver_hash,
-        dep_end,
-        hold_math,
-        collect_math,
-        shell_ver,
-        script_file_ver,
-        action_ids,
-        disc_check,
+    inner::store_with_files(
+        store_host!(s, t, r, proj, ctx), t, r, ctx.ctx_hash, write, ver_hash, dep_end,
+        hold_math, collect_math, shell_ver, script_file_ver, action_ids,
     );
 }
 
@@ -509,73 +498,8 @@ pub(super) fn store_group<S: TimelineHost>(
     dep_end: usize,
     body: Option<(Rc<Dependencies>, u64)>,
 ) {
-    let math = body.as_ref().is_some_and(|(d, _)| d.math);
-    let check = body.map_or(RowDiscCheck::None, |(deps, stamp)| {
-        RowDiscCheck::Group(deps, stamp)
-    });
-    insert(
-        s,
-        t,
-        r,
-        proj,
-        ctx,
-        write,
-        ver_hash,
-        dep_end,
-        math,
-        false,
-        None,
-        None,
-        Box::new([]),
-        check,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert<S: TimelineHost>(
-    s: &S,
-    t: &Transcript,
-    r: &RowSpec,
-    proj: &Projection,
-    ctx: &TimelineRowCtx,
-    write: CacheWrite,
-    ver_hash: u64,
-    dep_end: usize,
-    hold_math: bool,
-    collect_math: bool,
-    shell_ver: Option<u64>,
-    script_file_ver: Option<u64>,
-    action_ids: Box<[Box<str>]>,
-    disc_check: RowDiscCheck,
-) {
-    let Some(version) = s.transcript_version(&t.session) else {
-        return;
-    };
-    let Some(sig) = spec_sig(s, t, r, proj, ctx) else {
-        return;
-    };
-    let action_st = action_stamp(s, &action_ids);
-    let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
-    inner::insert_cached(
-        t,
-        inner::InsertParams {
-            source_id: s.transcript_source_id(),
-            version,
-            ctx_hash: ctx.ctx_hash,
-            row_key: r.key.clone(),
-            write,
-            ver_hash,
-            dep_end,
-            sig,
-            action_stamp: action_st,
-            hold_math,
-            collect_math,
-            shell_ver,
-            script_file_ver,
-            action_ids,
-            disc_check,
-        },
-        &changed_from,
+    inner::store_group(
+        store_host!(s, t, r, proj, ctx), t, &r.key, ctx.ctx_hash, write, ver_hash, dep_end, body,
     );
 }
 

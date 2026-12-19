@@ -443,13 +443,6 @@ fn try_render_reasoning_split<S: TimelineHost>(
         },
         |k| k.source_id,
     );
-    let (mut prefix_key_buf, mut prefix_key_owned) = ([0u8; 160], String::new());
-    let prefix_key = crate::timeline::stream_prefix::stack_suffixed_key(
-        &mut prefix_key_buf,
-        &mut prefix_key_owned,
-        part_scope,
-        "-md-prefix",
-    );
     let prefix_ver = {
         let mut h = DefaultHasher::new();
         (
@@ -490,34 +483,36 @@ fn try_render_reasoning_split<S: TimelineHost>(
         h.finish()
     };
 
-    let prefix_el = rune::memo(prefix_key, prefix_ver, || {
-        markdown_styled_wrap_split::<S>(
-            p,
-            settled,
-            0.0,
-            false,
-            animate,
-            style.clone(),
-            &[],
-            crate::copied::empty(),
-            || None,
-            || None,
-            &[],
-            None,
-            None,
-            CodeWrap::scoped(part_scope),
-            Some(info.settled_hints),
-            None,
-            SplitMarkdownOpts {
-                table_key: Some(crate::table_fmt::TableCacheKey::new(
-                    table_doc_key,
-                    crate::table_fmt::StreamRole::Prefix,
-                )),
-                code_index_offset: 0,
-                heading_level_offset: heading_offset,
-            },
-        )
-        .key(prefix_key.to_owned())
+    let prefix_el = opencode_ui::virtual_key::with_prefixed_key(part_scope, "-md-prefix", |prefix_key| {
+        rune::memo(prefix_key, prefix_ver, || {
+            markdown_styled_wrap_split::<S>(
+                p,
+                settled,
+                0.0,
+                false,
+                animate,
+                style.clone(),
+                &[],
+                crate::copied::empty(),
+                || None,
+                || None,
+                &[],
+                None,
+                None,
+                CodeWrap::scoped(part_scope),
+                Some(info.settled_hints),
+                None,
+                SplitMarkdownOpts {
+                    table_key: Some(crate::table_fmt::TableCacheKey::new(
+                        table_doc_key,
+                        crate::table_fmt::StreamRole::Prefix,
+                    )),
+                    code_index_offset: 0,
+                    heading_level_offset: heading_offset,
+                },
+            )
+            .key(prefix_key.to_owned())
+        })
     });
 
     // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`

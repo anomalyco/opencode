@@ -38,6 +38,7 @@ pub mod view;
 pub mod workspace;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -45,6 +46,7 @@ pub use opencode_kit::model::{AttachmentInput, Model};
 use opencode_kit::model::ModelRef;
 use opencode_ui::popover::Highlight;
 use rune::{TextEdit, Tracked};
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 pub use choices::{Choice, CommitTarget, DRAFT, SelectedEvent, SelectedKind, Selection, Selections};
@@ -188,14 +190,14 @@ pub struct PickersState {
     pub selections: Selections,
     /// Last model this client asked the server to switch each session to, until a matching
     /// `session.model.selected` echoes it (`packages/app/src/composer/submit.ts` `switched`).
-    pub(crate) last_switched: HashMap<String, ModelRef>,
+    pub(crate) last_switched: FxHashMap<String, ModelRef>,
     /// The model each agent last had, by session ("draft" for a new one) then agent, so
     /// switching back to an agent brings its model back ([`choices`]).
-    pub(crate) choices: HashMap<String, HashMap<String, Choice>>,
+    pub(crate) choices: FxHashMap<String, HashMap<String, Choice>>,
 
     /// Efforts chosen with ← → on a model's row in the open list, which picking it applies
     /// (Desktop's staged variant). Opening the list clears them.
-    pub(crate) staged: HashMap<String, String>,
+    pub(crate) staged: FxHashMap<String, String>,
     /// The lit model's efforts beside its row: when they open on hover, and which option the
     /// pointer lights in them.
     pub hover: hover::Hover,
@@ -209,6 +211,8 @@ pub struct PickersState {
     /// Whether the pointer is currently over the composer box (used to reveal the default effort
     /// chip without lighting on prompt keyboard focus, `editor.css:87`).
     pub composer_hovered: bool,
+    /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
+    pub collapsed_providers: FxHashSet<String>,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
     pub(crate) items_cache: items_cache::ModelItemsCache,
 }
@@ -352,7 +356,7 @@ impl Pickers {
 
     pub(crate) fn toggle_favorite_key(&mut self, key: &str) {
         let std_key = self.standard_key(key);
-        let map: HashMap<String, String> = self.prefs.favorites.iter().map(|k| (k.clone(), self.standard_key(k))).collect();
+        let map: FxHashMap<String, String> = self.prefs.favorites.iter().map(|k| (k.clone(), self.standard_key(k))).collect();
         self.prefs.toggle_favorite_standard(&std_key, |k| map.get(k).cloned().unwrap_or_else(|| k.to_owned()));
     }
 
@@ -720,8 +724,8 @@ pub(crate) fn tight_string(s: &str) -> String {
     out
 }
 
-pub(crate) fn intern_group(
-    cache: &mut HashMap<String, opencode_kit::model::ModelGroupName>,
+pub(crate) fn intern_group<S: BuildHasher>(
+    cache: &mut HashMap<String, opencode_kit::model::ModelGroupName, S>,
     label: &str,
 ) -> opencode_kit::model::ModelGroupName {
     if let Some(shared) = cache.get(label) {
@@ -733,7 +737,8 @@ pub(crate) fn intern_group(
 }
 
 fn intern_model_groups(models: &mut [Model], names: &HashMap<String, String>) {
-    let mut cache: HashMap<String, opencode_kit::model::ModelGroupName> = HashMap::with_capacity(names.len().max(8));
+    let mut cache: FxHashMap<String, opencode_kit::model::ModelGroupName> =
+        FxHashMap::with_capacity_and_hasher(names.len().max(8), Default::default());
     for m in models {
         let label = names.get(m.provider()).map_or(m.provider(), String::as_str);
         m.group = intern_group(&mut cache, label);

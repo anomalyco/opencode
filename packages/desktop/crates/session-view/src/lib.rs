@@ -460,6 +460,10 @@ pub trait TimelineHost: Sized + 'static {
     fn subagent_waiting(&self, _child: &str) -> bool {
         false
     }
+    /// Whether `session` has a running subagent row whose live elapsed timer may need refreshing.
+    fn has_running_subagent(&self, _session: &str) -> bool {
+        false
+    }
     /// Whether background shell `shell` is currently running on the server.
     fn shell_running(&self, _shell: &str) -> bool {
         false

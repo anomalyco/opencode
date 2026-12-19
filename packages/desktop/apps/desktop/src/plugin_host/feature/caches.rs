@@ -356,7 +356,9 @@ impl PluginHostFeature {
     }
 }
 
-fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut std::collections::HashMap<K, V>) {
+fn shrink_map_slack<K: Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(
+    map: &mut std::collections::HashMap<K, V, S>,
+) {
     if map.is_empty() {
         if map.capacity() > 0 {
             map.shrink_to_fit();
@@ -366,7 +368,9 @@ fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut std::collections::Hash
     }
 }
 
-fn shrink_set_slack<T: Eq + std::hash::Hash>(set: &mut std::collections::HashSet<T>) {
+fn shrink_set_slack<T: Eq + std::hash::Hash, S: std::hash::BuildHasher>(
+    set: &mut std::collections::HashSet<T, S>,
+) {
     if set.is_empty() {
         if set.capacity() > 0 {
             set.shrink_to_fit();

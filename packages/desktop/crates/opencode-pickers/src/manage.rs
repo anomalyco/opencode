@@ -12,6 +12,7 @@ use opencode_ui::model_paint::{Event as PaintEvent, PaintTracker};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU, Opt};
 use opencode_ui::style::UI_MED;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Cursor, DragHandler, El, EscapeBand, Key, TextEdit, Tx, col, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashSet;
@@ -393,8 +394,8 @@ fn rows<'a, S: PickerHost>(
 fn memo_manage_row<S: PickerHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let hash = ui::row_hash(TypeId::of::<S>(), p, m.key.as_ref(), m.name.as_ref(), shown);
     // `rune::memo` assigns its ID as the root element's key, preserving `manage-*`.
-    rune::memo(format!("manage-{}", m.key), hash, || {
-        build_manage_row::<S>(p, m, shown)
+    with_prefixed_key("manage-", m.key.as_ref(), |key| {
+        rune::memo(key, hash, || build_manage_row::<S>(p, m, shown))
     })
 }
 

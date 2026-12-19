@@ -8,7 +8,7 @@ mod io;
 mod machines;
 mod retire;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, channel, sync_channel};
@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::Waker;
+use rustc_hash::FxHashMap;
 use tungstenite::Message;
 
 use self::dial::{ConnectOutcome, RawWebSocket, close_raw_gracefully, dial, send_normal_close};
@@ -97,7 +98,7 @@ fn reactor_mutex() -> &'static Mutex<ReactorState> {
 /// Unwind-safe guard for the shared reactor thread: if `poller.wait` fails or a callback panics,
 /// resets `REACTOR` to `Stopped` and closes or reschedules every active and queued connection.
 struct ReactorGuard {
-    conns: HashMap<usize, ActiveConn>,
+    conns: FxHashMap<usize, ActiveConn>,
     active: bool,
 }
 
@@ -341,7 +342,7 @@ fn attach_to_reactor(ws: Box<RawWebSocket>, ctx: ConnContext) {
 }
 
 fn run_reactor(poller: Arc<polling::Poller>) {
-    let mut guard = ReactorGuard { conns: HashMap::new(), active: true };
+    let mut guard = ReactorGuard { conns: FxHashMap::default(), active: true };
     let mut next_key: usize = 1;
     let mut events = std::num::NonZeroUsize::new(64).map_or_else(polling::Events::new, polling::Events::with_capacity);
     let mut idle = McpIdle::Clean { last: None };

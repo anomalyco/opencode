@@ -1,6 +1,7 @@
 //! The script's Code Mode calls (`metadata.toolCalls`): the one the header names (the only call,
 //! or the one that failed), and the folded `Calls` list, each call opening on its input.
 
+use opencode_ui::virtual_key::format_index_key;
 use rune::{El, Tx, col, el, icon, row, text};
 use serde_json::Value;
 
@@ -92,20 +93,29 @@ pub(super) fn natural_h(calls: &[NamedCall], is_open: &dyn Fn(usize) -> bool) ->
 
 pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &str, calls: &[NamedCall], max_h: f32) -> El {
     let mut rows = col().key("rows").w_full().py(PAD_Y);
+    let mut key_buf = [0u8; 32];
     for (n, c) in calls.iter().enumerate() {
-        let key = format!("{key_prefix}{n}");
-        let open = !c.input.is_empty() && s.expanded().contains(&key);
-        let mut line = call_face(p, n, c, open);
-        if !c.input.is_empty() {
-            line = line.on_press(move |s: &mut S, tx: &mut Tx| {
+        let (open, line) = if c.input.is_empty() {
+            (false, call_face(p, n, c, false))
+        } else {
+            let key = format!("{key_prefix}{n}");
+            let open = s.expanded().contains(&key);
+            let line = call_face(p, n, c, open).on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant();
                 let expanded = s.expanded_mut();
                 if !expanded.remove(&key) {
                     expanded.insert(key.clone());
                 }
             });
-        }
-        rows = rows.child(col().key(format!("call-item-{n}")).w_full().child(line).children(open.then(|| input_face(p, c))));
+            (open, line)
+        };
+        rows = rows.child(
+            col()
+                .key(format_index_key(b"call-item-", n, &mut key_buf))
+                .w_full()
+                .child(line)
+                .children(open.then(|| input_face(p, c))),
+        );
     }
     let scrolled = scroller("execute-scroll-calls").bar(Bar::Styled(native_bar(p))).build::<S>(p, viewport_face(max_h), rows);
     col().key("calls").w_full().fill(sp.bg).child(scrolled)
@@ -116,7 +126,14 @@ pub(super) fn list<S: TimelineHost>(s: &S, p: &Pal, sp: &SheetPal, key_prefix: &
 #[inline(never)]
 fn call_face(p: &Pal, n: usize, c: &NamedCall, open: bool) -> El {
     let opens = !c.input.is_empty();
-    let mut line = row().key(format!("call-{n}")).w_full().min_h(ROW_H).px(PAD_X).gap(6.0).center_y();
+    let mut key_buf = [0u8; 32];
+    let mut line = row()
+        .key(format_index_key(b"call-", n, &mut key_buf))
+        .w_full()
+        .min_h(ROW_H)
+        .px(PAD_X)
+        .gap(6.0)
+        .center_y();
     line = line.child(text(c.tool.to_string()).key("name").font(UI.lh(20.0)).color(if c.failed { p.danger } else { p.text }));
     if c.failed {
         line = line.child(el().key("warn").w(14.0).center().child(icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger).offset(0.0, 1.0)));

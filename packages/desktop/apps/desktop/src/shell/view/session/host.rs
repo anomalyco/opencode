@@ -578,6 +578,10 @@ impl session_view::TimelineHost for App {
     fn subagent_waiting(&self, child: &str) -> bool {
         state::subagent_waiting(self, child)
     }
+    fn has_running_subagent(&self, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        agent_rows::has_shown_running_subagent_row(self, session)
+    }
     fn shell_job_running(&self, shell: &str) -> bool {
         self.running_jobs_untracked().any(|j| {
             matches!(&j.kind, opencode_kit::model::JobKind::Shell { shell_id, .. } if shell_id == shell)

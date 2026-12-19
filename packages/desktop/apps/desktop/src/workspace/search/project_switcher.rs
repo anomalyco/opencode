@@ -2,15 +2,18 @@
 
 pub use opencode_feature_switcher::project::*;
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use rune::machine::Attempt;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, Tracked, Tx};
 use session_view::palette::Pal;
 
 use crate::pickers::PickerHost as _;
-use crate::{App, Route};
+use crate::{App, Route, Source};
 
 pub(crate) static PROJECT_SWITCHER: opencode_kernel::Slot<ProjectSwitcher> = opencode_kernel::Slot::new();
 
@@ -156,6 +159,65 @@ impl ProjectSwitcherHost for App {
         crate::servers::runtime::active(self).clone()
     }
 
+    fn listed_servers_stamp(&self, drilled_project: Option<&str>) -> Option<u64> {
+        let mut h = DefaultHasher::new();
+        let Source::Live { server, .. } = Tracked::untracked(&self.source) else {
+            false.hash(&mut h);
+            return Some(h.finish());
+        };
+        true.hash(&mut h);
+        server.base.as_str().hash(&mut h);
+        drilled_project.hash(&mut h);
+        [
+            crate::servers::version(),
+            crate::servers::local_server_version(),
+            crate::servers::runtime::version(),
+            crate::servers::runtime::sidecar_stamp(),
+            crate::plugin_host::server_sources::version(),
+            crate::projects::home::store_version(),
+            crate::servers::health::version(),
+            Tracked::id(self.checkout.tracked()),
+            self.checkout.version(),
+            self.checkout.home_data_stamp(),
+            Tracked::id(&self.projects),
+            Tracked::version(&self.projects),
+            Tracked::id(&self.project_state.used),
+            Tracked::version(&self.project_state.used),
+        ]
+        .hash(&mut h);
+        opencode_i18n::I18N.locale_untracked().hash(&mut h);
+        let drilled = drilled_project.is_some();
+        if drilled {
+            (
+                self.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+                self.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+                opencode_kit::project::project_sandboxes_version(),
+                Tracked::untracked(&self.sidebar_inbox.branches).version(),
+            )
+                .hash(&mut h);
+        }
+        let active = self.checkout.active_untracked();
+        let mut parked_extra = 0u64;
+        for key in self.checkout.keys_untracked_ref().skip(1) {
+            let unavailable = self.checkout.with_parked_nav(key, |link, _, branches, _, nw_cell| {
+                if link.parked_vault_cells().is_none() && !crate::servers::runtime::same_peer_key(active, key) {
+                    return true;
+                }
+                if drilled {
+                    let mut ph = DefaultHasher::new();
+                    (key, nw_cell, branches.version()).hash(&mut ph);
+                    parked_extra ^= ph.finish();
+                }
+                false
+            });
+            if unavailable != Some(false) {
+                return None;
+            }
+        }
+        parked_extra.hash(&mut h);
+        Some(h.finish())
+    }
+
     fn read_listed_servers(&mut self, drilled_project: Option<&str>) -> Vec<ListedServer> {
         let all = crate::servers::registry::visible(self);
         if all.len() <= 1 || !self.live() {
@@ -245,14 +307,16 @@ impl ProjectSwitcherHost for App {
         });
     }
 
-    fn before_project_switcher_open(&mut self) -> bool {
+    fn before_project_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
         // Carry the palette's focus origin across both Open and Dispatching: cancelling
-        // `NewSessionLocationDialog` returns focus to the composer (`palette.ts:210-219`,
-        // `dialog-machine.ts:20-27,167-181,229-253`, `new-session/location/dialog.tsx:52-64`,
-        // `new-session/screen.tsx:24,41-42`).
-        let restore = self.composer.focused
-            || self.kernel.slots.get(&crate::switcher::SWITCHER).restore_composer()
-            || self.composer_ext.pickers.open().is_some();
+        // `NewSessionLocationDialog` returns focus to the composer or original trigger
+        // (`palette.ts:210-219`, `dialog-machine.ts:20-27,167-181,229-253`,
+        // `new-session/location/dialog.tsx:52-64`, `new-session/screen.tsx:24,41-42`).
+        let restore = crate::switcher::merge_restore_origin(
+            self.kernel.slots.get(&crate::switcher::SWITCHER).restore_origin(),
+            self.composer.focused || self.composer_ext.pickers.open().is_some(),
+            return_focus,
+        );
         self.close_picker(false);
         self.close_switcher(false);
         self.project_state.home_menu_open = false;

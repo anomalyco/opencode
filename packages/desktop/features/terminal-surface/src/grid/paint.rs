@@ -3,6 +3,7 @@
 
 use rune::{El, LineCap, Shape, Span, TextStyle, canvas, el, rich};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 use terminal::{CursorShape, TerminalSnapshot};
 
 use super::PAD_X;
@@ -27,7 +28,7 @@ pub(super) fn render_marks<'a>(
             Some(code) => (p.danger, opencode_i18n::t!("rune.terminal.mark.failed", code = code.to_string(), duration = took)),
             None => (p.muted, opencode_i18n::t!("rune.terminal.mark.finished", duration = took)),
         };
-        el().key(format!("terminal-mark-{row}"))
+        with_u64_key("terminal-mark-", u64::from(row), |k| el().key(k))
             .absolute((PAD_X - dot) / 2.0, f32::from(row) * cell_h + (cell_h - dot) / 2.0)
             .size(dot, dot)
             .radius(dot / 2.0)
@@ -174,7 +175,7 @@ pub(super) fn render_hovered_links<'a>(
             .and_then(|row| row.cells.get(usize::from(a)))
             .map_or(p.text, cell_fg_color);
         let y = f32::from(r + 1) * cell_h - 2.0;
-        el().key(format!("terminal-link-{r}"))
+        with_u64_key("terminal-link-", u64::from(r), |k| el().key(k))
             .absolute(f32::from(a) * cell_w, y)
             .size(f32::from(b - a) * cell_w, 1.0)
             .fill(color)

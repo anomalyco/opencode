@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use opencode_kit::model::{Model, ModelPromotion, ModelRef, ModelSpeed};
+use rustc_hash::FxHashMap;
 
 pub use views::{
     SharedAgentModels, SharedAgents, SharedModelInputCosts, SharedModelLimits, SharedModelPaid,
@@ -73,13 +74,13 @@ pub(super) struct ParsedModels {
     /// `content_id` of `Providers` whose names are currently baked into `models[*].group`.
     pub(super) providers_cid: u64,
     /// Speed metadata (`experimental.speed`) by `provider:id`.
-    speeds: HashMap<Box<str>, ModelSpeed>,
+    speeds: FxHashMap<Box<str>, ModelSpeed>,
     /// Indices into `models` of speed-variant models grouped by their base `provider:base_id`.
-    speeds_by_base: HashMap<Box<str>, Box<[u32]>>,
+    speeds_by_base: FxHashMap<Box<str>, Box<[u32]>>,
     /// Promotion metadata (`experimental.promotion`) by `provider:id`.
-    promotions: HashMap<Box<str>, ModelPromotion>,
+    promotions: FxHashMap<Box<str>, ModelPromotion>,
     /// Model family strings (`family`) by `provider:id`, used for maker icons.
-    families: HashMap<Box<str>, Arc<str>>,
+    families: FxHashMap<Box<str>, Arc<str>>,
 }
 
 fn cmp_key_parts(key: &str, provider: &str, id: &str) -> Ordering {
@@ -114,10 +115,10 @@ impl ParsedModels {
             input_costs_len: 0,
             paid_len: 0,
             providers_cid,
-            speeds: HashMap::new(),
-            speeds_by_base: HashMap::new(),
-            promotions: HashMap::new(),
-            families: HashMap::new(),
+            speeds: FxHashMap::default(),
+            speeds_by_base: FxHashMap::default(),
+            promotions: FxHashMap::default(),
+            families: FxHashMap::default(),
         };
         out.rebuild_index(None);
         out
@@ -126,9 +127,9 @@ impl ParsedModels {
     pub(super) fn from_streamed(
         models: Vec<Model>,
         meta_updates: Vec<StreamedModelMeta>,
-        mut speeds: HashMap<Box<str>, ModelSpeed>,
-        mut promotions: HashMap<Box<str>, ModelPromotion>,
-        mut families: HashMap<Box<str>, Arc<str>>,
+        mut speeds: FxHashMap<Box<str>, ModelSpeed>,
+        mut promotions: FxHashMap<Box<str>, ModelPromotion>,
+        mut families: FxHashMap<Box<str>, Arc<str>>,
         providers_cid: u64,
     ) -> Self {
         let mut out = Self::from_models(models, providers_cid);
@@ -144,7 +145,7 @@ impl ParsedModels {
     }
 
     fn apply_streamed_meta(&mut self, updates: Vec<StreamedModelMeta>) {
-        let mut extra_updates: HashMap<Box<str>, ModelMeta> = HashMap::new();
+        let mut extra_updates: FxHashMap<Box<str>, ModelMeta> = FxHashMap::default();
         for StreamedModelMeta { target, limit, input_cost, is_paid } in updates {
             let apply = |entry: &mut ModelMeta| {
                 if let Some(n) = limit {
@@ -210,7 +211,7 @@ impl ParsedModels {
     }
 
     pub(super) fn mutate_models(&mut self, f: impl FnOnce(&mut Vec<Model>)) {
-        let mut prev_meta: HashMap<Box<str>, ModelMeta> = HashMap::new();
+        let mut prev_meta: FxHashMap<Box<str>, ModelMeta> = FxHashMap::default();
         for (m, &meta) in self.models.iter().zip(self.meta.iter()) {
             if meta.flags != 0 {
                 prev_meta.entry(m.key.clone()).or_insert(meta);
@@ -223,7 +224,7 @@ impl ParsedModels {
         self.rebuild_index(Some(&prev_meta));
     }
 
-    pub(super) fn rebuild_index(&mut self, prev_meta: Option<&HashMap<Box<str>, ModelMeta>>) {
+    pub(super) fn rebuild_index(&mut self, prev_meta: Option<&FxHashMap<Box<str>, ModelMeta>>) {
         let mut by_key: Vec<u32> = (0..self.models.len()).filter_map(|i| u32::try_from(i).ok()).collect();
         by_key.sort_unstable_by(|&a, &b| {
             self.models[a as usize]

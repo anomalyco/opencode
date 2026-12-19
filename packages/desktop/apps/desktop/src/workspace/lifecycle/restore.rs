@@ -4,7 +4,7 @@ pub use opencode_feature_restore::*;
 
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -616,9 +616,9 @@ impl App {
         if side.count_where(is_rest) <= max { return side.select_keys_where(is_rest, max, |key, _| key); }
         let closed = rune::Tracked::untracked(&self.gestures.closed);
         let closed_sessions: Vec<&str> = closed.entries().filter(|e| !e.tab.is_draft()).map(|e| e.tab.id.as_str()).collect();
-        let mut closed_rank: HashMap<&str, usize> = HashMap::new();
+        let mut closed_rank: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
         for (rank, &id) in closed_sessions.iter().rev().enumerate() { closed_rank.entry(id).or_insert(rank); }
-        let mut closed_draft_at: HashMap<String, i64> = HashMap::new();
+        let mut closed_draft_at: rustc_hash::FxHashMap<String, i64> = rustc_hash::FxHashMap::default();
         if closed.entries().any(|e| e.tab.is_draft()) {
             for item in closed.drafts_json().as_array().into_iter().flatten() {
                 if let (Some(id), Some(at)) = (item["draftID"].as_str(), item["closedAt"].as_i64()) {
@@ -626,7 +626,7 @@ impl App {
                 }
             }
         }
-        let pinned: HashSet<&str> = crate::tabs::pins::state(self).doc.refs().map(|r| r.session_id.as_str()).collect();
+        let pinned: rustc_hash::FxHashSet<&str> = crate::tabs::pins::state(self).doc.refs().map(|r| r.session_id.as_str()).collect();
         let routed_child = self.routed_child().map(|(_, sid)| sid);
         let r = self.kernel.slots.untracked(&RESTORE);
         let transcripts = rune::Tracked::untracked(&self.transcripts);
@@ -691,7 +691,7 @@ impl App {
         changed
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
+    pub(crate) fn draft_documents(&self) -> std::collections::HashMap<String, String> { draft_documents(self) }
     pub(crate) fn flush_pending_draft(&mut self) { if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); } }
     pub(crate) fn arm_composer_draft_persist(&mut self, tx: &mut Tx) {
         if !crate::attended() || rune::Tracked::untracked(&self.window).is_settings() || !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) { return; }
