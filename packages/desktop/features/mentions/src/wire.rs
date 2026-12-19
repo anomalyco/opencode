@@ -61,15 +61,11 @@ pub struct Wire {
 
 pub(super) type PillIter<'a> = dyn Iterator<Item = (Range<usize>, &'a str)> + 'a;
 
-pub(super) fn trimmed_span(text: &str) -> (usize, usize) {
-    let lead = text.len() - text.trim_start().len();
-    (lead, lead + text.trim().len())
-}
-
 /// `text`'s trimmed span as byte offsets, and the pills inside it (empty ones and ones spanning
 /// an edge dropped).
 pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usize, usize, impl Iterator<Item = &'a (Range<usize>, S)>) {
-    let (lead, end) = trimmed_span(text);
+    let lead = text.len() - text.trim_start().len();
+    let end = lead + text.trim().len();
     (lead, end, pills.iter().filter(move |(r, _)| r.start >= lead && r.end <= end && r.start < r.end))
 }
 
@@ -78,7 +74,8 @@ pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usi
 /// resolve against `directory`.
 #[inline]
 pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &str, skill_name: impl Fn(&str) -> String) -> Wire {
-    wire_resolved_inner(text, &mut pills.iter().map(|(r, s)| (r.clone(), s.as_ref())), directory, &skill_name, &|_: &str| None)
+    let (lead, end, inside) = inside_trimmed(text, pills);
+    wire_resolved_inner(text, lead..end, &mut inside.map(|(r, s)| (r.clone(), s.as_ref())), directory, &skill_name, &|_: &str| None)
 }
 
 /// Like [`wire`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
@@ -90,9 +87,11 @@ pub fn wire_with<S: AsRef<str>>(
     skill_name: impl Fn(&str) -> String,
     is_image: impl Fn(&str) -> bool,
 ) -> Wire {
+    let (lead, end, inside) = inside_trimmed(text, pills);
     wire_resolved_inner(
         text,
-        &mut pills.iter().map(|(r, s)| (r.clone(), s.as_ref())),
+        lead..end,
+        &mut inside.map(|(r, s)| (r.clone(), s.as_ref())),
         directory,
         &skill_name,
         &|id: &str| is_image(id).then_some(MentionKind::Image),
@@ -102,22 +101,18 @@ pub fn wire_with<S: AsRef<str>>(
 #[inline(never)]
 fn wire_resolved_inner(
     text: &str,
+    span: Range<usize>,
     pills: &mut PillIter<'_>,
     directory: &str,
     skill_name: &dyn Fn(&str) -> String,
     resolve_attachment: &dyn Fn(&str) -> Option<MentionKind>,
 ) -> Wire {
-    let (lead, end) = trimmed_span(text);
-    let mut flat: Vec<(usize, Range<usize>, &str)> = pills
-        .filter(|(r, _)| r.start >= lead && r.end <= end && r.start < r.end)
-        .enumerate()
-        .map(|(i, (r, id))| (i, r, id))
-        .collect();
+    let mut flat: Vec<(usize, Range<usize>, &str)> = pills.enumerate().map(|(i, (r, id))| (i, r, id)).collect();
     let trimmed = text.trim();
     flat.sort_unstable_by_key(|(idx, r, _)| (r.start, *idx));
     let mut out = Wire { display: trimmed.to_owned(), ..Default::default() };
     let utf16 = |s: &str| s.encode_utf16().count();
-    let mut at = lead;
+    let mut at = span.start;
     for (_, range, id) in flat {
         if range.start < at {
             continue;
@@ -178,7 +173,7 @@ fn wire_resolved_inner(
         }
         at = range.end;
     }
-    out.text.push_str(&text[at..end]);
+    out.text.push_str(&text[at..span.end]);
     out
 }
 
@@ -198,9 +193,11 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     } else {
         Vec::new()
     };
+    let (lead, end, inside) = inside_trimmed(&composer.text, &pills);
     wire_resolved_inner(
         &composer.text,
-        &mut pills.into_iter(),
+        lead..end,
+        &mut inside.map(|(r, s)| (r.clone(), *s)),
         &directory,
         &|id: &str| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
         &|att_id: &str| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),

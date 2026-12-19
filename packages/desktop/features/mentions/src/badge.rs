@@ -19,7 +19,8 @@ pub use opencode_kit::mention::{
 /// steer shows until the server's copy replaces it).
 #[inline]
 pub fn echo<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)]) -> Vec<UserMention> {
-    echo_resolved(text, &mut pills.iter().map(|(r, s)| (r.clone(), s.as_ref())), &|_: &str| None)
+    let (lead, _, inside) = super::wire::inside_trimmed(text, pills);
+    echo_resolved(text, lead, &mut inside.map(|(r, s)| (r.clone(), s.as_ref())), &|_: &str| None)
 }
 
 pub(crate) fn attached_kind(mime: &str) -> Option<MentionKind> {
@@ -39,9 +40,11 @@ pub fn echo_with<S: AsRef<str>>(
     pills: &[(Range<usize>, S)],
     is_image: impl Fn(&str) -> bool,
 ) -> Vec<UserMention> {
+    let (lead, _, inside) = super::wire::inside_trimmed(text, pills);
     echo_resolved(
         text,
-        &mut pills.iter().map(|(r, s)| (r.clone(), s.as_ref())),
+        lead,
+        &mut inside.map(|(r, s)| (r.clone(), s.as_ref())),
         &|id: &str| is_image(id).then_some(MentionKind::Image),
     )
 }
@@ -49,12 +52,11 @@ pub fn echo_with<S: AsRef<str>>(
 #[inline(never)]
 fn echo_resolved(
     text: &str,
+    lead: usize,
     pills: &mut super::wire::PillIter<'_>,
     resolve: &dyn Fn(&str) -> Option<MentionKind>,
 ) -> Vec<UserMention> {
-    let (lead, end) = super::wire::trimmed_span(text);
     pills
-        .filter(|(r, _)| r.start >= lead && r.end <= end && r.start < r.end)
         .filter_map(|(r, id)| {
             let mut kind = kind_for(id, &text[r.clone()])?;
             if let Some(att_id) = id.strip_prefix("attachment:")
@@ -83,7 +85,8 @@ pub fn echo_mentions(host: &dyn MentionsHost, id: &str) {
     } else {
         Vec::new()
     };
-    let marks = echo_resolved(&composer.text, &mut pills.into_iter(), &|att_id: &str| {
+    let (lead, _, inside) = super::wire::inside_trimmed(&composer.text, &pills);
+    let marks = echo_resolved(&composer.text, lead, &mut inside.map(|(r, s)| (r.clone(), *s)), &|att_id: &str| {
         attached.iter().find(|a| a.id == att_id).and_then(|a| attached_kind(&a.mime))
     });
     mention::set_user_mentions(id, marks);

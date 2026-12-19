@@ -501,7 +501,7 @@ impl Mentions {
 
 #[inline(never)]
 fn find_peer<'a>(by_server: &'a HashMap<ServerKey, ServerMentions>, server: &ServerKey, same_peer: &SamePeer<'_>, matches: &dyn Fn(&ServerMentions) -> bool) -> Option<&'a ServerMentions> {
-    by_server.get(server).filter(|s| matches(s)).or_else(|| by_server.iter().find_map(|(k, e)| (*k != server && same_peer(k, server) && matches(e)).then_some(e)))
+    by_server.get(server).filter(|s| matches(s)).or_else(|| by_server.iter().find_map(|(k, e)| (k != server && same_peer(k, server) && matches(e)).then_some(e)))
 }
 
 /// Bounds `found` toward `max` entries, preserving 100% of `protect` entries (the active
