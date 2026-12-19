@@ -31,6 +31,7 @@ export type Outcome = Data.TaggedEnum<{
   TrimMedia: {}
   RequireSignature: {}
   OutputLimit: { readonly needsContinuation: boolean }
+  EmptyResponse: {}
 }>
 export const Outcome = Data.taggedEnum<Outcome>()
 
@@ -430,6 +431,7 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
+        if (record.finish?.finish === "stop" && !record.hasVisibleOutput) return Outcome.EmptyResponse()
         return Outcome.Completed({
           needsContinuation,
           cache: { started, ttl: SessionUsage.cacheTTL(record.finish?.usage, metadataKey) },
