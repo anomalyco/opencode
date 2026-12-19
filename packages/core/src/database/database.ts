@@ -1,6 +1,7 @@
 export * as Database from "./database.js"
 
 import { EffectDrizzleSqlite } from "./drizzle.js"
+import { fileJournal, wal } from "./journal.js"
 import { sqliteLayer } from "#sqlite"
 import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 import type { SqlClient } from "effect/sql"
@@ -32,16 +33,16 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
 // embedders and tests, which must not pick up the user's credentials.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false) =>
+const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false, journal = wal) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
       const db = yield* makeDatabase
       // Durable Object SQLite rejects tuning pragmas and `PRAGMA foreign_keys` (which it enforces by default).
       if (!EffectDrizzleSqlite.managesTransactionsNatively(db.$client)) {
-        yield* db.run("PRAGMA journal_mode = WAL")
-        yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA busy_timeout = 5000")
+        yield* db.run(journal.mode)
+        yield* db.run(journal.sync)
         yield* db.run("PRAGMA cache_size = -64000")
         yield* db.run("PRAGMA foreign_keys = ON")
       }
@@ -67,16 +68,18 @@ function lockFor(filename: string) {
 export function layer(options: Options = { path: ":memory:" }) {
   return Layer.unwrap(
     Effect.gen(function* () {
-      const provide = (filename: string) =>
+      const provide = (filename: string, journal = wal) =>
         (filename === ":memory:"
           ? databaseLayer(Semaphore.make(1))
-          : databaseLayer(Effect.succeed(lockFor(filename)), true)
-        ).pipe(Layer.provide(sqliteLayer({ filename })))
+          : databaseLayer(Effect.succeed(lockFor(filename)), true, journal)
+        ).pipe(Layer.provide(sqliteLayer({ filename, disableWAL: journal.disableWAL })))
       const filename = options.path ?? ":memory:"
       if (filename === ":memory:") return provide(filename)
       const file = isAbsolute(filename) ? filename : join((yield* Global.Service).data, filename)
       yield* Effect.promise(() => restrictToOwner(file))
-      return provide(file)
+      // The driver enables WAL on open unless told otherwise, before our tuning pragmas run.
+      const journal = yield* fileJournal(file)
+      return provide(file, journal)
     }),
   )
 }
@@ -90,7 +93,7 @@ async function restrictToOwner(filename: string) {
   if (!existsSync(filename)) closeSync(openSync(filename, "a", 0o600))
   await chmod(filename, 0o600)
   await Promise.all(
-    [`${filename}-wal`, `${filename}-shm`].map((file) =>
+    [`${filename}-wal`, `${filename}-shm`, `${filename}-journal`].map((file) =>
       chmod(file, 0o600).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error
       }),
