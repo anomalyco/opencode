@@ -61,6 +61,18 @@ pub const OVERLAY_ID: &str = "dialog.switcher";
 /// Overlay stack identifier for the project/worktree/branch switcher (`opencode_kernel::OverlayStack`).
 pub const PROJECT_OVERLAY_ID: &str = "dialog.project_switcher";
 
+pub(crate) fn is_switcher_input(key: &str) -> bool {
+    matches!(key, "switcher-input" | "project-switcher-input")
+}
+
+/// Combines a closing peer switcher's `(restore_composer, restore_focus)` origin with the host's
+/// composer state and candidate `return_focus`, dropping either switcher's own input key so a
+/// soon-to-be-unmounted search field is never saved as the restore target.
+pub fn merge_restore_origin(prev: Option<(bool, Option<String>)>, composer_focused: bool, return_focus: Option<String>) -> (bool, Option<String>) {
+    let (prev_composer, focus) = prev.unwrap_or((false, return_focus));
+    (composer_focused || prev_composer, focus.filter(|k| !is_switcher_input(k)))
+}
+
 /// `SESSION_RESTORE_TIMEOUT_MS`: how long the dialog waits for a restore before it gives
 /// control back (the request itself keeps running).
 pub const RESTORE_TIMEOUT: f64 = 15.0;
@@ -218,9 +230,10 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // Lifecycle, overlays, focus & actions
     /// Prepares the shell before opening the switcher (wakes dormant command plugins, closes
-    /// conflicting pickers/menus/project switcher, blurs inputs) and returns whether composer
-    /// focus should be restored when dismissed.
-    fn before_switcher_open(&mut self) -> bool { false }
+    /// conflicting pickers/menus/project switcher, blurs inputs) and returns `(restore_composer,
+    /// restore_focus)` to keep when dismissed, carrying a closing project switcher's saved origin
+    /// instead of `return_focus` (which may point at `project-switcher-input`).
+    fn before_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) { (false, return_focus) }
     /// Restores (or clears) composer focus after closing the switcher.
     fn after_switcher_close(&mut self, _restore_composer: bool) {}
     fn prefetch_session(&self, _id: &str) {}
@@ -406,6 +419,14 @@ impl Switcher {
         match &self.phase {
             SwitcherPhase::Open { restore_composer, .. } | SwitcherPhase::Dispatching { restore_composer, .. } => *restore_composer,
             SwitcherPhase::Closed => false,
+        }
+    }
+
+    pub fn restore_origin(&self) -> Option<(bool, Option<String>)> {
+        match &self.phase {
+            SwitcherPhase::Open { restore_composer, restore_focus, .. }
+            | SwitcherPhase::Dispatching { restore_composer, restore_focus } => Some((*restore_composer, restore_focus.clone())),
+            SwitcherPhase::Closed => None,
         }
     }
 

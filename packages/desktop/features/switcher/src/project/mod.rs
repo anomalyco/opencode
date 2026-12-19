@@ -91,9 +91,11 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Lifecycle, overlays, visuals & shortcuts
     /// Prepares the shell before opening the project switcher (closes pickers, switcher, settings,
-    /// home menu, blurs composer/search) and returns whether composer focus should be restored.
-    fn before_project_switcher_open(&mut self) -> bool {
-        false
+    /// home menu, blurs composer/search) and returns `(restore_composer, restore_focus)` to keep
+    /// when dismissed, carrying an open or dispatching switcher's saved origin instead of
+    /// `return_focus` (which may point at `switcher-input`).
+    fn before_project_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
+        (false, return_focus)
     }
     /// Restores composer focus after closing the project switcher when `restore_composer` is true.
     fn after_project_switcher_close(&mut self, _restore_composer: bool) {}
@@ -299,6 +301,10 @@ impl ProjectSwitcher {
         self.state.open_state().is_some_and(|open| open.restore_composer)
     }
 
+    pub fn restore_origin(&self) -> Option<(bool, Option<String>)> {
+        self.state.open_state().map(|open| (open.restore_composer, open.restore_focus.clone()))
+    }
+
     pub(crate) fn servers(&self) -> &[servers::Listed] {
         self.state.open_state().map_or(&[], |open| open.servers.as_slice())
     }
@@ -401,16 +407,17 @@ pub fn open_with_focus(host: &mut dyn ProjectSwitcherHost, return_focus: Option<
     if host.project_switcher().is_open() {
         return;
     }
-    let restore = host.before_project_switcher_open();
+    let (restore_composer, restore_focus) = host.before_project_switcher_open(return_focus);
+    let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let pre = host.listed_servers_stamp(None);
     let (listed, servers_stamp) = servers::read_stamped(host, None, pre);
     {
         let ps = host.project_switcher_mut();
-        ps.state.step(LifecycleEvent::Open { restore_composer: restore, restore_focus: return_focus.clone(), servers: listed, servers_stamp });
+        ps.state.step(LifecycleEvent::Open { restore_composer, restore_focus: restore_focus.clone(), servers: listed, servers_stamp });
         ps.search = TextEdit::new("");
         ps.search.focused = true;
     }
-    host.on_overlay_opened(PROJECT_OVERLAY_ID, return_focus);
+    host.on_overlay_opened(PROJECT_OVERLAY_ID, restore_focus);
 }
 
 fn open_worktrees_inner(

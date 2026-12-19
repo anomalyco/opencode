@@ -49,22 +49,22 @@ pub fn open_archived_search(host: &mut dyn SwitcherHost, tx: &mut Tx) {
 
 /// Opens or switches the palette to `mode`, notifying `OverlayStack` when opening from closed.
 pub fn open_mode(host: &mut dyn SwitcherHost, mode: SwitcherMode, return_focus: Option<String>) {
-    let (was_open, carried_restore, carried_focus) = match &host.switcher().phase {
+    let (was_open, carried) = match &host.switcher().phase {
         SwitcherPhase::Open { restore_composer, restore_focus, .. } => {
             if host.switcher().mode == mode {
                 return;
             }
-            (true, Some(*restore_composer), restore_focus.clone())
+            (true, Some((*restore_composer, restore_focus.clone())))
         }
         // Palette commands opening another palette mode (`sessions.search`, `commands.search`,
         // `file.open`) inherit the closing palette's focus origin (`dialog-machine.ts:20,167-176`,
         // `palette.ts:210-219`, `titlebar.tsx:512-527`, `shell.tsx:197-207`).
-        SwitcherPhase::Dispatching { restore_composer, restore_focus } => (false, Some(*restore_composer), restore_focus.clone()),
-        SwitcherPhase::Closed => (false, None, None),
+        SwitcherPhase::Dispatching { restore_composer, restore_focus } => (false, Some((*restore_composer, restore_focus.clone()))),
+        SwitcherPhase::Closed => (false, None),
     };
-    let shell_restore = host.before_switcher_open();
-    let restore_composer = carried_restore.unwrap_or(shell_restore);
-    let restore_focus = carried_focus.or(return_focus);
+    let shell_origin = host.before_switcher_open(return_focus);
+    let (restore_composer, restore_focus) = carried.unwrap_or(shell_origin);
+    let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
     let now = host.clock();
     {
         let sw = host.switcher_mut();
