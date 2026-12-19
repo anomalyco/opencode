@@ -326,6 +326,13 @@ fn browser_drag_exempt(app: &App, plugin: &str, tab_id: &str) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn browser_drag_exempt(_: &App, _: &str, _: &str) -> bool { false }
 
+/// Skip 32 pt drag commits for built-in terminal panes so drags hold the drag-start grid size and
+/// emit a single `ensure_fit` PTY resize on `Phase::Up`.
+fn terminal_drag_exempt(app: &App, plugin: &str) -> bool {
+    let t = crate::surfaces::terminal::PLUGIN;
+    plugin == t && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(t)
+}
+
 /// Only the displayed tab consumes dimensions. Use the same resolved fallback as
 /// pane_box, without re-entering plugin list callbacks from a pointer move.
 pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
@@ -337,7 +344,7 @@ pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
         let tabs = if let Some(st) = session { &st.tab_state.tabs } else { SessionTabs::empty() };
         let active = reg.pane_active(pane, tabs);
         if let Some(entry) = active.as_deref().and_then(|key| reg.entry(key)) {
-            return if entry.plugin == "file" { !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file") } else { !browser_drag_exempt(app, entry.plugin, &entry.tab.id) };
+            return if entry.plugin == "file" { !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file") } else { !browser_drag_exempt(app, entry.plugin, &entry.tab.id) && !terminal_drag_exempt(app, entry.plugin) };
         }
     }
     session.is_some_and(|st| crate::panels::tabs::session_pane_tab(&st.tab_state.tabs, pane).is_some()
@@ -440,9 +447,10 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let (resize_w, resize_h) = active_resize_axes(app, ctx.pane, ctx.mobile);
     let file_drag = shared_file && resize_w && !compact;
     let hold_browser = !compact && (resize_w || resize_h) && browser_drag_exempt(app, ctx.plugin, &ctx.tab.id);
+    let hold_terminal = !compact && (resize_w || resize_h) && terminal_drag_exempt(app, ctx.plugin);
     let width = if file_drag { files_drag_width(app, ctx, &surface) } else { ctx.pane_size.0 };
     let exact = (width.round() as i64, ctx.pane_size.1.round() as i64);
-    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, (resize_w && !file_drag, resize_h), compact, !hold_browser);
+    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, (resize_w && !file_drag, resize_h), compact, !(hold_browser || hold_terminal));
     let active_panel_w = if !compact && resize_w && !file_drag { w_px as f32 } else { width };
     let _restore_scale = RestoreScale(&plugins.panel_scale, plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&plugins.panel_width, plugins.panel_width.replace(active_panel_w));
