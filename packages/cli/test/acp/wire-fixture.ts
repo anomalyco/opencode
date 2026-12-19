@@ -422,6 +422,38 @@ export function shellNotice(sessionID: string, inboxID: string, shellID: string,
   })
 }
 
+/** The calls of an image generation the model started from a Code Mode script. */
+export function backgroundImage(sessionID: string, jobID: string) {
+  return [
+    toolStarted(sessionID, `call_${jobID}`, "execute"),
+    toolCalled(sessionID, `call_${jobID}`, { code: "await tools.generate_image({ prompt: 'a cat' })" }),
+    toolSucceeded(
+      sessionID,
+      `call_${jobID}`,
+      {
+        toolCalls: [{ tool: "generate_image", status: "completed", metadata: { path: "/tmp/cat", model: "m", jobID } }],
+      },
+      "started",
+    ),
+  ]
+}
+
+/** A finished image generation's notice. */
+export function imageNotice(sessionID: string, inboxID: string, jobID: string) {
+  return durableEvent("session.inbox.enqueued", {
+    sessionID,
+    inboxID,
+    item: {
+      type: "synthetic",
+      payload: {
+        text: `<background-result kind="image" id="${jobID}" state="completed">`,
+        metadata: { source: "generate_image", jobID, state: "completed", path: "/tmp/cat.png" },
+      },
+      delivery: "steer",
+    },
+  })
+}
+
 export function permissionAsked(
   sessionID: string,
   id: string,

@@ -94,7 +94,7 @@ export const make = Effect.fnUntraced(function* (input: {
         ...ACPTranslate.initial,
         children: inherited.children,
         openChildren: inherited.openChildren,
-        shells: inherited.shells,
+        jobs: inherited.jobs,
       })
     }
     // Parented to the service scope; the session scope may already be closed.
@@ -342,7 +342,7 @@ export const make = Effect.fnUntraced(function* (input: {
     const responded = yield* ACPConnection.Responded
     const nextState = yield* Ref.make({ ...state, started: false })
     const cancelled = yield* Deferred.make<void>()
-    // Children and background shells outlive a cancelled turn, so their asks and the turns they wake reach the client.
+    // Children and background jobs outlive a cancelled turn, so their asks and the turns they wake reach the client.
     const background = Effect.withFiber((fiber) => {
       backgrounds.set(attached, { state: nextState, fiber })
       return Effect.exit(responded).pipe(

@@ -53,8 +53,11 @@ export type TurnState = {
   readonly compactions: ACPCompaction.Tracked
   readonly children: ReadonlyMap<string, Child>
   readonly openChildren: ReadonlySet<string>
-  /** Background shells that will wake their session, with the inbox ID of their notice once it is queued. */
-  readonly shells: ReadonlyMap<string, string | undefined>
+  /**
+   * Background jobs (shells, image and video generations) that will wake their session, keyed by job ID, with the inbox
+   * ID of their notice once it is queued.
+   */
+  readonly jobs: ReadonlyMap<string, string | undefined>
   readonly asks: ReadonlySet<string>
   readonly finish?: SessionMessage.Assistant["finish"]
   readonly usage?: { readonly turn: TokenUsage.Info; readonly last: TokenUsage.Info }
@@ -91,7 +94,7 @@ export const initial: TurnState = {
   compactions: new Map(),
   children: new Map(),
   openChildren: new Set(),
-  shells: new Map(),
+  jobs: new Map(),
   asks: new Set(),
 }
 
@@ -129,7 +132,7 @@ export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): 
     return { state: { ...state, asks }, outputs: [{ _tag: "AskSettled", id: settledID }] }
   }
   if (!sessionID || (sessionID !== ctx.sessionID && !child)) return { state, outputs: [] }
-  if (event.type === "session.inbox.enqueued") return { state: shellNoticed(state, event), outputs: [] }
+  if (event.type === "session.inbox.enqueued") return { state: jobNoticed(state, event), outputs: [] }
   if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") {
     const settled = noticeSettled(state, event.data.inboxID)
     const started =
@@ -142,9 +145,9 @@ export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): 
   return child ? childEvent(state, event, ctx, child) : rootEvent(state, event, ctx)
 }
 
-/** Whether work that outlives the turn, such as a background child or shell, can still wake the session. */
+/** Whether work that outlives the turn, such as a background child, shell or generation, can still wake the session. */
 export function pending(state: TurnState) {
-  return state.openChildren.size > 0 || state.shells.size > 0
+  return state.openChildren.size > 0 || state.jobs.size > 0
 }
 
 export function projectChild(ctx: TurnContext, child: Child) {
@@ -396,15 +399,15 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
     case "session.tool.success": {
       const key = toolKey(event.data.sessionID, event.data.id)
       const tool = state.tools.get(key) ?? newTool(event.data.sessionID, event.data.id)
-      // A shell moved to the background reports its end through a notice that wakes the session.
-      const shellID = event.data.metadata?.status === "running" ? event.data.metadata.shellID : undefined
+      // A background job reports its end through a notice that wakes the session.
+      // A job that ends at once can queue its notice first; keep the notice it already has.
+      const started = backgroundJobs(tool.name, event.data.metadata).filter((id) => !state.jobs.has(id))
       return {
         state: {
           ...state,
           tools: without(state.tools, key),
-          // A command that exits at once can queue its notice first; keep the notice it already has.
-          ...(typeof shellID === "string" && !state.shells.has(shellID)
-            ? { shells: new Map(state.shells).set(shellID, undefined) }
+          ...(started.length > 0
+            ? { jobs: new Map([...state.jobs, ...started.map((id) => [id, undefined] as const)]) }
             : {}),
         },
         outputs: send({
@@ -469,17 +472,44 @@ function childEnded(state: TurnState, ctx: TurnContext, child: ACPChild.Session,
   return { state: { ...state, openChildren }, outputs: childStatus(ctx, child, status) }
 }
 
-// A background shell's notice wakes the session once delivered, so the shell stays pending until then. Only a job's
+const GENERATORS = new Set(["generate_image", "generate_video"])
+
+// The IDs of the background jobs a tool result started: a shell moved to the background, or an image or video
+// generation, called directly or from a Code Mode script.
+function backgroundJobs(toolName: string, metadata: Record<string, unknown> | undefined): string[] {
+  if (!metadata) return []
+  if (metadata.status === "running" && typeof metadata.shellID === "string") return [metadata.shellID]
+  if (GENERATORS.has(toolName) && typeof metadata.jobID === "string") return [metadata.jobID]
+  if (!Array.isArray(metadata.toolCalls)) return []
+  return metadata.toolCalls.flatMap((call) =>
+    isRecord(call) && typeof call.tool === "string" && isRecord(call.metadata)
+      ? backgroundJobs(call.tool, call.metadata)
+      : [],
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+// A background job's notice wakes the session once delivered, so the job stays pending until then. Only a job's
 // notice wakes it: a user's shell command queues one without a job ID that waits for the next prompt.
-function shellNoticed(state: TurnState, event: Extract<OpenCodeEvent, { type: "session.inbox.enqueued" }>) {
+function jobNoticed(state: TurnState, event: Extract<OpenCodeEvent, { type: "session.inbox.enqueued" }>) {
   const metadata = event.data.item.type === "synthetic" ? event.data.item.payload.metadata : undefined
-  if (typeof metadata?.shellID !== "string" || typeof metadata.jobID !== "string") return state
-  return { ...state, shells: new Map(state.shells).set(metadata.shellID, event.data.inboxID) }
+  if (typeof metadata?.jobID !== "string") return state
+  const id =
+    typeof metadata.shellID === "string"
+      ? metadata.shellID
+      : typeof metadata.source === "string" && GENERATORS.has(metadata.source)
+        ? metadata.jobID
+        : undefined
+  if (id === undefined) return state
+  return { ...state, jobs: new Map(state.jobs).set(id, event.data.inboxID) }
 }
 
 function noticeSettled(state: TurnState, inboxID: string) {
-  const shells = new Map([...state.shells].filter(([, notice]) => notice !== inboxID))
-  return shells.size === state.shells.size ? state : { ...state, shells }
+  const jobs = new Map([...state.jobs].filter(([, notice]) => notice !== inboxID))
+  return jobs.size === state.jobs.size ? state : { ...state, jobs }
 }
 
 function recordStep(state: TurnState, tokens: TokenUsage.Info): TurnState {
