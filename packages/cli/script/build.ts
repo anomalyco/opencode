@@ -135,7 +135,8 @@ for (const item of targets) {
   const opencodePty = await resolveOpencodePty({
     platform: item.os,
     arch: item.arch,
-    ...(item.os === "linux" ? { libc: item.abi ?? "glibc" } : {}),
+    // The musl helper is statically linked, so Linux glibc builds embed it too (gnu requires GLIBC_2.29 and an FHS loader).
+    ...(item.os === "linux" ? { libc: "musl" } : {}),
   })
   const opencodePtyPlugin: BunPlugin = {
     name: "opencode-pty-binary",

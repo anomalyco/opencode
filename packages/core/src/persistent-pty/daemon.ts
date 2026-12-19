@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
-import { readFile } from "node:fs/promises"
+import { open, readFile, rm } from "node:fs/promises"
 import net from "node:net"
+import os from "node:os"
 import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
@@ -269,20 +270,36 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
 
   const spawnDaemon = Effect.fn("PersistentPty.daemon.spawn")(function* () {
     const executable = yield* Effect.tryPromise({ try: binary, catch: (cause) => failure("spawn", cause) })
+    const stderrPath = path.join(os.tmpdir(), `opencode-pty-${crypto.randomUUID()}.stderr`)
+    const stderrFile = yield* Effect.promise(() => open(stderrPath, "wx+", 0o600).catch(() => undefined))
+    if (stderrFile) {
+      // On Unix, unlinking succeeds even while a live daemon writes to its open fd; on Windows,
+      // a live daemon still holds the handle (EBUSY), so removal errors are ignored.
+      yield* Effect.addFinalizer(() => Effect.promise(() => rm(stderrPath, { force: true }).catch(() => {})))
+    }
     const child = yield* Effect.tryPromise({
-      try: () =>
-        new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
-          const child = spawn(executable, ["daemon", "--runtime-dir", root, "--name", id], {
-            detached: true,
-            windowsHide: true,
-            stdio: "ignore",
+      try: async () => {
+        try {
+          return await new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
+            // Capture startup stderr to a private file instead of a pipe: the detached Rust daemon
+            // survives handoff and calls `eprintln!`, which would panic on EPIPE if a pipe's read end
+            // closed or the parent exited. A regular file also avoids pipe-drain races on early exit.
+            const child = spawn(executable, ["daemon", "--runtime-dir", root, "--name", id], {
+              detached: true,
+              windowsHide: true,
+              stdio: stderrFile ? ["ignore", "ignore", stderrFile.fd] : "ignore",
+            })
+            child.once("spawn", () => {
+              child.unref()
+              resolve(child)
+            })
+            child.once("error", reject)
           })
-          child.once("spawn", () => {
-            child.unref()
-            resolve(child)
-          })
-          child.once("error", reject)
-        }),
+        } finally {
+          // Release the parent's fd immediately; the spawned child holds its own duplicated descriptor.
+          await stderrFile?.close().catch(() => {})
+        }
+      },
       catch: (cause) => failure("spawn", cause),
     })
     return yield* Effect.gen(function* () {
@@ -307,17 +324,28 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
         }
         yield* Effect.sleep(50)
       }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        const status =
+          child.signalCode !== null ? `killed by signal ${child.signalCode}` : `exited with code ${child.exitCode}`
+        const stderr = stderrFile ? yield* Effect.promise(() => readStderr(stderrPath)) : ""
+        const message = stderr
+          ? `opencode-pty ${status} before becoming ready: ${stderr}`
+          : `opencode-pty ${status} before becoming ready`
+        // Keep kind "connect" so `start()` still retries once in a fresh runtime directory if a
+        // stale daemon held this directory's service lock.
+        return yield* Effect.fail(new DaemonError({ kind: "connect", message }))
+      }
       return yield* Effect.fail(
         last ?? new DaemonError({ kind: "connect", message: "opencode-pty did not become ready" }),
       )
     }).pipe(
       Effect.onError(() =>
         Effect.sync(() => {
-          child.kill("SIGTERM")
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM")
         }),
       ),
     )
-  })
+  }, Effect.scoped)
 
   // An unreachable daemon, or one left by another release, can still hold this directory's lock, so retry once in a
   // fresh directory. A binary that cannot be spawned, or that speaks another protocol, fails the same way again.
@@ -742,6 +770,15 @@ function decode(payload: Uint8Array) {
 
 function responseError(message: string) {
   return new DaemonError({ kind: message === "authentication failed" ? "registration" : "request", message })
+}
+
+const MaxStderrChars = 2048
+
+async function readStderr(file: string) {
+  const text = await readFile(file, "utf8").catch(() => "")
+  const trimmed = text.trim()
+  if (trimmed.length <= MaxStderrChars) return trimmed
+  return `${trimmed.slice(0, MaxStderrChars)}...`
 }
 
 function failure(kind: DaemonError["kind"], cause: unknown) {
