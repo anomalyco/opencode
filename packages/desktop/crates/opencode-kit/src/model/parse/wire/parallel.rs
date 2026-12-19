@@ -18,8 +18,9 @@ use super::envelope::{ParsedEnvelope, parse_envelope_str};
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const PARALLEL_MIN_BYTES: usize = 256 * 1024;
 #[cfg(not(target_arch = "wasm32"))]
-/// Caps parallelized live-page item count so `ranges` and intermediate inline `RawEnvelope` slots
-/// stay bounded (`<= ~2.2 MiB` worst case) even on dense tiny-element arrays (e.g. `[null, ...]`).
+/// Caps parallelized live-page item count so `ranges` and intermediate inline `RawEnvelope`
+/// allocations (including preallocated and worker-local vectors) stay bounded to a fixed small
+/// count even on dense tiny-element arrays (e.g. `[null, ...]`).
 pub(super) const MAX_PARALLEL_PAGE_ITEMS: usize = 4_096;
 pub(super) const PARALLEL_BATCH_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const PARALLEL_BATCH_ITEMS: usize = 128;
@@ -82,16 +83,65 @@ mod native {
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, PoisonError};
-    use std::thread::{Builder, JoinHandle};
+    use std::thread::{Builder, JoinHandle, ScopedJoinHandle};
 
     use super::super::envelope::{
         ParsedEnvelope, RawEnvelope, parse_envelope_parallel, parse_envelope_str,
     };
     use super::{PARALLEL_MIN_BYTES, decode_bytes_seq, parse_envelope_bytes, reset_batch};
 
-    /// Caps total decoding threads (calling thread + spawned workers) so transient per-thread
-    /// `zstd` compression contexts stay bounded on wide-core machines.
+    /// Caps total decoding threads (calling thread + spawned workers) for a single call, and
+    /// bounds concurrent spawned workers across all in-flight fixture and live-page decodes to
+    /// `MAX_WORKERS` (`MAX_THREADS - 1`) so multi-tab restores cannot multiply transient OS
+    /// threads or thread-local `zstd` compression contexts.
     const MAX_THREADS: usize = 6;
+    const MAX_WORKERS: usize = MAX_THREADS - 1;
+
+    static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+    struct WorkerPermits(usize);
+
+    impl WorkerPermits {
+        fn try_acquire(want: usize) -> Self {
+            if want == 0 {
+                return Self(0);
+            }
+            loop {
+                let cur = ACTIVE_WORKERS.load(Ordering::Acquire);
+                let take = MAX_WORKERS.saturating_sub(cur).min(want);
+                if take == 0 {
+                    return Self(0);
+                }
+                if ACTIVE_WORKERS
+                    .compare_exchange_weak(cur, cur + take, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+                {
+                    return Self(take);
+                }
+            }
+        }
+
+        fn release_count(&mut self, count: usize) {
+            let drop_n = count.min(self.0);
+            if drop_n > 0 {
+                self.0 -= drop_n;
+                ACTIVE_WORKERS.fetch_sub(drop_n, Ordering::Release);
+            }
+        }
+
+        fn absorb(&mut self, mut other: Self) {
+            self.0 += other.0;
+            other.0 = 0;
+        }
+    }
+
+    impl Drop for WorkerPermits {
+        fn drop(&mut self) {
+            if self.0 > 0 {
+                ACTIVE_WORKERS.fetch_sub(self.0, Ordering::Release);
+            }
+        }
+    }
 
     type SlotResult = Result<RawEnvelope, serde_json::Error>;
 
@@ -139,6 +189,10 @@ mod native {
         if threads < 2 {
             return None;
         }
+        let mut permits = WorkerPermits::try_acquire(threads - 1);
+        if permits.0 == 0 {
+            return None;
+        }
 
         let mut order = Vec::with_capacity(ranges.len());
         build_lpt_order(ranges, &mut order);
@@ -160,14 +214,45 @@ mod native {
             }
         };
 
+        // Explicitly `join()` every `ScopedJoinHandle` (including while unwinding) so OS thread
+        // teardown and TLS `zstd` compressor destructors finish before `permits` are released.
+        // Rust's implicit `thread::scope` wait on dropped handles can return before TLS drop.
+        struct JoinAllOnDrop<'scope>(Vec<ScopedJoinHandle<'scope, ()>>);
+        impl Drop for JoinAllOnDrop<'_> {
+            fn drop(&mut self) {
+                for handle in self.0.drain(..) {
+                    drop(handle.join());
+                }
+            }
+        }
+
+        let want_workers = permits.0;
         std::thread::scope(|scope| {
-            for _ in 1..threads {
-                if Builder::new().name("opencode-wire".to_owned()).spawn_scoped(scope, drain).is_err() {
+            let mut handles = JoinAllOnDrop(Vec::with_capacity(want_workers));
+            for _ in 0..want_workers {
+                if let Ok(handle) =
+                    Builder::new().name("opencode-wire".to_owned()).spawn_scoped(scope, drain)
+                {
+                    handles.0.push(handle);
+                } else {
                     break;
                 }
             }
+            permits.release_count(want_workers - handles.0.len());
             drain();
+            let mut first_panic = None;
+            for handle in handles.0.drain(..) {
+                if let Err(payload) = handle.join()
+                    && first_panic.is_none()
+                {
+                    first_panic = Some(payload);
+                }
+            }
+            if let Some(payload) = first_panic {
+                std::panic::resume_unwind(payload);
+            }
         });
+        drop(permits);
 
         let ordered = scatter_results(
             ranges.len(),
@@ -244,8 +329,7 @@ mod native {
         }
     }
 
-    fn worker_loop(shared: Arc<PoolShared>) {
-        let mut seen = 0_u64;
+    fn worker_loop(shared: Arc<PoolShared>, mut seen: u64) {
         loop {
             let job = {
                 let mut st = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -272,9 +356,10 @@ mod native {
     pub(crate) struct BatchPool {
         shared: Arc<PoolShared>,
         handles: Vec<JoinHandle<()>>,
+        permits: WorkerPermits,
         order: Vec<usize>,
         target_workers: usize,
-        spawn_attempted: bool,
+        spawn_failed: bool,
     }
 
     impl BatchPool {
@@ -292,27 +377,39 @@ mod native {
                     done: Condvar::new(),
                 }),
                 handles: Vec::new(),
+                permits: WorkerPermits(0),
                 order: Vec::new(),
                 target_workers: thread_budget(MAX_THREADS).saturating_sub(1),
-                spawn_attempted: false,
+                spawn_failed: false,
             }
         }
 
         fn ensure_workers(&mut self) {
-            if self.spawn_attempted || self.target_workers == 0 {
+            let need = self.target_workers.saturating_sub(self.handles.len());
+            if self.spawn_failed || need == 0 {
                 return;
             }
-            self.spawn_attempted = true;
-            for _ in 0..self.target_workers {
+            let mut batch_permits = WorkerPermits::try_acquire(need);
+            if batch_permits.0 == 0 {
+                return;
+            }
+            let initial_epoch = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner).epoch;
+            let mut spawned = 0;
+            for _ in 0..batch_permits.0 {
                 let shared = Arc::clone(&self.shared);
-                if let Ok(handle) =
-                    Builder::new().name("opencode-wire".to_owned()).spawn(move || worker_loop(shared))
+                if let Ok(handle) = Builder::new()
+                    .name("opencode-wire".to_owned())
+                    .spawn(move || worker_loop(shared, initial_epoch))
                 {
                     self.handles.push(handle);
+                    spawned += 1;
                 } else {
+                    self.spawn_failed = true;
                     break;
                 }
             }
+            batch_permits.release_count(batch_permits.0 - spawned);
+            self.permits.absorb(batch_permits);
         }
 
         pub(crate) fn decode_batch(
@@ -419,6 +516,7 @@ mod native {
             for handle in self.handles.drain(..) {
                 drop(handle.join());
             }
+            self.permits.release_count(self.permits.0);
         }
     }
 }
