@@ -92,6 +92,11 @@ describe("MCP pool keys", () => {
     ])
       expect(changed).not.toBe(local({}))
   })
+
+  test("treat a local cwd as fixed only when it resolves the same from every directory", () => {
+    for (const cwd of ["~", "~/mcp", path.resolve("/srv/mcp")]) expect(McpPool.fixedCwd(cwd)).toBe(true)
+    for (const cwd of [undefined, "", ".", "mcp", "../mcp", "~mcp"]) expect(McpPool.fixedCwd(cwd)).toBe(false)
+  })
 })
 
 describe("MCP pool", () => {
@@ -225,7 +230,17 @@ describe("MCP pool", () => {
         for (const directory of DIRECTORIES) yield* (yield* open(loose, directory)).close
         expect(yield* pids("loose")).toHaveLength(2)
 
-        const fixed = stdio({ era: "modern" }, { pool: true, pids: path.join(tmp, "fixed"), cwd: DIRECTORIES[0] })
+        // Nor by default with a relative cwd, which resolves inside each directory.
+        const relative = stdio({ era: "modern" }, { pids: path.join(tmp, "relative"), cwd: "." })
+        for (const directory of DIRECTORIES) yield* (yield* open(relative, directory)).close
+        expect(yield* pids("relative")).toHaveLength(2)
+
+        // A fixed cwd shares by default, unless the server opts out.
+        const direct = stdio({ era: "modern" }, { pool: false, pids: path.join(tmp, "direct"), cwd: DIRECTORIES[0] })
+        for (const directory of DIRECTORIES) yield* (yield* open(direct, directory)).close
+        expect(yield* pids("direct")).toHaveLength(2)
+
+        const fixed = stdio({ era: "modern" }, { pids: path.join(tmp, "fixed"), cwd: DIRECTORIES[0] })
         const a = yield* open(fixed, DIRECTORIES[0])
         const b = yield* open(fixed, DIRECTORIES[1])
         const started = yield* pids("fixed")
