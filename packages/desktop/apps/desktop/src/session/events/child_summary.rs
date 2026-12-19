@@ -15,7 +15,7 @@ impl App {
     /// answer — never child text/reasoning token deltas while running).
     pub(crate) fn shown_transcript_stamp(&self, shown: &str) -> (u64, u64, u64) {
         let t_stamp = (rune::Tracked::id(&self.transcripts), rune::Tracked::version(&self.transcripts));
-        let s_stamp = crate::session_cost::sessions_structural_version(self);
+        let s_stamp = crate::session_cost::sessions_lineage_version(self);
         let r_stamp = (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running));
         let mut cache = self.transcript_edits.stamp_cache.borrow_mut();
         let tick = cache.next_tick();
