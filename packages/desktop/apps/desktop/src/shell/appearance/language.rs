@@ -71,8 +71,55 @@ fn sync_runtime_locale(host: &dyn AppearanceHost) {
     rune::labels::set_direction(host.ui_direction());
 }
 
+/// Sets Rune's text-shaping and fallback language, preserving a matching-script OS regional
+/// subtag (such as `zh-Hant-HK` or `zh-Hans-SG`) so script-only UI catalogs do not collapse
+/// regional Han glyph preferences (for example `PingFang HK` to `PingFang TC`).
 fn text_language() {
-    rune::text::set_language(Some(opencode_i18n::locale().tag()));
+    const HANT_REGIONS: &[&str] = &["HK", "MO", "TW"];
+    const HANS_REGIONS: &[&str] = &["CN", "SG"];
+
+    let tag = opencode_i18n::locale().tag();
+    let (script, implied) = match tag {
+        "zh-Hant" => ("Hant", HANT_REGIONS),
+        "zh-Hans" => ("Hans", HANS_REGIONS),
+        _ => {
+            rune::text::set_language(Some(tag));
+            return;
+        }
+    };
+    let languages = rune::system_languages();
+    if let Some(region) = languages
+        .iter()
+        .find_map(|candidate| matching_zh_region(candidate, script, implied))
+    {
+        let regional = format!("{tag}-{}", region.to_ascii_uppercase());
+        rune::text::set_language(Some(&regional));
+    } else {
+        rune::text::set_language(Some(tag));
+    }
+}
+
+/// Returns `candidate`'s BCP-47 region subtag when `candidate` is a Chinese tag whose explicit or
+/// implied script matches `script` (`"Hant"` or `"Hans"`), ignoring ASCII case and accepting `-`
+/// or `_` separators.
+fn matching_zh_region<'a>(candidate: &'a str, script: &str, implied: &[&str]) -> Option<&'a str> {
+    let mut parts = candidate.split(['-', '_']);
+    if !parts.next()?.eq_ignore_ascii_case("zh") {
+        return None;
+    }
+    let second = parts.next()?;
+    if second.eq_ignore_ascii_case(script) {
+        return parts.next().filter(|part| is_region_subtag(part));
+    }
+    implied
+        .iter()
+        .any(|region| second.eq_ignore_ascii_case(region))
+        .then_some(second)
+}
+
+fn is_region_subtag(subtag: &str) -> bool {
+    (subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+        || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Rune's own words in the chosen language, as Desktop translates them: the text menu's Cut,
