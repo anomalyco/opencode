@@ -113,7 +113,16 @@ export const Plugin = {
           options: { namespace: "automation", codemode: true },
           execute: ({ id, ...changes }, context) =>
             owned(id, context.sessionID).pipe(
-              Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
+              // Decoding drops unknown keys, so a call like `{ id, prompt }` would otherwise save nothing and report success.
+              Effect.andThen(
+                Object.values(changes).some((value) => value !== undefined)
+                  ? automations.update({ id, ...changes }, Permission.invocation(context))
+                  : Effect.fail(
+                      new Automation.InvalidError({
+                        reason: `No changes given. Pass at least one of ${Object.keys(Automation.Update.fields).join(", ")}; a prompt goes under action, like { type: "prompt", prompt }.`,
+                      }),
+                    ),
+              ),
               Effect.map(changed("Updated")),
               Effect.mapError(failure),
             ),

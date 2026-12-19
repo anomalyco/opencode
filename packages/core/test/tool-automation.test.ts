@@ -356,6 +356,15 @@ describe("AutomationTools", () => {
       ])
         expect(yield* call(registry, "automation_update", input)).toMatchObject({ metadata: { error: true } })
       expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ name: "x" })
+      // Unknown keys are dropped, so an update with nothing else must fail rather than report a no-op as a success.
+      expect(yield* call(registry, "automation_update", { id: "aut_1", prompt: "pong" })).toMatchObject({
+        content: [{ type: "text", text: expect.stringContaining("No changes given") }],
+        metadata: { error: true },
+      })
+      expect(yield* run(registry, "automation_update", { id: "aut_1", state: null })).toMatchObject({ id: "aut_1" })
+      expect(
+        yield* run(registry, "automation_update", { id: "aut_1", action: { type: "prompt", prompt: "pong" } }),
+      ).toMatchObject({ action: { type: "prompt", prompt: "pong" } })
     }),
   )
 
