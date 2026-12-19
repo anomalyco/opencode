@@ -386,6 +386,10 @@ pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] {
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_assets)))]
 pub(crate) fn commit_mono_fonts() -> &'static [&'static [u8]] { COMMIT_FONTS }
 
+fn view_app(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
+    plugin_host::with_surface_version_cache(|| view::app(s, cx))
+}
+
 /// The app's spec: `init` makes its state (`App::new`, or `App::empty`).
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     init_features();
@@ -399,7 +403,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(keys::on_key),
-        ..AppSpec::new(launch::window_title(), (1280.0, 800.0), init, view::app)
+        ..AppSpec::new(launch::window_title(), (1280.0, 800.0), init, view_app)
     }
 }
 
