@@ -250,6 +250,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         (icons_ver, project_key),
         (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
         (status, hidden_sec, s.settings.new_navigation.show_count),
+        (&s.settings.new_navigation.project_actions, crate::shell::navigation::project_order::version()),
         (hd.direct, hd.member, hd.dissolving, shift_bits),
     )
         .hash(&mut h);
@@ -260,7 +261,13 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
             let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
             let action = match group.then(|| group_place(s, tabs, project)).flatten() {
-                Some((server, project)) => Some(project_head::new_button(p, super::row::SLOT, server, project)),
+                Some((server, project)) => crate::shell::navigation::project_actions::buttons(
+                    s,
+                    p,
+                    &server,
+                    &project.id,
+                    Some(project.directory.as_str()),
+                ),
                 None => (!group).then(|| remove_button(p, &section.id)),
             };
             let slot = match action {
