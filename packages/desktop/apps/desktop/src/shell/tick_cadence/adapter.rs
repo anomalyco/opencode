@@ -92,10 +92,11 @@ pub(crate) fn run_preamble(
     cache: &mut PreambleCache,
     s: &mut App,
     now: f64,
+    tx: &Tx,
     parked_wake_seq: &Arc<AtomicU64>,
     host_inbox_mail_seq: &Arc<AtomicU64>,
 ) -> bool {
-    core_cert::run_preamble(cache, s, now, parked_wake_seq, host_inbox_mail_seq)
+    core_cert::run_preamble(cache, s, now, tx, parked_wake_seq, host_inbox_mail_seq)
 }
 
 #[inline]
@@ -623,11 +624,12 @@ impl TickCadenceHost for App {
     fn sync_preamble(
         &mut self,
         now: f64,
+        tx: &Tx,
         scale: &mut Option<(ScaleKey, f32)>,
         history: &mut Option<HistoryKey>,
         last_clock_sec: &mut Option<i64>,
     ) -> bool {
-        cert::sync_preamble(self, now, scale, history, last_clock_sec)
+        cert::sync_preamble(self, now, tx, scale, history, last_clock_sec)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
