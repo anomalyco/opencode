@@ -57,6 +57,9 @@ describe("shell", () => {
     expect(ShellSelect.args("/usr/bin/fish", "echo hi")).toEqual(["-c", "echo hi"])
     expect(ShellSelect.args("/bin/zsh", "echo hi")).toEqual(["+o", "nomatch", "-c", "echo hi"])
     expect(ShellSelect.args("/bin/bash", "echo hi")).toEqual(["-c", "echo hi"])
+    for (const shell of ["wsl.exe", "C:\\Windows\\System32\\WSL.EXE"])
+      expect(ShellSelect.args(shell, "echo hello; echo world")).toEqual(["--exec", "sh", "-c", "echo hello; echo world"])
+    expect(ShellSelect.args("/usr/bin/wsl", "echo hi")).toEqual(["-c", "echo hi"])
     for (const shell of ["pwsh", "powershell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"])
       expect(ShellSelect.args(shell, "Write-Output hi")).toEqual([
         "-NoLogo",
