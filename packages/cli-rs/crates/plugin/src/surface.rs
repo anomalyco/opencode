@@ -896,7 +896,7 @@ impl Surface {
 
     /// [`abi::interact::Event::Mount`] for this mount, with a slot surface's input.
     fn mount_event(&self, mounted: bool) -> abi::interact::Event {
-        let slot = (!self.path.is_empty()).then(|| {
+        let slot = (!self.path.is_empty() || self.input.panel).then(|| {
             let mut slot = abi::SlotInput::default();
             crate::node::take_input(&mut slot, &self.slot_input.borrow());
             slot
@@ -1004,7 +1004,7 @@ impl Surface {
         input.changed.clone_from(changed);
         input.changed.all |= full;
         input.changed.local |= local;
-        if !self.path.is_empty() {
+        if !self.path.is_empty() || self.input.panel {
             let slot = input.slot.get_or_insert_with(abi::SlotInput::default);
             crate::node::take_input(slot, &self.slot_input.borrow());
             (slot.width, slot.height) = (width, height);

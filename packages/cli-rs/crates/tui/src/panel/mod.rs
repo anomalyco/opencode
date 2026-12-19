@@ -92,7 +92,7 @@ impl Host {
     pub fn new(tui: &Tui, target: Target) -> Self {
         let root = View::new(&tui.app).column().grow(1.0).min_width(0).min_height(0).focusable(true);
         paint(tui, &root);
-        let content = tui.plugins.panel(tui, &target.plugin, &target.name, &root);
+        let content = tui.plugins.panel(tui, &target.plugin, &target.name, &target.session, &root);
         Self { root, target, content }
     }
 
