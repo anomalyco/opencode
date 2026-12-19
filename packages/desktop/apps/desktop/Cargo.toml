@@ -19,7 +19,8 @@ test = false
 [features]
 default = ["embed-plugins", "knobs", "office", "perf-monitor", "stories"]
 # Precompiles built-in plugin JS/TS modules and wasm32 host chunks to `.psbc` in `build.rs`.
-# Local native debug builds omit it via `--no-default-features` so Cargo skips the host-side
+# Local native debug builds (and local non-packaged release/perf builds with
+# `OPENCODE_RUNE_DISK_BUILTINS=1`) omit it via `--no-default-features` so Cargo skips the host-side
 # `rune-psychoscript` / `oxc_*` / `serde_json` build and loads plugins directly from `plugins/` on disk.
 embed-plugins = ["dep:opencode-plugin-spec", "dep:rune-psychoscript", "dep:rune-toml", "dep:serde_json"]
 # Word, Excel and PowerPoint previews (`office`): lazy-downloaded standalone `opencode-office-engine`
@@ -132,7 +133,11 @@ opencode-feature-export-logs = { path = "../../features/export-logs" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
-rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "dbus", "gif", "icc", "ico", "jpeg", "keys-overlay", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "tt-hinting", "webp", "x11"] }
+# `wgsl-compiler` stays on across all native desktop targets for runtime custom WGSL shaders
+# (`office` `blit.wgsl`, `egg` `egg.wgsl`/`pins.wgsl`, and desktop plugin `Shaders`);
+# `metal-backend`/`metal-wgsl-compiler` (macOS), `dbus` (Linux), and `x11` (Linux/BSD) live in
+# their target-OS sections below.
+rune = { workspace = true, features = ["aat", "accessibility", "autohint", "avif", "bmp", "gif", "icc", "ico", "jpeg", "keys-overlay", "native-file-dialog", "png", "svg", "svg-raster", "tooling", "tt-hinting", "webp", "wgsl-compiler"] }
 rune-codecs.workspace = true
 rune-deflate.workspace = true
 rune-jpeg.workspace = true
@@ -148,6 +153,8 @@ win-install = { path = "../../crates/win-install", default-features = false }
 # 16 KiB-scavenging heap with AppKit/CoreText/Metal instead of pinning 64 KiB–4 MiB mimalloc slices.
 [target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
+# X11 windowing, clipboard, and XWayland overlay support on Linux and the BSDs.
+rune = { workspace = true, features = ["x11"] }
 
 # Browser (`wasm32`) equivalents used by desktop's own cross-target modules (ureq-web, audio
 # playback, page sign-out, and wasm_js getrandom). `apps/desktop/src/lib.rs` embeds Inter and
@@ -163,15 +170,17 @@ web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "Htm
 
 [target.'cfg(target_os = "macos")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# Ogg and Opus audio tracks in videos, which AVPlayer can't play (Rune decodes them), and
-# `wgpu-metal-fallback` so `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
-rune = { workspace = true, features = ["ogg-audio", "wgpu-metal-fallback"] }
+# Direct native Metal backend and runtime WGSL->MSL compiler, Ogg and Opus audio tracks in videos
+# (which AVPlayer can't play; Rune decodes them), and `wgpu-metal-fallback` so
+# `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
+rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler", "ogg-audio", "wgpu-metal-fallback"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# OpenGL/GLES fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
-rune = { workspace = true, features = ["gles"] }
+# D-Bus desktop services (portals, tray, global shortcuts, Secret Service) plus OpenGL/GLES
+# fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
+rune = { workspace = true, features = ["dbus", "gles"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
