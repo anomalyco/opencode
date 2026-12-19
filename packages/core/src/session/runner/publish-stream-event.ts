@@ -2,6 +2,7 @@ import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@op
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Credential } from "@opencode/schema/credential"
+import type { Event } from "@opencode/schema/event"
 import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
@@ -34,14 +35,6 @@ type Input = {
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : { value })
-
-/** Provider events that carry a step's first generated token, matching how the stream counts output. */
-const beginsOutput = (event: StreamEvent) =>
-  event.type === "text-start" ||
-  event.type === "reasoning-start" ||
-  event.type === "tool-input-start" ||
-  event.type === "tool-input-error" ||
-  event.type === "tool-call"
 
 const INPUT_EXCERPT_LIMIT = 2048
 
@@ -108,7 +101,7 @@ const hostedContent = (result: ToolResultValue): NonEmptyContent => {
  * order: each publishing fiber is sequential, so per-source order holds by construction,
  * and consumers fold by id/ordinal rather than global position.
  */
-export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, input: Input) => {
+export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish" | "publishAll">, input: Input) => {
   const deltaBatchInterval = 100
   type ToolState = {
     readonly name: string
@@ -134,13 +127,13 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
-  const startAssistant = Effect.fnUntraced(function* () {
-    if (stepStarted) return assistantMessageID
+  const prepareStart = Effect.fnUntraced(function* () {
+    if (stepStarted) return
     const snapshot = input.pendingSnapshot ? yield* input.pendingSnapshot : undefined
     // Check again after the await, so the check and the mark below never straddle a yield.
-    if (stepStarted) return assistantMessageID
+    if (stepStarted) return
     stepStarted = true
-    yield* bus.publish(SessionEvent.Step.Started, {
+    return {
       sessionID: input.sessionID,
       agent: input.agent,
       model: input.model,
@@ -148,22 +141,17 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       snapshot,
       started: input.started,
-    })
+    }
+  })
+  const startAssistant = Effect.fnUntraced(function* () {
+    const start = yield* prepareStart()
+    if (start) yield* bus.publish(SessionEvent.Step.Started, start)
     return assistantMessageID
   })
   const currentAssistantMessageID = () =>
     stepStarted ? Effect.succeed(assistantMessageID) : Effect.die(new Error("Tool event before assistant step start"))
   const streamed = Effect.fnUntraced(function* () {
     yield* bus.publish(SessionEvent.Step.Streamed, {
-      sessionID: input.sessionID,
-      assistantMessageID: yield* startAssistant(),
-    })
-  })
-  let firstTokenPublished = false
-  const firstToken = Effect.fnUntraced(function* () {
-    if (firstTokenPublished) return
-    firstTokenPublished = true
-    yield* bus.publish(SessionEvent.Step.FirstToken, {
       sessionID: input.sessionID,
       assistantMessageID: yield* startAssistant(),
     })
@@ -303,12 +291,37 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     }),
   )
 
-  // Deltas are batched, but block starts are not. Publishing held deltas first keeps each
-  // block's content ahead of the next block, so the published order matches the model's.
-  const publishPendingDeltas = Effect.fnUntraced(function* () {
-    yield* text.publishPending()
-    yield* reasoning.publishPending()
-  })
+  const startBlock = <D extends Event.DurableDefinition>(definition: D, data: Event.Data<D>) =>
+    Effect.gen(function* () {
+      if (outputStarted) {
+        // Keep pending deltas ahead of the next block in provider order.
+        yield* text.publishPending()
+        yield* reasoning.publishPending()
+        yield* bus.publish(definition, data)
+        return
+      }
+      outputStarted = true
+      const start = yield* prepareStart()
+      const token = { sessionID: input.sessionID, assistantMessageID }
+      // A tool call can open the step. Persist its input start before execution in the same commit.
+      if (start && definition.type === SessionEvent.Tool.Input.Started.type) {
+        yield* bus.publishAll([
+          [SessionEvent.Step.Started, start],
+          [SessionEvent.Step.FirstToken, token],
+          [definition, data],
+        ])
+        return
+      }
+      if (start) {
+        yield* bus.publishAll([
+          [SessionEvent.Step.Started, start],
+          [SessionEvent.Step.FirstToken, token],
+        ])
+      } else {
+        yield* bus.publish(SessionEvent.Step.FirstToken, token)
+      }
+      yield* bus.publish(definition, data)
+    })
 
   const flushFragments = Effect.fnUntraced(function* () {
     yield* text.flush()
@@ -330,7 +343,6 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (!open.received && toolInput.has(event.id)) return open
       return yield* Effect.die(new Error(`Duplicate tool input start: ${event.id}`))
     }
-    yield* startAssistant()
     const tool: ToolState = {
       name: event.name,
       called: false,
@@ -339,8 +351,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     }
     tools.set(event.id, tool)
     yield* toolInput.start(event.id)
-    yield* publishPendingDeltas()
-    yield* bus.publish(SessionEvent.Tool.Input.Started, {
+    yield* startBlock(SessionEvent.Tool.Input.Started, {
       sessionID: input.sessionID,
       assistantMessageID,
       id: event.id,
@@ -457,15 +468,12 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   )
 
   const publish = Effect.fnUntraced(function* (event: StreamEvent) {
-    if (beginsOutput(event)) yield* firstToken()
     switch (event.type) {
       case "text-start":
-        outputStarted = true
         const startedTextOrdinal = yield* text.start(event.id, native(event.native))
-        yield* publishPendingDeltas()
-        yield* bus.publish(SessionEvent.Text.Started, {
+        yield* startBlock(SessionEvent.Text.Started, {
           sessionID: input.sessionID,
-          assistantMessageID: yield* startAssistant(),
+          assistantMessageID,
           ordinal: startedTextOrdinal,
         })
         LiveText.set(assistantMessageID, "")
@@ -478,12 +486,10 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.clear(assistantMessageID)
         return
       case "reasoning-start":
-        outputStarted = true
         const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.native))
-        yield* publishPendingDeltas()
-        yield* bus.publish(SessionEvent.Reasoning.Started, {
+        yield* startBlock(SessionEvent.Reasoning.Started, {
           sessionID: input.sessionID,
-          assistantMessageID: yield* startAssistant(),
+          assistantMessageID,
           ordinal: startedReasoningOrdinal,
           native: native(event.native),
         })
@@ -495,7 +501,6 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         yield* reasoning.end(event.id, native(event.native), event.text)
         return
       case "tool-input-start":
-        outputStarted = true
         yield* startToolInput(event)
         return
       case "tool-input-delta": {
@@ -512,11 +517,9 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         yield* endToolInput(event)
         return
       case "tool-input-error":
-        outputStarted = true
         yield* failMalformedToolInput(event)
         return
       case "tool-call": {
-        outputStarted = true
         const tool = tools.get(event.id) ?? (yield* startToolInput(event))
         if (toolInput.has(event.id)) yield* endToolInput(event)
         if (tool.name !== event.name)
