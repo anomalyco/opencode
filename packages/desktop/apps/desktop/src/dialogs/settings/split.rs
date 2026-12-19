@@ -365,7 +365,15 @@ pub(crate) fn on_screen_opened_direct(s: &mut App) {
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
         let was_idle = st.phase == LoadPhase::Idle;
-        if was_idle { st.phase = LoadPhase::Requested; }
+        if was_idle {
+            st.phase = LoadPhase::Requested;
+            if st.slot.is_failed() {
+                // Settled `Failed` slots have no armed wake timer, so resetting with a default
+                // `Tx` returns the slot to `Idle` without dropping a timer cancellation; `poll`
+                // then starts the one-shot reload with the real `Tx` clock.
+                st.slot.reset(&mut Tx::default());
+            }
+        }
         was_idle
     };
     if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
