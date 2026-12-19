@@ -120,6 +120,33 @@ describe("FileMutation", () => {
     ),
   )
 
+  it.live("adds a BOM to a new PowerShell script with non-ASCII text", () =>
+    withTempDir(({ path: directory }) =>
+      Effect.gen(function* () {
+        const keptPath = path.join(directory, "kept.ps1")
+        yield* Effect.promise(() => fs.writeFile(keptPath, "Write-Output 'before'"))
+        const access = yield* FileAccess.Service
+        const files = yield* FileMutation.Service
+        const write = Effect.fn(function* (file: string, content: string) {
+          yield* files.writeTextPreservingBom({ target: yield* access.resolve({ path: file }), content })
+        })
+
+        yield* write("hello.ps1", "Write-Output 'café'")
+        yield* write("module.psm1", "# naïve")
+        yield* write("ascii.ps1", "Write-Output 'cafe'")
+        yield* write("notes.txt", "café")
+        yield* write("kept.ps1", "Write-Output 'café'")
+
+        const bytes = (file: string) => Effect.promise(() => fs.readFile(path.join(directory, file)))
+        expect([...(yield* bytes("hello.ps1")).subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
+        expect([...(yield* bytes("module.psm1")).subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
+        expect((yield* bytes("ascii.ps1"))[0]).toBe(0x57)
+        expect((yield* bytes("notes.txt"))[0]).toBe(0x63)
+        expect((yield* bytes("kept.ps1"))[0]).toBe(0x57)
+      }).pipe(provide(directory)),
+    ),
+  )
+
   it.live("writes an explicitly resolved external target", () =>
     withTempDir(({ path: directory }) =>
       withTempDir(({ path: outside }) =>
