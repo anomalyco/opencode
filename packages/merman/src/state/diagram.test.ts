@@ -609,6 +609,34 @@ stateDiagram-v2
     `)
   })
 
+  test("keeps the arrow and label when a self transition is rerouted beside a vertical exit", () => {
+    const diagram = parseMermaidStateDiagram(`stateDiagram-v2
+  direction TB
+  B --> C
+  AcceptingJobs --> B
+  AcceptingJobs --> E
+  D --> C
+  AcceptingJobs --> AcceptingJobs: job`)
+    const drawing = createStateDiagramDrawing(diagram)
+    const loop = drawing.transitionPlans.find((plan) => plan.route.kind === "self")!
+
+    expect(loop.cells.some((cell) => cell.arrowDirection)).toBe(true)
+    expect(drawing.grid.toString()).toContain("job")
+  })
+
+  test("places both self-transition labels when one loop is routed above the state", () => {
+    const output = renderStateDiagram(`stateDiagram-v2
+  direction TB
+  C --> A
+  B --> C
+  A --> B
+  A --> A: retry
+  A --> A: reset`)
+
+    expect(output).toContain("retry")
+    expect(output).toContain("reset")
+  })
+
   test("renders self transitions from choice pseudo-states", () => {
     const output = renderStateDiagram(`stateDiagram-v2
   direction LR
