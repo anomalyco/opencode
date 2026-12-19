@@ -788,5 +788,16 @@
   "rune.sections.addTo": "添加到分组",
   "rune.plugins.trust.capabilities.serverRpc": "调用服务器插件的 RPC 方法",
   "rune.plugins.trust.capabilities.shaders": "运行自定义 GPU 片元着色器（WGSL）和整窗颜色滤镜",
-  "rune.plugins.trust.overrideNotice": "覆盖插件始终会获得全部宿主权限（即使未声明任何能力），并继承被替换的内置插件的宿主钩子。"
+  "rune.plugins.trust.overrideNotice": "覆盖插件始终会获得全部宿主权限（即使未声明任何能力），并继承被替换的内置插件的宿主钩子。",
+  "rune.navigation.row.count": "会话数",
+  "rune.navigation.section.hidden": "已隐藏",
+  "rune.settings.shortcuts.addKeyFor": "为 {{title}} 添加按键",
+  "rune.settings.shortcuts.replace": "替换",
+  "rune.settings.shortcuts.replaceFor": "替换 {{title}} 的快捷键",
+  "rune.settings.shortcuts.resetFor": "重置 {{title}} 的快捷键",
+  "rune.settings.shortcuts.unbindFor": "解除 {{title}} 的快捷键绑定",
+  "rune.command.prompt.newline": "插入换行",
+  "rune.command.prompt.submit": "发送提示",
+  "rune.settings.followUp.unbound": "选择将后续消息加入队列还是引导当前轮次。",
+  "rune.settings.shortcuts.promptNeedsModifier": "提示快捷键请使用修饰键、Enter 或功能键。"
 }
