@@ -19,7 +19,8 @@ use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
 use crate::pages::secrets;
-use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
+use crate::pages::servers::compaction::Buffer;
+use crate::pages::servers::{self, parse_global_preferences_bytes, parse_shells_bytes};
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
 
 /// Background server request dispatched by [`SettingsHost::spawn_job`].
@@ -102,13 +103,18 @@ pub enum SettingsRequest {
         credential: String,
         label: String,
     },
-    LoadServerShells {
+    LoadServerPreferences {
         key: ServerKey,
     },
     SetServerShell {
         key: ServerKey,
         value: String,
         previous: String,
+    },
+    SetServerCompaction {
+        key: ServerKey,
+        value: Buffer,
+        previous: Buffer,
     },
     SetMcpApps {
         key: ServerKey,
@@ -250,14 +256,20 @@ pub enum SettingsReply {
         description: String,
         result: Result<(), String>,
     },
-    ServerShellsLoaded {
+    ServerPreferencesLoaded {
         key: ServerKey,
         list: Option<Vec<(String, String, bool)>>,
         current: Option<String>,
+        compaction: Option<Buffer>,
     },
     ServerShellSaved {
         key: ServerKey,
         previous: String,
+        failed: Option<WireError>,
+    },
+    ServerCompactionSaved {
+        key: ServerKey,
+        previous: Buffer,
         failed: Option<WireError>,
     },
     McpAppsSaved {
@@ -470,15 +482,20 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
         SettingsRequest::RenameAccount { server, credential, label } => {
             account_write(server, srv.credential_rename(&credential, &label).await, String::new(), String::new())
         }
-        SettingsRequest::LoadServerShells { key } => {
+        SettingsRequest::LoadServerPreferences { key } => {
             let list = srv.get_json_with("/api/config/shell", parse_shells_bytes).await.ok().flatten();
-            let current = srv.get_json_with("/api/config", parse_global_shell_bytes).await.ok().flatten();
-            SettingsReply::ServerShellsLoaded { key, list, current }
+            let (current, compaction) = srv.get_json_with("/api/config", parse_global_preferences_bytes).await.ok().flatten().unzip();
+            SettingsReply::ServerPreferencesLoaded { key, list, current, compaction }
         }
         SettingsRequest::SetServerShell { key, value, previous } => {
             let body = json!({ "shell": if value.is_empty() { Value::Null } else { Value::String(value) } });
             let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
             SettingsReply::ServerShellSaved { key, previous, failed }
+        }
+        SettingsRequest::SetServerCompaction { key, value, previous } => {
+            let body = json!({ "compaction": { "buffer": value.wire() } });
+            let failed = srv.write("PATCH", "/api/experimental/config", Some(body)).await.err();
+            SettingsReply::ServerCompactionSaved { key, previous, failed }
         }
         SettingsRequest::SetMcpApps { key, value } => {
             let outcome = if let Err(e) = srv.write(
@@ -697,25 +714,9 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             }
             host.sync_catalogs(None);
         }
-        SettingsReply::ServerShellsLoaded { key, list, current } => {
-            tx.instant();
-            let st = host.settings_pages_mut().servers.shells.entry(key).or_default();
-            if let Some(list) = list {
-                st.list = list;
-            }
-            if let Some(current) = current {
-                st.current = current;
-            }
-        }
-        SettingsReply::ServerShellSaved { key, previous, failed } => {
-            if let Some(e) = failed {
-                tx.instant();
-                host.settings_pages_mut().servers.shells.entry(key).or_default().current = previous;
-                host.toast_failed_wire(t!("common.requestFailed").into(), &e);
-            } else {
-                host.on_server_shell_changed(&key);
-            }
-        }
+        SettingsReply::ServerPreferencesLoaded { key, list, current, compaction } => servers::apply_loaded(host, key, list, current, compaction, tx),
+        SettingsReply::ServerShellSaved { key, previous, failed } => servers::apply_shell_saved(host, key, previous, failed, tx),
+        SettingsReply::ServerCompactionSaved { key, previous, failed } => servers::apply_compaction_saved(host, key, previous, failed, tx),
         SettingsReply::McpAppsSaved { key, value, outcome } => {
             tx.instant();
             crate::pages::experimental::step_mcp_apps(
