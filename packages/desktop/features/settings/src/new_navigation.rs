@@ -75,7 +75,6 @@ named_enum! {
 named_enum! {
     ProjectRowAction {
         Pin => "pin", "navigation.rowAction.pin",
-        NewSession => "newSession", "command.session.new",
         Edit => "edit", "dialog.project.edit.title",
         Close => "close", "common.close",
     } optional
@@ -162,7 +161,7 @@ impl Default for NavigationSettings {
             show_time: false,
             show_count: true,
             row_actions: Vec::new(),
-            project_actions: vec![ProjectRowAction::Pin, ProjectRowAction::NewSession, ProjectRowAction::Edit],
+            project_actions: vec![ProjectRowAction::Pin, ProjectRowAction::Edit],
             hide_action: HideAction::Ask,
             subagents: false,
             archived: false,

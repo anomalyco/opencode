@@ -135,8 +135,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         };
         let project_actions = match heading {
             SectionHeading::Project { server: Some(server), project_id: Some(project), .. } => {
-                let directory = proj.map(|p| p.directory.as_str());
-                super::super::project_actions::buttons(s, p, server, project, directory)
+                super::super::project_actions::buttons(s, p, server, project)
             }
             _ => None,
         };

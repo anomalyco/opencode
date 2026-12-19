@@ -259,13 +259,15 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
             let action = match group.then(|| group_place(s, section, tabs, project)).flatten() {
                 Some((server, place)) => match (&place, project) {
-                    (Place::Project(pr), _) => crate::shell::navigation::project_actions::buttons(
-                        s,
-                        p,
-                        &server,
-                        &pr.id,
-                        Some(pr.directory.as_str()),
-                    ),
+                    (Place::Project(pr), _) => {
+                        let new = project_head::new_button(p, super::row::SLOT, server.clone(), place.clone());
+                        let actions =
+                            crate::shell::navigation::project_actions::buttons(s, p, &server, &pr.id);
+                        Some(match actions {
+                            Some(actions) => row().gap(2.0).center_y().child(actions).child(new),
+                            None => new,
+                        })
+                    }
                     _ => Some(project_head::new_button(p, super::row::SLOT, server, place)),
                 },
                 None => (!group).then(|| remove_button(p, &section.id)),
