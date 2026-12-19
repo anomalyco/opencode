@@ -873,6 +873,7 @@ dependencies = [
 name = "net-trust"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "rune-deflate",
  "rustls",
  "rustls-native-certs",
@@ -1574,6 +1575,7 @@ name = "opencode-feature-settings"
 version = "0.0.1"
 dependencies = [
  "harness-log",
+ "net-trust",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",

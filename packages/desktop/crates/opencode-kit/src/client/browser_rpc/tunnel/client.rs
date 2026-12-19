@@ -7,7 +7,7 @@
 //! `perMessageDeflate` and redirects, enforces verified TLS, and classifies auth/TLS/blocked/
 //! protocol/transport errors explicitly without downgrading.
 
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::time::Duration;
 
 use tungstenite::client::IntoClientRequest;
@@ -144,31 +144,21 @@ pub fn open_authenticated_websocket(
         &ticket.protocol.to_string(),
     )?;
 
-    let addrs = resolve_ws_addrs(&ws_url);
-    if addrs.is_empty() {
+    let Some((host, port)) = ws_host_port(&ws_url) else {
         return Err(TunnelUpgradeError::new(
             TunnelUpgradeFailureKind::Transport,
-            "Could not resolve browser stream tunnel server address.",
-        ));
-    }
-    let mut last_err = None;
-    let mut connected = None;
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, PREWARM_WAIT_TIMEOUT) {
-            Ok(s) => {
-                connected = Some(s);
-                break;
-            }
-            Err(e) => last_err = Some(e),
-        }
-    }
-    let Some(tcp) = connected else {
-        let msg = last_err.map_or_else(|| "connect failed".into(), |e| e.to_string());
-        return Err(TunnelUpgradeError::new(
-            TunnelUpgradeFailureKind::Transport,
-            format!("Browser stream tunnel connection failed: {msg}"),
+            "Could not read the browser stream tunnel server address.",
         ));
     };
+    // Through the proxy Settings › Network names when the tunnel server is not this machine, so a
+    // remote one is neither reached around the proxy nor looked up here
+    // (`crates/net-trust/src/proxy/socket.rs`).
+    let tcp = net_trust::proxy::dial(&ws_url, &host, port, PREWARM_WAIT_TIMEOUT).map_err(|e| {
+        TunnelUpgradeError::new(
+            TunnelUpgradeFailureKind::Transport,
+            format!("Browser stream tunnel connection failed: {e}"),
+        )
+    })?;
     tcp.set_nodelay(true).ok();
     tcp.set_read_timeout(Some(PREWARM_WAIT_TIMEOUT)).ok();
     tcp.set_write_timeout(Some(PREWARM_WAIT_TIMEOUT)).ok();
@@ -205,35 +195,18 @@ fn insert_header(
     Ok(())
 }
 
-fn resolve_ws_addrs(url: &str) -> Vec<SocketAddr> {
-    let Some((scheme, rest)) = url.split_once("://") else { return Vec::new() };
-    let Some(authority) = rest.split(['/', '?']).next() else { return Vec::new() };
+/// The host and port the tunnel URL points at, with the port its scheme implies when it carries
+/// none. An IPv6 literal keeps its brackets, which is how the dialer wants it.
+fn ws_host_port(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?']).next()?;
     let default_port = if scheme == "wss" || scheme == "https" { 443 } else { 80 };
-    let host_port = if authority.starts_with('[') {
-        if authority.contains("]:") {
-            authority.to_owned()
-        } else {
-            format!("{authority}:{default_port}")
-        }
-    } else if authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
-        authority.to_owned()
-    } else {
-        format!("{authority}:{default_port}")
-    };
-    if let Ok(a) = host_port.parse::<SocketAddr>() {
-        return vec![a];
+    // An IPv6 literal keeps its own colons inside brackets (`[::1]:8080`).
+    let host_end = authority.rfind(']').map_or(0, |bracket| bracket + 1);
+    match authority[host_end..].split_once(':') {
+        Some((head, port)) => Some((authority[..host_end + head.len()].to_owned(), port.parse().ok()?)),
+        None => Some((authority.to_owned(), default_port)),
     }
-    let mut out = Vec::new();
-    if let Ok(iter) = host_port.to_socket_addrs() {
-        for a in iter {
-            if !out.contains(&a) {
-                out.push(a);
-            }
-        }
-    }
-    // Sort IPv4 before IPv6 for fast localhost loopback connect while preserving IPv6 fallback.
-    out.sort_by_key(|a| u8::from(a.is_ipv6()));
-    out
 }
 
 fn classify_ws_handshake_error(err: WsError) -> TunnelUpgradeError {

@@ -60,6 +60,7 @@ mod popup_paint;
 mod preview;
 mod profile;
 mod prompts;
+mod proxy;
 mod selection;
 mod startup;
 mod tab_client;

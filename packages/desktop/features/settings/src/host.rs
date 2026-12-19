@@ -207,6 +207,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn relaunch(&mut self, tx: &mut Tx) {
         tx.relaunch();
     }
+    /// Whether the saved proxy differs from the one this process launched with, leaving its
+    /// existing agents and its running local server on the old route until the app restarts.
+    fn proxy_needs_restart(&self) -> bool {
+        false
+    }
     fn play_sound(&mut self, _id: &str) {}
     /// Requests browser notification permission from an explicit user gesture when a notification
     /// switch is enabled while permission is undecided (no-op on native platforms).

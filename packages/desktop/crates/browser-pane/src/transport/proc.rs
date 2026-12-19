@@ -92,6 +92,15 @@ fn engine_command(
         .arg("--lang")
         .arg(chromium_locale(opencode_i18n::locale().id()))
         .env(profile::PROFILE_ENV, profile);
+    // The engine strips every proxy switch off its own command line before CEF reads it, because an
+    // outside one passes straight through on Windows, so the proxy the app means travels in the
+    // environment and the engine puts it back (`apps/browser-engine/src/proxy.rs`). Without it a
+    // pane would fall back to the operating system's proxy, which on a machine that has none means
+    // going direct and resolving every host name here.
+    if let Some((server, bypass)) = net_trust::proxy::browser() {
+        cmd.env("OPENCODE_BROWSER_PROXY", server);
+        cmd.env("OPENCODE_BROWSER_PROXY_BYPASS", bypass);
+    }
     // Redirect Unix `TMPDIR` before `exec` so libSystem, Foundation, AppKit, and Chromium's
     // `ProcessSingleton` never touch macOS `/var/folders` even before `main()` runs.
     #[cfg(unix)]

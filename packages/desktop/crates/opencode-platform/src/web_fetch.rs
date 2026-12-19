@@ -311,7 +311,14 @@ impl ureq::unversioned::resolver::Resolver for PublicOnlyResolver {
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         let addrs = self.0.resolve(uri, config, timeout)?;
-        if addrs.is_empty() || addrs.iter().any(|a| !browser_policy::is_public_ip(a.ip())) {
+        // A proxy's own address is the one lookup allowed to land anywhere: proxies live on
+        // loopback and inside networks, and for a proxied request it is the only address resolved
+        // at all (the destination's host name goes to the proxy). The destination is still checked
+        // as a URL by `is_public_http_url` on every hop.
+        let public_only = !config.proxy().is_some_and(|proxy| proxy.uri() == uri);
+        if addrs.is_empty()
+            || (public_only && addrs.iter().any(|a| !browser_policy::is_public_ip(a.ip())))
+        {
             return Err(ureq::Error::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "refused non-public IP resolution",

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -280,25 +280,18 @@ fn dial(
 
     // Derive TCP destination directly from tungstenite's parsed URI to avoid parser differentials.
     let uri = req.uri();
-    let host = uri.host().ok_or_else(|| "WebSocket URL is missing a host".to_owned())?;
+    let host = uri.host().ok_or_else(|| "WebSocket URL is missing a host".to_owned())?.to_owned();
     let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-    let addrs = resolve_host_port(host, port)?;
+    let url = uri.to_string();
 
-    let mut last_err = String::from("could not connect");
-    let mut connected = None;
-    for addr in addrs {
-        if control.state() != WsPhase::Connecting {
-            return Err("WebSocket closed while connecting".into());
-        }
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(tcp) => {
-                connected = Some(tcp);
-                break;
-            }
-            Err(e) => last_err = e.to_string(),
-        }
+    // Through the proxy Settings › Network names, which is also what keeps the host name off this
+    // computer: a socket opened here would otherwise both resolve it and go around the proxy
+    // (`net-trust/src/proxy/socket.rs`). Nothing is dialed when the proxy can't carry it.
+    let tcp = net_trust::proxy::dial(&url, &host, port, CONNECT_TIMEOUT)
+        .map_err(|e| fail(format_args!("WebSocket connect failed: {e}")))?;
+    if control.state() != WsPhase::Connecting {
+        return Err("WebSocket closed while connecting".into());
     }
-    let tcp = connected.ok_or_else(|| fail(format_args!("WebSocket connect failed: {last_err}")))?;
     tcp.set_nodelay(true).ok();
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).ok();
     tcp.set_write_timeout(Some(CONNECT_TIMEOUT)).ok();
@@ -311,21 +304,6 @@ fn dial(
         Err(tungstenite::HandshakeError::Failure(e)) => Err(fail(format_args!("WebSocket handshake failed: {e}"))),
         Err(tungstenite::HandshakeError::Interrupted(_)) => Err("WebSocket handshake interrupted".into()),
     }
-}
-
-fn resolve_host_port(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return Ok(vec![SocketAddr::new(ip, port)]);
-    }
-    let addrs: Vec<SocketAddr> = (bare, port)
-        .to_socket_addrs()
-        .map_err(|e| fail(format_args!("failed to resolve {host}:{port}: {e}")))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(fail(format_args!("no addresses resolved for {host}:{port}")));
-    }
-    Ok(addrs)
 }
 
 fn tcp_ref(ws: &WebSocket<MaybeTlsStream<TcpStream>>) -> &TcpStream {

@@ -222,6 +222,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             other => other.tab_label().to_owned(),
         };
         let keywords = match page {
+            Page::Network => "proxy http https bypass vpn firewall",
             Page::Shortcuts => "keybind keyboard hotkey",
             Page::About => "version license credits",
             Page::Experimental => "experiments preview beta",
@@ -493,6 +494,10 @@ const CUSTOM_ROWS: &[Row] = &[
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description")), "graphics gpu cpu software hardware acceleration memory remote desktop rdp vm restart"),
     #[cfg(target_arch = "wasm32")]
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description.web")), "graphics gpu cpu software hardware acceleration memory webgpu canvas reload"),
+    #[cfg(not(target_arch = "wasm32"))]
+    (Page::Network, "settings-proxy-address", key!("rune.settings.network.row.address.title"), None, Some(key!("rune.settings.network.row.address.description")), "proxy http https port socks vpn corporate firewall"),
+    #[cfg(not(target_arch = "wasm32"))]
+    (Page::Network, "settings-proxy-bypass", key!("rune.settings.network.row.bypass.title"), None, Some(key!("rune.settings.network.row.bypass.description")), "proxy bypass exclude no_proxy direct hosts"),
     (Page::Servers, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
 ];
 

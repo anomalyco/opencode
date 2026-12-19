@@ -1,6 +1,9 @@
-//! Native HTTP/1.1 `GET /api/event` dialer with bounded DNS, corporate HTTP/HTTPS proxy support
-//! (`ureq::Proxy::try_from_env` + `NO_PROXY`), `net_trust` TLS, and non-blocking handoff to
-//! `opencode-events-rune`.
+//! Native HTTP/1.1 `GET /api/event` dialer with bounded DNS, HTTP, HTTPS and SOCKS5 proxy support
+//! (Settings › Network, else `ureq::Proxy::try_from_env` + `NO_PROXY`), `net_trust` TLS, and
+//! non-blocking handoff to `opencode-events-rune`.
+//!
+//! A proxied stream resolves the proxy's address and nothing else, leaving the server's host name
+//! for the proxy to look up.
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -152,17 +155,15 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
     Ok(ConnectedSse { transport, leftover, chunk_state, encoding: head.encoding, handshake_deadline: deadline })
 }
 
+/// The proxy this stream goes through: Settings › Network's when its switch is on, and otherwise
+/// the environment's, bypass list applied either way (`crates/net-trust/src/proxy.rs`). Whichever
+/// it is, `connect_via_proxy` goes through it or fails: the stream reconnects and reports a proxy
+/// it cannot use rather than dialing around it.
 fn select_proxy(base: &str) -> Option<ureq::Proxy> {
     if http::loopback(base) {
         return None;
     }
-    let proxy = ureq::Proxy::try_from_env()?;
-    if let Ok(uri) = base.parse::<ureq::http::Uri>()
-        && proxy.is_no_proxy(&uri)
-    {
-        return None;
-    }
-    Some(proxy)
+    net_trust::proxy::for_url(base)
 }
 
 fn proxy_auth_header(proxy: &ureq::Proxy) -> Option<String> {
@@ -197,7 +198,7 @@ fn connect_via_proxy(
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(raw_host);
     let addrs = resolve_addrs_bounded(proxy_host, proxy.port(), deadline)?;
-    let tcp = connect_tcp(&addrs, deadline)?;
+    let mut tcp = connect_tcp(&addrs, deadline)?;
     tcp.set_nodelay(true).ok();
     let proxy_auth = proxy_auth_header(proxy);
 
@@ -254,6 +255,22 @@ fn connect_via_proxy(
             let tls = net_trust::TlsTcpStream::connect(tcp, proxy_host, rem).map_err(map_tls_err)?;
             let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
             Ok((SseTransport::Tls(Box::new(tls)), target, proxy_auth))
+        }
+        // A SOCKS proxy has no CONNECT to borrow, so net-trust does its handshake instead. What
+        // comes back is a tunnel to the server, which from here on reads exactly like a direct
+        // connection: the request is origin-form and any TLS goes on top of it.
+        (ureq::ProxyProtocol::Socks5 | ureq::ProxyProtocol::Socks5h, tls) => {
+            net_trust::proxy::socks5_handshake(&mut tcp, proxy, &parsed.connect_host, parsed.port, remaining(deadline)?)
+                .map_err(|e| down(WireKind::Other(e.to_string())))?;
+            let transport = if tls {
+                let rem = remaining(deadline)?;
+                SseTransport::Tls(Box::new(
+                    net_trust::TlsTcpStream::connect(tcp, &parsed.connect_host, rem).map_err(map_tls_err)?,
+                ))
+            } else {
+                SseTransport::Plain(tcp)
+            };
+            Ok((transport, parsed.origin_target("/api/event"), None))
         }
         (proto, _) => Err(down(WireKind::Other(format!("unsupported proxy protocol {proto:?} for SSE")))),
     }
