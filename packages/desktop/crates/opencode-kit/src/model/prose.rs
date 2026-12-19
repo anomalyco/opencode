@@ -124,16 +124,14 @@ fn scan_fence_info_flags(bytes: &[u8], first_tick: Option<usize>) -> u16 {
 }
 
 #[inline]
-fn video_link_scan_start(bytes: &[u8], first_lbracket: usize) -> Option<usize> {
-    if let Some(lt) = memchr::memchr(b'<', bytes)
-        && memchr::memchr(b':', &bytes[lt + 1..]).is_some()
-        && memchr::memchr(b'>', &bytes[lt + 1..]).is_some()
-    {
-        return Some(lt.min(first_lbracket));
-    }
+fn has_video_link_marker(bytes: &[u8], first_lbracket: usize) -> bool {
     let tail = &bytes[first_lbracket..];
-    (memchr::memmem::find(tail, b"](").is_some() || memchr::memmem::find(tail, b"]:").is_some())
-        .then_some(first_lbracket)
+    memchr::memmem::find(tail, b"](").is_some()
+        || memchr::memmem::find(tail, b"]:").is_some()
+        || memchr::memchr(b'<', bytes).is_some_and(|lt| {
+            let after = &bytes[lt + 1..];
+            memchr::memchr(b':', after).is_some() && memchr::memchr(b'>', after).is_some()
+        })
 }
 
 #[inline]
@@ -154,7 +152,7 @@ fn may_have_math_str(s: &str) -> bool {
 fn may_have_video_link_str(s: &str) -> bool {
     let bytes = s.as_bytes();
     memchr::memchr(b'[', bytes).is_some_and(|lb| {
-        video_link_scan_start(bytes, lb).is_some_and(|start| crate::path::mentions_video(&s[start..]))
+        has_video_link_marker(bytes, lb) && crate::path::mentions_video(s)
     })
 }
 
@@ -184,7 +182,7 @@ fn compute_flags(s: &str) -> u16 {
         if (lb > 0 && bytes[lb - 1] == b'!') || memchr::memmem::find(&bytes[lb..], b"![").is_some() {
             flags |= FLAG_HAS_IMAGE;
         }
-        if let Some(start) = video_link_scan_start(bytes, lb) && crate::path::mentions_video(&s[start..]) {
+        if has_video_link_marker(bytes, lb) && crate::path::mentions_video(s) {
             flags |= FLAG_MAY_HAVE_VIDEO_LINK;
         }
     }
