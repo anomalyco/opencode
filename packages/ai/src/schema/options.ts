@@ -341,6 +341,8 @@ export interface LanguageModelCompatibility {
   readonly requireAssistantContent?: boolean
   readonly zaiToolStream?: boolean
   readonly requireSignature?: boolean
+  /** Recover DeepSeek DSML tool calls that a serving lane leaked into the text channel. Overrides model-ID detection. */
+  readonly dsmlRecovery?: boolean
 }
 
 /**
