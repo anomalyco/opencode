@@ -10,6 +10,10 @@ import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Standalone } from "../../services/standalone"
 
+// ReadTool accepts 20 MiB media (~27 MiB base64) and ACP ndJsonStream accepts 32 MiB messages;
+// keep SSE headroom above both so valid oversized tool or prompt events do not abort the shared stream.
+const ACPMaxSseEventBytes = 64 * 1024 * 1024
+
 export default Runtime.handler(
   Commands.commands.acp,
   Effect.fn("cli.acp")(function* (input) {
@@ -23,7 +27,10 @@ export default Runtime.handler(
     }
     process.env.OPENCODE_CLIENT = "acp"
     const endpoint = yield* Standalone.start()
-    const client = yield* OpenCode.make({ baseUrl: endpoint.url }).pipe(
+    const client = yield* OpenCode.make({
+      baseUrl: endpoint.url,
+      sseOptions: { maxEventSize: ACPMaxSseEventBytes },
+    }).pipe(
       Effect.provideServiceEffect(
         HttpClient.HttpClient,
         HttpClient.HttpClient.pipe(

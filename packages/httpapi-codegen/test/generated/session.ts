@@ -71,7 +71,10 @@ type RawGroup = HttpApiClient.Client.Group<typeof GroupSession, never, never>
 
 const EndpointHealthDeclaredError = Schema.Never
 const mapEndpointHealthError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointHealthDeclaredError)(error)
       ? error
@@ -81,7 +84,10 @@ const EndpointHealth = (raw: RawGroup) => () => raw["health"]({}).pipe(Effect.ma
 type EndpointListInput = { readonly archived?: (typeof EndpointListQuery.Type)["archived"] }
 const EndpointListDeclaredError = Schema.Never
 const mapEndpointListError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointListDeclaredError)(error)
       ? error
@@ -92,7 +98,10 @@ const EndpointList = (raw: RawGroup) => (input?: EndpointListInput) =>
 type EndpointGetInput = { readonly sessionID: (typeof EndpointGetParams.Type)["sessionID"] }
 const EndpointGetDeclaredError = Schema.Union([EndpointGetError0])
 const mapEndpointGetError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointGetDeclaredError)(error)
       ? error
@@ -106,7 +115,10 @@ const EndpointGet = (raw: RawGroup) => (input: EndpointGetInput) =>
 type EndpointInterruptInput = { readonly sessionID: (typeof EndpointInterruptParams.Type)["sessionID"] }
 const EndpointInterruptDeclaredError = Schema.Never
 const mapEndpointInterruptError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointInterruptDeclaredError)(error)
       ? error
@@ -123,7 +135,10 @@ type EndpointConfigureInput = {
 }
 const EndpointConfigureDeclaredError = Schema.Never
 const mapEndpointConfigureError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointConfigureDeclaredError)(error)
       ? error
