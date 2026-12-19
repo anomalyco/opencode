@@ -91,6 +91,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn tab_key_by_id(&self, id: &str) -> Option<TabKey> {
         self.tabs().into_iter().find(|t| t.id == id).map(|t| t.key())
     }
+    /// Looks up a tab's owning [`ServerKey`] by its session or draft ID (including draft tabs,
+    /// without cloning the full [`Self::tabs`] list).
+    fn tab_server_by_id(&self, id: &str) -> Option<ServerKey> {
+        self.tabs().into_iter().find(|t| t.id == id).map(|t| t.server)
+    }
     /// Session IDs of all non-draft open tabs (for pruning persisted timeline places).
     fn session_tab_ids(&self) -> Vec<String> {
         self.tabs().into_iter().filter(|t| !t.is_draft).map(|t| t.id).collect()

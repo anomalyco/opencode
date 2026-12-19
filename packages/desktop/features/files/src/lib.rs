@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod cache_budget;
+mod download;
 mod search;
 mod sweep;
 pub mod code_paths;
@@ -124,6 +125,8 @@ pub struct SessionFiles {
     pub videos: HashMap<String, video::FileVideo>,
     /// Loaded PDF metadata and bounded bytes for inline browser-pane PDF preview.
     pub pdfs: HashMap<String, pdf::FilePdf>,
+    /// Paths whose inline preview exceeded the read budget (still downloadable via the toolbar).
+    pub(crate) too_large: HashSet<String>,
     /// Root workspace directory listing lifecycle (`packages/app/src/workspaces/files/tree-machine.ts`).
     pub tree_load: TreeLoad,
     /// Throttled refresh lifecycle for an already-loaded workspace tree.
@@ -195,6 +198,7 @@ impl Default for SessionFiles {
             script_loaded: HashSet::new(),
             videos: HashMap::new(),
             pdfs: HashMap::new(),
+            too_large: HashSet::new(),
             tree_load: TreeLoad::Idle,
             tree_refresh: TreeRefresh::Idle,
             tree_load_gen: 0,
@@ -247,6 +251,7 @@ impl SessionFiles {
         }
         self.evicted_previews.remove(path);
         self.evicted_docs.remove(path);
+        self.too_large.remove(path);
         self.doc_last_used.remove(path);
         self.code_paths.remove(path);
         let had_pdf = self.pdfs.remove(path).is_some();
@@ -488,6 +493,7 @@ pub(crate) struct DirBatch {
     pub dir_key: Option<path_index::DirKey>,
     pub generation: u64,
     pub is_refresh: bool,
+    pub missing_location: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
 pub(crate) struct FindBatch { pub dir_key: path_index::DirKey, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }
@@ -503,6 +509,8 @@ pub struct FilesPane {
     /// once the last open tab for that directory closes.
     pub(crate) shared_dirs: HashMap<path_index::DirKey, std::rc::Weak<std::cell::RefCell<path_index::SharedDir>>>,
     pub empty_doc: CodeDocState,
+    /// Shared empty session returned when a session is absent or its binding changed.
+    empty_session: SessionFiles,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
     /// How wide rendered Markdown and HTML run, the same for every file.
@@ -513,6 +521,8 @@ pub struct FilesPane {
     /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) auth_videos: video::AuthVideoDownloads,
+    /// In-flight byte-preserving file downloads from the artifact preview menu.
+    pub(crate) downloads: download::FileDownloads,
     /// The server watches the open files hold (`watch`).
     pub watches: watch::Watches,
     /// The active file tab last transitioned to (settled immediately, even for unwatched paths).
@@ -539,6 +549,8 @@ pub struct FilesPane {
     /// Active per-session debounced or running file searches, pruned once settled or forgotten.
     pub(crate) find_fetches: HashMap<String, data::FindFetch>,
     pub(crate) find_seq: u64,
+    /// Active-session `(session_id, trimmed_query)` search deferred while route side effects settle.
+    pub(crate) deferred_search: Option<(String, String)>,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
     /// Monotonic MRU counter assigned to `FileImage::last_used`.
@@ -583,6 +595,7 @@ impl Default for FilesPane {
             media: Default::default(),
             spoken_match: None,
             empty_doc: CodeDocState::default(),
+            empty_session: SessionFiles::default(),
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
             read_width: markdown::ReadWidth::default(),
@@ -590,6 +603,7 @@ impl Default for FilesPane {
             read_servers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             auth_videos: Default::default(),
+            downloads: Default::default(),
             watches: Default::default(),
             shown: None,
             shown_watched: None,
@@ -603,6 +617,7 @@ impl Default for FilesPane {
             pending_dir_batches: std::cell::Cell::new(0),
             find_fetches: HashMap::new(),
             find_seq: 0,
+            deferred_search: None,
             images: None,
             image_seq: 0,
             doc_seq: 0,
@@ -621,6 +636,30 @@ impl Default for FilesPane {
 }
 
 impl FilesPane {
+    /// Shared empty session, avoiding per-frame `SessionFiles::default()` construction.
+    pub fn empty_session(&self) -> &SessionFiles {
+        &self.empty_session
+    }
+
+    /// Returns `sid`'s session files, or the shared empty session when absent.
+    pub fn session_or_empty(&self, sid: &str) -> &SessionFiles {
+        self.sessions.get(sid).unwrap_or(&self.empty_session)
+    }
+
+    /// Returns the trimmed query deferred for `sid`, if any.
+    pub fn deferred_search_query(&self, sid: &str) -> Option<&str> {
+        self.deferred_search.as_ref().filter(|(s, _)| s == sid).map(|(_, q)| q.as_str())
+    }
+    /// Whether `(sid, query)` is queued in `deferred_search` awaiting route settle.
+    pub fn has_deferred_search(&self, sid: &str, query: &str) -> bool { self.deferred_search_query(sid) == Some(query) }
+    pub(crate) fn clear_deferred_search(&mut self, sid: &str) {
+        if self.deferred_search_query(sid).is_some() { self.deferred_search = None; }
+    }
+    /// Clears `deferred_search` only when it still matches `(sid, expected_query)`.
+    pub fn clear_deferred_search_if(&mut self, sid: &str, expected_query: &str) {
+        if self.has_deferred_search(sid, expected_query) { self.deferred_search = None; }
+    }
+
     pub fn reply_version(&self, sid: &str) -> u64 {
         self.replies.version(sid)
     }

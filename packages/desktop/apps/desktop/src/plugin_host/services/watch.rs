@@ -184,7 +184,7 @@ impl SessionInputs {
             server: crate::servers::runtime::active(app).clone(),
             shared: [
                 Stamp(sessions_id, sessions_ver),
-                Stamp::of(&app.projects),
+                { let (id, ver) = crate::session_cost::projects_structural_version(app); Stamp(id, ver) },
                 Stamp::of(&app.running),
                 Stamp::of(&app.inboxes),
                 Stamp::of(&app.context_windows),

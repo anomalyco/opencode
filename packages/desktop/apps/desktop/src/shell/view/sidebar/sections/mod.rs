@@ -1,5 +1,5 @@
 //! Side tab sections, drawn: one list of side tabs, some under section headers (the sidebar's
-//! one header look, `section_head`) anywhere in it, set 12 pt clear of neighbouring sections
+//! one header look, `section_head`) anywhere in it, set 18 pt clear of neighbouring sections
 //! and ungrouped tabs. With no sections it draws as the vertical `TabStrip` does (28 pt rows, 3 pt
 //! apart). Selected tabs wear a quiet neutral surface and inset ring, and while any are selected a
 //! small bar along the sidebar's foot counts them and offers Group (⌘G) and Clear.
@@ -13,7 +13,8 @@ mod row;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 
-pub(crate) use header::{end_slot as head_end_slot, recent as recent_header};
+pub(crate) use header::{end_slot as head_end_slot, project_end_slot, recent as recent_header};
+pub(crate) use row::session_facts;
 pub(super) use row::touch_action_buckets;
 pub(crate) use menu::{run_session_menu, run_tab_menu, session_add_to, tab_menu_lines};
 
@@ -165,22 +166,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         let moved = !dragging && was_placed.get(uid).is_some_and(|was| &**was != at);
         look::Place { over, hidden: tab_hidden(uid), bare: false, moved }
     };
-    // List options sit on the first header below the pins; with none, under a plain Sessions
-    // header in the same look.
-    let options_at = laid.entries.iter().position(|e| matches!(e, Entry::Section(..)));
-    let options_row = options_at.is_none().then(|| {
-        row()
-            .key("sections-options")
-            .w_full()
-            .h(HEAD_H)
-            .pl(super::section_head::PAD_START)
-            // 2 pt centres the 24 pt options button on the rows' status column, as on Recent's headers.
-            .pr(2.0)
-            .center_y()
-            .child(super::section_head::label(t!("navigation.view.sessions").to_owned(), p.muted, false))
-            .child(el().grow(1.0))
-            .child(crate::shell::navigation::customize::button(s, p))
-    });
+    let list_header = super::section_head::list_header(s, p);
     let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         tx.live_only();
         let live = s.kernel.slots.untracked(&LIVE);
@@ -251,7 +237,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     continue;
                 }
                 items = flush_top(items, &mut top_run);
-                let header = header::header(s, p, section, tabs, hidden_sec, options_at == Some(n));
+                let header = header::header(s, p, section, tabs, hidden_sec);
                 let mut rows = None;
                 if !section.collapsed {
                     let mut rows_out: Vec<El> = Vec::new();
@@ -323,7 +309,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .pb(if picked { BAR_ROOM } else { FADE })
         .motion(Spring::NONE)
         .children(lead)
-        .children(options_row)
+        .child(list_header)
         .child(items)
         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
             tx.live_only();

@@ -90,7 +90,7 @@ pub struct Settings {
     pub terminal_font_name: String,
     /// Desktop's base UI font size in px (`appearance.fontSize`, default 14, clamped 10..=24).
     pub font_size: u16,
-    /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); on by default.
+    /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); off by default.
     pub record_glitches: bool,
     /// One side panel open state for every session tab instead of one per tab (`general.sharedSidePanel`, #64950).
     pub shared_side_panel: bool,
@@ -207,7 +207,7 @@ impl Default for Settings {
             code_font_name: String::new(),
             terminal_font_name: String::new(),
             font_size: FONT_SIZE_DEFAULT,
-            record_glitches: true,
+            record_glitches: false,
             shared_side_panel: false,
             smooth_timeline: None,
             readability: None,
@@ -353,7 +353,7 @@ impl Settings {
                 .or_else(|| v["appearance"]["fontSize"].as_f64())
                 .filter(|n| n.is_finite())
                 .map_or(FONT_SIZE_DEFAULT, clamp_font_size),
-            record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(true),
+            record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(d.record_glitches),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
             readability: v["readability"].as_bool(),
@@ -399,7 +399,7 @@ impl Settings {
             spellcheck_languages: strings(&v["spellcheckLanguages"]),
             chatgpt_welcome_seen: v["chatgptPlanWelcomeSeen"].as_bool().unwrap_or(false),
             sounds: if v["sounds"].is_object() { Sounds::from_json(&v["sounds"]) } else { Sounds::default() },
-            keybinds: v["keybinds"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_default(),
+            keybinds: parse_keybinds(&v["keybinds"]),
             keep_screen_active: v["keepScreenActive"].as_bool().unwrap_or(false),
             timeline_detail: opencode_runtime::detail::Detail::from_json(&v["timelineDetail"]),
             timeline_width: TimelineWidth::parse(v["timelineWidth"].as_str()),
@@ -664,6 +664,25 @@ pub fn set_scheme(host: &mut dyn SettingsHost, scheme: Scheme, tx: &mut Tx) {
 pub fn set_terminal_placement(host: &mut dyn SettingsHost, placement: DockPlacement, tx: &mut Tx) {
     tx.instant();
     change_settings(host, |s| s.terminal_placement = placement);
+}
+
+fn parse_keybinds(v: &Value) -> BTreeMap<String, String> {
+    let Some(map) = v.as_object() else {
+        return BTreeMap::new();
+    };
+    map.iter()
+        .filter_map(|(k, val)| {
+            let key = k.trim();
+            let spec = val.as_str()?.trim();
+            let valid = !key.is_empty()
+                && !spec.is_empty()
+                && key.len() <= 128
+                && spec.len() <= 256
+                && !key.chars().any(char::is_control)
+                && !spec.chars().any(char::is_control);
+            valid.then(|| (key.to_owned(), spec.to_owned()))
+        })
+        .collect()
 }
 
 /// Settings' keys: the shortcut being recorded takes every key; Escape steps back through

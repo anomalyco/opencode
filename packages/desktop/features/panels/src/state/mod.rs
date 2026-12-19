@@ -293,6 +293,9 @@ pub struct SideState {
     /// Last idle `side-column` height plus `bottom_reserve`, so bottom-dock drags compute the
     /// exact proportional split height live without registering a raw `layout_with` read.
     pub(crate) col_base_h: Cell<Option<f32>>,
+    /// Available vertical budget (`cx.window_height() - top - col_bottom`) recorded when
+    /// `col_drag_h` was last measured, so horizontal drags reuse it without reading `layout_with`.
+    pub(crate) col_drag_win_h: Cell<Option<f32>>,
     pub(crate) side_handle_anchor_x: Cell<Option<f32>>,
     pub(crate) split_handle_anchor_h: Cell<Option<f32>>,
     pub bottom_drag_w: Cell<Option<f32>>,
@@ -459,7 +462,7 @@ impl Default for SideState {
             closing: Default::default(),
             menu: SideMenu::Closed,
             strips: Rc::default(),
-            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
+            width_holds: Default::default(), tabbar_drag_w: Default::default(), body_drag_w: Cell::new(None), split_drag_h: Cell::new(None), col_drag_h: Cell::new(None), col_base_h: Cell::new(None), col_drag_win_h: Cell::new(None), side_handle_anchor_x: Cell::new(None), split_handle_anchor_h: Cell::new(None), bottom_drag_w: Cell::new(None), bottom_drag_h: Cell::new(None),
             resolved: Default::default(),
             resolved_gen: Cell::new(0),
             tabs_stamp: Cell::new(None),
@@ -688,8 +691,11 @@ pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
 /// The tab pane `pane` of the routed session shows, if any.
 pub fn pane_shown_tab(host: &dyn PanelsHost, pane: SessionPane) -> Option<String> {
     let reg = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(&reg.session_id) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     reg.pane_active(pane, stored)
 }
 
@@ -700,7 +706,22 @@ pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
     }
     let Some(sid) = host.panel_session_id() else { return false };
     let Some(st) = host.side().sessions.get(sid) else { return false };
-    let pane = session_tab_pane(&st.tab_state.tabs, key);
-    let open = if pane == SessionPane::Bottom { st.bottom_open } else { session_side_open(host, sid) };
-    open && pane_shown_tab(host, pane).as_deref() == Some(key)
+    let tabs = &st.tab_state.tabs;
+    let pane = session_tab_pane(tabs, key);
+    let open = if pane == SessionPane::Bottom {
+        st.bottom_open
+    } else {
+        session_side_open(host, sid)
+    };
+    if !open {
+        return false;
+    }
+    // `resolve_side_region_for` only inserts tabs absent from `tabs.all` when `tab.pinned`, and
+    // pinned tabs always live in `SessionPane::Side`. Keep `Side` going through `pane_shown_tab`
+    // so `plugin_surfaces_version()` and `read.read()` tracked subscriptions remain intact for
+    // every `PanelsHost`.
+    if pane != SessionPane::Side && !tabs.all.iter().any(|k| k == key) {
+        return false;
+    }
+    pane_shown_tab(host, pane).as_deref() == Some(key)
 }

@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune-deflate = { workspace = true, features = ["std"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-native-certs = "0.8"
 ureq = { workspace = true, features = ["rustls"] }

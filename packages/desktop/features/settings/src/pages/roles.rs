@@ -16,6 +16,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -482,8 +483,7 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
 
     let agent_id_reset = spec.agent_id.clone();
     let reset = (!current.is_empty()).then(|| {
-        row()
-            .key(format!("{}-reset", spec.target))
+        with_prefixed_key(&spec.target, "-reset", |k| row().key(k))
             .role("button")
             .label(spec.reset_label)
             .h(28.0)
@@ -500,8 +500,7 @@ fn role_model_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: R
             .child(text(t!("common.reset")).font(CTRL).color(p.muted))
     });
 
-    let mut control = row()
-        .key(format!("{}-control", spec.target))
+    let mut control = with_prefixed_key(&spec.target, "-control", |k| row().key(k))
         .min_w(0.0)
         .shrink()
         .center_y()

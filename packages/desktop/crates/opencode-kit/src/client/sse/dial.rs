@@ -8,8 +8,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use base64::Engine as _;
-use flate2::read::GzDecoder;
 use rune_core::time::Instant;
+use rune_deflate::{Decoder, Format};
 
 use super::framing::{ChunkState, ChunkStep, down};
 use crate::client::polled::SseTransport;
@@ -604,7 +604,7 @@ fn decode_error_body(body: Vec<u8>, encoding: ContentEncoding) -> Vec<u8> {
         return body;
     }
     let mut decoded = Vec::new();
-    let mut decoder = GzDecoder::new(body.as_slice()).take(ERROR_BODY_LIMIT as u64 + 1);
+    let mut decoder = Decoder::new(body.as_slice(), Format::Gzip).take(ERROR_BODY_LIMIT as u64 + 1);
     match decoder.read_to_end(&mut decoded) {
         Ok(_) => {
             decoded.truncate(ERROR_BODY_LIMIT);

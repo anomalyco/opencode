@@ -218,7 +218,7 @@ impl ToolPayload {
             input_cold,
             in_scan,
             metadata_raw,
-            content_output,
+            content_output.as_deref(),
             meta_output,
             error,
             ran,
@@ -226,6 +226,74 @@ impl ToolPayload {
             settled,
         );
         Self(Arc::new(inner))
+    }
+
+    /// Like [`Self::from_preview_settled`], accepting borrowed `content_output`, `meta_output`,
+    /// and `error` slices. When `metadata_raw` is `"null"` or `"{}"` (no JSON keys to scan or
+    /// splice), skips `serde_json` scanning and builds [`ColdStr`] outputs directly from the
+    /// borrowed slices without intermediate `String`/`Box<str>` allocations.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_preview_borrowed(
+        name: &str,
+        input_raw: &str,
+        metadata_raw: &str,
+        content_output: Option<&str>,
+        meta_output: Option<&str>,
+        error: Option<&str>,
+        ran: Option<i64>,
+        settled: bool,
+    ) -> Self {
+        if !matches!(metadata_raw, "null" | "{}") {
+            let in_scan = calls_scan::scan_input_json(name, input_raw);
+            let input_cold = if settled {
+                ColdStr::compress_raw_json(input_raw)
+            } else {
+                ColdStr::from_raw_json_plain(input_raw)
+            };
+            let inner = wire_scan::scan_metadata_with_input(
+                name,
+                input_cold,
+                in_scan,
+                metadata_raw,
+                content_output,
+                meta_output.map(Box::from),
+                error.map(Box::from),
+                ran,
+                meta_output.is_some(),
+                settled,
+            );
+            return Self(Arc::new(inner));
+        }
+        let in_scan = calls_scan::scan_input_json(name, input_raw);
+        let input_cold = if settled {
+            ColdStr::compress_raw_json(input_raw)
+        } else {
+            ColdStr::from_raw_json_plain(input_raw)
+        };
+        let base_hash = crate::model::parse::lenient::hash64_tool_parts(
+            metadata_raw,
+            content_output,
+            meta_output,
+            error,
+        );
+        let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
+        let out_facts = output_scan::scan_output_facts(name, content_output.or(meta_output), None, true);
+        let wire_error: Option<Box<str>> = error.map(Box::from);
+        let summary = summary::MetaSummaryBuilder::with_wire(wire_error.clone(), ran).finish(
+            in_scan,
+            metadata_hash,
+            out_facts,
+        );
+        let pack_opt = |opt: Option<&str>| {
+            opt.map(|s| if settled { ColdStr::compress_str(s) } else { ColdStr::from_str_plain(s) })
+        };
+        let tail = PayloadTail::pack(pack_opt(content_output), pack_opt(meta_output), wire_error);
+        Self(Arc::new(ToolPayloadInner {
+            summary,
+            input: input_cold,
+            metadata: ColdStr::from_raw_json_plain(metadata_raw),
+            tail,
+        }))
     }
 
     pub fn from_synthetic(
@@ -412,7 +480,7 @@ impl ToolPayload {
             input,
             self.0.summary.input.clone(),
             meta_raw,
-            content_out,
+            content_out.as_deref(),
             meta_out,
             error,
             ran,

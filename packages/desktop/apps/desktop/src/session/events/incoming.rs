@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{Project, SessionInfo};
 use rune::{Tracked, Tx};
 
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop};
@@ -15,7 +15,10 @@ mod resync;
 
 #[cfg(feature = "perf-monitor")]
 pub(crate) use batch::backlog_bytes;
-pub(crate) use batch::{begin_frame_slice, has_backlog, poll, poll_background, stream_slice_exhausted};
+pub(crate) use batch::{
+    begin_frame_slice, has_backlog, has_backlog_or_catch_up, poll, poll_background,
+    stream_slice_exhausted,
+};
 pub(crate) use resync::{alerts_held, flush_resync_sound, on_focus, on_hidden, on_minimized, on_power, on_visibility};
 
 fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
@@ -111,6 +114,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     crate::panels::width::forget_session_compact(s, del);
                 }
                 s.forget_session_queues(&ids);
+                crate::restore::prune_promoted_sessions(s, &server, &ids);
                 let open_here = match &*s.route {
                     Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
                     _ => None,
@@ -195,7 +199,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             s.windows_forgotten();
             crate::session::media::invalidate(s, None);
-            crate::start_location::ask(s);
+            crate::start_location::ask_on_connect(s);
             crate::location_missing::reconnected(s, tx);
             s.sidebar_inbox.branches.reconnected(&active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
@@ -232,7 +236,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let active_server = crate::servers::runtime::active(s).clone();
             reconnect::note_server_version(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
-            crate::start_location::ask(s);
+            crate::start_location::ask_on_connect(s);
             s.reconnected_starts(tx);
             if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
@@ -287,6 +291,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 /// One reply to this window's own reads and writes.
 pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::WorktreesFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
+        && !matches!(&m, Incoming::DefaultDirectory(_, d) if d.is_empty())
         && reconnect::heard(s);
     match m {
         Incoming::Sessions { sessions: list, epoch } => {
@@ -393,7 +398,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         .map_or_else(|| s.root_of(&info.id), |p| s.root_of(p))
                         .to_owned();
                     let tab_before = s.tab_status(&root);
-                    s.sessions.push(info);
+                    s.push_session(info);
                     (true, false, Some((root, tab_before)))
                 }
             };
@@ -507,6 +512,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 return false;
             }
             let here = crate::servers::runtime::active(s).clone();
+            crate::restore::prune_promoted_sessions(s, &here, std::slice::from_ref(&id));
             let owns_tab = has_session_tab(s, &here, &id);
             let is_routed = s.route == Route::here(id.clone());
             let has_parent = is_routed && !owns_tab && surviving_parent_for(s, &id, std::slice::from_ref(&id), None, Some(&id)).is_some();
@@ -611,7 +617,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 if Tracked::untracked(&s.queue.starts).has_rollback(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
                     s.start_failed(&session, &id, &error, tx);
                 }
-            } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed(&id, &error) {
+            } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed_in(&session, &id, &error) {
                 status_toast::from_wire(s, error);
             }
         }
@@ -682,12 +688,14 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Projects(mut projects) => {
             s.stops.active_sync.projects_landed();
+            crate::projects::preserve_project_activity(Tracked::untracked(&s.projects), &mut projects);
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
                 let e = m.entry(info.project.as_str()).or_insert(0);
                 *e = (*e).max(Tracked::untracked(&s.recent_page).active_ms(info));
                 m
             });
-            projects.sort_by_key(|p| std::cmp::Reverse(latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active)));
+            let key = |p: &Project| latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active);
+            projects.sort_by(|a, b| crate::projects::cmp_projects_at(a, key(a), b, key(b)));
             if resync::projects_eq(Tracked::untracked(&s.projects), &projects) {
                 if !projects.is_empty() { opencode_ui::drop_off_ui(projects); }
                 return link_changed;
@@ -697,7 +705,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let old = std::mem::replace(&mut *s.projects, projects);
             if !old.is_empty() { opencode_ui::drop_off_ui(old); }
         }
-        Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
+        Incoming::DefaultDirectory(seq, directory) => { let empty = directory.is_empty(); crate::start_location::answered(s, seq, directory); if empty { return false; } }
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { requested, location, projects, session } => {
             let pid = location.project_id.clone();
@@ -718,20 +726,20 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::surfaces::browser::rpc::hold_start_gate(s, &session, &directory, release);
             return false;
         }
-        Incoming::Created(mut info) => {
+        Incoming::Created(mut info, req_id) => {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();
-            // A command sent from a draft started it: the draft's tab becomes its tab.
-            if let Some(draft) = s.promote_draft(&id, &info.directory, tx) {
-                s.composer_ext.pickers.promote_draft(&draft, &id);
-                crate::pickers::saved::save(s, &draft);
-                crate::pickers::saved::save(s, &id);
-            }
+            // A command sent from a draft started it: promote its originating draft by `req_id`.
+            let open_now = s.promote_created(req_id.as_deref(), &id, &info.directory, tx);
             if s.session(&id).is_none() {
-                s.sessions.insert(0, info);
+                let rows = &mut *s.sessions;
+                opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
+                rows.insert(0, info);
             }
             *s.diag.status = s.live_status();
-            s.open(&id, tx);
+            if open_now {
+                s.open(&id, tx);
+            }
         }
     }
     true

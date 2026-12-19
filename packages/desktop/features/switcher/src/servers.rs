@@ -8,8 +8,7 @@
 //! other one is a [`Remote`]: the root sessions it had loaded when the search opened, and what its
 //! server finds for the query.
 
-use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,11 +18,40 @@ use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
 use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::upsert_latest;
-use rune::Tx;
+use rune::{Tx, WakeKey};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
+
+/// Newest matching root sessions fetched per parked server on an empty-query open, keeping the
+/// opening frame off full cross-server cloning and recency-map construction.
+const RECENT_REMOTE_SEEDS: usize = 16;
+const _: () = assert!(RECENT_REMOTE_SEEDS >= RECENT_SESSIONS);
+/// Delay (s) after opening before upgrading empty-query remote snapshots to their full lists so
+/// the upgrade lands after both Frame 0 and the deferred local `session_snapshot` frame.
+const REMOTE_SEEDS_UPGRADE_DELAY: f64 = 0.05;
+/// Upper bound (s) past `due` to wait for `view_runs()` to advance before upgrading anyway,
+/// guarding occluded or viewless hosts against stalling indefinitely.
+const REMOTE_SEEDS_UPGRADE_MAX_WAIT: f64 = 0.25;
+/// Replaceable, cancellable per-window wake key for deferred full remote-seed warmup (`"sw_rseed"`).
+pub(crate) const REMOTE_SEEDS_WAKE_KEY: WakeKey = WakeKey::new(0x7377_5f72_7365_6564);
+
+/// Loading phase of [`crate::Switcher::remotes`] snapshots across parked servers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum RemoteSeeds {
+    /// Closed, or every open remote already carries its full root-session snapshot (including
+    /// `stage_remotes` stories and modes without cross-server search).
+    #[default]
+    Ready,
+    /// Opened on `open_frame` with only the newest [`RECENT_REMOTE_SEEDS`] roots per parked
+    /// server; awaiting the first poll to arm [`REMOTE_SEEDS_WAKE_KEY`].
+    RecentUnarmed { open_frame: u64 },
+    /// Upgrade wake armed via [`REMOTE_SEEDS_WAKE_KEY`] for `due` (`tx.clock()` seconds).
+    RecentArmed { open_frame: u64, due: f64 },
+}
 
 static NEXT_REMOTE_REV: AtomicU64 = AtomicU64::new(1);
 
@@ -41,7 +69,7 @@ pub struct RemoteSeed {
     /// Its root sessions loaded when the search opened.
     pub known: Vec<SessionInfo>,
     /// Clamped recency `(active_ms, idle)` indexed per session id from that server's `recent_page`.
-    pub indexed: HashMap<SharedStr, (i64, i64)>,
+    pub indexed: FxHashMap<SharedStr, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
     pub projects: Vec<Project>,
     /// What Quick Open lists of them: this client's used projects, most recently active first,
@@ -60,7 +88,7 @@ pub struct SharedRemoteSeed {
     /// Shared root sessions snapshot loaded when the search opened.
     pub known: Arc<[SessionInfo]>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id.
-    pub indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
+    pub indexed: Arc<FxHashMap<SharedStr, (i64, i64)>>,
     /// Shared projects slice, for each row's name and avatar.
     pub projects: Arc<[Project]>,
     /// Shared used projects for Quick Open (empty outside Quick Open).
@@ -95,9 +123,9 @@ pub(crate) struct Remote {
     /// Delta sessions received from live remote search replies or local `set_archived` edits.
     extra_known: Vec<SessionInfo>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id (`mergeRootSessionIndex`).
-    base_indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
+    base_indexed: Arc<FxHashMap<SharedStr, (i64, i64)>>,
     /// Delta recency entries merged from live remote search replies.
-    extra_indexed: HashMap<SharedStr, (i64, i64)>,
+    extra_indexed: FxHashMap<SharedStr, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
     pub projects: Arc<[Project]>,
     /// Its used projects and the others, for Quick Open.
@@ -129,7 +157,7 @@ fn shared_projects_bytes(projects: &Arc<[Project]>, seen_bytes: &mut HashSet<usi
     projects.iter().fold(base, |acc, p| acc.saturating_add(project_heap_bytes(p, seen_bytes)))
 }
 
-fn indexed_map_bytes(map: &HashMap<SharedStr, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
+fn indexed_map_bytes(map: &FxHashMap<SharedStr, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<SharedStr>() + size_of::<(i64, i64)>() + 1);
@@ -213,7 +241,7 @@ impl Remote {
             .get(s.id.as_str())
             .or_else(|| self.base_indexed.get(s.id.as_str()))
         {
-            Some(&(indexed_updated, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_updated,
+            Some(&(indexed_activity, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_activity,
             _ => s.active_ms(),
         }
     }
@@ -227,18 +255,72 @@ pub fn tag(host: &dyn SwitcherHost, key: &ServerKey, servers: usize) -> Option<S
 
 /// The servers the search reads besides the window's own: the visible ones that aren't down and
 /// that the window has a half of.
-pub(crate) fn open(host: &mut dyn SwitcherHost) -> Vec<Remote> {
+pub(crate) fn open(host: &mut dyn SwitcherHost, open_frame: u64) -> (Vec<Remote>, RemoteSeeds) {
     let mode = host.switcher().mode;
     if !matches!(mode, SwitcherMode::All | SwitcherMode::Sessions | SwitcherMode::Archived | SwitcherMode::QuickOpen) || host.live_server().is_none() {
-        return Vec::new();
+        return (Vec::new(), RemoteSeeds::Ready);
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
     let include_used = mode == SwitcherMode::QuickOpen;
-    host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used)
+    let remotes: Vec<Remote> = host
+        .recent_remote_server_seeds(mode == SwitcherMode::Archived, include_used, RECENT_REMOTE_SEEDS)
         .into_iter()
         .map(|seed| remote(seed, asked, waker.clone()))
-        .collect()
+        .collect();
+    let phase = if remotes.is_empty() { RemoteSeeds::Ready } else { RemoteSeeds::RecentUnarmed { open_frame } };
+    (remotes, phase)
+}
+
+/// Upgrades any recent-only remote snapshots to their full cached root-session slices while
+/// preserving each remote's in-flight search source, fetch handle, and delta overrides.
+/// Returns `true` when any remote's shared slice pointer or tag changed.
+fn ensure_full(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
+    let was = host.switcher().remote_seeds;
+    if matches!(was, RemoteSeeds::Ready) {
+        return false;
+    }
+    if matches!(was, RemoteSeeds::RecentArmed { .. }) {
+        tx.cancel_wake(REMOTE_SEEDS_WAKE_KEY);
+    }
+    let mode = host.switcher().mode;
+    let include_used = mode == SwitcherMode::QuickOpen;
+    let seeds = host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used);
+    let sw = host.switcher_mut();
+    sw.remote_seeds = RemoteSeeds::Ready;
+    fn same_slice<T>(a: &Arc<[T]>, b: &Arc<[T]>) -> bool {
+        (a.is_empty() && b.is_empty()) || Arc::ptr_eq(a, b)
+    }
+    let mut rev_changed = false;
+    for seed in seeds {
+        if let Some(r) = sw.remotes.iter_mut().find(|r| r.server == seed.server) {
+            let same = same_slice(&r.base_known, &seed.known)
+                && Arc::ptr_eq(&r.base_indexed, &seed.indexed)
+                && same_slice(&r.projects, &seed.projects)
+                && same_slice(&r.used, &seed.used)
+                && same_slice(&r.other, &seed.other)
+                && r.tag == seed.tag;
+            r.tag = seed.tag;
+            r.conn = seed.conn;
+            r.base_known = seed.known;
+            r.base_indexed = seed.indexed;
+            r.projects = seed.projects;
+            r.used = seed.used;
+            r.other = seed.other;
+            if !same {
+                r.rev = next_remote_rev();
+                rev_changed = true;
+            }
+        }
+    }
+    rev_changed
+}
+
+/// Ensures full remote snapshots are loaded before navigating or picking a non-empty query.
+pub(crate) fn ensure_full_if_queried(host: &mut dyn SwitcherHost, tx: &mut Tx) {
+    if !host.switcher().query().is_empty() && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready) {
+        ensure_full(host, tx);
+    }
 }
 
 fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> Remote {
@@ -249,7 +331,7 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
         base_known: seed.known,
         extra_known: Vec::new(),
         base_indexed: seed.indexed,
-        extra_indexed: HashMap::new(),
+        extra_indexed: FxHashMap::default(),
         projects: seed.projects,
         used: seed.used,
         other: seed.other,
@@ -263,10 +345,12 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
 /// Stories: an open search reads `seeds` as its other servers, without asking them anything.
 pub fn stage_remotes(host: &mut dyn SwitcherHost, seeds: Vec<RemoteSeed>) {
     let asked = Listed::asked(host.switcher().mode);
-    host.switcher_mut().remotes = seeds
+    let sw = host.switcher_mut();
+    sw.remotes = seeds
         .into_iter()
         .map(|seed| remote(SharedRemoteSeed::from(seed), asked, None))
         .collect();
+    sw.remote_seeds = RemoteSeeds::Ready;
 }
 
 /// What the window's own server's rows add: its name, once two servers or more are searched.
@@ -286,56 +370,102 @@ pub(crate) fn located(project: &str, tag: Option<&str>) -> String {
 
 /// The other servers' sessions for `q`, as the palette's own rows (`createServerSessionEntries`).
 pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
-    let needle = q.trim().to_lowercase();
-    let exact_id = crate::parse_session_id(q);
     let remotes = &host.switcher().remotes;
+    if remotes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = q.trim();
+    let query = LowerQuery::new(trimmed);
+    let exact_id = crate::parse_session_id(q);
+    let untitled = if trimmed.is_empty() { "" } else { opencode_i18n::t!("rune.session.untitled") };
+    let limit = (if trimmed.is_empty() { RECENT_SESSIONS } else { MATCHES }).saturating_mul(remotes.len());
+    // Match only title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`),
+    // borrowing `single_line_title` so non-matching rows never allocate titles or look up projects.
+    let keep = |s: &SessionInfo| {
+        let exact = exact_id == Some(s.id.as_str());
+        if !(listed.has(s.is_archived()) || exact) {
+            return false;
+        }
+        if trimmed.is_empty() {
+            return !is_automation(&s.title);
+        }
+        exact
+            || query.matches(&opencode_ui::style::single_line_title(&s.title, untitled))
+            || query.matches(s.id.as_str())
+    };
+    let cmp = |a: &(i64, &SessionInfo), b: &(i64, &SessionInfo)| b.0.cmp(&a.0).then_with(|| a.1.id.as_str().cmp(b.1.id.as_str()));
     let mut out = Vec::new();
     for r in remotes {
-        let keep = |i: &&SessionInfo| {
-            let exact = exact_id == Some(i.id.as_str());
-            (listed.has(i.is_archived()) || exact) && !(needle.is_empty() && is_automation(&i.title))
-        };
-        let mut rows: Vec<&SessionInfo> = if r.extra_known.is_empty() {
-            r.base_known.iter().filter(keep).collect()
-        } else {
-            let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
-            let mut merged: Vec<&SessionInfo> = r.extra_known.iter().filter(keep).collect();
-            for s in r.base_known.iter() {
-                if keep(&s) && !extra_ids.contains(s.id.as_str()) {
-                    merged.push(s);
+        let rows: Vec<(i64, &SessionInfo)> = if trimmed.is_empty() {
+            let cap = RECENT_SESSIONS.min(r.base_known.len().saturating_add(r.extra_known.len()));
+            let mut top = Vec::with_capacity(cap);
+            if r.extra_known.is_empty() {
+                for s in r.base_known.iter() {
+                    if keep(s) {
+                        crate::insert_top_k(&mut top, RECENT_SESSIONS, (r.active_ms(s), s), cmp);
+                    }
+                }
+            } else {
+                let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                for s in r.extra_known.iter() {
+                    if keep(s) {
+                        crate::insert_top_k(&mut top, RECENT_SESSIONS, (r.active_ms(s), s), cmp);
+                    }
+                }
+                for s in r.base_known.iter() {
+                    if keep(s) && !extra_ids.contains(s.id.as_str()) {
+                        crate::insert_top_k(&mut top, RECENT_SESSIONS, (r.active_ms(s), s), cmp);
+                    }
                 }
             }
-            merged
-        };
-        rows.sort_unstable_by_key(|&a| (Reverse(r.active_ms(a)), a.id.as_str()));
-        for ses in rows {
-            let (project_id, project) = project_of(r, ses);
-            let title = title_of(ses);
-            // Match title or session ID (`shell/commands/palette.ts:412-416`, `opencode#67779`).
-            let exact = exact_id == Some(ses.id.as_str());
-            if !needle.is_empty()
-                && !exact
-                && !contains_fold(&title, &needle)
-                && !contains_fold(ses.id.as_str(), &needle)
-            {
-                continue;
+            top
+        } else {
+            let mut rows: Vec<(i64, &SessionInfo)> = if r.extra_known.is_empty() {
+                r.base_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect()
+            } else {
+                let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                let mut merged: Vec<(i64, &SessionInfo)> = r.extra_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect();
+                for s in r.base_known.iter() {
+                    if keep(s) && !extra_ids.contains(s.id.as_str()) {
+                        merged.push((r.active_ms(s), s));
+                    }
+                }
+                merged
+            };
+            // Match the original break-after-push limit so a full prior remote still yields its top row.
+            let take = limit.saturating_sub(out.len()).max(1);
+            if rows.len() > take {
+                rows.select_nth_unstable_by(take, cmp);
+                rows.truncate(take);
             }
+            rows.sort_unstable_by(cmp);
+            rows
+        };
+        if rows.is_empty() {
+            continue;
+        }
+        let mut by_dir: FxHashMap<&str, &Project> = FxHashMap::with_capacity_and_hasher(r.projects.len(), Default::default());
+        for p in r.projects.iter() {
+            // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
+            by_dir.entry(opencode_kit::path::trim(p.directory.trim())).or_insert(p);
+        }
+        let mut by_id: Option<FxHashMap<&str, &Project>> = None;
+        out.reserve(rows.len());
+        for (updated, ses) in rows {
+            let (project_id, project) = project_of(r, &by_dir, &mut by_id, ses);
             out.push(Entry {
                 key: format!("session:{}:{}", r.server, ses.id),
                 action: Action::RemoteSession { server: r.server.clone(), id: ses.id.to_string() },
-                title,
+                title: title_of(ses),
                 project: project_id,
                 description: located(&project, r.tag.as_deref()),
                 hint: None,
                 chord: None,
                 group,
-                updated: Some(r.active_ms(ses)),
+                updated: Some(updated),
                 open: host.is_tab_open(Some(&r.server), &ses.id),
                 archived: ses.is_archived(),
             });
-            if out.len() >= if needle.is_empty() { RECENT_SESSIONS } else { MATCHES } * remotes.len() {
-                break;
-            }
         }
     }
     out
@@ -350,6 +480,33 @@ pub(crate) fn remotes_searching(host: &dyn SwitcherHost, q: &str) -> bool {
 pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
     if host.switcher().remotes.is_empty() {
         return false;
+    }
+    let mut upgraded_visible = false;
+    let phase = host.switcher().remote_seeds;
+    if !matches!(phase, RemoteSeeds::Ready) {
+        let typed = !host.switcher().query().is_empty();
+        match phase {
+            RemoteSeeds::Ready => {}
+            RemoteSeeds::RecentUnarmed { open_frame } if !typed && now.is_finite() => {
+                let due = now + REMOTE_SEEDS_UPGRADE_DELAY;
+                tx.wake_at_key(REMOTE_SEEDS_WAKE_KEY, due);
+                host.switcher_mut().remote_seeds = RemoteSeeds::RecentArmed { open_frame, due };
+            }
+            RemoteSeeds::RecentArmed { open_frame, due } if !typed && now.is_finite() && due.is_finite() => {
+                if now + 1e-9 >= due {
+                    let painted = host.view_runs() != open_frame;
+                    let expired = now + 1e-9 >= due + REMOTE_SEEDS_UPGRADE_MAX_WAIT;
+                    if painted || expired {
+                        ensure_full(host, tx);
+                    } else {
+                        tx.wake_at_key(REMOTE_SEEDS_WAKE_KEY, now + REMOTE_SEEDS_UPGRADE_DELAY);
+                    }
+                }
+            }
+            RemoteSeeds::RecentUnarmed { .. } | RemoteSeeds::RecentArmed { .. } => {
+                upgraded_visible = ensure_full(host, tx) && typed;
+            }
+        }
     }
     let h: &dyn SwitcherHost = host;
     let q = h.switcher().query();
@@ -372,10 +529,16 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
     }
     if !needs_mut {
-        return false;
+        return upgraded_visible;
     }
-    let mut changed = false;
+    let mut changed = upgraded_visible;
     let q = q.to_owned();
+    if host.switcher().mode == SwitcherMode::Archived
+        && !matches!(host.switcher().remote_seeds, RemoteSeeds::Ready)
+        && landed.iter().any(|(_, r)| matches!(&r.items, Ok(items) if !items.is_empty()))
+    {
+        ensure_full(host, tx);
+    }
     let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
     let sw = host.switcher_mut();
@@ -410,8 +573,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                     if !roots.is_empty() {
                         // Seed `extra_known` with any newer base copy so `upsert_latest` preserves newest metadata.
                         let to_seed: Vec<SessionInfo> = {
-                            let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
-                            let base_by_id: HashMap<&str, &SessionInfo> = r.base_known.iter().map(|b| (b.id.as_str(), b)).collect();
+                            let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                            let base_by_id: FxHashMap<&str, &SessionInfo> = r.base_known.iter().map(|b| (b.id.as_str(), b)).collect();
                             roots
                                 .iter()
                                 .filter(|s| !extra_ids.contains(s.id.as_str()))
@@ -518,21 +681,27 @@ pub(crate) async fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec
 
 /// The project a row names: one rooted at the session's folder, else the session's own project,
 /// else its folder's name (`projectForSession`).
-fn project_of(r: &Remote, ses: &SessionInfo) -> (String, String) {
-    let dir = clean_dir(&ses.directory);
-    let project = r.projects.iter().find(|p| clean_dir(&p.directory) == dir).or_else(|| r.project(&ses.project).filter(|_| ses.project != "global"));
+fn project_of<'r>(
+    r: &'r Remote,
+    by_dir: &FxHashMap<&'r str, &'r Project>,
+    by_id: &mut Option<FxHashMap<&'r str, &'r Project>>,
+    ses: &SessionInfo,
+) -> (String, String) {
+    // Keep `crate::clean_dir` referenced while `lib.rs` stays untouched in this change.
+    let _: fn(&str) -> String = clean_dir;
+    let dir = opencode_kit::path::trim(ses.directory.trim());
+    let project = by_dir.get(dir).copied().or_else(|| {
+        if ses.project == "global" {
+            return None;
+        }
+        let map = by_id.get_or_insert_with(|| {
+            let mut map = FxHashMap::with_capacity_and_hasher(r.projects.len(), Default::default());
+            for p in r.projects.iter() {
+                map.entry(p.id.as_str()).or_insert(p);
+            }
+            map
+        });
+        map.get(ses.project.as_str()).copied()
+    });
     (project.map(|p| p.id.clone()).unwrap_or_default(), project_or_dir(project, &ses.directory))
-}
-
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        hay.as_bytes()
-            .windows(needle_lower.len())
-            .any(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
-    } else {
-        hay.to_lowercase().contains(needle_lower)
-    }
 }

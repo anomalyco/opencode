@@ -182,7 +182,7 @@ fn prepare_unix_tmpdir_for_spawn(profile: &Path) -> Option<PathBuf> {
 /// Collision-resistant 64-bit (16 lowercase hex chars) hash of the canonical profile path.
 #[cfg(unix)]
 fn unix_profile_tag(profile: &Path) -> String {
-    use sha2::{Digest as _, Sha256};
+    use rune_sha::Sha256;
     use std::os::unix::ffi::OsStrExt as _;
     let canonical = canonical_profile_path(profile);
     let digest = Sha256::digest(canonical.as_os_str().as_bytes());

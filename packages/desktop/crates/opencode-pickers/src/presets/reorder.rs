@@ -2,11 +2,11 @@
 //! `reorder`). As in `packages/app/src/session/composer/queue-panel.tsx`, lift after 4 points,
 //! constrain travel to the list, and only write the order on drop.
 
+use opencode_ui::virtual_key::format_index_key;
 use rune::{Drag, Phase, Tx};
 
 use super::Preset;
-use super::actions::highlight_row;
-use super::state::{presets_list, valid_presets};
+use super::actions::{highlight_row, ops};
 use crate::PickerHost;
 
 pub(super) const ROW_H: f32 = 31.0;
@@ -21,8 +21,9 @@ pub(super) struct Group {
 }
 
 impl Group {
-    fn read(s: &impl PickerHost, index: usize) -> Option<Self> {
-        let slots: Vec<_> = valid_presets(s)
+    #[inline(never)]
+    fn read(s: &dyn ops::PresetOps, index: usize) -> Option<Self> {
+        let slots: Vec<_> = ops::valid_presets(s)
             .into_iter()
             .map(|e| (e.index, e.preset))
             .collect();
@@ -41,13 +42,14 @@ impl Group {
         (self.from as f32 + dy / ROW_H).round().clamp(0.0, max as f32) as usize
     }
 
-    fn save(&self, s: &mut impl PickerHost, to: usize, tx: &mut Tx) {
+    #[inline(never)]
+    fn save(&self, s: &mut dyn ops::PresetOps, to: usize) -> Option<String> {
         if self.from == to || to >= self.slots.len() {
-            return;
+            return None;
         }
         // Swap only visible slots: moving A1 below A2 in [A1, B, A2] must not move B's
         // heading above A's. Unavailable models also keep their saved places.
-        let mut saved = presets_list(s);
+        let mut saved = ops::presets_list(s);
         let mut at = self.from;
         while at != to {
             let next = if at < to { at + 1 } else { at - 1 };
@@ -55,13 +57,20 @@ impl Group {
             at = next;
         }
         s.pickers_mut().presets_store.save(saved);
-        highlight_row(s, format!("preset:{}", self.slots[to].0), tx);
+        Some(format!("preset:{}", self.slots[to].0))
     }
 }
 
+#[inline(never)]
+fn nudge_ops(s: &mut dyn ops::PresetOps, index: usize, delta: i32) -> Option<String> {
+    let group = Group::read(s, index)?;
+    group.save(s, group.from.saturating_add_signed(delta as isize))
+}
+
+#[inline]
 pub(super) fn nudge(s: &mut impl PickerHost, index: usize, delta: i32, tx: &mut Tx) {
-    if let Some(group) = Group::read(s, index) {
-        group.save(s, group.from.saturating_add_signed(delta as isize), tx);
+    if let Some(id) = nudge_ops(s, index, delta) {
+        highlight_row(s, id, tx);
     }
 }
 
@@ -113,6 +122,7 @@ impl State {
 
     /// A grab near the row's edge can reach the last slot while most of it is still clipped.
     /// Use the stationary slot's scrolled rect, not the lifted row's clamped offset.
+    #[inline(never)]
     pub(super) fn can_scroll(&self) -> bool {
         // Rune checks the viewport before dispatching a move, so the first move from
         // the grip must already be able to start scrolling.
@@ -121,7 +131,8 @@ impl State {
             Self::Pressed { group, pointer_y } | Self::Lifted { group, pointer_y, .. } => (group, *pointer_y),
         };
         let Some([_, top, _, height]) = rune::memo::window_layout("model-presets-scroll") else { return false };
-        let key = format!("preset-grip-{}", group.slots[group.from].0);
+        let mut key_buf = [0u8; 32];
+        let key = format_index_key(b"preset-grip-", group.slots[group.from].0, &mut key_buf);
         let (from, count) = (group.from, group.slots.len());
         rune::memo::window_layout_with(&key, move |[_, y, _, h]| {
             let above = y - from as f32 * h < top;
@@ -163,12 +174,13 @@ impl Placement {
     }
 }
 
-pub(super) fn pointer(s: &mut impl PickerHost, index: usize, d: &Drag, tx: &mut Tx) {
+#[inline(never)]
+fn pointer_ops(s: &mut dyn ops::PresetOps, index: usize, d: &Drag, tx: &mut Tx) -> Option<String> {
     // Local travel includes scrolling and accounts for zoom. Only the slot's child moves.
     let dy = d.y - d.start_y;
     let event = match d.phase {
         Phase::Down => {
-            let Some(group) = Group::read(s, index) else { return };
+            let group = Group::read(s, index)?;
             Event::Down { group: Box::new(group), pointer_y: d.y }
         }
         Phase::Move => Event::Move { travel: d.dy, dy, pointer_y: d.y },
@@ -180,6 +192,14 @@ pub(super) fn pointer(s: &mut impl PickerHost, index: usize, d: &Drag, tx: &mut 
         && s.pickers().search.text.trim().is_empty()
         && Group::read(s, index).as_ref() == Some(&*group)
     {
-        group.save(s, to, tx);
+        return group.save(s, to);
+    }
+    None
+}
+
+#[inline]
+pub(super) fn pointer(s: &mut impl PickerHost, index: usize, d: &Drag, tx: &mut Tx) {
+    if let Some(id) = pointer_ops(s, index, d, tx) {
+        highlight_row(s, id, tx);
     }
 }

@@ -220,7 +220,7 @@ fn open_dialog(
         // `[...projects.list(), ...sync.data.project]`: the server's projects in its own order, most
         // recently active first, then by id (`desc(time_active), asc(id)`, `sync.tsx:136-138`).
         let mut all: Vec<&Project> = h.projects().iter().collect();
-        all.sort_unstable_by(|a, b| b.active.cmp(&a.active).then_with(|| a.id.cmp(&b.id)));
+        all.sort_unstable_by(|a, b| crate::cmp_projects(a, b));
         let recent = all.into_iter()
             .filter(|p| p.id != "global" && !p.directory.is_empty() && seen.insert(clean_dir(&p.directory)))
             .take(10).cloned().collect();
@@ -489,13 +489,17 @@ pub(crate) fn apply_listed(
     tx.instant();
 }
 
-/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`: a
-/// zero-alloc ASCII byte prefix check when both are ASCII, the Unicode lowercase otherwise.
+/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`:
+/// zero-alloc ASCII prefix check or streaming `char::to_lowercase` (allocating only for `'Σ'`).
 fn starts_with_fold(hay: &str, prefix_lower: &str) -> bool {
     if hay.is_ascii() && prefix_lower.is_ascii() {
         return hay.as_bytes().get(..prefix_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix_lower.as_bytes()));
     }
-    hay.to_lowercase().starts_with(prefix_lower)
+    if hay.contains('Σ') {
+        return hay.to_lowercase().starts_with(prefix_lower);
+    }
+    let mut chars = hay.chars().flat_map(char::to_lowercase);
+    prefix_lower.chars().all(|c| chars.next() == Some(c))
 }
 
 /// The path field changed: its folder's matching folders are suggested.

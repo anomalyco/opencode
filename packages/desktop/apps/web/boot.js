@@ -815,7 +815,7 @@ function startWarming(compiledPromise) {
   const headless = !!navigator.webdriver
     || /HeadlessChrome/i.test(navigator.userAgent ?? '')
     || (Array.isArray(uad?.brands) && uad.brands.some(b => /HeadlessChrome/i.test(b?.brand ?? '')));
-  const enabled = !needsSlash && hasWasm && !!uad && !headless && params.get('warm') !== '0'
+  const enabled = !needsSlash && hasWasm && !!uad && !uad.mobile && !headless && params.get('warm') !== '0'
     && !(navigator.deviceMemory < 4) && cores >= 4
     && (!warmPrefix || !hasWarmSentinel(warmPrefix));
   if (!enabled) return;

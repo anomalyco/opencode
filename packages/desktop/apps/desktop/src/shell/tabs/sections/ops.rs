@@ -395,7 +395,8 @@ pub fn reorder_section(s: &mut App, id: &str, to: usize) {
 }
 
 /// Project group `id` moved to index `to` among the shown list's top-level entries: the groups
-/// keep that order (groups not shown keep their places), and the tabs follow.
+/// keep that order (groups not shown, and the Recent sidebar's groups no tab is in, keep their
+/// places), and the tabs follow.
 fn reorder_group(s: &mut App, id: &str, to: usize) {
     let mut shown = shown_items(s);
     model::place_section(&mut shown, id, to);
@@ -408,7 +409,7 @@ fn reorder_group(s: &mut App, id: &str, to: usize) {
         .into_iter()
         .map(|(g, _)| if shown.iter().any(|it| it.is_section(&g)) { moved.next().unwrap_or(g) } else { g })
         .collect();
-    state_mut(s).group_order = order;
+    state_mut(s).group_order = model::merged_order(&state(s).group_order, &order);
     rearrange(s, |_| {});
 }
 
@@ -582,15 +583,6 @@ fn sessions_of(s: &App, uids: &[String]) -> Vec<(ServerKey, String)> {
 
 pub fn session_count(s: &App, uids: &[String]) -> usize {
     sessions_of(s, uids).len()
-}
-
-/// Hide each session, `picked` a Hide menu choice (`hide:<choice>`): for a while, until it
-/// replies or for good. Its tab stays open.
-pub fn hide(s: &mut App, uids: &[String], picked: &str, tx: &mut Tx) {
-    clear_selection(s);
-    for (server, id) in sessions_of(s, uids) {
-        crate::shell::navigation::apply_hide(s, &server, &id, 0, picked, tx);
-    }
 }
 
 /// Delete each session, once confirmed: they and their subagents leave the list and open tabs at

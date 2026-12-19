@@ -5,7 +5,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::effort_label;
+use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
@@ -225,7 +227,7 @@ fn preset_row_inner(
         // Only the grip captures a drag. The rest of the row still pans on touch and clicks
         // normally. Keep its hit area in the stationary slot so local travel includes scrolling.
         let handle = (hooks.wire_grip)(
-            el().key(format!("preset-grip-{index}"))
+            with_u64_key("preset-grip-", index as u64, |k| el().key(k))
                 .size(22.0, ROW_H)
                 .pin(None, Some(0.0), Some(27.0), None)
                 .preserve_focus_on_press(true),
@@ -280,33 +282,35 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     };
     let (mark, hash) = preset_row_hash(TypeId::of::<S>(), p, pk, &data, query);
     // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
-    rune::memo(format!("model-presets-row-{}", r.id), hash, || {
-        let wire_star = |btn: El, star_id: String| {
-            btn.on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                toggle_favorite_row(s, &star_id, tx);
-            })
-        };
-        let wire_grip = |handle: El, index: usize| {
-            handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
-        };
-        let wire_row = |line: El, row_id: String| {
-            line.on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                choose_row(s, &row_id, tx);
-            })
-        };
-        preset_row_inner(
-            p,
-            pk,
-            &data,
-            mark,
-            &PresetRowHooks {
-                wire_star: &wire_star,
-                wire_grip: &wire_grip,
-                wire_row: &wire_row,
-            },
-        )
+    with_prefixed_key("model-presets-row-", r.id.as_str(), |key| {
+        rune::memo(key, hash, || {
+            let wire_star = |btn: El, star_id: String| {
+                btn.on_press(move |s: &mut S, tx: &mut Tx| {
+                    tx.instant();
+                    toggle_favorite_row(s, &star_id, tx);
+                })
+            };
+            let wire_grip = |handle: El, index: usize| {
+                handle.on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx))
+            };
+            let wire_row = |line: El, row_id: String| {
+                line.on_press(move |s: &mut S, tx: &mut Tx| {
+                    tx.instant();
+                    choose_row(s, &row_id, tx);
+                })
+            };
+            preset_row_inner(
+                p,
+                pk,
+                &data,
+                mark,
+                &PresetRowHooks {
+                    wire_star: &wire_star,
+                    wire_grip: &wire_grip,
+                    wire_row: &wire_row,
+                },
+            )
+        })
     })
 }
 
@@ -324,12 +328,18 @@ fn name_match_range(name: &str, query: &str) -> Option<Range<usize>> {
             .position(|w| w.eq_ignore_ascii_case(needle))
             .map(|at| at..at + needle.len());
     }
+    let lower_q = lower_query(q);
+    let lower_q: &str = &lower_q;
+    // Skip `name.to_lowercase()` allocation on unmatched rows while preserving exact byte
+    // offsets and `is_char_boundary` checks (including `İ`, `K`, and contextual `Σ`) on hits.
+    if !contains_fold(name, lower_q) {
+        return None;
+    }
     let lower_name = name.to_lowercase();
-    let lower_q = q.to_lowercase();
     if lower_name.len() != name.len() {
         return None;
     }
-    let at = lower_name.find(&lower_q)?;
+    let at = lower_name.find(lower_q)?;
     let end = at + lower_q.len();
     (end <= name.len() && name.is_char_boundary(at) && name.is_char_boundary(end))
         .then_some(at..end)

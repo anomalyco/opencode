@@ -230,16 +230,17 @@ impl Pickers {
         current_id: &str,
         build: impl FnOnce() -> Vec<Item>,
     ) -> PickerItems {
-        // Subscribe the enclosing `rune::region` to both cells even on a cache hit.
+        // Subscribe the enclosing `rune::region` to all three cells even on a cache hit.
         let cat = &*self.catalog;
         let state = &*self.state;
+        let query = self.search.text.as_str();
         let stamp = ModelItemsStamp::capture(self, cat, state);
         let provider_filter = state.provider_filter.as_deref();
-        if let Some(hit) = state.items_cache.get(&stamp, &state.search.text, provider_filter, current_provider, current_id) {
+        if let Some(hit) = state.items_cache.get(&stamp, query, provider_filter, current_provider, current_id) {
             return hit;
         }
         let built = PickerItems::from_vec(build());
-        state.items_cache.store(stamp, &state.search.text, provider_filter, current_provider, current_id, built.clone());
+        state.items_cache.store(stamp, query, provider_filter, current_provider, current_id, built.clone());
         built
     }
 
@@ -261,7 +262,7 @@ impl Pickers {
             .provider_filter
             .as_ref()
             .map_or(0, String::capacity)
-            .saturating_add(s.search.text.capacity())
+            .saturating_add(Tracked::untracked(&self.search).text.capacity())
             .saturating_add(s.selections.estimated_bytes())
             .saturating_add(s.prefs.estimated_bytes())
             .saturating_add(
@@ -314,6 +315,12 @@ impl Pickers {
             for k in &manage.collapsed {
                 total = total.saturating_add(k.capacity());
             }
+        }
+        total = total.saturating_add(
+            s.collapsed_providers.capacity().saturating_mul(size_of::<String>() + 1),
+        );
+        for k in &s.collapsed_providers {
+            total = total.saturating_add(k.capacity());
         }
         if let Ok(cache) = s.items_cache.0.try_borrow()
             && let Some(entry) = cache.as_ref()

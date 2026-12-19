@@ -256,7 +256,7 @@ pub fn eval_script(script: &Script, source: &str) -> Result<String, String> {
         .with_ctx(|ctx| compile(ctx, source))
         .ok_or_else(|| "the plugin has no VM".to_owned())??;
     script
-        .eval_fn_with(&f, |_| Vec::new(), show)
+        .eval_fn_with(&f, |_| [], show)
         .map_err(|e| e.message)
 }
 

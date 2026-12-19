@@ -4,6 +4,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{Item, Menu, MenuButton as _, PopupHost};
 use opencode_ui::style::{UI_MED, UI_SMALL};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, Anim, Color, El, Icon, Shadow, TextStyle, Tx, el, icon, row, text};
 use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
@@ -118,8 +119,7 @@ pub(super) fn open_in_button<H: FilesHost + PopupHost + 'static>(
         Some(glyph) => icon(glyph, 16.0),
         None => s.app_icon(p, cur.icon).unwrap_or_else(|| el().size(16.0, 16.0)),
     };
-    let main = el()
-        .key(format!("{key}-run"))
+    let main = with_prefixed_key(key, "-run", |k| el().key(k))
         .size(28.0, 28.0)
         .center()
         .hover(p.hover)
@@ -182,17 +182,6 @@ fn on_copy_content(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx)
     host.toast_succeed(opencode_i18n::t!("common.copied").to_owned(), String::new());
 }
 
-#[cold]
-#[inline(never)]
-fn plain_error(raw: &str) -> String {
-    let e = raw.trim();
-    let e = match e.rfind(" (os error ") {
-        Some(i) if e.ends_with(')') => &e[..i],
-        _ => e,
-    };
-    opencode_kit::plain_error::plain_error(e)
-}
-
 /// Resolves `path` to the full path on `sid`'s server for copying to the clipboard, without
 /// requiring a local server or touching disk (`open_in_path` remains local-only for OS actions).
 fn copy_file_path(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
@@ -220,7 +209,8 @@ fn open_artifact_menu(
     tx: &mut Tx,
 ) {
     tx.instant();
-    let menu = artifact_menu(host, path, source, previewable, rendered);
+    let downloadable = source || crate::download::can_download(host, sid, path);
+    let menu = artifact_menu(host, path, downloadable, previewable, rendered);
     let (sid, at, name) = (sid.to_owned(), path.to_owned(), name.to_owned());
     host.open_context_menu(
         menu,
@@ -229,20 +219,7 @@ fn open_artifact_menu(
         Box::new(move |h: &mut dyn FilesHost, picked: Option<&str>, tx: &mut Tx| {
             tx.instant();
             match picked {
-                Some("download") => {
-                    let Some(text) = h
-                        .files()
-                        .sessions
-                        .get(&sid)
-                        .and_then(|w| w.docs.get(&at))
-                        .map(|d| d.text().to_owned())
-                    else {
-                        return;
-                    };
-                    if let Err(e) = opencode_kit::client::save_download(&name, &text) {
-                        h.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), plain_error(&e));
-                    }
-                }
+                Some("download") => crate::download::start(h, &sid, &at, &name, source, tx),
                 Some("mode") => markdown::toggle_rendered(h, &sid, &at, tx),
                 Some("open-browser") => crate::ops::open_html_in_browser(h, &sid, &at, tx),
                 // A file outside the session's folder: shown in the file manager, never opened
@@ -407,11 +384,11 @@ fn open_in_apps_menu(host: &dyn FilesHost) -> Menu {
 }
 
 /// The `...` menu's rows.
-fn artifact_menu(host: &dyn FilesHost, path: &str, source: bool, previewable: bool, rendered: bool) -> Menu {
+fn artifact_menu(host: &dyn FilesHost, path: &str, downloadable: bool, previewable: bool, rendered: bool) -> Menu {
     let mut menu = Menu::new(opencode_i18n::t!("plugin.file.view.actions"))
         .min_width(160.0)
         .align(Align::End);
-    if source {
+    if downloadable {
         menu = menu.item(Item::new("download", opencode_i18n::t!("plugin.file.view.download")));
     }
     if previewable {

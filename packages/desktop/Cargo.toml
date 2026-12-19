@@ -7,21 +7,29 @@ members = [
     "apps/installer",
     "apps/web",
     "features/annotations",
+    "features/automations",
+    "features/browser",
+    "features/cold-pack",
     "features/composer-input",
     "features/connect",
+    "features/diag",
     "features/dictation",
     "features/egg",
+    "features/export-logs",
     "features/files",
     "features/find",
     "features/history",
     "features/inbox",
     "features/mcp",
+    "features/mcp-apps",
     "features/mentions",
     "features/narrow",
     "features/notifications",
     "features/office",
     "features/open-in",
     "features/panels",
+    "features/plugin-boot",
+    "features/plugin-dormancy",
     "features/projects",
     "features/restore",
     "features/review",
@@ -29,10 +37,13 @@ members = [
     "features/settings",
     "features/subagents",
     "features/switcher",
+    "features/tab-preview",
     "features/terminal-surface",
+    "features/tick-cadence",
     "features/timeline-extras",
     "features/tips",
     "features/updater",
+    "features/windows",
     "features/workspace-tools",
     "crates/authenticode",
     "crates/browser-extensions",
@@ -40,6 +51,7 @@ members = [
     "crates/browser-policy",
     "crates/harness-log",
     "crates/hex-client",
+    "crates/leveldb-ro",
     "crates/net-trust",
     "crates/office-protocol",
     "crates/opencode-code-view",
@@ -113,34 +125,38 @@ license = "MIT"
 # Windows `windows-media`
 # are enabled in `apps/desktop/Cargo.toml`, while browser wasm32 features `web-browser` and
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
-# rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
-# without enabling `rune-image`'s native CPU `svg` rasterizer).
-rune = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
-rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
-rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
-rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
-rune-json = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false, features = ["text-full"] }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "974a6c17c2a99c0d04e817ebe3fb7d29394bd37b", default-features = false }
+# rasterization (with `rune-text-raster`'s `web-color-icons` feature driving Canvas 2D color SVG
+# icons via `rune-svg/svg` after anomalyco/rune#9879, without enabling `rune-image`'s native CPU `svg` rasterizer).
+rune = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false, features = ["animated", "cpu-boot", "desktop-shell", "devtools", "hunspell", "json", "layer-effects", "media", "partial-damage", "retained-paint", "text-edit", "text-full", "uber-shaders", "virtual-list"] }
+rune-codecs = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false }
+rune-dbus = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-deflate = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false }
+rune-jpeg = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false, features = ["text-full"] }
+rune-text-raster = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-toml = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "5748afe11c8fc34cd4cd58b3117aa40db7607272", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
 # Objects keep their keys in the order they arrive, as JavaScript's do: a tool's arguments list as
 # Desktop lists them.
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
-ureq = { version = "3.4", default-features = false, features = ["gzip"] }
+ureq = { version = "3.4", default-features = false }
 url = "2"
 
 [patch.crates-io]
@@ -193,10 +209,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.rune-image]
 opt-level = 3
-[profile.dev.package.flate2]
-opt-level = 3
-[profile.dev.package.crc32fast]
-opt-level = 3
 [profile.dev.package.opencode-search]
 opt-level = 3
 [profile.dev.package.memchr]
@@ -214,8 +226,7 @@ opt-level = 0
 
 # External proc-macro and build-script crates: Cargo applies `package."*"` after `build-override`,
 # so list them explicitly at -O0 (`debug = false` via `package."*"`/`build-override`; -O0 avoids
-# rustc 1.99.1's AArch64 -O1 bug). Host-only on macOS/Windows; on Linux `zvariant_utils` also links
-# `syn` v3/`quote`/`proc-macro2` for cold D-Bus signature helpers, and on wasm32 `wasm-bindgen`
+# rustc 1.99.1's AArch64 -O1 bug). Host-only on native targets; on wasm32 `wasm-bindgen`
 # links `wasm-bindgen-shared` (ABI metadata, not hot-path). `oxc_ast_macros` is strictly
 # `proc-macro = true`; runtime `psychoscript` and `oxc_*` stay at -O2.
 [profile.dev.package.syn]
@@ -229,8 +240,6 @@ opt-level = 0
 [profile.dev.package.serde_derive]
 opt-level = 0
 [profile.dev.package.thiserror-impl]
-opt-level = 0
-[profile.dev.package.bytemuck_derive]
 opt-level = 0
 [profile.dev.package.phf_macros]
 opt-level = 0
@@ -258,22 +267,6 @@ opt-level = 0
 opt-level = 0
 [profile.dev.package.windows-interface]
 opt-level = 0
-[profile.dev.package.zbus_macros]
-opt-level = 0
-[profile.dev.package.zvariant_derive]
-opt-level = 0
-[profile.dev.package.proc-macro-crate]
-opt-level = 0
-[profile.dev.package.async-trait]
-opt-level = 0
-[profile.dev.package.async-recursion]
-opt-level = 0
-[profile.dev.package.enumflags2_derive]
-opt-level = 0
-[profile.dev.package.serde_repr]
-opt-level = 0
-[profile.dev.package.tracing-attributes]
-opt-level = 0
 [profile.dev.package.wasm-bindgen-macro]
 opt-level = 0
 [profile.dev.package.wasm-bindgen-macro-support]
@@ -300,14 +293,6 @@ opt-level = 0
 [profile.dev.package.rune-headless]
 opt-level = 0
 [profile.dev.package.rune-wgsl]
-opt-level = 0
-[profile.dev.package.toml_edit]
-opt-level = 0
-[profile.dev.package.toml_parser]
-opt-level = 0
-[profile.dev.package.toml_datetime]
-opt-level = 0
-[profile.dev.package.serde_spanned]
 opt-level = 0
 [profile.dev.package.rune-update]
 opt-level = 0
@@ -359,7 +344,7 @@ codegen-units = 64
 [profile.release-thin]
 inherits = "release"
 lto = "thin"
-codegen-units = 4
+codegen-units = 16
 
 [profile.perf]
 inherits = "release-quick"

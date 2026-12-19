@@ -83,24 +83,50 @@ fn contain(box_: [f32; 2], size: [f32; 2]) -> f32 {
     inner(0).min(inner(1))
 }
 
+mod ops {
+    use rune::Tx;
+
+    use super::super::Diagrams;
+    use crate::TimelineHost;
+
+    pub(super) trait LightboxOps: 'static {
+        fn diagrams(&self) -> &Diagrams;
+        fn diagrams_mut(&mut self) -> &mut Diagrams;
+        fn reduced_motion(&self) -> bool;
+        fn close(&mut self, tx: &mut Tx);
+    }
+
+    const _: Option<&dyn LightboxOps> = None;
+
+    impl<S: TimelineHost> LightboxOps for S {
+        fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
+        fn diagrams_mut(&mut self) -> &mut Diagrams { <S as TimelineHost>::diagrams_mut(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
+        fn close(&mut self, tx: &mut Tx) { super::super::close(self, tx); }
+    }
+}
+
 /// The flight out and back: the image viewer's spring (its knob).
-pub(super) fn flight<S: TimelineHost>(s: &S) -> Spring {
-    let secs = s.knobs().get(&crate::knobs::IMAGE_FLIGHT);
+#[inline]
+pub(super) fn flight<S: TimelineHost>(s: &S) -> Spring { flight_in(s.knobs()) }
+
+#[inline(never)]
+fn flight_in(knobs: &rune_knobs::Knobs) -> Spring {
+    let secs = knobs.get(&crate::knobs::IMAGE_FLIGHT);
     let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
     Spring::try_new(secs, 0.0).unwrap_or(Spring::NONE)
 }
 
 /// Scales the open diagram by `by` about `(x, y)`, which stays under the pointer.
-pub fn pinch<S: TimelineHost>(s: &mut S, by: f32, x: f32, y: f32) {
-    zoom_about(s, by, x, y);
-}
+#[inline]
+pub fn pinch<S: TimelineHost>(s: &mut S, by: f32, x: f32, y: f32) { zoom_about(s, by, x, y); }
 
 /// Moves the open diagram `(dx, dy)` points.
-pub fn pan<S: TimelineHost>(s: &mut S, dx: f32, dy: f32) {
-    pan_by(s, dx, dy);
-}
+#[inline]
+pub fn pan<S: TimelineHost>(s: &mut S, dx: f32, dy: f32) { pan_by(s, dx, dy); }
 
-fn zoom_about<S: TimelineHost>(s: &mut S, by: f32, x: f32, y: f32) -> bool {
+#[inline(never)]
+fn zoom_about(s: &mut dyn ops::LightboxOps, by: f32, x: f32, y: f32) -> bool {
     if !by.is_finite() || by <= 0.0 || !x.is_finite() || !y.is_finite() {
         return false;
     }
@@ -129,7 +155,8 @@ fn zoom_about<S: TimelineHost>(s: &mut S, by: f32, x: f32, y: f32) -> bool {
     true
 }
 
-fn pan_by<S: TimelineHost>(s: &mut S, dx: f32, dy: f32) -> bool {
+#[inline(never)]
+fn pan_by(s: &mut dyn ops::LightboxOps, dx: f32, dy: f32) -> bool {
     if !dx.is_finite() || !dy.is_finite() {
         return false;
     }
@@ -151,7 +178,8 @@ fn pan_by<S: TimelineHost>(s: &mut S, dx: f32, dy: f32) -> bool {
 /// pixel-precise trackpad scrolls, touchscreen pans, Shift + wheel, and horizontal-only tilt
 /// wheels pan. Always returns `true` so scrolling over the overlay never leaks to the timeline
 /// behind it.
-fn wheel<S: TimelineHost>(s: &mut S, e: WheelEvent, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn wheel(s: &mut dyn ops::LightboxOps, e: WheelEvent, tx: &mut Tx) -> bool {
     let mod_zoom = (e.mods.cmd || e.mods.ctrl) && !e.mods.alt;
     let mouse_zoom = !e.touch && !e.precise && !e.momentum && !e.mods.shift && !e.mods.alt && e.dy != 0.0;
 
@@ -175,7 +203,8 @@ fn wheel<S: TimelineHost>(s: &mut S, e: WheelEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn step_tx<S: TimelineHost>(s: &S, tx: &mut Tx) {
+#[inline(never)]
+fn step_tx(s: &dyn ops::LightboxOps, tx: &mut Tx) {
     if s.reduced_motion() {
         tx.instant();
     } else {
@@ -184,14 +213,24 @@ fn step_tx<S: TimelineHost>(s: &S, tx: &mut Tx) {
 }
 
 /// ⌘+ and ⌘−: `by` times as big about the middle of the window, on the flight's spring.
+#[inline]
 pub(super) fn zoom_step<S: TimelineHost>(s: &mut S, by: f32, tx: &mut Tx) {
+    zoom_step_inner(s, by, tx);
+}
+
+#[inline(never)]
+fn zoom_step_inner(s: &mut dyn ops::LightboxOps, by: f32, tx: &mut Tx) {
     let [w, h] = s.diagrams().fit.get().win;
     zoom_about(s, by, w / 2.0, h / 2.0);
     step_tx(s, tx);
 }
 
 /// ⌘0: fitted and centred again.
-pub(super) fn fit<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
+#[inline]
+pub(super) fn fit<S: TimelineHost>(s: &mut S, tx: &mut Tx) { fit_inner(s, tx); }
+
+#[inline(never)]
+fn fit_inner(s: &mut dyn ops::LightboxOps, tx: &mut Tx) {
     if let Some(o) = s.diagrams_mut().open.as_mut().filter(|o| o.phase == Phase::Open) {
         o.zoom = 1.0;
         o.pan = [0.0, 0.0];
@@ -201,16 +240,18 @@ pub(super) fn fit<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
 
 /// Smart magnify and a double-click on the card: fitted goes to twice as big about the
 /// pointer, anything else back to fitted.
-fn toggle<S: TimelineHost>(s: &mut S, x: f32, y: f32, tx: &mut Tx) {
+#[inline(never)]
+fn toggle(s: &mut dyn ops::LightboxOps, x: f32, y: f32, tx: &mut Tx) {
     if s.diagrams().open.as_ref().is_some_and(|o| (o.zoom - 1.0).abs() < 0.01 && o.pan == [0.0, 0.0]) {
         zoom_about(s, 2.0, x, y);
         step_tx(s, tx);
     } else {
-        fit(s, tx);
+        fit_inner(s, tx);
     }
 }
 
-fn drag<S: TimelineHost>(s: &mut S, d: &mut Drag, tx: &mut Tx) {
+#[inline(never)]
+fn drag(s: &mut dyn ops::LightboxOps, d: &mut Drag, tx: &mut Tx) {
     let fit = s.diagrams().fit.get();
     let Some(o) = s.diagrams_mut().open.as_mut() else { return };
     match d.phase {
@@ -225,7 +266,7 @@ fn drag<S: TimelineHost>(s: &mut S, d: &mut Drag, tx: &mut Tx) {
             o.gesture = Gesture::Idle;
             let still = d.dx.hypot(d.dy) < 4.0 && !d.cancelled();
             if still && !fit.hits(zoom, pan, d.x, d.y) {
-                super::close(s, tx);
+                s.close(tx);
             } else if still && d.clicks == 2 {
                 toggle(s, d.x, d.y, tx);
             }
@@ -313,8 +354,8 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
                 toggle(s, x, y, tx);
                 true
             })
-            .on_wheel(wheel::<S>)
-            .on_drag(drag::<S>);
+            .on_wheel(|s: &mut S, e, tx| wheel(s, e, tx))
+            .on_drag(|s: &mut S, d, tx| drag(s, d, tx));
     }
     if o.phase == Phase::Open {
         stage = stage.child(

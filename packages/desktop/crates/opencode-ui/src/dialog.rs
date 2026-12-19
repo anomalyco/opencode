@@ -12,7 +12,10 @@
 //! tall or larger one, or an anchored normal one, keeps its top edge where the full height would
 //! put it, so only its bottom edge moves as the content changes.
 
+use std::cell::Cell;
+
 use rune::{Color, El, Icon, Span, Spring, TextEdit, TextStyle, Transition, col, el, icon, row, text};
+use rune_kit::search::Fold;
 use rune_theme_opencode::icons as ic;
 
 use crate::palette::{Elevate as _, Pal};
@@ -105,9 +108,41 @@ pub const COMPACT_SEARCH_ROW_WIDE: SearchRowMetrics = SearchRowMetrics { h: 28.0
 #[derive(Clone, Copy)]
 pub struct CompactCard { pub dialog: &'static str, pub label: &'static str, pub search: &'static str, pub divider: &'static str }
 
+thread_local! {
+    /// One-slot cache for [`Fold::for_language`] keyed by BCP 47 locale tag, cleared on thread rest.
+    static FOLD_CACHE: Cell<Option<(&'static str, Fold)>> = const { Cell::new(None) };
+    static FOLD_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_fold_cache_on_rest() {
+    FOLD_CACHE.try_with(|cell| cell.set(None)).ok();
+}
+
+fn cached_fold(tag: &'static str) -> Fold {
+    if let Ok(Some((cached_tag, fold))) = FOLD_CACHE.try_with(Cell::get)
+        && cached_tag == tag
+    {
+        return fold;
+    }
+    let fold = Fold::for_language(tag);
+    FOLD_REST_HOOK
+        .try_with(|done| {
+            if !done.replace(true) {
+                rune::register_thread_rest_hook(clear_fold_cache_on_rest);
+            }
+        })
+        .ok();
+    FOLD_CACHE.try_with(|cell| cell.set(Some((tag, fold)))).ok();
+    fold
+}
+
 /// First case-insensitive match of `q` in `s`, as an accent-coloured [`Span`].
 pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
-    let (lower, needle) = (s.to_lowercase(), q.trim().to_lowercase());
+    let trimmed = q.trim();
+    if trimmed.is_empty() || s.is_empty() {
+        return None;
+    }
+    let (lower, needle) = (s.to_lowercase(), trimmed.to_lowercase());
     match lower.find(&needle) {
         Some(at) if !needle.is_empty() && lower.len() == s.len() => Some(Span::new(at, at + needle.len()).color(accent)),
         _ => None,
@@ -123,8 +158,12 @@ pub fn highlight_match(s: &str, q: &str, style: TextStyle, color: Color, accent:
 /// Renders `s` truncated with ellipsis and the first locale-folded match of `q` in `accent`.
 pub fn highlight_folded(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
     let t = text(s.to_owned()).font(style).color(color).truncate();
-    let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
-    match fold.find(s, q.trim()).first() { Some(r) => t.spans(vec![Span::new(r.start, r.end).color(accent)]), None => t }
+    let trimmed = q.trim();
+    if trimmed.is_empty() || s.is_empty() {
+        return t;
+    }
+    let fold = cached_fold(opencode_i18n::locale().tag());
+    match fold.find(s, trimmed).first() { Some(r) => t.spans(vec![Span::new(r.start, r.end).color(accent)]), None => t }
 }
 
 /// Muted 16 pt magnifying-glass glyph for compact search headers.

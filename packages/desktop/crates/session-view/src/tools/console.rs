@@ -1,6 +1,8 @@
 //! Shell: "Shell" and its command; open, Desktop's console card (`ConsoleOutput`) of the command
 //! over its output, which Execute's output row opens too.
 
+mod slot;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -139,17 +141,6 @@ impl CommandFold {
         Self { dy, motion, display }
     }
 
-    // The LTR console spans the line, but actions can inset the button on
-    // the left in RTL. Read both rectangles before testing either for a miss.
-    fn measured_slot(id: &str, area_key: &str) -> Option<(f32, f32, f32)> {
-        let tool = format!("tool-{id}");
-        let slot = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
-        let area = rune::memo::layout_with(area_key, |r| (r[0], r[2]));
-        let (x, w) = slot?;
-        let (left, width) = area?;
-        Some((x - left, w, width))
-    }
-
     #[inline(never)]
     fn collapsed_ink(p: &Pal, cmd: &str, virtualized: bool) -> El {
         // Preserve whitespace and the first soft break. Even Wide fits far
@@ -177,22 +168,23 @@ impl CommandFold {
             clip = clip.h(TOOL_CODE.line_px());
             // Ordinary folded rows must not subscribe to their own layout:
             // that rebuilds each virtual row a second time on entry.
-            let measure = decorated || (self.display.shutting && virtualized);
-            dx = if measure && let Some((offset, w, width)) = Self::measured_slot(id, &area_key) {
-                clip = clip.w(w);
-                ink = ink.w(width);
-                offset
-            } else {
-                // The trigger mirrors but the console and its offset are physical.
-                // Give the ink back both end insets so it wraps at the open width.
-                let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
-                let arrow_gap = 16.0 + 6.0;
-                let inset = PAD_X + crate::scroller::border_width(RING);
-                let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
-                clip = clip.self_stretch().mr(trim);
-                ink = ink.self_stretch().mr(-trim);
-                let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
-                start - inset
+            let shutting_virt = self.display.shutting && virtualized;
+            let layout = if decorated || shutting_virt { slot::measure(id, &area_key, shutting_virt) } else { None };
+            dx = match layout {
+                Some(slot::SlotLayout::Exact { offset, w, width }) => { clip = clip.w(w); ink = ink.w(width); offset }
+                Some(slot::SlotLayout::Flex { offset, trim }) => { clip = clip.self_stretch().mr(trim); ink = ink.self_stretch().mr(-trim); offset }
+                None => {
+                    // The trigger mirrors but the console and its offset are physical.
+                    // Give the ink back both end insets so it wraps at the open width.
+                    let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
+                    let arrow_gap = 16.0 + 6.0;
+                    let inset = PAD_X + crate::scroller::border_width(RING);
+                    let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
+                    clip = clip.self_stretch().mr(trim);
+                    ink = ink.self_stretch().mr(-trim);
+                    let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
+                    start - inset
+                }
             };
             if let Some(m) = measure_node {
                 // Keep the result at its natural position while the clip closes.
@@ -388,10 +380,11 @@ pub(super) fn highlight_cache_bytes() -> usize {
                     .saturating_add(c.iter().map(HighlightEntry::retained_bytes).sum::<usize>())
             })
             .unwrap_or(0)
-    })
+    }).saturating_add(slot::cache_bytes())
 }
 
 pub(super) fn rest_trim(full_rest: bool) {
+    if full_rest { slot::clear_on_rest(); }
     HIGHLIGHT_CACHE.with(|cell| {
         let Ok(mut cache) = cell.try_borrow_mut() else { return };
         if full_rest {

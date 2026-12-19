@@ -126,13 +126,16 @@ fn note_label_flags(label: &str, added: &mut RewriteAdded) {
     }
 }
 
-fn write_chips<'a, S: TimelineHost>(
-    s: &S,
+type ChipEntry<'a> = (std::ops::Range<usize>, &'a str, Option<SessionRef>);
+
+#[inline(never)]
+fn write_chips<'a>(
     src: &'a str,
-    entries: impl ExactSizeIterator<Item = (std::ops::Range<usize>, &'a str, Option<SessionRef>)>,
+    count: usize,
+    entries: &mut dyn Iterator<Item = ChipEntry<'a>>,
+    now_minute_ms: &dyn Fn() -> i64,
     mut edits: Option<&mut Vec<RewriteEdit>>,
 ) -> ChipRewrite {
-    let count = entries.len();
     let mut out = String::with_capacity(src.len() + count * 24);
     let mut tips = Vec::new();
     let mut added = RewriteAdded::default();
@@ -160,7 +163,7 @@ fn write_chips<'a, S: TimelineHost>(
                 out.push_str("](session:");
                 out.push_str(id);
                 out.push(')');
-                let now_ms = *now.get_or_insert_with(|| s.now_minute_ms());
+                let now_ms = *now.get_or_insert_with(now_minute_ms);
                 tips.push((session_link(id), tip(&info, id, now_ms)));
             }
             None => {
@@ -190,6 +193,14 @@ fn write_chips<'a, S: TimelineHost>(
 pub(crate) fn rewrite_tracked(
     src: &str,
     known: impl Fn(&str) -> Option<SessionRef>,
+) -> Option<(String, Vec<RewriteEdit>)> {
+    rewrite_tracked_inner(src, &known)
+}
+
+#[inline(never)]
+fn rewrite_tracked_inner(
+    src: &str,
+    known: &dyn Fn(&str) -> Option<SessionRef>,
 ) -> Option<(String, Vec<RewriteEdit>)> {
     let found = find(src);
     if found.is_empty() {
@@ -227,12 +238,21 @@ pub(crate) fn rewrite_tracked(
 /// Computes the exact same memo version as [`version`] while retaining resolved chip matches for
 /// [`rewrite_from_resolved`] on memo misses.
 pub(crate) fn resolve_with_version<S: TimelineHost>(s: &S, src: &str) -> (u64, Vec<ResolvedChip>) {
+    resolve_with_version_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn resolve_with_version_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> (u64, Vec<ResolvedChip>) {
     let found = find(src);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut any = false;
     let mut resolved = Vec::with_capacity(found.len());
     for (replace, id) in found {
-        let info = s.session_ref(id);
+        let info = lookup(id);
         any |= info.is_some();
         (id, &info).hash(&mut h);
         let rel = src[replace.clone()].find("ses_").unwrap_or(0);
@@ -244,7 +264,7 @@ pub(crate) fn resolve_with_version<S: TimelineHost>(s: &S, src: &str) -> (u64, V
         });
     }
     if any {
-        (s.now_minute_ms() / 60_000).hash(&mut h);
+        (now_minute_ms() / 60_000).hash(&mut h);
     }
     (h.finish(), resolved)
 }
@@ -255,31 +275,43 @@ pub(crate) fn rewrite_from_resolved<S: TimelineHost>(
     src: &str,
     resolved: Vec<ResolvedChip>,
 ) -> Option<ChipRewrite> {
+    rewrite_from_resolved_inner(src, resolved, &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn rewrite_from_resolved_inner(
+    src: &str,
+    resolved: Vec<ResolvedChip>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Option<ChipRewrite> {
     if resolved.is_empty() {
         return None;
     }
-    Some(write_chips(
-        s,
-        src,
-        resolved
-            .into_iter()
-            .map(|c| (c.replace, &src[c.id], c.info)),
-        None,
-    ))
+    let count = resolved.len();
+    let mut entries = resolved
+        .into_iter()
+        .map(|c| (c.replace, &src[c.id], c.info));
+    Some(write_chips(src, count, &mut entries, now_minute_ms, None))
 }
 
 /// Single-pass chip rewrite + tooltips executing `find` and `s.session_ref` once.
 pub(crate) fn rewrite_with_tips<S: TimelineHost>(s: &S, src: &str) -> Option<ChipRewrite> {
+    rewrite_with_tips_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn rewrite_with_tips_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Option<ChipRewrite> {
     let found = find(src);
     if found.is_empty() {
         return None;
     }
-    Some(write_chips(
-        s,
-        src,
-        found.into_iter().map(|(r, id)| (r, id, s.session_ref(id))),
-        None,
-    ))
+    let count = found.len();
+    let mut entries = found.into_iter().map(|(r, id)| (r, id, lookup(id)));
+    Some(write_chips(src, count, &mut entries, now_minute_ms, None))
 }
 
 /// Single-pass chip rewrite + tooltips + edit ranges for user-bubble mention remapping.
@@ -287,39 +319,54 @@ pub(crate) fn rewrite_tracked_with_tips<S: TimelineHost>(
     s: &S,
     src: &str,
 ) -> Option<(ChipRewrite, Vec<RewriteEdit>)> {
+    rewrite_tracked_with_tips_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn rewrite_tracked_with_tips_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Option<(ChipRewrite, Vec<RewriteEdit>)> {
     let found = find(src);
     if found.is_empty() {
         return None;
     }
-    let mut edits = Vec::with_capacity(found.len());
-    let chips = write_chips(
-        s,
-        src,
-        found.into_iter().map(|(r, id)| (r, id, s.session_ref(id))),
-        Some(&mut edits),
-    );
+    let count = found.len();
+    let mut edits = Vec::with_capacity(count);
+    let mut entries = found.into_iter().map(|(r, id)| (r, id, lookup(id)));
+    let chips = write_chips(src, count, &mut entries, now_minute_ms, Some(&mut edits));
     Some((chips, edits))
 }
 
 /// What the ids in `src` read as now, for a row's memo: it changes when one is looked up, renamed,
 /// starts or stops, and each minute while any is known, so the hover's "5m ago" stays true.
 pub fn version<S: TimelineHost>(s: &S, src: &str) -> u64 {
+    version_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn version_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut any = false;
     for (_, id) in find(src) {
-        let r = s.session_ref(id);
+        let r = lookup(id);
         any |= r.is_some();
         (id, r).hash(&mut h);
     }
     if any {
-        (s.now_minute_ms() / 60_000).hash(&mut h);
+        (now_minute_ms() / 60_000).hash(&mut h);
     }
     h.finish()
 }
 
 /// Rewrites `src`'s ids for drawing, when the host knows them.
 pub fn chips<S: TimelineHost>(s: &S, src: &str) -> Option<String> {
-    rewrite(src, |id| s.session_ref(id))
+    rewrite_tracked_inner(src, &|id| s.session_ref(id)).map(|(out, _)| out)
 }
 
 /// A session reference's look (`markdown.css`'s `.markdown-session-link`, anomalyco/opencode#63083):
@@ -356,9 +403,18 @@ pub fn tip(info: &SessionRef, id: &str, now: i64) -> String {
 
 /// The tooltips for the chips [`chips`] drew from `src`, by link.
 pub fn tips<S: TimelineHost>(s: &S, src: &str) -> Vec<(String, String)> {
+    tips_inner(src, &|id| s.session_ref(id), &|| s.now_minute_ms())
+}
+
+#[inline(never)]
+fn tips_inner(
+    src: &str,
+    lookup: &dyn Fn(&str) -> Option<SessionRef>,
+    now_minute_ms: &dyn Fn() -> i64,
+) -> Vec<(String, String)> {
     find(src)
         .into_iter()
-        .filter_map(|(_, id)| Some((session_link(id), tip(&s.session_ref(id)?, id, s.now_minute_ms()))))
+        .filter_map(|(_, id)| Some((session_link(id), tip(&lookup(id)?, id, now_minute_ms()))))
         .collect()
 }
 

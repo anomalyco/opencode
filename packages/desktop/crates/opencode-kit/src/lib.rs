@@ -52,7 +52,7 @@ pub fn stores_estimated_bytes() -> usize {
     let user_created = model::USER_CREATED_STORE.get().map_or(0, |lock| {
         let map = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         map.capacity()
-            .saturating_mul(size_of::<String>() + size_of::<i64>() + 1)
+            .saturating_mul(size_of::<String>() + size_of::<model::UserCreated>() + 1)
             .saturating_add(map.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity())))
     });
     mention::estimated_bytes()

@@ -3,7 +3,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kit::model::Message;
+use opencode_kit::model::{Message, Transcript};
 use rune::{El, col, el, row};
 
 use super::super::blocks::with_key;
@@ -33,8 +33,10 @@ pub(super) fn group_trigger_face(p: &Pal, words_text: String, open: bool, animat
         .h(28.0)
         .gap(4.0)
         .center_y()
-        .radius(4.0)
+        // Keep the sticky `bg_base` backing square so scrolled diff borders and the 2 pt rail
+        // cannot peek through rounded corners above `"pad"`, while keeping the concentric focus ring.
         .focus_default(p)
+        .focus_ring_radius(4.0 + crate::focus::OFFSET + crate::focus::WIDTH)
         .hover_group_focus()
         // The arrow fades in under the pointer (`collapsible.css:26-29`).
         .hover_motion(HOVER_FADE, HOVER_FADE);
@@ -197,6 +199,27 @@ pub(super) fn group_rows_list_base(knobs: &rune_knobs::Knobs, settling_tail: boo
         list.instant_changes()
     } else {
         list
+    }
+}
+
+/// Resolves `span` against `t`, relocating `span.start` via `start_id` when older messages were
+/// prepended after the group was planned.
+#[inline(never)]
+pub(super) fn resolve_group_span(
+    t: &Transcript,
+    span: &std::ops::Range<usize>,
+    start_id: Option<&str>,
+) -> Option<std::ops::Range<usize>> {
+    match start_id {
+        Some(id) if t.messages.get(span.start).map(Message::id) != Some(id) => {
+            let start = t
+                .hot_index_of(id)
+                .filter(|&i| i >= span.start)
+                .or_else(|| (span.start..t.messages.len()).find(|&i| t.messages[i].id() == id))
+                .or_else(|| t.hot_index_of(id))?;
+            Some(start..start.checked_add(span.len())?)
+        }
+        _ => Some(span.clone()),
     }
 }
 

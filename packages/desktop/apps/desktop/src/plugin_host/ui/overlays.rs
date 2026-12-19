@@ -33,7 +33,7 @@ pub(in crate::plugin_host) fn eval_composer_pill_impl(
                 let dir = ctx.new_str(directory);
                 ctx.obj_set_str(obj, "sessionId", sid);
                 ctx.obj_set_str(obj, "directory", dir);
-                vec![obj]
+                [obj]
             },
             |ctx, val| {
                 if val.is_nullish() {

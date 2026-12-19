@@ -103,6 +103,7 @@ pub fn run(context: &Context, args: &RootArgs) -> error::Result<()> {
         environment: local.then(opencode_store::environment::session_environment),
         no_plugins: args.no_plugins,
         flags: std::env::var("OPENCODE_FLAGS").ok(),
+        skip_initial_loading: std::env::var_os("OPENCODE_FAST_BOOT").is_some_and(|value| !value.is_empty()),
         storage_key: context
             .server
             .server

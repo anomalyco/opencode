@@ -685,6 +685,18 @@ fn a_subagent_row_follows_its_child_status() {
     h.wait_for("   ⋯ General Subagent — Check the docs\n");
     h.tui.data.set_status(&child, opencode_store::SessionStatus::Idle);
     h.wait_for("   ✓ General Subagent — Check the docs\n");
+    let usage = support::event(
+        "ses_child",
+        "session.usage.updated",
+        1,
+        json!({
+            "sessionID": "ses_child",
+            "cost": 0.45,
+            "tokens": { "input": 100, "output": 20, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        }),
+    );
+    h.tui.data.apply([usage]);
+    h.wait_for("   ✓ General Subagent — Check the docs · $0.45\n");
 }
 
 #[test]

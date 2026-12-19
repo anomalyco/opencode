@@ -27,9 +27,12 @@ impl App {
         let is_text = lc.kind.is_text();
         let is_ended = lc.kind.is_ended();
         let ordinal = lc.ordinal.map(|o| o as usize);
-        let (transcript, child_summary) = self
+        let (transcript, child_summary, missed_text) = self
             .transcript_edits
             .edit_part_lifecycle(&mut self.transcripts, &lc, is_running, |t| {
+                if lc.text_omitted && is_ended {
+                    return (None, (false, true));
+                }
                 let dirty = t.apply_part_lifecycle_direct(
                     &lc.session_id,
                     &lc.assistant_message_id,
@@ -40,10 +43,13 @@ impl App {
                     lc.text_phase,
                     now,
                 );
-                (dirty, dirty.is_some())
+                (dirty, (dirty.is_some(), false))
             })
-            .unwrap_or((false, false));
-        let (session_id, raw_part_lifecycle) = if keep_data {
+            .map_or((false, false, false), |((applied, missed), cs)| (applied, cs, missed));
+        if missed_text && !self.pages.is_fetching_newest(&lc.session_id) {
+            self.reload_session(&lc.session_id);
+        }
+        let (session_id, raw_part_lifecycle) = if keep_data && !lc.text_omitted && !lc.native_omitted {
             (Box::from(lc.session_id.as_str()), Some(Box::new(lc)))
         } else {
             let StreamPartLifecycle {

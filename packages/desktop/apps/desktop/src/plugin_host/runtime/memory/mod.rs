@@ -48,11 +48,37 @@ static VMS: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::
 
 /// Maximum running plugin VMs that execute a full chunk-shrinking `Script::collect_garbage()`
 /// (`GcShrinkMode::Full`, `ARENA_SHRINK_FLOOR = 4k` slots) during one active 30-second sweep.
-const MAX_FULL_COLLECT_PER_SWEEP: usize = 2;
+const ACTIVE_MAX_FULL_COLLECT_PER_SWEEP: usize = 1;
 
-/// Shared wall-clock budget per active 30-second sweep across both full collections (beyond the
-/// first eligible VM) and background incremental `Session::gc_step()` passes.
-const FULL_COLLECT_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+/// Maximum running plugin VMs that execute a full chunk-shrinking `Script::collect_garbage()`
+/// during one 5-minute maintenance sweep.
+const MAINTENANCE_MAX_FULL_COLLECT_PER_SWEEP: usize = 2;
+
+/// Shared wall-clock budget per active 30-second sweep across full collection and incremental
+/// `Session::gc_step()` passes.
+const ACTIVE_COLLECT_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
+
+/// Shared wall-clock budget per 5-minute maintenance sweep across full collections (beyond the
+/// first eligible VM) and incremental `Session::gc_step()` passes.
+const MAINTENANCE_COLLECT_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Minimum elapsed time since the most recent UI input dispatch before an active 30-second sweep
+/// may trigger a stop-the-world `FullCollect` (falling back to bounded `Session::gc_step()` while
+/// busy, scrolling/dragging, or within this quiescence window).
+const ACTIVE_FULL_GC_INPUT_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GcSweepMode {
+    Active,
+    Maintenance,
+}
+
+fn is_active_gc_interactive(app: &crate::App) -> bool {
+    crate::tick::can_throttle(app)
+        && (crate::tick::is_persist_frame_busy()
+            || crate::tick::is_scroll_or_drag_active()
+            || rune::last_input().is_some_and(|at| at.elapsed() < ACTIVE_FULL_GC_INPUT_QUIET))
+}
 
 /// Minimum elapsed time between sampling the same shared process-wide `app.js` half across open
 /// windows so `N` windows polling asynchronously do not shorten its settle window.
@@ -232,7 +258,7 @@ fn turn_one_app_half(
 
 /// 5-minute maintenance escape hatch: rotates fairly across `[window_halves..., app_halves...]`
 /// via `GcSlot::oversized_cursor` so at most one settled (or `>= MAX_DIRTY_DEFER_SWEEPS`)
-/// oversized `Dirty` VM (`last_bytes > 8 MiB`) runs `FullCollect` per maintenance pass without
+/// oversized `Dirty` VM (`last_bytes > 2 MiB`) runs `FullCollect` per maintenance pass without
 /// 30-second active-cursor resonance or starvation behind smaller dirty VMs.
 #[allow(clippy::too_many_arguments)]
 fn run_oversized_escape_hatch(
@@ -243,6 +269,7 @@ fn run_oversized_escape_hatch(
     pre_visited: &mut Vec<u64>,
     oversized_gate: &mut OversizedGcGate,
     started: rune::time::Instant,
+    budget: std::time::Duration,
 ) -> (bool, usize) {
     if *oversized_gate != OversizedGcGate::Available || total_vms == 0 {
         return (false, 0);
@@ -304,7 +331,7 @@ fn run_oversized_escape_hatch(
                 return (ran_any, 1);
             }
         }
-        if ran_any && started.elapsed() >= FULL_COLLECT_BUDGET {
+        if ran_any && started.elapsed() >= budget {
             break;
         }
     }
@@ -335,33 +362,36 @@ fn collected_vm_state(
 
 pub(crate) static GC_CURSOR: opencode_kernel::Slot<GcSlot> = opencode_kernel::Slot::new();
 
-/// Active 30-second sweep: skips completely when `input_waiting` is true; otherwise shrinks up to
-/// [`MAX_FULL_COLLECT_PER_SWEEP`] warmed, settled (or continuously dirty) running plugin VMs via
-/// `Script::collect_garbage()` (`GcShrinkMode::Full`, `4k`-slot floor, supplementing `gc_live_exit`
-/// `Idle` `8k`-slot floor) within the shared [`FULL_COLLECT_BUDGET`] (`3 ms`), and advances
-/// remaining uncollected/dirty VMs with bounded `Session::gc_step()` while budget remains.
-/// Writes `GC_CURSOR` only when the cursor or a VM state actually changed.
+/// Active 30-second sweep: skips completely when `input_waiting` is true; when quiet (not busy,
+/// scrolling/dragging, or within [`ACTIVE_FULL_GC_INPUT_QUIET`]), shrinks at most
+/// [`ACTIVE_MAX_FULL_COLLECT_PER_SWEEP`] (`1`) warmed, settled (or continuously dirty) plugin VM
+/// (`<= 2 MiB`) via `Script::collect_garbage()` (`GcShrinkMode::Full`, `4k`-slot floor,
+/// supplementing `gc_live_exit` `Idle` `8k`-slot floor) within [`ACTIVE_COLLECT_BUDGET`]
+/// (`500 µs`), and advances remaining uncollected/dirty VMs with bounded `Session::gc_step()`
+/// while budget remains (falling back to incremental `Session::gc_step()` only during interactive
+/// frames). Writes `GC_CURSOR` only when the cursor or a VM state actually changed.
 pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool {
     super::engine::ready(app).is_some_and(|e| (e.collect_garbage_sweep)(app, input_waiting, false))
 }
 
-/// 5-minute `SweepMode::Maintenance` PsychoScript GC pass: identical to [`collect_garbage_active`]
-/// except it permits at most **one** settled (or `>= MAX_DIRTY_DEFER_SWEEPS`) oversized `Dirty` VM
-/// (`last_bytes > 8 MiB`) to run `Script::collect_garbage()` (`GcShrinkMode::Full`) so large plugin
-/// VMs drain stranded `8k–64k`-slot arena chunks without requiring a 10-second `App::on_rest`.
+/// 5-minute `SweepMode::Maintenance` PsychoScript GC pass: permits up to
+/// [`MAINTENANCE_MAX_FULL_COLLECT_PER_SWEEP`] (`2`) full collections within
+/// [`MAINTENANCE_COLLECT_BUDGET`] (`2 ms`), including at most **one** settled (or
+/// `>= MAX_DIRTY_DEFER_SWEEPS`) oversized `Dirty` VM (`last_bytes > 2 MiB`), so large plugin VMs
+/// drain stranded `8k–64k`-slot arena chunks without requiring a 10-second `App::on_rest`.
 pub fn collect_garbage_maintenance(app: &mut crate::App, input_waiting: bool) -> bool {
     super::engine::ready(app).is_some_and(|e| (e.collect_garbage_sweep)(app, input_waiting, true))
 }
 
-pub(super) fn collect_garbage_sweep_impl(app: &mut crate::App, input_waiting: bool, oversized: bool) -> bool {
-    let gate = if oversized { OversizedGcGate::Available } else { OversizedGcGate::Blocked };
-    collect_garbage_sweep(app, input_waiting, gate)
+pub(super) fn collect_garbage_sweep_impl(app: &mut crate::App, input_waiting: bool, maintenance: bool) -> bool {
+    let mode = if maintenance { GcSweepMode::Maintenance } else { GcSweepMode::Active };
+    collect_garbage_sweep(app, input_waiting, mode)
 }
 
 fn collect_garbage_sweep(
     app: &mut crate::App,
     input_waiting: bool,
-    mut oversized_gate: OversizedGcGate,
+    mode: GcSweepMode,
 ) -> bool {
     if input_waiting {
         return false;
@@ -392,6 +422,21 @@ fn collect_garbage_sweep(
         OversizedCursorEvent::Clamp { total: total_vms },
     );
 
+    let (mut oversized_gate, max_full_collect, budget) = match mode {
+        GcSweepMode::Maintenance => (
+            OversizedGcGate::Available,
+            MAINTENANCE_MAX_FULL_COLLECT_PER_SWEEP,
+            MAINTENANCE_COLLECT_BUDGET,
+        ),
+        GcSweepMode::Active => {
+            let max_full = if is_active_gc_interactive(app) {
+                0
+            } else {
+                ACTIVE_MAX_FULL_COLLECT_PER_SWEEP
+            };
+            (OversizedGcGate::Blocked, max_full, ACTIVE_COLLECT_BUDGET)
+        }
+    };
     let started = rune::time::Instant::now();
     let mut pre_visited = Vec::new();
     let (mut ran_any, mut full_collected) = run_oversized_escape_hatch(
@@ -402,13 +447,20 @@ fn collect_garbage_sweep(
         &mut pre_visited,
         &mut oversized_gate,
         started,
+        budget,
     );
-    let mut cursor_visited = Vec::with_capacity(total_vms);
+    let mut cursor_visited =
+        if max_full_collect > 0 { Vec::with_capacity(total_vms) } else { Vec::new() };
 
     for _ in 0..total_vms {
-        if full_collected >= MAX_FULL_COLLECT_PER_SWEEP
-            || (ran_any && started.elapsed() >= FULL_COLLECT_BUDGET)
-        {
+        if full_collected >= max_full_collect {
+            break;
+        }
+        let budget_exhausted = match mode {
+            GcSweepMode::Active => started.elapsed() >= budget,
+            GcSweepMode::Maintenance => ran_any && started.elapsed() >= budget,
+        };
+        if budget_exhausted {
             break;
         }
         let (ran, full, dup) =
@@ -456,7 +508,7 @@ fn collect_garbage_sweep(
 
     // Observe remaining running VMs within the shared wall-clock budget.
     for p in &plugins.list {
-        if started.elapsed() >= FULL_COLLECT_BUDGET {
+        if started.elapsed() >= budget {
             break;
         }
         let Some(script) = p.script() else { continue };
@@ -469,9 +521,9 @@ fn collect_garbage_sweep(
         *slot = out.next;
         ran_any |= out.ran;
     }
-    if started.elapsed() < FULL_COLLECT_BUDGET {
+    if started.elapsed() < budget {
         super::app_half::each(|a| {
-            if started.elapsed() < FULL_COLLECT_BUDGET
+            if started.elapsed() < budget
                 && let Some(vm_id) = a.script.vm_id()
                 && !pre_visited.contains(&vm_id)
                 && !cursor_visited.contains(&vm_id)

@@ -77,10 +77,12 @@ const HIDE_SNAPSHOT_COOLDOWN_SECS: f64 = 180.0;
 
 pub(crate) use crate::shell::tick_cadence::{NOW_MINUTE, NOW_SECOND, ParkedReadiness};
 use crate::shell::tick_cadence::{
-    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap, DockFaceSnap,
-    PollCadenceDecision, PollMode, PreambleCache, QUIET_DYNAMIC_CLEAR_MASK, apply_wake,
-    capture_bg_ui_stamp, ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble,
-    step_bg_server_cadence, system_skip_flags, CadenceWake, WakeEffect, want_wake,
+    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap, CadenceWake,
+    DockFaceSnap, FastExitState, PollCadenceDecision, PollMode, PreambleCache,
+    QUIET_DYNAMIC_CLEAR_MASK, WakeEffect, apply_wake, capture_bg_ui_stamp,
+    ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble, step_bg_server_cadence,
+    sync_preamble, system_skip_flags, try_certify_fast_exit, try_fast_exit, wakers_current,
+    want_wake,
 };
 
 thread_local! {
@@ -117,6 +119,18 @@ pub(crate) fn is_scroll_or_drag_active() -> bool {
     CURRENT_SCROLL_OR_DRAG.get()
 }
 
+/// True when an earlier scheduler stage already mutated UI state on the current frame or the
+/// tick is `PollMode::{Drag, SameFrame}` (excludes pure `PollMode::Quiet` timer wakes with zero
+/// state changes so short-horizon deferrals flush on their first due wake).
+#[inline]
+pub(crate) fn is_current_frame_actively_busy() -> bool {
+    CURRENT_FRAME_CHANGED.get()
+        || matches!(
+            CURRENT_POLL_MODE.get(),
+            PollMode::Drag | PollMode::SameFrame
+        )
+}
+
 struct PollModeGuard(PollMode, bool, bool, bool);
 
 impl PollModeGuard {
@@ -141,10 +155,7 @@ impl Drop for PollModeGuard {
 }
 
 /// Precomputed per-system deferral bitmasks (`4 B` per system) keyed by resolved `schedule_id`.
-struct SkipPlan {
-    schedule_id: u64,
-    flags: Box<[u64]>,
-}
+struct SkipPlan { schedule_id: u64, flags: Box<[u64]>, fast_exit_ok: bool }
 
 /// Precomputed per-system host-span classification, allocated only while the perf monitor is open
 /// and dropped as soon as `active_span_handle` returns `None`.
@@ -159,8 +170,6 @@ struct SpanPlan {
     entries: Box<[SystemSpanPlan]>,
 }
 
-
-
 /// Per-frame tick handoff slot carrying `asked_dock_face`, explicit cadence state machines, and
 /// cached scheduler plans in untracked cells (zero `Tracked` bumps per poll).
 #[derive(Default)]
@@ -168,6 +177,7 @@ struct TickFrame {
     asked_dock_face: RefCell<DockFaceSnap>,
     preamble: Cell<PreambleCache>,
     cadence: CadenceCells,
+    fast_exit: Cell<FastExitState>,
     bg_srv_cadence: Cell<BgServerCadence>,
     stop_wake: Cell<CadenceWake>,
     parked_wake_seq: Arc<AtomicU64>,
@@ -292,13 +302,15 @@ fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan 
     {
         return plan;
     }
-    let mut flags = Vec::with_capacity(count);
+    let (mut flags, mut fast_exit_ok) = (Vec::with_capacity(count), true);
     for phase in Phase::ALL {
         for name in scheduler.system_names(phase) {
-            flags.push(system_skip_flags(name));
+            let f = system_skip_flags(name);
+            fast_exit_ok &= crate::shell::tick_cadence::is_fast_exit_covered_system(name, f);
+            flags.push(f);
         }
     }
-    SkipPlan { schedule_id, flags: flags.into_boxed_slice() }
+    SkipPlan { schedule_id, flags: flags.into_boxed_slice(), fast_exit_ok }
 }
 
 fn take_span_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SpanPlan {
@@ -610,15 +622,21 @@ pub(crate) fn poll_submit(s: &mut App, tx: &mut Tx) -> bool {
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "frame-profile")]
     let _profile = crate::tab_profile::scope("poll");
+    if let Some(hit) = s.kernel.slots.try_untracked(&TICK_FRAME).and_then(|tf| {
+        try_fast_exit(s, now, tx, &tf.fast_exit, &tf.parked_wake_seq, &tf.host_inbox_mail_seq, &tf.cadence)
+    }) {
+        *s.clock = now; *s.now_ms = hit.now_ms; session_view::scroller::set_device_scale(hit.device_scale);
+        return hit.redraw;
+    }
     let spans = crate::shell::perf::active_span_handle(s);
     let mut batch = spans.as_ref().map(SpanBatch::new);
     if let Some(b) = batch.as_mut() {
         b.begin_poll(crate::shell::perf::spans::POLL_INGEST_OTHER);
     }
     let second_ticked = {
-        let tf = ensure_tick_frame(s);
-        let (mut pre, pseq, bseq) = (tf.preamble.get(), Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq));
-        let ticked = run_preamble(&mut pre, s, now, &pseq, &bseq);
+        let mut pre = ensure_tick_frame(s).preamble.get();
+        let ticked = if wakers_current(pre, s) { sync_preamble(&mut pre, s, now, tx) }
+        else { let tf = s.kernel.slots.untracked(&TICK_FRAME); let (p, b) = (Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq)); run_preamble(&mut pre, s, now, tx, &p, &b) };
         s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
         ticked
     };
@@ -679,6 +697,11 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         };
         (app_changed, run_poll_tail(s, tx, app_changed))
     };
+    // Run outside quiet-scroll `skip_mask` (O(1) when `mounted == 0`) without short-circuiting
+    // so sticky-fade crossings never wait on `SKIP_TIMELINE_QUIET` (80 ms) or get skipped when
+    // another system already set `app_changed = true`.
+    let app_changed = app_changed | crate::view::pose::poll_sticky_fade(s);
+    let fast_exit_ok = skip_plan.as_ref().is_some_and(|sp| sp.fast_exit_ok);
     if let Some(sp) = skip_plan { ensure_tick_frame(s).skip_plan.set(Some(sp)); }
     drop(poll_mode_guard);
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;
@@ -693,14 +716,20 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if let Some(b) = batch.as_mut() { b.finish(); }
         return true;
     }
+    if !perf_changed {
+        if fast_exit_ok && let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
+            let (pseq, bseq) = (tf.parked_wake_seq.load(Ordering::Acquire), tf.host_inbox_mail_seq.load(Ordering::Acquire));
+            tf.fast_exit.set(try_certify_fast_exit(s, now, tx, tf.preamble.get(), &tf.cadence, pseq, bseq));
+        }
+        if let Some(b) = batch.as_mut() { b.finish(); }
+        return false;
+    }
     if let Some(b) = batch.as_mut() {
-        let redraw = perf_changed && b.run_regular(tail_span, "perf.invalidate", || {
-            !crate::plugin_host::invalidate_perf_window_slots(s, tx)
-        });
+        let redraw = b.run_regular(tail_span, "perf.invalidate", || !crate::plugin_host::invalidate_perf_window_slots(s, tx));
         b.finish();
         return redraw;
     }
-    perf_changed && !crate::plugin_host::invalidate_perf_window_slots(s, tx)
+    !crate::plugin_host::invalidate_perf_window_slots(s, tx)
 }
 
 pub(crate) fn setup(s: &mut App, waker: Waker) {
@@ -741,6 +770,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 /// A window shown or hidden: hidden flushes restore/draft state asynchronously (obeying
 /// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+    if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) { tf.fast_exit.set(FastExitState::Uncertified); }
     incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);

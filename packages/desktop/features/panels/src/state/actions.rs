@@ -10,10 +10,10 @@ use crate::tabs::{SessionTabs, move_session_tab, session_tab_pane, split_panel_k
 use crate::{PanelRegistration, SESSION_PANES, SessionPane};
 
 use super::{
-    BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, ResolvedRegion, SavedKeyboardFocus, SideMenu,
-    SideState, WidthHoldEvent, bottom_open, bottom_stored_open, find_panel, panes_shown,
-    release_strip_width_holds, resolve_side_region, session_side_mut, shown_new_tab, side_open,
-    side_stored_open,
+    BackgroundOpenEvent, CloseTabGuardEvent, NewTabEntry, ResolvedRegion, SavedKeyboardFocus,
+    SessionSideState, SideMenu, SideState, WidthHoldEvent, bottom_open, bottom_stored_open,
+    find_panel, panes_shown, release_strip_width_holds, resolve_side_region, session_side_mut,
+    shown_new_tab, side_open, side_stored_open,
 };
 
 pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_tab};
@@ -85,8 +85,11 @@ fn pane_enter_target(
     pane: SessionPane,
 ) -> Option<(PanelRegistration, String)> {
     let r = resolve_side_region(host)?;
-    let empty = SessionTabs::default();
-    let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+    let stored = if let Some(s) = host.side().sessions.get(sid) {
+        &s.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let act_key = r.pane_active(pane, stored)?;
     if shown_new_tab(host, sid, pane, Some(act_key.as_str())).is_some() {
         return None;
@@ -143,6 +146,19 @@ pub fn adopt_child_strip(host: &mut dyn PanelsHost, child: &str) -> bool {
     true
 }
 
+/// Mutates `sid`'s stored side state without allocating a key `String` when already present.
+fn with_session_mut<R>(
+    side: &mut SideState,
+    sid: &str,
+    f: impl FnOnce(&mut SessionSideState) -> R,
+) -> R {
+    if let Some(st) = side.sessions.get_mut(sid) {
+        f(st)
+    } else {
+        f(side.sessions.entry(sid.to_owned()).or_default())
+    }
+}
+
 /// Sets the side region's open state: shared across sessions while `sharedSidePanel` is on
 /// (`tabs.tsx` `setRegion`, #64950), otherwise per-session.
 fn set_side_open(side: &mut SideState, shared: bool, sid: &str, open: bool) {
@@ -152,7 +168,7 @@ fn set_side_open(side: &mut SideState, shared: bool, sid: &str, open: bool) {
             side.shared_mounted.insert(sid.to_owned());
         }
     } else {
-        side.sessions.entry(sid.to_owned()).or_default().visibility.step(open);
+        with_session_mut(side, sid, |st| st.visibility.step(open));
     }
 }
 
@@ -217,8 +233,11 @@ pub fn open_side_new_tab(host: &mut dyn PanelsHost, pane: SessionPane) -> String
     };
     host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);
     let over = resolve_side_region(host).and_then(|reg| {
-        let empty = SessionTabs::default();
-        let stored = host.side().sessions.get(&sid).map_or(&empty, |s| &s.tab_state.tabs);
+        let stored = if let Some(s) = host.side().sessions.get(&sid) {
+            &s.tab_state.tabs
+        } else {
+            SessionTabs::empty()
+        };
         reg.pane_active(pane, stored)
     });
     let shared = host.shared_side_panel();
@@ -271,7 +290,7 @@ pub fn dismiss_side_new_tab(host: &mut dyn PanelsHost, new_id: &str) {
             .any(|n| n.session_id == sid && n.pane == SessionPane::Bottom);
         if !any_bottom_tab && !any_bottom_new {
             let side = host.side_mut();
-            side.sessions.entry(sid.clone()).or_default().bottom_open = false;
+            with_session_mut(side, &sid, |st| st.bottom_open = false);
             side.menu = SideMenu::Closed;
         }
     }
@@ -342,17 +361,19 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         side.active_pane_focus = SessionPane::Side;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
     }
+    // Drop composer focus before `focus_when_shown` lands (matching `toggle_bottom_region`), so
+    // `sync_main_focus` does not blur side focus on same-frame follow-up polls or queued keys when
+    // the active tab does not claim focus itself (for example Review or other non-terminal tabs).
+    host.set_composer_focused(false);
     // Opening moves focus into it (`panels.tsx` `toggle`): the prompt gives up the keyboard
-    // below, and without this nothing had it, so a reader heard nothing.
+    // above, and without this nothing had it, so a reader heard nothing.
     tx.focus_when_shown("side-panel", tx.focus_visible());
 
-    // Wake launchers and drop composer focus immediately on an empty side panel open.
+    // Wake launchers when opening an empty side panel.
     sync_empty_side(host, false);
     if let Some((provider, tab_id)) = pane_enter_target(host, &sid, SessionPane::Side) {
         let view = view_session(host, &sid);
         provider.enter(host, &view, &tab_id);
-    } else {
-        host.set_composer_focused(false);
     }
     animate_if_panes_moved(host, was, tx);
     host.on_side_visibility_changed(tx);
@@ -424,7 +445,7 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     {
         let side = host.side_mut();
         side.menu = SideMenu::Closed;
-        side.sessions.entry(sid.clone()).or_default().bottom_open = true;
+        with_session_mut(side, &sid, |st| st.bottom_open = true);
         side.focus.focus();
         side.active_pane_focus = SessionPane::Bottom;
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
@@ -483,10 +504,12 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     host.on_side_tab_selected(key);
     let pane = {
         let side = host.side_mut();
-        let st = side.sessions.entry(sid.clone()).or_default();
-        let p = session_tab_pane(&st.tab_state.tabs, key);
-        st.tab_state.tabs.active = Some(key.to_owned());
-        st.tab_state.tabs.selected.insert(p, key.to_owned());
+        let p = with_session_mut(side, &sid, |st| {
+            let p = session_tab_pane(&st.tab_state.tabs, key);
+            st.tab_state.tabs.active = Some(key.to_owned());
+            st.tab_state.tabs.selected.insert(p, key.to_owned());
+            p
+        });
         side.adding.retain(|n| !(n.session_id == sid && n.pane == p));
         prune_chosen_new_tab(side);
         side.focus.focus();
@@ -519,13 +542,12 @@ pub fn move_side_tab(host: &mut dyn PanelsHost, key: &str, pane: SessionPane, be
     {
         let side = host.side_mut();
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-        {
-            let st = side.sessions.entry(sid.clone()).or_default();
+        with_session_mut(side, &sid, |st| {
             st.tab_state.tabs = move_session_tab(&st.tab_state.tabs, key, pane, before);
             if pane == SessionPane::Bottom {
                 st.bottom_open = true;
             }
-        }
+        });
         if pane != SessionPane::Bottom {
             set_side_open(side, shared, &sid, true);
         }

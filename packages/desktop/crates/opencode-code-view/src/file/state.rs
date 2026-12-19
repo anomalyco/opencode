@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -26,6 +27,7 @@ pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
     pub(super) path: String,
+    pub(super) lang: Option<&'static str>,
     pub(super) source: SourceLines,
     pub(super) content: Content,
     wrap: bool,
@@ -38,6 +40,10 @@ pub struct CodeDocState {
     pub(super) replaced_bands: Range<u32>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
+    /// Band range last reported overlapping the viewport by `El::on_visible_rows`.
+    visible_bands: Cell<Option<(usize, usize)>>,
+    /// Whether the clamped cursor's band is inside `visible_bands` (starts `true` until first report).
+    cursor_in_view: Cell<bool>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
     lines: LineSelection<u32>,
     pub(super) syntax_doc: crate::highlight::FileDocGuard,
@@ -48,6 +54,7 @@ pub struct CodeDocState {
     #[cfg(target_arch = "wasm32")]
     pub(super) fallback_count: Cell<usize>,
     pub(super) chunks: RefCell<ChunkMap<u32>>,
+    pub(super) recent: RefCell<Option<(u32, Arc<HighlightChunk>)>>,
     pub find_input: TextEdit,
     find: DocFind,
     /// The text's folded lines for Find, folded on a worker when Find opens and dropped when
@@ -91,8 +98,10 @@ impl CodeDocState {
     }
 
     fn from_path(path: String, content: &str) -> Self {
+        let lang = lang_for_path(&path);
         let mut s = Self {
             path,
+            lang,
             source: SourceLines::default(),
             content: Content::Loading,
             wrap: false,
@@ -102,6 +111,8 @@ impl CodeDocState {
             replaced_bands: 0..0,
             mounted_cur: Cell::new((u32::MAX, 0)),
             mounted_prev: Cell::new((0, 0)),
+            visible_bands: Cell::new(None),
+            cursor_in_view: Cell::new(true),
             lines: LineSelection::default(),
             syntax_doc: crate::highlight::FileDocGuard::new(),
             content_id: crate::highlight::next_content_id(),
@@ -111,6 +122,7 @@ impl CodeDocState {
             #[cfg(target_arch = "wasm32")]
             fallback_count: Cell::new(0),
             chunks: RefCell::new(HashMap::new()),
+            recent: RefCell::new(None),
             find_input: TextEdit::new(""),
             find: DocFind::Closed,
             slab: Slab::Absent,
@@ -164,7 +176,7 @@ impl CodeDocState {
             source: self.source.clone(),
             trailing: self.trailing,
             line_ids: self.line_ids.clone(),
-            lang: lang_for_path(&self.path),
+            lang: self.lang,
             mounted: self.mounted_range(),
             doc_id: Some(self.syntax_doc.id()),
             content_id: self.content_id,
@@ -180,6 +192,7 @@ impl CodeDocState {
         let _ = self.content.step(ContentEvent::LoadedText { size: prepared.source.text().len() });
         self.trailing = prepared.trailing;
         self.adopt_prepared_session(&mut prepared);
+        *self.recent.get_mut() = None;
         let mut stale_chunks = Vec::new();
         let max_pending_c = {
             let mut cache = self.chunks.borrow_mut();
@@ -286,6 +299,46 @@ impl CodeDocState {
             .unwrap_or((1, CHUNK_LINES * 2))
     }
 
+    #[inline]
+    pub(super) fn clamped_cursor(&self) -> u32 {
+        self.cursor.clamp(1, u32::try_from(self.line_count()).unwrap_or(u32::MAX).max(1))
+    }
+
+    #[inline]
+    fn cursor_band_in(&self, start: usize, end: usize) -> bool {
+        (start..end).contains(&(((self.clamped_cursor() - 1) / BAND_LINES) as usize))
+    }
+
+    /// Recomputes and caches whether the cursor's band overlaps the last reported visible bands.
+    #[inline]
+    pub(super) fn sync_cursor_in_view(&self) -> bool {
+        let in_view = match self.visible_bands.get() {
+            Some((start, end)) if self.line_count() > 0 => self.cursor_band_in(start, end),
+            _ => true,
+        };
+        self.cursor_in_view.set(in_view);
+        in_view
+    }
+
+    /// Updates `visible_bands` from `El::on_visible_rows`; returns `true` only when cursor
+    /// visibility flips so scrolling does not trigger a rebuild on every band crossing.
+    pub(super) fn on_visible_bands(&self, range: Range<usize>) -> bool {
+        self.visible_bands.set(Some((range.start, range.end)));
+        let in_view = self.line_count() == 0 || self.cursor_band_in(range.start, range.end);
+        self.cursor_in_view.replace(in_view) != in_view
+    }
+
+    /// First 1-based line of the reported visible viewport (or clamped cursor before first report).
+    pub(super) fn first_visible_line(&self) -> Option<u32> {
+        let count = self.line_count();
+        if count == 0 { return None; }
+        let max = u32::try_from(count).unwrap_or(u32::MAX);
+        let from_vis = self.visible_bands.get().filter(|(s, e)| s < e).map(|(s, _)| {
+            u32::try_from(s.saturating_mul(BAND_LINES as usize)).unwrap_or(u32::MAX).saturating_add(1)
+        });
+        Some(from_vis.map_or_else(|| self.cursor.clamp(1, max), |n| n.clamp(1, max)))
+    }
+
     /// What `refresh` needs for Find: the query its matches are for, when Find is open.
     pub fn find_query(&self) -> Option<String> { self.find_open().then(|| self.find.query().to_owned()) }
 
@@ -295,6 +348,8 @@ impl CodeDocState {
             (self.line_ids, self.replaced_bands) = (LineIds::Empty, 0..0);
             self.reset_syntax_state(0);
             self.heights.clear();
+            self.visible_bands.set(None);
+            self.cursor_in_view.set(true);
             self.hovered_line = None;
             self.matches = Vec::new();
             self.bump_keys();

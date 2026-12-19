@@ -14,6 +14,7 @@ pub(super) use settled::sealed_row;
 
 
 use opencode_kit::model::{CompactionStatus, Message, Transcript};
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, col, el, row, text};
 
 use super::parts::{footer_top, last_reply_text, settled_hover, sources_of};
@@ -280,6 +281,7 @@ pub(super) fn lane_state<S: TimelineHost>(
         f.working.show_working(tk, working, now, quiet, thought_row && s.smooth_timeline());
         f.interrupted.show(tk, interrupted, now, quiet);
         f.footer.show(tk, copy, now, quiet);
+        f.note_track_owner(session);
         f.visible_mask(tk)
     });
     Lane { state, working, thought_row, copy, mask, words, heading, retry }
@@ -309,8 +311,8 @@ pub(super) fn turn_tail<S: TimelineHost>(
     s: &S, p: &Pal, t: &Transcript, row_key: &str, detail: &super::TurnTailDetail, reply: Option<usize>, anchor: usize,
 ) -> (El, TailFold) {
     let session = t.session.as_str();
-    let tk = format!("{session}\0{}", detail.run);
-    let state = lane_state(s, t, &tk, reply, anchor, detail);
+    let run: &str = &detail.run;
+    let state = with_stack_key_parts(&[session, "\0", run], |tk| lane_state(s, t, tk, reply, anchor, detail));
     let live = state.state.status().is_some();
     let interrupted = state.state == TurnTailState::Interrupted;
     let fades = state.mask.map(|_| &s.working_state().fades);
@@ -340,6 +342,11 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let status = status_row(s, p, session, row_key, frozen.as_deref().unwrap_or(&activity), state.working, drawn, delay, hint, landing, fades);
     let status = if reply.is_some() && !live { status.ride_bottom(f32::MAX) } else { status };
     let tracks = fades.filter(|f| live_tracks(s, session, f, live, landing));
+    if let Some(f) = fades {
+        let uses_live = landing || !f.resting() || tracks.is_some()
+            || live_tracks(s, session, f, state.working || drawn, landing);
+        f.set_live_bound(session, uses_live);
+    }
     let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
     // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the
@@ -417,23 +424,25 @@ fn status_row<S: TimelineHost>(
     let launch = fades.filter(|_| landing && !quiet);
     let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
     // Sealed and live tails can share a run. Their drums must never share a reel.
-    let drum = format!("{session}\0{turn_key}");
     let mut status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
     if !working && !drawn && hint.is_none() {
         // Keep the zero-opacity binding mounted so Working can fade back
         // after a thought or footer. Only the hidden reels are finished.
-        opencode_ui::drum::forget(&format!("status/{drum}"));
-        opencode_ui::drum::forget(&format!("heading/{drum}"));
+        with_stack_key_parts(&["status/", session, "\0", turn_key], opencode_ui::drum::forget);
+        with_stack_key_parts(&["heading/", session, "\0", turn_key], opencode_ui::drum::forget);
         status_pair = status_pair.instant_changes();
     } else {
-        let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum.as_str())).key("working");
-        // The pair owns the fade, including when its contents return.
-        let word_el = crate::working::reveal(s, wipe, words, word)
-            .transition(rune::Transition::none()).instant_entrances();
         let heading_text = heading.unwrap_or_default();
-        let heading_el = crate::working::heading_row_edge(
-            s, p, &drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
-        ).key("thought-heading");
+        let (word_el, heading_el) = with_stack_key_parts(&[session, "\0", turn_key], |drum| {
+            let word = crate::working::row(s, p, session, working, words, fades.map(|_| drum)).key("working");
+            // The pair owns the fade, including when its contents return.
+            let word_el = crate::working::reveal(s, wipe, words, word)
+                .transition(rune::Transition::none()).instant_entrances();
+            let heading_el = crate::working::heading_row_edge(
+                s, p, drum, heading_text, 8.0, crate::working::HEADING_STAGGER, opencode_ui::roll::EDGE_X,
+            ).key("thought-heading");
+            (word_el, heading_el)
+        });
         if !heading_text.is_empty() || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
         if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
         status_pair = status_pair.child(word_el);

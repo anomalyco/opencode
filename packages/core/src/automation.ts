@@ -68,6 +68,7 @@ import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
 import { Session } from "./session.js"
+import { SessionDoorbell } from "./session/doorbell.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
@@ -543,14 +544,11 @@ const layer = Layer.effect(
 
     const pending = (id: SessionMessage.ID) =>
       db
-        .select({ id: SessionInboxTable.id })
+        .select({ delivery: SessionInboxTable.delivery })
         .from(SessionInboxTable)
         .where(eq(SessionInboxTable.id, id))
         .get()
-        .pipe(
-          Effect.orDie,
-          Effect.map((row) => row !== undefined),
-        )
+        .pipe(Effect.orDie)
 
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
@@ -770,13 +768,23 @@ const layer = Layer.effect(
             const target = yield* promptTarget(record, run, action.to)
             // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
             const last = record.history.lastMessageID
-            if (!event && action.to.session && last && (yield* pending(last))) {
-              if (!target.revert) yield* execution.wake(target.id)
-              return yield* settle(record, run, {
-                ended: yield* Clock.currentTimeMillis,
-                updated: now,
-                note: { lastOutcome: "skipped" },
-              })
+            if (!event && action.to.session && last) {
+              const coalesced = yield* db.transaction(() =>
+                Effect.gen(function* () {
+                  const row = yield* pending(last)
+                  if (!row) return false
+                  yield* SessionDoorbell.ring(db, target.id)
+                  return true
+                }),
+              )
+              if (coalesced) {
+                if (!target.revert) yield* execution.poke(target.id)
+                return yield* settle(record, run, {
+                  ended: yield* Clock.currentTimeMillis,
+                  updated: now,
+                  note: { lastOutcome: "skipped" },
+                })
+              }
             }
             return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
           }
@@ -992,18 +1000,19 @@ const layer = Layer.effect(
       return Math.max(0, Math.min(MAX_SLEEP, row.at - (yield* Clock.currentTimeMillis)))
     })
 
-    // A crash between admission and a Session claiming the work can lose the wake. Each automation records only its
+    // A crash between admission and a Session claiming the work can lose the wake. Admission rang the durable doorbell,
+    // so a poke hears it, and a user stop that silenced it since stays silent. Each automation records only its
     // last admission, not earlier pending children. Inbox IDs and metadata supplied by callers are not run receipts.
     const rewake = db
       .selectDistinct({ sessionID: SessionInboxTable.session_id })
       .from(AutomationTable)
       .innerJoin(SessionInboxTable, eq(SessionInboxTable.id, AutomationTable.last_message_id))
       .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
-      .where(isNull(SessionTable.revert))
+      .where(and(isNull(SessionTable.revert), isNull(SessionTable.time_suspended)))
       .all()
       .pipe(
         Effect.orDie,
-        Effect.flatMap((rows) => Effect.forEach(rows, (row) => execution.wake(row.sessionID), { discard: true })),
+        Effect.flatMap((rows) => Effect.forEach(rows, (row) => execution.poke(row.sessionID), { discard: true })),
       )
 
     // Only an active timer has a due time.

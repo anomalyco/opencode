@@ -2,6 +2,7 @@
 //! single-file `patch` reader for [`super::ToolPayload`].
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
@@ -12,7 +13,7 @@ use super::summary::{
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
 };
 use super::{ColdStr, PayloadTail, SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
-use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64, lenient_arms, seq_visitor};
+use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64_tool_parts, hash64_u64_i64, lenient_arms, seq_visitor};
 
 /// Built-in file-mutation and script tools whose wire `metadata` may carry unread `"filediff"`,
 /// top-level `"diff"`, and `files[*].{"before", "after"}` blobs (top-level or inside Code Mode
@@ -35,7 +36,7 @@ pub(super) fn splices_tool_calls_meta(tool_name: &str) -> bool {
 #[inline]
 pub(super) fn mix_ran_hash(base_hash: u64, wire_ran: Option<i64>) -> u64 {
     match wire_ran {
-        Some(r) => hash64((base_hash, r)),
+        Some(r) => hash64_u64_i64(base_hash, r),
         None => base_hash,
     }
 }
@@ -368,7 +369,7 @@ pub(crate) fn scan_metadata_with_input(
     input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
-    wire_content_out: Option<Box<str>>,
+    wire_content_out: Option<&str>,
     preset_meta_out: Option<Box<str>>,
     wire_error: Option<Box<str>>,
     wire_ran: Option<i64>,
@@ -380,6 +381,7 @@ pub(crate) fn scan_metadata_with_input(
         input_raw,
         input,
         metadata_raw,
+        None,
         wire_content_out,
         preset_meta_out,
         wire_error,
@@ -399,7 +401,8 @@ pub(super) fn scan_metadata_with_filediff(
     input_raw: ColdStr,
     input: InputScanResult,
     metadata_raw: &str,
-    wire_content_out: Option<Box<str>>,
+    shared_raw: Option<&Arc<str>>,
+    wire_content_out: Option<&str>,
     preset_meta_out: Option<Box<str>>,
     wire_error: Option<Box<str>>,
     wire_ran: Option<i64>,
@@ -591,9 +594,12 @@ pub(super) fn scan_metadata_with_filediff(
         meta = MetaSummaryBuilder::with_wire(wire_error.clone(), wire_ran);
         has_filediff_object = has_filediff_object_fallback(metadata_raw);
         spliced_members.clear();
-        (wire_content_out, preset_meta_out)
+        (wire_content_out.map(Cow::Borrowed), preset_meta_out)
     } else {
-        (wire_content_out.or(scanned_content_out), scanned_meta_out.or(preset_meta_out))
+        let co = wire_content_out
+            .map(Cow::Borrowed)
+            .or_else(|| scanned_content_out.map(|b| Cow::Owned(b.into_string())));
+        (co, scanned_meta_out.or(preset_meta_out))
     };
 
     if !keep_meta_out && content_out.is_some() {
@@ -606,12 +612,12 @@ pub(super) fn scan_metadata_with_filediff(
         Cow::Borrowed(metadata_raw)
     };
 
-    let base_hash = hash64((
-        &*cleaned_meta,
+    let base_hash = hash64_tool_parts(
+        &cleaned_meta,
         content_out.as_deref(),
         meta_out.as_deref(),
         wire_error.as_deref(),
-    ));
+    );
     let metadata_hash = mix_ran_hash(base_hash, wire_ran);
     let count_lines = input.has_code
         || meta.f.execute.is_some()
@@ -620,23 +626,28 @@ pub(super) fn scan_metadata_with_filediff(
         || cleaned_meta == "null";
     let settled_output = content_out.as_deref().or(meta_out.as_deref());
     let out_facts = super::output_scan::scan_output_facts(
+        tool_name,
         settled_output,
         meta.f.job_id.as_str(),
         count_lines,
     );
     let summary = meta.finish(input, metadata_hash, out_facts);
 
+    debug_assert!(shared_raw.is_none_or(|arc| arc.as_ref() == metadata_raw));
     let metadata = if compress {
         ColdStr::compress_raw_json(&cleaned_meta)
+    } else if matches!(cleaned_meta, Cow::Borrowed(_))
+        && !matches!(&*cleaned_meta, "" | "{}" | "null")
+        && let Some(arc) = shared_raw
+    {
+        ColdStr::from_arc(Arc::clone(arc))
     } else {
         ColdStr::from_raw_json_plain(&cleaned_meta)
     };
-    let pack_opt = |opt: Option<Box<str>>| -> Option<ColdStr> {
-        opt.map(|b| {
-            if compress { ColdStr::compress_str(&b) } else { ColdStr::from_str_plain(&b) }
-        })
+    let pack_str = |s: &str| {
+        if compress { ColdStr::compress_str(s) } else { ColdStr::from_str_plain(s) }
     };
-    let tail = PayloadTail::pack(pack_opt(content_out), pack_opt(meta_out), wire_error);
+    let tail = PayloadTail::pack(content_out.as_deref().map(pack_str), meta_out.as_deref().map(pack_str), wire_error);
 
     (ToolPayloadInner { summary, input: input_raw, metadata, tail }, has_filediff_object)
 }

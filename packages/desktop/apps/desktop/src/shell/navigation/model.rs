@@ -222,6 +222,9 @@ pub struct ViewInput {
     pub collapsed: Rc<HashSet<String>>,
     pub subagents: Rc<HashMap<String, SubagentView>>,
     pub user_sections: Rc<[UserSection]>,
+    /// Group by Project's groups in the order they were dragged to (`tabs::sections`
+    /// `group_order`, shared with Manual's Group by Project).
+    pub group_order: Rc<[String]>,
 }
 
 #[inline]
@@ -243,6 +246,7 @@ impl ViewInput {
             && rc_eq(&self.collapsed, &other.collapsed)
             && rc_eq(&self.subagents, &other.subagents)
             && (Rc::ptr_eq(&self.user_sections, &other.user_sections) || self.user_sections == other.user_sections)
+            && (Rc::ptr_eq(&self.group_order, &other.group_order) || self.group_order == other.group_order)
             && (self.sessions.ptr_eq(&other.sessions)
                 || self.sessions.iter().zip(other.sessions.iter()).all(|(a, b)| Rc::ptr_eq(a, b)))
     }
@@ -257,7 +261,8 @@ pub enum SectionKind {
     Group,
     Main,
     Working,
-    Archived,
+    /// Every hidden session, folded at the bottom of Sort: Recent.
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,7 +308,7 @@ pub enum SectionHeading {
     /// A person's own section (`tabs::sections`), drawn with side tabs' header.
     User { id: String, name: String },
     Running,
-    Archived,
+    Hidden,
 }
 
 /// When all of a project's rows moved to Running, its heading links there instead of folding.
@@ -383,6 +388,7 @@ pub struct SessionRow {
     pub depth: usize,
     pub subagents: Option<SubagentView>,
     pub pinned: bool,
+    /// Listed in the Hidden section.
     pub archived: bool,
     pub hidden_until_reply: bool,
     pub more: Vec<SubagentMore>,
@@ -525,6 +531,8 @@ pub struct ListView {
     pub lines_shelf: (Rc<[NavLine]>, u64),
     /// Index of the `SectionKind::Working` section in `sections`, if present.
     pub shelf_idx: Option<usize>,
+    /// Pinned sessions placed in `Zone::Hidden` (including subagents hidden via a hidden ancestor).
+    pub hidden_pins: Rc<[(ServerKey, SharedStr)]>,
 }
 
 impl ListView {

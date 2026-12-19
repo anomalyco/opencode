@@ -87,14 +87,11 @@ fn run_periodic_sweep(s: &mut App, tx: &mut rune::Tx, now: f64, input_waiting: b
     if slice::is_active(s) {
         return;
     }
-    match take_periodic_mode(s, now, input_waiting) {
-        SweepMode::Maintenance => slice::start_maintenance(s, tx, now, input_waiting),
-        mode => {
-            sweep_all(s, mode, now, input_waiting);
-            #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
-            linux_purge::run_active_purge(linux_purge::SweepKind::Periodic);
-        }
-    }
+    let kind = match take_periodic_mode(s, now, input_waiting) {
+        SweepMode::Maintenance => slice::SliceKind::Maintenance,
+        _ => slice::SliceKind::Active,
+    };
+    slice::start(s, tx, now, input_waiting, kind);
 }
 
 /// `App::on_active_trim`: bounded periodic sweep wired to Rune's 30 s `SUSTAINED_TRIM_AFTER`
@@ -134,6 +131,35 @@ fn win_compact_event(s: &mut App, clock: f64, rest: bool) -> bool {
     win_compact::on_event(&sl.win_compact, &Tracked::untracked(&s.window).id, clock, rest)
 }
 
+/// Earliest clock deadline before [`poll`] needs to run when `!changed && !input_waiting`, or
+/// `None` when an incremental slice, deferred trim, unscheduled run, or due sweep is active.
+#[inline]
+pub(crate) fn fast_exit_next_due(s: &App, now: f64) -> Option<f64> {
+    if slice::is_active(s) {
+        return None;
+    }
+    let Some(sl) = s.kernel.slots.try_untracked(&SWEEP) else {
+        return Tracked::untracked(&s.running)
+            .is_empty()
+            .then_some(f64::INFINITY);
+    };
+    let due = match sl.phase {
+        MemorySweep::Rested => {
+            if !Tracked::untracked(&s.running).is_empty() {
+                return None;
+            }
+            match sl.maintenance {
+                MaintenanceState::Rested => f64::INFINITY,
+                MaintenanceState::Armed { due } => due - 1e-6,
+                MaintenanceState::Deferred => return None,
+            }
+        }
+        MemorySweep::Scheduled { due } | MemorySweep::DropScheduled { due, .. } => due - 1e-6,
+        MemorySweep::DeferredTrim => return None,
+    };
+    (due > now + 1e-4).then_some(due)
+}
+
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let now = *s.clock;
     #[cfg(target_os = "windows")]
@@ -144,7 +170,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     }
     let slice_active = slice::is_active(s);
     // O(1) steady-state short-circuit when nothing changed, no input is waiting, no incremental
-    // maintenance slice is in flight, and the active sweep deadline has not arrived.
+    // reclaim slice is in flight, and the active sweep deadline has not arrived.
     let quiet_scheduled = (!changed && !input_waiting && !slice_active)
         .then(|| {
             s.kernel.slots.try_untracked(&SWEEP).and_then(|sl| {
@@ -180,7 +206,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     maintenance::poll_windows_post_boot(s, now, input_waiting);
     if slice_active {
-        slice::poll_maintenance(s, tx, now, input_waiting);
+        slice::poll(s, tx, now, input_waiting);
     }
     let prev = s.kernel.slots.try_untracked(&SWEEP).map_or(MemorySweep::Rested, |sl| sl.phase);
     let mut next = prev;
@@ -207,16 +233,17 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
                 && !slice_active
                 && take_rested_due(s, now, tx) =>
         {
-            slice::start_maintenance(s, tx, now, false);
+            slice::start(s, tx, now, false, slice::SliceKind::Maintenance);
         }
         SweepEffect::None => {}
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::Schedule(due) => tx.wake_at(due),
         SweepEffect::Run => run_periodic_sweep(s, tx, now, input_waiting),
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
-        SweepEffect::RunFastDrop { epoch } if linux_purge::claim_fast_sweep(epoch) => {
-            sweep_all(s, SweepMode::Active, now, input_waiting);
-            linux_purge::run_active_purge(linux_purge::SweepKind::FastDrop);
+        SweepEffect::RunFastDrop { epoch }
+            if !slice::is_active(s) && linux_purge::claim_fast_sweep(epoch) =>
+        {
+            slice::start(s, tx, now, input_waiting, slice::SliceKind::ActiveFastDrop);
         }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::RunFastDrop { .. } => {}
@@ -402,13 +429,13 @@ fn review_selected_in_mounted_side(s: &App) -> bool {
         return false;
     };
     let sid = reg.session_id.as_str();
-    let empty = SessionTabs::default();
-    let stored = s
-        .kernel
-        .slots
-        .try_untracked(&SIDE)
-        .and_then(|side| side.sessions.get(sid))
-        .map_or(&empty, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) =
+        s.kernel.slots.try_untracked(&SIDE).and_then(|side| side.sessions.get(sid))
+    {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     [SessionPane::Side, SessionPane::Split].into_iter().any(|pane| {
         reg.pane_active(pane, stored).is_some_and(|key| {
             key == crate::review::REVIEW_KEY && s.shown_new_tab(sid, pane, Some(&key)).is_none()
@@ -692,7 +719,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     let initial_active = crate::servers::runtime::active(s).clone();
     let keys = s.checkout.keys();
     let candidates = (!full_keep).then(|| collect_active_candidates(s));
-    let mut acc = SweepAccum { keep_servers: keys.clone(), ..Default::default() };
+    let mut acc = SweepAccum::new(keys.clone());
     if full_keep {
         soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     }

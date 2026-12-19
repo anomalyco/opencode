@@ -11,7 +11,7 @@ default = []
 # Download, start and talk to the CEF engine over a Unix socket (AF_UNIX on Windows too). Without it,
 # the pane keeps its tab model and reports `EngineStatus::Unsupported`. The app turns it on for macOS,
 # Windows, and Linux.
-engine = ["dep:async-io", "dep:authenticode", "dep:futures-lite", "dep:libc", "dep:memchr", "dep:net-trust", "dep:ring", "dep:rusqlite", "dep:rusty-leveldb", "dep:sha2", "dep:tar-zst", "dep:ureq", "dep:uds_windows", "dep:windows", "dep:zbus"]
+engine = ["dep:authenticode", "dep:leveldb-ro", "dep:libc", "dep:memchr", "dep:net-trust", "dep:ring", "dep:rune-dbus", "dep:rune-sha", "dep:rusqlite", "dep:tar-zst", "dep:ureq", "dep:uds_windows", "dep:windows"]
 # Harness builds: injected faults (`unpack.rs`), never in a release.
 faults = ["engine"]
 
@@ -23,20 +23,20 @@ browser-policy = { path = "../browser-policy" }
 net-trust = { path = "../net-trust", optional = true }
 opencode-i18n = { path = "../opencode-i18n" }
 rune.workspace = true
+rune-sha = { workspace = true, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
-sha2 = { version = "0.10", optional = true }
 # The system's certificate store, so a network that inspects TLS with its own root still works.
 ureq = { workspace = true, features = ["rustls"], optional = true }
 # The engine archive unpacks as it downloads (zstd around ustar) via shared `tar-zst`.
 tar-zst = { path = "../tar-zst", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Reads a private copy of the engine profile's `Local Storage` LevelDB (Clear browsing data's check)
+# without locking or writing to the snapshot directory.
+leveldb-ro = { path = "../leveldb-ro", optional = true }
 ring = { version = "0.17", optional = true }
-rusqlite = { version = "0.41", default-features = false, features = ["bundled", "limits"], optional = true }
-# Reads a private copy of the engine profile's `Local Storage` LevelDB (Clear browsing data's check);
-# keeps default `fs` feature so `local_storage.rs` opens on-disk snapshots via `PosixDiskEnv`.
-rusty-leveldb = { version = "4.0.2", optional = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled", "cache", "limits"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -44,11 +44,9 @@ libc = { version = "0.2", optional = true }
 memchr = { version = "2", optional = true }
 
 # Non-unlocking D-Bus Secret Service client (`SearchItems`/`OpenSession`/`GetSecrets`/`Close`)
-# for silent Linux Electron cookie migration; shares the exact zbus stack Rune already compiles.
+# for silent Linux Electron cookie migration; reuses the exact `rune-dbus` crate Rune already compiles.
 [target.'cfg(target_os = "linux")'.dependencies]
-async-io = { version = "2", optional = true }
-futures-lite = { version = "2", default-features = false, features = ["std"], optional = true }
-zbus = { version = "5.19", default-features = false, features = ["async-io"], optional = true }
+rune-dbus = { workspace = true, optional = true }
 
 # The engine's socket: AF_UNIX, in Windows 10 1803 and later. `windows`: the background download's
 # thread priority and its pause checks (power line, connection cost), the warm-up's wait for a still keyboard and

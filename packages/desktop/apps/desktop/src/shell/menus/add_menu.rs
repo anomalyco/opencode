@@ -5,9 +5,14 @@
 //! A `/name` the server knows sends its arguments to `POST …/command`; shell mode sends the
 //! composer's text to `POST …/shell` and can't wait in the queue.
 
+mod pending;
+
 use std::collections::VecDeque;
 
+use self::pending::PendingExec;
+
 use opencode_ui::focus::FocusExt;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rustc_hash::FxHashMap;
 
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, icon, row, spacer, text};
@@ -129,19 +134,6 @@ pub fn step_menu(menu: &mut Menu, items: &[Item], event: MenuEvent) -> Option<Me
         _ => None,
     }
 }
-
-/// In-flight `/command` or `!shell` submission held until the server confirms (`PromptAccepted`)
-/// or refuses (`SendFailed`), so submitted inline attachments never leak into subsequent prompts
-/// and auth/network failures restore draft text, shell mode, and attachments cleanly.
-struct PendingExec {
-    server: opencode_kit::servers::ServerKey,
-    target: String,
-    draft: crate::prompt_history::Entry,
-    files: Vec<opencode_kit::model::Attachment>,
-    shell: bool,
-}
-
-const MAX_PENDING_EXEC: usize = 32;
 
 #[derive(Default)]
 pub struct AddMenu {
@@ -332,7 +324,10 @@ impl App {
             }
             return true;
         }
-        if crate::keymap::Bind::Attach.matches_tx(ev, tx) && self.has_composer() {
+        if !crate::keys::is_bare_escape(ev, tx)
+            && crate::keymap::Bind::Attach.matches_tx(ev, tx)
+            && self.has_composer()
+        {
             if !self.kernel.slots.get(&ADD_MENU).shell() {
                 self.pick_attachment(tx);
             }
@@ -368,23 +363,6 @@ impl App {
             None => if end { total - 1 } else { 0 },
         };
         if idx < items.len() { *active = Some(items[idx]); slot.active_plugin = None; } else { *active = None; slot.active_plugin = Some(plugins[idx - items.len()].clone()); }
-    }
-
-    fn push_pending_exec(&mut self, req_id: String, entry: PendingExec) {
-        let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        if let Some(pos) = pending.iter().position(|(id, _)| id == &req_id) {
-            pending.remove(pos);
-        }
-        while pending.len() >= MAX_PENDING_EXEC {
-            pending.pop_front();
-        }
-        pending.push_back((req_id, entry));
-    }
-
-    fn take_pending_exec(&mut self, id: &str) -> Option<PendingExec> {
-        let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        let pos = pending.iter().position(|(req_id, _)| req_id == id)?;
-        pending.remove(pos).map(|(_, entry)| entry)
     }
 
     /// Runs a `/command` prompt: in the open session (steered or queued while it works, by
@@ -496,126 +474,6 @@ impl App {
         }
     }
 
-    /// Server confirmed an in-flight `/command` or `!shell` request: settle and drop its
-    /// [`PendingExec`] snapshot without touching any newly staged composer files or blobs.
-    pub(crate) fn confirm_pending_exec(&mut self, id: &str) -> bool {
-        self.take_pending_exec(id).is_some()
-    }
-
-    /// Server refused or failed an in-flight `/command` or `!shell` request: restore draft text,
-    /// shell mode, and inline attachments ONLY to the owning draft when it is still empty; if the
-    /// user has already started a new draft, leave it untouched and keep the failed entry in
-    /// prompt recall history so it remains accessible.
-    pub(crate) fn fail_pending_exec(&mut self, id: &str, error: &opencode_kit::wire_error::WireError) -> bool {
-        let Some(exec) = self.take_pending_exec(id) else {
-            return false;
-        };
-        crate::status_toast::from_wire(self, error.clone());
-        if exec.target.is_empty() {
-            return true;
-        }
-        let is_draft = exec.target.starts_with("draft_");
-        let same_srv = |other: &opencode_kit::servers::ServerKey| {
-            crate::servers::runtime::same_peer_key(other, &exec.server)
-        };
-        let draft_tab_ok = !self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target && !same_srv(&t.server));
-        let (shown_key_matches, shown_srv_matches) = {
-            let r = self.kernel.slots.get(&crate::restore::RESTORE);
-            let draft_owner_ok = draft_tab_ok && r.draft_owner(&exec.target).is_none_or(same_srv);
-            match r.shown.as_deref() {
-                Some(shown) if shown == exec.target.as_str() => {
-                    let srv_ok = match r.shown_server() {
-                        Some(sv) => same_srv(sv) && (!is_draft || draft_owner_ok),
-                        None if is_draft => draft_owner_ok,
-                        None => matches!(
-                            &*self.route,
-                            Route::Session { server: route_srv, id }
-                                if *id == exec.target && same_srv(route_srv)
-                        ),
-                    };
-                    (true, srv_ok)
-                }
-                Some(_) => (false, false),
-                None => match &*self.route {
-                    Route::Session { server: route_srv, id } if *id == exec.target => (true, same_srv(route_srv)),
-                    Route::Draft(id) if *id == exec.target => (true, draft_owner_ok),
-                    _ => (false, false),
-                },
-            }
-        };
-        let mut restored = false;
-        if shown_key_matches && shown_srv_matches {
-            let composer_empty = self.composer.text.is_empty()
-                && !self.composer_ext.attach.any()
-                && !self.kernel.slots.get(&crate::restore::RESTORE).has_any_draft_blobs(&exec.target)
-                && !self.kernel.slots.get(&crate::quote::QUOTE).any()
-                && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
-            if composer_empty {
-                if exec.shell {
-                    self.composer_mode(Event::Shell);
-                }
-                let caret = exec.draft.text.len();
-                exec.draft.put(&mut self.composer, caret);
-                for file in exec.files {
-                    self.composer_ext.attach.add(file);
-                }
-                restored = true;
-            }
-        } else if !shown_key_matches {
-            let draft_open = !is_draft
-                || (draft_tab_ok
-                    && self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target && same_srv(&t.server)));
-            let can_park = draft_open
-                && {
-                    let r = self.kernel.slots.get(&crate::restore::RESTORE);
-                    let owner_ok = match r.draft_owner(&exec.target) {
-                        Some(owner) => same_srv(owner),
-                        None => {
-                            !self
-                                .tabs
-                                .iter()
-                                .any(|t| t.is_draft() == is_draft && t.id == exec.target && !same_srv(&t.server))
-                                && !matches!(
-                                    &*self.route,
-                                    Route::Session { server: route_srv, id }
-                                        if !is_draft && *id == exec.target && !same_srv(route_srv)
-                                )
-                        }
-                    };
-                    owner_ok
-                        && r.drafts.get(&exec.target).is_none_or(crate::restore::DraftText::is_empty)
-                        && r.parked.get(&exec.target).is_none_or(crate::restore::Parked::is_empty)
-                        && !r.has_any_draft_blobs(&exec.target)
-                }
-                && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
-            if can_park {
-                if exec.shell {
-                    self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), Mode::Shell);
-                }
-                let caret = exec.draft.text.len();
-                let parked = crate::restore::Parked::from_parts(
-                    exec.draft.pills.clone(),
-                    Some(caret),
-                    exec.files,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                );
-                if !is_draft {
-                    self.kernel
-                        .slots
-                        .get_mut(&crate::restore::RESTORE)
-                        .set_draft_owner(exec.target.clone(), exec.server);
-                }
-                self.park_draft(exec.target, exec.draft.text.clone(), parked);
-                restored = true;
-            }
-        }
-        if restored {
-            self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&exec.draft, exec.shell);
-        }
-        true
-    }
 }
 
 /// The + button at the start of the toolbar: `icon-button-v2` ghost-muted at size large
@@ -727,7 +585,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         }
         let active = active_plugin.is_none() && s.kernel.slots.get(&ADD_MENU).active() == Some(item);
         menu = menu.child(
-            row().key(format!("add-{}", item.key())).role("menuitem").label(item.label())
+            with_prefixed_key("add-", item.key(), |k| row().key(k)).role("menuitem").label(item.label())
                 .h(28.0).w_full().pl(12.0).pr(6.0).gap(8.0).center_y().radius(4.0)
                 .fill(if active { p.hover } else { Color::TRANSPARENT }).press(p.pressed)
                 .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
@@ -748,7 +606,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
         menu = menu.child(rune::hairline(p.border_muted).key("add-plugin-sep").my(4.0).mx(-2.0));
         for (pkey, title, enabled, glyph) in plugin_add {
             let p_active = active_plugin == Some(pkey.as_str());
-            let mut r = row().key(format!("add-plugin-{pkey}")).role("menuitem").label(title.clone()).disabled(!enabled)
+            let mut r = with_prefixed_key("add-plugin-", &pkey, |k| row().key(k)).role("menuitem").label(title.clone()).disabled(!enabled)
                 .h(28.0).w_full().pl(12.0).pr(6.0).gap(8.0).center_y().radius(4.0)
                 .fill(if p_active { p.hover } else { Color::TRANSPARENT });
             if enabled {

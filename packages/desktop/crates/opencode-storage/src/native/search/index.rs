@@ -7,7 +7,6 @@ use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::Value;
 
 use crate::native::{boot_record::session_of, schema, sql};
 
@@ -258,11 +257,151 @@ pub(crate) fn outbox(tx: &Connection, server: &str, id: &str, now: i64) -> rusql
     mark(tx, &format!("o\n{server}\n{id}"), now)
 }
 
-fn words(doc: &str) -> Option<String> {
-    let mut v = serde_json::from_str::<Value>(doc).ok()?;
-    match v {
-        Value::String(s) => Some(s),
-        _ => v.get_mut("text").and_then(|t| t.take().as_str().map(str::to_owned)),
+/// Streams a draft JSON document without building a `serde_json::Value` DOM: returns a top-level
+/// string or the last top-level `"text"` string (borrowing when unescaped), and `None` otherwise.
+fn words(doc: &str) -> Option<Cow<'_, str>> {
+    use std::cell::Cell;
+    use std::fmt;
+    use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+    use serde_json::Value;
+
+    // Reserved sentinel honored by `serde_json::Value` when the workspace's `raw_value` feature is
+    // enabled; if any decoded map key matches it (including escapes), abort and fall back to `Value`.
+    const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+
+    #[cold]
+    #[inline(never)]
+    fn words_value_cold(doc: &str) -> Option<Cow<'_, str>> {
+        let mut v = serde_json::from_str::<Value>(doc).ok()?;
+        match v {
+            Value::String(s) => Some(Cow::Owned(s)),
+            _ => v.get_mut("text").and_then(|t| match t.take() {
+                Value::String(s) => Some(Cow::Owned(s)),
+                _ => None,
+            }),
+        }
+    }
+
+    enum DraftKey {
+        Text,
+        Other,
+    }
+
+    struct DraftKeySeed<'s>(&'s Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for DraftKeySeed<'_> {
+        type Value = DraftKey;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'s>(&'s Cell<bool>);
+            impl Visitor<'_> for V<'_> {
+                type Value = DraftKey;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a string key") }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                    if v == RAW_VALUE_TOKEN {
+                        self.0.set(true);
+                        return Err(E::custom(""));
+                    }
+                    Ok(if v == "text" { DraftKey::Text } else { DraftKey::Other })
+                }
+            }
+            d.deserialize_str(V(self.0))
+        }
+    }
+
+    // Mirrors `boot_packet::parse_recent_tab`: uses `deserialize_any` rather than `IgnoredAny` so
+    // skipped fields still reject out-of-range numbers and lone surrogates like `Value`.
+    struct StrictIgnored<'s>(&'s Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for StrictIgnored<'_> {
+        type Value = ();
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'s>(&'s Cell<bool>);
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = ();
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
+                fn visit_unit<E: de::Error>(self) -> Result<(), E> { Ok(()) }
+                fn visit_none<E: de::Error>(self) -> Result<(), E> { Ok(()) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> { Ok(()) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> { Ok(()) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> { Ok(()) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> { Ok(()) }
+                fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> { Ok(()) }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                    while seq.next_element_seed(StrictIgnored(self.0))?.is_some() {}
+                    Ok(())
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                    while map.next_entry_seed(DraftKeySeed(self.0), StrictIgnored(self.0))?.is_some() {}
+                    Ok(())
+                }
+            }
+            d.deserialize_any(V(self.0))
+        }
+    }
+
+    struct OptionalText<'s>(&'s Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for OptionalText<'_> {
+        type Value = Option<Cow<'de, str>>;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'s>(&'s Cell<bool>);
+            impl<'de> Visitor<'de> for V<'_> {
+                type Value = Option<Cow<'de, str>>;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
+                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(Some(Cow::Borrowed(v))) }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v.to_owned()))) }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v))) }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    while seq.next_element_seed(StrictIgnored(self.0))?.is_some() {}
+                    Ok(None)
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    while map.next_entry_seed(DraftKeySeed(self.0), StrictIgnored(self.0))?.is_some() {}
+                    Ok(None)
+                }
+            }
+            d.deserialize_any(V(self.0))
+        }
+    }
+
+    struct DraftTextVisitor<'s>(&'s Cell<bool>);
+    impl<'de> Visitor<'de> for DraftTextVisitor<'_> {
+        type Value = Option<Cow<'de, str>>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON") }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(Some(Cow::Borrowed(v))) }
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v.to_owned()))) }
+        fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(Some(Cow::Owned(v))) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element_seed(StrictIgnored(self.0))?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut text = None;
+            while let Some(key) = map.next_key_seed(DraftKeySeed(self.0))? {
+                match key {
+                    DraftKey::Text => text = map.next_value_seed(OptionalText(self.0))?,
+                    DraftKey::Other => map.next_value_seed(StrictIgnored(self.0))?,
+                }
+            }
+            Ok(text)
+        }
+    }
+
+    let saw_raw = Cell::new(false);
+    let mut de = serde_json::Deserializer::from_str(doc);
+    match de.deserialize_any(DraftTextVisitor(&saw_raw)) {
+        Ok(res) if de.end().is_ok() => res,
+        _ if saw_raw.get() => words_value_cold(doc),
+        _ => None,
     }
 }
 
@@ -335,11 +474,11 @@ fn replace_single(
     cache: &IndexCache,
     meta: SingleEntity<'_>,
     old: Option<(i64, Vec<u8>)>,
-    body: Option<String>,
+    body: Option<&str>,
 ) -> rusqlite::Result<CacheUpdate> {
     let body = body.filter(|s| !s.is_empty());
-    let hash = body.as_deref().map(|s| twox_hash::XxHash3_64::oneshot(s.as_bytes()));
-    let unchanged = match (&old, &body, hash) {
+    let hash = body.map(|s| twox_hash::XxHash3_64::oneshot(s.as_bytes()));
+    let unchanged = match (&old, body, hash) {
         (None, None, _) => true,
         (Some((_, old_snip)), Some(text), Some(h)) => {
             cache.singles.get(meta.dirty_key) == Some(&h)
@@ -351,7 +490,7 @@ fn replace_single(
         if let Some((id, _)) = old {
             writer.remove(id)?;
         }
-        if let Some(text) = &body {
+        if let Some(text) = body {
             writer.insert(meta.server, meta.session, meta.entity, meta.kind, text, meta.now)?;
         }
     }
@@ -391,9 +530,10 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
             .prepare_cached("SELECT id, snippet_zstd FROM search_meta WHERE server=?1 AND session_id=?2 AND message_id=?3 AND kind='draft'")?
             .query_row(params![server, session, doc], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
-        let body = sql::read_document(tx, doc)?.as_deref().and_then(words);
+        let stored = sql::read_document(tx, doc)?;
+        let body = stored.as_deref().and_then(words);
         let meta = SingleEntity { dirty_key: key, server, session, entity: doc, kind: "draft", now };
-        replace_single(writer, cache, meta, old, body)
+        replace_single(writer, cache, meta, old, body.as_deref())
     } else if let Some((server, id)) = key.strip_prefix("o\n").and_then(|s| s.split_once('\n')) {
         let old: Option<(i64, Vec<u8>)> = tx
             .prepare_cached("SELECT id, snippet_zstd FROM search_meta WHERE server=?1 AND message_id=?2 AND kind='outbox'")?
@@ -404,7 +544,7 @@ fn index_entity(writer: &mut FtsWriter<'_>, cache: &IndexCache, key: &str, now: 
         let session = row.as_ref().map(|r| r.session.as_str()).unwrap_or("");
         let body = row.as_ref().and_then(|r| words(&r.draft_json));
         let meta = SingleEntity { dirty_key: key, server, session, entity: id, kind: "outbox", now };
-        replace_single(writer, cache, meta, old, body)
+        replace_single(writer, cache, meta, old, body.as_deref())
     } else if let Some((server, session)) = key.strip_prefix("rune.copy\n").and_then(|s| s.split_once('\n')) {
         use opencode_kit::model::{Message, preview};
         let existing: HashMap<(String, String), (i64, Vec<u8>)> = tx

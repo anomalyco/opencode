@@ -43,12 +43,12 @@ pub trait RestoreSideHost: RestoreHost {
     fn as_restore_host(&self) -> &dyn RestoreHost;
     fn as_restore_host_mut(&mut self) -> &mut dyn RestoreHost;
 
-    /// Persists the hot `"side"` row for session keys matching `is_hot`.
+    /// Persists the hot `"side"` row for the sorted, deduplicated session keys in `hot_ids`.
     /// When `sync == false`, stamps `&SideState` directly (0 allocations when unchanged) and
     /// serializes a cloned `SideSnapshot` off the UI thread when dirty.
     /// When `sync == true`, serializes and writes synchronously for close/quit durability.
     /// Returns `true` when a write was dispatched or committed.
-    fn persist_hot_side(&mut self, is_hot: &dyn Fn(&str) -> bool, sync: bool) -> bool;
+    fn persist_hot_side(&mut self, hot_ids: &[&str], sync: bool) -> bool;
 
     /// Persists the bounded cold `"side.rest"` row (`<= SIDE_REST_MAX_SESSIONS`) for keys
     /// matching `is_rest`. Returns `(verified_stamp, wrote)`.
@@ -254,11 +254,11 @@ pub(super) fn sync_side_restore_native(
     let hash = hash_hot_ids(&ids);
     let hot_changed = host.restore().hot_side_hash.get() != Some(hash);
     if force_side || side_or_hydration || hot_changed || rest_dirty {
-        let is_hot = |k: &str| ids.binary_search(&k).is_ok();
-        if host.persist_hot_side(&is_hot, now) {
+        if host.persist_hot_side(&ids, now) {
             host.restore().written.borrow_mut().keys.remove("side");
         }
         if v.hydrated {
+            let is_hot = |k: &str| ids.binary_search(&k).is_ok();
             let is_rest = |k: &str| !is_hot(k);
             let newly_hydrated = prev.is_none_or(|p| !p.hydrated);
             let snap = host.take_side_resize_only(&is_hot);

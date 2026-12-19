@@ -240,24 +240,42 @@ pub struct Code {
     pub regexp: Color,
 }
 
+/// Built-in `rune-highlights` names/aliases (`@pierre/highlights` 0.7.0, pinned Rune `974a6c17c2`)
+/// whose lexers can emit `title` (`Syntax::Heading`), plus disabled `asciidoc`/`rst` if re-enabled.
+const HEADING_LANGS: &[&str] = &[
+    "adoc", "asciidoc", "beancount", "cucumber", "feature", "gherkin", "latex", "markdown", "md", "mdc",
+    "mdx", "mediawiki", "org", "restructuredtext", "rst", "tex", "typ", "typst", "wiki", "wikitext",
+];
+
+/// Whether `lang` (ASCII case- and whitespace-insensitive) can emit `Syntax::Heading` (`title`).
+/// `None`, `plain`, and `Lang::AUTO` cannot.
+pub fn lang_can_emit_heading(lang: Option<&str>) -> bool {
+    let Some(lang) = lang.map(str::trim_ascii) else { return false };
+    HEADING_LANGS.iter().any(|&k| k.eq_ignore_ascii_case(lang))
+}
+
 impl Code {
     /// Desktop's highlight theme (`highlight-theme.tsx`) on rune-kit's token kinds: functions
     /// `syntax-primitive`, numbers and constants `syntax-constant`, properties and variables
     /// `syntax-variable`, attributes `syntax-property`, headings bold `syntax-keyword`.
     pub fn syntax(&self, base: SyntaxTheme, add: Color, del: Color) -> SyntaxTheme {
+        self.syntax_for_lang(base, add, del, Some("markdown"))
+    }
+
+    /// Like [`Self::syntax`], omitting the bold `Heading` weight when `lang` cannot emit
+    /// `Syntax::Heading` so `SyntaxTheme::has_weights()` stays `false` with identical output.
+    pub fn syntax_for_lang(&self, base: SyntaxTheme, add: Color, del: Color, lang: Option<&str>) -> SyntaxTheme {
         use rune_kit::syntax::Syntax as K;
         // `Heading`/`Link` cover `title` and `link_text`.
-        [
+        let theme = [
             (K::Keyword, self.keyword), (K::String, self.string), (K::Number, self.constant),
             (K::Comment, self.comment), (K::Type, self.ty), (K::Function, self.primitive),
             (K::Property, self.variable), (K::Punctuation, self.punctuation), (K::Inserted, add),
             (K::Deleted, del), (K::Parameter, self.parameter), (K::Heading, self.keyword),
             (K::Link, self.info), (K::Operator, self.operator), (K::Regex, self.regexp),
             (K::Attribute, self.property), (K::Variable, self.variable),
-        ]
-        .into_iter()
-        .fold(base, |t, (k, c)| t.with(k, c))
-        .with_weight(K::Heading, 700.0)
+        ].into_iter().fold(base, |t, (k, c)| t.with(k, c));
+        if lang_can_emit_heading(lang) { theme.with_weight(K::Heading, 700.0) } else { theme }
     }
 }
 
@@ -377,20 +395,13 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
     let key = (theme, dark, rune::theme::blends_srgb());
     THEMES.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if cache.0 != generation {
-            cache.0 = generation;
-            cache.1.clear();
-        }
-        if let Some(read) = cache.1.get(&key) {
-            return read.try_color(name);
-        }
+        if cache.0 != generation { cache.0 = generation; cache.1.clear(); }
+        if let Some(read) = cache.1.get(&key) { return read.try_color(name); }
         let (parsed, _) = load_theme(theme, dark)?;
         let color = parsed.try_color(name);
         if crate::themes::generation() == generation {
             crate::themes::ensure_rest_hook();
-            if cache.1.len() >= MAX_THEME_CACHE {
-                cache.1.clear();
-            }
+            if cache.1.len() >= MAX_THEME_CACHE { cache.1.clear(); }
             cache.1.insert(key, parsed);
         }
         color
@@ -435,25 +446,14 @@ fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
 
 fn fallback_theme(dark: bool) -> Theme {
     default_theme(dark).unwrap_or_else(|| {
-        let empty = if dark {
-            serde_json::json!({ "name": "fallback", "dark": {} })
-        } else {
-            serde_json::json!({ "name": "fallback", "light": {} })
-        };
-        match parse_theme_value(&empty, dark) {
-            Ok(t) => t,
-            Err(err) => unreachable!("empty theme JSON always parses: {err}"),
-        }
+        let empty = if dark { serde_json::json!({ "name": "fallback", "dark": {} }) } else { serde_json::json!({ "name": "fallback", "light": {} }) };
+        match parse_theme_value(&empty, dark) { Ok(t) => t, Err(err) => unreachable!("empty theme JSON always parses: {err}") }
     })
 }
 
 fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name: &str) -> Color {
-    if let Some(c) = t.try_color(name) {
-        return c;
-    }
-    if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) {
-        return c;
-    }
+    if let Some(c) = t.try_color(name) { return c; }
+    if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) { return c; }
     { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral").ok(); }
     if dark { Color::WHITE } else { Color::BLACK }
 }
@@ -732,20 +732,20 @@ fn cached_by_generation<K: Copy + Eq + std::hash::Hash + 'static, V: 'static>(
     value
 }
 
+pub use crate::field_selection::{PalGuard, enter_scoped as enter};
 /// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
 /// generation and released when themes reload or unload.
 pub fn pal(dark: bool) -> Arc<Pal> {
-    let srgb = rune::theme::blends_srgb();
-    let theme = crate::themes::active();
-    let raised = crate::themes::raised_contrast();
-    let readable = crate::readability::active();
+    let (srgb, theme) = (rune::theme::blends_srgb(), crate::themes::active());
+    let (raised, readable) = (crate::themes::raised_contrast(), crate::readability::active());
+    let generation = if theme == 0 { 0 } else { crate::themes::generation() };
+    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable)) { return hit; }
     let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
         return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
             rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable, sel))
         });
     }
-    let generation = crate::themes::generation();
     let key = (theme, generation, dark, srgb, raised, readable, active_sel.key());
     cached_by_generation(&LOCAL_THEMED, &THEMED, key, generation, |k| k.1, || {
         rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable, active_sel))

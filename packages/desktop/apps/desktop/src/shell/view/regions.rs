@@ -8,8 +8,16 @@ use super::*;
 /// `Tracked` state it reads, but the palette, the chrome, the language (its direction) and the
 /// plugins' sidebar items and measured scrollbar gutters, which are shared with its inner regions.
 pub(super) fn sidebar_region(s: &App, p: &Pal) -> El {
-    let inputs = sidebar::region_inputs(s, p);
-    rune::region_with("sidebar", inputs, || sidebar(s, p))
+    let perf_spans = crate::shell::perf::active_span_handle(s);
+    crate::shell::perf::spans::record_opt(
+        perf_spans.as_ref(),
+        crate::shell::perf::spans::VIEW_SIDEBAR,
+        Some("view.sidebar"),
+        || {
+            let inputs = sidebar::region_inputs(s, p);
+            rune::region_with("sidebar", inputs, || sidebar(s, p))
+        },
+    )
 }
 
 pub(super) fn pin_to_main(

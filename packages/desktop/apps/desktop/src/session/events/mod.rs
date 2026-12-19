@@ -28,6 +28,8 @@ pub mod stream;
 mod tool_progress;
 
 pub(crate) use edits::TranscriptEdits;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use tool_progress::PluginWantsStamp;
 pub(crate) use tool_progress::{EventDataWants, RawPreparedTool, RawToolProgress};
 #[cfg(feature = "perf-monitor")]
 pub(crate) use tool_progress::rc_heard_bytes;
@@ -391,8 +393,9 @@ impl App {
             if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
         }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
-        if ty == "project.updated" && let Some(updated) = opencode_kit::model::parse_project(data) {
-            match self.projects.iter_mut().find(|p| p.id == updated.id && updated.id != "global") {
+        if ty == "project.updated" && let Some(mut updated) = opencode_kit::model::parse_project(data) {
+            crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), std::slice::from_mut(&mut updated));
+            match self.projects.iter_mut().find(|p| crate::projects::same_project_entry(p, &updated)) {
                 Some(p) => *p = updated,
                 None => self.projects.push(updated),
             }
@@ -601,7 +604,7 @@ impl App {
             return false;
         }
         let created = event_ms(data, now);
-        self.sessions.push(opencode_kit::model::SessionInfo {
+        self.push_session(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
             parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),

@@ -1,7 +1,7 @@
 //! Export-time heap byte attribution for desktop stores, HTTP/TLS pools, and rewind recording
 //! (`app.diag.rewind`, `app.restore`, `app.inbox.queue`, `app.catalog`, `app.switcher`, `app.mentions`,
 //! `app.search`, `app.add_menu`, `app.subagents.shells`, `app.todos.plan_cache`, `app.panels.side`,
-//! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.net_trust.pools`,
+//! `app.panels.root_cache`, `app.browser.rpc_reconcile_scratch`, `app.browser.rx_buf`, `app.net_trust.pools`,
 //! `app.servers.http_agents`, `app.servers.snaps`, `app.session.flags`, `app.session.meta`,
 //! `app.timeline.fx`, `app.timeline.agent_rows`, `app.session.menus_and_toasts`,
 //! `app.ui.keymap_and_popups`, and `app.composer.attachments`).
@@ -68,6 +68,13 @@ pub(super) fn collect(
     if let Some(rpc) = app.kernel.slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
         push("app.browser.rpc_reconcile_scratch", rpc.reconcile_scratch_bytes());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.browser.rx_buf",
+        Tracked::untracked(&app.workspace_panes.browser)
+            .host
+            .rx_buf_bytes(),
+    );
     push("app.net_trust.pools", net_trust::estimated_pool_bytes());
     push("app.servers.http_agents", server_http_agents_bytes(app, seen_bytes));
     push("app.servers.sse_reactor", opencode_kit::client::sse_reactor_estimated_bytes());

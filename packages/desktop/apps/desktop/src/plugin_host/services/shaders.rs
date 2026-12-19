@@ -10,7 +10,6 @@ mod parse;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use opencode_kernel::Slot;
 use opencode_plugin_runtime::bindings::services as svc_bindings;
@@ -47,7 +46,8 @@ pub(crate) static PLUGIN_SHADERS: Slot<RefCell<ShaderStore>> = Slot::new();
 pub(crate) struct ShaderEntry {
     pub plugin: String,
     pub vm: Option<u64>,
-    pub spec: Arc<ShaderSpec>,
+    /// `ShaderSpec` already stores `Arc<str>` source/entry-point fields, so cloning shares WGSL bytes.
+    pub spec: ShaderSpec,
 }
 
 #[derive(Clone)]
@@ -110,7 +110,7 @@ impl UniformBlock {
 #[derive(Clone)]
 struct WindowShaderEntry {
     handle: u64,
-    plugin: String,
+    plugin: Rc<str>,
     vm: Option<u64>,
     target: spec::ShaderTarget,
     shader_id: String,
@@ -168,7 +168,7 @@ impl ShaderStore {
     }
 
     fn count_window_shaders(&self, plugin: &str) -> usize {
-        self.window_shaders.iter().filter(|e| e.plugin == plugin).count()
+        self.window_shaders.iter().filter(|e| &*e.plugin == plugin).count()
     }
 
     fn count_window_filters(&self, plugin: &str) -> usize {
@@ -214,32 +214,29 @@ pub(crate) fn sync_statuses(app: &App, cx: &rune::Cx<App>) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let Some(cell) = app.kernel.slots.try_untracked(&PLUGIN_SHADERS) else { return };
-        let specs: Vec<(u64, Arc<ShaderSpec>)> = {
+        // Probe `cx.shader_status` under a shared borrow first (`Cx::shader_status` never touches
+        // `PLUGIN_SHADERS`), avoiding any `Vec` allocation or `borrow_mut` on unchanged frames.
+        let mut updates = Vec::new();
+        {
             let store = cell.borrow();
             if store.shaders.is_empty() {
                 return;
             }
-            store
-                .shaders
-                .values()
-                .map(|e| (e.spec.content_hash(), Arc::clone(&e.spec)))
-                .collect()
-        };
-        let mut changed = false;
-        {
-            let mut store = cell.borrow_mut();
-            for (hash, spec) in specs {
-                let status = cx.shader_status(&spec);
-                let prev = store.statuses.insert(hash, status);
-                if prev != Some(status) {
-                    changed = true;
+            for entry in store.shaders.values() {
+                let hash = entry.spec.content_hash();
+                let status = cx.shader_status(&entry.spec);
+                if store.statuses.get(&hash).copied() != Some(status) {
+                    updates.push((hash, status));
                 }
             }
-            if changed {
-                store.bump();
-            }
         }
-        if changed {
+        if !updates.is_empty() {
+            let mut store = cell.borrow_mut();
+            for (hash, status) in updates {
+                store.statuses.insert(hash, status);
+            }
+            store.bump();
+            drop(store);
             schedule_slot_touch(app);
         }
     }
@@ -285,21 +282,34 @@ pub(crate) fn apply(app: &App, target: spec::ShaderTarget, mut el: El) -> El {
         }
     }
 
-    let mut filters: Vec<(f64, u64, ColorMatrix)> = store
-        .window_filters
-        .iter()
-        .filter(|e| e.target == target)
-        .map(|e| (e.order, e.handle, e.matrix))
-        .collect();
-    if !filters.is_empty() {
-        filters.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        let mut combined = ColorMatrix::IDENTITY;
-        for (_, _, m) in filters {
-            combined = combined.then(m);
+    let mut first: Option<(f64, u64, ColorMatrix)> = None;
+    let mut extra: Vec<(f64, u64, ColorMatrix)> = Vec::new();
+    for e in &store.window_filters {
+        if e.target != target {
+            continue;
         }
-        if !combined.is_identity() {
-            el = el.color_matrix(combined.canonicalize());
+        let item = (e.order, e.handle, e.matrix);
+        if !extra.is_empty() {
+            extra.push(item);
+        } else if let Some(prev) = first.take() {
+            extra.push(prev);
+            extra.push(item);
+        } else {
+            first = Some(item);
         }
+    }
+    let combined = if let Some((_, _, m)) = first {
+        Some(m)
+    } else if !extra.is_empty() {
+        extra.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Some(extra.into_iter().fold(ColorMatrix::IDENTITY, |acc, (_, _, m)| acc.then(m)))
+    } else {
+        None
+    };
+    if let Some(combined) = combined
+        && !combined.is_identity()
+    {
+        el = el.color_matrix(combined.canonicalize());
     }
     el
 }
@@ -317,7 +327,7 @@ pub(crate) fn build_element_shader(
     pending: ShaderPending,
 ) -> Option<ElementShader> {
     let entry = store.shaders.get(shader_id).filter(|e| e.plugin == plugin)?;
-    let mut shader = ElementShader::new(entry.spec.as_ref().clone())
+    let mut shader = ElementShader::new(&entry.spec)
         .clock(clock)
         .pending(pending);
     if let Some(uid) = uniform_id
@@ -436,7 +446,7 @@ fn create_shader(app: &App, plugin: &str, vm: Option<u64>, source: String, entry
         if store.count_shaders(plugin) >= MAX_SHADERS_PER_PLUGIN {
             return None;
         }
-        let spec = Arc::new(ShaderSpec::with_entry_point(source, entry));
+        let spec = ShaderSpec::with_entry_point(source, entry);
         let id = store.alloc_id("sh");
         store.shaders.insert(id.clone(), ShaderEntry { plugin: plugin.to_owned(), vm, spec });
         store.bump();
@@ -484,7 +494,7 @@ impl svc_bindings::shaders::Service for ShadersHost {
                 return Ok(false);
             }
             store.shaders.remove(&id);
-            store.window_shaders.retain(|e| !(e.plugin == plugin && e.shader_id == id));
+            store.window_shaders.retain(|e| !(&*e.plugin == plugin && e.shader_id == id));
             let active: rustc_hash::FxHashSet<u64> =
                 store.shaders.values().map(|e| e.spec.content_hash()).collect();
             store.statuses.retain(|h, _| active.contains(h));
@@ -584,7 +594,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             .as_f64()
             .or_else(|| spec_data.get("order").as_i64().map(|n| n as f64))
             .map_or(0.0, |n| f64::from(sanitize_f32(n)));
-        let plugin = v_ws.half.id.to_string();
+        let plugin = Rc::clone(&v_ws.half.id);
         let vm = (v_ws.vm.get() != 0).then(|| v_ws.vm.get());
         let handle = with_app("Shaders.SetWindowShader", |app| {
             let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
@@ -595,7 +605,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             }
             let h = store.alloc_handle();
             #[cfg(not(target_arch = "wasm32"))]
-            if store.shaders.get(&shader_id).is_some_and(|e| e.plugin == plugin) {
+            if store.shaders.get(&shader_id).is_some_and(|e| e.plugin.as_str() == &*plugin) {
                 store.window_shaders.push(WindowShaderEntry {
                     handle: h, plugin, vm, target, shader_id, uniforms, uniform_id, texture_refs, clock, pending, order,
                 });

@@ -18,6 +18,7 @@ pub(crate) mod psbc_web;
 mod redraw;
 pub(crate) mod sidecar;
 pub mod sources;
+mod sources_host;
 pub mod trust;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod types;

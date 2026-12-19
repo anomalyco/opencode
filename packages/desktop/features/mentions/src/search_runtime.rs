@@ -5,6 +5,7 @@ use std::cell::Cell;
 use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::percent_encode;
 use rune::{Tx, Waker};
 
@@ -169,7 +170,7 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
             search::Event::Changed { query: &query, root, files: live, sessions: live, literal: false, now },
         )
     };
-    run_search(host, effects, tx);
+    run_search(host, &mut effects.into_iter(), tx);
     let Some(server) = host.live_server() else { return };
     // Only retry a `Catalog::Failed` read for the same directory when the `@` popover just opened,
     // never on every keystroke while it stays open. Check all matching peer aliases so equivalent
@@ -273,7 +274,8 @@ pub(crate) fn parse_session_id_word(text: &str) -> Option<&str> {
     None
 }
 
-fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = search::Effect>, tx: &mut Tx) {
+#[inline(never)]
+fn run_search(host: &mut dyn MentionsHost, effects: &mut dyn Iterator<Item = search::Effect>, tx: &mut Tx) {
     let Some(server) = host.live_server() else {
         let (mut drop_files, mut drop_sessions) = (false, false);
         let mut wakes = Vec::new();
@@ -580,7 +582,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
     if needs_close && has_query {
         sync_search(host, tx);
     } else {
-        run_search(host, effects, tx);
+        run_search(host, &mut effects.into_iter(), tx);
     }
     if changed && has_query {
         host.refresh_suggestions(tx);
@@ -709,14 +711,14 @@ async fn list_reference_entries(
         };
     }
 
-    let needle = leaf.to_lowercase();
+    let needle = LowerQuery::new(leaf);
     let mut paths = Vec::new();
     for (raw, is_dir) in entries {
         let abs = resolve_listed_path(directory, &raw, windows);
         let Some((name, rel)) = direct_reference_child(&abs, &current_dir, reference_path, windows) else {
             continue;
         };
-        if !needle.is_empty() && !name.to_lowercase().contains(&needle) {
+        if !needle.matches(name) {
             continue;
         }
         let mut path = rel.to_owned();

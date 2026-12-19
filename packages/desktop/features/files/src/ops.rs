@@ -6,7 +6,7 @@ use opencode_kit::{async_task::spawn_async, client::Server, servers::fs};
 use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{fetch_live_dir, file_tab_key, load_fixture_workspace};
+use crate::data::{FsFetch, fetch_live_dir_status, file_tab_key, load_fixture_workspace};
 use crate::{
     DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect,
     TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
@@ -72,19 +72,19 @@ pub(crate) fn spawn_dir_batch(
     let (sender, waker) = (files.dir_results.0.clone(), files.waker.clone());
     files.pending_dir_batches.set(files.pending_dir_batches.get().saturating_add(1));
     let fallback = dirs.iter().map(|rel| (rel.clone(), None)).collect();
-    let mut guard = DirBatchGuard {
-        sender,
-        waker,
-        pending: Some(DirBatch { session_id, dir_key, generation, is_refresh, results: fallback }),
-    };
+    let pending = Some(DirBatch { session_id, dir_key, generation, is_refresh, missing_location: false, results: fallback });
+    let mut guard = DirBatchGuard { sender, waker, pending };
     drop(spawn_async("file-dir-list", async move {
-        let mut results = Vec::with_capacity(dirs.len());
-        for rel in dirs {
-            let entries = fetch_live_dir(&server, &directory, &rel).await;
-            results.push((rel, entries));
-        }
+        let mut missing = false;
         if let Some(batch) = guard.pending.as_mut() {
-            batch.results = results;
+            for (rel, slot) in &mut batch.results {
+                match fetch_live_dir_status(&server, &directory, rel).await {
+                    FsFetch::Ok(entries) => *slot = Some(entries),
+                    FsFetch::MissingLocation => { missing = true; break; }
+                    FsFetch::MissingPath | FsFetch::Failed => {}
+                }
+            }
+            batch.missing_location = missing;
         }
         drop(guard);
     }));
@@ -286,11 +286,10 @@ pub fn refresh_workspace_tree(host: &mut dyn FilesHost, session_id: &str, force:
 /// Called when the Files tree becomes visible for `session_id`: retries an unloaded/failed root
 /// immediately, or triggers a throttled refresh of root + expanded folders when already ready.
 pub fn on_tree_shown(host: &mut dyn FilesHost, session_id: &str) {
-    if host.files().sessions.get(session_id).is_some_and(|w| w.tree_load.is_ready()) {
-        refresh_workspace_tree(host, session_id, false);
-    } else {
-        retry_workspace_files(host, session_id);
-    }
+    let live = host.live_server().zip(host.session_directory(session_id).filter(|d| !d.is_empty()));
+    let ready = host.files().sessions.get(session_id)
+        .is_some_and(|w| w.tree_load.is_ready() && live.is_none_or(|(s, d)| w.matches_live_dir(&s.base, d)));
+    if ready { refresh_workspace_tree(host, session_id, false); } else { retry_workspace_files(host, session_id); }
 }
 
 pub fn toggle_workspace_dir(host: &mut dyn FilesHost, dir_path: &str) {
@@ -781,18 +780,11 @@ pub fn request_sidebar_file_search(host: &mut dyn FilesHost) {
 
 /// Asks the server for `session_id`'s files that match `query`, once per query.
 pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
-    let (sid, q) = (session_id.to_owned(), query.trim().to_owned());
-    if q.is_empty() { return; }
-    let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
-    let server_base = watch::normalize_server_base(&srv.base).to_owned();
-    if server_base.is_empty() { return; }
-    let pane = host.files_mut();
-    let seq = {
-        let ws = pane.sessions.entry(sid.clone()).or_default();
-        if !ws.ask_search(&q) { return; }
-        pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
-        ws.search_seq = pane.find_seq;
-        pane.find_seq
-    };
-    crate::data::submit_file_search(pane, sid, server_base, srv, directory, seq, q);
+    crate::data::request_file_search(host, session_id, query, false);
+}
+
+/// Route-driven active-session file search used by the workspace tree view: defers while route
+/// side effects are armed and cancels stale route-driven fetches for other sessions.
+pub fn request_tree_file_search(host: &mut dyn FilesHost, session_id: &str, query: &str) {
+    crate::data::request_file_search(host, session_id, query, true);
 }

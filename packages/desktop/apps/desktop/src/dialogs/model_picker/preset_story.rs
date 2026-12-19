@@ -157,7 +157,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     s.open_picker(Kind::Model);
     let search = |s: &mut App, query: &str| {
         let pk = &mut s.composer_ext.pickers;
-        pk.search = rune::TextEdit::new(query);
+        *pk.search = rune::TextEdit::new(query);
         pk.search.focused = true;
         pk.preset_menu.active.clear();
     };

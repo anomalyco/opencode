@@ -6,7 +6,7 @@ use opencode_ui::palette::Pal;
 use rune::{El, Key, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{Entry, active_index, category, category_label, clear, open, shown};
+use super::{Entry, Snapshot, active_index, category, category_label, clear, open, shown, shown_with};
 use crate::host::SettingsHost;
 use crate::pages;
 
@@ -95,14 +95,23 @@ pub fn field<H: SettingsHost + 'static>(s: &H, p: &Pal, narrow: bool) -> El {
                         && crate::settings_key(s, ev, tx)
                 })
                 .on_submit(|s: &mut H, tx: &mut Tx| submit_search(s, tx))
-                .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx)),
+                .on_input_change(|s: &mut H, tx: &mut Tx| input_changed(s, tx))
+                .on_focus_change(|s: &mut H, focused, tx| {
+                    if focused {
+                        pages::shortcuts::cancel_on_input_focus(s, tx);
+                    }
+                }),
         )
         .children(clear_button)
 }
 
 /// The results in the rail (`SearchList`): sections under sticky 28 pt headers, 36 pt rows 1 apart.
 pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
-    let (list, more) = shown(s);
+    results_with(s, p, &Snapshot::default())
+}
+
+pub(crate) fn results_with<H: SettingsHost + 'static>(s: &H, p: &Pal, snap: &Snapshot<'_>) -> El {
+    let (list, more) = shown_with(s, snap);
     let query = s.settings_pages().find.query.text.trim().to_owned();
     if list.is_empty() {
         return row()

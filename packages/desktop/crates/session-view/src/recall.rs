@@ -20,7 +20,7 @@ static NEXT_MARK_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_MARKS_ID: AtomicU64 = AtomicU64::new(1);
 
 use rune::{El, Live};
-use sticky::StickyMark;
+use sticky::{StickyClamp, StickyMark};
 
 use crate::timeline::Projection;
 
@@ -158,6 +158,7 @@ struct RowMark {
 
 /// One timeline's last drawn frame.
 pub struct Marks {
+    pub(super) self_weak: Weak<Marks>,
     id: u64,
     view: Live<[f32; 4]>,
     stack: Live<[f32; 4]>,
@@ -175,6 +176,7 @@ pub struct Marks {
     rows: RefCell<RowMarks>,
     /// Open sticky disclosure headers (outer and nested) paired with their natural-top anchors.
     sticky: RefCell<FxHashMap<String, StickyMark>>,
+    pub(super) sticky_clamp: StickyClamp,
     touched: Cell<u64>,
     /// Monotonic counter bumped only when an already-seeded row mark's shape rotates. Live layout
     /// rect updates, new mark insertions, and LRU evictions deliberately do NOT bump this counter
@@ -226,13 +228,15 @@ impl ScrollFacts {
     pub const CERTIFIED_ROWS_OBSERVER: u16 = 1 << 11;
     /// The timeline mask protects a floating pill lane above the composer.
     pub const ACTIVITY_LANE: u16 = 1 << 12;
+    /// `FADE` is certified by `rune#10183` (1D vertical, blur/stop-free, opaque `bg_base`).
+    pub const CERTIFIED_FADE: u16 = 1 << 13;
+    /// `STICKY_HEADER` (`header-spacer`) is certified by `rune#10166` (`depth == 0`, unclipped).
+    pub const CERTIFIED_STICKY_HEADER: u16 = 1 << 14;
     /// Set on every build, so an unbuilt scrollport is never read as "no blockers".
     pub const BUILT: u16 = 1 << 15;
 
-    /// Structural facts of `timeline::timeline` / `timeline::timeline_with_top`'s scrollport:
-    /// truthfully records every installed feature (`STICK_BOTTOM`, `ROWS_OBSERVER`,
-    /// `IDENTITY_HEADER` vs legacy `STICKY_HEADER`) alongside `rune#6503` certification bits so
-    /// `timeline_veto` separates installed-and-certified features from remaining blockers.
+    /// Structural facts of `timeline` / `timeline_with_top`'s scrollport, paired with
+    /// `rune#6503` certification bits so `timeline_veto` separates remaining blockers.
     pub fn timeline(
         header: bool,
         sticky_header: bool,
@@ -241,16 +245,14 @@ impl ScrollFacts {
         more_above: bool,
     ) -> Self {
         let flag = |on: bool, bit: u16| if on { bit } else { 0 };
+        let rows = Self::ROWS_OBSERVER | Self::CERTIFIED_ROWS_OBSERVER;
         Self(
             Self::BUILT
                 | Self::STICK_BOTTOM
                 | Self::CERTIFIED_STICK_BOTTOM
                 | flag(header && !sticky_header, Self::IDENTITY_HEADER)
                 | flag(sticky_header, Self::STICKY_HEADER)
-                | flag(
-                    list.is_some(),
-                    Self::ROWS_OBSERVER | Self::CERTIFIED_ROWS_OBSERVER,
-                )
+                | flag(list.is_some(), rows)
                 | flag(list == Some(true), Self::EAGER_LIST)
                 | flag(list.is_none(), Self::NO_LIST)
                 | flag(nested, Self::NESTED_SCROLLER)
@@ -280,7 +282,8 @@ impl Recall {
         if let Some(existing) = marks.get(session) {
             return existing.clone();
         }
-        let created = Rc::new(Marks {
+        let created = Rc::new_cyclic(|weak| Marks {
+            self_weak: weak.clone(),
             id: NEXT_MARKS_ID.fetch_add(1, Ordering::Relaxed),
             view: Live::new([0.0; 4]),
             stack: Live::new([0.0; 4]),
@@ -290,6 +293,7 @@ impl Recall {
             tail_generation: Cell::new(0),
             rows: RefCell::default(),
             sticky: RefCell::default(),
+            sticky_clamp: StickyClamp::new(),
             touched: Cell::new(0),
             resting_gen: Cell::new(0),
             visible: RefCell::default(),
@@ -324,28 +328,29 @@ impl Recall {
     /// Row `key` and where its top stood below the viewport's top (negative when above it):
     /// the first row showing on `session`'s last drawn frame.
     pub fn place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session)
-            .map(|(key, row_y, view_y)| (key, row_y - view_y))
+        self.with_drawn_place(session, |k, y, top| (k.to_owned(), y - top))
     }
 
     /// The same reading place in window coordinates. When the viewport itself moves, a new
     /// viewport can put the row back at that y, not merely the same distance below its new top.
     pub fn screen_place(&self, session: &str) -> Option<(String, f32)> {
-        self.drawn_place(session)
-            .map(|(key, row_y, _)| (key, row_y))
+        self.with_drawn_place(session, |k, y, _| (k.to_owned(), y))
     }
 
-    fn drawn_place(&self, session: &str) -> Option<(String, f32, f32)> {
-        let marks = self.marks.borrow().get(session)?.clone();
-        let [_, top, _, h] = marks.view.get();
-        if h <= 0.0 {
-            return None;
-        }
-        let rows = marks.rows.borrow();
-        marks.visible.borrow().as_slice().iter().find_map(|key| {
-            let [_, y, _, h] = rows.get(key)?.drawn.get();
-            (h > 0.0 && y + h > top + 0.5).then(|| (key.clone(), y, top))
-        })
+    /// Borrows the first visible row `key` on `session`'s last drawn frame without cloning.
+    pub fn with_place_key<R>(&self, session: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
+        self.with_drawn_place(session, |k, _, _| f(k))
+    }
+
+    fn with_drawn_place<R>(&self, session: &str, f: impl FnOnce(&str, f32, f32) -> R) -> Option<R> {
+        let all = self.marks.borrow();
+        let m = all.get(session).filter(|m| m.view.get()[3] > 0.0)?;
+        let (top, rows, visible) = (m.view.get()[1], m.rows.borrow(), m.visible.borrow());
+        let (key, y) = visible.as_slice().iter().find_map(|k| {
+            let [_, y, _, h] = rows.get(k)?.drawn.get();
+            (h > 0.0 && y + h > top + 0.5).then_some((k.as_str(), y))
+        })?;
+        Some(f(key, y, top))
     }
 
     pub fn forget(&self, session: &str) {
@@ -440,6 +445,7 @@ impl Marks {
     /// Records the sticky session header height (`HEADER_H` or `0.0` in narrow mode) above `stack`.
     pub fn set_header(&self, h: f32) {
         self.header_h.set(h);
+        if h <= 0.0 { self.clear_clamped_sticky(); }
     }
 
     /// Top inset (`HEADER_H` or `0.0` in narrow mode) covered by the session header over `scroll-{id}`.

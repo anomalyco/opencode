@@ -115,7 +115,8 @@ pub fn signal_epoch() -> u64 {
 
 pub(crate) use scopes::{
     SurfaceScope, bump_all_scopes, bump_contribution, bump_for_plugin, bump_scope, bump_window_slots,
-    scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+    note_vm_entry, scope_epoch, slot_scope_epoch, surface_epoch_for_key, window_slots_epoch,
+    with_surface_version_cache,
 };
 pub use scopes::{
     composer_surfaces_version, header_surfaces_version, session_surfaces_version,
@@ -506,12 +507,19 @@ fn server_id_str(key: &opencode_kit::servers::ServerKey) -> &str {
 /// Whether a currently running plugin registered a matching listener for `ty` on the checked-out
 /// server (`Some("*")`, exact server match, or default window server match).
 pub fn has_running_listener_for_active_server(app: &App, ty: &str) -> bool {
+    has_running_listener_for_server(app, crate::servers::runtime::active(app), ty)
+}
+
+fn has_running_listener_for_server(
+    app: &App,
+    target: &opencode_kit::servers::ServerKey,
+    ty: &str,
+) -> bool {
     if !has_running_listener(app, ty) {
         return false;
     }
-    let active = crate::servers::runtime::active(app);
     let desired = crate::servers::runtime::desired(app);
-    let srv = server_id_str(active);
+    let srv = server_id_str(target);
     let is_window_srv = srv == server_id_str(&desired);
     rune::Tracked::untracked(&app.plugins).running().any(|(_, p)| {
         p.half.events.borrow().iter().any(|(_, prefix, server, _)| {
@@ -533,6 +541,17 @@ pub fn wants_event_for_active_server(app: &App, ty: &str) -> bool {
         return true;
     }
     dormant::listens(app, ty) || has_running_listener_for_active_server(app, ty)
+}
+
+/// Like [`wants_event_for_active_server`], evaluated against an arbitrary `server` without
+/// checking out or swapping to that server's half.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wants_event_for_server(
+    app: &App,
+    server: &opencode_kit::servers::ServerKey,
+    ty: &str,
+) -> bool {
+    dormant::listens(app, ty) || has_running_listener_for_server(app, server, ty)
 }
 
 /// Queues a server event for the plugins listening for its type, delivered on the next poll

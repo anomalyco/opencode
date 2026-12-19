@@ -191,6 +191,10 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             rune::Tracked::untracked(&s.route),
             Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
         );
+    let toolbar_slots_ver = crate::plugin_host::ui::slots::slot_surfaces_version(
+        s,
+        opencode_plugin_spec::SlotName::ComposerToolbar,
+    );
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -201,7 +205,14 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (queues, editing_ready, has_queue, meta.has_effort),
+        (
+            queues,
+            editing_ready,
+            has_queue,
+            meta.has_effort,
+            toolbar_slots_ver,
+            (toolbar_slots_ver != 0).then(|| crate::plugin_host::composer_surfaces_version(s)),
+        ),
         (
             &meta.selected.model,
             &meta.selected.agent,

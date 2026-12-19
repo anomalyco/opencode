@@ -5,6 +5,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::{Elevate as _, kit};
 use opencode_ui::style::INSTANT;
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{
     Align, Color, Direction, El, MenuItem, PointerEvent, Shadow, Side, Span, Spring, TextStyle,
     Transition, Tx, WheelEvent, col, el, rich, row, text,
@@ -257,8 +258,7 @@ fn build_rail<H: FindHost + 'static>(p: &Pal, total: usize, cur: usize, active: 
         } else {
             (8.0, 2.0, p.faint.alpha(0.45))
         };
-        let marker = row()
-            .key(format!("find-marker-{slot}"))
+        let marker = with_u64_key("find-marker-", slot as u64, |k| row().key(k))
             .w_full()
             .h(slot_h)
             .center()

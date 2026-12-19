@@ -96,6 +96,25 @@ impl<K: Eq + Hash, V, const N: usize> SessionLru<K, V, N> {
     }
 }
 
+/// True when `(by, dirty)` is a verified prepend whose prior leading/trailing anchors match `t`.
+pub(super) fn prepend_matches(
+    t: &opencode_kit::model::Transcript,
+    old_len: usize,
+    first_id: Option<&str>,
+    last_id: Option<&str>,
+    by: usize,
+    dirty: usize,
+) -> bool {
+    use opencode_kit::model::Message;
+    by > 0
+        && dirty > by
+        && first_id.is_some_and(|id| !id.is_empty())
+        && t.messages.get(by).map(Message::id) == first_id
+        && (dirty != usize::MAX
+            || (old_len.checked_add(by) == Some(t.messages.len())
+                && t.messages.last().map(Message::id) == last_id))
+}
+
 /// Updates `slot` to match `next` without reallocating when already equal or reusing capacity.
 pub(super) fn sync_opt_str(slot: &mut Option<String>, next: Option<&str>) {
     match (slot, next) {

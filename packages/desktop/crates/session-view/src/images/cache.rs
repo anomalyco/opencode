@@ -658,10 +658,10 @@ pub(crate) fn prune_orphan_inline(
 pub(crate) fn take_inline_copy(
     images: &mut FxHashMap<(usize, usize), super::InlineEntry>, shas: &mut FxHashMap<rune::ImageId, String>, hash: &str,
 ) -> Option<super::PreparedImage> {
-    use sha2::{Digest, Sha256};
+    use rune_sha::Sha256;
     cap_map(shas);
     let key = images.iter().find_map(|(&k, e)| {
-        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| format!("{:x}", Sha256::digest(&e.prepared.bytes)));
+        let digest = shas.entry(e.prepared.image.id()).or_insert_with(|| rune_sha::hex_lower(&Sha256::digest(&e.prepared.bytes)));
         (digest == hash).then_some(k)
     })?;
     let Entry::Occupied(occ) = images.entry(key) else { return None };

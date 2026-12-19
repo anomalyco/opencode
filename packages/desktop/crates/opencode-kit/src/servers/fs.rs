@@ -4,16 +4,37 @@
 //! so off the app's thread only.
 
 mod cache;
+mod find;
 mod wire;
 
 pub(crate) use cache::normalize_rel_dir;
-pub use cache::{clear_cache, estimated_bytes, invalidate_dir, invalidate_file, invalidate_server};
 
 use std::time::Duration;
 
 use super::probe::{HttpBase, RequestError};
 use crate::client::Server;
 use crate::wire_error::WireError;
+
+/// Drops all cached `/api/fs/list` misses and `/api/fs/find` results for `endpoint`.
+pub fn invalidate_server(endpoint: &str) { cache::invalidate_server(endpoint); find::invalidate_server(endpoint); }
+
+/// Drops cached `/api/fs/list` misses and `/api/fs/find` results overlapping `(endpoint, dir, rel_dir)`.
+pub fn invalidate_dir(endpoint: &str, dir: &str, rel_dir: &str) { cache::invalidate_dir(endpoint, dir, rel_dir); find::invalidate_dir(endpoint, dir, rel_dir); }
+
+/// Drops cached `/api/fs/list` misses and `/api/fs/find` results overlapping `rel_path`.
+pub fn invalidate_file(endpoint: &str, dir: &str, rel_path: &str) { cache::invalidate_file(endpoint, dir, rel_path); find::invalidate_file(endpoint, dir, rel_path); }
+
+/// Drops cached `/api/fs/find` results overlapping `(endpoint, dir)` without clearing `/api/fs/list` misses.
+pub fn invalidate_find_dir(endpoint: &str, dir: &str) { find::invalidate_dir(endpoint, dir, ""); }
+
+/// Drops cached `/api/fs/find` results overlapping `(endpoint, dir, rel_path)` without clearing `/api/fs/list` misses.
+pub fn invalidate_find_file(endpoint: &str, dir: &str, rel_path: &str) { find::invalidate_file(endpoint, dir, rel_path); }
+
+/// Clears all cached `/api/fs/list` and `/api/fs/find` entries and releases spare capacity.
+pub fn clear_cache() { cache::clear_cache(); find::clear_cache(); }
+
+/// Approximate heap bytes retained by the shared `/api/fs/list` and `/api/fs/find` caches.
+pub fn estimated_bytes() -> usize { cache::estimated_bytes().saturating_add(find::estimated_bytes()) }
 
 /// What an entry is (`FileSystemEntry.type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -133,9 +154,14 @@ async fn list_server_inner(
 }
 
 /// `GET /api/fs/find` paths streamed directly from UTF-8 JSON bytes without building a
-/// `serde_json::Value` DOM. When `files_only` is true, requests `&type=file` and skips
-/// `"directory"` entries; `limit` appends `&limit=<n>`.
-pub async fn find_paths(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Vec<String>, WireError> {
+/// `serde_json::Value` DOM. Returns `Ok(None)` when the JSON payload has no `"data"` array and
+/// is not itself an array (leaving malformed envelopes uncached). When `files_only` is true,
+/// requests `&type=file` and skips `"directory"` entries; `limit` appends `&limit=<n>`.
+pub async fn find_paths_opt(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Option<Vec<String>>, WireError> {
+    let ticket = match find::lookup(&server.base, server.auth_header(), directory, query, files_only, limit) {
+        find::Lookup::Hit(paths) => return Ok(Some(paths)),
+        find::Lookup::Miss(ticket) => ticket,
+    };
     let mut url = format!(
         "/api/fs/find?location%5Bdirectory%5D={}&query={}",
         crate::client::encode_component(directory),
@@ -148,7 +174,17 @@ pub async fn find_paths(server: &Server, directory: &str, query: &str, files_onl
         url.push_str("&limit=");
         url.push_str(&limit.to_string());
     }
-    server.get_json_within_with(&url, LIST_TIMEOUT, |bytes| wire::parse_find_paths_bytes(bytes, files_only)).await
+    let paths = server.get_json_within_with(&url, LIST_TIMEOUT, |bytes| wire::parse_find_paths_bytes(bytes, files_only)).await?;
+    if let Some(paths) = &paths {
+        ticket.store(paths);
+    }
+    Ok(paths)
+}
+
+/// `GET /api/fs/find` paths (see [`find_paths_opt`]), treating payloads without a `"data"` or
+/// top-level array as an empty list.
+pub async fn find_paths(server: &Server, directory: &str, query: &str, files_only: bool, limit: Option<usize>) -> Result<Vec<String>, WireError> {
+    Ok(find_paths_opt(server, directory, query, files_only, limit).await?.unwrap_or_default())
 }
 
 /// `GET /api/fs/list` direct `(path, is_dir)` pairs streamed directly from UTF-8 JSON bytes.

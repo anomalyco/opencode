@@ -17,39 +17,54 @@ use crate::model::{
     ToolPart, ToolPayload, ToolStatus, intern_agent, intern_tool_name,
 };
 
-/// Encodes one or more **complete turns** from `messages` directly into a single buffer with a
-/// 3-byte fixed header (`[COLD_VERSION, count_lo, count_hi]`, zero double copy).
-/// Caller guarantees `messages.len() <= u16::MAX` and `messages` ends on a turn boundary.
-pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
-    if messages.is_empty() { return (0, Vec::new()); }
-    let mut out = W::with_capacity(COLD_CHUNK_TARGET_BYTES.min(8192));
-    out.push(COLD_VERSION);
-    out.push(0);
-    out.push(0);
+/// Measures one or more **complete turns** from `messages` using the zero-allocation,
+/// zero-decompression [`W::counter`] sink, returning `(count, wire_len)` including the 3-byte
+/// fixed header (`[COLD_VERSION, count_lo, count_hi]`) without encoding overflowing 2nd+ turns.
+pub(super) fn plan_turns_prefix(messages: &[Message]) -> (usize, usize) {
+    if messages.is_empty() { return (0, 0); }
     let mut count = 0usize;
+    let mut wire_len = 3usize;
     while count < messages.len() {
-        if count > 0 && out.len() >= COLD_CHUNK_TARGET_BYTES { break; }
+        if count > 0 && wire_len >= COLD_CHUNK_TARGET_BYTES { break; }
         let turn_end = (count + 1..messages.len())
             .find(|&i| matches!(messages[i], Message::User { .. }))
             .unwrap_or(messages.len());
-        let mark = out.len();
-        for m in &messages[count..turn_end] { write_message(&mut out, m); }
-        if count > 0 && out.len() > COLD_CHUNK_MAX_MULTI_BYTES {
-            out.truncate(mark);
-            break;
-        }
+        let mut counter = W::counter();
+        for m in &messages[count..turn_end] { write_message(&mut counter, m); }
+        let next_len = wire_len.saturating_add(counter.len());
+        if count > 0 && next_len > COLD_CHUNK_MAX_MULTI_BYTES { break; }
         count = turn_end;
+        wire_len = next_len;
     }
-    let mut buf = out.into_inner();
-    let [lo, hi] = (count as u16).to_le_bytes();
-    buf[1] = lo;
-    buf[2] = hi;
-    (count, buf)
+    (count, wire_len)
 }
 
-/// Streams the exact slice `messages` using the identical wire layout as [`encode_turns_prefix`]
-/// directly into a stack FNV-1a hasher and byte counter (`0 B` heap allocation) so commit-time
-/// validation verifies bit-for-bit equality against the prepared chunk's bytes without allocating.
+/// Encodes the exact slice `messages` with a 3-byte fixed header into one buffer pre-sized to
+/// `cap` (from [`plan_turns_prefix`]), avoiding incremental `Vec` doublings.
+/// Caller guarantees `messages.len() <= u16::MAX`.
+pub(super) fn encode_exact_prefix(messages: &[Message], cap: usize) -> Vec<u8> {
+    if messages.is_empty() { return Vec::new(); }
+    let mut out = W::with_capacity(cap.max(3));
+    let [lo, hi] = (messages.len() as u16).to_le_bytes();
+    out.push(COLD_VERSION);
+    out.push(lo);
+    out.push(hi);
+    for m in messages { write_message(&mut out, m); }
+    out.into_inner()
+}
+
+/// Plans and encodes one or more **complete turns** from `messages` into a single pre-sized
+/// buffer (`[COLD_VERSION, count_lo, count_hi]`, zero doubling or encode-then-truncate).
+/// Caller guarantees `messages.len() <= u16::MAX` and `messages` ends on a turn boundary.
+pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
+    let (count, cap) = plan_turns_prefix(messages);
+    (count, encode_exact_prefix(&messages[..count], cap))
+}
+
+/// Streams the exact slice `messages` using the identical wire layout as [`encode_exact_prefix`]
+/// into a stack FNV-1a hasher and logical wire-byte counter (`0 B` heap allocation, `0`
+/// zstd/deflate decompressions). Compressed/settled string slots hash their in-memory
+/// representation tag and payload/digest so prepare and commit stay strictly conservative.
 pub(super) fn hash_exact_prefix(messages: &[Message]) -> (usize, u64) {
     let mut out = W::hasher();
     let [lo, hi] = (messages.len() as u16).to_le_bytes();
@@ -60,13 +75,19 @@ pub(super) fn hash_exact_prefix(messages: &[Message]) -> (usize, u64) {
     out.finish_hash()
 }
 
-pub(super) fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {
+/// Decodes one cold-chunk payload directly into `out`, returning `None` on version mismatch,
+/// truncated/invalid data, or trailing bytes (callers discard `out` on `None`).
+pub(super) fn decode_messages_into(bytes: &[u8], out: &mut Vec<Message>) -> Option<()> {
     let mut r = R::new(bytes);
     if r.u8()? != COLD_VERSION { return None; }
     let n = usize::from(u16::from_le_bytes([r.u8()?, r.u8()?]));
-    let mut out = Vec::with_capacity(n.min(4096));
+    out.reserve(n.min(4096));
     for _ in 0..n { out.push(read_message(&mut r)?); }
-    r.is_eof().then_some(out)
+    r.is_eof().then_some(())
+}
+
+fn opt_str_slice<'a>(r: &mut R<'a>) -> Option<Option<&'a str>> {
+    if r.b()? { r.str_slice().map(Some) } else { Some(None) }
 }
 
 fn write_message(w: &mut W, m: &Message) {
@@ -173,7 +194,7 @@ pub(in crate::model) fn read_assistant_core(
     } else { None };
     let (created, first_token, streamed, model, agent) = (
         r.i()?, OptTimestamp::from_option(r.oi()?), OptTimestamp::from_option(r.oi()?),
-        read_model(r)?, r.os()?.map(|s| intern_agent(&s)),
+        read_model(r)?, opt_str_slice(r)?.map(intern_agent),
     );
     let changed = (0..r.n()?).map(|_| r.s()).collect::<Option<Vec<_>>>()?;
     let mut cold = AssistantCold { text_phases, error, failure, retry, changed, tokens_overflow: None };
@@ -244,10 +265,9 @@ fn read_part_core(
             let files = read_files(r)?;
             let (in_raw, meta_raw) = (r.str_slice()?, r.str_slice()?);
             let (content_out, meta_out, err, ran) = (
-                r.os()?.map(String::into_boxed_str), r.os()?.map(String::into_boxed_str),
-                r.os()?.map(String::into_boxed_str), r.oi()?,
+                opt_str_slice(r)?, opt_str_slice(r)?, opt_str_slice(r)?, r.oi()?,
             );
-            let payload = ToolPayload::from_preview_settled(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
+            let payload = ToolPayload::from_preview_borrowed(&name, in_raw, meta_raw, content_out, meta_out, err, ran, settled);
             let files = (!files.is_empty()).then(|| files.into_boxed_slice());
             Part::Tool(Box::new(ToolPart { id, name, payload, files, status }))
         }

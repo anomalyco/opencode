@@ -55,7 +55,10 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
         input.more_above,
     );
     if input.sticky_fade {
-        facts.0 |= crate::recall::ScrollFacts::FADE;
+        facts.0 |= crate::recall::ScrollFacts::FADE | crate::recall::ScrollFacts::CERTIFIED_FADE;
+        if !input.has_inline_header {
+            facts.0 |= crate::recall::ScrollFacts::CERTIFIED_STICKY_HEADER;
+        }
     }
     if input.lane > 0.0 {
         facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE;
@@ -69,6 +72,7 @@ pub(super) fn timeline_stack_base(
     fade_floor: f32,
     assistive: bool,
     title: Option<&str>,
+    busy: bool,
 ) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
@@ -107,6 +111,7 @@ pub(super) fn timeline_stack_base(
         };
         base.caret_browsing(true)
             .role("document")
+            .busy(busy)
             .landmark_entry()
             .focus_inset(p)
             .tab_index(if cfg!(not(target_arch = "wasm32")) { 0 } else { -1 })
