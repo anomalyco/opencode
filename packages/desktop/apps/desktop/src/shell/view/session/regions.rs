@@ -30,6 +30,11 @@ pub(crate) struct SessionOverlayRegions {
     jump_controls: RetainedRegion,
     last_has_pills: Cell<bool>,
     last_jump_shown_hash: Cell<u64>,
+    /// One-shot `(session_id_hash, pill_tip_ver, plugin_pills_hash)` computed by `probe_pills`
+    /// during a full `session_body` build and consumed by `jump_controls` on expansion so
+    /// `session_composer_pills_semantic_hash` runs once per full build without caching across
+    /// later isolated `CommitKind::Retained` splices.
+    pending_plugin_pills: Cell<Option<(u64, u64, u64)>>,
 }
 
 /// Static slot registering per-window [`SessionOverlayRegions`] in `kernel::build`.
@@ -102,6 +107,7 @@ pub(super) struct JumpMount<'a> {
     pub(super) child: bool,
     pub(super) location_missing: bool,
     pub(super) has_pills: bool,
+    pub(super) plugin_pills: Option<(u64, u64)>,
     pub(super) env: RetainedFrameEnv,
 }
 
@@ -154,26 +160,30 @@ pub(super) fn clear_jump_state(s: &App) {
     if let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) {
         slot.last_has_pills.set(false);
         slot.last_jump_shown_hash.set(0);
+        slot.pending_plugin_pills.set(None);
     }
 }
 
-/// Returns whether session `id` currently displays at least one composer-lane pill without
-/// subscribing the enclosing `session_body` scope to coarse `Tracked` cells (`SHELLS`,
-/// `PILL_MENU`, `running`, `settings`, `reduced_motion`, `knobs`, or `source`).
-pub(super) fn has_pills(s: &App, id: &str, eligible: bool) -> bool {
+/// Returns `(has_pills, cached_plugin_pills)` for session `id` without subscribing the enclosing
+/// `session_body` scope to coarse `Tracked` cells (`SHELLS`, `PILL_MENU`, `running`, `settings`,
+/// `reduced_motion`, `knobs`, or `source`). When neither the capsule nor todo pill is active,
+/// returns `Some((pill_tip_ver, hash))` so `build_pills` reuses the semantic hash on expansion.
+pub(super) fn probe_pills(s: &App, id: &str, eligible: bool) -> (bool, Option<(u64, u64)>) {
     if !eligible {
-        return false;
+        return (false, None);
     }
     let _paused = rune::tracked::Paused::new();
     let bg_enabled = rune::Tracked::untracked(&s.settings).background_activity
         != crate::settings::BackgroundActivity::Off;
     if bg_enabled && crate::subagents::has_capsule(s, id) {
-        return true;
+        return (true, None);
     }
     if super::todo_pill_stamp(s, id).is_some() {
-        return true;
+        return (true, None);
     }
-    crate::plugin_host::surfaces::session_composer_pills_semantic_hash(s, id, 0) != 0
+    let tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]);
+    let hash = crate::plugin_host::surfaces::session_composer_pills_semantic_hash(s, id, tip_ver);
+    (hash != 0, Some((tip_ver, hash)))
 }
 
 fn build_header_bar(
@@ -262,6 +272,7 @@ fn build_pills(
     id: &str,
     child: bool,
     location_missing: bool,
+    cached_plugin_pills: Option<(u64, u64)>,
 ) -> (usize, Vec<El>) {
     if child || location_missing {
         return (0, Vec::new());
@@ -302,8 +313,18 @@ fn build_pills(
         .then(|| super::capsule_pill_stamp(s, id))
         .flatten();
     let todo_stamp = super::todo_pill_stamp(s, id);
-    let plugin_pills_hash =
-        crate::plugin_host::surfaces::session_composer_pills_semantic_hash(s, id, pill_tip_ver);
+    let plugin_pills_hash = cached_plugin_pills
+        .filter(|&(cached_tip, _)| cached_tip == pill_tip_ver)
+        .map_or_else(
+            || {
+                crate::plugin_host::surfaces::session_composer_pills_semantic_hash(
+                    s,
+                    id,
+                    pill_tip_ver,
+                )
+            },
+            |(_, hash)| hash,
+        );
     let native_pills_inputs = (
         (
             id,
@@ -332,8 +353,10 @@ fn build_jump_inner(
     shown: &str,
     child: bool,
     location_missing: bool,
+    cached_plugin_pills: Option<(u64, u64)>,
 ) -> El {
-    let (pill_count, pill_list) = build_pills(s, p, id, child, location_missing);
+    let (pill_count, pill_list) =
+        build_pills(s, p, id, child, location_missing, cached_plugin_pills);
     let (jump_lane, jump_overlay) =
         session_view::jump::controls_counted(s, p, shown, pill_count, pill_list);
     col()
@@ -360,14 +383,25 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
             mount.shown,
             mount.child,
             mount.location_missing,
+            mount.plugin_pills,
         ));
     };
     slot.last_has_pills.set(mount.has_pills);
     slot.last_jump_shown_hash.set(shown_hash(mount.shown));
+    slot.pending_plugin_pills.set(
+        mount
+            .plugin_pills
+            .map(|(tip, hash)| (shown_hash(mount.id), tip, hash)),
+    );
     let child = mount.child;
     let location_missing = mount.location_missing;
     let env = mount.env;
     host.retained(&slot.jump_controls, move |s: &App, cx: &mut Cx<App>| {
+        let pending = s
+            .kernel
+            .slots
+            .try_untracked(&SESSION_OVERLAY_REGIONS)
+            .and_then(|slot| slot.pending_plugin_pills.take());
         let pal = crate::view::WindowPalette::sync_retained(s, cx);
         let p: &Pal = &pal;
         let _env = env.enter();
@@ -381,7 +415,18 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
         let Some(shown) = displayed else {
             return col().key("session-jump-controls-inner").w_full().h_full();
         };
-        build_jump_inner(s, p, id, shown, child, location_missing)
+        let cached_plugin_pills = pending
+            .filter(|&(cached_id, _, _)| cached_id == shown_hash(id))
+            .map(|(_, tip, hash)| (tip, hash));
+        build_jump_inner(
+            s,
+            p,
+            id,
+            shown,
+            child,
+            location_missing,
+            cached_plugin_pills,
+        )
     })
 }
 
@@ -440,7 +485,7 @@ pub(crate) fn invalidate_session_jump_controls(s: &App, tx: &mut Tx) -> bool {
     if slot.last_jump_shown_hash.get() != shown_hash(shown) {
         return false;
     }
-    if child || location_missing || has_pills(s, id, true) != slot.last_has_pills.get() {
+    if child || location_missing || probe_pills(s, id, true).0 != slot.last_has_pills.get() {
         return false;
     }
     tx.invalidate_region(slot.jump_controls.token());

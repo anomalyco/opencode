@@ -180,7 +180,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     );
     // Evaluate only `has_pills` (untracked) here for `jump::lane(has_pills)` bottom clearance;
     // `pills_region` and its coarse tracked reads run solely inside `session-jump-controls`.
-    let has_pills = regions::has_pills(s, id, displayed.is_some() && !child && !location_missing);
+    let (has_pills, plugin_pills) =
+        regions::probe_pills(s, id, displayed.is_some() && !child && !location_missing);
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
     let timeline_area_inputs = (page_key, header_target, timeline_area_base, has_pills);
     let timeline = with_prefixed_key(content_prefix, header_target, |content_key| {
@@ -273,7 +274,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let jump_controls = regions::mount_jump_controls(
             s,
             p,
-            regions::JumpMount { id, shown, child, location_missing, has_pills, env: frame_env },
+            regions::JumpMount { id, shown, child, location_missing, has_pills, plugin_pills, env: frame_env },
         );
         content = content.child(jump_controls);
         content = with_prefixed_key("scroll-", shown, |scroll_key| content.scroll_bar_hover(scroll_key));

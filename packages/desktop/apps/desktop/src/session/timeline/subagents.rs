@@ -578,11 +578,8 @@ impl Feature<App> for SubagentsFeature {
                 s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(cur));
                 return false;
             }
-            let (was_open, prev_follow, prev_capsule, prev_clock) = {
-                let sh = s.kernel.slots.untracked(&SHELLS);
-                (sh.activity.is_open(), sh.follow.version(), sh.capsule_stamp(), *s.kernel.slots.untracked(&ACTIVITY_CLOCK))
-            };
-            let changed = shells::poll(s, tx);
+            let was_open = s.kernel.slots.untracked(&SHELLS).activity.is_open();
+            let outcome = shells::poll(s, tx);
             let active = match &*s.route {
                 crate::Route::Session { id, server }
                     if crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) =>
@@ -604,21 +601,17 @@ impl Feature<App> for SubagentsFeature {
             let after_quick = quick_stamp(s);
             let after = resolve_poll_stamp(s, after_quick, Some(cur));
             s.kernel.slots.untracked(&POLL_STAMP).0.set(Some(after));
-            if changed && !was_open {
-                let (now_open, now_follow, now_capsule, now_clock) = {
-                    let sh = s.kernel.slots.untracked(&SHELLS);
-                    (sh.activity.is_open(), sh.follow.version(), sh.capsule_stamp(), *s.kernel.slots.untracked(&ACTIVITY_CLOCK))
-                };
-                if !now_open
-                    && now_follow == prev_follow
-                    && now_clock == prev_clock
-                    && now_capsule != prev_capsule
-                    && crate::view::invalidate_session_jump_controls(s, tx)
+            match outcome {
+                shells::PollChange::None => false,
+                shells::PollChange::CapsuleOnly
+                    if !was_open
+                        && !s.kernel.slots.untracked(&SHELLS).activity.is_open()
+                        && crate::view::invalidate_session_jump_controls(s, tx) =>
                 {
-                    return false;
+                    false
                 }
+                shells::PollChange::CapsuleOnly | shells::PollChange::Full => true,
             }
-            changed
         });
     }
 }
