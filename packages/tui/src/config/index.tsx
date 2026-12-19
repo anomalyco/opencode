@@ -119,6 +119,10 @@ export const Info = Schema.Struct({
       wrap: Schema.optional(Schema.Literals(["word", "none"])).annotate({
         description: "Line wrapping behavior in diff output",
       }),
+      emphasis: Schema.optional(Schema.Literals(["word", "char", "none"])).annotate({
+        description:
+          "Emphasize the characters that changed inside modified diff lines; 'word' and 'char' refine each line, 'none' keeps whole-line highlighting",
+      }),
       tree: Schema.optional(Schema.Boolean).annotate({ description: "Show the diff file tree" }),
       single: Schema.optional(Schema.Boolean).annotate({ description: "Show only the selected file patch" }),
       fullscreen: Schema.optional(Schema.Boolean).annotate({

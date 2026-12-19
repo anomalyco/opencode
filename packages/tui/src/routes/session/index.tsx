@@ -3975,6 +3975,7 @@ function Edit(props: ToolProps) {
                 showLineNumbers={true}
                 width="100%"
                 wrapMode={ctx.diffWrapMode()}
+                emphasis={ctx.config.diffs?.emphasis ?? "word"}
                 fg={theme.text.base}
                 addedBg={theme.diff.background.added}
                 removedBg={theme.diff.background.removed}
@@ -4268,6 +4269,7 @@ function PatchedFiles(props: { files: ReturnType<typeof parseScriptChanges>; par
                   showLineNumbers={true}
                   width="100%"
                   wrapMode={ctx.diffWrapMode()}
+                emphasis={ctx.config.diffs?.emphasis ?? "word"}
                   fg={theme.text.base}
                   addedBg={theme.diff.background.added}
                   removedBg={theme.diff.background.removed}
