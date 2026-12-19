@@ -201,13 +201,22 @@ mod native {
 
         let drain = || {
             let mut local = Vec::new();
+            let mut scratch = Vec::new();
+            let mut header_buf = Vec::new();
             loop {
                 let pos = next.fetch_add(1, Ordering::Relaxed);
                 let Some(&idx) = order.get(pos) else {
                     break;
                 };
                 let (start, end) = ranges[idx];
-                local.push((idx, parse_envelope_parallel(&text[start..end])));
+                let slice = &text[start..end];
+                let res = super::super::fast_env::try_parse_assistant_envelope(
+                    slice.as_bytes(),
+                    &mut scratch,
+                    &mut header_buf,
+                )
+                .unwrap_or_else(|| parse_envelope_parallel(slice));
+                local.push((idx, res));
             }
             if !local.is_empty() {
                 collected.lock().unwrap_or_else(PoisonError::into_inner).extend(local);
@@ -286,13 +295,21 @@ mod native {
 
     fn drain_batch_job(job: &BatchJob) {
         let mut local = Vec::new();
+        let mut scratch = Vec::new();
+        let mut header_buf = Vec::new();
         loop {
             let pos = job.next.fetch_add(1, Ordering::Relaxed);
             let Some(&idx) = job.order.get(pos) else {
                 break;
             };
             let (start, end) = job.ranges[idx];
-            let res = crate::json::parse_utf8_with(&job.buf[start..end], parse_envelope_parallel);
+            let slice = &job.buf[start..end];
+            let res = super::super::fast_env::try_parse_assistant_envelope(
+                slice,
+                &mut scratch,
+                &mut header_buf,
+            )
+            .unwrap_or_else(|| crate::json::parse_utf8_with(slice, parse_envelope_parallel));
             local.push((idx, res));
         }
         if !local.is_empty() {
