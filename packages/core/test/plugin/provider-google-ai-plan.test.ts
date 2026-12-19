@@ -435,6 +435,7 @@ it.effect("retries transient errors twice, 2s then 4s", () =>
       hooks
         .trigger("session", "retry", {
           ...context,
+          kind: "primary",
           error: { type: "provider.unavailable", message: "Unavailable", status: 503 },
           attempt,
           decision: { retry: true, delay: 1000 },
@@ -534,6 +535,7 @@ it.effect("refreshes the token and replays the request once after a 401", () =>
       hooks
         .trigger("session", "retry", {
           ...context,
+          kind: "primary",
           error: { type: "provider.auth", message: "Unauthenticated", status: 401 },
           attempt,
           decision: { retry: false },

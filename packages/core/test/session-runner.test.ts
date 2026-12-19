@@ -7038,6 +7038,7 @@ describe("SessionRunnerLLM", () => {
       expect.objectContaining({
         sessionID,
         agent: "build",
+        kind: "primary",
         attempt: 2,
         decision: { retry: false },
         error: {
