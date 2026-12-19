@@ -358,6 +358,35 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
   })
+
+  test("refuses on Responses an audio format the model does not list, and accepts its spelling variants", () => {
+    const listed = capabilities([
+      "text",
+      "audio/wav",
+      "audio/mpeg",
+      "audio/mp4",
+      "audio/webm",
+      "audio/ogg",
+      "audio/pcm",
+    ])
+    const flac = Message.user({ type: "media", media: Media.base64("AAAA", "audio/flac"), filename: "clip.flac" })
+    const mp3 = Message.user({ type: "media", media: Media.base64("AAAA", "audio/mp3"), filename: "clip.mp3" })
+    const wav = Message.user({ type: "media", media: Media.base64("AAAA", "audio/x-wav"), filename: "clip.wav" })
+    const m4a = Message.user({ type: "media", media: Media.base64("AAAA", "audio/x-m4a"), filename: "clip.m4a" })
+
+    expect(unsupportedParts([flac], listed, "openai", "responses")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.flac" (this model does not accept audio/flac audio). Inform the user.'),
+    ])
+    expect(unsupportedParts([mp3, wav, m4a], listed, "openai", "responses")).toEqual([mp3, wav, m4a])
+  })
+
+  test("leaves audio formats alone on other APIs and when the model lists no audio formats", () => {
+    const flac = Message.user({ type: "media", media: Media.base64("AAAA", "audio/flac"), filename: "clip.flac" })
+    const listed = capabilities(["text", "audio/wav"])
+
+    expect(unsupportedParts([flac], listed, "google", "generate-content")).toEqual([flac])
+    expect(unsupportedParts([flac], capabilities(["text", "audio"]), "openai", "responses")).toEqual([flac])
+  })
 })
 
 describe("SessionModelRequest.boundMedia", () => {
