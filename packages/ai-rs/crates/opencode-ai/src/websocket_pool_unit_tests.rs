@@ -474,8 +474,12 @@ async fn retries_rejected_continuation_in_full_on_new_socket() {
     ] {
         let conn = DuplexMockConnector::auto_reply();
         let checkpoints = Arc::new(Mutex::new(Vec::new()));
-        let pool =
-            WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+        let pool = WebSocketPool::new(
+            WebSocketPoolSettings::new()
+                .connector(conn.clone())
+                .fallback(WebSocketFallback::Never),
+        )
+        .unwrap();
 
         run_pool(
             &pool,
@@ -543,6 +547,124 @@ async fn retries_rejected_continuation_in_full_on_new_socket() {
         }
         pool.close_all().await;
     }
+}
+
+#[tokio::test]
+async fn falls_back_to_http_after_connection_limit_rejection() {
+    for (mode, expected_second, expected_connections) in [
+        (WebSocketFallback::Sticky, "fallback:retry", 1usize),
+        (WebSocketFallback::Request, "completed:retry", 2usize),
+    ] {
+        for force_async in [false, true] {
+            let conn = DuplexMockConnector::auto_reply();
+            let settings = WebSocketPoolSettings::new()
+                .connector(conn.clone())
+                .fallback(mode);
+            let settings = if force_async {
+                settings.on_receive(|_ctx, frame| async move { Ok(frame) })
+            } else {
+                settings
+            };
+            let pool = WebSocketPool::new(settings).unwrap();
+
+            let rejected = make_exchange(
+                "rejected",
+                None,
+                None,
+                Some(Box::new(|_| ChannelObservation::Rejected {
+                    recovery: NetworkRecovery::RotateAndRetryFull,
+                    error: AiError::new(
+                        AiErrorReason::Network {
+                            transport: TransportType::Websocket,
+                            operation: TransportOperation::Read,
+                            url: None,
+                            phase: Some(NetworkPhase::Receive),
+                            delivery: Some(NetworkDelivery::Rejected),
+                            recovery: Some(NetworkRecovery::RotateAndRetryFull),
+                        },
+                        "connection limit",
+                    ),
+                })),
+            );
+            let first = run_pool(&pool, "a", rejected, None).await.unwrap();
+            assert_eq!(first, vec!["fallback:rejected"]);
+
+            let second = run_pool(&pool, "a", make_exchange("retry", None, None, None), None)
+                .await
+                .unwrap();
+            assert_eq!(second, vec![expected_second]);
+
+            {
+                let opened = conn.opened.lock().unwrap();
+                assert_eq!(opened.len(), expected_connections);
+                assert_eq!(*opened[0].sent.lock().unwrap(), vec!["rejected"]);
+                assert_eq!(opened[0].closed.load(Ordering::SeqCst), 1);
+                if expected_connections == 2 {
+                    assert_eq!(*opened[1].sent.lock().unwrap(), vec!["retry"]);
+                }
+            }
+            pool.close_all().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn does_not_fall_back_after_rejected_connection_emitted_frame() {
+    let conn = DuplexMockConnector::manual();
+    let pool = WebSocketPool::new(WebSocketPoolSettings::new().connector(conn.clone())).unwrap();
+    let rejected = make_exchange(
+        "rejected",
+        None,
+        None,
+        Some(Box::new(|frame| {
+            if frame == "first" {
+                return ChannelObservation::Frame {
+                    frame: frame.to_owned(),
+                };
+            }
+            ChannelObservation::Rejected {
+                recovery: NetworkRecovery::RotateAndRetryFull,
+                error: AiError::new(
+                    AiErrorReason::Network {
+                        transport: TransportType::Websocket,
+                        operation: TransportOperation::Read,
+                        url: None,
+                        phase: Some(NetworkPhase::Receive),
+                        delivery: Some(NetworkDelivery::Rejected),
+                        recovery: Some(NetworkRecovery::RotateAndRetryFull),
+                    },
+                    "connection limit",
+                ),
+            }
+        })),
+    );
+
+    let mut exec = pool
+        .execute(&WebSocketOptions::session("a"), rejected)
+        .await
+        .unwrap();
+    {
+        let opened = conn.opened.lock().unwrap();
+        opened[0].push_text("first");
+        opened[0].push_text("second");
+    }
+    assert_eq!(exec.frames.next().await.unwrap().unwrap(), "first");
+    let err = exec.frames.next().await.unwrap().unwrap_err();
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Network {
+            delivery: Some(NetworkDelivery::Rejected),
+            recovery: Some(NetworkRecovery::RotateAndRetryFull),
+            ..
+        }
+    ));
+    exec.commit();
+    {
+        let opened = conn.opened.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].closed.load(Ordering::SeqCst), 1);
+    }
+    pool.close_all().await;
 }
 
 #[tokio::test]
