@@ -88,6 +88,14 @@ export const Plugin = define({
               providers.models.update(providerID, id, (model) => {
                 delete model.settings?.baseURL
               })
+        // A configured provider transport replaces every catalog per-model transport, not only those of configured
+        // models. Configured per-model settings are applied later and still win.
+        if (item.settings?.transport !== undefined)
+          for (const [id, model] of providers.get(providerID)?.models ?? [])
+            if (model.settings?.transport !== undefined)
+              providers.models.update(providerID, id, (model) => {
+                delete model.settings?.transport
+              })
         next.set(item, { providerID, models: definitions })
       }
       for (const [item, definition] of next) {

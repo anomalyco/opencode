@@ -564,13 +564,17 @@ export type ModelRef = { id: string; providerID: ProviderID; variant?: string }
 
 export type ProviderCache = { ttl?: ProviderCacheTTL; warming?: ProviderCacheWarming }
 
-export type ModelVariantSettings = { compaction?: ProviderCompaction; encoding?: ProviderEncoding } & {
-  [x: string]: any
-}
+export type ModelVariantSettings = {
+  compaction?: ProviderCompaction
+  transport?: ProviderTransport
+  encoding?: ProviderEncoding
+} & { [x: string]: any }
 
-export type ConfigModelVariantSettings = { compaction?: ProviderCompaction; encoding?: ProviderEncoding } & {
-  [x: string]: JsonValue | null
-}
+export type ConfigModelVariantSettings = {
+  compaction?: ProviderCompaction
+  transport?: ProviderTransport
+  encoding?: ProviderEncoding
+} & { [x: string]: JsonValue | null }
 
 export type PermissionRule = { action: string; resource: string; effect: PermissionEffect }
 
@@ -1453,9 +1457,12 @@ export type ProviderSettings = {
   tls?: ProviderTls
 } & { [x: string]: any }
 
-export type ModelSettings = { compaction?: ProviderCompaction; cache?: ProviderCache; encoding?: ProviderEncoding } & {
-  [x: string]: any
-}
+export type ModelSettings = {
+  compaction?: ProviderCompaction
+  cache?: ProviderCache
+  transport?: ProviderTransport
+  encoding?: ProviderEncoding
+} & { [x: string]: any }
 
 export type ConfigProviderSettings = {
   timeout?: number | false
@@ -1471,6 +1478,7 @@ export type ConfigProviderSettings = {
 export type ConfigModelSettings = {
   compaction?: ProviderCompaction
   cache?: ProviderCache
+  transport?: ProviderTransport
   encoding?: ProviderEncoding
 } & { [x: string]: JsonValue | null }
 
