@@ -498,6 +498,25 @@ fn apply_effect(effect: Option<TimelineNavEffect>, tx: &mut Tx) {
 }
 
 fn step_nav(app: &mut App, event: TimelineNavEvent) -> Option<TimelineNavEffect> {
+    let mutates = match (&event, &app.kernel.slots.untracked(&TIMELINE_NAV).state) {
+        (TimelineNavEvent::AdvancePage { .. }, state) => {
+            matches!(state, TimelineNavState::Paging { .. })
+        }
+        (TimelineNavEvent::Tick { now }, TimelineNavState::Pulsing { until, .. }) => {
+            *now + 1e-3 >= *until
+        }
+        (
+            TimelineNavEvent::Tick { now },
+            TimelineNavState::Opening { deadline, .. } | TimelineNavState::Paging { deadline, .. },
+        ) => *now + 1e-3 >= *deadline,
+        (TimelineNavEvent::Clear, TimelineNavState::Idle) | (TimelineNavEvent::Tick { .. }, _) => {
+            false
+        }
+        _ => true,
+    };
+    if !mutates {
+        return None;
+    }
     step(&mut app.kernel.slots.get_mut(&TIMELINE_NAV).state, event)
 }
 
@@ -506,7 +525,10 @@ fn step_nav_tx(app: &mut App, event: TimelineNavEvent, tx: &mut Tx) {
 }
 
 fn clear_nav(app: &mut App) -> bool {
-    let _ = step_nav(app, TimelineNavEvent::Clear);
+    if matches!(app.kernel.slots.untracked(&TIMELINE_NAV).state, TimelineNavState::Idle) {
+        return false;
+    }
+    let _ = step(&mut app.kernel.slots.get_mut(&TIMELINE_NAV).state, TimelineNavEvent::Clear);
     true
 }
 

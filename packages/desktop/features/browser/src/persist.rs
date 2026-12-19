@@ -8,11 +8,12 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::collections::{BTreeMap, HashMap};
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     use browser_pane::{BrowserTab, ContextKind, RestoredTab};
     use opencode_kit::servers::ServerKey;
+    use rustc_hash::{FxHashMap, FxHashSet};
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
 
@@ -129,8 +130,8 @@ mod native {
             .map(|((srv, sid), ids)| (srv, sid.as_str(), ids.as_slice()))
             .collect();
         owners.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()).then_with(|| a.1.cmp(b.1)));
-        let mut strip_map: Option<HashMap<u64, String>> = None;
-        let mut seen: HashSet<u64> = HashSet::new();
+        let mut strip_map: Option<FxHashMap<u64, String>> = None;
+        let mut seen: FxHashSet<u64> = FxHashSet::default();
         let mut count = 0usize;
         for (owner_srv, owner_sid, ids) in owners {
             let root_cow = if owner_srv == active_srv {
@@ -186,7 +187,7 @@ mod native {
             strip_sid: String,
             claimed_id: Option<u64>,
         }
-        let mut seen_ids: HashSet<u64> = HashSet::new();
+        let mut seen_ids: FxHashSet<u64> = FxHashSet::default();
         let mut pending: Vec<PendingRestore> = Vec::new();
         for entry in doc.tabs.into_iter().take(MAX_PERSISTED_TABS) {
             if entry.id == 0

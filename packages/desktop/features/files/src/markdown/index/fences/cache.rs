@@ -1,11 +1,11 @@
 //! Per-document incremental `SyntaxSession` cache and phase machine for split fenced code blocks.
 
-use std::collections::HashMap;
 use std::mem::size_of;
 use std::rc::Rc;
 
 use rune::{ColorSpan, Span};
 use rune_kit::syntax::{Highlight, Paint, StepBudget, Syntax, SyntaxSession, SyntaxTheme};
+use rustc_hash::FxHashMap;
 
 use super::FENCE_BAND_LINES;
 
@@ -166,7 +166,7 @@ pub(super) enum BandSpans {
 /// accounted in `tls_estimated_bytes()`.
 #[derive(Default)]
 pub(in crate::markdown) struct FenceSyntaxCache {
-    entries: HashMap<u16, FenceSlot>,
+    entries: FxHashMap<u16, FenceSlot>,
     tick: u64,
 }
 

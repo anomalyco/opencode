@@ -11,6 +11,7 @@ use std::time::Duration;
 use opencode_kit::browser_rpc::{AttachEffect, AttachEvent, Command, RpcCallError};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
+use rustc_hash::FxHashMap;
 
 use super::session::SessionAttachment;
 use super::{ServerRpcVerdict, WorkerMsg};
@@ -155,7 +156,7 @@ pub(super) enum GlobalSubscriber {
 /// Subscription registry owned by `BrowserRpcState`.
 #[derive(Default)]
 pub(super) struct EventRouter {
-    tab_owners: HashMap<u64, TabSubscribers>,
+    tab_owners: FxHashMap<u64, TabSubscribers>,
     global_subs: Vec<GlobalSubscriber>,
     conn_to_session: HashMap<String, TabOwner>,
     session_to_conn: HashMap<SessionKey, String>,

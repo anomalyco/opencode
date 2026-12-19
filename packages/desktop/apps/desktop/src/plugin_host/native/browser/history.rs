@@ -1,7 +1,6 @@
 //! Native JS bindings for `browser_pane::history::HistoryStore` and read-only user-explicit
 //! browser history import (`UP-106` `#65073`).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -16,6 +15,7 @@ use opencode_plugin_runtime::js::{
     Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_bool, arg_opt_str, arg_opt_u64,
     arg_str, arg_u64, arg_val, data_to_val, make_bytes, map, method,
 };
+use rustc_hash::FxHashMap;
 
 use super::{App, Dep, builtin_method, cx, require_builtin_browser, with_app};
 
@@ -36,9 +36,9 @@ fn import_scratch_dir() -> Option<PathBuf> {
     crate::dirs::data().map(|d| d.join("browser").join("import-tmp"))
 }
 
-fn staged_imports() -> &'static Mutex<HashMap<u64, Vec<PageVisit>>> {
-    static STAGED: OnceLock<Mutex<HashMap<u64, Vec<PageVisit>>>> = OnceLock::new();
-    STAGED.get_or_init(|| Mutex::new(HashMap::new()))
+fn staged_imports() -> &'static Mutex<FxHashMap<u64, Vec<PageVisit>>> {
+    static STAGED: OnceLock<Mutex<FxHashMap<u64, Vec<PageVisit>>>> = OnceLock::new();
+    STAGED.get_or_init(|| Mutex::new(FxHashMap::default()))
 }
 
 fn next_import_token() -> u64 {

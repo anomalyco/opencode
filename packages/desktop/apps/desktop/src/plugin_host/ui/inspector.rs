@@ -259,7 +259,12 @@ fn submit_repl(app: &mut App, tx: &mut Tx) {
 }
 
 fn sync_console_version(app: &mut App) {
-    let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(console::version()));
+    let ver = console::version();
+    if app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).is_some_and(|i| {
+        matches!(&i.state, InspectorState::Open(s) if s.last_console_version != ver)
+    }) {
+        let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::PollConsole(ver));
+    }
 }
 
 fn run_effects(app: &mut App, effects: Vec<InspectorEffect>, mut tx: Option<&mut Tx>) {
@@ -695,9 +700,14 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .label(t!("rune.plugins.inspector.repl.placeholder").to_owned())
         .text_style(MONO)
         .selection_style(p.field_selection)
-        .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
-            InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
-            InspectorState::Closed => None,
+        .on_edit_opt(|s: &mut App| {
+            if !s.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).is_some_and(|i| matches!(i.state, InspectorState::Open(_))) {
+                return None;
+            }
+            match &mut s.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state {
+                InspectorState::Open(sess) => Some(sess.repl_input.as_mut()),
+                InspectorState::Closed => None,
+            }
         })
         .on_key(|s: &mut App, ev, tx| key(s, ev, tx))
         .on_submit(|s: &mut App, tx: &mut Tx| submit_repl(s, tx))

@@ -60,6 +60,7 @@ mod state {
     use browser_pane::BrowserHost;
     use opencode_kit::servers::ServerKey;
     use rune::time::Instant;
+    use rustc_hash::{FxHashMap, FxHashSet};
 
     /// One DevTools call in flight for a plugin or MCP tool.
     pub struct PendingDevtools {
@@ -75,7 +76,7 @@ mod state {
         /// Each `(server, session)` pair's pages, oldest first.
         pub session_tabs: HashMap<(ServerKey, String), Vec<u64>>,
         /// DevTools calls a plugin waits on, by the engine's request id.
-        pub devtools: HashMap<u64, PendingDevtools>,
+        pub devtools: FxHashMap<u64, PendingDevtools>,
         /// Settings > Browser's cookie import, Clear browsing data and cookie count (`cookie_import`).
         pub cookies: super::cookie_import::CookieJobs,
         /// Each other browser's icon and the browsers' list for Settings > Browser, read off the UI thread (`app_icons`).
@@ -91,23 +92,23 @@ mod state {
         )>,
         /// Per-tab server & grant-liveness bindings for `PreviewFetch` (strictly bound by `tab_id`
         /// to the owning session's live server — never consulting the window's active server).
-        pub preview_bindings: HashMap<u64, super::preview::PreviewTabBinding>,
+        pub preview_bindings: FxHashMap<u64, super::preview::PreviewTabBinding>,
         /// Monotonic generation assigned to each `PreviewTabBinding` to guard `preview_errors`.
         pub next_preview_gen: u64,
         /// Active host-owned app-scheme link reviews keyed by `tab_id` (rendered natively above
         /// the browser panel with a 128-bit CSPRNG token and 500 ms visible+stationary guard).
-        pub active_app_reviews: std::cell::RefCell<HashMap<u64, super::links::AppLinkReview>>,
+        pub active_app_reviews: std::cell::RefCell<FxHashMap<u64, super::links::AppLinkReview>>,
         /// Persistent SQLite browsing history store (`history.sqlite`, lazily opened).
         pub history: std::cell::RefCell<Option<browser_pane::history::HistoryStore>>,
         /// Serializes human download OS Save dialogs (`EngineMsg::DownloadSaveRequest`) one at a time.
         pub save_dialog_open: bool,
         /// Tabs an agent opened or drove while hidden (`machine.ts` `unseen`, blue `tab.activity` dot).
-        pub unseen_tabs: std::collections::HashSet<u64>,
+        pub unseen_tabs: FxHashSet<u64>,
         /// Tabs whose strip close is in flight (`UP-148` `strip.closing`) so reconciliation never re-adds them.
-        pub closing_tabs: std::collections::HashSet<u64>,
+        pub closing_tabs: FxHashSet<u64>,
         /// Tabs a page opened (`PopupOpen`): one whose first navigation only became a download
         /// closes itself once the download has its place (official `closesUnshown`).
-        pub page_opened_tabs: std::collections::HashSet<u64>,
+        pub page_opened_tabs: FxHashSet<u64>,
         /// Chrome-style opener chains and initial `"New tab"` title holds (`UP-118`).
         pub openers: super::openers::TabOpeners,
         /// Floating element-comment spotlight/editor and whole-page note editor (`panel.tsx:1525-1665`).
@@ -124,9 +125,9 @@ mod state {
         /// One-shot auto-wake retry guard for hibernated `RemoteServer` tabs refused with
         /// `browser.proxy.required`, keyed by `tab_id -> "host:port"` so persistent engine refusals
         /// never loop while a fresh tunnel port still auto-recovers once.
-        pub proxy_wake_tried: HashMap<u64, String>,
+        pub proxy_wake_tried: FxHashMap<u64, String>,
         /// Saved tab ID -> rekeyed runtime tab ID while Stage B lazy favicons hydrate.
-        pub restored_id_map: HashMap<u64, u64>,
+        pub restored_id_map: FxHashMap<u64, u64>,
     }
 }
 

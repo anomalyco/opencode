@@ -567,8 +567,7 @@ pub(in crate::plugin_host) fn overlay_impl(app: &App, p: &Pal) -> Vec<El> {
 
 fn build_card(p: &Pal, tip: PendingTooltip) -> El {
     let (px, py) = opencode_ui::tooltip::COMPACT_PADDING;
-    col()
-        .key(format!("plugin-tooltip-{}", tip.anchor))
+    with_prefixed_key("plugin-tooltip-", &tip.anchor, |k| col().key(k))
         .role("tooltip")
         .px(px + 2.0)
         .py(py + 2.0)

@@ -6,11 +6,12 @@
 //! the contiguous row of tabs that opener already opened in background order) and keeps `"New tab"`
 //! until its document names itself or finishes loading.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use browser_pane::{BrowserHost, BrowserTab};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::BrowserPane;
 use super::host::{BrowserSurfaceHost, browser_panel_key};
@@ -30,9 +31,9 @@ struct UnnamedSnap {
 #[derive(Default)]
 pub struct TabOpeners {
     /// Child tab id -> opener tab id (`tab-openers.ts`).
-    openers: HashMap<u64, u64>,
+    openers: FxHashMap<u64, u64>,
     /// Tabs opened from a link whose first document has not named itself yet.
-    unnamed: HashMap<u64, UnnamedSnap>,
+    unnamed: FxHashMap<u64, UnnamedSnap>,
     /// Last active browser tab per session for `openers_after_select`.
     last_selected: HashMap<String, u64>,
 }
@@ -46,7 +47,8 @@ impl TabOpeners {
         let Some(pos) = strip_tabs.iter().position(|&t| t == opener) else {
             return opener;
         };
-        let mut family = HashSet::from([opener]);
+        let mut family = FxHashSet::default();
+        family.insert(opener);
         let mut last = opener;
         for &tab in &strip_tabs[pos + 1..] {
             let Some(&from) = self.openers.get(&tab) else { break };
