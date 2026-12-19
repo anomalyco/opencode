@@ -191,7 +191,7 @@ describe("FileSystem", () => {
         yield* Effect.promise(() => fs.mkdir(real))
         yield* Effect.promise(() => fs.writeFile(path.join(real, "file.txt"), "linked"))
         const link = path.join(directory, "link")
-        yield* Effect.promise(() => fs.symlink(real, link))
+        yield* Effect.promise(() => fs.symlink(real, link, process.platform === "win32" ? "junction" : undefined))
         // Reads resolve through the symlink only because boot canonicalized
         // the location root to the real directory.
         const read = yield* FileSystem.Service.pipe(
