@@ -254,7 +254,7 @@ fn request_load_inner(s: &mut App, action: Option<PendingTerminalAction>, allow_
     {
         let settled = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT)
             .is_some_and(|st| st.slot.value().is_some() || st.slot.is_failed());
-        if settled { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+        if settled { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
     }
 }
 

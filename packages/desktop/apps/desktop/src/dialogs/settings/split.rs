@@ -335,18 +335,20 @@ fn enqueue_and_start(s: &mut App, action: PendingSettingsAction, mut tx: Option<
     let changed = {
         let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
         st.pending.push_back(action);
+        let prev_phase = st.phase;
         if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
-        match tx.as_deref_mut() {
+        let started = match tx.as_deref_mut() {
             Some(tx) if st.slot.is_idle() => st.slot.load(tx),
             Some(tx) if st.slot.is_failed() => st.slot.retry(tx),
             _ => false,
-        }
+        };
+        started || st.phase != prev_phase
     };
     if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     drain_with_opt_tx(s, tx);
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else { wake_app(s); }
+    if ready_module(s).is_some() { drain_with_opt_tx(s, tx); } else if changed { wake_app(s); }
 }
 
 fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
@@ -360,12 +362,19 @@ fn drain_with_opt_tx(s: &mut App, tx: Option<&mut Tx>) {
 /// callers flip `SETTINGS_SCREEN` open directly (e.g. session restore).
 pub(crate) fn on_screen_opened_direct(s: &mut App) {
     if ready_module(s).is_some() { return; }
-    let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
-    if st.phase == LoadPhase::Idle { st.phase = LoadPhase::Requested; }
+    let changed = {
+        let st = s.kernel.slots.get_or_default_mut_untracked(&SETTINGS_SPLIT);
+        let was_idle = st.phase == LoadPhase::Idle;
+        if was_idle { st.phase = LoadPhase::Requested; }
+        was_idle
+    };
+    if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { poll(s, &mut Tx::default()); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    wake_app(s);
+    if changed && s.kernel.slots.try_untracked(&SETTINGS_SPLIT).is_some_and(|st| st.slot.is_idle()) {
+        wake_app(s);
+    }
 }
 
 /// Clears queued open/navigation actions and resets a pending load request when a caller closes
