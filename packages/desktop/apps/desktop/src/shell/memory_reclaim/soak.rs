@@ -466,9 +466,6 @@ pub(super) fn prune_server_worktree_and_branches(
                 add_dir(&sess.directory);
             }
         }
-        if let Some(dir) = Tracked::untracked(&s.location).active_reading_dir() {
-            add_dir(dir);
-        }
     }
     let keep_srv = |srv: &ServerKey| keep_servers.contains(srv);
     let keep_branch_dir = |srv: &ServerKey, norm: &str| same_srv(srv) && live_dirs.contains(norm);
