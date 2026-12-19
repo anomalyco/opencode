@@ -117,6 +117,18 @@ pub(crate) fn is_scroll_or_drag_active() -> bool {
     CURRENT_SCROLL_OR_DRAG.get()
 }
 
+/// True when an earlier scheduler stage already mutated UI state on the current frame or the
+/// tick is `PollMode::{Drag, SameFrame}` (excludes pure `PollMode::Quiet` timer wakes with zero
+/// state changes so short-horizon deferrals flush on their first due wake).
+#[inline]
+pub(crate) fn is_current_frame_actively_busy() -> bool {
+    CURRENT_FRAME_CHANGED.get()
+        || matches!(
+            CURRENT_POLL_MODE.get(),
+            PollMode::Drag | PollMode::SameFrame
+        )
+}
+
 struct PollModeGuard(PollMode, bool, bool, bool);
 
 impl PollModeGuard {
