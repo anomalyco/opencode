@@ -238,11 +238,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
       )
       if (target === undefined) return Effect.void
       // Off the tool call's path: the result never waits on Console, and a failure only skips the watch.
-      return (
-        typeof target === "object" && target._tag === "ArtifactComments"
-          ? rootSession(ctx, event.sessionID)
-          : Effect.succeed(event.sessionID)
-      ).pipe(
+      return rootSession(ctx, event.sessionID).pipe(
         Effect.flatMap((sessionID) => create(member, sessionID, { target })),
         Effect.scoped,
         // A refusal, such as a GitHub sign-in the member hasn't made, is told once per reason: the ID repeats with it.
@@ -742,8 +738,8 @@ function expectOk(response: HttpClientResponse.HttpClientResponse) {
 }
 
 /**
- * The session a person talks to: a subagent's root. Readers' comments on an artifact are for that person, so the
- * watch a share makes wakes it, not a subagent that has finished.
+ * The session a person talks to: a subagent's root. Watches a shell command makes are for that person's work, so
+ * they wake it, not a subagent that has finished and would report to its parent again on each wake.
  */
 export const rootSession = (ctx: Context, sessionID: Session.ID): Effect.Effect<Session.ID, unknown> =>
   ctx.session
