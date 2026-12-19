@@ -128,7 +128,7 @@ describe("toSessionError", () => {
     expect(goActive.isRetryable).toBe(false)
     expect(toSessionError(goActive)).toEqual({
       type: "provider.go-active",
-      message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+      message: "Free usage limit reached. OpenCode Go is active — switch to an OpenCode Go model to keep going.",
       status: 429,
       response: { body: JSON.stringify(goActiveBody) },
       retryAfterMs: 3_600_000,

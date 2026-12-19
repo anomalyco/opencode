@@ -64,7 +64,7 @@ export function toSessionError(cause: unknown): SessionError.Error {
       if (reason.body?.includes("FreeLimitGoActiveError"))
         return {
           ...providerError("provider.go-active", reason),
-          message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+          message: "Free usage limit reached. OpenCode Go is active — switch to an OpenCode Go model to keep going.",
         }
       if (reason.body?.includes("FreeUsageLimitError"))
         return { ...providerError("provider.free-limit", reason), message: FREE_USAGE_LIMIT_MESSAGE }
