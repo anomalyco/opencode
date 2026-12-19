@@ -1,4 +1,6 @@
 import { describe, expect } from "bun:test"
+import fs from "fs/promises"
+import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -20,6 +22,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionStore } from "@opencode/core/session/store"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Workspace } from "@opencode/core/workspace"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -341,6 +344,54 @@ describe("location services", () => {
       const locations = Context.get(context, LocationServiceMap.Service)
       yield* boot(locations.get(ref)).pipe(Effect.withSpan("first-request"))
       expect(Option.isNone(seen)).toBe(true)
+    }),
+  )
+
+  it.live("shares one canonical Location instance across symlink and realpath spellings", () =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      const real = path.join(root, "real")
+      const link = path.join(root, "link")
+      yield* Effect.promise(() => fs.mkdir(real))
+      yield* Effect.promise(() => fs.symlink(real, link, process.platform === "win32" ? "junction" : "dir"))
+
+      const realRef = Location.Ref.make({ directory: AbsolutePath.make(real) })
+      const linkRef = Location.Ref.make({ directory: AbsolutePath.make(link) })
+      expect(LocationServiceMap.canonical(linkRef)).toEqual(LocationServiceMap.canonical(realRef))
+      expect(LocationServiceMap.canonical(linkRef).directory).toBe(AbsolutePath.make(real))
+
+      const fixture = host()
+      const owner = yield* Scope.make()
+      const locations = Context.get(yield* Layer.buildWithScope(fixture.layer, owner), LocationServiceMap.Service)
+
+      yield* boot(locations.get(linkRef))
+      yield* boot(locations.get(realRef))
+      expect(fixture.state).toEqual({ opened: 1, closed: 0 })
+      expect(yield* locations.has(linkRef)).toBe(true)
+      expect(yield* locations.has(realRef)).toBe(true)
+      expect(yield* locations.keys).toEqual([LocationServiceMap.canonical(realRef)])
+
+      yield* locations.invalidate(realRef)
+      expect(fixture.state).toEqual({ opened: 1, closed: 1 })
+      expect(yield* locations.has(linkRef)).toBe(false)
+      expect(yield* locations.has(realRef)).toBe(false)
+      yield* Scope.close(owner, Exit.void)
+    }),
+  )
+
+  it.live("skips host symlink resolution for remote workspace refs", () =>
+    Effect.gen(function* () {
+      const root = (yield* tmpdirScoped()).path
+      const real = path.join(root, "real")
+      const link = path.join(root, "link")
+      yield* Effect.promise(() => fs.mkdir(real))
+      yield* Effect.promise(() => fs.symlink(real, link, process.platform === "win32" ? "junction" : "dir"))
+
+      const remoteLinkRef = Location.Ref.make({
+        directory: AbsolutePath.make(link),
+        workspaceID: Workspace.ID.make("wrk_remote"),
+      })
+      expect(LocationServiceMap.canonical(remoteLinkRef)).toEqual(remoteLinkRef)
     }),
   )
 })
