@@ -68,6 +68,7 @@ impl Client {
     endpoint!(" `GET /api/experimental/session/stats` (`stats`)", experimental_session_stats, experimental_session_stats_call, data, ExperimentalSessionStatsOutput, input: ExperimentalSessionStatsInput);
     endpoint!(" `POST /api/experimental/session/import` (`import`)", experimental_session_import, experimental_session_import_call, data, ExperimentalSessionImportOutput, input: ExperimentalSessionImportInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/export` (`export`)", experimental_session_export, experimental_session_export_call, data, ExperimentalSessionExportOutput, input: ExperimentalSessionExportInput);
+    endpoint!(" `POST /api/experimental/session/:sessionID/credential` (`switchCredential`)", experimental_session_switch_credential, experimental_session_switch_credential_call, empty, (), input: ExperimentalSessionSwitchCredentialInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/skill` (`skill`)", experimental_session_skill, experimental_session_skill_call, empty, (), input: ExperimentalSessionSkillInput);
     endpoint!(" `POST /api/experimental/session/:sessionID/wait` (`wait`)", experimental_session_wait, experimental_session_wait_call, empty, (), input: ExperimentalSessionWaitInput);
     endpoint!(" `GET /api/experimental/session/:sessionID/context/usage` (`contextUsage`)", experimental_session_context_usage, experimental_session_context_usage_call, data, ExperimentalSessionContextUsageOutput, input: ExperimentalSessionContextUsageInput);

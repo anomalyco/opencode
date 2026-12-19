@@ -154,10 +154,15 @@ export type MediaError =
   | Integration.AuthorizationError
 
 export interface Interface {
-  readonly resolve: (requested?: Ref) => Effect.Effect<Resolved | undefined, Error>
+  /** `credentialID` pins the request to one of the integration's saved accounts instead of its active one. */
+  readonly resolve: (requested?: Ref, credentialID?: Credential.ID) => Effect.Effect<Resolved | undefined, Error>
   /** The model used when nothing is selected: the configured default, or the first available text model. */
   readonly fallback: () => Effect.Effect<Info | undefined>
-  readonly resolveModel: (model: Info, variant?: VariantID) => Effect.Effect<Resolved, Error>
+  readonly resolveModel: (
+    model: Info,
+    variant?: VariantID,
+    credentialID?: Credential.ID,
+  ) => Effect.Effect<Resolved, Error>
   /** An enabled image model by ref, or undefined when no image model has that ref. */
   readonly resolveImage: (ref: Ref) => Effect.Effect<ImageModel | undefined, MediaError>
   /** An enabled video model by ref, or undefined when no video model has that ref. */
@@ -590,7 +595,25 @@ export const layer = Layer.effect(
       loadPackage: (specifier) => Provider.loadPackage(specifier, npm),
       loadAISDK: (model) => aisdk.model(model),
     }
-    const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
+    // The account the request authenticates with: the Session's pinned one when it has a pin for this integration,
+    // otherwise the integration's active account. A pin that no longer names a credential the integration can use
+    // fails instead of quietly falling back to a different account.
+    const connectionFor = Effect.fn("ModelResolver.connection")(function* (
+      integrationID: Integration.ID,
+      credentialID: Credential.ID | undefined,
+    ) {
+      if (credentialID === undefined) return yield* integrations.connection.active(integrationID)
+      const pinned = yield* integrations.connection.pinned(integrationID, credentialID)
+      if (pinned) return pinned
+      return yield* new Integration.AuthorizationError({
+        cause: new Error(`The account this session uses for ${integrationID} is no longer available`),
+      })
+    })
+    const prepare = Effect.fn("ModelResolver.prepare")(function* (
+      selected: Info,
+      variant?: VariantID,
+      credentialID?: Credential.ID,
+    ) {
       const provider = yield* providers.get(selected.providerID)
       // Read on every resolve, not when config loads, so each request carries the identity's current token.
       const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
@@ -600,7 +623,7 @@ export const layer = Layer.effect(
       const token = named === undefined ? undefined : yield* authorized(identities.token(named))
       const connection =
         token === undefined
-          ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
+          ? yield* connectionFor(provider?.integrationID ?? Integration.ID.make(selected.providerID), credentialID)
           : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
       const selectedVariant = yield* withVariant(selected, variant)
@@ -631,8 +654,12 @@ export const layer = Layer.effect(
         runtimeInfo,
       }
     })
-    const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
+    const load = Effect.fn("ModelResolver.resolveModel")(function* (
+      selected: Info,
+      variant?: VariantID,
+      pinned?: Credential.ID,
+    ) {
+      const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant, pinned)
       // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
       // packages read their own environment, so they keep their settings.
       const keyless =
@@ -694,10 +721,10 @@ export const layer = Layer.effect(
       return (yield* models.available()).find((model) => hasPackage(model) && Model.supportsText(model))
     })
     return Service.of({
-      resolve: Effect.fn("ModelResolver.resolve")(function* (requested) {
+      resolve: Effect.fn("ModelResolver.resolve")(function* (requested, credentialID) {
         const selected = requested ? yield* models.get(requested.providerID, requested.id) : yield* fallback()
         if (!selected) return undefined
-        return yield* load(selected, requested?.variant)
+        return yield* load(selected, requested?.variant, credentialID)
       }),
       fallback,
       resolveModel: load,

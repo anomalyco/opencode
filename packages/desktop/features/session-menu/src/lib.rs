@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accounts;
 mod bytes;
 pub mod copy;
 pub mod delete;
@@ -39,7 +40,7 @@ use rune::{El, Key, KeyEvent, PointerPress, PopupAnchor, TextEdit, Tx};
 
 pub use delete::{ask_delete, ask_delete_on, cancel_delete, delete_session, poll_delete, send_delete, send_deletes, undelete};
 pub use export::{export_session_on, exporting};
-pub use host::{HostAction, HostDeliverer, MenuPick, Offered, SaveFileDone, SessionMarks, SessionMenuHost, TabSummary};
+pub use host::{AccountGroup, HostAction, HostDeliverer, MenuPick, Offered, SaveFileDone, SessionMarks, SessionMenuHost, TabSummary};
 pub use rename::{begin_rename, finish_rename, poll_rename, rename_session};
 pub use rename_dialog::{cancel as close_rename_dialog, open as open_rename_dialog};
 
@@ -103,6 +104,8 @@ pub fn title_of(s: &SessionInfo) -> String {
 #[derive(Default)]
 pub struct Menus {
     pub(crate) exports: export::Exports,
+    /// The saved account each session runs on, read when its menu opens (`accounts`).
+    pub(crate) accounts: accounts::Accounts,
     pub(crate) unread_generation: u64,
     pub(crate) preferences_generation: u64,
     /// The menu showing now, so its row draws marked.
@@ -316,6 +319,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
+            .chain(accounts::submenu(host, &t.server, &t.id))
             .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
             .chain([Line::Sep])
             .chain(close)
@@ -330,6 +334,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
+            .chain(accounts::submenu(host, &t.server, &t.id))
             .chain([
                 item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
                 Line::Sep,
@@ -351,6 +356,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
+            .chain(accounts::submenu(host, &t.server, &t.id))
             .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id))])
             .chain({
                 let extras = (!t.id.is_empty()).then(|| host.session_row_menu_items(&t.id)).unwrap_or_default();
@@ -419,6 +425,7 @@ fn open_with(host: &mut dyn SessionMenuHost, t: Target, at: PopupAnchor, dialog:
         return;
     }
     hydrate(host);
+    accounts::ensure(host, &t.server, &t.id);
     let mut items = lines(host, &t);
     if !items.is_empty() {
         items.splice(0..0, lead);
@@ -478,6 +485,9 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
         return;
     }
     if copy::run(host, &t.server, &t.id, id, tx) {
+        return;
+    }
+    if accounts::run(host, &t.server, &t.id, id) {
         return;
     }
     if host.run_pin_menu_extra(&t.server, &t.id, id, tx) {
