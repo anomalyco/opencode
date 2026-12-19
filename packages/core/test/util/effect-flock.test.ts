@@ -164,6 +164,35 @@ describe("util.effect-flock", () => {
   )
 
   it.live(
+    "breaks stale lock dirs when the process clock lags the system clock",
+    Effect.gen(function* () {
+      const flock = yield* EffectFlock.Service
+      const tmp = (yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("eflock-test-")))).path
+      const dir = path.join(tmp, "locks")
+      const key = "eflock:stale-clock-lag"
+      const lockDir = lock(dir, key)
+
+      yield* Effect.promise(async () => {
+        await fs.mkdir(lockDir, { recursive: true })
+        const old = new Date(Date.now() - 5 * 60 * 60_000)
+        await fs.utimes(lockDir, old, old)
+      })
+
+      // The monotonic clock behind performance.timeOrigin stops while the machine sleeps.
+      const origin = performance.timeOrigin
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Object.defineProperty(performance, "timeOrigin", { value: origin - 6 * 60 * 60_000, configurable: true }),
+        ),
+        () => Effect.sync(() => Object.defineProperty(performance, "timeOrigin", { value: origin, configurable: true })),
+      )
+
+      const exit = yield* Effect.scoped(flock.acquire(key, dir, { timeoutMs: 1_000 })).pipe(Effect.exit)
+      expect(Exit.isSuccess(exit)).toBe(true)
+    }),
+  )
+
+  it.live(
     "recovers from stale breaker",
     Effect.gen(function* () {
       const flock = yield* EffectFlock.Service

@@ -168,6 +168,34 @@ describe("util.flock", () => {
     expect(hit).toBe(true)
   })
 
+  test("breaks stale lock dirs when the process clock lags the system clock", async () => {
+    await using tmp = await tmpdir("flock-test-")
+    const dir = path.join(tmp.path, "locks")
+    const key = "flock:stale-clock-lag"
+    const lockDir = lock(dir, key)
+
+    await fs.mkdir(lockDir, { recursive: true })
+    const old = new Date(Date.now() - 5 * 60 * 60_000)
+    await fs.utimes(lockDir, old, old)
+
+    // The monotonic clock behind performance.timeOrigin stops while the machine sleeps.
+    const origin = performance.timeOrigin
+    Object.defineProperty(performance, "timeOrigin", { value: origin - 6 * 60 * 60_000, configurable: true })
+    try {
+      let hit = false
+      await Flock.withLock(
+        key,
+        async () => {
+          hit = true
+        },
+        { dir, timeoutMs: 1_000 },
+      )
+      expect(hit).toBe(true)
+    } finally {
+      Object.defineProperty(performance, "timeOrigin", { value: origin, configurable: true })
+    }
+  })
+
   test("recovers when a stale breaker claim was left behind", async () => {
     await using tmp = await tmpdir("flock-test-")
     const dir = path.join(tmp.path, "locks")
