@@ -31,6 +31,9 @@ use crate::style::{INSTANT, readable};
 pub(super) const BAND_LINES: usize = 16;
 const LAST_BUCKET_CAP: usize = 256;
 
+/// `(MediaStore::id, card scope)`: isolates buckets per `(window, server)` store and card frame.
+type BucketKey = (u64, u64);
+
 #[derive(Clone, Copy)]
 pub(in super::super) enum DiffEntry {
     Single(usize),
@@ -48,9 +51,84 @@ thread_local! {
     /// Cached `(font_epoch, verified_cell_advance)` for `CODE.lh(ROW)` so fixed-pitch monospace
     /// verification runs once per font-epoch change rather than per diff card.
     static MONO_ADVANCE: Cell<(u64, Option<f32>)> = const { Cell::new((u64::MAX, None)) };
-    /// Last live 16-pt width bucket per diff card key, reused while `timeline-estimate-width`
+    /// Last live 16-pt width bucket per `(store_id, scope)`, reused while `timeline-estimate-width`
     /// holds layout during a horizontal divider drag or width spring.
-    static LAST_BUCKET: RefCell<FxHashMap<Box<str>, u32>> = RefCell::new(FxHashMap::default());
+    static LAST_BUCKET: RefCell<FxHashMap<BucketKey, u32>> = RefCell::new(FxHashMap::default());
+    static LAST_BUCKET_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+    /// Sync scratch slot filled by [`seed_width_bucket`] so a cold mount mid-flight seeds once.
+    static SEEDED_BUCKET: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Clears cached diff-card width buckets and releases table capacity on rest.
+pub(super) fn clear_on_rest() {
+    LAST_BUCKET
+        .try_with(|c| {
+            if let Ok(mut m) = c.try_borrow_mut() {
+                m.clear();
+                m.shrink_to_fit();
+            }
+        })
+        .ok();
+    SEEDED_BUCKET.try_with(|c| c.set(None)).ok();
+}
+
+#[inline]
+fn width_bucket(r: [f32; 4]) -> u32 {
+    if r[2].is_finite() && r[2] > 0.0 {
+        (r[2] / 16.0).floor() as u32
+    } else {
+        0
+    }
+}
+
+fn seed_width_bucket(r: [f32; 4]) -> bool {
+    let b = width_bucket(r);
+    SEEDED_BUCKET.try_with(|c| c.set(Some(b))).ok();
+    b > 0
+}
+
+fn peek_and_keep_bucket(card_key: &str) -> Option<u32> {
+    SEEDED_BUCKET.try_with(|c| c.set(None)).ok();
+    let ok = rune::memo::layout_with(card_key, seed_width_bucket).unwrap_or(false);
+    SEEDED_BUCKET
+        .try_with(Cell::take)
+        .ok()
+        .flatten()
+        .filter(|&b| ok && b > 0)
+}
+
+fn read_bucket(key: BucketKey) -> Option<u32> {
+    LAST_BUCKET
+        .try_with(|c| c.try_borrow().ok().and_then(|m| m.get(&key).copied()))
+        .ok()
+        .flatten()
+}
+
+fn write_bucket(key: BucketKey, value: Option<u32>) {
+    if value.is_some() {
+        LAST_BUCKET_REST_HOOK
+            .try_with(|d| {
+                if !d.replace(true) {
+                    rune::register_thread_rest_hook(clear_on_rest);
+                }
+            })
+            .ok();
+    }
+    LAST_BUCKET
+        .try_with(|c| {
+            let Ok(mut m) = c.try_borrow_mut() else {
+                return;
+            };
+            let Some(b) = value else {
+                m.remove(&key);
+                return;
+            };
+            if m.len() >= LAST_BUCKET_CAP && !m.contains_key(&key) {
+                m.clear();
+            }
+            m.insert(key, b);
+        })
+        .ok();
 }
 
 /// Verified fixed-pitch cell advance (`widest` across all 95 printable ASCII glyphs) for `font`,
@@ -82,7 +160,7 @@ fn verified_mono_advance(font: rune::TextStyle) -> Option<f32> {
 ///    to `0` for proportional custom code fonts), and
 /// 2. A real laid-out width for `card_key` via `rune::memo::layout_with` (floored in 16-pt
 ///    buckets; returns `0` when unmeasured so lines never clip on cold frame 0).
-pub(super) fn max_unwrapped_cols(card_key: &str, look: &Look) -> usize {
+pub(super) fn max_unwrapped_cols(store_id: u64, scope: u64, card_key: &str, look: &Look) -> usize {
     if look.assistive {
         return 0;
     }
@@ -97,31 +175,23 @@ pub(super) fn max_unwrapped_cols(card_key: &str, look: &Look) -> usize {
     if look.numbers < (look.digits as f32 + 1.0) * cell_adv {
         return 0;
     }
-    let bucket = |r: [f32; 4]| -> u32 {
-        if !r[2].is_finite() || r[2] <= 0.0 {
-            return 0;
+    let key: BucketKey = (store_id, scope);
+    let b = if crate::timeline::held_width().is_some() {
+        if let Some(cached) = read_bucket(key) {
+            let _ = crate::timeline::keep_layout_rect(card_key);
+            Some(cached)
+        } else {
+            // Cold mount or cleared/evicted bucket mid-flight: seed once from any available rect
+            // via a positive-bucket (`b > 0`) `Same::Static` projection so later width steps stay frozen.
+            let seeded = peek_and_keep_bucket(card_key);
+            if seeded.is_some() {
+                write_bucket(key, seeded);
+            }
+            seeded
         }
-        (r[2] / 16.0).floor().max(0.0) as u32
-    };
-    let b = if crate::timeline::hold_layout_rects(&[card_key]) {
-        LAST_BUCKET.with_borrow(|m| m.get(card_key).copied())
     } else {
-        let live = rune::memo::layout_with(card_key, bucket).filter(|&b| b > 0);
-        LAST_BUCKET.with_borrow_mut(|m| match live {
-            Some(b) => {
-                if let Some(slot) = m.get_mut(card_key) {
-                    *slot = b;
-                } else {
-                    if m.len() >= LAST_BUCKET_CAP {
-                        m.clear();
-                    }
-                    m.insert(Box::from(card_key), b);
-                }
-            }
-            None => {
-                m.remove(card_key);
-            }
-        });
+        let live = rune::memo::layout_with(card_key, width_bucket).filter(|&b| b > 0);
+        write_bucket(key, live);
         live
     };
     let Some(b) = b else {

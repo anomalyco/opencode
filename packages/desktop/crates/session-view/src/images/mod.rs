@@ -162,6 +162,12 @@ pub fn decodable(mime: &str) -> bool {
 }
 
 impl MediaStore {
+    /// Monotonic UI-thread identifier unique to this `(window, server)` store instance.
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.slot.id
+    }
+
     /// Shared `rune::ImageCache` for this store and the server's page workers so identical
     /// attachment bytes decode once across prefetch and timeline (`MdStore` keeps its own cache
     /// with a version-bumping waker for markdown rows).

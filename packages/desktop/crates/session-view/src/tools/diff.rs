@@ -19,7 +19,7 @@ use rustc_hash::FxHasher;
 mod band;
 mod keys;
 
-pub(super) use band::DiffEntry;
+pub(super) use band::{DiffEntry, clear_on_rest};
 use band::{band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
 use keys::{StackRowKey, fmt_line_no};
 use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PlanKey, PlanWeights, PreparedDiff, file_gaps};
@@ -436,7 +436,7 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
     let (expanded, expand_stamp, open_count) = resolve_items(s, &prepared, gap_prefix);
     let items: &[Item] = expanded.as_deref().unwrap_or_else(|| prepared.items());
     let card_key = StackRowKey::card_root(scope);
-    let max_cols = max_unwrapped_cols(card_key.as_str(), &look);
+    let max_cols = max_unwrapped_cols(s.media_store().id(), scope, card_key.as_str(), &look);
     // Code reads left to right in any window: numbers and bars at the left.
     let mut out = col().key(card_key.as_str()).dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
     if bottom_r > 0.0 { out = out.corners([0.0, 0.0, bottom_r, bottom_r]); }
