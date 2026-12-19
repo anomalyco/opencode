@@ -245,6 +245,9 @@ impl Fades {
         }
         self.live_gen.set(next);
     }
+    pub(super) fn has_session(&self, session: &str) -> bool {
+        self.live_bound.borrow().iter().any(|(s, _, _)| s == session)
+    }
     pub(super) fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool {
         self.live_bound.borrow().iter().any(|(s, _, _)| !keep(s))
     }

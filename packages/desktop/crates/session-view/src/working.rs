@@ -168,7 +168,9 @@ impl Working {
 
     /// A past transition still needs cleanup, but can't keep a settled row on Live tracks.
     pub fn has_session_data(&self, session: &str) -> bool {
-        self.session_transitions.contains_key(session) || self.has_session_state(session)
+        self.session_transitions.contains_key(session)
+            || self.has_session_state(session)
+            || self.fades.has_session(session)
     }
 
     pub fn has_session_state(&self, session: &str) -> bool {
