@@ -42,6 +42,9 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
         return !is_bare_escape(ev, tx) && crate::escape::key(s, ev, tx);
     }
+    if handoff_turn_heading_caret_key(s, ev, tx) {
+        return true;
+    }
     match &ev.key {
         // Unmodified Page Up and Page Down page the timeline wherever the pointer and focus are,
         // as a chat pages its messages from the composer; modified page keys and active IME
@@ -60,6 +63,35 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up | Key::Down if assistive_arrow_key(s, ev, tx) => true,
         _ => crate::type_to_compose::key(s, ev, tx),
     }
+}
+
+/// Hands native caret-navigation keys from a focused assistive `turn-heading` to the enclosing
+/// `timeline` caret-browsing host, placing the caret on the heading's mounted `text` child so
+/// focus does not escape to an unrelated control and the caret does not reset to the top.
+fn handoff_turn_heading_caret_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if cfg!(target_arch = "wasm32")
+        || !tx.assistive_technology()
+        || tx.key_modifier_state().hyper()
+        || tx.key_modifier_state().xkb_meta()
+        || tx.focused() != Some("turn-heading")
+        || covers_input(s)
+    {
+        return false;
+    }
+    let cmd = ev.edit_command_on(tx.key_platform());
+    if cmd == Some('a') {
+        tx.select_all_text("timeline");
+        tx.focus("timeline", true);
+        return true;
+    }
+    if !is_caret_key(ev, tx) || cmd == Some('c') || matches!(&ev.key, Key::Command('c')) {
+        return false;
+    }
+    if let Some(text_path) = tx.focused_path().map(|p| format!("{p}/text")) {
+        tx.select_text(text_path, 0..0);
+    }
+    tx.focus("timeline", true);
+    true
 }
 
 /// Runs on the timeline's scroll viewport ahead of Rune's `caret_browse_key` when the chat
@@ -271,6 +303,7 @@ fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(focused) = tx.focused()
         && (focused == "timeline"
+            || focused == "turn-heading"
             || focused.starts_with("scroll-")
             || focused == "browser-surface"
             || focused == crate::terminal::grid::SCREEN_KEY

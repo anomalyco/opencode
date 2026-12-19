@@ -58,8 +58,12 @@ fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
         .role("heading")
         .level(2)
         .label(heading.clone())
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
         .child(
             rune::text(heading)
+                .key("text")
                 .font(crate::style::UI)
                 .color(rune::Color::TRANSPARENT)
                 .nowrap()
