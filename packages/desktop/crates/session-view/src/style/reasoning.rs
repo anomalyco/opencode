@@ -483,6 +483,8 @@ fn try_render_reasoning_split<S: TimelineHost>(
         h.finish()
     };
 
+    let prefix_sk =
+        crate::timeline::stream_prefix::prefix_stream_key(stream_key, src.len(), settled.len());
     let prefix_el = opencode_ui::virtual_key::with_prefixed_key(part_scope, "-md-prefix", |prefix_key| {
         rune::memo(prefix_key, prefix_ver, || {
             markdown_styled_wrap_split::<S>(
@@ -501,7 +503,7 @@ fn try_render_reasoning_split<S: TimelineHost>(
                 None,
                 CodeWrap::scoped(part_scope),
                 Some(info.settled_hints),
-                None,
+                prefix_sk,
                 SplitMarkdownOpts {
                     table_key: Some(crate::table_fmt::TableCacheKey::new(
                         table_doc_key,
