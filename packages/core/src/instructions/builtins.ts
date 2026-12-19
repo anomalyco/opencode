@@ -105,7 +105,9 @@ function environment(
 
 const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
 
-const preferTemporary = (path: string) =>
-  `Prefer ${path} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`
+const preferTemporary = (path: string, platform: NodeJS.Platform = process.platform) => {
+  const genericTemp = platform === "win32" ? "%TEMP%" : "/tmp"
+  return `Prefer ${path} over generic system temporary directories such as ${genericTemp}; it is pre-created and approved for external access.`
+}
 
 export const node = makeLocationNode({ service: Service, layer, deps: [Global.node, Location.node] })
