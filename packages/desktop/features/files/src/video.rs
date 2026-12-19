@@ -31,7 +31,7 @@ use opencode_ui::video_overlay::speed;
 use self::scrub::{ScrubEvent, step_scrub};
 use crate::{FilesHost, FilesPane};
 
-pub use opencode_kit::path::is_video;
+pub use opencode_kit::path::{is_audio, is_video};
 
 /// How often a playing clip's time and timeline move: Chromium's `timeupdate`.
 const TICK: f64 = 0.25;
@@ -115,13 +115,19 @@ pub struct FileVideo {
 }
 
 impl FileVideo {
-    /// A clip at `source` (a path or a URL), paused at its first frame, as `preload="metadata"`.
-    pub fn new(source: &str, waker: Option<rune::Waker>) -> FileVideo {
-        let player = Player::new(source.into());
+    /// A clip or audio file at `source` (a path or a URL), paused, as `preload="metadata"`.
+    pub fn new(source: &str, audio: bool, waker: Option<rune::Waker>) -> FileVideo {
+        let player = if audio { Player::audio(source) } else { Player::new(source.into()) };
         player.set_muted(false);
         if let Some(waker) = waker { player.set_waker(waker); }
         player.preload();
-        Self::from_player(player)
+        let clip = Self::from_player(player);
+        if audio {
+            // Audio's metadata loads on play, not at creation: idle paused, not pending.
+            clip.overlay.set(Overlay::Paused);
+            clip.reported.set(Some(clip.presentation()));
+        }
+        clip
     }
 
     fn from_player(player: Player) -> FileVideo {
@@ -141,16 +147,16 @@ impl FileVideo {
 
     /// A streamed clip authorized by a signed machine-file URL that goes stale after `expires_in`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_ticket(url: &str, expires_in: Option<std::time::Duration>, waker: Option<rune::Waker>) -> FileVideo {
-        let mut clip = Self::new(url, waker);
+    pub fn with_ticket(url: &str, expires_in: Option<std::time::Duration>, audio: bool, waker: Option<rune::Waker>) -> FileVideo {
+        let mut clip = Self::new(url, audio, waker);
         clip.ticket_expires_at = expires_in.and_then(|d| rune::time::Instant::now().checked_add(d));
         clip
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_temp(temp: opencode_kit::client::TempMediaFile, waker: Option<rune::Waker>) -> Option<FileVideo> {
+    pub fn with_temp(temp: opencode_kit::client::TempMediaFile, audio: bool, waker: Option<rune::Waker>) -> Option<FileVideo> {
         let path = temp.path_str()?.to_owned();
-        let mut clip = Self::new(&path, waker);
+        let mut clip = Self::new(&path, audio, waker);
         clip._temp_file = Some(temp);
         Some(clip)
     }
@@ -191,15 +197,15 @@ impl FileVideo {
     pub fn has_pending_work(&self) -> bool {
         self.player.is_playing()
             || self.player.is_seeking()
-            || matches!(self.player.state(), PlayerState::Loading)
+            || (!self.player.is_audio() && matches!(self.player.state(), PlayerState::Loading))
             || self.overlay.get() != Overlay::Paused
             || self.scrub.get() != Scrub::Idle
             || self.time_update.get() != TimeUpdate::Idle
             || self.reported.get() != Some(self.presentation())
     }
     pub fn scrub(&self) -> Scrub { self.scrub.get() }
-    /// Chromium's controls show (and so does Desktop's expand button).
-    pub fn controls_shown(&self) -> bool { self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.scrub.get() != Scrub::Idle }
+    /// Chromium's controls show (and so does Desktop's expand button); audio controls never hide.
+    pub fn controls_shown(&self) -> bool { self.player.is_audio() || self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.scrub.get() != Scrub::Idle }
 
     fn presentation(&self) -> Presentation {
         let p = &self.player;
@@ -400,7 +406,7 @@ fn active_fullscreen_target(host: &dyn FilesHost) -> Option<(String, String)> {
 /// Expands the side-panel video at `(sid, path)` to fill the screen, entering OS/browser full
 /// screen when the host window is not already full screen.
 pub fn enter_fullscreen(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) -> bool {
-    if video_ref(host, sid, path).is_none_or(FileVideo::failed) {
+    if video_ref(host, sid, path).is_none_or(|v| v.failed() || v.player.is_audio()) {
         return false;
     }
     let require_visible_tab = is_video_tab_visible(host, sid, path);
@@ -657,14 +663,22 @@ pub(super) fn on_button_press(host: &mut dyn FilesHost, sid: &str, path: &str, p
 }
 
 pub(super) fn on_timeline_drag(host: &mut dyn FilesHost, sid: &str, path: &str, d: &Drag, tx: &mut Tx) {
+    on_timeline_drag_at(host, sid, path, d, TRACK_INSET, tx);
+}
+
+pub(super) fn on_audio_timeline_drag(host: &mut dyn FilesHost, sid: &str, path: &str, d: &Drag, tx: &mut Tx) {
+    on_timeline_drag_at(host, sid, path, d, 0.0, tx);
+}
+
+fn on_timeline_drag_at(host: &mut dyn FilesHost, sid: &str, path: &str, d: &Drag, inset: f32, tx: &mut Tx) {
     let Some(v) = video_ref(host, sid, path) else { return };
     let duration = v.player.duration().unwrap_or(0.0);
     if !duration.is_finite() || duration <= 0.0 {
         tx.live_only();
         return;
     }
-    let track = (d.w - 2.0 * TRACK_INSET).max(1.0);
-    let at = ((d.x - TRACK_INSET) / track).clamp(0.0, 1.0) as f64 * duration;
+    let track = (d.w - 2.0 * inset).max(1.0);
+    let at = ((d.x - inset) / track).clamp(0.0, 1.0) as f64 * duration;
     let event = match d.phase {
         Phase::Down => ScrubEvent::Down { at, origin: v.player.time(), playing: v.player.is_playing() },
         Phase::Move => ScrubEvent::Move { at },

@@ -58,6 +58,12 @@ const fn first_letter_mask(groups: &[&[&str]]) -> u32 {
 
 const VIDEO_FIRST_MASK: u32 = first_letter_mask(&[&VIDEO_EXTENSIONS]);
 
+pub fn is_audio(path: &str) -> bool {
+    basename(path).rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty() && INLINE_AUDIO_EXTENSIONS.iter().any(|e| extension.eq_ignore_ascii_case(e))
+    })
+}
+
 /// Cheap reject before parsing a reply a second time for standalone movie links.
 pub fn mentions_video(source: &str) -> bool {
     let bytes = source.as_bytes();
