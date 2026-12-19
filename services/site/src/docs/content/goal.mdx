@@ -1,0 +1,73 @@
+---
+title: "Goals"
+description: "Keep an OpenCode session working toward an objective with /goal, and pause, resume, or clear it."
+---
+
+A goal keeps a session working until an objective is met. When the session would otherwise go idle, OpenCode reviews
+the work and sends the next step, so a long task can continue without a prompt for every round.
+
+## Start
+
+Give `/goal` an objective:
+
+```text
+/goal Ship the first release
+```
+
+Quote the objective when it starts or ends with a quote character:
+
+```text
+/goal "Remove every TypeScript error from the web app"
+```
+
+A new objective replaces the session's current goal. The objective is limited to 4,000 characters.
+
+## Check and control
+
+Run `/goal` without an objective to show the current goal's status and reason:
+
+```text
+/goal
+```
+
+Use the subcommands to change it:
+
+| Command        | Behavior                                         |
+| -------------- | ------------------------------------------------ |
+| `/goal pause`  | Pauses an active goal.                           |
+| `/goal resume` | Resumes a paused goal with a fresh round budget. |
+| `/goal clear`  | Removes the goal from the session.               |
+
+Pause, resume, and clear fail when the goal is not in the required state.
+
+## Rounds
+
+After each round, when the session would go idle, OpenCode asks the model to review the work in a separate request.
+The review returns one of these verdicts:
+
+| Verdict               | What happens                                                       |
+| --------------------- | ------------------------------------------------------------------ |
+| `done`                | The goal is marked achieved and the loop stops.                    |
+| `continue`            | OpenCode adds the next step and starts another round.              |
+| `blocked` or `paused` | The goal pauses with the reviewer's reason.                        |
+| `wait`                | OpenCode waits for a running background shell, then reviews again. |
+
+A round counts as stalled when the reviewer repeats the previous reason or the model used no tools. After three stalls,
+the goal pauses instead of repeating the same work.
+
+## Limits
+
+| Limit                      | Value            | Result                                           |
+| -------------------------- | ---------------- | ------------------------------------------------ |
+| Objective length           | 4,000 characters | A longer objective is rejected.                  |
+| Rounds                     | 50               | The goal pauses after the last round.            |
+| Stalls                     | 3                | The goal pauses with "Not making progress".      |
+| Waiting on background work | 30 minutes       | The goal pauses when nothing runs for that long. |
+
+## Pausing
+
+A goal pauses when you interrupt the session, the session fails, the server restarts, a limit is reached, or the
+reviewer cannot continue. The pause reason is shown with the goal.
+
+Goals belong to one session. Child sessions and forks start without one. `/goal resume` keeps the objective and gives
+the loop a new round budget.
