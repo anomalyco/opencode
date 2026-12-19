@@ -70,6 +70,7 @@ test("keeps code blocks, math, and large messages on the worker path", () => {
   expect(parseSmallMarkdown("```ts\nconst value = 1\n```")).toBeUndefined()
   expect(parseSmallMarkdown("~~~ts\nconst value = 1\n~~~")).toBeUndefined()
   expect(parseSmallMarkdown("\\(x + y\\)")).toBeUndefined()
+  expect(parseSmallMarkdown("\\[x + y\\]")).toBeUndefined()
   expect(parseSmallMarkdown("$$x + y$$")).toBeUndefined()
   expect(parseSmallMarkdown("a".repeat(1025))).toBeUndefined()
 })
