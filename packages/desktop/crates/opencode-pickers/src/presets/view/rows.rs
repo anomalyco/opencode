@@ -5,8 +5,9 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::effort_label;
+use opencode_search::case_fold::lower_query;
 use opencode_ui::palette::Pal;
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
@@ -226,7 +227,7 @@ fn preset_row_inner(
         // Only the grip captures a drag. The rest of the row still pans on touch and clicks
         // normally. Keep its hit area in the stationary slot so local travel includes scrolling.
         let handle = (hooks.wire_grip)(
-            el().key(format!("preset-grip-{index}"))
+            with_u64_key("preset-grip-", index as u64, |k| el().key(k))
                 .size(22.0, ROW_H)
                 .pin(None, Some(0.0), Some(27.0), None)
                 .preserve_focus_on_press(true),
@@ -328,11 +329,12 @@ fn name_match_range(name: &str, query: &str) -> Option<Range<usize>> {
             .map(|at| at..at + needle.len());
     }
     let lower_name = name.to_lowercase();
-    let lower_q = q.to_lowercase();
     if lower_name.len() != name.len() {
         return None;
     }
-    let at = lower_name.find(&lower_q)?;
+    let lower_q = lower_query(q);
+    let lower_q: &str = &lower_q;
+    let at = lower_name.find(lower_q)?;
     let end = at + lower_q.len();
     (end <= name.len() && name.is_char_boundary(at) && name.is_char_boundary(end))
         .then_some(at..end)
