@@ -43,6 +43,7 @@ test("validates the session tabs setting", () => {
   expect(decode({ prompt: { image_preview: true } })).toEqual({ prompt: { image_preview: true } })
   expect(decode({ session: { image_preview: true } })).toEqual({ session: { image_preview: true } })
   expect(decode({ session: { tps: false } })).toEqual({ session: { tps: false } })
+  expect(decode({ session: { timestamps: true } })).toEqual({ session: { timestamps: true } })
   expect(decode({ session: { new_location: "inherit" } })).toEqual({ session: { new_location: "inherit" } })
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
 })
@@ -123,6 +124,15 @@ test("shows the TPS default in session settings", () => {
   const setting = settings.find((setting) => setting.path.join(".") === "session.tps")
   expect(setting?.category).toBe("Session")
   expect(setting?.default).toBe(true)
+})
+
+test("shows message timestamps in session settings", () => {
+  const setting = settings.find((setting) => setting.path.join(".") === "session.timestamps")
+  expect(setting).toMatchObject({
+    category: "Session",
+    default: false,
+    values: [false, true],
+  })
 })
 
 test("shows transcript verbosity in session settings", () => {
