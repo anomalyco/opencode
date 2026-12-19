@@ -142,6 +142,9 @@ const layer = Layer.effect(
           ? yield* resolve(input.workingDirectory.absolute)
           : undefined
       const resolvedLocation = targetEnv.id === environment.id ? yield* resolve(location.directory) : undefined
+      // A path inside the Location that resolves outside it (a symlinked skill or config) must not discover
+      // instructions from the tree it points into.
+      if (resolvedLocation !== undefined && !containsDirectory(resolvedLocation, resolved)) return
       const home =
         targetEnv.id !== environment.id && targetEnv.home
           ? yield* targetEnv.home.pipe(Effect.catchCause(() => Effect.undefined))
