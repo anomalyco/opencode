@@ -91,7 +91,7 @@ describe("tool input repair plugin", () => {
     }),
   )
 
-  it.effect("removes extras only from explicitly closed objects without mutating inputs", () =>
+  it.effect("preserves unknown properties on closed objects while repairing known fields", () =>
     Effect.gen(function* () {
       const input = {
         known: "2",
@@ -115,15 +115,17 @@ describe("tool input repair plugin", () => {
 
       expect(event.input).toEqual({
         known: 2,
-        closed: { keep: 3 },
+        extra: true,
+        closed: { keep: 3, extra: true },
         open: { keep: 4, extra: true },
-        items: [{ keep: 5 }],
+        items: [{ keep: 5, extra: true }],
       })
-      expect(input.extra).toBeTrue()
-      expect(input.closed.extra).toBeTrue()
-      expect(input.items[0]?.extra).toBeTrue()
-      expect((yield* run({ extra: true }, { ...object({}), additionalProperties: false })).input).toEqual({})
-      // Only shell keeps a `cwd` as its `workdir`; other tools drop it like any extra key.
+      expect(input.known).toBe("2")
+      expect(input.closed.keep).toBe("3")
+      expect((yield* run({ extra: true }, { ...object({}), additionalProperties: false })).input).toEqual({
+        extra: true,
+      })
+      // Only shell keeps a `cwd` as its `workdir`; other tools leave `cwd` for validation.
       const shell = {
         ...object({ command: { type: "string" }, workdir: { type: "string" } }),
         additionalProperties: false,
@@ -132,7 +134,7 @@ describe("tool input repair plugin", () => {
         command: "pwd",
         workdir: "/w",
       })
-      expect((yield* run({ command: "pwd", cwd: "/w" }, shell)).input).toEqual({ command: "pwd" })
+      expect((yield* run({ command: "pwd", cwd: "/w" }, shell)).input).toEqual({ command: "pwd", cwd: "/w" })
     }),
   )
 
