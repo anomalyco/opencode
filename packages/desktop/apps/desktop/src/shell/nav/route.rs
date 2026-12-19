@@ -4,7 +4,64 @@
 
 use opencode_kit::servers::ServerKey;
 
+fn is_home_dir(home: &str, dir: &str) -> bool {
+    !home.is_empty() && !dir.is_empty() && opencode_kit::path::same_directory(home, dir)
+}
+
+enum LandingDir {
+    Use(Option<String>),
+    KeepHome,
+}
+
 impl crate::App {
+    /// Keeps Home open when a returning window explicitly saved an empty tab list (`tabs: []`),
+    /// distinguishing it from a brand-new window (`tabs` absent) or an explicit `--directory`.
+    pub(crate) fn keep_restored_empty_home(&mut self) {
+        if *self.route == Route::Home
+            && !self.window.fresh
+            && crate::arg("--directory").is_none()
+            && !crate::storage::seed_deferred()
+            && !(crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
+        {
+            *self.gestures.home_open = true;
+        }
+    }
+
+    fn landing_dir(&self) -> LandingDir {
+        if crate::arg("--directory").is_some() || !self.live() {
+            return LandingDir::Use(None);
+        }
+        let implicit_home = self.default_dir.is_empty() || is_home_dir(&self.home, &self.default_dir);
+        if !implicit_home {
+            return LandingDir::Use(None);
+        }
+        let server_dir = crate::start_location::server_directory(self).filter(|d| !d.is_empty());
+        if self.settings.start_in == crate::settings::StartIn::Directory {
+            return LandingDir::Use(server_dir.map(str::to_owned));
+        }
+        if let Some(dir) = self
+            .home_selected()
+            .or_else(|| self.last_used_project())
+            .map(|p| p.directory.as_str())
+            .filter(|d| !d.is_empty())
+        {
+            return LandingDir::Use(Some(dir.to_owned()));
+        }
+        let managed_sidecar = !cfg!(target_arch = "wasm32")
+            && crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(self))
+            && !crate::servers::has_explicit_server();
+        if managed_sidecar {
+            // The managed sidecar spawns with `current_dir(home)` only to keep the install folder
+            // unlocked. Stay on Home instead of inventing a draft in `home`, which would touch
+            // or resolve it and add it back to the sidebar project list.
+            return match server_dir.filter(|d| !is_home_dir(&self.home, d)) {
+                Some(dir) => LandingDir::Use(Some(dir.to_owned())),
+                None => LandingDir::KeepHome,
+            };
+        }
+        LandingDir::Use(server_dir.map(str::to_owned))
+    }
+
     /// Home is still the persisted fallback for an empty window. Resolve it after
     /// restore and first-launch onboarding have had a chance to choose a tab.
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
@@ -31,8 +88,13 @@ impl crate::App {
         if crate::view::home::connection_required(self) {
             return false;
         }
-        if self.default_dir.is_empty() && let Some(dir) = crate::start_location::server_directory(self) {
-            *self.default_dir = dir.to_owned();
+        match self.landing_dir() {
+            LandingDir::KeepHome => {
+                *self.gestures.home_open = true;
+                return true;
+            }
+            LandingDir::Use(Some(dir)) => *self.default_dir = dir,
+            LandingDir::Use(None) => {}
         }
         self.new_draft_tab(tx);
         if crate::auto_focus_composer(tx) {

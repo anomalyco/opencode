@@ -493,6 +493,9 @@ impl App {
         let allow_send = !flag("--read-only") && attended();
         let init_base = had_first.then(|| server.base.clone());
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        if !is_settings && explicit_session.is_none() && doc.tabs.as_ref().is_some_and(Vec::is_empty) && doc.unread_tabs.is_empty() {
+            self.keep_restored_empty_home();
+        }
         if let Some(base) = init_base {
             let saved = tabs::load_projects_for_key(servers::runtime::active(self), &base);
             self.init_used_projects(projects::ProjectSeed::Live(saved));

@@ -70,7 +70,7 @@ fn queue_close(s: &mut App, uid: &str, archived_only: bool, tx: &mut Tx) {
             Some(next) => s.select_tab(&next, tx),
             None => {
                 s.close_picker(false);
-                s.go_home(tx);
+                s.open_home(tx);
                 tx.blur();
             }
         }
