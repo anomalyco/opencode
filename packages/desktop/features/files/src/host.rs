@@ -372,7 +372,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         Vec::new()
     }
     /// A file tab is about to open in `sid` from `origin`, before the Open file launcher (if
-    /// it shows) gives way to it.
+    /// it shows) gives way to it. Picking from the sidebar keeps its open tree shown; opening
+    /// elsewhere leaves the tree's current/default state alone.
     fn file_tab_opening(&mut self, sid: &str, origin: crate::ops::OpenOrigin) {
         let _ = (sid, origin);
     }
