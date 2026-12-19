@@ -3,7 +3,7 @@ import { spawn } from "node:child_process"
 import { mkdir, writeFile } from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
-import { Effect, Fiber } from "effect"
+import { Effect, Exit, Fiber, Tracer } from "effect"
 import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { frame, listen, pong, temporaryDirectory, terminal, writeRegistration } from "./fixture/persistent-pty-daemon"
 import { it } from "./lib/effect"
@@ -247,6 +247,25 @@ it.live("rejects incompatible daemons without replacing or killing them", () =>
   }),
 )
 
+it.live("treats a missing registration as no daemon without failing discovery", () =>
+  Effect.gen(function* () {
+    const { root } = yield* temporaryRuntime()
+    const spans: Tracer.NativeSpan[] = []
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options)
+        spans.push(span)
+        return span
+      },
+    })
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    expect(yield* daemon.requestIfRunning({ op: "list" }).pipe(Effect.withTracer(tracer))).toBeUndefined()
+    expect(spans.map((span) => span.name)).toContain("PersistentPty.daemon.discover")
+    expect(spans.filter((span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit))).toEqual([])
+  }),
+)
+
 it.live("starts fresh instead of failing when an inherited registration is gone or expired", () =>
   Effect.gen(function* () {
     const base = yield* temporaryDirectory()
@@ -333,5 +352,41 @@ if (process.platform !== "win32")
       expect(Date.now() - started).toBeLessThan(4_000)
       const count = yield* Effect.promise(() => Bun.file(spawns).text())
       expect(count.trim().split("\n")).toHaveLength(1)
+    }),
+  )
+
+if (process.platform !== "win32")
+  it.live("reports why opencode-pty exited before registering, and does not start it again while backing off", () =>
+    Effect.gen(function* () {
+      const root = yield* temporaryDirectory()
+      const spawns = path.join(root, "spawns")
+      const binary = path.join(root, "unrunnable-opencode-pty")
+      // Fails the way the dynamic loader does on a host whose glibc is too old.
+      yield* Effect.promise(() =>
+        writeFile(
+          binary,
+          [
+            "#!/bin/sh",
+            `echo spawn >> ${JSON.stringify(spawns)}`,
+            "echo \"opencode-pty: version 'GLIBC_2.28' not found\" >&2",
+            "exit 1",
+          ].join("\n"),
+          { mode: 0o755 },
+        ),
+      )
+      const daemon = yield* makeDaemonTransport(path.join(root, "runtime"), "daemon", () => Promise.resolve(binary))
+
+      const first = yield* daemon.request({ op: "list", mode: "pipe" }, true).pipe(Effect.flip)
+      expect(first).toMatchObject({
+        kind: "connect",
+        message: "opencode-pty exited with code 1 before it became ready: opencode-pty: version 'GLIBC_2.28' not found",
+      })
+      // The first start retries once in a fresh runtime directory.
+      expect((yield* Effect.promise(() => Bun.file(spawns).text())).trim().split("\n")).toHaveLength(2)
+
+      const second = yield* daemon.request({ op: "list", mode: "pipe" }, true).pipe(Effect.flip)
+      expect(second).toEqual(first)
+      expect(yield* daemon.requestIfRunning({ op: "list", mode: "pipe" })).toBeUndefined()
+      expect((yield* Effect.promise(() => Bun.file(spawns).text())).trim().split("\n")).toHaveLength(2)
     }),
   )
