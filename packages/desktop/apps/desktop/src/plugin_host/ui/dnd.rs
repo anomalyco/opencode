@@ -33,9 +33,11 @@ struct ZoneEntry {
     surface: String,
     group: String,
     disabled: bool,
-    rect: Option<[f32; 4]>,
-    /// Weak handle tied to the mounted `El`'s layout closure so unmounted surfaces/zones drop out
-    /// of hit-testing immediately without waiting for another render of that surface.
+    /// Drawn window-point rect populated via `El::drawn_rect_into` so `Feedback::Quiet` and
+    /// `live_width`/`live_height` panel slides never strand hit-testing on a stale `on_layout_tx`.
+    drawn: Live<[f32; 4]>,
+    /// Weak handle tied to the element's unmount closure so evicted surfaces/zones drop out of
+    /// hit-testing without waiting for another render of that surface.
     alive: Weak<()>,
     on_drag_over: Option<Press>,
     on_drop: Option<Press>,
@@ -112,7 +114,7 @@ impl DragRuntime {
             if entry.disabled || entry.alive.upgrade().is_none() || entry.plugin.as_ref() != plugin || entry.group != group {
                 continue;
             }
-            let Some(rect @ [rx, ry, rw, rh]) = entry.rect else { continue };
+            let rect @ [rx, ry, rw, rh] = entry.drawn.get();
             if rw <= 0.0 || rh <= 0.0 || px < rx || px > rx + rw || py < ry || py > ry + rh {
                 continue;
             }
@@ -274,27 +276,26 @@ pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
     });
 
     let live_token = Rc::new(());
-    cx::with_app(|app| {
+    let drawn = cx::with_app(|app| {
         let rt = app.kernel.slots.untracked(&DRAG);
         let mut zones = rt.zones.borrow_mut();
         zones.retain(|k, z| k == &full_key || z.alive.upgrade().is_some());
-        let prev_rect = zones.get(&full_key).and_then(|z| z.rect);
-        let (plugin, group, alive) = (plugin.clone(), group.clone(), Rc::downgrade(&live_token));
-        let entry = ZoneEntry { plugin, surface, group, disabled, rect: prev_rect, alive, on_drag_over, on_drop };
-        zones.insert(full_key.clone(), entry);
+        let prev_rect = zones.get(&full_key).map_or([0.0; 4], |z| z.drawn.get());
+        let drawn = Live::new(prev_rect);
+        let entry = ZoneEntry { plugin, surface, group, disabled, drawn: drawn.clone(), alive: Rc::downgrade(&live_token), on_drag_over, on_drop };
+        zones.insert(full_key, entry);
+        drawn
     });
 
-    let layout_key = full_key;
-    let out = col()
-        .key(user_key)
-        .children(std::mem::take(&mut a.children))
-        .on_layout_tx(move |app: &mut App, rect, tx: &mut Tx| {
+    let mut out = col().key(user_key).children(std::mem::take(&mut a.children));
+    if let Some(drawn) = drawn {
+        let unmount_drawn = drawn.clone();
+        out = out.drawn_rect_into(&drawn).on_unmount(move |_: &mut App, tx: &mut Tx| {
             let _alive = &live_token;
-            if let Some(entry) = app.kernel.slots.untracked(&DRAG).zones.borrow_mut().get_mut(&layout_key) {
-                entry.rect = Some(rect);
-            }
+            unmount_drawn.store_quiet([0.0; 4]);
             tx.live_only();
         });
+    }
     Ok(out)
 }
 
