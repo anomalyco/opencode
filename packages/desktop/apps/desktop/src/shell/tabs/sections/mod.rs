@@ -450,6 +450,16 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
     g
 }
 
+/// Group by Project's groups in `shown`'s order, in either sort: the groups not shown stay
+/// just above the shown group they were above in `group_order`. Saved.
+pub(crate) fn order_groups(s: &mut App, shown: &[String]) {
+    let order = model::merged_order(&state(s).group_order, shown);
+    if order != state(s).group_order {
+        state_mut(s).group_order = order;
+        save(s);
+    }
+}
+
 /// The tabs as listed, a folded section's hidden (⌘1–9 and ⇧-click run through these).
 pub fn visible_uids(s: &App) -> Option<Vec<String>> {
     if !on(s) {

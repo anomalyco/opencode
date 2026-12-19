@@ -617,3 +617,24 @@ pub fn lay(doc: &Doc, shown: &[(usize, String)]) -> Laid {
     }
     Laid { entries }
 }
+
+/// `shown`, each id of `saved` it lacks just above the shown id that came next in `saved`
+/// (last when none did).
+pub fn merged_order(saved: &[String], shown: &[String]) -> Vec<String> {
+    let mut above: rustc_hash::FxHashMap<&str, Vec<&String>> = rustc_hash::FxHashMap::default();
+    let mut pending = Vec::new();
+    for id in saved {
+        if shown.contains(id) {
+            above.insert(id, std::mem::take(&mut pending));
+        } else {
+            pending.push(id);
+        }
+    }
+    let mut out = Vec::with_capacity(saved.len() + shown.len());
+    for id in shown {
+        out.extend(above.remove(id.as_str()).into_iter().flatten().cloned());
+        out.push(id.clone());
+    }
+    out.extend(pending.into_iter().cloned());
+    out
+}

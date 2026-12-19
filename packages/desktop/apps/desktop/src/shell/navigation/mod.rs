@@ -439,6 +439,7 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
+        list::group_drag::register(builder);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
@@ -461,7 +462,7 @@ impl Feature<App> for NewNavigationFeature {
                     changed = true;
                 }
             }
-            changed |= pin_drag::poll(s);
+            changed |= pin_drag::poll(s) | list::group_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }

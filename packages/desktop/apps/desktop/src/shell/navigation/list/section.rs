@@ -183,10 +183,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         let hdr_end;
         if let SectionHeading::Project { shelf: Some(link), .. } = heading {
             let running = plural!("navigation.running", link.count);
+            let shelf_id = sec.id.clone();
             let target = format!("nav-row-{}", link.first_uid);
             hdr = hdr
                 .label(format!("{label}, {running}"))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if super::group_drag::take_press(s, &shelf_id) {
+                        return;
+                    }
                     tx.instant();
                     state_mut(s).collapsed.remove("working");
                     tx.scroll_into_view_in(super::SHELF_SCROLL_KEY, target.clone());
@@ -203,6 +207,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 // Folding rides the list's growth springs: the rows close or open as the
                 // sections below slide.
                 hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, _: &mut Tx| {
+                    if super::group_drag::take_press(s, &sec_id) {
+                        return;
+                    }
                     let c = &mut state_mut(s).collapsed;
                     if !c.remove(&sec_id) {
                         c.insert(sec_id.clone());
@@ -218,6 +225,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
             };
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
+        }
+        // A project's group moves by its header (`group_drag`).
+        if matches!(heading, SectionHeading::Project { .. }) {
+            let drag_id = sec.id.clone();
+            hdr = hdr.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::group_drag::on_drag(s, &drag_id, d, tx));
         }
         hdr = hdr.pr(hdr_end + if tray { crate::view::sidebar::INSET_END + crate::view::sidebar::GAP_ROOM } else { 0.0 });
         let project_id = match heading {

@@ -34,14 +34,17 @@ named_enum! {
 }
 
 impl GroupBy {
-    /// The Group by choices the sidebar offers: status, or no grouping.
+    /// The Group by choices the sidebar offers: status, project, or no grouping.
     pub fn for_servers(_servers: usize) -> Vec<Self> {
-        vec![Self::None, Self::Status]
+        vec![Self::None, Self::Status, Self::Project]
     }
 
-    /// Grouping the list uses: only Status groups; any other saved choice reads as None.
+    /// Grouping the list uses: Status and Project group; any other saved choice reads as None.
     pub fn effective(self, _servers: usize) -> Self {
-        if self == Self::Status { Self::Status } else { Self::None }
+        match self {
+            Self::Status | Self::Project => self,
+            Self::None | Self::Server | Self::Date => Self::None,
+        }
     }
 }
 

@@ -774,5 +774,6 @@ pub fn collect_input(s: &App) -> ViewInput {
             .iter()
             .map(|x| UserSection { id: x.id.clone(), name: x.name.clone(), members: x.members.clone() })
             .collect(),
+        group_order: crate::tabs::sections::state(s).group_order.iter().cloned().collect(),
     }
 }
