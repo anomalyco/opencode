@@ -63,7 +63,8 @@ pub(super) fn start(host: &mut dyn PluginLifecycleHost, i: usize) {
     }
 }
 
-/// Resumes native plugin startup once `stores::load` finishes delivering plugin `id`'s values.
+/// Resumes native plugin startup once `stores::load` (and any overlapped off-thread precompile or
+/// its bounded wait timeout) has settled for plugin `id`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
     let Some(i) = host.find_plugin_by(FindPlugin::Id(id)) else {
@@ -77,10 +78,12 @@ pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &st
     }
     if host.query(Q::IsDisabled(id)) || sync::has_pending_teardown(id) {
         host.run(A::SetLifeDisabled(i));
+        host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
         host.run(A::NotifyBrowserPluginChanged(id));
     } else if !summary.trust_allows {
         host.run(A::SetLifeAwaitingTrust(i));
+        host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
     } else {
         host.run(A::EnsureEngineAndStartLoaded { index: i, tx: Some(tx) });
