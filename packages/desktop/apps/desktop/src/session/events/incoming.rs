@@ -398,9 +398,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         .map_or_else(|| s.root_of(&info.id), |p| s.root_of(p))
                         .to_owned();
                     let tab_before = s.tab_status(&root);
-                    let rows = &mut *s.sessions;
-                    opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
-                    rows.push(info);
+                    s.push_session(info);
                     (true, false, Some((root, tab_before)))
                 }
             };
