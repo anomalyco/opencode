@@ -300,8 +300,7 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
             disarm_leader(s, tx);
             return TerminalKeyIntercept::Pass;
         };
-        let bare = ev.mods == Mods::default();
-        if matches!(ev.key, Key::Escape) && bare {
+        if super::keys::is_bare_escape(ev, tx) {
             disarm_leader(s, tx);
             return TerminalKeyIntercept::Consumed;
         }
@@ -340,6 +339,7 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
     // Case B: leader prefix is not armed.
     if let Some(leader) = leader_key
         && !tx.key_repeat()
+        && !super::keys::is_bare_escape(ev, tx)
         && leader.matches_tx(ev, tx)
     {
         let stroke = buffered(ev, tx, leader);
@@ -358,6 +358,18 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
         && terminal_chord_key(s, ev, tx)
     {
         return TerminalKeyIntercept::Consumed;
+    }
+
+    // Let bare Escape bubble up to `keys::on_key` when a permission prompt is visibly waiting
+    // (with no overlay, shortcut capture, armed leader, or pending chord ahead of it) so it
+    // dismisses the permission instead of forwarding `\x1b` to the PTY.
+    if super::keys::is_bare_escape(ev, tx)
+        && !is_pending(s)
+        && !s.settings_is_capturing()
+        && !super::keys::covers_input(s)
+        && crate::escape::permission_waiting(s)
+    {
+        return TerminalKeyIntercept::SkipTerminal;
     }
 
     TerminalKeyIntercept::Pass

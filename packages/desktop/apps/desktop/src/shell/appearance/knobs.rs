@@ -4,7 +4,7 @@
 use opencode_feature_settings::Settings;
 use opencode_feature_settings::pages::experimental;
 use opencode_feature_settings::preferences::{PreferenceControl, PreferenceRow, SwitchControl, SwitchWrite};
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use rune::{KeyEvent, Tx};
 use rune_knobs::{Group, Knob};
 
@@ -631,7 +631,7 @@ pub(super) fn key_host(host: &mut dyn AppearanceHost, ev: &KeyEvent, tx: &mut Tx
     if !cfg!(feature = "knobs") {
         return false;
     }
-    if !tx.key_modifier_state().alt_graph() && Bind::Knobs.matches_tx(ev, tx) {
+    if !is_bare_escape(ev, tx) && !tx.key_modifier_state().alt_graph() && Bind::Knobs.matches_tx(ev, tx) {
         return toggle_host(host, tx);
     }
     open_key_host(host, ev, tx)

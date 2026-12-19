@@ -29,8 +29,8 @@ use opencode_ui::palette::Pal;
 
 pub use host::{PanelChrome, PanelsHost};
 pub use keys::{
-    close_side_tab_from_key, closing_side_entry, panels_ime, panels_key, poll_panels, select_adjacent_side_tab,
-    try_close_side_tab,
+    close_side_tab_from_key, closing_side_entry, panels_escape_key, panels_ime, panels_key,
+    poll_panels, select_adjacent_side_tab, try_close_side_tab,
 };
 pub use menus::{
     LAUNCHER_POSE_SCROLL, PosePaneTarget, designated_pose_pane, launcher_pose_scroll, };
