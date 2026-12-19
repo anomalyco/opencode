@@ -40,9 +40,13 @@ impl State {
 
     /// Promotes cooled dirty work to `Pending` (timer fired or active search query arrived).
     pub(crate) fn promote(&mut self) {
-        if let Self::Ready(work @ Work::Cooling) = self {
+        if let Self::Ready(work @ Work::Cooling) | Self::NeedsTokenizer(work @ Work::Cooling, _) = self {
             *work = Work::Pending;
         }
+    }
+
+    pub(crate) fn is_cooling(&self) -> bool {
+        matches!(self, Self::Ready(Work::Cooling) | Self::NeedsTokenizer(Work::Cooling, _))
     }
 
     pub(crate) fn has_work(&self) -> bool {

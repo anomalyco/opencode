@@ -336,7 +336,11 @@ pub(in crate::native) fn reopen_existing(
         | OpenFlags::SQLITE_OPEN_EXRESCODE;
     let conn = Connection::open_with_flags(path, flags)?;
     sql::persist_wal(&conn);
-    configure(&conn, true)?;
+    // Match `Lock::Probe`: return `SQLITE_BUSY` immediately instead of blocking the writer thread
+    // for 5 s while an outside process holds the lock, then restore `busy_timeout` once the header
+    // read succeeds and re-acquires the exclusive lock.
+    conn.busy_timeout(std::time::Duration::ZERO)?;
+    configure(&conn, false)?;
     let version = schema::user_version(&conn)?;
     if expected_version >> FLAG_BITS < schema::BASE_SCHEMA || version != expected_version {
         return Err(rusqlite::Error::InvalidQuery);
@@ -344,6 +348,7 @@ pub(in crate::native) fn reopen_existing(
     if !dbfile::matches_path(path, expected_file) {
         return Err(replaced_file_error());
     }
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(conn)
 }
 

@@ -64,7 +64,6 @@ impl Writer {
         self.gc = gc;
         self.gc_effects(effects);
         let mut idle_heap = IdleHeap::Clean { last: None };
-        let mut search_backoff: Option<Instant> = None;
         loop {
             // Take what's queued, then say whether a buffer's timer will wake this thread: until
             // it does, coalesced writes are queued without a wake.
@@ -86,12 +85,12 @@ impl Writer {
                     };
                     if let Some(query) = query {
                         let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
-                        if matches!(self.search, search::State::Ready(search::Work::Cooling))
-                            && search_backoff.is_none_or(|until| Instant::now() >= until)
+                        if self.search.is_cooling()
+                            && self.search_backoff.is_none_or(|until| Instant::now() >= until)
                         {
                             self.search.promote();
                             self.timers.insert("search", None);
-                            search_backoff = None;
+                            self.search_backoff = None;
                         }
                         let needs_conn = !matches!(self.search, search::State::Unavailable(_));
                         if needs_conn && self.ensure_connected().is_err() {
@@ -103,7 +102,10 @@ impl Writer {
                             };
                             if let Some(work) = retry_tokenizer {
                                 self.search = match search::register_tokenizer(&self.conn) {
-                                    Ok(()) => search::State::Ready(work),
+                                    Ok(()) => {
+                                        self.search_backoff = None;
+                                        search::State::Ready(work)
+                                    }
                                     Err(e) => search::State::NeedsTokenizer(work, e.to_string()),
                                 };
                             } else if matches!(self.search, search::State::NeedsInit) {
@@ -159,7 +161,7 @@ impl Writer {
                                         let until = Instant::now() + super::reopen::COOLDOWN;
                                         self.search = search::State::Ready(search::Work::Cooling);
                                         self.timers.insert("search", Some((self.seq.next(), until)));
-                                        search_backoff = Some(until);
+                                        self.search_backoff = Some(until);
                                         // Keep waiting live queries queued until cooldown retries indexing.
                                         continue;
                                     }
@@ -271,7 +273,17 @@ impl Writer {
             "caches" => self.caches_event(WriteBehindEvent::TimerFired { attempt }),
             "gc" => self.step_gc(DraftGcEvent::TimerFired { attempt, at_ms: (self.clock)() }),
             "reserve" => self.reserve_step(),
-            "search" => self.search.promote(),
+            "search" => {
+                if let Some(until) = self.search_backoff
+                    && Instant::now() < until
+                    && self.search.is_cooling()
+                {
+                    self.timers.insert("search", Some((self.seq.next(), until)));
+                } else {
+                    self.search_backoff = None;
+                    self.search.promote();
+                }
+            }
             _ => self.wal_event(WalEvent::TimerFired { attempt }),
         }
     }
@@ -425,7 +437,10 @@ impl Writer {
         };
         if let Some(work) = pending {
             self.search = match search::register_tokenizer(&self.conn) {
-                Ok(()) => search::State::Ready(work),
+                Ok(()) => {
+                    self.search_backoff = None;
+                    search::State::Ready(work)
+                }
                 Err(e) => search::State::NeedsTokenizer(work, e.to_string()),
             };
         } else if matches!(self.search, search::State::NeedsInit) {
@@ -458,10 +473,12 @@ impl Writer {
         match initialized {
             Ok(true) => {
                 self.search = search::State::Ready(search::Work::Pending);
+                self.search_backoff = None;
                 false
             }
             Ok(false) => {
                 self.search = search::State::Unavailable("schema 2 is off for this profile (RUNE_STORAGE_V2)".into());
+                self.search_backoff = None;
                 false
             }
             Err(e) if super::reopen::is_recoverable_io(&e) && self.reopen.can_recover() => {
@@ -470,6 +487,7 @@ impl Writer {
             }
             Err(e) => {
                 self.search = search::State::Unavailable(e.to_string());
+                self.search_backoff = None;
                 false
             }
         }
