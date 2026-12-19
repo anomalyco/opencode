@@ -117,6 +117,9 @@ impl FallbackText {
 
     #[inline(never)]
     fn apply_inner(self, s: &mut dyn super::ops::ComposerOps, tx: &mut Tx) {
+        if s.composer_input_locked() {
+            return;
+        }
         let edit = s.composer_edit_mut();
         match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
             Some(html) if self.own_pills => {
@@ -246,6 +249,9 @@ fn try_attach_pasted_image_inner(
     ext: &str,
     bytes: std::sync::Arc<[u8]>,
 ) -> PasteOutcome {
+    if s.composer_input_locked() {
+        return PasteOutcome::Rejected;
+    }
     if s.composer_shell_mode() || bytes.is_empty() {
         return PasteOutcome::Unhandled;
     }
@@ -302,6 +308,9 @@ fn paste_immediate_outcome_inner(
     s: &mut dyn super::ops::ComposerOps,
     content: &ClipboardContent,
 ) -> PasteOutcome {
+    if s.composer_input_locked() {
+        return PasteOutcome::Rejected;
+    }
     if s.composer_shell_mode() {
         return PasteOutcome::Unhandled;
     }
@@ -328,6 +337,9 @@ fn paste_sync(
     content: &ClipboardContent,
     tx: &mut Tx,
 ) -> Option<bool> {
+    if s.composer_input_locked() {
+        return Some(true);
+    }
     // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
     // text field paste the text instead of attaching the rendered image (`opencode#68197`).
     // Shell mode (`!`) accepts only text, never binary or file attachments.

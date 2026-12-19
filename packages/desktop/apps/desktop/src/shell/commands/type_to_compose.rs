@@ -80,6 +80,9 @@ pub(crate) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.takes_stray_keys() {
         return false;
     }
+    if crate::session::composer::goal::rewriting(s) || crate::session::composer::goal::confirming(s) {
+        return true;
+    }
     if is_paste_key(ev, tx) {
         s.focus_for_stray_key(tx);
         request_paste(s, false, tx);
@@ -147,6 +150,8 @@ fn modal_or_narrow_blocks_composer(s: &App) -> bool {
         || s.plugins.overlay.is_open()
         || crate::plugin_host::services::ui::any_dialog_open(s)
         || crate::background_notice::is_open(s)
+        || crate::session::composer::goal::rewriting(s)
+        || crate::session::composer::goal::confirming(s)
         || (s.narrow()
             && (s.layout.narrow.tabs.is_open()
                 || s.layout.narrow.more.is_open()

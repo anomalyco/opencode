@@ -4,9 +4,9 @@ use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::{
-    COMPOSER_MAX_H, ComposerHost, RADIUS, SHELL_PROMPT, attachments, composer_fill, field_menu,
+    COMPOSER_MAX_H, ComposerHost, GoalPhase, RADIUS, SHELL_PROMPT, attachments, composer_fill, field_menu,
     ready, record_send_click, stop_from_click, stop_glyph_swap, stopping, submit_button,
-    submit_ink,
+    submit_ink, submit_surface,
 };
 use crate::palette::{Elevate as _, Pal};
 use crate::user_parts::composer_pill_style;
@@ -63,27 +63,55 @@ fn apply_card_surface_in(
 }
 
 #[inline(never)]
-fn submit_button_face(p: &Pal, stop: bool, shell: bool, live: bool) -> El {
+fn submit_button_face(p: &Pal, stop: bool, shell: bool, live: bool, goal: bool) -> El {
     let glyph = match (stop, shell) {
         (true, _) => icon(&ic::STOP, 16.0).key("stop-glyph"),
         (false, true) => icon(&ic::ARROW_UNDO_DOWN, 16.0).key("send-glyph"),
         (false, false) => icon(&ic::ARROW_UP, 16.0).key("send-glyph"),
     };
+    let send_without = goal && !stop;
     let label = if stop {
         opencode_i18n::t!("ui.promptInput.stop")
+    } else if send_without {
+        opencode_i18n::t!("rune.goal.sendWithout")
     } else {
         opencode_i18n::t!("ui.promptInput.send")
     };
-    let b = submit_button(p, live).label_static(label).child(
-        glyph
-            .color(submit_ink(p, composer_fill(p), live))
-            .transition(stop_glyph_swap()),
-    );
+    let ink = submit_ink(p, composer_fill(p), live);
+    let morph = |face: El| {
+        face.animate_layout()
+            .animated_changes()
+            .frame_motion(opencode_ui::roll::SLIDE)
+    };
+    let b = if send_without {
+        let face = row()
+            .key("submit")
+            .role("button")
+            .label_static(label)
+            .h(28.0)
+            .px(10.0)
+            .radius(6.0)
+            .center_y()
+            .gap(5.0);
+        submit_surface(morph(face), p, live)
+            .child(
+                rune::text(label)
+                    .key("send-label")
+                    .font(opencode_ui::style::UI.lh(20.0).features("\"tnum\""))
+                    .color(ink)
+                    .transition(opencode_ui::dialog::transition()),
+            )
+            .child(glyph.color(ink).transition(stop_glyph_swap()))
+    } else {
+        morph(submit_button(p, live))
+            .label_static(label)
+            .child(glyph.color(ink).transition(stop_glyph_swap()))
+    };
     // Official `<Tooltip placement="top" inactive={!stopping && disabled}>` and
     // `tabIndex={mode === "normal" ? undefined : -1}` (`editor.tsx:1546-1569`).
     if live {
         let mut b = if shell { b.tab_index(-1) } else { b }.help(label);
-        if !stop {
+        if !stop && !send_without {
             let keys = opencode_ui::keymap::Bind::Submit.keycaps();
             if !keys.is_empty() {
                 b = b.help_keys(keys);
@@ -276,6 +304,7 @@ fn editor_frame(
     flight_dest: bool,
     min_editor_h: f32,
     scrolled: El,
+    overlay: Option<El>,
 ) -> El {
     // Top-anchor `{f}/editor` at single-line `min_editor_h` inside `editor` on the draft
     // source so shrinking from tall multiline or attachment-bearing drafts starts from
@@ -296,7 +325,8 @@ fn editor_frame(
         .w_full()
         .shrink()
         .children(editor_anchor)
-        .child(scrolled);
+        .child(scrolled)
+        .children(overlay);
     // Only call `.grow(1.0)` while height is held (matching `prompt_viewport_face`): `El::grow(0.0)`
     // sets `flex-basis: 0`, collapsing the auto-height scroll wrapper to 0 pt once `MinContent`
     // stops propagating through `Overflow::Scroll`.
@@ -317,10 +347,19 @@ fn toolbar_frame(
     flight: Option<&str>,
     items: Vec<El>,
     trailing_items: Vec<El>,
+    goal_actions: Vec<El>,
     submit: Option<El>,
 ) -> El {
     let slot = submit.map(|b| {
-        let s = el().key("submit-slot").size(28.0, 28.0).child(b);
+        let s = row()
+            .key("submit-slot")
+            .h(28.0)
+            .center_y()
+            .shrink()
+            .animate_layout()
+            .animated_changes()
+            .motion(opencode_ui::roll::SLIDE)
+            .child(b);
         match flight {
             Some(f) => s
                 .matched(format!("{f}/submit"))
@@ -329,13 +368,17 @@ fn toolbar_frame(
             None => s,
         }
     });
-    let trailing = (!trailing_items.is_empty() || slot.is_some()).then(|| {
+    let trailing = (!trailing_items.is_empty() || !goal_actions.is_empty() || slot.is_some()).then(|| {
         let cluster = row()
             .key("toolbar-trailing")
             .h(28.0)
             .center_y()
             .shrink()
+            .animate_layout()
+            .animated_changes()
+            .motion(opencode_ui::roll::SLIDE)
             .children(trailing_items)
+            .children(goal_actions)
             .children(slot);
         match flight {
             Some(f) => cluster
@@ -375,6 +418,7 @@ fn finish_composer_box(
     secret: Option<El>,
     chips: Option<El>,
     preview: Option<El>,
+    notice: Option<El>,
     editor: El,
     toolbar: Option<El>,
 ) -> El {
@@ -393,6 +437,7 @@ fn finish_composer_box(
                 .children(chips)
                 .children(preview),
         )
+        .children(notice)
         .child(editor)
         .children(toolbar)
 }
@@ -649,20 +694,25 @@ fn composer_build<S: ComposerHost>(
     };
     let min_editor_h = editor_min_h(prompt_font);
 
+    let goal_phase = s.composer_goal_phase();
+    let goal = goal_phase.is_some();
+    let rewriting = goal_phase == Some(GoalPhase::Rewriting);
     let ready = ready(s);
     let busy = s.composer_busy();
     let stop = stopping(s);
     // Send finishes a dictation and sends its words, so it stays live while one runs.
     let submit = (!docked).then(|| {
-        let live = ready || stop || s.composer_dictating();
-        let b = submit_button_face(p, stop, shell, live);
+        let live = (ready || stop || s.composer_dictating()) && !rewriting;
+        let b = submit_button_face(p, stop, shell, live, goal);
         if live {
             let surface = super::submit_id(s, scope);
             b.on_press(move |s: &mut S, tx: &mut rune::Tx| {
                 if stop {
                     stop_from_click(s, surface, tx);
                 } else {
-                    if s.composer_shift_held() {
+                    if goal {
+                        s.composer_send_without_goal(tx);
+                    } else if s.composer_shift_held() {
                         s.composer_send_in_place(tx);
                     } else {
                         s.composer_send(tx);
@@ -706,6 +756,7 @@ fn composer_build<S: ComposerHost>(
                 .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
                 .build::<S>(p, prompt_viewport_face(fade, held.is_some()), pad);
             let face_tr = s.composer_face_transition();
+            let overlay = (goal_phase == Some(GoalPhase::Rewriting)).then(|| s.composer_goal_overlay(p)).flatten();
             let editor = editor_frame(
                 face_tr,
                 held.is_some(),
@@ -713,17 +764,20 @@ fn composer_build<S: ComposerHost>(
                 flight_dest,
                 min_editor_h,
                 scrolled,
+                overlay,
             );
             let toolbar = (!docked || !shell).then(|| {
                 // `trailing` hands its resolved model/agent meta to `items` through a one-shot
                 // thread-local, so it must run first within this build.
                 let trailing_items = s.composer_toolbar_trailing(p, scope);
                 let items = s.composer_toolbar_items(p, scope, busy && ready);
-                toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit)
+                let goal_actions = s.composer_goal_actions(p);
+                toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, goal_actions, submit)
             });
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
-            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar).on_press(
+            let notice = (!shell).then(|| s.composer_goal_notice(p)).flatten();
+            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), notice, editor, toolbar).on_press(
                 |s: &mut S, tx: &mut rune::Tx| {
                     if !s.composer_edit().focused {
                         let end = s.composer_edit().text.len();

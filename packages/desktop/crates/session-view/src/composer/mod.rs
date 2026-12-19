@@ -131,6 +131,7 @@ mod ops {
         fn composer_path_attachments(&self) -> &[PathAttachment];
         fn composer_has_extra_payload(&self) -> bool;
         fn composer_shell_mode(&self) -> bool;
+        fn composer_input_locked(&self) -> bool;
         fn composer_dictating(&self) -> bool;
         fn composer_on_change(&mut self, tx: &mut Tx);
         fn transcript_source_id(&self) -> u64;
@@ -177,6 +178,7 @@ mod ops {
             <S as ComposerHost>::composer_has_extra_payload(self)
         }
         fn composer_shell_mode(&self) -> bool { <S as ComposerHost>::composer_shell_mode(self) }
+        fn composer_input_locked(&self) -> bool { <S as ComposerHost>::composer_input_locked(self) }
         fn composer_dictating(&self) -> bool { <S as ComposerHost>::composer_dictating(self) }
         fn composer_on_change(&mut self, tx: &mut Tx) {
             <S as ComposerHost>::composer_on_change(self, tx);
@@ -414,6 +416,15 @@ pub fn attach_button<S: ComposerHost>(p: &Pal) -> El {
         .child(icon(&ic::PLUS, 16.0).color(p.icon_muted))
 }
 
+/// An over-limit `/goal` draft's phase, rendered by the shared composer while the host owns the
+/// guard, its warning copy and rewrite/send-without-goal actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalPhase {
+    Overflow,
+    Confirming,
+    Rewriting,
+}
+
 /// Per-window composer state (`ViewState::composer`) for hosts that manage multiple sessions by ID.
 #[derive(Clone, Debug, Default)]
 pub struct ComposerState {
@@ -470,6 +481,20 @@ pub trait ComposerHost: TimelineHost {
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.composer_send(tx);
     }
+    /// Sends the morphing "Send without /goal" button: the draft without its `/goal` command.
+    fn composer_send_without_goal(&mut self, tx: &mut Tx) {
+        self.composer_send(tx);
+    }
+    /// The active `/goal` overflow phase, when the composer should show the guard.
+    fn composer_goal_phase(&self) -> Option<GoalPhase> { None }
+    /// The guard's warning strip, above the editor inside the composer card.
+    fn composer_goal_notice(&self, _p: &Pal) -> Option<El> { None }
+    /// Extra trailing toolbar controls before submit (the separate Rewrite action).
+    fn composer_goal_actions(&self, _p: &Pal) -> Vec<El> { Vec::new() }
+    /// The rewrite animation covering the whole editor while the host blocks input.
+    fn composer_goal_overlay(&self, _p: &Pal) -> Option<El> { None }
+    /// Whether edits and pastes are ignored while a rewrite runs.
+    fn composer_input_locked(&self) -> bool { false }
     fn composer_shift_held(&self) -> bool { false }
     /// Whether bare Alt/Option is currently held (for `Alt+Click` to `@`-mention an attachment,
     /// `editor.tsx:990-1018`, `opencode#68157`).

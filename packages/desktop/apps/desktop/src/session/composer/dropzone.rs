@@ -39,6 +39,8 @@ pub(crate) fn accepts_attachments(s: &App) -> bool {
         && !crate::location_missing::replaces_composer(s)
         && !crate::plugin_host::services::ui::any_dialog_open(s)
         && !s.composer_shell_mode()
+        && !crate::session::composer::goal::rewriting(s)
+        && !crate::session::composer::goal::confirming(s)
 }
 
 /// Rune checks this on hover and again at release. Keyboard focus may belong to a

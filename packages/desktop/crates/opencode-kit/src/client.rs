@@ -22,6 +22,7 @@ mod downloads;
 #[cfg(not(target_arch = "wasm32"))]
 mod etag_cache;
 mod flight;
+mod goal;
 pub(crate) mod http;
 mod hub;
 mod ids;

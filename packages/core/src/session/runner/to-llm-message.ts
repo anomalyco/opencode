@@ -371,6 +371,8 @@ function toLLMMessage(
         }),
       ]
     case "user":
+      // A failed slash command is kept visible in the transcript but is not model-visible context.
+      if (message.metadata?.source === "command" && message.metadata?.state === "error") return []
       const content = userContent(message, paths)
       if (content.length === 0) return []
       return [

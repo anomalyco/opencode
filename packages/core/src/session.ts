@@ -298,6 +298,7 @@ const layer = Layer.effect(
     const execution = yield* SessionExecution.Service
     const llm = yield* AI.Service
     const transport = yield* SessionModelTransport.Service
+    const admission = yield* SessionInbox.Service
     const store = yield* SessionStore.Service
     const instances = yield* Instance.Service
     const moves = yield* SessionMove.Service
@@ -318,6 +319,42 @@ const layer = Layer.effect(
       }).pipe(Effect.orElseSucceed(() => false))
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
+
+    // A failed slash command left no trace of what the person typed. Record it as a visible user
+    // message without waking the Session; model requests skip it (`toLLMMessage`), so it stays
+    // inspectable and copyable without becoming context for later work.
+    const recordFailedCommand = Effect.fn("Session.recordFailedCommand")(function* (
+      input: Parameters<Interface["command"]>[0] & { readonly session: SessionSchema.Info },
+      error: unknown,
+    ) {
+      const text = input.text.trim() ? `/${input.command} ${input.text}` : `/${input.command}`
+      const reason = error instanceof Error ? error.message : typeof error === "string" ? error : undefined
+      const id = SessionMessage.ID.create()
+      yield* admission.serialized(
+        input.session.id,
+        Effect.gen(function* () {
+          yield* admission.admit({
+            id,
+            sessionID: input.session.id,
+            item: {
+              type: "user",
+              delivery: "steer",
+              payload: {
+                text,
+                metadata: {
+                  source: "command",
+                  command: input.command,
+                  state: "error",
+                  ...(reason ? { error: reason } : {}),
+                },
+              },
+            },
+            wake: undefined,
+          })
+          yield* bus.publish(SessionEvent.InboxDelivered, { sessionID: input.session.id, inboxID: id })
+        }),
+      )
+    })
 
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
@@ -546,6 +583,17 @@ const layer = Layer.effect(
         const session = yield* result.get(input.sessionID)
         return yield* SessionCommand.execute({ ...input, session }).pipe(
           Effect.provideService(Instance.Service, instances),
+          Effect.tapError((error) =>
+            recordFailedCommand({ ...input, session }, error).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to record a failed command prompt", {
+                  sessionID: input.sessionID,
+                  command: input.command,
+                  cause,
+                }),
+              ),
+            ),
+          ),
         )
       }),
       shell: (input) => sessions.operations.shell(input.sessionID, input),
