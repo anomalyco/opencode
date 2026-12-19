@@ -308,6 +308,9 @@ pub struct Restore {
     pub(crate) copies: copies::Copies,
     /// Which blob holds each draft file's bytes (`draft_doc`).
     pub(crate) blobs: draft_doc::Blobs,
+    /// Bounded FIFO redirect map `(server, draft_from, session_to)` so late uploads and async
+    /// inline file reads started on a promoted draft land on its session instead of being dropped.
+    pub(crate) promoted_drafts: Vec<(ServerKey, String, String)>,
     /// Each draft's own editor while another shows: its undo history comes back with it.
     pub(crate) edits: HashMap<String, rune::TextEdit>,
     /// What each draft's stored undo history was last written as (`undo`).
@@ -399,10 +402,28 @@ impl Restore {
         self.edits.remove(key);
         self.draft_owners.remove(key);
         self.blobs.clear_draft(key);
+        self.promoted_drafts.retain(|(_, from, to)| from != key && to != key);
         if self.shown_unhydrated.as_deref() == Some(key) {
             self.shown_unhydrated = None;
         }
         self.note_parked_drafts_changed();
+    }
+
+    /// Records `from -> to` on `server` (collapsing chains, capped at 32) for late attachment routing.
+    pub(crate) fn record_promoted_draft(&mut self, server: &ServerKey, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        for (srv, _, dst) in &mut self.promoted_drafts {
+            if srv == server && dst == from {
+                to.clone_into(dst);
+            }
+        }
+        self.promoted_drafts.retain(|(srv, src, _)| !(srv == server && (src == from || src == to)));
+        while self.promoted_drafts.len() >= 32 {
+            self.promoted_drafts.remove(0);
+        }
+        self.promoted_drafts.push((server.clone(), from.to_owned(), to.to_owned()));
     }
 
     #[inline]

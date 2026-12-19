@@ -111,6 +111,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     crate::panels::width::forget_session_compact(s, del);
                 }
                 s.forget_session_queues(&ids);
+                crate::restore::prune_promoted_sessions(s, &server, &ids);
                 let open_here = match &*s.route {
                     Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
                     _ => None,
@@ -507,6 +508,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 return false;
             }
             let here = crate::servers::runtime::active(s).clone();
+            crate::restore::prune_promoted_sessions(s, &here, std::slice::from_ref(&id));
             let owns_tab = has_session_tab(s, &here, &id);
             let is_routed = s.route == Route::here(id.clone());
             let has_parent = is_routed && !owns_tab && surviving_parent_for(s, &id, std::slice::from_ref(&id), None, Some(&id)).is_some();
@@ -611,7 +613,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 if Tracked::untracked(&s.queue.starts).has_rollback(&session) && s.unsent.state(&id) == Some(crate::send_failed::State::Failed) {
                     s.start_failed(&session, &id, &error, tx);
                 }
-            } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed(&id, &error) {
+            } else if !s.start_failed(&session, &id, &error, tx) && !s.send_failed_in(&session, &id, &error) {
                 status_toast::from_wire(s, error);
             }
         }
@@ -720,20 +722,18 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::surfaces::browser::rpc::hold_start_gate(s, &session, &directory, release);
             return false;
         }
-        Incoming::Created(mut info) => {
+        Incoming::Created(mut info, req_id) => {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();
-            // A command sent from a draft started it: the draft's tab becomes its tab.
-            if let Some(draft) = s.promote_draft(&id, &info.directory, tx) {
-                s.composer_ext.pickers.promote_draft(&draft, &id);
-                crate::pickers::saved::save(s, &draft);
-                crate::pickers::saved::save(s, &id);
-            }
+            // A command sent from a draft started it: promote its originating draft by `req_id`.
+            let open_now = s.promote_created(req_id.as_deref(), &id, &info.directory, tx);
             if s.session(&id).is_none() {
                 s.sessions.insert(0, info);
             }
             *s.diag.status = s.live_status();
-            s.open(&id, tx);
+            if open_now {
+                s.open(&id, tx);
+            }
         }
     }
     true

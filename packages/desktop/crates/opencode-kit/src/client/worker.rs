@@ -560,7 +560,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Create { directory, text } => match server.create_session(&directory).await {
             Ok(info) => {
                 wait_after_create(&inbox_tx, &wake, &info);
-                server.send_prompt(&info.id, &text).await.map(|()| { inbox_tx.send(Incoming::Created(info)).ok(); })
+                server.send_prompt(&info.id, &text).await.map(|()| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
             }
             Err(e) => Err(e),
         },
@@ -592,7 +592,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
                 if let Some(agent) = &prompt.agent { info.agent = crate::model::intern_agent_opt(agent); }
                 if let Some(m) = &prompt.model { info.model = crate::model::intern_model_opt(m.clone()); }
                 prompt_id = prompt.id.clone().map(|id| (info.id.to_string(), id));
-                inbox_tx.send(Incoming::Created(info.clone())).ok();
+                inbox_tx.send(Incoming::Created(info.clone(), prompt.id.clone())).ok();
                 wake();
                 if prompt.command.is_some() && ticket.is_none() {
                     let request = server.prepare(&info.id, &prompt).await;
@@ -614,12 +614,12 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::StartAs { session, directory, prompt } => server
             .start_as(&session, &directory, &prompt, |info| wait_after_create(&inbox_tx, &wake, info))
             .await
-            .map(|info| { inbox_tx.send(Incoming::Created(info)).ok(); }),
+            .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); }),
         Write::StartInNewWorktree { session, project, from, branch, prompt } => {
             let made = || { inbox_tx.send(Incoming::WorktreeCreated { project: project.clone() }).ok(); };
             server.start_in_new_worktree(&session, &project, &from, branch.as_deref(), &prompt, made, |info| wait_after_create(&inbox_tx, &wake, info))
                 .await
-                .map(|info| { inbox_tx.send(Incoming::Created(info)).ok(); })
+                .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
         }
         Write::Cancel { session, item } => server.cancel_inbox(&session, &item).await,
         Write::Deliver { session, item, delivery } => server.set_delivery(&session, &item, delivery).await,
