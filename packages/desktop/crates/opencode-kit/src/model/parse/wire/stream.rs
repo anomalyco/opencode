@@ -168,7 +168,7 @@ fn read_session_messages<R: BufRead>(
                     || batch_buf.len() >= PARALLEL_BATCH_BYTES
                     || ranges.len() >= PARALLEL_BATCH_ITEMS
                 {
-                    flush_pending_messages(pool, batch_buf, ranges, &mut items)?;
+                    submit_pending_messages(pool, batch_buf, ranges, &mut items)?;
                 }
             }
             None => {
@@ -179,7 +179,18 @@ fn read_session_messages<R: BufRead>(
     }
 }
 
-fn flush_pending_messages(
+fn push_decoded(
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+    env: Option<super::envelope::ParsedEnvelope>,
+) {
+    if let Some(env) = env
+        && let Some(m) = env.message
+    {
+        items.push((env.sort_created, env.sort_id, m));
+    }
+}
+
+fn submit_pending_messages(
     pool: &mut BatchPool,
     batch_buf: &mut Vec<u8>,
     ranges: &mut Vec<(usize, usize)>,
@@ -188,13 +199,16 @@ fn flush_pending_messages(
     if ranges.is_empty() {
         return Ok(());
     }
-    pool.decode_batch(batch_buf, ranges, |env| {
-        if let Some(env) = env
-            && let Some(m) = env.message
-        {
-            items.push((env.sort_created, env.sort_id, m));
-        }
-    })
+    pool.submit_batch(batch_buf, ranges, |env| push_decoded(items, env))
+}
+
+fn flush_pending_messages(
+    pool: &mut BatchPool,
+    batch_buf: &mut Vec<u8>,
+    ranges: &mut Vec<(usize, usize)>,
+    items: &mut Vec<(i64, Option<SharedStr>, Message)>,
+) -> Result<(), serde_json::Error> {
+    pool.flush_batch(batch_buf, ranges, |env| push_decoded(items, env))
 }
 
 fn append_raw_value<R: BufRead>(
