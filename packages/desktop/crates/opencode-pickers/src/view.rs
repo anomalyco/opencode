@@ -481,20 +481,23 @@ fn open_gesture(kind: Kind, tx: &Tx) -> super::menu::Gesture {
 }
 
 #[inline(never)]
-fn finish_open(pk: &Pickers, knobs: &rune_knobs::Knobs, tx: &mut Tx) {
+fn finish_open(pk: &Pickers, tx: &mut Tx) -> bool {
     match pk.open() {
         // Desktop's dialog is whole in the frame it opens (`context/dialog.tsx`).
         Some(Kind::Model) => tx.instant(),
-        Some(_) => pop::motion::opening(knobs, tx),
+        Some(_) => return true,
         None => {}
     }
+    false
 }
 
 #[inline]
 fn open<S: PickerHost>(s: &mut S, kind: Kind, tx: &mut Tx) {
     let gesture = open_gesture(kind, tx);
     s.open_picker_with(kind, gesture, tx);
-    finish_open(s.pickers(), s.knobs(), tx);
+    if finish_open(s.pickers(), tx) {
+        pop::motion::opening(s.knobs(), tx);
+    }
 }
 
 /// The agent, model and effort triggers for a toolbar with room for all of them: the

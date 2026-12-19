@@ -4,6 +4,7 @@
 //! to JSON text and reuse `decode_str` so visitors monomorphize once over `StrRead` instead of a
 //! second time over `&Value`.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -104,15 +105,15 @@ map_fields!('de, WireProvider, |map, out| {
 struct ProvidersVisitor;
 impl<'de> Visitor<'de> for ProvidersVisitor {
     lenient_arms!(
-        (FxHashMap<String, String>, Box<[String]>, FxHashMap<String, String>),
-        (FxHashMap::default(), Box::new([]), FxHashMap::default())
+        (HashMap<String, String>, Box<[String]>, HashMap<String, String>),
+        (HashMap::new(), Box::new([]), HashMap::new())
     );
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         strict_drain_map(map)?;
-        Ok((FxHashMap::default(), Box::new([]), FxHashMap::default()))
+        Ok((HashMap::new(), Box::new([]), HashMap::new()))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let (mut names, mut integrations) = (FxHashMap::default(), FxHashMap::default());
+        let (mut names, mut integrations) = (HashMap::new(), HashMap::new());
         let mut order = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(p) = seq.next_element::<WireProvider>()? {
             let Some(id) = p.id else { continue };
@@ -126,15 +127,15 @@ impl<'de> Visitor<'de> for ProvidersVisitor {
     }
 }
 
-pub(super) fn parse_providers_str(raw: &str) -> (FxHashMap<String, String>, Box<[String]>, FxHashMap<String, String>) {
-    decode_str(raw, ProvidersVisitor, || (FxHashMap::default(), Box::new([]), FxHashMap::default()))
+pub(super) fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+    decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
 }
 
 pub(super) fn parse_providers_value(
     providers: &Value,
-) -> (FxHashMap<String, String>, Box<[String]>, FxHashMap<String, String>) {
+) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
     let Ok(raw) = serde_json::to_string(providers) else {
-        return (FxHashMap::default(), Box::new([]), FxHashMap::default());
+        return (HashMap::new(), Box::new([]), HashMap::new());
     };
     parse_providers_str(&raw)
 }
@@ -162,14 +163,14 @@ enum AgentParseMode { Live, Fixture }
 
 struct AgentsVisitor(AgentParseMode);
 impl<'de> Visitor<'de> for AgentsVisitor {
-    lenient_arms!((Box<[String]>, FxHashMap<String, ModelRef>), (Box::new([]), FxHashMap::default()));
+    lenient_arms!((Box<[String]>, HashMap<String, ModelRef>), (Box::new([]), HashMap::new()));
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         strict_drain_map(map)?;
-        Ok((Box::new([]), FxHashMap::default()))
+        Ok((Box::new([]), HashMap::new()))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut list = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        let mut agent_models = FxHashMap::default();
+        let mut agent_models = HashMap::new();
         match self.0 {
             AgentParseMode::Live => {
                 while let Some(a) = seq.next_element::<WireAgent>()? {
@@ -189,22 +190,22 @@ impl<'de> Visitor<'de> for AgentsVisitor {
     }
 }
 
-pub(super) fn parse_agents_str(raw: &str) -> (Box<[String]>, FxHashMap<String, ModelRef>) {
-    decode_str(raw, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), FxHashMap::default()))
+pub(super) fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
+    decode_str(raw, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
 }
 
-pub(super) fn parse_agents_value(agents: &Value) -> (Box<[String]>, FxHashMap<String, ModelRef>) {
+pub(super) fn parse_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
     let Ok(raw) = serde_json::to_string(agents) else {
-        return (Box::new([]), FxHashMap::default());
+        return (Box::new([]), HashMap::new());
     };
     parse_agents_str(&raw)
 }
 
-pub(super) fn parse_fixture_agents_value(agents: &Value) -> (Box<[String]>, FxHashMap<String, ModelRef>) {
+pub(super) fn parse_fixture_agents_value(agents: &Value) -> (Box<[String]>, HashMap<String, ModelRef>) {
     let Ok(raw) = serde_json::to_string(agents) else {
-        return (Box::new([]), FxHashMap::default());
+        return (Box::new([]), HashMap::new());
     };
-    decode_str(&raw, AgentsVisitor(AgentParseMode::Fixture), || (Box::new([]), FxHashMap::default()))
+    decode_str(&raw, AgentsVisitor(AgentParseMode::Fixture), || (Box::new([]), HashMap::new()))
 }
 
 // ── `/api/config` ────────────────────────────────────────────────────────────────────────────────
@@ -584,7 +585,7 @@ fn compute_hidden(models: &[Model], aux: &[ListedAux], now_ms: i64) -> Vec<bool>
 }
 
 enum ModelParseMode<'a> {
-    Live { names: &'a FxHashMap<String, String>, now: i64 },
+    Live { names: &'a HashMap<String, String>, now: i64 },
     Fixture,
 }
 
@@ -705,7 +706,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
 
 pub(super) fn parse_models_stream(
     raw: &str,
-    names: &FxHashMap<String, String>,
+    names: &HashMap<String, String>,
     now: i64,
     providers_cid: u64,
 ) -> ParsedModels {
@@ -715,7 +716,7 @@ pub(super) fn parse_models_stream(
 
 pub(super) fn parse_models_value(
     models: &Value,
-    names: &FxHashMap<String, String>,
+    names: &HashMap<String, String>,
     now: i64,
     providers_cid: u64,
 ) -> ParsedModels {

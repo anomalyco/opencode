@@ -390,9 +390,9 @@ impl Pickers {
 
     pub(crate) fn install_uncached_providers(
         &mut self,
-        names: FxHashMap<String, String>,
+        names: HashMap<String, String>,
         order: Box<[String]>,
-        integrations: FxHashMap<String, String>,
+        integrations: HashMap<String, String>,
     ) {
         let empty = names.is_empty();
         let cat = &mut *self.catalog;
@@ -736,7 +736,7 @@ pub(crate) fn intern_group<S: BuildHasher>(
     shared
 }
 
-fn intern_model_groups(models: &mut [Model], names: &FxHashMap<String, String>) {
+fn intern_model_groups(models: &mut [Model], names: &HashMap<String, String>) {
     let mut cache: FxHashMap<String, opencode_kit::model::ModelGroupName> =
         FxHashMap::with_capacity_and_hasher(names.len().max(8), Default::default());
     for m in models {
