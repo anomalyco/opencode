@@ -493,7 +493,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // `RestEffect::TrimUnused`.
             .trim_c_heap_at_rest(true)
             .prewarm_effects(appearance::launch_prewarm_effects())
-            .titlebar(rune::Titlebar::new(view::TITLEBAR_H))
+            .titlebar(view::launch_titlebar())
             .chrome(rune::Chrome {
                 full_size_content: true,
                 traffic_lights: Some((20.0, 25.0)),
