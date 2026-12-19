@@ -31,8 +31,9 @@ opencode-ui = { path = "../../crates/opencode-ui" }
 # fallback, `Intl.Collator`, and `Intl.Segmenter`, anomalyco/rune#7227); `rune-text-raster`'s
 # `web-color-icons` keeps synchronous Canvas 2D color SVG icons (for colored file/provider badges)
 # after anomalyco/rune#9879 decoupled `rune-svg/svg` from `web-browser`; `web-video` enables
-# browser `<video>`/`<audio>` playback (`Player`) for video previews.
-rune = { workspace = true, features = ["web-browser", "web-video"] }
+# browser `<video>`/`<audio>` playback (`Player`) for video previews; `woff2` keeps WOFF2 font
+# decoding (`rune-brotli`) enabled for fetched web fonts ahead of anomalyco/rune#10027.
+rune = { workspace = true, features = ["web-browser", "web-video", "woff2"] }
 rune-kit = { workspace = true, features = ["mermaid"] }
 rune-text-raster = { workspace = true, features = ["web-color-icons"] }
 rune-theme-opencode = { workspace = true, features = ["slim-web-icons"] }
