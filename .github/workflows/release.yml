@@ -113,6 +113,27 @@ jobs:
     with:
       release_gate: true
 
+  # Fails stable releases immediately when packages/desktop/Cargo.lock references a git revision missing from
+  # nix/hashes.json (before tag enters the release environment). Runs read-only with no secrets.
+  verify-nix-hashes:
+    needs: plan
+    if: needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out Nix hash inputs
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            /.github/nix-hashes/check-cargogit.sh
+            /nix/hashes.json
+            /packages/desktop/Cargo.lock
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verify desktop cargoGit hashes
+        run: bash .github/nix-hashes/check-cargogit.sh
+
   # Plans sidecar engines on dev and latest releases (all-or-nothing with the rest of the release).
   plan-engines:
     needs: [plan]
@@ -149,8 +170,8 @@ jobs:
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
   # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
   tag:
-    needs: [plan, verify, plan-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.plan-engines.result == 'success' }}
+    needs: [plan, verify, verify-nix-hashes, plan-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.verify-nix-hashes.result == 'success' && needs.plan-engines.result == 'success' }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
