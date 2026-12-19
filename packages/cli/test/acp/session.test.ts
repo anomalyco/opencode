@@ -193,6 +193,21 @@ describe("acp session lifecycle over the wire", () => {
       config: { type: "remote", url: "https://example.com/mcp", headers: { Authorization: "Bearer x" }, oauth: false },
     })
   })
+
+  test("removes a closed session's MCP servers unless another session in the directory registers them", async () => {
+    const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
+    const docs: McpServer = { name: "docs", command: "bun", args: ["docs.ts"], env: [] }
+    await using acp = await startWire()
+    await acp.initialize()
+
+    const first = await acp.newSession("/workspace", [tools, docs])
+    await acp.newSession("/workspace", [tools])
+    await acp.newSession("/elsewhere", [docs])
+
+    expect(await acp.request("session/close", { sessionId: first.sessionId })).toEqual({})
+    expect(acp.server.mcpRemoved).toEqual([{ name: "docs", directory: "/workspace" }])
+  })
+
   test("rejects relative cwds, MCP-over-ACP, and SSE servers before creating or loading a session", async () => {
     await using acp = await startWire()
     acp.server.sessions.set("ses_saved", makeSession("ses_saved"))
