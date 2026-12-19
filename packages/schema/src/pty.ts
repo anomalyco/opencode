@@ -30,13 +30,13 @@ export const Info = Schema.Struct({
   cwd: Schema.String,
   status: Schema.Literals(["running", "exited"]),
   pid: NonNegativeInt,
-  exitCode: optional(NonNegativeInt),
+  exitCode: optional(Schema.Int),
 }).annotate({ identifier: "Pty" })
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 
 const Created = ephemeral({ type: "pty.created", schema: { info: Info } })
 const Updated = ephemeral({ type: "pty.updated", schema: { info: Info } })
-const Exited = ephemeral({ type: "pty.exited", schema: { id: ID, exitCode: NonNegativeInt } })
+const Exited = ephemeral({ type: "pty.exited", schema: { id: ID, exitCode: Schema.Int } })
 const Deleted = ephemeral({ type: "pty.deleted", schema: { id: ID } })
 export const Event = { Created, Updated, Exited, Deleted, Definitions: inventory(Created, Updated, Exited, Deleted) }
 
