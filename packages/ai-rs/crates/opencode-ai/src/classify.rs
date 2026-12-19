@@ -130,6 +130,11 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = Lazy
             r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
             MediaFollowExclusion::None,
         ),
+        // NVIDIA's gateway rejects a request over its per-model image cap (history included) with this 422 wording.
+        (
+            r"(?i)\binput rejected by content safety screening\b",
+            MediaFollowExclusion::None,
+        ),
     ];
     specs
         .iter()
@@ -867,7 +872,7 @@ mod tests {
         assert!(OVERFLOW_NO_BODY.is_some());
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
-        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 10);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
@@ -909,6 +914,17 @@ mod tests {
             size_err.reason(),
             AiErrorReason::InvalidRequest { .. }
         ));
+    }
+
+    #[test]
+    fn classifies_nvidia_image_cap_screening_message_as_media_limit() {
+        // NVIDIA's gateway answers a per-model image-count cap (history included) with this 422 wording.
+        let err = classify(
+            Some(422),
+            r#"{"error":{"message":"input rejected by content safety screening"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(err.reason(), AiErrorReason::MediaLimit));
     }
 
     #[test]
