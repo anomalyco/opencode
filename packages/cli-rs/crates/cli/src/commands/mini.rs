@@ -54,7 +54,7 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
     let server = runtime.block_on(connect_following(context))?;
     let input = Input {
         client: server.client.clone(),
-        theme_directories: opencode_ui::theme::config_directories(&paths.config, std::path::Path::new(&directory)),
+        theme_directories: opencode_tui_ui::theme::config_directories(&paths.config, std::path::Path::new(&directory)),
         home: paths.home.clone(),
         trace: Trace::from_env(&paths.log, &directory, &context.args),
         target: TargetInput {
@@ -86,6 +86,6 @@ pub fn run(context: &Context, args: &MiniArgs) -> error::Result<()> {
 
 /// `fail`: the error in TS's colors on stderr, then exit 1.
 fn fail(message: &str) -> error::Result<()> {
-    eprintln!("\x1b[91m\x1b[1mError: \x1b[0m{}", opencode_ui::terminal_text(message));
+    eprintln!("\x1b[91m\x1b[1mError: \x1b[0m{}", opencode_tui_ui::terminal_text(message));
     Err(Exit(1).into())
 }

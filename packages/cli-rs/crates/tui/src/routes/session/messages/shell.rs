@@ -6,7 +6,7 @@ use opencode_api::generated::{
     ShellOutputInput,
 };
 use opencode_store::Data;
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::motion::Spinner;
 use opencode_util::text_boundary;
 use opentui::input::strip_ansi_sequences;
 use unicode_width::UnicodeWidthChar;
@@ -205,7 +205,7 @@ impl Shell {
             this: this.clone(),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
-            inner.root.mouse_pointer(opencode_ui::click_pointer(inner.expandable.get()));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(inner.expandable.get()));
             inner.hover.set(hovered);
             inner.paint_background();
         }));

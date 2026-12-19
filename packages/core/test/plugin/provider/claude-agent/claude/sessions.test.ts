@@ -31,6 +31,7 @@ describe("Claude sessions", () => {
       expect(TestSessions.text(two)).toBe("COPPER-OTTER")
       const finish = two.find((part) => part.type === "finish")!
       const usage = Recorder.result("text", 1).usage
+      expect(finish.usage.raw?.cache_creation).toEqual({ ...usage.cache_creation })
       expect(finish.usage.inputTokens).toEqual({
         total: usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
         noCache: usage.input_tokens,
@@ -376,6 +377,7 @@ describe("Claude sessions", () => {
       expect(claude.runs).toHaveLength(3)
       const id = claude.runs[0]!.args.find((arg) => arg.startsWith("--session-id="))!.split("=")[1]
       const requests = claude.runs[0]!.received.map((message) => message.request)
+      expect(requests.filter((request) => request?.subtype === "get_context_usage")).toHaveLength(2)
       expect(requests).toContainEqual({ subtype: "set_model", model: "sonnet" })
       expect(requests).toContainEqual({ subtype: "apply_flag_settings", settings: { effortLevel: "high" } })
       expect(requests).toContainEqual({ subtype: "apply_flag_settings", settings: { effortLevel: null } })

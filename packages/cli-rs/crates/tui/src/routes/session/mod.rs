@@ -264,7 +264,7 @@ fn composer_slot(tui: &Tui, parent: &View, id: &SessionID) -> opencode_plugin::S
 fn load(tui: &Tui, task: Task<()>) {
     tui.app.spawn(
         task,
-        opencode_ui::bind!(tui, |tui, _, result| {
+        opencode_tui_ui::bind!(tui, |tui, _, result| {
             if let Err(error) = result {
                 tui.toasts.error(error.tui_message());
             }
@@ -287,9 +287,9 @@ fn prewarm(tui: &Tui, id: &SessionID) {
             SessionMessageAssistantContentItem::Reasoning(reasoning) => Some(reasoning.text.as_str()),
             _ => None,
         })
-        .flat_map(opencode_ui::grammars::fence_languages)
+        .flat_map(opencode_tui_ui::grammars::fence_languages)
         .collect();
-    opencode_ui::grammars::prewarm(languages);
+    opencode_tui_ui::grammars::prewarm(languages);
 }
 
 /// Load the session. A missing session closes its tab, or returns home when tabs are off.
@@ -297,7 +297,7 @@ fn missing(tui: &Tui, id: &SessionID, task: Task<()>) {
     let id = id.clone();
     tui.app.spawn(
         task,
-        opencode_ui::bind!(tui, |tui, _, result| {
+        opencode_tui_ui::bind!(tui, |tui, _, result| {
             let message = match result {
                 Err(error) => {
                     tui.toasts.error(error.tui_message());

@@ -6,6 +6,7 @@ use opencode_api::generated::{ModelInfo, SessionMessageCompaction, SessionMessag
 use opencode_plugin::abi::v2::{Node, Place, Surface};
 use opencode_plugin::abi::{self, Changed, Placement, Span};
 use opencode_plugin::slot;
+use opencode_tui_ui::locale::{cache_hit_percent, format_percent};
 
 use super::{hidden, kept, recent};
 
@@ -37,21 +38,34 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     Ok(())
 }
 
-pub type Model = Option<(Option<Usage>, f64)>;
+/// The context and spend snapshot shared by the sidebar section and the prompt footer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snapshot {
+    pub usage: Option<Usage>,
+    pub cost: f64,
+    /// Descendant spend for a root session, or `0.0` for a child session.
+    pub subagent_cost: f64,
+}
+
+pub type Model = Option<Snapshot>;
 
 /// What the section last read for its session. It reads the session again only when its info or status changed,
 /// the models when its location changed, and the messages when their list changed or a message changed in place from
-/// the one the last usage came from on. Its family also counts the busy subagents, the scripts, and the shells, which
-/// it reads again when a location changed.
+/// the one the last usage came from on (or toggled earlier cache-token history). Its family also counts the busy
+/// subagents, the scripts, and the shells, which it reads again when a location changed.
 #[derive(Default)]
 pub struct Last {
     session: String,
     location: Option<abi::LocationRef>,
     boundary: Option<String>,
+    child: bool,
+    own_cost: f64,
     models: Option<std::sync::Arc<[ModelInfo]>>,
     usage: Option<Usage>,
     from: usize,
     after: Vec<(String, u64)>,
+    /// Witness ID of an assistant message before `from` carrying cache read/write tokens, if any.
+    cached_history: Option<String>,
     cost: f64,
     /// The IDs of the session's family at the last cost read.
     family: Vec<String>,
@@ -77,6 +91,8 @@ impl Last {
         let mut moved = fresh;
         if fresh || changed.session(&self.session) {
             let session = read.session(&self.session).map(|session| session.info);
+            self.child = session.as_ref().is_some_and(|info| info.parent_id.is_some());
+            self.own_cost = session.as_ref().map_or(0.0, |info| info.cost);
             let location = session
                 .as_ref()
                 .map(|info| abi::LocationRef { directory: info.location.directory.0.clone(), workspace: None });
@@ -135,14 +151,21 @@ impl Last {
             };
             self.models = models;
         }
-        // Re-read only changed messages that can affect usage; streamed text alone does not invalidate the total.
+        // Re-read only changed messages that can affect usage or earlier cache-support history;
+        // streamed text alone does not invalidate the total.
         for (session, id) in &changed.messages {
             if stale {
                 break;
             }
-            let Some((_, was)) = self.after.iter().find(|(after, _)| after == id) else { continue };
-            if *session == self.session {
+            if *session != self.session {
+                continue;
+            }
+            if let Some((_, was)) = self.after.iter().find(|(after, _)| after == id) {
                 read.message(&self.session, id, &mut |message| stale = message.map(mark) != Some(*was));
+            } else if self.cached_history.is_none() {
+                read.message(&self.session, id, &mut |message| stale = message.is_some_and(has_cache_tokens));
+            } else if self.cached_history.as_deref() == Some(id.as_str()) {
+                read.message(&self.session, id, &mut |message| stale = !message.is_some_and(has_cache_tokens));
             }
         }
         // Away from the tail, the loaded messages are older history: the usage read at the tail stands.
@@ -154,32 +177,61 @@ impl Last {
                         found = usage(messages, self.models.as_deref(), self.boundary.as_deref());
                         let after = messages.get(found.1..).unwrap_or_default();
                         self.after = after.iter().map(|message| (message.id().to_owned(), mark(message))).collect();
+                        self.cached_history = messages
+                            .get(..found.1)
+                            .unwrap_or_default()
+                            .iter()
+                            .find(|message| has_cache_tokens(message))
+                            .map(|message| message.id().to_owned());
                     });
                     found
                 }
                 None => {
                     self.after.clear();
+                    self.cached_history = None;
                     (None, 0)
                 }
             };
         }
-        (self.usage.is_some() || self.cost > 0.0).then_some((self.usage, self.cost))
+        let cost = if self.cost.is_finite() { self.cost } else { 0.0 };
+        let subagent_cost = if self.location.is_none() || self.child || !self.own_cost.is_finite() {
+            0.0
+        } else {
+            (cost - self.own_cost).max(0.0)
+        };
+        (self.usage.is_some() || cost > 0.0).then_some(Snapshot { usage: self.usage, cost, subagent_cost })
     }
 }
 
-fn view((usage, cost): (Option<Usage>, f64)) -> Node {
+fn view(model: Snapshot) -> Node {
     let muted = |text: String| Node::text([Span::new(text).fg("text.muted")]);
     let mut children = vec![Node::text([Span::new("Context").fg("text.base").bold()])];
-    if let Some(usage) = usage {
+    if let Some(usage) = model.usage {
         children.push(muted(format!("{} tokens", grouped(usage.tokens))));
         if let Some(percent) = usage.percent {
             children.push(muted(format!("{percent}% used")));
         }
+        if let Some(line) = cache_line(usage) {
+            children.push(muted(line));
+        }
     }
-    if cost > 0.0 {
-        children.push(muted(format!("{} spent", money(cost))));
+    if model.cost.is_finite() && model.cost > 0.0 {
+        children.push(muted(format!("{} spent", money(model.cost))));
+        if model.subagent_cost.is_finite() && model.subagent_cost > 0.0 {
+            children.push(muted(format!("{} subagents", money(model.subagent_cost))));
+        }
     }
     Node::column(children)
+}
+
+/// The sidebar and tooltip cache line for `usage`, when the session or model supports prompt caching.
+pub(crate) fn cache_line(usage: Usage) -> Option<String> {
+    let hit = usage.cache_hit_percent?;
+    Some(if usage.cold_start {
+        "cold start · 0% cached".to_owned()
+    } else {
+        format!("{} cached", format_percent(hit))
+    })
 }
 
 /// The context use of the last reply with tokens (`contextUsage`).
@@ -189,6 +241,10 @@ pub struct Usage {
     pub percent: Option<i64>,
     /// The model's context window, when the models are read.
     pub window: Option<i64>,
+    /// Prompt cache hit percentage (`SessionTurn.cacheHitPercent`), when caching is supported.
+    pub cache_hit_percent: Option<f64>,
+    /// True when caching is supported and the step had prompt tokens with no cache read.
+    pub cold_start: bool,
 }
 
 /// `contextUsage`: the last assistant message with tokens after the last completed compaction and before
@@ -198,7 +254,7 @@ pub fn usage(
     models: Option<&[ModelInfo]>,
     boundary: Option<&str>,
 ) -> (Option<Usage>, usize) {
-    let end = match boundary {
+    let end = match boundary.filter(|boundary| !boundary.is_empty()) {
         Some(boundary) => match messages.iter().position(|message| message.id() == boundary) {
             Some(end) => end,
             None => return (None, 0),
@@ -215,17 +271,32 @@ pub fn usage(
     });
     let Some((index, model, tokens)) = found else { return (None, start) };
     let total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-    if total <= 0.0 {
+    if !total.is_finite() || total <= 0.0 {
         return (None, index);
     }
-    let context = models
-        .unwrap_or_default()
-        .iter()
-        .find(|item| item.provider_id == model.provider_id && item.id == model.id)
-        .map(|model| model.limit.context)
-        .filter(|context| *context > 0);
-    let percent = context.map(|context| (total / context as f64 * 100.0).round() as i64);
-    (Some(Usage { tokens: total, percent, window: context }), index)
+    let model =
+        models.unwrap_or_default().iter().find(|item| item.provider_id == model.provider_id && item.id == model.id);
+    let context = model.map(|model| model.limit.context).filter(|context| *context > 0);
+    let percent = context.and_then(|context| {
+        let ratio = total / context as f64 * 100.0;
+        ratio.is_finite().then(|| ratio.round() as i64)
+    });
+    let has_cache_support = tokens.cache.read > 0.0
+        || tokens.cache.write > 0.0
+        || messages.iter().any(has_cache_tokens)
+        || model.is_some_and(|model| model.cost.iter().any(|tier| tier.cache.read > 0.0 || tier.cache.write > 0.0));
+    let cache_hit =
+        has_cache_support.then(|| cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)).flatten();
+    let cold_start = has_cache_support && cache_hit.is_some() && tokens.cache.read <= 0.0;
+    (Some(Usage { tokens: total, percent, window: context, cache_hit_percent: cache_hit, cold_start }), index)
+}
+
+fn has_cache_tokens(message: &SessionMessageInfo) -> bool {
+    matches!(
+        message,
+        SessionMessageInfo::Assistant(assistant)
+            if assistant.tokens.as_ref().is_some_and(|tokens| tokens.cache.read > 0.0 || tokens.cache.write > 0.0)
+    )
 }
 
 fn mark(message: &SessionMessageInfo) -> u64 {

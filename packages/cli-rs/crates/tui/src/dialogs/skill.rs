@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{SkillID, SkillInfo};
 use opencode_store::{Catalog, Location};
-use opencode_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
 
 use crate::prelude::*;
 

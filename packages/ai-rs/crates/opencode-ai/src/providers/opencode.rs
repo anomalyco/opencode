@@ -130,12 +130,15 @@ impl OpenCode {
                 o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
             }));
         }
-        // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference.
+        // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference, which also takes a
+        // `language` that OpenAI's own rejects.
         #[cfg(feature = "speech")]
         {
-            builder = builder.api(crate::protocols::openai_speech::api().with(|o| {
-                o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
-            }));
+            builder = builder.api(
+                crate::protocols::openai_speech::api_with_language().with(|o| {
+                    o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+                }),
+            );
         }
         #[cfg(feature = "image")]
         {

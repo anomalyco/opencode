@@ -2,7 +2,7 @@
 
 use opencode_api::generated::ModelInfo;
 use opencode_store::SessionStatus;
-use opencode_ui::tool_info::{SubagentInput, titlecase};
+use opencode_tui_ui::tool_info::{SubagentInput, titlecase};
 
 use super::dispatch::{Inline, InlineTool, Props, Status};
 use crate::prelude::*;
@@ -55,6 +55,13 @@ impl Subagent {
             if continuation { "Continue subagent".to_owned() } else { format!("{} Subagent", titlecase(agent)) };
         let find = |provider: &str, model: &str| cx.tui.local.find_model(cx.models, provider, model);
         let model = model_label(input.model().str(), find).map(|model| format!(" · {model}")).unwrap_or_default();
+        let cost = session
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| cx.state.cost(id))
+            .filter(|cost| cost.is_finite() && *cost > 0.0)
+            .map(|cost| format!(" · {}", crate::plugins::sidebar_context::money(cost)))
+            .unwrap_or_default();
         let icon = match (running, continuation, status) {
             (true, _, _) => "│",
             (_, true, _) => "↳",
@@ -65,7 +72,7 @@ impl Subagent {
             Inline::new(props, icon, "Delegating…", description.is_some_and(|description| !description.is_empty()));
         self.inline.set(Inline {
             spinner: running,
-            text: format!("{title} — {}{model}", description.unwrap_or("Subagent")),
+            text: format!("{title} — {}{model}{cost}", description.unwrap_or("Subagent")),
             // `running` hides the error while the child still works.
             error: inline.error.clone().filter(|_| !running),
             clickable: true,

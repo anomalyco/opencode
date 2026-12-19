@@ -1,0 +1,13 @@
+[package]
+name = "leveldb-ro"
+version = "0.0.1"
+description = "Pure-Rust read-only LevelDB snapshot reader for Chromium Local Storage folders"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+snap = "1"
+
+[lints]
+workspace = true

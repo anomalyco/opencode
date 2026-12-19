@@ -288,14 +288,14 @@ await capture({
   width: 80,
   height: 20,
   fixture: "go-upsell",
-  dialog: () => <DialogGoUpsell reset="3:00 PM" onSubscribe={() => {}} onDontShowAgain={() => {}} />,
+  dialog: () => <DialogGoUpsell onSubscribe={() => {}} onDontShowAgain={() => {}} />,
   ready: (f) => f.includes("subscribe"),
 })
 // Tall enough for the art: its still frame with animations off, on a 24-bit color terminal.
 await capture({
   ...size,
   fixture: "go-upsell-art",
-  dialog: () => <DialogGoUpsell reset="3:00 PM" onSubscribe={() => {}} onDontShowAgain={() => {}} />,
+  dialog: () => <DialogGoUpsell onSubscribe={() => {}} onDontShowAgain={() => {}} />,
   ready: (f) => f.includes("subscribe"),
   rgb: true,
 })
@@ -303,7 +303,7 @@ await capture({
 await capture({
   ...size,
   fixture: "go-upsell-art-256",
-  dialog: () => <DialogGoUpsell reset="3:00 PM" onSubscribe={() => {}} onDontShowAgain={() => {}} />,
+  dialog: () => <DialogGoUpsell onSubscribe={() => {}} onDontShowAgain={() => {}} />,
   ready: (f) => f.includes("subscribe"),
   rgb: false,
 })

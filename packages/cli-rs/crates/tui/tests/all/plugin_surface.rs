@@ -143,8 +143,8 @@ enum Command {
 }
 
 /// The theme's modes a theme change switches between; the theme's name stays, so only its palette changes.
-const MODES: [opencode_ui::theme::ThemeMode; 2] =
-    [opencode_ui::theme::ThemeMode::Dark, opencode_ui::theme::ThemeMode::Light];
+const MODES: [opencode_tui_ui::theme::ThemeMode; 2] =
+    [opencode_tui_ui::theme::ThemeMode::Dark, opencode_tui_ui::theme::ThemeMode::Light];
 
 fn apply(harness: &Harness, command: Command) {
     let tui = &harness.tui;
@@ -921,7 +921,7 @@ fn a_theme_change_keeps_every_surface_mounted() {
         harness.tui.hold_sync(true);
         let seen = RESTYLE.with(|log| log.borrow().clone());
         let work = reconcile::work();
-        assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_ui::theme::ThemeMode::Light), false));
+        assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_tui_ui::theme::ThemeMode::Light), false));
         harness.tui.theme_changed();
         settle(&harness);
         let done = reconcile::work().since(work);

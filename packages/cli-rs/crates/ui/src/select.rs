@@ -285,6 +285,9 @@ pub struct SelectProps<T> {
     pub section_navigation: bool,
     /// Content before the footer's secondary actions.
     pub footer: Option<AnyWidget>,
+    /// No footer while `footer` is hidden and no action shows, as for TS `footer={shown ? … : undefined}`. Call
+    /// [`Select::refresh_footer`] after showing or hiding it.
+    pub collapse_footer: bool,
 }
 
 impl<T: Clone + 'static> SelectProps<T> {
@@ -325,6 +328,7 @@ impl<T: Clone + 'static> SelectProps<T> {
             focus_current: true,
             section_navigation: false,
             footer: None,
+            collapse_footer: false,
         }
     }
 }
@@ -1211,8 +1215,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         lo <= first && end <= hi
     }
 
-    // `scrollToSelection`. The scroll box sums `scroll_by` moves made before a frame and clamps them once, as
-    // OpenTUI's does.
+    // `scrollToSelection`. Each `scroll_by` stops at the start at once, while Core's sums the moves made before a
+    // frame and clamps them once (parity/deviations/OT2278-scroll-by-floor.md).
     fn scroll_to_selection(&self, center: bool) {
         let Some(y) = self.selected_y() else { return };
         let height = f64::from(self.list_height());
@@ -1247,6 +1251,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         if state.grouped.is_empty() {
             body.clear();
             scroll.clear();
+            // TS unmounts the scroll box with the list, so options that land later show from the top.
+            scroll.scroll_to(0.0, 0.0);
             self.0.window.set(None);
             self.0.rows.borrow_mut().clear();
             self.0.headers.borrow_mut().clear();
@@ -1565,7 +1571,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.0.footer_key.replace(Some(key));
         slot.clear();
         // Without actions or content there is no footer, so the list ends one blank row above the dialog edge.
-        let shown = !items.is_empty() || props.footer.is_some();
+        let shown = !items.is_empty()
+            || props.footer.as_ref().is_some_and(|footer| !props.collapse_footer || footer.is_visible());
         slot.visible(shown);
         if !shown {
             return;

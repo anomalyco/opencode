@@ -551,6 +551,42 @@ fn image_format(mime: &str) -> Option<&'static str> {
     }
 }
 
+fn audio_format(mime: &str) -> Option<&'static str> {
+    match mime.split(';').next()?.trim() {
+        // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
+        "audio/opus" => Some("opus"),
+        "audio/aac" => Some("aac"),
+        "audio/x-aac" => Some("x-aac"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/mp4" => Some("mp4"),
+        "audio/ogg" => Some("ogg"),
+        "audio/mkv" => Some("mkv"),
+        "audio/mka" | "audio/x-matroska" => Some("mka"),
+        "audio/m4a" | "audio/x-m4a" => Some("m4a"),
+        "audio/mpga" => Some("mpga"),
+        "audio/pcm" => Some("pcm"),
+        "audio/webm" => Some("webm"),
+        _ => None,
+    }
+}
+
+fn video_format(mime: &str) -> Option<&'static str> {
+    match mime {
+        "video/x-matroska" => Some("mkv"),
+        "video/quicktime" => Some("mov"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/x-flv" => Some("flv"),
+        "video/mpeg" => Some("mpeg"),
+        "video/mpg" => Some("mpg"),
+        "video/x-ms-wmv" => Some("wmv"),
+        "video/3gpp" => Some("three_gp"),
+        _ => None,
+    }
+}
+
 fn document_format(mime: &str) -> Option<&'static str> {
     match mime {
         "application/pdf" => Some("pdf"),
@@ -614,6 +650,13 @@ fn inline_validated_base64(asset: &MediaAsset) -> Result<String> {
     Ok(STANDARD.encode(bytes))
 }
 
+fn media_source(asset: &MediaAsset) -> Result<Value> {
+    match asset.remote_url() {
+        Some(uri) if uri.starts_with("s3://") => Ok(json!({ "s3Location": { "uri": uri } })),
+        _ => Ok(json!({ "bytes": inline_validated_base64(asset)? })),
+    }
+}
+
 fn lower_media_blocks(
     part: &MediaPart,
     document_names: &mut HashSet<String>,
@@ -633,6 +676,18 @@ fn lower_media_blocks(
             "Bedrock Converse does not support image media type {}",
             part.media.media_type
         )));
+    }
+    if let Some(format) = audio_format(&mime) {
+        let source = media_source(&part.media)?;
+        return Ok(vec![
+            json!({ "audio": { "format": format, "source": source } }),
+        ]);
+    }
+    if let Some(format) = video_format(&mime) {
+        let source = media_source(&part.media)?;
+        return Ok(vec![
+            json!({ "video": { "format": format, "source": source } }),
+        ]);
     }
     if let Some(fmt) = document_format(&mime) {
         let name = sanitize_document_name(part.filename.as_deref(), document_names);
@@ -1030,16 +1085,12 @@ fn lower_tool_result(
                         mime,
                         filename,
                     } => {
-                        let asset = if let Some(u) = uri {
-                            MediaAsset::parse_data_url(u).unwrap_or_else(|| {
-                                MediaAsset::from_url(u.clone()).media_type(mime.clone())
-                            })
-                        } else if let Some(d) = data {
-                            MediaAsset::from_base64(d.clone(), mime.clone())
-                        } else {
-                            return Err(AiError::invalid_request(
-                                "Bedrock Converse tool-result file must provide data or uri",
-                            ));
+                        let asset = match uri.as_deref() {
+                            Some(url) if url.starts_with("s3://") => MediaAsset::from_url(url).media_type(mime),
+                            _ => MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
+                                .ok_or_else(|| AiError::invalid_request(
+                                    "Bedrock Converse tool-result file must provide data or uri",
+                                ))?,
                         };
                         let media_part = MediaPart {
                             media: asset,
@@ -1107,9 +1158,10 @@ fn lower_messages(
         .then(|| MistralIdNormalizer::from_messages(normalized));
     let metadata_key = request.model.metadata_key();
     let hoist_images = !keep_tool_images_inline(request.model.id());
-    let mut pending_images: Vec<Value> = Vec::new();
+    // toolResult has no audio block, and Nova and GLM reject nested video. Keep parallel results before their media.
+    let mut pending_media: Vec<Value> = Vec::new();
 
-    let flush_images = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
+    let flush_media = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
         if pending.is_empty() {
             return;
         }
@@ -1124,7 +1176,7 @@ fn lower_messages(
 
     for message in normalized {
         if !matches!(message, Message::Tool(_)) {
-            flush_images(&mut messages, &mut pending_images);
+            flush_media(&mut messages, &mut pending_media);
         }
 
         match message {
@@ -1216,48 +1268,29 @@ fn lower_messages(
                 for part in &tool_msg.content {
                     let (tool_use_id, items, status) =
                         lower_tool_result(part, &mut document_names, &mut mistral)?;
-                    if hoist_images {
-                        let mut non_images = Vec::new();
-                        let mut images = Vec::new();
-                        for item in items {
-                            if item.as_object().is_some_and(|o| o.contains_key("image")) {
-                                images.push(item);
-                            } else {
-                                non_images.push(item);
-                            }
-                        }
-                        if images.is_empty() {
-                            content.push(json!({
-                                "toolResult": {
-                                    "toolUseId": tool_use_id,
-                                    "content": non_images,
-                                    "status": status,
-                                }
-                            }));
+                    let (moved, mut kept): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| {
+                        item.get("audio").is_some()
+                            || item.get("video").is_some()
+                            || (hoist_images && item.get("image").is_some())
+                    });
+                    if kept.is_empty() && !moved.is_empty() {
+                        let text = if moved.iter().any(|item| item.get("audio").is_some()) {
+                            "Audio retrieved."
+                        } else if moved.iter().any(|item| item.get("video").is_some()) {
+                            "Video retrieved."
                         } else {
-                            let effective = if non_images.is_empty() {
-                                vec![json!({ "text": "See attached image." })]
-                            } else {
-                                non_images
-                            };
-                            content.push(json!({
-                                "toolResult": {
-                                    "toolUseId": tool_use_id,
-                                    "content": effective,
-                                    "status": status,
-                                }
-                            }));
-                            pending_images.extend(images);
-                        }
-                    } else {
-                        content.push(json!({
-                            "toolResult": {
-                                "toolUseId": tool_use_id,
-                                "content": items,
-                                "status": status,
-                            }
-                        }));
+                            "See attached image."
+                        };
+                        kept.push(json!({ "text": text }));
                     }
+                    pending_media.extend(moved);
+                    content.push(json!({
+                        "toolResult": {
+                            "toolUseId": tool_use_id,
+                            "content": kept,
+                            "status": status,
+                        }
+                    }));
                     if let Some(cp) = breakpoints.block(part.cache.as_ref()) {
                         content.push(cp);
                     }
@@ -1267,7 +1300,7 @@ fn lower_messages(
         }
     }
 
-    flush_images(&mut messages, &mut pending_images);
+    flush_media(&mut messages, &mut pending_media);
     Ok(messages)
 }
 

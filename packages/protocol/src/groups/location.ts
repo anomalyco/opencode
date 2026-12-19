@@ -1,7 +1,7 @@
 import { Location } from "@opencode/schema/location"
 import { Context, Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
-import { ServiceUnavailableError } from "../errors.js"
+import { ForbiddenError, LocationNotFoundError, ServiceUnavailableError } from "../errors.js"
 
 export const LocationQuery = Schema.Struct({
   location: Schema.optional(
@@ -64,3 +64,16 @@ export const makeLocationGroup = <LocationId extends HttpApiMiddleware.AnyId, Lo
       ),
     )
     .annotateMerge(OpenApi.annotations({ title: "location" }))
+
+export const ScratchEndpoint = HttpApiEndpoint.post("location.scratch", "/api/experimental/location/scratch", {
+  success: Location.PublicRef,
+  error: [ForbiddenError, LocationNotFoundError, ServiceUnavailableError],
+}).annotateMerge(
+  OpenApi.annotations({
+    identifier: "experimental.location.scratch",
+    summary: "Create a scratch location",
+    description:
+      "Experimental: may change without compatibility guarantees. Create a persistent working directory for a session without a project.",
+    transform: (operation) => ({ ...operation, tags: ["experimental"] }),
+  }),
+)

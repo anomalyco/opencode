@@ -1,0 +1,251 @@
+//! Lenient JSON decoding for payloads emitted by OpenCode's JavaScript runtime.
+//!
+//! JavaScript's `JSON.stringify` writes unpaired UTF-16 surrogates as `\uD800`–`\uDFFF` escapes,
+//! and `JSON.parse` (used by the official app) accepts them. `serde_json` rejects them because
+//! Rust strings must hold valid Unicode scalar values (UTF-8).
+//!
+//! [`from_str`] runs `serde_json` directly with no extra scan or allocation on valid JSON, scanning
+//! for lone surrogate escapes only when parsing fails. [`from_slice`] validates UTF-8 across the
+//! entire buffer up front (including inside fields that `T` skips, with no allocation) and
+//! delegates to [`from_str`] so callers share the single `StrRead` deserializer family.
+//! [`parse_utf8_with`] (used when borrowing raw `&str` / `&RawValue` slices that `serde_json`
+//! skips without validating `\uXXXX` escapes) runs [`sanitize_lone_surrogates`] up front, using a
+//! fast linear byte check for `\ud` / `\uD` so clean buffers allocate nothing and parse once.
+//! Each unpaired escape inside a quoted RFC 8259 string is replaced in place with `\ufffd`
+//! (U+FFFD, same 6-byte length so byte offsets and line/column numbers stay intact).
+
+pub mod lenient;
+
+#[doc(hidden)]
+pub use serde as __serde;
+
+use std::borrow::Cow;
+
+use serde::de::DeserializeOwned;
+
+const REPLACEMENT_ESCAPE: &[u8; 6] = b"\\ufffd";
+
+/// Whether the scanner is outside or inside a quoted RFC 8259 JSON string.
+enum ScanState {
+    Outside,
+    InString,
+}
+
+/// Decodes UTF-8 JSON bytes, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
+/// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
+///
+/// Validates UTF-8 up front across the whole slice and routes through [`from_str`] so callers share
+/// the single `StrRead` deserializer family instead of instantiating `SliceRead` for every `T`.
+/// Because UTF-8 is checked eagerly, malformed UTF-8 bytes are rejected even inside skipped fields
+/// (unlike `serde_json::from_slice` with `serde::de::IgnoredAny`), while preserving positioned
+/// JSON syntax diagnostics via [`lenient::StrictIgnored`].
+pub fn from_slice<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => from_str(text),
+        Err(utf8_err) => Err(invalid_utf8_slice_err(bytes, utf8_err)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_utf8_slice_err(bytes: &[u8], utf8_err: std::str::Utf8Error) -> serde_json::Error {
+    // Instantiate `SliceRead` once via `StrictIgnored` (unlike `serde::de::IgnoredAny`, which
+    // skips UTF-8 checks in `SliceRead::ignore_str`) to preserve positioned syntax diagnostics.
+    serde_json::from_slice::<lenient::StrictIgnored>(bytes)
+        .err()
+        .unwrap_or_else(|| serde::de::Error::custom(utf8_err))
+}
+
+/// Decodes a JSON string, replacing unpaired UTF-16 surrogate escapes (`\uD800`–`\uDFFF`) inside
+/// JSON strings with `\ufffd` only if the initial `serde_json::from_str` fails.
+pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
+    match serde_json::from_str(text) {
+        Ok(value) => Ok(value),
+        Err(first_err) => match sanitize_lone_surrogates(text.as_bytes()) {
+            Some(sanitized) => match std::str::from_utf8(&sanitized) {
+                Ok(clean) => serde_json::from_str(clean),
+                Err(_) => Err(first_err),
+            },
+            None => Err(first_err),
+        },
+    }
+}
+
+/// Decodes UTF-8 JSON `bytes` through `parse` (allowing zero-copy `&str` / `&RawValue`
+/// borrowing). Sanitizes any unpaired `\uD800`–`\uDFFF` escapes up front so raw JSON sub-slices
+/// retained inside [`crate::model::ToolPayload`] never fail later summary or `Value` scans.
+pub fn parse_utf8_with<T>(
+    bytes: &[u8],
+    mut parse: impl FnMut(&str) -> Result<T, serde_json::Error>,
+) -> Result<T, serde_json::Error> {
+    if let Some(sanitized) = sanitize_lone_surrogates(bytes) {
+        let clean = std::str::from_utf8(&sanitized).map_err(serde::de::Error::custom)?;
+        return parse(clean);
+    }
+    let text = std::str::from_utf8(bytes).map_err(serde::de::Error::custom)?;
+    parse(text)
+}
+/// Fast-path precheck: every UTF-16 surrogate escape (`\uD800`–`\uDFFF`) begins with `\ud` or
+/// `\uD`. Scanning for `\u` and advancing by 2 bytes after each match ensures an escaped
+/// backslash before `\ud800` (`"\\\ud800"`) is never missed while skipping other escapes.
+fn may_contain_surrogate_escape(bytes: &[u8]) -> bool {
+    let mut pos = 0;
+    while let Some(off) = memchr::memmem::find(&bytes[pos..], b"\\u") {
+        let i = pos + off;
+        if bytes.get(i + 2).is_some_and(|&hi| matches!(hi, b'd' | b'D')) {
+            return true;
+        }
+        // Byte `i + 1` is `b'u'`, so advancing by 2 cannot skip a following `\u`.
+        pos = i + 2;
+    }
+    false
+}
+
+/// Parses a 6-byte `\uXXXX` escape starting at `bytes[pos]` into its UTF-16 code unit.
+fn parse_u_escape(bytes: &[u8], pos: usize) -> Option<u16> {
+    let end = pos.checked_add(6)?;
+    let slice = bytes.get(pos..end)?;
+    if slice[0] != b'\\' || slice[1] != b'u' {
+        return None;
+    }
+    let mut code = 0u16;
+    for &b in &slice[2..6] {
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        code = (code << 4) | u16::from(digit);
+    }
+    Some(code)
+}
+
+fn is_high_surrogate(code: u16) -> bool {
+    (0xD800..=0xDBFF).contains(&code)
+}
+
+fn is_low_surrogate(code: u16) -> bool {
+    (0xDC00..=0xDFFF).contains(&code)
+}
+
+/// Replaces unpaired `\uD800`–`\uDFFF` escapes inside JSON strings with `\ufffd`.
+///
+/// Operates directly on raw bytes: multi-byte UTF-8 sequences only contain bytes `>= 0x80`, so
+/// they never collide with `"`, `\`, `u`, or ASCII hex digits. Returns `None` without allocating
+/// when no unpaired surrogate escape is present.
+fn sanitize_lone_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !may_contain_surrogate_escape(bytes) {
+        return None;
+    }
+    let mut out: Option<Vec<u8>> = None;
+    let mut state = ScanState::Outside;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        match state {
+            ScanState::Outside => {
+                let Some(offset) = memchr::memchr(b'"', &bytes[i..]) else {
+                    break;
+                };
+                state = ScanState::InString;
+                i += offset + 1;
+            }
+            ScanState::InString => {
+                let Some(offset) = memchr::memchr2(b'"', b'\\', &bytes[i..]) else {
+                    break;
+                };
+                i += offset;
+                if bytes[i] == b'"' {
+                    state = ScanState::Outside;
+                    i += 1;
+                    continue;
+                }
+                let Some(&next) = bytes.get(i + 1) else {
+                    // Trailing backslash at EOF; leave untouched for serde_json to report.
+                    break;
+                };
+                if next != b'u' {
+                    // Consume both bytes so `\\` never escapes a following `u` or `"`, and `\"`
+                    // never closes the string.
+                    i += 2;
+                    continue;
+                }
+                let Some(code) = parse_u_escape(bytes, i) else {
+                    // Truncated or non-hex `\u` escape; advance past `\u` so any following `"` or
+                    // `\` is still scanned accurately.
+                    i += 2;
+                    continue;
+                };
+                let unpaired = if is_high_surrogate(code) {
+                    if parse_u_escape(bytes, i + 6).is_some_and(is_low_surrogate) {
+                        // Valid UTF-16 surrogate pair; preserve all 12 bytes untouched.
+                        i += 12;
+                        continue;
+                    }
+                    // Lone high surrogate (including before another high surrogate that may start
+                    // a valid pair): replace only these 6 bytes.
+                    true
+                } else {
+                    is_low_surrogate(code)
+                };
+                if unpaired {
+                    let buf = out.get_or_insert_with(|| bytes.to_vec());
+                    if let Some(dst) = buf.get_mut(i..i + 6) {
+                        dst.copy_from_slice(REPLACEMENT_ESCAPE);
+                    }
+                }
+                i += 6;
+            }
+        }
+    }
+
+    out
+}
+
+/// Replaces unpaired UTF-16 surrogate escapes inside JSON strings in `text` with `\ufffd`.
+/// Returns `Cow::Borrowed(text)` with zero allocation on clean JSON (the common case).
+pub(crate) fn sanitize_str(text: &str) -> Cow<'_, str> {
+    match sanitize_lone_surrogates(text.as_bytes()) {
+        Some(sanitized) => Cow::Owned(String::from_utf8(sanitized).unwrap_or_else(|_| text.to_owned())),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// Approximate heap bytes owned by a `serde_json::Value` tree (iterative walk capped at 4,096 nodes).
+pub fn value_heap_bytes(root: &serde_json::Value) -> usize {
+    value_heap_bytes_capped(root, 4096)
+}
+
+/// Approximate heap bytes owned by a `serde_json::Value` tree (iterative walk capped at `max_nodes`).
+pub fn value_heap_bytes_capped(root: &serde_json::Value, max_nodes: usize) -> usize {
+    use serde_json::Value;
+    let mut total = 0usize;
+    let mut visited = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        visited += 1;
+        if visited > max_nodes {
+            break;
+        }
+        let room = max_nodes.saturating_sub(visited.saturating_add(stack.len()));
+        match v {
+            Value::String(s) => total = total.saturating_add(s.capacity()),
+            Value::Array(items) => {
+                total = total.saturating_add(items.capacity().saturating_mul(size_of::<Value>()));
+                for item in items.iter().take(room) {
+                    stack.push(item);
+                }
+            }
+            Value::Object(map) => {
+                total = total.saturating_add(map.len().saturating_mul(size_of::<(String, Value)>()));
+                for (k, val) in map.iter().take(room) {
+                    total = total.saturating_add(k.capacity());
+                    stack.push(val);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    total
+}

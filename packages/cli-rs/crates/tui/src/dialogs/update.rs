@@ -1,7 +1,7 @@
 //! Update check and installation dialog.
 
-use opencode_ui::dialog::{DialogButton, DialogButtons, DialogCx};
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::dialog::{DialogButton, DialogButtons, DialogCx};
+use opencode_tui_ui::motion::Spinner;
 
 use crate::features::update_notification::{self as updates, UpdateState};
 use crate::prelude::*;
@@ -185,12 +185,12 @@ fn draw(tui: &Tui, cx: &Rc<DialogCx>, root: &View, check: &Check) -> Option<Dial
         DialogButtons::new(cx, buttons, last)
     });
     root.clear();
-    root.add(&opencode_ui::dialog::layout_view(
+    root.add(&opencode_tui_ui::dialog::layout_view(
         cx,
         &header(cx, HeaderProps::new(title)),
         &View::new(app).child(&body),
         row.as_ref().map(|row| &row.view),
-        opencode_ui::dialog::DIALOG_INSET,
+        opencode_tui_ui::dialog::DIALOG_INSET,
         1,
     ));
     row
