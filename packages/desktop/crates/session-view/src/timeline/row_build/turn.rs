@@ -403,6 +403,7 @@ impl RowSpec {
                     build: &|steps, stream_meta, row_streaming, adaptive, release_floor, room| {
                         self.wrap_thought(
                             s,
+                            steps,
                             row_streaming,
                             adaptive,
                             release_floor,

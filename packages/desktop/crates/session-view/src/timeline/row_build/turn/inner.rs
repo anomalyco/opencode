@@ -352,9 +352,10 @@ pub(super) fn memo_thought_row(
     let (open, shutting, settled_open) = if expanded.none_touched() {
         (default_open, false, default_open)
     } else {
-        let rkey = format!("r-{msg}-{index}");
-        let o = disc_open(expanded, &rkey, default_open);
-        (o, !o && disc_shutting(expanded, &rkey), o && expanded.is_settled_open(&rkey, default_open))
+        crate::disclosure::with_thought_key(msg, index, |rkey| {
+            let o = disc_open(expanded, rkey, default_open);
+            (o, !o && disc_shutting(expanded, rkey), o && expanded.is_settled_open(rkey, default_open))
+        })
     };
     let pace = ReasoningPace::from_disclosure(settled_open, shutting);
     let (mut has_math, mut has_mermaid) = (false, false);

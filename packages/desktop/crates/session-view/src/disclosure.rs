@@ -454,6 +454,15 @@ pub fn collapse<S: TimelineHost>(key: String, default_open: bool, hold: String) 
 #[inline]
 pub fn collapse_in_row<S: TimelineHost>(key: String, default_open: bool, row: String, hold: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static { move |s: &mut S, tx: &mut Tx| ops::collapse_in_row(s, tx, &key, default_open, &row, &hold, hint) }
 
+/// Formats the canonical thought disclosure key (`r-{msg}-{index}`, including when `msg` is
+/// empty) into a stack buffer (falling back to the heap past 256 bytes) and passes it to `f`.
+#[inline]
+pub(crate) fn with_thought_key<R>(msg: &str, index: usize, f: impl FnOnce(&str) -> R) -> R {
+    let mut idx_buf = [0u8; 32];
+    let idx = opencode_ui::virtual_key::format_index_key(b"-", index, &mut idx_buf);
+    opencode_ui::virtual_key::with_stack_key_parts(&["r-", msg, idx.as_ref()], f)
+}
+
 /// The timeline row a disclosure's body draws in, where the row key is not its own: a thought
 /// run's `r-{msg}-{index}` draws in row `th-{msg}-{index}`, a question's `question-{id}` in
 /// `q-{id}`, a call's `tool:{id}` in `p-{id}`, a notice's `ev-{id}` in `n-{id}`. `None` where

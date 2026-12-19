@@ -468,9 +468,12 @@ pub(super) fn is_shutting(s: &dyn DisclosureOps, key: &str) -> bool {
     matches!(s.expanded().get(key), Some(Disclosure::Shutting { .. }))
 }
 
-/// Fallback deadline for `Disclosure::Opening` if the row unmounts or the tab hides before
-/// `El::on_growth_settled` fires, matching Rune's `Stage::RideTo` duration ceiling. Returns
-/// `0.0` when motion is reduced or `FOLD_SPEED` is zero so opening settles immediately.
+/// Safety-net fallback deadline for `Disclosure::Opening` if the row unmounts or the tab hides
+/// before `El::on_growth_settled` fires. Steep `Lift::Easing` slopes clamp Rune's `stage_eps`
+/// down to `1/128`, so a very tall staged open can take just over `2.2×` the stretched
+/// `Stage::RideTo` spring duration to land; `4.0×` (`~2.22 s` at 900 pt) stays safely past
+/// settle while normal opens still hand off on the exact landing frame. Returns `0.0` when motion
+/// is reduced or `FOLD_SPEED` is zero so opening settles immediately.
 fn open_fold_secs(s: &dyn DisclosureOps) -> f64 {
     let fold_speed = crate::knobs::secs(s.knobs(), &FOLD_SPEED);
     if s.reduced_motion()
@@ -486,7 +489,7 @@ fn open_fold_secs(s: &dyn DisclosureOps) -> f64 {
         .and_then(|m| m.viewport_height())
         .filter(|vh| vh.is_finite() && *vh > 0.0)
         .map_or(900.0_f64, f64::from);
-    2.0 * fold_speed.max(0.32 * (vh.max(900.0) / 300.0).sqrt())
+    4.0 * fold_speed.max(0.32 * (vh.max(900.0) / 300.0).sqrt())
 }
 
 #[inline(never)]

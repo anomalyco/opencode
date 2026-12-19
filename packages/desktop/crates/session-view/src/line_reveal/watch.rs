@@ -80,15 +80,12 @@ fn trailing_thought_watch(
         true
     });
     let Some((msg, ord)) = first_nonblank.or(first_any) else { return ThoughtWatch::Off };
-    if msg.is_empty() {
-        return default;
-    }
-    match expanded.get(&format!("r-{msg}-{ord}")) {
+    crate::disclosure::with_thought_key(msg, ord, |key| match expanded.get(key) {
         None => default,
         Some(crate::disclosure::Disclosure::Open) => ThoughtWatch::Open,
         Some(crate::disclosure::Disclosure::Shutting { .. }) => ThoughtWatch::Shutting,
         Some(_) => ThoughtWatch::Off,
-    }
+    })
 }
 
 #[inline(never)]

@@ -127,13 +127,14 @@ fn build_turn_unmemoized_inner(
                 let expanded = (hooks.expanded)();
                 let (open, shutting, settled_open) = match steps.first() {
                     Some(Step::Thought { msg, index, .. }) => {
-                        let rkey = format!("r-{msg}-{index}");
-                        let o = expanded.get(&rkey).map_or(default_open, Disclosure::is_open);
-                        (
-                            o,
-                            !o && matches!(expanded.get(&rkey), Some(Disclosure::Shutting { .. })),
-                            o && expanded.is_settled_open(&rkey, default_open),
-                        )
+                        crate::disclosure::with_thought_key(msg, *index, |rkey| {
+                            let o = expanded.get(rkey).map_or(default_open, Disclosure::is_open);
+                            (
+                                o,
+                                !o && matches!(expanded.get(rkey), Some(Disclosure::Shutting { .. })),
+                                o && expanded.is_settled_open(rkey, default_open),
+                            )
+                        })
                     }
                     _ => (false, false, false),
                 };
@@ -334,6 +335,7 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
                 let room = if row_streaming { spec.stream_room(proj) } else { 0.0 };
                 spec.wrap_thought(
                     s,
+                    steps,
                     row_streaming,
                     adaptive,
                     release_floor,
