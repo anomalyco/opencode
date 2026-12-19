@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Gemini Live Interactions (experimental realtime):** the `gemini-live-interactions` engine starts Gemini Live 1 and Gemini Live Duplex 1 sessions on Google's Live Interactions API (`live-interactions` on models.dev). It creates the interaction with `store: false` from `session` (`system_instruction`, `tools`, `generation_config`), then exchanges the WebRTC SDP offer at `/interactions/{id}:webrtc` or mints an interaction-scoped WebSocket `auth_token` for `wss://…/v1beta/interactions/live`. Both transports return the `interaction` id.
 - **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `{ api: "meta-video" }` on `meta()` or `@opencode/ai/providers/meta/videos`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, `aspect` to `ratio`, and other `native` keys such as `previous_video` pass through. The result's `/videos/{id}/content` URL downloads with the API key, and a host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
 - **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `timestamps: "segment"` or `"word"`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.

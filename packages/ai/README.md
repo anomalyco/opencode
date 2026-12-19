@@ -1807,7 +1807,9 @@ These APIs may change without compatibility guarantees. They are exported from `
 
 - **`Extraction`** — typed values read out of text.
 - **`Realtime`** — `Realtime.connect` starts an OpenAI, xAI, or Gemini voice session and returns a WebRTC answer SDP or
-  a short-lived WebSocket URL and token.
+  a short-lived WebSocket URL and token. The `gemini-live-interactions` engine (Gemini Live 1 and Gemini Live Duplex 1 on
+  Google's Live Interactions API) also returns the `interaction` id, which WebSocket clients send in their first
+  `interaction.connect` event and reuse to reconnect.
 
 `cloudflareWorkersAIExtractionModel` is part of the same experimental surface.
 
