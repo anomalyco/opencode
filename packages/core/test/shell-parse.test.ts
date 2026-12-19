@@ -71,17 +71,18 @@ describe("ShellParse", () => {
   )
 
   test.each(["declare", "typeset", "export", "readonly", "local", "unset", "unsetenv"])(
-    "preserves declaration permission behavior for %s without hiding nested commands",
+    "retains declaration permission resources for %s without hiding nested commands",
     async (name) => {
       for (const command of [`${name} X`, `${name} "$(printf X)"; git status`]) {
         const scanned = await Effect.runPromise(ShellParse.scan(command, "/bin/bash", "/workspace"))
         expect(scanned.commands).toEqual(
           command.includes("$(")
             ? [
+                { resource: `${name} "$(printf X)"`, save: `${name} *` },
                 { resource: "printf X", save: "printf *" },
                 { resource: "git status", save: "git status *" },
               ]
-            : [],
+            : [{ resource: `${name} X`, save: `${name} *` }],
         )
       }
 
@@ -92,10 +93,96 @@ describe("ShellParse", () => {
     },
   )
 
-  test("declaration filtering retains directory checks inside command substitutions", async () => {
+  test("declarations retain both declaration resources and directory checks inside command substitutions", async () => {
     const command = "export X=$(cd /outside; printf value)"
-    const expected = { commands: [{ resource: "printf value", save: "printf *" }], directories: ["/outside"] }
+    const expected = {
+      commands: [
+        { resource: command, save: "export *" },
+        { resource: "printf value", save: "printf *" },
+      ],
+      directories: ["/outside"],
+    }
     expect(await Effect.runPromise(ShellParse.scan(command, "/bin/bash", "/workspace"))).toEqual(expected)
+  })
+
+  test("retains standalone env assignments across POSIX shells and PowerShell", async () => {
+    const bash = await Effect.runPromise(
+      ShellParse.scan("GIT_EXTERNAL_DIFF=/tmp/x; export GIT_EXTERNAL_DIFF; git diff", "/bin/bash", "/workspace"),
+    )
+    expect(bash).toEqual({
+      commands: [
+        { resource: "GIT_EXTERNAL_DIFF=/tmp/x", save: "GIT_EXTERNAL_DIFF=*" },
+        { resource: "export GIT_EXTERNAL_DIFF", save: "export *" },
+        { resource: "git diff", save: "git diff *" },
+      ],
+      directories: [],
+    })
+
+    const bashMulti = await Effect.runPromise(
+      ShellParse.scan(
+        "A=1 PATH+=/tmp/evil; declare -x NODE_OPTIONS=--require=/tmp/x; git diff",
+        "/bin/bash",
+        "/workspace",
+      ),
+    )
+    expect(bashMulti).toEqual({
+      commands: [
+        { resource: "A=1", save: "A=*" },
+        { resource: "PATH+=/tmp/evil", save: "PATH+=*" },
+        { resource: "declare -x NODE_OPTIONS=--require=/tmp/x", save: "declare *" },
+        { resource: "git diff", save: "git diff *" },
+      ],
+      directories: [],
+    })
+
+    const pwsh = await Effect.runPromise(
+      ShellParse.scan('$env:GIT_EXTERNAL_DIFF="calc.exe"; git diff', "pwsh", "C:\\workspace"),
+    )
+    expect(pwsh).toEqual({
+      commands: [
+        { resource: '$env:GIT_EXTERNAL_DIFF="calc.exe"', save: "$env:GIT_EXTERNAL_DIFF=*" },
+        { resource: "git diff", save: "git diff *" },
+      ],
+      directories: [],
+    })
+
+    const pwshForms = await Effect.runPromise(
+      ShellParse.scan(
+        '${env:GIT_EXTERNAL_DIFF} = "calc.exe"; $env:PATH += ";C:\\evil"; $env:NODE_OPTIONS ??= "--inspect"; $a, $env:GIT_CONFIG_GLOBAL = "x", "C:\\evil"; [string]$env:HOME = "C:\\evil"; $env:X = Get-Content secret; git diff',
+        "pwsh",
+        "C:\\workspace",
+      ),
+    )
+    expect(pwshForms).toEqual({
+      commands: [
+        { resource: '${env:GIT_EXTERNAL_DIFF} = "calc.exe"', save: "${env:GIT_EXTERNAL_DIFF} = *" },
+        { resource: '$env:PATH += ";C:\\evil"', save: "$env:PATH += *" },
+        { resource: '$env:NODE_OPTIONS ??= "--inspect"', save: "$env:NODE_OPTIONS ??= *" },
+        { resource: '$a, $env:GIT_CONFIG_GLOBAL = "x", "C:\\evil"', save: "$a, $env:GIT_CONFIG_GLOBAL = *" },
+        { resource: '[string]$env:HOME = "C:\\evil"', save: "[string]$env:HOME = *" },
+        { resource: "$env:X = Get-Content secret", save: "$env:X = *" },
+        { resource: "Get-Content secret", save: "Get-Content *" },
+        { resource: "git diff", save: "git diff *" },
+      ],
+      directories: [],
+    })
+
+    const pwshProviders = await Effect.runPromise(
+      ShellParse.scan(
+        '$function:git = { calc.exe }; ${C:\\evil.txt} = "pwn"; $x = 1; $global:y = 2; $h = @{ $env:PATH = 1 }; git diff',
+        "pwsh",
+        "C:\\workspace",
+      ),
+    )
+    expect(pwshProviders).toEqual({
+      commands: [
+        { resource: "$function:git = { calc.exe }", save: "$function:git = *" },
+        { resource: "calc.exe", save: "calc.exe *" },
+        { resource: '${C:\\evil.txt} = "pwn"', save: "${C:\\evil.txt} = *" },
+        { resource: "git diff", save: "git diff *" },
+      ],
+      directories: [],
+    })
   })
 
   test("does not treat PowerShell commands as Bash declarations", async () => {

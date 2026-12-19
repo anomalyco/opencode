@@ -109,7 +109,7 @@ function expectProbesReported(source: string) {
   for (const [dialect, runsIn] of Object.entries(dialects)) {
     const result = ShellScan.scan(source, dialect as ShellScan.Dialect)
     if (result.kind === "opaque") continue
-    const reported = result.commands.filter((command) => !command.declaration).map((command) => command.words.join(" "))
+    const reported = result.commands.map((command) => command.words.join(" "))
     for (const [executable, invocations] of runs.filter(([executable]) => runsIn(executable)))
       for (const invocation of invocations)
         expect(reported, `${executable} executed ${invocation} with ${dialect} in: ${source}`).toContain(invocation)

@@ -55,12 +55,17 @@ describe("ShellParse native parity", () => {
     await Effect.runPromise(ShellParse.scan(command, shell, "/workspace"))
   })
 
-  test("returns an explicit empty result for pure variable assignments without redirects", async () => {
-    expect(ShellScan.scan("FOO=bar")).toEqual({ kind: "scanned", commands: [] })
-    expect(await Effect.runPromise(ShellParse.scan("FOO=bar", "bash", "/workspace"))).toEqual({
-      commands: [],
+  test("retains pure variable assignments without redirects as permission resources", async () => {
+    expect(ShellScan.scan("FOO=bar")).toEqual({
+      kind: "scanned",
+      commands: [{ resource: "FOO=bar", words: ["FOO="], rawWords: ["FOO="], assignmentPrefixEnd: 4 }],
+    })
+    const parsed = await Effect.runPromise(ShellParse.scan("FOO=bar", "bash", "/workspace"))
+    expect(parsed).toEqual({
+      commands: [{ resource: "FOO=bar", save: "FOO=*" }],
       directories: [],
     })
+    for (const item of parsed.commands) expect(Wildcard.match(item.resource, item.save)).toBe(true)
   })
 
   test.each([
