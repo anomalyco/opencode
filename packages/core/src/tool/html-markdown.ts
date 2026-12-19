@@ -175,8 +175,9 @@ export function convertHTMLToMarkdown(html: string) {
         part
           .replace(/([\\`*_[\]<>|])/g, "\\$1")
           .replace(/~/g, "\\~")
-          .replace(/^([#+-])/, "\\$1")
-          .replace(/^(\d+)\./, "$1\\."),
+          // A word is whitespace-free, so it can only open a heading, list, or rule when it is all marker.
+          .replace(/^([#+-])(?=\1*$)/, "\\$1")
+          .replace(/^(\d+)\.$/, "$1\\."),
         true,
         true,
       )
