@@ -87,6 +87,9 @@ export type OversizedLine = { readonly line: number; readonly bytes: number; rea
 
 export const DirectoryContent = Schema.Struct({
   type: Schema.Literal("directory"),
+  offset: Schema.optionalKey(PositiveInt).annotate({
+    description: "The first entry in this page when it starts before the requested offset.",
+  }),
   next: Schema.optionalKey(PositiveInt).annotate({
     description: "The entry to continue reading from. Absent when the listing reaches the last entry.",
   }),
@@ -355,7 +358,7 @@ const textPage = Effect.fnUntraced(function* (
 })
 
 const list = (items: ReadonlyArray<Environment.DirEntry>, page: PageInput, sep = path.sep): DirectoryContent => {
-  const offset = page.offset || 1
+  const requested = page.offset || 1
   const limit = Math.min(page.limit || MAX_READ_LINES, MAX_READ_LINES)
   const visible = items
     .flatMap((item) =>
@@ -364,9 +367,15 @@ const list = (items: ReadonlyArray<Environment.DirEntry>, page: PageInput, sep =
         : [{ name: item.name + (item.type === "directory" ? sep : ""), directory: item.type === "directory" }],
     )
     .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name))
+  // A past-end offset returns the last page, as a text read returns the last lines, and marks where it starts.
+  // The count in the heading is over these listed entries: entries of another kind (sockets, FIFOs) are never
+  // listed, so counting them would name entries the model cannot reach.
+  const offset = requested > visible.length ? Math.max(1, visible.length - limit + 1) : requested
   const selected = visible.slice(offset - 1, offset - 1 + limit)
   return {
     type: "directory",
+    // Only a page that starts before the requested offset needs to say where it starts; an empty page has none.
+    ...(offset === requested || selected.length === 0 ? {} : { offset }),
     entries: selected.map((entry) => entry.name),
     ...(offset - 1 + selected.length < visible.length ? { next: offset + selected.length } : {}),
   }

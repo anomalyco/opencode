@@ -714,6 +714,71 @@ describe("ReadToolFileSystem", () => {
     }),
   )
 
+  it.effect("returns the last directory page when the offset is past the end", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      yield* Effect.forEach(["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"], (name) =>
+        files.writeFileString(path.join(directory, name), ""),
+      { discard: true })
+
+      expect(
+        yield* ReadToolFileSystem.read(environment, absolute(directory), "folder", { offset: 100, limit: 2 }),
+      ).toEqual({ type: "directory", offset: 4, entries: ["d.txt", "e.txt"] })
+      expect(yield* ReadToolFileSystem.read(environment, absolute(directory), "folder", { offset: 100 })).toEqual({
+        type: "directory",
+        offset: 1,
+        entries: ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"],
+      })
+      expect(
+        yield* ReadToolFileSystem.read(environment, absolute(directory), "folder", { offset: 6, limit: 1 }),
+      ).toEqual({ type: "directory", offset: 5, entries: ["e.txt"] })
+      // The last page in range is an ordinary page: no tail marker and no next.
+      expect(
+        yield* ReadToolFileSystem.read(environment, absolute(directory), "folder", { offset: 5, limit: 1 }),
+      ).toEqual({ type: "directory", entries: ["e.txt"] })
+      expect(yield* ReadToolFileSystem.read(environment, absolute(directory), "folder", { offset: 4 })).toEqual({
+        type: "directory",
+        entries: ["d.txt", "e.txt"],
+      })
+    }),
+  )
+
+  it.effect("returns an empty directory page when the offset is past the end of an empty directory", () =>
+    Effect.gen(function* () {
+      const { environment, directory } = yield* fixture
+
+      expect(yield* ReadToolFileSystem.read(environment, absolute(directory), "folder", { offset: 5 })).toEqual({
+        type: "directory",
+        entries: [],
+      })
+    }),
+  )
+
+  it.effect("counts only the entries a directory listing shows", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      yield* files.writeFileString(path.join(directory, "a.txt"), "")
+      yield* files.writeFileString(path.join(directory, "b.txt"), "")
+      // A socket or FIFO is never listed, so it is not part of the page's numbering either: with it counted, a
+      // one-entry page would start at 3 and come back empty.
+      const withSpecial = {
+        ...environment,
+        list: (target: string) =>
+          environment.list(target).pipe(
+            Effect.map((entries) => [...entries, { name: "pipe", type: "other" as const }]),
+          ),
+      }
+
+      expect(
+        yield* ReadToolFileSystem.read(withSpecial, absolute(directory), "folder", { offset: 100, limit: 1 }),
+      ).toEqual({
+        type: "directory",
+        offset: 2,
+        entries: ["b.txt"],
+      })
+    }),
+  )
+
   it.effect("stops checking for null bytes after the requested page", () =>
     Effect.gen(function* () {
       const { environment, files, directory } = yield* fixture
