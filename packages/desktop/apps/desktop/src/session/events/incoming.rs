@@ -111,9 +111,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     crate::panels::width::forget_session_compact(s, del);
                 }
                 s.forget_session_queues(&ids);
-                if !s.kernel.slots.untracked(&crate::restore::RESTORE).promoted_drafts_empty() {
-                    crate::restore::prune_promoted_sessions(s, &server, &ids);
-                }
+                crate::restore::prune_promoted_sessions(s, &server, &ids);
                 let open_here = match &*s.route {
                     Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
                     _ => None,
@@ -510,9 +508,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 return false;
             }
             let here = crate::servers::runtime::active(s).clone();
-            if !s.kernel.slots.untracked(&crate::restore::RESTORE).promoted_drafts_empty() {
-                crate::restore::prune_promoted_sessions(s, &here, std::slice::from_ref(&id));
-            }
+            crate::restore::prune_promoted_sessions(s, &here, std::slice::from_ref(&id));
             let owns_tab = has_session_tab(s, &here, &id);
             let is_routed = s.route == Route::here(id.clone());
             let has_parent = is_routed && !owns_tab && surviving_parent_for(s, &id, std::slice::from_ref(&id), None, Some(&id)).is_some();

@@ -310,32 +310,48 @@ pub fn resolve_promoted_draft(host: &dyn RestoreHost, server: &ServerKey, key: &
 /// Drops promoted-draft redirects pointing at any deleted session in `ids` on `server` (and any
 /// parked staged attachments queued under those sessions or their source draft keys).
 pub fn prune_promoted_sessions(host: &mut dyn RestoreHost, server: &ServerKey, ids: &[String]) {
-    let matched: Vec<(usize, ServerKey, String)> = host
+    if ids.is_empty() {
+        return;
+    }
+    let matched: Vec<(usize, String)> = host
         .restore()
         .promoted_drafts
         .iter()
         .enumerate()
         .filter(|(_, (srv, _, to))| host.same_peer_key(srv, server) && ids.iter().any(|id| id == to))
-        .map(|(i, (srv, from, _))| (i, srv.clone(), from.clone()))
+        .map(|(i, (_, from, _))| (i, from.clone()))
         .collect();
-    if matched.is_empty() {
+    if !matched.is_empty() {
+        let promoted = &mut host.restore_mut().promoted_drafts;
+        for (i, _) in matched.iter().rev() {
+            promoted.remove(*i);
+        }
+    }
+    let any_staged = PARKED_UPLOADS.with(|m| !m.borrow().is_empty())
+        || PARKED_INLINE_FILES.with(|m| !m.borrow().is_empty());
+    if !any_staged {
         return;
     }
     let window_id = host.window_id().to_owned();
-    let promoted = &mut host.restore_mut().promoted_drafts;
-    for (i, _, _) in matched.iter().rev() {
-        promoted.remove(*i);
-    }
-    for id in ids {
-        let _ = take_parked_uploads(&window_id, server, id);
-        let _ = take_parked_inlines(&window_id, server, id);
-    }
-    for (_, srv, from) in &matched {
-        let _ = take_parked_uploads(&window_id, server, from);
-        let _ = take_parked_inlines(&window_id, server, from);
-        if srv != server {
-            let _ = take_parked_uploads(&window_id, srv, from);
-            let _ = take_parked_inlines(&window_id, srv, from);
-        }
+    let matches = |w: &str, srv: &ServerKey, k: &str| {
+        w == window_id
+            && host.same_peer_key(srv, server)
+            && (ids.iter().any(|id| id == k) || matched.iter().any(|(_, from)| from == k))
+    };
+    let mut removed = false;
+    PARKED_UPLOADS.with(|m| {
+        let mut map = m.borrow_mut();
+        let before = map.len();
+        map.retain(|(w, srv, k), _| !matches(w, srv, k));
+        removed |= map.len() != before;
+    });
+    PARKED_INLINE_FILES.with(|m| {
+        let mut map = m.borrow_mut();
+        let before = map.len();
+        map.retain(|(w, srv, k), _| !matches(w, srv, k));
+        removed |= map.len() != before;
+    });
+    if removed {
+        host.restore().note_parked_drafts_changed();
     }
 }
