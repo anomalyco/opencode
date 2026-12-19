@@ -192,16 +192,35 @@ if (-not $NoBuild) {
   $cargoArgs = @('build', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
   if ($Playground) { $cargoArgs += @('--features', 'playground') }
   if (-not $Dev) {
-    # Smallest Wasm bundle: opt-level = "z" + fat LTO + single codegen unit, while keeping hot
+    # Smallest Wasm bundle: opt-level = "z" + fat LTO + single codegen unit, keeping only hot
     # CPU-first Frame-0 rasterization crates (`zeno`, `rune-paint`, `rune-cpu-boot`) at
-    # opt-level = 3 via Cargo `--config` (leaving root Cargo.toml untouched for native desktop).
+    # opt-level = 3 via Cargo `--config`. Also pin root Cargo.toml's other 17 native
+    # `[profile.release.package.<crate>]` `opt-level = 3` leaf/engine overrides back to `"z"`
+    # (named package overrides in Cargo.toml take precedence over `profile.release.opt-level="z"`).
     # Callers may still set CARGO_PROFILE_RELEASE_* env vars to override defaults for faster local
     # iteration.
     $cargoArgs += @(
       '--release',
       '--config', 'profile.release.package.zeno.opt-level=3',
       '--config', 'profile.release.package.rune-paint.opt-level=3',
-      '--config', 'profile.release.package.rune-cpu-boot.opt-level=3'
+      '--config', 'profile.release.package.rune-cpu-boot.opt-level=3',
+      '--config', 'profile.release.package.rune-motion.opt-level="z"',
+      '--config', 'profile.release.package.rune-layout.opt-level="z"',
+      '--config', 'profile.release.package.rune-shape.opt-level="z"',
+      '--config', 'profile.release.package.rune-svg.opt-level="z"',
+      '--config', 'profile.release.package.rune-runtime-paint.opt-level="z"',
+      '--config', 'profile.release.package.rune-render-core.opt-level="z"',
+      '--config', 'profile.release.package.rune-gpu.opt-level="z"',
+      '--config', 'profile.release.package.rune-host.opt-level="z"',
+      '--config', 'profile.release.package.rune-present.opt-level="z"',
+      '--config', 'profile.release.package.rune-runtime.opt-level="z"',
+      '--config', 'profile.release.package.rune-el.opt-level="z"',
+      '--config', 'profile.release.package.rune-text.opt-level="z"',
+      '--config', 'profile.release.package.rune-text-raster.opt-level="z"',
+      '--config', 'profile.release.package.rune-image.opt-level="z"',
+      '--config', 'profile.release.package.opencode-search.opt-level="z"',
+      '--config', 'profile.release.package.project-icon.opt-level="z"',
+      '--config', 'profile.release.package.memchr.opt-level="z"'
     )
     if (-not $env:CARGO_PROFILE_RELEASE_OPT_LEVEL) { $cargoArgs += @('--config', 'profile.release.opt-level="z"') }
     if (-not $env:CARGO_PROFILE_RELEASE_LTO) { $cargoArgs += @('--config', $(if ($fastRelease) { 'profile.release.lto="thin"' } else { 'profile.release.lto="fat"' })) }
