@@ -46,23 +46,29 @@ const FISH_PATH_PROBE_CMD =
     "printf '\\n__OC_%s__=%s\\n' PATH (string join : -- $PATH); printf '\\n__OC_%s__=%s\\n' XDG_STATE_HOME \"$XDG_STATE_HOME\"";
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Sidecar-authoritative keys that saved `service.json` `env` may not override.
 const RESERVED_ENV_KEYS = new Set([
-    "XDG_STATE_HOME",
     "OPENCODE_SERVER_PASSWORD",
     "OPENCODE_CLIENT",
     "WSLENV",
 ]);
 
 function isAllowedServiceEnv(key, value) {
-    return (
-        typeof key === "string" &&
-        typeof value === "string" &&
-        ENV_KEY.test(key) &&
-        !RESERVED_ENV_KEYS.has(key) &&
-        !key.startsWith("__oc_") &&
-        !key.includes("\0") &&
-        !value.includes("\0")
-    );
+    if (
+        typeof key !== "string" ||
+        typeof value !== "string" ||
+        !ENV_KEY.test(key) ||
+        RESERVED_ENV_KEYS.has(key) ||
+        key.startsWith("__oc_") ||
+        key.includes("\0") ||
+        value.includes("\0")
+    ) {
+        return false;
+    }
+    if (key === "XDG_STATE_HOME") {
+        return value.length > 0 && !value.includes("\r") && !value.includes("\n");
+    }
+    return true;
 }
 
 // The managed CLI's path, falling back to non-Windows-interop PATH entries and standard
@@ -207,13 +213,6 @@ runtime.installScript = function installScript(version) {
 // sidecar-authoritative overrides.
 function envPreludeLines(serviceEnv) {
     const envLines = [];
-    const hasServiceStateHome =
-        serviceEnv !== null &&
-        typeof serviceEnv === "object" &&
-        !Array.isArray(serviceEnv) &&
-        Object.prototype.hasOwnProperty.call(serviceEnv, "XDG_STATE_HOME") &&
-        typeof serviceEnv.XDG_STATE_HOME === "string" &&
-        serviceEnv.XDG_STATE_HOME.length > 0;
     if (serviceEnv !== null && typeof serviceEnv === "object" && !Array.isArray(serviceEnv)) {
         for (const key of Object.keys(serviceEnv)) {
             const value = serviceEnv[key];
@@ -331,9 +330,7 @@ function envPreludeLines(serviceEnv) {
         'export NO_PROXY="$__oc_no_proxy"',
         'export no_proxy="$__oc_no_proxy"',
         "export OPENCODE_CLIENT=desktop",
-        ...(hasServiceStateHome
-            ? []
-            : ['if [ -z "${XDG_STATE_HOME:-}" ] && [ -n "$__oc_probed_state" ]; then XDG_STATE_HOME="$__oc_probed_state"; fi']),
+        'if [ -z "${XDG_STATE_HOME:-}" ] && [ -n "$__oc_probed_state" ]; then XDG_STATE_HOME="$__oc_probed_state"; fi',
         'export XDG_STATE_HOME="${XDG_STATE_HOME:-${HOME:-}/.local/state}"',
     ];
 }
@@ -355,25 +352,137 @@ runtime.stopServiceScript = function stopServiceScript(opencode) {
     return `if [ -x ${bin} ]; then ${bin} service stop </dev/null >/dev/null 2>&1 || true; fi\n`;
 };
 
-const SED_PID = 's/\\\\\\\\//g; s/\\\\"//g; s/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p';
-const SED_URL = 's/\\\\\\\\//g; s/\\\\"//g; s/.*"url"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p';
+// Depth-tracking POSIX awk scanner (mawk/gawk compatible): reads a full JSON object across
+// lines, skips nested objects/arrays and escaped strings, extracts strictly top-level `pid`
+// (unquoted positive integer), `url` (string), and rejects top-level `alive` of `false` or `0`.
+const AWK_PARSE_REG = [
+    "function ws(   c) {",
+    "  while (i <= n) {",
+    "    c = substr(s, i, 1)",
+    "    if (c != \" \" && c != \"\\t\" && c != \"\\r\" && c != \"\\n\") break",
+    "    i++",
+    "  }",
+    "}",
+    "function rstr(   o, c, e) {",
+    "  o = \"\"; sok = 0",
+    "  if (substr(s, i, 1) != \"\\\"\") return \"\"",
+    "  i++",
+    "  while (i <= n) {",
+    "    c = substr(s, i, 1); i++",
+    "    if (c == \"\\\"\") { sok = 1; return o }",
+    "    if (c == \"\\\\\") {",
+    "      if (i > n) return \"\"",
+    "      e = substr(s, i, 1); i++",
+    "      if (e == \"\\\"\" || e == \"\\\\\" || e == \"/\") o = o e",
+    "      else if (e == \"b\") o = o \"\\b\"",
+    "      else if (e == \"f\") o = o \"\\f\"",
+    "      else if (e == \"n\") o = o \"\\n\"",
+    "      else if (e == \"r\") o = o \"\\r\"",
+    "      else if (e == \"t\") o = o \"\\t\"",
+    "      else if (e == \"u\") { if (i + 3 > n) return \"\"; o = o \"\\\\u\" substr(s, i, 4); i += 4 }",
+    "      else return \"\"",
+    "    } else {",
+    "      o = o c",
+    "    }",
+    "  }",
+    "  return \"\"",
+    "}",
+    "function sval(   c, d) {",
+    "  ws()",
+    "  if (i > n) return 0",
+    "  c = substr(s, i, 1)",
+    "  if (c == \"\\\"\") { rstr(); return sok }",
+    "  if (c == \"{\" || c == \"[\") {",
+    "    d = 0",
+    "    while (i <= n) {",
+    "      c = substr(s, i, 1)",
+    "      if (c == \"\\\"\") { rstr(); if (!sok) return 0 }",
+    "      else if (c == \"{\" || c == \"[\") { d++; i++ }",
+    "      else if (c == \"}\" || c == \"]\") { d--; i++; if (d == 0) return 1 }",
+    "      else i++",
+    "    }",
+    "    return 0",
+    "  }",
+    "  while (i <= n) {",
+    "    c = substr(s, i, 1)",
+    "    if (c == \",\" || c == \"}\" || c == \"]\" || c == \" \" || c == \"\\t\" || c == \"\\r\" || c == \"\\n\") break",
+    "    i++",
+    "  }",
+    "  return 1",
+    "}",
+    "{ s = (NR == 1 ? $0 : s \"\\n\" $0) }",
+    "END {",
+    "  n = length(s); i = 1; pid = \"\"; url = \"\"; alive = \"1\"; bad = 0",
+    "  ws()",
+    "  if (i > n || substr(s, i, 1) != \"{\") exit 1",
+    "  i++; ws()",
+    "  if (i <= n && substr(s, i, 1) == \"}\") exit 1",
+    "  while (i <= n) {",
+    "    ws()",
+    "    if (substr(s, i, 1) != \"\\\"\") exit 1",
+    "    k = rstr(); if (!sok) exit 1",
+    "    ws()",
+    "    if (substr(s, i, 1) != \":\") exit 1",
+    "    i++; ws()",
+    "    if (k == \"pid\" || k == \"alive\") {",
+    "      c = substr(s, i, 1)",
+    "      if (c == \"\\\"\" || c == \"{\" || c == \"[\") {",
+    "        if (k == \"pid\") { pid = \"\"; bad = 1 }",
+    "        else alive = \"1\"",
+    "        if (!sval()) exit 1",
+    "      } else {",
+    "        v = \"\"",
+    "        while (i <= n) {",
+    "          c = substr(s, i, 1)",
+    "          if (c == \",\" || c == \"}\" || c == \" \" || c == \"\\t\" || c == \"\\r\" || c == \"\\n\") break",
+    "          v = v c; i++",
+    "        }",
+    "        if (k == \"pid\") {",
+    "          if (v ~ /^[1-9][0-9]*$/) { pid = v; bad = 0 }",
+    "          else { pid = \"\"; bad = 1 }",
+    "        } else {",
+    "          alive = (v == \"false\" || v == \"0\") ? \"0\" : \"1\"",
+    "        }",
+    "      }",
+    "    } else if (k == \"url\") {",
+    "      if (substr(s, i, 1) == \"\\\"\") {",
+    "        v = rstr(); if (!sok) exit 1",
+    "        url = (index(v, \"\\n\") == 0 && index(v, \"\\r\") == 0 && index(v, \"\\t\") == 0) ? v : \"\"",
+    "      } else {",
+    "        url = \"\"",
+    "        if (!sval()) exit 1",
+    "      }",
+    "    } else {",
+    "      if (!sval()) exit 1",
+    "    }",
+    "    ws()",
+    "    c = substr(s, i, 1)",
+    "    if (c == \",\") { i++; continue }",
+    "    if (c == \"}\") { i++; break }",
+    "    exit 1",
+    "  }",
+    "  ws()",
+    "  if (i <= n || bad || alive == \"0\" || pid == \"\" || url == \"\") exit 1",
+    "  printf \"%s\\t%s\\n\", pid, url",
+    "}",
+].join("\n");
 
 // Adopts a running WSL `opencode serve --service` (or starts it via `service start` when none
 // is live), selects a single winning `service*.json` registration per scan (avoiding re-reading
-// from disk), prints that exact payload inside format-split random sentinels, then holds the
-// WSL session open while the selected daemon PID stays alive.
+// from disk), prints `watcher_pid=<N>` and that exact payload inside format-split random sentinels,
+// then holds the WSL session open while the selected daemon PID stays alive.
 runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, serviceEnv) {
     if (typeof marker !== "string" || marker.length === 0) return "exit 1\n";
     const qBegin = runtime.quote(`WSL_REG_BEGIN_${marker}`);
     const qEnd = runtime.quote(`WSL_REG_END_${marker}`);
     const qItemBegin = runtime.quote(`WSL_ITEM_BEGIN_${marker}`);
     const qItemEnd = runtime.quote(`WSL_ITEM_END_${marker}`);
-    const qSedPid = runtime.quote(SED_PID);
-    const qSedUrl = runtime.quote(SED_URL);
+    const qAwk = runtime.quote(AWK_PARSE_REG);
     return [
         ...envPreludeLines(serviceEnv),
         `__oc_bin=${runtime.quote(opencode)}`,
         '__oc_state="$XDG_STATE_HOME"',
+        "__oc_tab=$(printf '\\t')",
         "__oc_norm_url() {",
         "  __oc_u=$(printf '%s' \"${1:-}\" | tr '[:upper:]' '[:lower:]')",
         '  case "$__oc_u" in http://*) __oc_u="${__oc_u#http://}" ;; *) return 0 ;; esac',
@@ -398,11 +507,13 @@ runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, s
         '    [ -f "$__oc_file" ] && [ -r "$__oc_file" ] || continue',
         '    __oc_raw=$(cat -- "$__oc_file" 2>/dev/null || true)',
         '    [ -n "$__oc_raw" ] || continue',
-        `    __oc_cand_pid=$(printf '%s\\n' "$__oc_raw" | sed -n ${qSedPid} 2>/dev/null | head -n 1 || true)`,
+        `    __oc_parsed=$(printf '%s\\n' "$__oc_raw" | awk ${qAwk} 2>/dev/null || true)`,
+        '    case "$__oc_parsed" in *"$__oc_tab"*) ;; *) __oc_raw=""; continue ;; esac',
+        '    __oc_cand_pid="${__oc_parsed%%$__oc_tab*}"',
+        '    __oc_cand_url="${__oc_parsed#*$__oc_tab}"',
         '    case "$__oc_cand_pid" in \'\'|0*|*[!0-9]*) __oc_raw=""; continue ;; esac',
-        '    if ! { [ "${#__oc_cand_pid}" -le 18 ] && [ "$__oc_cand_pid" -gt 0 ]; } 2>/dev/null; then __oc_raw=""; continue; fi',
+        '    if ! { [ "${#__oc_cand_pid}" -le 15 ] && [ "$__oc_cand_pid" -gt 0 ]; } 2>/dev/null; then __oc_raw=""; continue; fi',
         '    if ! kill -0 "$__oc_cand_pid" 2>/dev/null; then __oc_raw=""; continue; fi',
-        `    __oc_cand_url=$(printf '%s\\n' "$__oc_raw" | sed -n ${qSedUrl} 2>/dev/null | head -n 1 || true)`,
         '    __oc_cand_norm=$(__oc_norm_url "$__oc_cand_url")',
         '    if [ -z "$__oc_cand_norm" ]; then __oc_raw=""; continue; fi',
         '    if [ -z "$__oc_first_pid" ]; then __oc_first_pid="$__oc_cand_pid"; __oc_first_json="$__oc_raw"; fi',
@@ -422,6 +533,7 @@ runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, s
         '[ -n "$__oc_pid" ] && [ -n "$__oc_sel_json" ] || exit 1',
         `printf '\\n__OC_%s__\\n' ${qBegin}`,
         'if [ -n "$__oc_status" ]; then printf \'STATUS=%s\\n\' "$__oc_status"; fi',
+        'printf \'watcher_pid=%s\\n\' "$__oc_pid"',
         `printf '__OC_%s__ alive=1\\n' ${qItemBegin}`,
         "printf '%s\\n' \"$__oc_sel_json\"",
         "unset __oc_sel_json",
@@ -478,12 +590,18 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
     const itemEnd = `\n__OC_WSL_ITEM_END_${marker}__\n`;
     const firstItem = block.indexOf(itemBegin);
     let status = null;
+    let watcherPid = null;
     for (const line of (firstItem === -1 ? block : block.slice(0, firstItem)).split("\n")) {
         if (line.startsWith("STATUS=")) {
             const s = trim(line.slice(7));
             if (s.length > 0) status = s;
+        } else if (line.startsWith("watcher_pid=")) {
+            const raw = trim(line.slice(12));
+            const n = /^[1-9]\d{0,14}$/.test(raw) ? Number(raw) : 0;
+            watcherPid = watcherPid === null && isPositiveInt(n) ? n : -1;
         }
     }
+    if (watcherPid === -1) return null;
     const candidates = [];
     let pos = firstItem === -1 ? block.length : firstItem;
     while (pos < block.length) {
@@ -505,7 +623,13 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
         if (alive === "0") continue;
         const v = decode(payload);
         const url = v !== null && typeof v === "object" && !Array.isArray(v) ? normalizeLoopbackUrl(v.url) : null;
-        if (url !== null && (v.password === undefined || v.password === null || typeof v.password === "string") && isPositiveInt(v.pid)) {
+        if (
+            url !== null &&
+            v.alive !== false &&
+            v.alive !== 0 &&
+            (v.password === undefined || v.password === null || typeof v.password === "string") &&
+            isPositiveInt(v.pid)
+        ) {
             candidates.push({ url, password: typeof v.password === "string" ? v.password : "", pid: v.pid, alive });
         }
     }
@@ -518,7 +642,8 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
             : statusStopped
               ? candidates.find((c) => c.alive === "1") || null
               : pick(candidates);
-    return chosen ? { url: chosen.url, password: chosen.password, pid: chosen.pid } : null;
+    if (!chosen || (watcherPid !== null && chosen.pid !== watcherPid)) return null;
+    return { url: chosen.url, password: chosen.password, pid: chosen.pid };
 };
 
 // Removes complete `BEGIN...END` registration blocks and any incomplete trailing `BEGIN...` slice

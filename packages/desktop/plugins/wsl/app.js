@@ -409,18 +409,19 @@ module.exports = plugin.defineApp((ctx) => {
         resolving[distro] = attempt;
         try {
             const deadline = System.Now() + runtime.SERVICE_PROBE_TIMEOUT * 1000;
-            while (!shuttingDown) {
+            while (!shuttingDown && System.Now() < deadline) {
                 const rem = Math.max(0.1, Math.min(2, (deadline - System.Now()) / 1000));
                 const answer = await Http.FetchAsync(service.infoProbeRequest(cur.url, cur.password, rem));
                 const expectedPid = sidecars[attempt] ? sidecars[attempt].pid : 0;
                 if (shuttingDown || (service.isHealthyInfo(answer) && service.pidMatches(answer.json, expectedPid))) return;
                 const still = findReadyDistro(distro);
                 if (!still || still.attempt !== attempt) return;
-                if (!service.isRetryableStatus(answer, expectedPid, false) || System.Now() >= deadline) {
-                    dispatch({ type: "start", id: `wsl:${distro}`, attempt: nextAttempt() });
-                    return;
-                }
+                if (!service.isRetryableStatus(answer, expectedPid, false) || System.Now() >= deadline) break;
                 await task.wait(0.2);
+            }
+            const now = findReadyDistro(distro);
+            if (!shuttingDown && now && now.attempt === attempt) {
+                dispatch({ type: "start", id: `wsl:${distro}`, attempt: nextAttempt() });
             }
         } finally {
             if (resolving[distro] === attempt) delete resolving[distro];
