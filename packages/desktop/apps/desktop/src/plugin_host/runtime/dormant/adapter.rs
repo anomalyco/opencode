@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use std::time::Duration;
 use opencode_feature_plugin_dormancy::dormant::core;
 use opencode_feature_plugin_dormancy::dormant::host::{
     ActiveRoute, AppHalfFlags, BoolAction, ContribsTarget, DeferredPlugin, DormancyAction as A,
-    HostClock, HostQuery as Q, HostText, HostU64, PairQuery, PluginDormancyHost, PluginLife,
+    HostClock, HostQuery as Q, HostText, HostU64, NextDefer, PairQuery, PluginDormancyHost, PluginLife,
     PluginSlot, QuiescentCleanKey, ReadMode, ReadSideEffect, ServerEvent, ServerSourceEntry,
     SettingsPage, TimerQuery, TimingQuery, TranscriptProbe, VmScan, WarmthRefs, ZeroVmStamp,
 };
@@ -42,6 +42,11 @@ use crate::plugin_host::{
     server_sources, servers, services, signal_epoch,
 };
 use crate::settings::pages::Page;
+
+#[derive(Default)]
+struct NextDeferSlot(Cell<NextDefer>);
+
+static NEXT_DEFER: opencode_kernel::Slot<NextDeferSlot> = opencode_kernel::Slot::new();
 
 /// The window is closing: its dormant plugins' app halves are no longer listed for it.
 pub(super) fn close(host: &PluginHost) {
@@ -346,6 +351,11 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::DebugBarShown => first_screen::debug_bar_shown(),
         Q::MemoryLogActive => services::diag::memory_log_active(),
         Q::Headless => crate::headless(),
+        Q::CanThrottle => crate::tick::can_throttle(app),
+        Q::FrameBusy => crate::tick::can_throttle(app)
+            && (crate::tick::is_persist_frame_busy()
+                || crate::tick::is_resize_dragging(app)
+                || crate::tick::is_scroll_or_drag_active()),
         Q::FlagPluginsEager => crate::flag("--plugins-eager"),
         Q::StorageReady => crate::storage::is_ready(),
         Q::SettingsOpen => App::settings_open(app),
@@ -431,6 +441,8 @@ impl PluginDormancyHost for App {
     fn catch_up_mut(&mut self) -> &mut BTreeMap<String, Vec<ServerEvent>> { &mut self.plugins.dormant.catch_up }
     fn watchdog_retries_mut(&mut self) -> &mut BTreeMap<String, u8> { &mut self.plugins.dormant.watchdog_retries }
     fn idle_wake_untracked(&self) -> &DormantWake { &plugins_untracked(self).dormant.idle_wake }
+    fn next_defer_cell(&self) -> Option<&Cell<NextDefer>> { self.kernel.slots.try_untracked(&NEXT_DEFER).map(|s| &s.0) }
+    fn next_defer_cell_or_init(&mut self) -> &Cell<NextDefer> { &self.kernel.slots.get_or_default_untracked(&NEXT_DEFER).0 }
     fn poll_slot_untracked(&self) -> Option<&PluginPollSlot> { self.kernel.slots.try_untracked(&super::PLUGIN_POLL_STATE) }
 
     fn warmth_untracked(&self) -> WarmthRefs<'_> {
