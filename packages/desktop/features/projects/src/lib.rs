@@ -475,15 +475,21 @@ pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, d
         .or_else(|| project_containing(host, dir))
 }
 
-/// The project rooted at `dir` or with it as a sandbox, preferring `id` when several are.
+/// The project rooted at `dir` (preferred) or with it as a sandbox/worktree, preferring `id` when several match.
 fn project_exactly_at<'a>(host: &'a dyn ProjectsHost, dir: &str, id: &str) -> Option<&'a Project> {
     let dir = path::trim(dir.trim());
     if dir.is_empty() {
         return None;
     }
-    // Its checkout, or one of its worktrees: a sandbox, or one the server's inventory lists.
-    let at = |p: &&Project| path::same(path::trim(&p.directory), dir) || host.has_worktree_at(p, dir);
-    host.project(id).filter(at).or_else(|| host.projects().iter().find(at))
+    // Prefer an explicit `id` match, then an exact checkout root, and only then a worktree/sandbox
+    // match so a more-recently-active project listing `dir` as a worktree cannot claim a folder
+    // registered as its own project.
+    let exact = |p: &&Project| path::same(path::trim(&p.directory), dir);
+    let worktree = |p: &&Project| host.has_worktree_at(p, dir);
+    host.project(id)
+        .filter(|p| exact(p) || worktree(p))
+        .or_else(|| host.projects().iter().find(exact))
+        .or_else(|| host.projects().iter().find(worktree))
 }
 
 fn project_containing<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
