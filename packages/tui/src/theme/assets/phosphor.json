@@ -1,0 +1,228 @@
+{
+  "$schema": "https://opencode.ai/theme.json",
+  "defs": {
+    "phosphor-ink": "#000800",
+    "phosphor-text": "#33ff66",
+    "phosphor-muted": "#1f9e46",
+    "phosphor-faint": "#14662e",
+    "phosphor-hi": "#7dff9e",
+    "phosphor-hi2": "#8dffab",
+    "phosphor-hi3": "#b6ffc8",
+    "phosphor-hi4": "#d8ffe2",
+    "phosphor-paper0": "#e8fff0",
+    "phosphor-panel0": "#03140a",
+    "phosphor-panel1": "#06190d",
+    "phosphor-panel2": "#0a2112",
+    "phosphor-border": "#1f7a3a",
+    "phosphor-addedBg": "#052a12",
+    "phosphor-removedBg": "#071a0c",
+    "phosphor-addedLn": "#041f0e",
+    "phosphor-removedLn": "#06150a",
+    "phosphor-removedHi": "#4dff85",
+    "phosphor-dim": "#0d4420",
+    "phosphor-ink2": "#041a0c",
+    "phosphor-faint2": "#0a3318"
+  },
+  "theme": {
+    "primary": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "secondary": {
+      "dark": "phosphor-muted",
+      "light": "phosphor-muted"
+    },
+    "accent": {
+      "dark": "phosphor-hi3",
+      "light": "phosphor-hi3"
+    },
+    "error": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "warning": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "success": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "info": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "text": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "textMuted": {
+      "dark": "phosphor-muted",
+      "light": "phosphor-muted"
+    },
+    "background": {
+      "dark": "phosphor-ink",
+      "light": "phosphor-ink"
+    },
+    "backgroundPanel": {
+      "dark": "phosphor-panel0",
+      "light": "phosphor-panel0"
+    },
+    "backgroundElement": {
+      "dark": "phosphor-panel1",
+      "light": "phosphor-panel1"
+    },
+    "border": {
+      "dark": "phosphor-border",
+      "light": "phosphor-border"
+    },
+    "borderActive": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "borderSubtle": {
+      "dark": "phosphor-panel2",
+      "light": "phosphor-panel2"
+    },
+    "diffAdded": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "diffRemoved": {
+      "dark": "phosphor-muted",
+      "light": "phosphor-muted"
+    },
+    "diffContext": {
+      "dark": "phosphor-faint",
+      "light": "phosphor-faint"
+    },
+    "diffHunkHeader": {
+      "dark": "phosphor-faint",
+      "light": "phosphor-faint"
+    },
+    "diffHighlightAdded": {
+      "dark": "phosphor-hi3",
+      "light": "phosphor-hi3"
+    },
+    "diffHighlightRemoved": {
+      "dark": "phosphor-removedHi",
+      "light": "phosphor-removedHi"
+    },
+    "diffAddedBg": {
+      "dark": "phosphor-addedBg",
+      "light": "phosphor-addedBg"
+    },
+    "diffRemovedBg": {
+      "dark": "phosphor-removedBg",
+      "light": "phosphor-removedBg"
+    },
+    "diffContextBg": {
+      "dark": "phosphor-panel0",
+      "light": "phosphor-panel0"
+    },
+    "diffLineNumber": {
+      "dark": "phosphor-faint",
+      "light": "phosphor-faint"
+    },
+    "diffAddedLineNumberBg": {
+      "dark": "phosphor-addedLn",
+      "light": "phosphor-addedLn"
+    },
+    "diffRemovedLineNumberBg": {
+      "dark": "phosphor-removedLn",
+      "light": "phosphor-removedLn"
+    },
+    "markdownText": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "markdownHeading": {
+      "dark": "phosphor-hi",
+      "light": "phosphor-hi"
+    },
+    "markdownLink": {
+      "dark": "phosphor-hi2",
+      "light": "phosphor-hi2"
+    },
+    "markdownLinkText": {
+      "dark": "phosphor-hi2",
+      "light": "phosphor-hi2"
+    },
+    "markdownCode": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "markdownBlockQuote": {
+      "dark": "phosphor-muted",
+      "light": "phosphor-muted"
+    },
+    "markdownEmph": {
+      "dark": "phosphor-hi4",
+      "light": "phosphor-hi4"
+    },
+    "markdownStrong": {
+      "dark": "phosphor-hi",
+      "light": "phosphor-hi"
+    },
+    "markdownHorizontalRule": {
+      "dark": "phosphor-faint",
+      "light": "phosphor-faint"
+    },
+    "markdownListItem": {
+      "dark": "phosphor-hi",
+      "light": "phosphor-hi"
+    },
+    "markdownListEnumeration": {
+      "dark": "phosphor-hi2",
+      "light": "phosphor-hi2"
+    },
+    "markdownImage": {
+      "dark": "phosphor-hi2",
+      "light": "phosphor-hi2"
+    },
+    "markdownImageText": {
+      "dark": "phosphor-hi2",
+      "light": "phosphor-hi2"
+    },
+    "markdownCodeBlock": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "syntaxComment": {
+      "dark": "phosphor-faint",
+      "light": "phosphor-faint"
+    },
+    "syntaxKeyword": {
+      "dark": "phosphor-hi3",
+      "light": "phosphor-hi3"
+    },
+    "syntaxFunction": {
+      "dark": "phosphor-hi2",
+      "light": "phosphor-hi2"
+    },
+    "syntaxVariable": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "syntaxString": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    },
+    "syntaxNumber": {
+      "dark": "phosphor-hi4",
+      "light": "phosphor-hi4"
+    },
+    "syntaxType": {
+      "dark": "phosphor-hi",
+      "light": "phosphor-hi"
+    },
+    "syntaxOperator": {
+      "dark": "phosphor-muted",
+      "light": "phosphor-muted"
+    },
+    "syntaxPunctuation": {
+      "dark": "phosphor-text",
+      "light": "phosphor-text"
+    }
+  }
+}
