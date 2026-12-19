@@ -46,12 +46,11 @@ pub fn plan_preview_reload(
     if stored_hidden && effective_agent {
         return PreviewReload::Refuse;
     }
-    if t.residency().is_hibernated() {
-        return PreviewReload::InPlace;
-    }
+    let hibernated = t.residency().is_hibernated();
     let has_engine = t.has_engine_tab();
-    let live_confirmed = has_engine && t.engine_confirmed();
-    let degraded = !has_engine
+    let live_confirmed = !hibernated && has_engine && t.engine_confirmed();
+    let degraded = hibernated
+        || !has_engine
         || t.load_error.is_some()
         || t.refusal.as_deref() == Some("browser.preview.restricted");
     let trimmed = t.url.trim();
@@ -60,7 +59,8 @@ pub fn plan_preview_reload(
         return reopen_stored_if(stored, stored_hidden || degraded);
     }
     if !matches_preview_scheme(stored, trimmed) {
-        return if is_preview_scheme(trimmed) {
+        // Waking a hibernated preview always opens `stored`, so reconcile any differing-scheme URL.
+        return if is_preview_scheme(trimmed) || hibernated {
             reopen_stored_if(stored, stored_hidden || degraded)
         } else {
             PreviewReload::InPlace
@@ -127,7 +127,7 @@ pub fn plan_preview_reload(
                 PreviewReload::InPlace
             }
         }
-        (_, Some(PreviewTarget::NotPreview)) => PreviewReload::InPlace,
+        (_, Some(PreviewTarget::NotPreview)) if !hibernated => PreviewReload::InPlace,
         _ => reopen_stored_if(stored, stored_hidden || degraded),
     }
 }

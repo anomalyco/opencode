@@ -5,7 +5,7 @@ use rune::time::Instant;
 use crate::extensions::PopupState;
 use crate::installer::EngineStatus;
 use crate::prompts::{PermissionScope, SiteSetting};
-use crate::protocol::{ContextKind, HostMsg, PermissionKind};
+use crate::protocol::{ContextKind, HostMsg, PermissionKind, PreviewSpec};
 use crate::residency::{ExtensionWakeRequest, HiddenSnapshot, ResidencyEvent, TabResidency, step};
 
 use super::BrowserHost;
@@ -333,7 +333,27 @@ impl BrowserHost {
         }) else {
             return false;
         };
-        self.wake_tab_inner(tab_id, url, context, focused, false)
+        self.wake_tab_inner(tab_id, url, context, focused, false, None)
+    }
+
+    /// Wakes a hibernated preview `tab_id` at `display_url` and `spec`, preserving preview kind
+    /// and rejecting non-hibernated or live-engine tabs so no duplicate engine tab is opened.
+    pub fn wake_tab_to_preview(
+        &mut self,
+        tab_id: u64,
+        display_url: &str,
+        spec: PreviewSpec,
+        focused: bool,
+    ) -> bool {
+        if !self.tab(tab_id).is_some_and(|t| {
+            t.residency.is_hibernated()
+                && !t.has_engine_tab
+                && t.preview_spec.as_ref().is_some_and(|cur| cur.tag() == spec.tag())
+        }) {
+            return false;
+        }
+        let context = spec.context_kind(tab_id);
+        self.wake_tab_inner(tab_id, display_url.to_owned(), context, focused, true, Some(spec))
     }
 
     /// Wakes a hibernated `tab_id` directly to `raw_url` in `context`.
@@ -357,7 +377,7 @@ impl BrowserHost {
             self.bump_tabs_seq();
             return false;
         }
-        self.wake_tab_inner(tab_id, url, context, focused, true)
+        self.wake_tab_inner(tab_id, url, context, focused, true, None)
     }
 
     fn wake_tab_inner(
@@ -367,6 +387,7 @@ impl BrowserHost {
         mut context: ContextKind,
         focused: bool,
         update_url: bool,
+        preview_spec: Option<PreviewSpec>,
     ) -> bool {
         // Refresh `RemoteServer` loopback proxy from live `remote_proxies` and fail closed if absent.
         if !context.resolve_cached_proxy(&self.remote_proxies, true, true) {
@@ -377,7 +398,7 @@ impl BrowserHost {
             return false;
         }
         let ready = self.status() == EngineStatus::Ready;
-        let has_preview = self.tab(tab_id).is_some_and(|t| t.preview_spec.is_some());
+        let has_preview = preview_spec.is_some() || self.tab(tab_id).is_some_and(|t| t.preview_spec.is_some());
         if ready && !context.is_supported(self.engine_partitions(), self.engine_remote_proxy()) {
             if let Some(t) = self.tab_mut(tab_id) {
                 t.fail_refusal("browser.partitions.unsupported");
@@ -413,6 +434,10 @@ impl BrowserHost {
                 if t.url.capacity() > 4096 && t.url.len() < 512 {
                     t.url.shrink_to(512);
                 }
+            }
+            if let Some(spec) = preview_spec {
+                t.preview = Some(spec.tag());
+                t.preview_spec = Some(spec);
             }
             t.context.clone_from(&context);
             t.refusal = None;

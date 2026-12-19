@@ -688,7 +688,12 @@ mod native {
             self.workspace_panes.browser.host.clear_refusal(id);
             self.workspace_panes.browser.proxy_wake_tried.remove(&id);
             if self.workspace_panes.browser.host.tab(id).is_some_and(|t| t.residency().is_hibernated()) {
-                self.wake_browser_tab(id, self.active_browser_tab_id() == Some(id));
+                let focused = self.active_browser_tab_id() == Some(id);
+                if let Some((display_url, spec)) = preview_reopen {
+                    super::residency::wake_browser_tab_to_preview(self, id, &display_url, spec, focused);
+                } else {
+                    self.wake_browser_tab(id, focused);
+                }
                 return;
             }
             if let Some((display_url, spec)) = preview_reopen {
