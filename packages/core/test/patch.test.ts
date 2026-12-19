@@ -262,6 +262,41 @@ describe("Patch", () => {
     expect(Patch.derive("multiple.txt", [{ oldLines: ["a"], newLines: ["b"] }], "a\n\n\n").content).toBe("b\n\n\n")
   })
 
+  test("preserves CRLF line endings", () => {
+    expect(Patch.derive("update.txt", [{ oldLines: ["old"], newLines: ["new"] }], "old\r\nother\r\n").content).toBe(
+      "new\r\nother\r\n",
+    )
+    expect(Patch.derive("update.txt", [{ oldLines: ["other"], newLines: ["OTHER"] }], "old\r\nother\r\n").content).toBe(
+      "old\r\nOTHER\r\n",
+    )
+    expect(Patch.derive("update.txt", [{ oldLines: ["old"], newLines: ["new"] }], "old\nother\n").content).toBe(
+      "new\nother\n",
+    )
+    expect(Patch.derive("update.txt", [{ oldLines: ["a"], newLines: ["b"] }], "a\r\n\r\n").content).toBe("b\r\n\r\n")
+  })
+
+  test("keeps the bytes of a CRLF file outside the changed lines", () => {
+    // A mixed file keeps the old behavior: the one LF line makes the whole file join with LF.
+    expect(Patch.derive("mixed.txt", [{ oldLines: ["b"], newLines: ["B"] }], "a\nb\r\n").content).toBe("a\nB\n")
+    // A trailing bare CR is a line of its own and is not dropped as if it were the terminating newline.
+    expect(Patch.derive("bare.txt", [], "a\r\n\r").content).toBe("a\r\n\r\n")
+    // No terminating newline: the last line still ends in the file's CRLF.
+    expect(Patch.derive("open.txt", [{ oldLines: ["a"], newLines: ["A"] }], "a\r\nb").content).toBe("A\r\nb\r\n")
+    // A line whose own content ends in CR keeps it while untouched.
+    expect(Patch.derive("cr.txt", [{ oldLines: ["b"], newLines: ["B"] }], "a\r\r\nb\r\n").content).toBe("a\r\r\nB\r\n")
+    // Matching works like an LF file: exact wins over rstrip, so the exact line is the one updated.
+    expect(Patch.derive("exact.txt", [{ oldLines: ["foo"], newLines: ["FOO"] }], "foo \r\nfoo\r\n").content).toBe(
+      "foo \r\nFOO\r\n",
+    )
+    // Inserted lines take the file's ending too.
+    expect(Patch.derive("insert.txt", [{ oldLines: [], newLines: ["x"] }], "a\r\nb").content).toBe("a\r\nb\r\nx\r\n")
+    // BOM and CRLF together.
+    expect(Patch.derive("bom.txt", [{ oldLines: ["old"], newLines: ["new"] }], "\uFEFFold\r\n")).toEqual({
+      content: "new\r\n",
+      bom: true,
+    })
+  })
+
   test("disambiguates updates with change context", () => {
     expect(
       Patch.derive(
