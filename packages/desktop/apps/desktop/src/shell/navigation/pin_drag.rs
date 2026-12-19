@@ -123,16 +123,31 @@ impl PinDrag {
             }
             (Self::Lifted { uid, uids, slots, from, .. }, Event::Move { dy, .. }) => {
                 let (first, last, own) = (slots[0], slots[slots.len() - 1], slots[from]);
-                let min_dy = first[0] - own[0];
-                let max_dy = ((last[0] + last[1]) - (own[0] + own[1])).max(min_dy);
-                let dy = if dy.is_finite() && min_dy.is_finite() && max_dy.is_finite() {
-                    dy.clamp(min_dy, max_dy)
+                let min_dy = f64::from(first[0]) - f64::from(own[0]);
+                let max_dy = ((f64::from(last[0]) + f64::from(last[1])) - (f64::from(own[0]) + f64::from(own[1]))).max(min_dy);
+                let clamped = if dy.is_finite() && min_dy.is_finite() && max_dy.is_finite() {
+                    f64::from(dy).clamp(min_dy, max_dy)
                 } else {
                     0.0
                 };
-                let center = own[0] + own[1] / 2.0 + dy;
-                let to = slots.iter().enumerate().filter(|&(i, s)| i != from && s[0] + s[1] / 2.0 < center).count();
-                *self = Self::Lifted { uid, uids, slots, from, to, dy };
+                let to = if clamped == 0.0 {
+                    from
+                } else if clamped < 0.0 && clamped <= min_dy {
+                    0
+                } else if clamped > 0.0 && clamped >= max_dy {
+                    slots.len() - 1
+                } else {
+                    let center = f64::from(own[0]) + f64::from(own[1]) / 2.0 + clamped;
+                    slots
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, s)| {
+                            let mid = f64::from(s[0]) + f64::from(s[1]) / 2.0;
+                            (i < from && mid < center) || (i > from && mid <= center)
+                        })
+                        .count()
+                };
+                *self = Self::Lifted { uid, uids, slots, from, to, dy: clamped as f32 };
                 Effect::Redraw
             }
             (Self::Lifted { uid, mut uids, from, to, .. }, Event::Up { cancelled }) => {
