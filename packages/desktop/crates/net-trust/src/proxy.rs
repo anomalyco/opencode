@@ -117,12 +117,34 @@ pub fn check(address: &str) -> Result<(), Problem> {
 
 /// Puts `config` in force: agents built and processes spawned from here on take it.
 ///
+/// An address no proxy can be built from leaves the one in force alone, because the page saves the
+/// field as it is typed: `http://` on the way to an address is a half-typed one, not a request to
+/// stop using the proxy, and reading it as one would send everything dialed while someone types
+/// straight out. The page says why the address isn't used ([`check`]).
+///
 /// Agents already built and processes already running keep the route they started with, so the
 /// first call is what this process is really on and [`changed_since_launch`] reports the rest.
-pub fn configure(config: Config) {
-    LAUNCH.get_or_init(|| config.clone());
+pub fn configure(mut config: Config) {
     let mut live = LIVE.write().unwrap_or_else(PoisonError::into_inner);
+    if !config.address.trim().is_empty() && !usable(&config.address) {
+        config.address = live.address.clone();
+    }
+    LAUNCH.get_or_init(|| config.clone());
     *live = config;
+}
+
+/// Whether an address reaches a proxy at all, which is more than [`check`] can say: ureq parses the
+/// address itself, and only what it accepts ever carries a request.
+#[cfg(not(target_arch = "wasm32"))]
+fn usable(address: &str) -> bool {
+    proxy_for(address, "").is_some()
+}
+
+/// A browser's own requests carry its proxy, not one built here, so the address only has to be one
+/// the page accepts.
+#[cfg(target_arch = "wasm32")]
+fn usable(address: &str) -> bool {
+    check(address).is_ok()
 }
 
 /// Whether the saved proxy differs from the one this process launched with, leaving its agents and
@@ -267,7 +289,14 @@ pub fn configured() -> Option<ureq::Proxy> {
     if !live.api {
         return None;
     }
-    let parsed = ureq::Proxy::new(&normalized(&live.address)?).ok()?;
+    proxy_for(&live.address, &live.bypass)
+}
+
+/// One address and one bypass list as ureq takes them, so [`configure`] accepts an address on the
+/// same terms the requests themselves are built on.
+#[cfg(not(target_arch = "wasm32"))]
+fn proxy_for(address: &str, bypass: &str) -> Option<ureq::Proxy> {
+    let parsed = ureq::Proxy::new(&normalized(address)?).ok()?;
     // `check` refuses the rest already; SOCKS4 is refused twice over because it would move every
     // lookup back onto this computer.
     if !matches!(
@@ -295,7 +324,7 @@ pub fn configured() -> Option<ureq::Proxy> {
     for host in LOOPBACK
         .iter()
         .copied()
-        .chain(live.bypass.split(',').map(str::trim))
+        .chain(bypass.split(',').map(str::trim))
         .filter(|host| !host.is_empty())
     {
         builder = builder.no_proxy(host);
