@@ -22,7 +22,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v9:catalog"
+const cacheKey = "models-dev:v10:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -509,6 +509,44 @@ describe("ModelsDev Service", () => {
         ],
         "openai-chatgpt": [{ id: "gpt-6", modalities: { input: ["text"], output: ["text"] } }],
       })
+    }),
+  )
+
+  it.effect("reads Responses transport from the catalog and ignores it on other APIs and unknown values", () =>
+    Effect.gen(function* () {
+      const responses = {
+        base_url: "https://api.acme.test/v1",
+        sdk: { opencodeai: "@opencode/ai/providers/openai/responses" },
+      }
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              ws: sourceModel("ws", { api: { responses: { ...responses, transport: "websocket" } } }),
+              http: sourceModel("http", { api: { responses: { ...responses, transport: "http" } } }),
+              chat: sourceModel("chat", {
+                api: {
+                  "chat-completions": {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible" },
+                    transport: "websocket",
+                  },
+                },
+              }),
+              future: sourceModel("future", { api: { responses: { ...responses, transport: "sse" } } }),
+            },
+          },
+        }),
+      )
+      const transport = (id: string) => acme?.models.find((item) => item.id === id)?.settings?.transport
+      expect(transport("ws")).toBe("websocket")
+      expect(transport("http")).toBe("http")
+      expect(transport("chat")).toBeUndefined()
+      expect(transport("future")).toBeUndefined()
+      expect(acme?.models.map((item) => item.id)).toEqual(
+        ["ws", "http", "chat", "future"].map((id) => Model.ID.make(id)),
+      )
     }),
   )
 
@@ -1808,6 +1846,7 @@ describe("ModelsDev Service", () => {
         "models-dev:v2:catalog",
         "models-dev:v3:catalog",
         "models-dev:v4:catalog",
+        "models-dev:v9:catalog",
       ]) {
         cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
         cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })
@@ -2008,7 +2047,7 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
-  it.live("caches gzipped compiled snapshot under v8 and evicts ID-only subscription catalogs", () =>
+  it.live("caches gzipped compiled snapshot under v10 and evicts ID-only subscription catalogs", () =>
     Effect.gen(function* () {
       const repeated = {
         acme: {

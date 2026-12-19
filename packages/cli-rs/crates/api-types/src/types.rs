@@ -5807,6 +5807,8 @@ pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<ProviderCache>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProviderTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<ProviderEncoding>,
     #[serde(flatten)]
     pub extra: IndexMap<String, serde_json::Value>,
@@ -5836,6 +5838,8 @@ pub struct ModelCapabilities {
 pub struct ModelVariantSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<ProviderCompaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProviderTransport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<ProviderEncoding>,
     #[serde(flatten)]
@@ -14520,6 +14524,8 @@ pub struct ConfigModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<ProviderCache>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProviderTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<ProviderEncoding>,
     #[serde(flatten)]
     pub extra: IndexMap<String, Option<serde_json::Value>>,
@@ -14595,6 +14601,8 @@ pub struct ConfigModelCapabilities {
 pub struct ConfigModelVariantSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<ProviderCompaction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<ProviderTransport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<ProviderEncoding>,
     #[serde(flatten)]

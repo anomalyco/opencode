@@ -2169,7 +2169,7 @@ describe("ModelResolver", () => {
             model: () => Effect.die("unused"),
           })
           const layer = ModelResolver.layer.pipe(
-            Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)),
+            Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
           )
           return Effect.gen(function* () {
             const resolver = yield* ModelResolver.Service

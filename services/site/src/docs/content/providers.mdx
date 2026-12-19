@@ -1123,7 +1123,8 @@ sessions.
 WebSocket behavior follows these rules:
 
 - Built-in providers opt supported routes in according to their own policy.
-- Provider `settings.transport: "websocket"` enables it; `"http"` disables it.
+- Set `settings.transport` on a provider, model, or variant to enable `"websocket"` or disable it with `"http"`; the
+  most specific value wins. Provider `tls` still forces `"http"`.
 - `"websocket"` on a route without a WebSocket channel logs a warning and falls back to HTTP.
 - OpenAI provider compaction uses the same connection.
 - xAI continues from stored responses only. With its default `store: false`, each step is sent in full over the reused
