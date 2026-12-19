@@ -297,22 +297,33 @@ fn store_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, 
     map.insert(key.to_owned(), value);
 }
 
-fn resolve_drag_axis(prev: Option<i64>, exact: i64, resizing: bool) -> i64 {
+fn resolve_drag_axis(prev: Option<i64>, exact: i64, resizing: bool, bucket_step: bool) -> i64 {
     if !resizing { return exact; }
+    if !bucket_step { return prev.unwrap_or(exact); }
     let bucket = quantize_bucket(exact as f32);
     prev.filter(|&p| quantize_bucket(p as f32) == bucket).unwrap_or(bucket as i64)
 }
 
-fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>, surface: &str, exact: (i64, i64), resize_w: bool, resize_h: bool, compact: bool) -> (i64, i64) {
+fn resolve_drag_size(cache: &std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>, surface: &str, exact: (i64, i64), resizing: (bool, bool), compact: bool, bucket_step: bool) -> (i64, i64) {
     let prev = cache.borrow().get(surface).copied();
     if compact {
         if prev.is_some() { cache.borrow_mut().remove(surface); }
         return exact;
     }
-    let resolved = (resolve_drag_axis(prev.map(|(w, _)| w), exact.0, resize_w), resolve_drag_axis(prev.map(|(_, h)| h), exact.1, resize_h));
+    let resolved = (resolve_drag_axis(prev.map(|(w, _)| w), exact.0, resizing.0, bucket_step), resolve_drag_axis(prev.map(|(_, h)| h), exact.1, resizing.1, bucket_step));
     if prev != Some(resolved) { store_drag_size(cache, surface, resolved); }
     resolved
 }
+
+/// Skip 32 pt drag commits for built-in browser panes unless device emulation, an editor, or home is active.
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_drag_exempt(app: &App, plugin: &str, tab_id: &str) -> bool {
+    let b = crate::surfaces::browser::PLUGIN;
+    plugin == b && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(b) && !super::editors::plugin_focused(app, b)
+        && tab_id.parse::<u64>().is_ok_and(|id| rune::Tracked::untracked(&app.workspace_panes.browser).host.tab(id).is_some_and(|t| t.device.is_none() && !t.url.is_empty() && t.url != "about:blank"))
+}
+#[cfg(target_arch = "wasm32")]
+fn browser_drag_exempt(_: &App, _: &str, _: &str) -> bool { false }
 
 /// Whether any mounted plugin surface or cached panel/titlebar/pill query reads `Dep::SideWidth`.
 pub(crate) fn has_side_width_dep(app: &App) -> bool {
@@ -335,7 +346,7 @@ pub(crate) fn needs_drag_bucket_commits(app: &App, pane: SessionPane) -> bool {
         let tabs = if let Some(st) = session { &st.tab_state.tabs } else { SessionTabs::empty() };
         let active = reg.pane_active(pane, tabs);
         if let Some(entry) = active.as_deref().and_then(|key| reg.entry(key)) {
-            return entry.plugin != "file" || !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file");
+            return if entry.plugin == "file" { !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file") } else { !browser_drag_exempt(app, entry.plugin, &entry.tab.id) };
         }
     }
     session.is_some_and(|st| crate::panels::tabs::session_pane_tab(&st.tab_state.tabs, pane).is_some()
@@ -411,17 +422,9 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let placement = if ctx.mobile { "mobile" } else { "side" };
     struct RestoreScale<'a>(&'a crate::plugin_host::PanelScale, f32);
-    impl Drop for RestoreScale<'_> {
-        fn drop(&mut self) {
-            self.0.replace(self.1);
-        }
-    }
+    impl Drop for RestoreScale<'_> { fn drop(&mut self) { self.0.replace(self.1); } }
     struct RestoreWidth<'a>(&'a std::cell::Cell<f32>, f32);
-    impl Drop for RestoreWidth<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.1);
-        }
-    }
+    impl Drop for RestoreWidth<'_> { fn drop(&mut self) { self.0.set(self.1); } }
     let instance_opt = is_instance.then_some(ctx.tab.id.as_str());
     let instance = instance_opt.unwrap_or("");
     let suffix = if ctx.mobile { ":mobile" } else { "" };
@@ -445,9 +448,10 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
     };
     let (resize_w, resize_h) = active_resize_axes(app, ctx.pane, ctx.mobile);
     let file_drag = shared_file && resize_w && !compact;
+    let hold_browser = !compact && (resize_w || resize_h) && browser_drag_exempt(app, ctx.plugin, &ctx.tab.id);
     let width = if file_drag { files_drag_width(app, ctx, &surface) } else { ctx.pane_size.0 };
     let exact = (width.round() as i64, ctx.pane_size.1.round() as i64);
-    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, resize_w && !file_drag, resize_h, compact);
+    let (w_px, h_px) = resolve_drag_size(&plugins.panel_drag_sizes, &surface, exact, (resize_w && !file_drag, resize_h), compact, !hold_browser);
     let active_panel_w = if !compact && resize_w && !file_drag { w_px as f32 } else { width };
     let _restore_scale = RestoreScale(&plugins.panel_scale, plugins.panel_scale.replace(ctx.env_scale));
     let _restore_width = RestoreWidth(&plugins.panel_width, plugins.panel_width.replace(active_panel_w));
