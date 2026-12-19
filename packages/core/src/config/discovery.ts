@@ -11,6 +11,8 @@ import type { Options } from "../config.js"
 import { ConfigHost } from "#config-host"
 
 export const names = ["opencode.json", "opencode.jsonc"]
+/** The global config dir also reads V1's legacy `config.json`, below the newer names as V1 did. */
+export const globalNames = ["config.json", ...names]
 
 /** Eligible sources in priority order, including paths that may appear later. */
 export interface Sources {

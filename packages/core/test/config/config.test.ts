@@ -247,6 +247,38 @@ describe("Config", () => {
     ),
   )
 
+  it.live("loads the legacy global config.json below the newer global names", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        return Effect.promise(async () => {
+          await fs.mkdir(global, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(path.join(global, "config.json"), JSON.stringify({ shell: "legacy", username: "legacy" }))
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              expect(Config.latest(yield* config.entries(), "shell")).toBe("legacy")
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+          Effect.andThen(
+            Effect.promise(() => fs.writeFile(path.join(global, "opencode.json"), JSON.stringify({ shell: "newer" }))),
+          ),
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const entries = yield* config.entries()
+              expect(Config.latest(entries, "shell")).toBe("newer")
+              expect(Config.latest(entries, "username")).toBe("legacy")
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
+      }),
+    ),
+  )
+
   // Filesystem sandboxes deny reads outside the project. Simulate a denied discovery root with a
   // symlink into an unsearchable directory, which makes realpath fail with EACCES.
   itWithPermissions("treats unreadable discovery roots as absent", () =>

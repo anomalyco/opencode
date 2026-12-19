@@ -26,6 +26,7 @@ export const inputs = Effect.fnUntraced(function* (sources: ConfigDiscovery.Sour
     [
       ...roots,
       ...roots.flatMap((root) => ConfigDiscovery.names.map((name) => path.join(root, name))),
+      ...(sources.global ? [path.join(sources.global, "config.json")] : []),
       ...sources.direct,
       ...sources.claude,
       ...sources.agents,

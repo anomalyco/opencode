@@ -324,9 +324,13 @@ export const layer = (options?: Options) =>
         return info ? [new Document({ type: "document", info })] : []
       })
 
-      const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
+      const loadDirectory = Effect.fnUntraced(function* (
+        directory: AbsolutePath,
+        references: Set<string>,
+        names: ReadonlyArray<string> = ConfigDiscovery.names,
+      ) {
         return [
-          ...(yield* Effect.forEach(ConfigDiscovery.names, (file) =>
+          ...(yield* Effect.forEach(names, (file) =>
             loadFile(path.join(directory, file), references),
           ).pipe(Effect.map((configs) => configs.filter((config): config is Document => config !== undefined)))),
           new Directory({ type: "directory", path: directory }),
@@ -392,7 +396,7 @@ export const layer = (options?: Options) =>
         // their settings, and since policies evaluate earliest-loaded first, only managed policies outrank theirs.
         // Global entries sit below explicit and direct files; project directories rank above them.
         const globalSupplementary = sources.global
-          ? yield* loadDirectory(sources.global, references).pipe(Effect.orDie)
+          ? yield* loadDirectory(sources.global, references, ConfigDiscovery.globalNames).pipe(Effect.orDie)
           : []
         const projectSupplementary = yield* Effect.forEach(
           sources.project.filter((root) => root.present),
