@@ -183,6 +183,42 @@ fn fire_disposing_script(app: &App, half: &plugin::Half, script: &Script, reason
     let _ = fire_signal_on(app, half, script, signal, |ctx, vals| vals.push(ctx.new_str(reason_str)));
 }
 
+/// Resumes native `Life::Loading` startup once `stores::load` and any overlapped precompile settle,
+/// waiting up to `precompile`'s bounded `NEXT_WAIT_TIMEOUT` if the worker is still running.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plugin_host::runtime) fn on_native_loading_ready(app: &mut App, id: &str, origin_key: &app_half::OriginKey, tx: &mut Tx) {
+    let plugins = plugins_untracked(app);
+    let Some(i) = plugins.find(id) else { return };
+    let p = &plugins.list[i];
+    if !matches!(p.life, Life::Loading) || !origin_key.matches(&p.origin) { return; }
+    let can_start = !plugins.disabled.contains(id)
+        && !sync::has_pending_teardown(id)
+        && p.trust.allows()
+        && (p.manifest.stores.is_empty() || stores::answers_for(id));
+    if can_start {
+        match precompile::arm_loading_wait(app, id, origin_key, rune::time::now()) {
+            precompile::LoadingWaitAction::StartNow => {}
+            precompile::LoadingWaitAction::AlreadyArmed => return,
+            precompile::LoadingWaitAction::ArmTimer { token, remaining } => {
+                let (deliver, pid, key) = (App::deliverer(app), id.to_owned(), origin_key.clone());
+                if rune::task::spawn_after("plugin-precompile-wait", remaining, move || {
+                    deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
+                        if precompile::take_armed_in_flight(app, &pid, token, &key) {
+                            super::start::on_native_store_loaded(app, &pid, tx);
+                        }
+                    }));
+                })
+                .is_ok()
+                {
+                    return;
+                }
+                let _ = precompile::take_armed_in_flight(app, id, token, origin_key);
+            }
+        }
+    }
+    super::start::on_native_store_loaded(app, id, tx);
+}
+
 fn spawn_prepare(app: &App, index: usize, on_done: impl FnOnce(String, u64, Option<PathBuf>, Result<Prepared, String>) -> crate::jobs::Apply + Send + 'static) {
     let p = &app.plugins.list[index];
     let (origin_dir, half_instance) = (p.origin.dir().map(Path::to_path_buf), p.half.instance_id);
@@ -447,7 +483,15 @@ impl PluginLifecycleHost for App {
     #[cfg(not(target_arch = "wasm32"))] fn window_peer(&self) -> Option<WindowPeer> { let h = App::app_handle(self)?; Some(WindowPeer::new(move |f| { h.update_if(move |o, tx| f(o, tx)); })) }
     #[cfg(not(target_arch = "wasm32"))] fn stop_plugin_sync(&mut self, id: &str, auth: &PluginAuth) -> bool { sync::apply_stop_in_app(self, id, auth) }
     #[cfg(not(target_arch = "wasm32"))] fn apply_settled_sync(&mut self, id: &str, auth: &PluginAuth) -> bool { sync::apply_settled_in_app(self, id, auth) }
-    #[cfg(not(target_arch = "wasm32"))] fn load_store_native_async(&self, id: String) { stores::load(self, vec![id.clone()], false, move |app, tx| super::start::on_native_store_loaded(app, &id, tx)); }
+    #[cfg(not(target_arch = "wasm32"))] fn load_store_native_async(&self, id: String) {
+        let plugins = plugins_untracked(self);
+        let origin_key = plugins.find(&id).map(|i| app_half::OriginKey::from_origin(&plugins.list[i].origin));
+        if origin_key.is_some() { precompile::start_for_loading(self, &id, rune::time::now()); }
+        stores::load(self, vec![id.clone()], false, move |app, tx| match origin_key {
+            Some(key) => on_native_loading_ready(app, &id, &key, tx),
+            None => super::start::on_native_store_loaded(app, &id, tx),
+        });
+    }
     #[cfg(not(target_arch = "wasm32"))] fn spawn_package_same_digest_reload(&self, index: usize, expected_hash: String, target_ver: u64) {
         spawn_prepare(self, index, move |id, half_instance, origin_dir, prepared| {
             let target = PackageReloadTarget { id, half_instance, origin_dir, expected_hash, target_ver };
