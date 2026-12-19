@@ -732,20 +732,20 @@ fn cached_by_generation<K: Copy + Eq + std::hash::Hash + 'static, V: 'static>(
     value
 }
 
+pub use crate::field_selection::{PalGuard, enter_scoped as enter};
 /// The tokens for an appearance in this thread's theme (`themes::active`), cached per theme
 /// generation and released when themes reload or unload.
 pub fn pal(dark: bool) -> Arc<Pal> {
-    let srgb = rune::theme::blends_srgb();
-    let theme = crate::themes::active();
-    let raised = crate::themes::raised_contrast();
-    let readable = crate::readability::active();
+    let (srgb, theme) = (rune::theme::blends_srgb(), crate::themes::active());
+    let (raised, readable) = (crate::themes::raised_contrast(), crate::readability::active());
+    let generation = if theme == 0 { 0 } else { crate::themes::generation() };
+    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable)) { return hit; }
     let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
         return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
             rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable, sel))
         });
     }
-    let generation = crate::themes::generation();
     let key = (theme, generation, dark, srgb, raised, readable, active_sel.key());
     cached_by_generation(&LOCAL_THEMED, &THEMED, key, generation, |k| k.1, || {
         rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable, active_sel))

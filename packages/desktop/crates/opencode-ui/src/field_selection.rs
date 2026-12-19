@@ -5,6 +5,7 @@
 //! on Windows, Linux, and web), a theme-neutral wash when unfocused, and high-contrast
 //! `bg_accent` + `text-text-contrast` in the system high-contrast theme.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use rune::Color;
@@ -121,4 +122,73 @@ impl PalSlot {
     pub(crate) fn is_populated(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
+}
+
+/// Thread-local key for a frame-scoped palette: `(theme, generation, dark, srgb, raised, readable)`.
+/// `generation` is `0` for the built-in default theme (`theme == 0`), whose tokens are invariant.
+pub(crate) type ScopeKey = (usize, u64, bool, bool, bool, bool);
+
+struct ScopedPal {
+    key: ScopeKey,
+    pal: Arc<Pal>,
+}
+
+thread_local! {
+    static SCOPED_PAL: RefCell<Option<ScopedPal>> = const { RefCell::new(None) };
+}
+
+/// RAII guard restoring the previous thread-local scoped [`Pal`] on drop.
+#[must_use = "hold the guard for the duration of the palette scope"]
+pub struct PalGuard(Option<Option<ScopedPal>>);
+
+impl Drop for PalGuard {
+    #[inline]
+    fn drop(&mut self) {
+        let Some(prev) = self.0.take() else {
+            return;
+        };
+        SCOPED_PAL
+            .try_with(|cell| {
+                if let Ok(mut slot) = cell.try_borrow_mut() {
+                    *slot = prev;
+                }
+            })
+            .ok();
+    }
+}
+
+/// Scopes a resolved [`Pal`] on the current thread so nested [`crate::palette::pal`] calls with
+/// matching theme, generation, appearance, blend mode, contrast, and readability reuse it without
+/// locking the default palette slot, probing the OS accent, or hashing the themed map.
+pub fn enter_scoped(pal: &Arc<Pal>) -> PalGuard {
+    let generation = if pal.theme == 0 { 0 } else { pal.generation };
+    let key = (
+        pal.theme,
+        generation,
+        pal.dark,
+        rune::theme::blends_srgb(),
+        crate::themes::raised_contrast(),
+        pal.readable,
+    );
+    let prev = SCOPED_PAL
+        .try_with(|cell| {
+            cell.try_borrow_mut()
+                .ok()
+                .map(|mut slot| slot.replace(ScopedPal { key, pal: Arc::clone(pal) }))
+        })
+        .ok()
+        .flatten();
+    PalGuard(prev)
+}
+
+#[inline]
+pub(crate) fn get_scoped(key: ScopeKey) -> Option<Arc<Pal>> {
+    SCOPED_PAL
+        .try_with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|slot| slot.as_ref().filter(|entry| entry.key == key).map(|entry| Arc::clone(&entry.pal)))
+        })
+        .ok()
+        .flatten()
 }

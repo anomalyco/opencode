@@ -515,6 +515,7 @@ impl Feature<App> for ConnectFeature {
         macro_rules! dialog_overlay {
             ($id:expr, $above:expr, $which:expr) => {
                 OverlayRegistration::<App>::new($id)
+                    .with_is_open(|s| split::is_overlay_open(s, $which))
                     .with_render(crate::overlays::layer::DIALOG, |s, cx| {
                         let p = &crate::palette::pal(s.dark(cx));
                         split::render_overlay(s, p, cx, $which)
