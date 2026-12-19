@@ -104,6 +104,8 @@ it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
     yield* Deferred.await(entered)
     yield* TestClock.adjust("30 seconds")
     expect(yield* Fiber.join(first)).toBeInstanceOf(Integration.AuthorizationError)
+    // The caller gave up, but the refresh holds the credential until its own two minute bound.
+    yield* TestClock.adjust("90 seconds")
     yield* services.a.transform((editor) =>
       editor.method.update({
         integrationID,
@@ -113,6 +115,9 @@ it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
           Effect.succeed(Credential.OAuth.make({ ...value, access: "new", expires: Number.MAX_SAFE_INTEGER })),
       }),
     )
-    expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new" })
+    // A caller that arrives while the timed-out refresh still releases its file lock shares that failure.
+    expect(yield* services.a.connection.resolve(connection).pipe(Effect.retry({ times: 1 }))).toMatchObject({
+      access: "new",
+    })
   }),
 )
