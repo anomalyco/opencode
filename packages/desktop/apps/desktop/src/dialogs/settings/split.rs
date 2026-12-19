@@ -297,16 +297,32 @@ fn wake_app(s: &App) {
 }
 
 fn begin_open_deferred(s: &mut App, page: pages::Page, server: Option<ServerKey>, return_focus: Option<String>) {
-    if !s.settings_open() {
+    let opening = !s.settings_open();
+    let target_server = if opening {
         before_settings_open_app(s);
-        let target_server = server.unwrap_or_else(|| crate::servers::runtime::desired(s));
-        s.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = target_server;
+        Some(server.unwrap_or_else(|| crate::servers::runtime::desired(s)))
+    } else {
+        server
+    };
+    let (next_server, set_page) = {
+        let pages = s.kernel.slots.untracked(&SETTINGS_PAGES);
+        let next_server = target_server.filter(|next| pages.server.key != *next);
+        let set_page = pages.page != page;
+        (next_server, set_page)
+    };
+    if next_server.is_some() || set_page {
+        let pages = s.kernel.slots.get_mut(&SETTINGS_PAGES);
+        if let Some(target_server) = next_server {
+            pages.server.key = target_server;
+        }
+        if set_page {
+            pages.page = page;
+        }
+    }
+    if opening {
         s.kernel.slots.get_mut(&SETTINGS_SCREEN).set_open(true);
         AppOverlays::on_overlay_opened(s, OVERLAY_ID, return_focus);
-    } else if let Some(target_server) = server {
-        s.kernel.slots.get_mut(&SETTINGS_PAGES).server.key = target_server;
     }
-    s.kernel.slots.get_mut(&SETTINGS_PAGES).page = page;
 }
 
 fn enqueue_and_start(s: &mut App, action: PendingSettingsAction, mut tx: Option<&mut Tx>) {
