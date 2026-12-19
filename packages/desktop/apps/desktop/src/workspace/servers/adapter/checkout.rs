@@ -470,6 +470,6 @@ pub(crate) fn visit_parked_stores(
 ) {
     for (key, _, half) in &s.checkout.slot.parked {
         let desktop = half_ext::desktop(half.data.as_ref());
-        visit(key, Tracked::untracked(&desktop.source), Tracked::untracked(&desktop.store));
+        visit(key, Tracked::untracked(&desktop.source), &**Tracked::untracked(&desktop.store));
     }
 }
