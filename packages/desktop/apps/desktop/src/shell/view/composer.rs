@@ -7,6 +7,7 @@ use super::*;
 use opencode_i18n::t;
 
 mod dock;
+mod keys;
 mod toolbar;
 pub(super) mod touch;
 
@@ -127,6 +128,19 @@ impl session_view::dock::DockHost for App {
     fn dock_pending(&self, id: &str) -> Vec<opencode_kit::model::Pending> {
         self.pending_for(id).into_iter().cloned().collect()
     }
+    fn visit_dock_pending(
+        &self,
+        id: &str,
+        f: &mut dyn FnMut(&opencode_kit::model::Pending) -> std::ops::ControlFlow<()>,
+    ) {
+        // `pending_for` dereferences `Tracked<Vec<Pending>>` (so empty reads stay subscribed) and
+        // yields borrowed `&Pending` without cloning entries.
+        for p in self.pending_for(id) {
+            if f(p).is_break() {
+                break;
+            }
+        }
+    }
     fn dock_pending_stamp(&self, id: &str) -> session_view::dock::DockPendingStamp {
         let pending = rune::Tracked::untracked(&self.pending);
         if pending.is_empty() {
@@ -203,6 +217,9 @@ impl session_view::dock::DockHost for App {
     }
     fn dock_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut_without_dictation(ev, tx)
+    }
+    fn dock_server(&self) -> Option<&str> {
+        Some(self.checkout.active_untracked().as_str())
     }
 }
 
@@ -303,6 +320,14 @@ impl ComposerHost for App {
     }
     fn composer_accepts_images(&self) -> bool {
         !self.composer_ext.pickers.models_loaded() || self.attachment_input().image
+    }
+    fn composer_stage_pasted_image(
+        &mut self,
+        mime: &str,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Option<session_view::composer::attachments::PasteOutcome> {
+        Some(self.stage_pasted_image(mime, ext, bytes))
     }
     fn composer_paste_rejected(&mut self, title: &str, description: &str) {
         crate::status_toast::fail(self, title, description);
@@ -509,7 +534,7 @@ impl ComposerHost for App {
     }
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         if scope.is_empty() && self.composer_docked_actions() {
-            return session_view::pickers::view::triggers(self, p);
+            return opencode_pickers::view::triggers(self, p);
         }
         toolbar::items(self, p, scope, queues)
     }
@@ -526,6 +551,14 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        // A commit can arrive before the sequence's focus poll ever sees the preedit.
+        if tx.input_cause() == Some(rune::InputCause::ImeCommit) {
+            crate::key_sequence::cancel(self, tx);
+        }
+        // Keep pinned timeline rows riding the composer edge on animated edits (typing line wraps,
+        // `FallbackText::apply` paste, field-menu undo/redo/paste plain, touch Return, and `!`
+        // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
+        tx.follow_edge();
         let before = composer_on_change_guards(self);
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
@@ -540,7 +573,6 @@ impl ComposerHost for App {
         {
             // The + button and the pickers fade out over 200 ms (`editor.tsx:178-182`).
             tx.animated();
-            tx.follow_edge();
             return;
         }
         crate::quote::typed(self, tx);
@@ -611,91 +643,9 @@ impl ComposerHost for App {
     }
 }
 
-impl App {
-    fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        crate::tab_hints::key_down(self, ev, tx);
-        if crate::keys::field_overlay_key(self, ev, tx) {
-            return true;
-        }
-        // editor.tsx:343, 387-395: on touch, Return writes a line and Mod+Return submits (never stops).
-        if ev.key == Key::Enter && self.composer_docked_actions() && !self.composer.is_composing() {
-            if ev.mods.cmd || ev.mods.ctrl {
-                if !tx.key_repeat() { self.send(tx); }
-            } else {
-                self.composer.insert("\n");
-                self.composer_on_change(tx);
-            }
-            return true;
-        }
-        if self.suggest_key(ev, tx)
-            || crate::escape::secret(self, ev, tx)
-            // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
-            || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
-            || self.add_key(ev, tx)
-            || self.draft_location_key(ev, tx)
-            || crate::subagents::reply::esc(self, ev, tx)
-            || self.queue_edit_key(ev, tx)
-            || crate::stop::key(self, ev, tx)
-        {
-            return true;
-        }
-        if ev.key == Key::Escape && !self.route_busy() && crate::status_toast::key(self, ev, tx) {
-            return true;
-        }
-        // Escape closes the topmost layer and the caret stays put: a contenteditable keeps focus
-        // on Escape, so Desktop's composer never drops the keys that follow.
-        if ev.key == Key::Escape {
-            crate::escape::key(self, ev, tx);
-            return true;
-        }
-        if crate::keys::global(self, ev, tx) {
-            return true;
-        }
-        // The prompt keeps ⌘Z and ⇧⌘Z while it has typing to undo or redo; past that they reach
-        // the archives, as they would with nothing focused.
-        if let Some(redo) = crate::undo::undo_chord(ev) {
-            let (undos, redos) = self.composer.history_len();
-            if (if redo { redos } else { undos }) == 0 && !self.composer.is_composing() && crate::undo::key(self, ev, tx) {
-                return true;
-            }
-        }
-        if crate::keymap::Bind::SubmitFirst.matches_tx(ev, tx) {
-            if !tx.key_repeat() {
-                self.submit_mode(crate::send::SubmitMode::QueueFirst, tx);
-            }
-            return true;
-        }
-        if crate::keymap::Bind::SubmitInPlace.matches_tx(ev, tx) {
-            if !tx.key_repeat() {
-                self.submit_mode(crate::send::SubmitMode::InPlace, tx);
-            }
-            return true;
-        }
-        if crate::keymap::Bind::SubmitAlternate.matches_tx(ev, tx) {
-            if !tx.key_repeat() {
-                self.submit_mode(crate::send::SubmitMode::Alternate, tx);
-            }
-            return true;
-        }
-        if self.shortcut(ev, tx)
-            || (!crate::keys::yields_to_layout_text(ev, tx)
-                && self.pickers().open().is_none()
-                && self.picker_key(ev, tx))
-            || self.history_key(ev, tx)
-        {
-            return true;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::type_to_compose::is_paste_key(ev, tx) {
-            crate::type_to_compose::request_paste_focused(self, tx);
-            return true;
-        }
-        false
-    }
-}
 
 pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
-    session_view::pickers::view::trigger(s, p, kind, label, color, chevron)
+    opencode_pickers::view::trigger(s, p, kind, label, color, chevron)
 }
 
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {

@@ -54,6 +54,10 @@ impl MessageNavHost for App {
         self.transcripts.get(session)
     }
 
+    fn transcript_summary_version(&self, session: &str) -> Option<u64> {
+        Some(self.own_transcript_summary_version(session))
+    }
+
     fn timeline_rows(&self, session: &str) -> Option<Rc<Projection>> {
         self.transcripts.get(session).map(|t| session_view::timeline::rows(self, t))
     }
@@ -107,7 +111,8 @@ impl MessageNavHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn is_narrow(&self) -> bool {

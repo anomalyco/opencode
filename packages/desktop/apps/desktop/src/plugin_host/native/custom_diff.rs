@@ -239,10 +239,18 @@ pub fn focus_path(app: &mut App, plugin: &str, id: u64, path: &str) {
 
 pub(crate) fn focus_path_impl(app: &mut App, plugin: &str, id: u64, path: &str) {
     flush_pending_impl(app);
-    if let Some(entry) = app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id)
-        && entry.plugin == plugin
-        && let Some(idx) = entry.diffs.file_index(path)
-    {
+    let Some(idx) = app
+        .kernel
+        .slots
+        .untracked(&CUSTOM_DIFFS)
+        .entries
+        .get(&id)
+        .filter(|e| e.plugin == plugin)
+        .and_then(|e| e.diffs.file_index(path))
+    else {
+        return;
+    };
+    if let Some(entry) = app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.get_mut(&id) {
         entry.active_path = Some(path.to_owned());
         entry.diffs.show_only(Some(idx));
         entry.stamp += 1;

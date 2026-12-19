@@ -1,5 +1,6 @@
 use super::*;
 use opencode_i18n::t;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune_kit::{ButtonVariant, ScrollBar, ScrollBarStyle};
 
 pub(crate) mod fold;
@@ -268,8 +269,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let can_create = selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s);
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
     let groups = s.home_groups(selected);
-    let nav_ids = std::rc::Rc::new(groups.iter().flat_map(|g| g.shown_ids(open).map(str::to_owned)).collect::<Vec<_>>());
-    let nav_ids_ver = row::nav_ids_version(&nav_ids);
+    let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);
     let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
     let labels_w = (width - 12.0 - 12.0 - 16.0 - row::ROW_GAP).max(0.0);
@@ -301,26 +301,29 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // one, drawn over it, takes its place; its title fades out as that one comes up
     // (`packages/app/src/home/scroll.ts`: `fadeEnd = stickyTop + 16` over 16, opencode#64665).
     let mut row_idx = 0usize;
+    let mut li_buf = [0u8; 96];
     let mut row_of = |ses: &SessionInfo, mb: f32| {
         let index = row_idx;
         row_idx += 1;
+        let li_key_cow = row::stack_prefixed_key(b"li-", &ses.id, &mut li_buf);
+        let li_key: &str = &li_key_cow;
         col()
-            .key(format!("li-{}", ses.id))
+            .key(li_key)
             .role("listitem")
             .w_full()
             .child(row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb))
     };
-    let (mut first_stop, mut last_stop): (Option<String>, Option<String>) = (None, None);
-    let mut note_stop = |key: String| {
+    let (mut first_stop, mut last_stop): (Option<row::StopRef<'_>>, Option<row::StopRef<'_>>) = (None, None);
+    let mut note_stop = |stop| {
         if first_stop.is_none() {
-            first_stop = Some(key.clone());
+            first_stop = Some(stop);
         }
-        last_stop = Some(key);
+        last_stop = Some(stop);
     };
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
         // `sticky h-7 ps-1.5 md:ps-3`, the label `text-muted [font-weight:440]`.
-        let mut head = row().key(format!("h-{title}")).w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
+        let mut head = with_prefixed_key("h-", title, |k| row().key(k)).w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
             .fill(p.bg_base).sticky_top(tier.header_top()).stuck_fade(16.0, 16.0).child(text(title).font(HOME).color(p.muted));
         if n == 0 {
             // Only the first header carries `.home-session-group-header::before` and `::after`
@@ -333,18 +336,18 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         }
         // `gap-px pt-2 md:pt-4`, `mb-6` but the last. Rows are the list's own children, so one
         // that changes day glides to its new group rather than leaving one and entering another.
-        list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
+        list = list.child(head).child(with_prefixed_key("pad-", title, |k| el().key(k)).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
-            note_stop(format!("r-{}", ses.id));
+            note_stop(row::StopRef::Row(ses.id.as_str()));
             list = list.child(row_of(ses, 1.0));
         }
         for f in &group.folds {
-            note_stop(["fold-", title, "-", f.name].concat());
+            note_stop(row::StopRef::Fold(title, f.name));
             let folded = if open {
                 f.sessions
                     .iter()
                     .map(|ses| {
-                        note_stop(format!("r-{}", ses.id));
+                        note_stop(row::StopRef::Row(ses.id.as_str()));
                         row_of(ses, 0.0)
                     })
                     .collect()
@@ -354,10 +357,11 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             list = list.child(fold::view(p, title, f, open, folded, tier).role("listitem").mb(1.0));
         }
         if n + 1 < count {
-            list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
+            list = list.child(with_prefixed_key("end-", title, |k| el().key(k)).w_full().h(23.0));
         }
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
+        let (first, last) = (first.into_key(), last.into_key());
         list = list.on_key(move |s: &mut App, ev, tx: &mut Tx| handle_groups_key(s, ev, tx, &first, &last));
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
@@ -482,10 +486,11 @@ fn unavailable(p: &Pal, title: &str, description: Option<String>, retry: bool) -
 fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
     const WIDTHS: [f32; 6] = [56.0, 38.0, 66.0, 46.0, 30.0, 52.0];
     let mut rows = col().key("home-session-skeleton").w_full().pt(tier.pick(4.0, 12.0)).pr(12.0).child(el().h(28.0)).child(el().h(tier.pick(8.0, 16.0)));
+    let mut key_buf = [0u8; 32];
     for (i, width) in WIDTHS.iter().enumerate() {
         let bar = row().key("bar").grow(1.0).shrink().min_w(0.0).child(el().w_frac(width / 100.0).h(8.0).radius(4.0).fill(p.layer2));
         rows = rows.child(
-            row().key(format!("placeholder-{i}")).w_full().h(if tier == Tier::Narrow && show_project { 48.0 } else { 40.0 })
+            row().key(format_index_key(b"placeholder-", i, &mut key_buf)).w_full().h(if tier == Tier::Narrow && show_project { 48.0 } else { 40.0 })
                 .pl(tier.pick(6.0, 12.0)).pr(tier.pick(12.0, 40.0)).gap(tier.pick(8.0, 6.0)).mb(1.0).center_y()
                 .child(el().size(16.0, 16.0).radius(4.0).fill(p.layer2)).child(bar)
                 .children(show_project.then(|| el().w(64.0).h(8.0).radius(4.0).fill(p.layer1))),
@@ -498,8 +503,9 @@ fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
 #[cfg(feature = "stories")]
 pub(crate) fn session_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<String>>, index: usize) -> El {
     let snap = list::HomeStatusSnap::of(s);
-    let nav_ver = row::nav_ids_version(nav_ids);
-    row::list_row(s, p, ses, &snap, nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
+    let nav_ids: std::rc::Rc<[String]> = std::rc::Rc::from(nav_ids.as_slice());
+    let nav_ver = row::nav_ids_version(&nav_ids);
+    row::list_row(s, p, ses, &snap, &nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
 }
 
 /// A middle click, or ⌘-click (Ctrl+click off macOS) without Shift or Alt, opens a session as a
@@ -707,15 +713,22 @@ fn no_servers_connected_home(p: &Pal) -> El {
     session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
 }
 
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+// Keep `no-server` / `no-server-remote` registered without `stories` so `smoke-app.sh`
+// (`--scene no-server`) runs against shipped release builds.
+#[cfg(not(target_arch = "wasm32"))]
 mod no_server_story {
+    #[cfg(feature = "stories")]
     use rune::{El, Play, col};
 
     use crate::App;
+    #[cfg(feature = "stories")]
     use crate::palette::Pal;
+    #[cfg(feature = "stories")]
     use crate::stories::{Story, Trigger, replay, stage};
 
+    #[cfg(feature = "stories")]
     const VARIANTS: &[(&str, usize)] = &[("Disconnected", 0), ("Checking", 1), ("Other address", 2)];
+    #[cfg(feature = "stories")]
     const KEYS: &[Trigger] = &[
         replay(open),
         Trigger {
@@ -738,11 +751,13 @@ mod no_server_story {
         s.launch.story_addr = (s.fixture_run.variant == 2).then(|| "http://127.0.0.1:14096".to_owned());
     }
 
+    #[cfg(feature = "stories")]
     fn open(s: &mut App, tx: &mut Play<App>) {
         setup(s);
         tx.instant();
     }
 
+    #[cfg(feature = "stories")]
     fn view(s: &App, p: &Pal) -> El {
         col()
             .key("story-no-server")
@@ -755,6 +770,7 @@ mod no_server_story {
             .child(super::home(s, p, [760.0, 440.0], [0.0, 0.0]))
     }
 
+    #[cfg(feature = "stories")]
     rune_register::register!(crate::stories::STORY_LIST: Story = [
         Story { path: "Home/No server", scene: |s| { setup(s); stage(s, view); }, knobs: &[], keys: KEYS, variants: VARIANTS },
     ]);

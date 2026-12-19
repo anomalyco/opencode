@@ -3,15 +3,18 @@
 //! change writes through its Settings row and reads the value back exactly as the panel's `sync`
 //! does after a click, then overrides are saved and the window repaints the way a drag leaves it.
 
+#![forbid(unsafe_code)]
+
+use opencode_search::case_fold::{LowerQuery, contains_fold, lower_query};
 use rune::Tx;
 use rune_knobs::{Group, Knob};
 use serde_json::{Value, json};
 
 use super::{
-    EXPERIMENTAL_GROUP, find_mirror, groups, mirror_set, persist, pull_settings, reseed_mirrors,
-    visible_groups,
+    EXPERIMENTAL_GROUP, find_mirror, groups, mirror_set, persist_host as persist,
+    pull_settings_host as pull_settings, reseed_mirrors_host as reseed_mirrors, visible_groups,
 };
-use crate::App;
+use super::super::host::AppearanceHost;
 
 /// What a knob takes, from its labels and range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,8 +91,8 @@ fn snap(knob: &Knob, v: f32) -> f32 {
     clamped
 }
 
-fn current_value(app: &App, knob: &Knob) -> f32 {
-    find_mirror(knob.name).map_or_else(|| app.diag.knobs.get(knob), |m| m.read(&app.settings))
+fn current_value(host: &dyn AppearanceHost, knob: &Knob) -> f32 {
+    find_mirror(knob.name).map_or_else(|| host.knobs().get(knob), |m| m.read(host.settings()))
 }
 
 /// One knob as `knobs_list` reports it.
@@ -143,44 +146,28 @@ fn no_group(want: &str, pool: &'static [Group]) -> String {
 }
 
 /// The panel's visible groups, or the one named by `group` (case-insensitive).
-fn selected(app: &App, group: Option<&str>) -> Result<Vec<&'static Group>, String> {
-    selected_from(visible_groups(app), group)
+fn selected(host: &dyn AppearanceHost, group: Option<&str>) -> Result<Vec<&'static Group>, String> {
+    selected_from(visible_groups(host), group)
 }
 
-#[inline]
-fn contains_ascii_icase(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    haystack.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
-fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        contains_ascii_icase(haystack, needle_lower)
-    } else {
-        haystack.to_lowercase().contains(needle_lower)
-    }
-}
-
-fn knob_matches(query_lower: &str, knob: &Knob) -> bool {
-    [knob.name, knob.title(), knob.describe()].iter().any(|text| contains_icase(text, query_lower))
+fn knob_matches(query: &LowerQuery<'_>, knob: &Knob) -> bool {
+    [knob.name, knob.title(), knob.describe()].iter().any(|text| query.matches(text))
 }
 
 /// The live panel's groups and knobs, with each knob's kind, value and range.
-pub(crate) fn list(app: &App, group: Option<&str>, query: Option<&str>, modified_only: bool) -> Result<Value, String> {
-    let groups = selected(app, group)?;
-    let query_lower = query.map(str::to_lowercase);
+pub(crate) fn list(host: &dyn AppearanceHost, group: Option<&str>, query: Option<&str>, modified_only: bool) -> Result<Value, String> {
+    let groups = selected(host, group)?;
+    let query = query.map(LowerQuery::new);
     let mut out = Vec::with_capacity(groups.len());
     let (mut total, mut modified) = (0usize, 0usize);
     for group in groups {
-        let group_matches = query_lower.as_deref().is_none_or(|q| contains_icase(group.name, q));
+        let group_matches = query.as_ref().is_none_or(|q| q.matches(group.name));
         let mut rows = Vec::new();
         for knob in group.knobs {
-            if !group_matches && query_lower.as_deref().is_some_and(|q| !knob_matches(q, knob)) {
+            if !group_matches && query.as_ref().is_some_and(|q| !knob_matches(q, knob)) {
                 continue;
             }
-            let value = current_value(app, knob);
+            let value = current_value(host, knob);
             let moved = (value - knob.default).abs() > 1e-4;
             total += 1;
             modified += usize::from(moved);
@@ -220,23 +207,16 @@ fn candidates(groups: &[&'static Group], name: &str, exact: bool) -> Vec<(&'stat
 
 /// Knobs whose names nearly match, for a not-found error an agent can act on.
 fn near(groups: &[&'static Group], name: &str) -> Vec<String> {
-    let needle = name.to_lowercase();
-    let needle_ascii = needle.is_ascii();
-    let matched = |key: &str| {
-        if needle_ascii && key.is_ascii() {
-            return contains_ascii_icase(key, &needle) || contains_ascii_icase(&needle, key);
-        }
-        let key = key.to_lowercase();
-        key.contains(&needle) || needle.contains(&key)
-    };
+    let needle = lower_query(name);
+    let matched = |key: &str| contains_fold(key, &needle) || contains_fold(&needle, &lower_query(key));
     let pairs = groups.iter().flat_map(|group| group.knobs.iter().map(move |knob| (group, knob)));
     pairs.filter(|(_, knob)| matched(knob.name)).take(5).map(|(group, knob)| [group.name, "/", knob.name].concat()).collect()
 }
 
 /// The one knob `name` names, in `group` when given; an error lists the groups when it can't
 /// say which.
-fn resolve(app: &App, group: Option<&str>, name: &str) -> Result<(&'static Group, &'static Knob), String> {
-    let groups = selected(app, group)?;
+fn resolve(host: &dyn AppearanceHost, group: Option<&str>, name: &str) -> Result<(&'static Group, &'static Knob), String> {
+    let groups = selected(host, group)?;
     let exact = candidates(&groups, name, true);
     let found = if exact.is_empty() { candidates(&groups, name, false) } else { exact };
     match found.as_slice() {
@@ -306,39 +286,39 @@ fn parse(knob: &Knob, value: &Value) -> Result<f32, String> {
 
 /// Moves one knob toward `want` with at most one Undo checkpoint across the batch MCP call,
 /// writing through its `Settings` row when it mirrors an Experimental preference.
-fn write_knob(app: &mut App, knob: &Knob, want: f32, checkpointed: &mut bool, tx: &mut Tx) -> f32 {
+fn write_knob(host: &mut dyn AppearanceHost, knob: &Knob, want: f32, checkpointed: &mut bool, tx: &mut Tx) -> f32 {
     let next = snap(knob, want);
-    let before = app.diag.knobs.get(knob);
+    let before = host.knobs().get(knob);
     if (before - next).abs() <= 1e-4 {
         return before;
     }
     if !*checkpointed {
         tx.instant();
-        app.diag.knobs.checkpoint();
+        host.knobs_mut().checkpoint();
         *checkpointed = true;
     }
     if (next - knob.default).abs() <= 1e-4 {
-        app.diag.knobs.values.remove(knob.name);
+        host.knobs_mut().values.remove(knob.name);
     } else {
-        app.diag.knobs.set(knob, next);
+        host.knobs_mut().set(knob, next);
     }
     if let Some(mirror) = find_mirror(knob.name)
-        && mirror.is_visible(app)
+        && mirror.is_visible(host)
     {
-        let kept = app.diag.knobs.get(knob);
-        mirror.write(app, kept, tx);
-        let after = mirror.read(&app.settings);
-        mirror_set(app, &mirror.knob, after);
+        let kept = host.knobs().get(knob);
+        mirror.write(host, kept, tx);
+        let after = mirror.read(host.settings());
+        mirror_set(host, &mirror.knob, after);
     }
-    app.diag.knobs.get(knob)
+    host.knobs().get(knob)
 }
 
 /// Syncs mirror tracking in `SAVED_KNOBS`, readability thread-locals, and persisted knob overrides.
-fn finish(app: &mut App) {
-    reseed_mirrors(app);
-    session_view::knobs::sync_tables(&app.diag.knobs);
-    if app.persists() {
-        persist(app);
+fn finish(host: &mut dyn AppearanceHost) {
+    reseed_mirrors(host);
+    session_view::knobs::sync_tables(host.knobs());
+    if host.persists() {
+        persist(host);
     }
 }
 
@@ -347,16 +327,16 @@ fn changed_row(group: &Group, knob: &Knob, before: f32, after: f32) -> Value {
 }
 
 /// Applies each change, answering the ones that don't resolve and leaving the rest untouched.
-pub(crate) fn set(app: &mut App, changes: &[Change<'_>], tx: &mut Tx) -> Value {
-    pull_settings(app);
+pub(crate) fn set(host: &mut dyn AppearanceHost, changes: &[Change<'_>], tx: &mut Tx) -> Value {
+    pull_settings(host);
     let mut checkpointed = false;
     let mut applied = Vec::with_capacity(changes.len());
     let mut errors = Vec::new();
     for change in changes {
-        let result = resolve(app, change.group, change.name).and_then(|(group, knob)| {
+        let result = resolve(host, change.group, change.name).and_then(|(group, knob)| {
             let value = parse(knob, change.value)?;
-            let before = app.diag.knobs.get(knob);
-            let after = write_knob(app, knob, value, &mut checkpointed, tx);
+            let before = host.knobs().get(knob);
+            let after = write_knob(host, knob, value, &mut checkpointed, tx);
             Ok(changed_row(group, knob, before, after))
         });
         match result {
@@ -365,24 +345,24 @@ pub(crate) fn set(app: &mut App, changes: &[Change<'_>], tx: &mut Tx) -> Value {
         }
     }
     if checkpointed {
-        crate::appearance::fonts::ensure_for_knobs(rune::Tracked::untracked(&app.diag.knobs).as_ref(), Some(tx));
-        finish(app);
+        super::super::fonts::ensure_for_knobs(host.knobs_untracked(), Some(tx));
+        finish(host);
     }
     json!({ "applied": applied, "errors": errors })
 }
 
 /// Puts one knob, every knob in a group, or every knob back to its default.
-pub(crate) fn reset(app: &mut App, group: Option<&str>, name: Option<&str>, all: bool, tx: &mut Tx) -> Result<Value, String> {
+pub(crate) fn reset(host: &mut dyn AppearanceHost, group: Option<&str>, name: Option<&str>, all: bool, tx: &mut Tx) -> Result<Value, String> {
     if all && name.is_some() {
         return Err("Pass all: true on its own, or a name.".to_owned());
     }
-    pull_settings(app);
+    pull_settings(host);
     let targets = if all {
         every_knob(selected_from(groups(), group)?)
     } else if let Some(name) = name {
-        vec![resolve(app, group, name)?]
+        vec![resolve(host, group, name)?]
     } else if let Some(want) = group {
-        let pool = if want.eq_ignore_ascii_case(EXPERIMENTAL_GROUP) { groups() } else { visible_groups(app) };
+        let pool = if want.eq_ignore_ascii_case(EXPERIMENTAL_GROUP) { groups() } else { visible_groups(host) };
         every_knob(selected_from(pool, Some(want))?)
     } else {
         return Err("Nothing to reset: pass name, group, or all: true.".to_owned());
@@ -390,17 +370,17 @@ pub(crate) fn reset(app: &mut App, group: Option<&str>, name: Option<&str>, all:
     let mut checkpointed = false;
     let mut reset = Vec::new();
     for (group, knob) in targets {
-        let before = app.diag.knobs.get(knob);
+        let before = host.knobs().get(knob);
         if (before - knob.default).abs() <= 1e-4 {
             continue;
         }
-        let after = write_knob(app, knob, knob.default, &mut checkpointed, tx);
+        let after = write_knob(host, knob, knob.default, &mut checkpointed, tx);
         if (before - after).abs() > 1e-4 {
             reset.push(changed_row(group, knob, before, after));
         }
     }
     if checkpointed {
-        finish(app);
+        finish(host);
     }
     Ok(json!({ "reset": reset }))
 }

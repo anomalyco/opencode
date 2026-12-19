@@ -169,7 +169,7 @@ macro_rules! delegate_app_host_methods {
     (@one toast_say) => { fn toast_say(&mut self, title: &str, description: &str) { crate::status_toast::say(self, title, description); } };
     (@one toast_succeed) => { fn toast_succeed(&mut self, title: &str, description: &str) { crate::status_toast::succeed(self, title, description); } };
     (@one write_server) => { fn write_server(&mut self, write: opencode_kit::client::Write) -> bool { crate::App::write(self, write) } };
-    (@one models) => { fn models(&self) -> &[session_view::pickers::Model] { &self.composer_ext.pickers.catalog.models } };
+    (@one models) => { fn models(&self) -> &[opencode_pickers::Model] { &self.composer_ext.pickers.catalog.models } };
     (@one close_side_tab) => { fn close_side_tab(&mut self, key: &str, tx: &mut rune::Tx) { crate::App::close_side_tab(self, key, tx); } };
 }
 pub(crate) use delegate_app_host_methods;
@@ -289,7 +289,7 @@ pub fn build() -> Kernel<App> {
             })
         };
     }
-    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| session_view::pickers::view::layer(s, &p)).above("narrow.sheet"));
+    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| opencode_pickers::view::layer(s, &p)).above("narrow.sheet"));
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
             .above("overlay.attachments.viewer")
@@ -590,6 +590,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // `source`/session state before turn diffs start.
     b.schedule(stage::REACT_PANELS, "turn_diffs.poll", |s, _, _| s.poll_turn_diffs()).after("workspace_tools.rune_mcp");
 
+    b.schedule(stage::REACT_STATUS, "key_sequence.focus", crate::key_sequence::poll_focus_scope);
     b.schedule(stage::REACT_STATUS, "reconnect.poll", |s, _, tx| crate::reconnect::poll(s, tx));
     // Known: `reconnect.poll` calls `session_state::reconnected` mutating `services.session_states`.
     b.schedule(stage::REACT_STATUS, "session_state.poll", |s, _, tx| crate::session_state::poll(s, tx))

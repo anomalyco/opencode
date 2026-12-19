@@ -101,39 +101,53 @@ fn count_clean_lines(s: &str) -> u32 {
     let bytes = s.as_bytes();
     let mut breaks = 0usize;
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\n' => {
-                breaks += 1;
-                i += 1;
-            }
-            b'\r' => {
-                breaks += 1;
-                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
-            }
-            _ => i += 1,
-        }
+    while let Some(off) = memchr::memchr2(b'\n', b'\r', &bytes[i..]) {
+        let at = i + off;
+        breaks += 1;
+        i = at + if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') { 2 } else { 1 };
     }
     breaks.saturating_add(1).min(u32::MAX as usize) as u32
 }
 
-pub(super) fn strip_ansi_cow(text: &str) -> Cow<'_, str> {
-    if !text.contains(['\u{1b}', '\u{9b}']) {
-        return Cow::Borrowed(text);
+/// Finds the byte index of the first ASCII ESC (`\u{1b}`) or UTF-8 C1 CSI (`\u{9b}` = `0xC2 0x9B`).
+#[inline]
+fn find_ansi(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    while let Some(off) = memchr::memchr2(0x1b, 0x9b, &bytes[pos..]) {
+        let i = pos + off;
+        if bytes[i] == 0x1b {
+            return Some(i);
+        }
+        if i > 0 && bytes[i - 1] == 0xc2 {
+            return Some(i - 1);
+        }
+        pos = i + 1;
     }
+    None
+}
+
+pub(super) fn strip_ansi_cow(text: &str) -> Cow<'_, str> {
+    let Some(first) = find_ansi(text) else {
+        return Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['\u{1b}', '\u{9b}']) {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        match escape_len(tail) {
-            Some(n) => rest = &tail[n..],
+    out.push_str(&text[..first]);
+    let mut rest = &text[first..];
+    loop {
+        match escape_len(rest) {
+            Some(n) => rest = &rest[n..],
             None => {
-                let ch = tail.chars().next().map_or(1, char::len_utf8);
-                out.push_str(&tail[..ch]);
-                rest = &tail[ch..];
+                let ch = rest.chars().next().map_or(1, char::len_utf8);
+                out.push_str(&rest[..ch]);
+                rest = &rest[ch..];
             }
         }
+        let Some(at) = find_ansi(rest) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
     }
     out.push_str(rest);
     Cow::Owned(out)
@@ -250,7 +264,7 @@ fn trim_url_end(s: &str, scheme: usize) -> &str {
 
 fn has_url_in_output(text: &str) -> bool {
     let mut from = 0;
-    while let Some(at) = text[from..].find("http").map(|i| from + i) {
+    while let Some(at) = memchr::memmem::find(&text.as_bytes()[from..], b"http").map(|i| from + i) {
         let tail = &text[at..];
         let scheme = if tail.starts_with("https://") {
             8
@@ -289,7 +303,7 @@ fn websearch_page_parts(url: &str) -> Option<(&str, &str, Option<&str>)> {
 /// Deterministic structural hash of `## [title](url)` websearch results matching
 /// `session_view::sources_chip::hash_assistant_sources` (`0` when no headings are present).
 fn websearch_sources_hash(text: &str) -> u64 {
-    if !text.starts_with("## [") && !text.contains("\n## [") {
+    if !text.starts_with("## [") && memchr::memmem::find(text.as_bytes(), b"\n## [").is_none() {
         return 0;
     }
     let mut h = DefaultHasher::new();

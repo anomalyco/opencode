@@ -9,6 +9,7 @@ use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{INSTANT, UI};
 use opencode_ui::tab::TabExt;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::{TerminalSurfaceHost, grid, ops, side_ops, touch_keys};
 
@@ -90,8 +91,7 @@ pub fn view<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, sid: &str) -> El {
 
 fn tab_shell(p: &Pal, id: &str, title: String, on: bool, close_btn: El) -> El {
     let h = if opencode_ui::style::touch_controls() { 36.0 } else { 28.0 };
-    row()
-        .key(format!("narrow-terminal-tab-{id}"))
+    with_prefixed_key("narrow-terminal-tab-", id, |k| row().key(k))
         .role("tab")
         .label(title.clone())
         .focus_selected(on)

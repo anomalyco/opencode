@@ -5,7 +5,7 @@ import type { OpenCodeEvent } from "@opencode/client"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Event } from "@opencode/schema/event"
 import { Expected } from "../../../../core/test/lib/session-message"
-import { createEffect, onMount, type ParentProps } from "solid-js"
+import { createEffect, createMemo, onMount, type ParentProps } from "solid-js"
 import { ConfigProvider } from "../../../src/config"
 import { ClientProvider, useClient } from "../../../src/context/client"
 import { DataProvider as DataProviderBase, useData } from "../../../src/context/data"
@@ -2423,6 +2423,63 @@ test("reconciles active session permissions when the event stream reconnects", a
     events.disconnect()
 
     await wait(() => calls === 2 && data.session.permission.list("ses_active")?.[0]?.id === "per_new")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("syncing a family's permissions and forms wakes its readers only for sessions with something pending", async () => {
+  const children = Array.from({ length: 50 }, (_, index) => `ses_child_${index}`)
+  const pending: Record<string, unknown[]> = {
+    "/api/session/ses_child_7/permission": [
+      { id: "per_waiting", sessionID: "ses_child_7", action: "bash", resources: ["ls"] },
+    ],
+    "/api/session/ses_child_9/form": [
+      { id: "frm_waiting", sessionID: "ses_child_9", title: "Input requested", fields: formFields },
+    ],
+  }
+  const fetch = createFetch((url) => {
+    if (!/^\/api\/session\/ses_child_\d+\/(permission|form)$/.test(url.pathname)) return
+    return json({ data: pending[url.pathname] ?? [] })
+  }, createEventStream())
+  let data!: ReturnType<typeof useData>
+  let attention!: () => string[]
+  let runs = 0
+
+  function Probe() {
+    data = useData()
+    attention = createMemo(() => {
+      runs++
+      return children.flatMap((id) =>
+        [...(data.session.permission.list(id) ?? []), ...(data.session.form.list(id) ?? [])].map((item) => item.id),
+      )
+    })
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <TestTuiContexts>
+      <ClientProvider api={createApi(fetch.fetch)}>
+        <ProjectProvider>
+          <DataProvider>
+            <Probe />
+          </DataProvider>
+        </ProjectProvider>
+      </ClientProvider>
+    </TestTuiContexts>
+  ))
+
+  try {
+    await Promise.all(children.flatMap((id) => [data.session.permission.sync(id), data.session.form.sync(id)]))
+    expect(attention()).toEqual(["per_waiting", "frm_waiting"])
+    expect(runs).toBe(3)
+
+    // A request answered elsewhere still clears on the next read.
+    delete pending["/api/session/ses_child_7/permission"]
+    children.forEach((id) => data.session.permission.invalidate(id))
+    await Promise.all(children.map((id) => data.session.permission.sync(id)))
+    expect(attention()).toEqual(["frm_waiting"])
+    expect(runs).toBe(4)
   } finally {
     app.renderer.destroy()
   }

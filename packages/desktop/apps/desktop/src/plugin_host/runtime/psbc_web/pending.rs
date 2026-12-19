@@ -313,6 +313,34 @@ pub(super) fn loading_commands_from_record(entries: &[Entry]) -> Vec<LoadingComm
         .collect()
 }
 
+/// Returns `(order, default_first_chord)` for the first recorded command matching `id` across
+/// currently `Life::Loading` plugins, matching [`extend_loading_commands`] without building `Cmd`
+/// entries or interning strings; parsing the single matched keybind string still allocates a short
+/// chord `Vec` inside Rune.
+pub(crate) fn loading_command_chord(app: &App, id: &str) -> Option<(i64, Option<rune::Chord>)> {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    for (plugin_id, queue) in &plugins.pending_wakes.queues {
+        if queue.commands.is_empty() {
+            continue;
+        }
+        let Some(p) = plugins.find(plugin_id).map(|i| &plugins.list[i]) else { continue };
+        if !matches!(p.life, Life::Loading) {
+            continue;
+        }
+        if let Some(cmd) = queue.commands.iter().find(|cmd| cmd.key == id) {
+            let order = cmd.spec.order.unwrap_or(i64::MAX);
+            let chord = cmd
+                .spec
+                .bind
+                .as_deref()
+                .and_then(|b| b.parse::<Keybind>().ok())
+                .and_then(|k| k.chords().first().copied());
+            return Some((order, chord));
+        }
+    }
+    None
+}
+
 /// Appends recorded commands belonging to currently `Life::Loading` plugins to `out`, using the
 /// same native bundled flag predicates as `bridge::commands::flag`.
 pub(crate) fn extend_loading_commands(app: &App, out: &mut Vec<Cmd>) {

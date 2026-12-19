@@ -13,7 +13,7 @@ use opencode_ui::focus::split_half;
 use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{DockHost, DockPendingStamp, Variant, button, face_transition, morph};
+use super::{DockHost, Variant, button, face_transition, ops};
 use crate::palette::{Elevate as _, Pal};
 
 const HINT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
@@ -148,7 +148,7 @@ fn sync_str(slot: &mut String, value: &str) {
     }
 }
 
-fn is_settled(dock: &super::Dock, session: &str, stamp: u64, auto_accept: bool) -> bool {
+pub(super) fn is_settled(dock: &super::Dock, session: &str, stamp: u64, auto_accept: bool) -> bool {
     dock.permission_sync.borrow().as_ref().is_some_and(|e| {
         e.stamp == stamp
             && e.auto_accept == auto_accept
@@ -157,7 +157,7 @@ fn is_settled(dock: &super::Dock, session: &str, stamp: u64, auto_accept: bool) 
     })
 }
 
-fn record_settled(
+pub(super) fn record_settled(
     dock: &super::Dock,
     session: &str,
     stamp: u64,
@@ -183,7 +183,7 @@ fn record_settled(
     });
 }
 
-fn clear_settled(dock: &super::Dock) {
+pub(super) fn clear_settled(dock: &super::Dock) {
     if dock.permission_sync.borrow().is_some() {
         *dock.permission_sync.borrow_mut() = None;
     }
@@ -191,189 +191,62 @@ fn clear_settled(dock: &super::Dock) {
 
 /// Reconciles the pinned permission request with the active session's FIFO queue. Only writes to
 /// `Dock` when the state actually changes so idle frames never dirty the tracked dock slot.
+#[inline]
 pub fn sync<S: DockHost>(s: &mut S) -> bool {
-    let Some(session) = s.active_session_id() else {
-        if matches!(s.dock().permission, QueueState::Empty) {
-            return false;
-        }
-        clear_settled(s.dock());
-        s.dock_mut().permission = QueueState::Empty;
-        return true;
-    };
-    let stamp = match s.dock_pending_stamp(session) {
-        DockPendingStamp::Empty => {
-            clear_settled(s.dock());
-            if matches!(s.dock().permission, QueueState::Empty) {
-                return false;
-            }
-            s.dock_mut().permission = QueueState::Empty;
-            return true;
-        }
-        DockPendingStamp::Uncached => None,
-        DockPendingStamp::NonEmpty(v) => Some(v),
-    };
-    let mut auto_accept = None;
-    if let Some(stamp) = stamp {
-        let aa = s.dock_auto_accept(session);
-        if is_settled(s.dock(), session, stamp, aa) {
-            return false;
-        }
-        auto_accept = Some(aa);
-    }
-    let pending = s.dock_pending(session);
-    if pending.is_empty() {
-        if let Some(stamp) = stamp {
-            let aa = auto_accept.unwrap_or_else(|| s.dock_auto_accept(session));
-            record_settled(s.dock(), session, stamp, aa, None);
-        }
-        if matches!(s.dock().permission, QueueState::Empty) {
-            return false;
-        }
-        s.dock_mut().permission = QueueState::Empty;
-        return true;
-    }
-    let auto_accept = auto_accept.unwrap_or_else(|| s.dock_auto_accept(session));
-    let mut child = None;
-    let pinned = match &s.dock().permission {
-        QueueState::Showing {
-            session: cur,
-            request_id,
-        } if cur == session => Some(request_id.as_str()),
-        _ => None,
-    };
-    let mut first: Option<&str> = None;
-    for p in &pending {
-        if !matches!(p, Pending::Permission { session: req_session, required, .. } if *required || !s.dock_auto_accept(req_session))
-        {
-            continue;
-        }
-        if *child.get_or_insert_with(|| s.dock_parent(session).is_some())
-            && !under(s, p.session(), session)
-        {
-            continue;
-        }
-        if pinned == Some(p.id()) {
-            if let Some(stamp) = stamp {
-                record_settled(s.dock(), session, stamp, auto_accept, pinned);
-            }
-            return false;
-        }
-        if first.is_none() {
-            first = Some(p.id());
-        }
-    }
-    let next = match first {
-        Some(request_id) => QueueState::Showing {
-            session: session.to_owned(),
-            request_id: request_id.to_owned(),
-        },
-        None => {
-            if matches!(s.dock().permission, QueueState::Empty) {
-                if let Some(stamp) = stamp {
-                    record_settled(s.dock(), session, stamp, auto_accept, None);
-                }
-                return false;
-            }
-            QueueState::Empty
-        }
-    };
-    if let Some(stamp) = stamp {
-        let next_pinned = match &next {
-            QueueState::Empty => None,
-            QueueState::Showing { request_id, .. } => Some(request_id.as_str()),
-        };
-        record_settled(s.dock(), session, stamp, auto_accept, next_pinned);
-    }
-    s.dock_mut().permission = next;
-    true
-}
-
-/// The currently shown permission and total queued count for the open page: `None` while a
-/// question stands in the composer's place or no permission waits. Keeps the pinned request until
-/// it leaves the queue, then advances to the oldest remaining request in FIFO order. A subagent's
-/// page shows its own and its descendants'.
-fn active<S: DockHost>(s: &S) -> Option<(Pending, usize)> {
-    let id = s.active_session_id()?;
-    let mut pending = s.dock_pending(id);
-    if pending.is_empty() {
-        return None;
-    }
-    let mut child = None;
-    let in_scope = |child: &mut Option<bool>, session: &str| {
-        !*child.get_or_insert_with(|| s.dock_parent(id).is_some()) || under(s, session, id)
-    };
-    // Match `question::asking` so `active` queries `dock_pending` only once.
-    if pending.iter().any(|p| {
-        matches!(
-            p,
-            Pending::Form { session, fields, secret: None, .. }
-                if !fields.is_empty() && in_scope(&mut child, session)
-        )
-    }) {
-        return None;
-    }
-    // `model.ts:154-156` (`opencode#67687`): requests with `metadata.required === true` bypass auto-accept.
-    pending.retain(|p| {
-        matches!(
-            p,
-            Pending::Permission { session, required, .. }
-                if *required || !s.dock_auto_accept(session)
-        ) && in_scope(&mut child, p.session())
-    });
-    let total = pending.len();
-    if total == 0 {
-        return None;
-    }
-    let pinned = match &s.dock().permission {
-        QueueState::Showing {
-            session,
-            request_id,
-        } if session == id => pending.iter().position(|p| p.id() == request_id),
-        _ => None,
-    };
-    let idx = pinned.unwrap_or(0);
-    pending.into_iter().nth(idx).map(|p| (p, total))
+    ops::perm_sync(s)
 }
 
 /// The permission the open page shows: none while a question stands in the composer's place or
 /// auto-accept answers them. A subagent's page shows its own and its subagents'.
+#[inline]
 pub fn asked<S: DockHost>(s: &S) -> Option<Pending> {
-    active(s).map(|(p, _)| p)
+    ops::perm_asked(s)
+}
+
+/// Active permission id only when it is both the displayed dock face and the exact permission
+/// currently rendered in this window (matching server, active session, id, and request session).
+#[inline]
+pub fn rendered_id<S: DockHost>(s: &S) -> Option<String> {
+    ops::perm_rendered_id(s)
 }
 
 /// Display label identifying the subagent session that raised a permission request when it
 /// differs from the currently viewed session.
+#[inline]
 pub fn origin<S: DockHost>(s: &S, request_session: &str) -> Option<String> {
-    let active = s.active_session_id()?;
-    if request_session.is_empty() || request_session == active {
-        return None;
-    }
-    Some(
-        s.dock_session_label(request_session)
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| opencode_i18n::t!("rune.session.chip.subagent").to_owned()),
-    )
-}
-
-/// Whether `session` is `top` or a subagent somewhere under it.
-pub(super) fn under<S: DockHost>(s: &S, session: &str, top: &str) -> bool {
-    let mut at = Some(session.to_owned());
-    for _ in 0..32 {
-        match at {
-            Some(x) if x == top => return true,
-            Some(x) => at = s.dock_parent(&x),
-            None => return false,
-        }
-    }
-    false
+    ops::perm_origin(s, request_session)
 }
 
 /// A press on the dock: the reply goes, the queue advances if already settled, and the composer
 /// (or the next request) takes the dock's place.
+#[inline]
 pub fn decide<S: DockHost>(s: &mut S, id: &str, decision: &str, tx: &mut Tx) {
-    s.dock_reply_permission(id, decision);
-    sync(s);
-    morph(s, tx);
+    ops::perm_decide(s, id, decision, tx);
+}
+
+#[inline(never)]
+fn permission_split_arrow(p: &Pal, live: bool) -> El {
+    let arrow = el()
+        .size(28.0, 28.0)
+        .center()
+        .role("button")
+        .label_static(t!("rune.permission.options"))
+        .fill(p.q.submit)
+        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.q.submit_text));
+    if live {
+        arrow.hover(p.v2.contrast_hover).press(p.v2.contrast_pressed)
+    } else {
+        arrow.disabled(true).focusable(false).opacity(0.4)
+    }
+}
+
+#[inline(never)]
+fn permission_split_row(p: &Pal, main: El, arrow: El) -> El {
+    row()
+        .key("permission-split")
+        .child(split_half(main, p, 6.0, false))
+        .child(el().size(1.0, 28.0).fill(p.q.submit_text.alpha(0.22)))
+        .child(split_half(arrow, p, 6.0, true))
 }
 
 #[inline(never)]
@@ -451,6 +324,7 @@ fn permission_card_frame(
         .description(said)
         .focusable(true)
         .tab_index(-1)
+        .landmark_entry()
         .w_full()
         .padding(12.0)
         .gap(10.0)
@@ -465,14 +339,18 @@ fn permission_card_frame(
 
 /// The approval covers future runs of the named automation rather than a single invocation.
 pub fn automation_question(action: &str) -> String {
+    let action = action.trim();
     match action {
+        "" => t!("rune.permission.allowAutomation").to_owned(),
         "read" => t!("rune.permission.automationRead").to_owned(),
         _ => t!("rune.permission.automation", action = action),
     }
 }
 
 fn question(action: &str, count: usize) -> String {
+    let action = action.trim();
     match action {
+        "" => t!("notification.permission.title"),
         "shell" | "bash" if count > 1 => t!("rune.permission.commands"),
         "shell" | "bash" => t!("rune.permission.command"),
         "read" if count > 1 => t!("rune.permission.reads"),
@@ -555,7 +433,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             ..
         },
         total,
-    ) = active(s)?
+    ) = ops::perm_active(s)?
     else {
         return None;
     };
@@ -632,11 +510,20 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
     });
     let live = !s.dock_busy(&id);
+    let bound = super::BoundRequest::capture(s, &id, &session);
+    s.dock().set_rendered(Some(super::RenderedDock {
+        kind: super::DockKind::Permission,
+        bound: std::rc::Rc::clone(&bound),
+    }));
     let answer = |key: &str, label: &str, variant: Variant, decision: &'static str| {
-        let id = id.clone();
+        let bound = std::rc::Rc::clone(&bound);
         let b = button(p, key, label, variant, None, live);
         if live {
-            b.on_press(move |s: &mut S, tx: &mut Tx| decide(s, &id, decision, tx))
+            b.on_press(move |s: &mut S, tx: &mut Tx| {
+                if ops::perm_matches_bound(s, &bound) {
+                    decide(s, &bound.id, decision, tx);
+                }
+            })
         } else {
             b
         }
@@ -647,18 +534,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         answer("perm-once", label, Variant::Submit, "once")
     } else {
         let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always");
-        let arrow = el().size(28.0, 28.0).center().role("button").label_static(t!("rune.permission.options"))
-            .fill(p.q.submit)
-            .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.q.submit_text));
-        let arrow = if live {
-            s.dock_permission_menu(&id, arrow.hover(p.v2.contrast_hover).press(p.v2.contrast_pressed))
-        } else {
-            arrow.disabled(true).focusable(false).opacity(0.4)
-        };
-        row().key("permission-split")
-            .child(split_half(main, p, 6.0, false))
-            .child(el().size(1.0, 28.0).fill(p.q.submit_text.alpha(0.22)))
-            .child(split_half(arrow, p, 6.0, true))
+        let mut arrow = permission_split_arrow(p, live);
+        if live {
+            arrow = s.dock_permission_menu(&id, arrow);
+        }
+        permission_split_row(p, main, arrow)
     };
     let card = permission_card_frame(
         p,

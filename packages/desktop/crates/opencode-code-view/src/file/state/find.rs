@@ -70,6 +70,11 @@ impl CodeDocState {
         self.find_input.focused = open;
     }
 
+    /// Whether [`Self::sync_find_query`] would update the open query and recompute matches.
+    pub fn needs_find_sync(&self) -> bool {
+        matches!(&self.find, DocFind::Open { query, .. } if query.as_str() != self.find_input.text.as_str())
+    }
+
     pub fn sync_find_query(&mut self) -> bool {
         if !self.find.step(DocFindEvent::Query(&self.find_input.text)) {
             return false;

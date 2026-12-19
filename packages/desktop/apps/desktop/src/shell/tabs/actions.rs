@@ -736,7 +736,7 @@ impl App {
         }
     }
 
-    fn forget_draft_history(&mut self, draft: &str) {
+    pub(crate) fn forget_draft_history(&mut self, draft: &str) {
         self.sync_history();
         self.nav.forget(|p| matches!(&p.route, Route::Draft(id) if id == draft));
     }
@@ -779,7 +779,7 @@ impl App {
         let order = match self.nav_surface() {
             NavSurface::Sessions => crate::shell::navigation::list::visible_uids(self),
             NavSurface::Tabs => crate::shell::navigation::tabs::visible_uids(self),
-            NavSurface::Narrow => self.tabs.iter().filter(|t| self.tab_in_strip(t)).map(Tab::uid).collect(),
+            NavSurface::Narrow => crate::shell::narrow::nav_order(self),
         };
         crate::tabs::strip_motion::without_closing(self, order)
     }

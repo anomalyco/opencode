@@ -39,7 +39,7 @@ use opencode_ui::palette::Pal;
 use rune::machine::Seq;
 use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, Waker};
 
-pub use actions::{close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
+pub use actions::{close, close_with_tx, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
 pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
 pub use entries::{
     ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
@@ -60,6 +60,18 @@ pub use view::{dialog, highlighted, relative_time, snippet_line, snippet_line_pa
 pub const OVERLAY_ID: &str = "dialog.switcher";
 /// Overlay stack identifier for the project/worktree/branch switcher (`opencode_kernel::OverlayStack`).
 pub const PROJECT_OVERLAY_ID: &str = "dialog.project_switcher";
+
+pub(crate) fn is_switcher_input(key: &str) -> bool {
+    matches!(key, "switcher-input" | "project-switcher-input")
+}
+
+/// Combines a closing peer switcher's `(restore_composer, restore_focus)` origin with the host's
+/// composer state and candidate `return_focus`, dropping either switcher's own input key so a
+/// soon-to-be-unmounted search field is never saved as the restore target.
+pub fn merge_restore_origin(prev: Option<(bool, Option<String>)>, composer_focused: bool, return_focus: Option<String>) -> (bool, Option<String>) {
+    let (prev_composer, focus) = prev.unwrap_or((false, return_focus));
+    (composer_focused || prev_composer, focus.filter(|k| !is_switcher_input(k)))
+}
 
 /// `SESSION_RESTORE_TIMEOUT_MS`: how long the dialog waits for a restore before it gives
 /// control back (the request itself keeps running).
@@ -218,9 +230,10 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // Lifecycle, overlays, focus & actions
     /// Prepares the shell before opening the switcher (wakes dormant command plugins, closes
-    /// conflicting pickers/menus/project switcher, blurs inputs) and returns whether composer
-    /// focus should be restored when dismissed.
-    fn before_switcher_open(&mut self) -> bool { false }
+    /// conflicting pickers/menus/project switcher, blurs inputs) and returns `(restore_composer,
+    /// restore_focus)` to keep when dismissed, carrying a closing project switcher's saved origin
+    /// instead of `return_focus` (which may point at `project-switcher-input`).
+    fn before_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) { (false, return_focus) }
     /// Restores (or clears) composer focus after closing the switcher.
     fn after_switcher_close(&mut self, _restore_composer: bool) {}
     fn prefetch_session(&self, _id: &str) {}
@@ -286,13 +299,15 @@ pub(crate) struct Reply<T> {
     pub items: Result<Vec<T>, ()>,
 }
 
-/// Command/file/session palette modal lifecycle (`open` + `restore_composer` + `pointer`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Command/file/session palette modal lifecycle (`open` + `restore_composer` + `restore_focus` + `pointer`).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum SwitcherPhase {
     #[default]
     Closed,
     Open {
         restore_composer: bool,
+        /// Non-composer control focused before the palette opened, restored via `Tx::return_focus`.
+        restore_focus: Option<String>,
         /// The pointer's last point on a row: only a pointer that moved takes a row
         /// (`onMouseMove`'s movement check).
         pointer: Option<[f32; 2]>,
@@ -304,6 +319,7 @@ pub enum SwitcherPhase {
     /// `packages/ui/src/context/dialog.tsx:126-133,246-247,258-287`).
     Dispatching {
         restore_composer: bool,
+        restore_focus: Option<String>,
     },
 }
 
@@ -400,9 +416,17 @@ impl Switcher {
     }
 
     pub fn restore_composer(&self) -> bool {
-        match self.phase {
-            SwitcherPhase::Open { restore_composer, .. } | SwitcherPhase::Dispatching { restore_composer } => restore_composer,
+        match &self.phase {
+            SwitcherPhase::Open { restore_composer, .. } | SwitcherPhase::Dispatching { restore_composer, .. } => *restore_composer,
             SwitcherPhase::Closed => false,
+        }
+    }
+
+    pub fn restore_origin(&self) -> Option<(bool, Option<String>)> {
+        match &self.phase {
+            SwitcherPhase::Open { restore_composer, restore_focus, .. }
+            | SwitcherPhase::Dispatching { restore_composer, restore_focus } => Some((*restore_composer, restore_focus.clone())),
+            SwitcherPhase::Closed => None,
         }
     }
 

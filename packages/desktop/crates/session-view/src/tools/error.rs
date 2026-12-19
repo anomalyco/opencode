@@ -4,7 +4,7 @@
 
 use rune::{El, col, el, row, text};
 
-use super::{Call, directory, file_name, files_count};
+use super::{Call, file_name, files_count, relative};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -128,11 +128,33 @@ fn trigger_width(title: &str, sub: Option<&str>, font: rune::TextStyle) -> f32 {
     name + subject + 6.0 + crate::activity::tag_width(opencode_i18n::t!("ui.toolErrorCard.failed")) + 6.0 + 14.0
 }
 
-/// A failed command's card shares its width with the command above it.
-pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
+mod ops {
+    use crate::TimelineHost;
+
+    pub(super) trait ErrorOps: 'static {
+        fn session_directory(&self, session: &str) -> Option<&str>;
+    }
+
+    const _: Option<&dyn ErrorOps> = None;
+
+    impl<S: TimelineHost> ErrorOps for S {
+        fn session_directory(&self, session: &str) -> Option<&str> {
+            <S as TimelineHost>::session_directory(self, session)
+        }
+    }
+}
+
+#[inline(never)]
+fn shut_width_ops(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> f32 {
     let sub = subtitle(s, session, c);
     let font = if matches!(c.name, "shell" | "bash") { TOOL_CODE } else { UI.features("\"tnum\"") };
     trigger_width(&name(c), sub.as_deref().map(|t| t.lines().next().unwrap_or("")), font)
+}
+
+/// A failed command's card shares its width with the command above it.
+#[inline]
+pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
+    shut_width_ops(s, session, c)
 }
 
 /// The tool's name, as its trigger says it.
@@ -151,13 +173,18 @@ fn name(c: &Call) -> String {
 
 /// What the call was working on, as its own trigger's subtitle says it (`toolErrorSubtitle`),
 /// whole: the trigger shows its first line.
-fn subtitle<S: TimelineHost>(s: &S, session: &str, c: &Call) -> Option<String> {
+#[inline(never)]
+fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String> {
     let sum = c.summary();
     fn non_empty(v: Option<&str>) -> Option<&str> { v.filter(|x| !x.is_empty()) }
     let text = match c.name {
         "shell" | "bash" => sum.command()?.to_owned(),
         "read" | "edit" | "multiedit" | "write" => file_name(sum.input.path()?).to_owned(),
-        "list" | "glob" | "grep" => directory(s, session, sum.input.path().unwrap_or_else(|| s.session_directory(session).unwrap_or("/")))?,
+        "list" | "glob" | "grep" => {
+            let path = sum.input.path().unwrap_or_else(|| s.session_directory(session).unwrap_or("/"));
+            let rel = relative(path, s.session_directory(session));
+            if rel.is_empty() { "/".to_owned() } else { rel.to_owned() }
+        }
         "webfetch" => non_empty(sum.input.url())?.to_owned(),
         "websearch" => sum.query()?.to_owned(),
         "skill" => super::lists::skill_name(c)?.to_owned(),

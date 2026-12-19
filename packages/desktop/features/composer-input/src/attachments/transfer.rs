@@ -478,9 +478,20 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
                 let event = uploads::Event::Progress { attempt, loaded, total, now };
                 let (effects, step_changed) = {
                     let a = host.attach_mut();
-                    let before = a.uploads.clone();
+                    // `uploads::progress` can mutate `size`/`loaded` while returning `Effects::none()`
+                    // when an already-`Sent` zero-size upload reports its final byte count, so
+                    // compare the single matching entry's mutable fields instead of cloning all.
+                    let before = a.uploads.list().iter().enumerate().find_map(|(i, u)| {
+                        (u.attempt == attempt).then_some((i, u.size, u.loaded, u.transfer))
+                    });
                     let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
-                    (effects, *a.uploads != before)
+                    let step_changed = before.is_some_and(|(i, size, loaded, transfer)| {
+                        a.uploads
+                            .list()
+                            .get(i)
+                            .is_some_and(|u| (u.size, u.loaded, u.transfer) != (size, loaded, transfer))
+                    });
+                    (effects, step_changed)
                 };
                 changed |= step_changed;
                 upload_effects(host, effects, None, tx);

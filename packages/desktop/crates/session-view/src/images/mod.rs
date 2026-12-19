@@ -21,6 +21,7 @@ use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, 
 use rustc_hash::FxHashMap;
 
 use opencode_kit::model::{Attachment, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -161,6 +162,12 @@ pub fn decodable(mime: &str) -> bool {
 }
 
 impl MediaStore {
+    /// Monotonic UI-thread identifier unique to this `(window, server)` store instance.
+    #[inline]
+    pub(crate) fn id(&self) -> u64 {
+        self.slot.id
+    }
+
     /// Shared `rune::ImageCache` for this store and the server's page workers so identical
     /// attachment bytes decode once across prefetch and timeline (`MdStore` keeps its own cache
     /// with a version-bumping waker for markdown rows).
@@ -619,7 +626,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
         let tile = el().key(k.clone()).label(f.name.clone()).size(w, h).radius(bento::RADIUS).fill(p.layer2);
         block = block.child(match st {
             TileState::Ready(img) => {
-                let held = el().key(format!("{k}-held")).size(w, h).absolute(x, y);
+                let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h).absolute(x, y);
                 // The tile crops to its slot rather than letterboxing inside it.
                 let thumb = bordered(tile.pixels_fit(img.pixels(), SurfaceFit::Fill).absolute(x, y), true);
                 // `opens` sets `Cursor::ZoomIn` (`message-part.css:772,799`).
@@ -649,7 +656,7 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
     let mut out = col().w_full().pb(8.0).gap(8.0);
     if bh > 0.0 { out = out.child(if end { row().w_full().justify_end().child(block) } else { block }); }
     if !chips.is_empty() {
-        let r = row().key(format!("{key}-chips")).w_full().gap(8.0).flex_wrap().children(chips);
+        let r = with_prefixed_key(key, "-chips", |k| row().key(k)).w_full().gap(8.0).flex_wrap().children(chips);
         out = out.child(if end { r.justify_end() } else { r });
     }
     Some(out)

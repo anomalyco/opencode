@@ -83,7 +83,7 @@ pub(crate) fn actions_clear(count: usize) -> f32 {
 }
 
 /// Desktop's `pin` glyph (`packages/ui/src/icons/catalog.ts`).
-static PIN: rune::Icon = rune::Icon {
+pub(crate) static PIN: rune::Icon = rune::Icon {
     name: "pin",
     view: 16.0,
     body: r#"<path d="M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
@@ -96,8 +96,9 @@ pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
     body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
 
-/// Resolves the live `recent_page.time` for `(server, id)` at click time so cached sidebar rows
-/// never write a stale build-time `hidden_at` timestamp into "Hide until reply".
+/// Resolves the live `recent_page` activity time (derived from `time.idle`) for `(server, id)` at
+/// click time so cached sidebar rows never write a stale build-time `hidden_at` timestamp into
+/// "Hide until reply".
 pub(super) fn live_activity(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, fallback: i64) -> i64 {
     crate::servers::runtime::with_server(s, server, |s| {
         s.session_untracked(id)
@@ -144,6 +145,11 @@ pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
     match choice {
         "reply" => {
             let live = live_activity(s, server, id, activity);
+            // Hiding until the next reply settles the current run as read. Only a new terminal
+            // idle mark (activity > hidden_at) or a request brings the session back, as unread.
+            crate::servers::runtime::with_server(s, server, |s| {
+                crate::session_menu::unread::read(s, id);
+            });
             crate::session_menu::preferences::hide_until_reply(s, server, id, live);
         }
         "forever" => crate::session_menu::preferences::update(s, crate::session_menu::preferences::Kind::Hidden, server, id, true),

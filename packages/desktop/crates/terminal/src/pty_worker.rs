@@ -140,7 +140,10 @@ pub(crate) fn apply_worker_cmd(
         WorkerCmd::Exit(code) => shared.set_status(SessionStatus::Exited { code }),
         WorkerCmd::Find(needle) => screen.core.find(needle.as_deref()),
         WorkerCmd::FindStep(older) => screen.core.find_step(older),
-        WorkerCmd::ClearScrollback => screen.core.clear_scrollback(),
+        WorkerCmd::ClearScreen => {
+            screen.core.clear_screen();
+            *shared.selected_text.lock() = screen.core.selected_text();
+        }
     }
     dirty.mark_immediate();
     true

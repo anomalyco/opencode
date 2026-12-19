@@ -28,7 +28,8 @@ pub use self::reasoning::{ThoughtPart, reasoning, reasoning_at};
 
 pub use self::wrap::CodeWrap;
 pub(crate) use self::wrap::{
-    may_have_mermaid_diagram, strip_fence_container as wrap_strip_fence_container,
+    CodeSourceRef, may_have_mermaid_diagram, strip_fence_container as wrap_strip_fence_container,
+    with_code_source,
 };
 pub use opencode_ui::style::*;
 
@@ -160,10 +161,10 @@ fn apply_markdown_core(
     copied: &[String],
     wrap_scope: &Rc<str>,
     overflow_frame: Option<&str>,
-    wrap_meta: (bool, usize),
+    wrap_meta: (bool, usize, Option<u64>),
     selectable: bool,
 ) -> Markdown {
-    let (wrap_default, code_index_offset) = wrap_meta;
+    let (wrap_default, code_index_offset, source_key) = wrap_meta;
     md.autolink_code(true)
         .style(style)
         .selectable(selectable)
@@ -173,13 +174,7 @@ fn apply_markdown_core(
         .wrap_anywhere(true)
         .wrap_code(wrap_default)
         .code_frame_key((
-            (
-                pal.theme,
-                pal.generation,
-                pal.dark,
-                pal.forced,
-                pal.readable,
-            ),
+            (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
             opencode_ui::readability::stamp(),
             opencode_i18n::locale().id(),
             copied,
@@ -188,6 +183,7 @@ fn apply_markdown_core(
             overflow_frame,
             crate::scroller::device_scale().to_bits(),
             code_index_offset,
+            source_key,
         ))
 }
 
@@ -219,6 +215,7 @@ fn configure_markdown_offset<S: TimelineHost>(
         scope: wrap_scope,
         overrides: wrap_overrides,
         overflow_frame,
+        source: code_source,
     } = code_wrap;
     let MarkdownLinkOpts {
         check_can_open_session,
@@ -226,6 +223,7 @@ fn configure_markdown_offset<S: TimelineHost>(
         session: msg_session,
         message,
     } = link_opts;
+    let source_key = code_source.as_ref().map(wrap::CodeSourceRef::frame_key);
     let mut md = apply_markdown_core(
         &pal,
         md,
@@ -233,7 +231,7 @@ fn configure_markdown_offset<S: TimelineHost>(
         &copied,
         &wrap_scope,
         overflow_frame.as_deref(),
-        (wrap_default, code_index_offset),
+        (wrap_default, code_index_offset, source_key),
         selectable,
     );
     // Callers pass a fresh Markdown; skip when empty to avoid work on the common path.
@@ -253,6 +251,7 @@ fn configure_markdown_offset<S: TimelineHost>(
                     &wrap_scope,
                     overflow_frame.as_deref(),
                     code_index_offset,
+                    code_source.as_ref(),
                 )
             }
         })
@@ -445,7 +444,7 @@ pub fn markdown_styled_wrap<S: TimelineHost>(
     )
 }
 
-pub(crate) use self::outline::reply_heading_offset;
+pub(crate) use self::outline::{reply_heading_offset, reply_heading_offset_split};
 
 /// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
 #[derive(Clone, Copy)]
@@ -618,12 +617,11 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
             || md_src.contains("```") || md_src.contains("~~~"),
             |h| h.has_fence,
         ) && wrap::may_have_mermaid_diagram(md_src);
-        let split = split_opts.table_key.is_some_and(|key| {
-            matches!(
-                key.role,
-                crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail
-            )
-        });
+        let role = split_opts.table_key.map(|key| key.role);
+        let split = matches!(
+            role,
+            Some(crate::table_fmt::StreamRole::Prefix | crate::table_fmt::StreamRole::Tail)
+        );
         let base = outline::build_markdown_base(outline::MarkdownBaseSpec {
             raw_src_len: raw_src.len(),
             md_src_len: md_src.len(),
@@ -635,6 +633,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
             split,
             scope: &code_wrap.scope,
         });
+        let code_ok = streaming && rewritten.is_none() && !enhanced.is_edited();
         let md = configure_markdown_offset::<S>(
             p,
             base.heading_level_offset(split_opts.heading_level_offset),
@@ -646,7 +645,7 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost>(
                 has_session_refs,
                 has_fence,
                 code_links,
-                code_wrap,
+                code_wrap: code_wrap.bind_stream_slice(code_ok, role, md_src.len()),
                 link_opts,
                 selectable: true,
             },

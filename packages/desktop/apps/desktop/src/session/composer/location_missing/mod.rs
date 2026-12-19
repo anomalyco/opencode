@@ -15,13 +15,14 @@ mod card;
 mod sync;
 mod view;
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use opencode_i18n::t;
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
-use rune::Tx;
+use rune::{Tracked, Tx};
 use rune::machine::{Attempt, Effects, Seq};
 
 use crate::jobs::Apply;
@@ -74,6 +75,35 @@ impl Subject {
     }
 }
 
+/// Collision-free stamp covering every input read by [`poll`] while [`sync::State::Synced`],
+/// `card` is `None`, and `running` is empty (`gone`, `project_at`, and `dialog_open` are unused).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct LocationPollStamp {
+    /// `(route, checkout, tabs, queue.starts, server_links, LOCATION_MISSING)` versions.
+    versions: (u64, u64, u64, u64, u64, u64),
+    source: (u64, u64),
+    sessions_lineage: (u64, u64),
+    draft_servers: (u64, u64),
+}
+
+impl LocationPollStamp {
+    fn capture(s: &App) -> Self {
+        let draft_servers = if matches!(Tracked::untracked(&s.route), Route::Draft(_)) {
+            (crate::servers::runtime::version(), crate::servers::health::version())
+        } else { (0, 0) };
+        Self {
+            versions: (
+                Tracked::version(&s.route), s.checkout.version(), Tracked::version(&s.tabs),
+                Tracked::version(&s.queue.starts), Tracked::version(&s.services.server_links),
+                s.kernel.slots.version(&LOCATION_MISSING),
+            ),
+            source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+            sessions_lineage: crate::session_cost::sessions_lineage_version(s),
+            draft_servers,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LocationMissing {
     /// The open session's folder and where asking about it stands; none off a session's page.
@@ -84,6 +114,21 @@ pub struct LocationMissing {
     card: Option<(Subject, card::Card)>,
     /// Running moves whose card left the screen before finishing, oldest first (`<= RUNNING_MAX`).
     running: Vec<(Subject, card::Card)>,
+    /// Cached [`LocationPollStamp`] while settled (`Synced`, no card, no running moves).
+    poll_stamp: Cell<Option<LocationPollStamp>>,
+}
+
+impl LocationMissing {
+    fn steady_synced(&self, s: &App) -> bool {
+        let Some(check) = self.sync.as_ref() else { return false };
+        if check.state != sync::State::Synced || self.card.is_some() || !self.running.is_empty() { return false; }
+        #[cfg(target_arch = "wasm32")] // Alias maps can shift off-key; stamp only exact-key sessions.
+        if check.location.server != s.checkout.active_untracked().as_str()
+            || !matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if server == s.checkout.active_untracked())
+        { return false; }
+        let _ = s;
+        true
+    }
 }
 
 /// The open session or draft and its folder: a session's info (or what its tab saved while its
@@ -421,6 +466,8 @@ fn mount(s: &mut App) -> Option<Mounted> {
 /// Each tick: the page's folder (asked about when it changes or its server's stream comes up),
 /// the timers, and the card coming and going.
 fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
+    let st = s.kernel.slots.untracked(&LOCATION_MISSING);
+    if st.steady_synced(s) && st.poll_stamp.get() == Some(LocationPollStamp::capture(s)) { return false; }
     if off_page_server(s) {
         return false;
     }
@@ -481,7 +528,11 @@ fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
             let restores = !open && matches!(c.state, card::State::Idle { restore_focus: Some(_) });
             (due, restores, (due || restores).then(|| (sub.server.clone(), sub.id.clone())))
         }
-        _ => return changed,
+        _ => {
+            let st = s.kernel.slots.untracked(&LOCATION_MISSING);
+            st.poll_stamp.set(st.steady_synced(s).then(|| LocationPollStamp::capture(s)));
+            return changed;
+        }
     };
     let Some((server, session)) = target else { return changed };
     if due { changed |= dispatch(s, &server, &session, card::Event::Tick { now, dialog_open: open }, tx); }

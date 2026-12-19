@@ -5,12 +5,12 @@
 //! in an authoritative `Arc<rune::Keymap>` reclaimed on replacement.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rune::{Chord, KeyBinding, KeyBindings, Keybind, Keymap};
 
-use super::{Bind, all};
+use super::{Bind, all, valid_prompt_first_stroke};
 
 /// Shortcuts saved under another id before (old, now): `session.stop` became Desktop's
 /// `prompt.stop` (opencode#64394), and the commands below took Desktop's own ids, so a keybind
@@ -28,6 +28,12 @@ const RENAMES: [(&str, &str); 10] = [
     ("fork", "session.fork"),
 ];
 
+const HAS_TABLE: u8 = 1 << 0;
+const HAS_COMMANDS: u8 = 1 << 1;
+const HAS_CHORDS: u8 = 1 << 2;
+
+type CommandOverrides = Arc<[(String, Arc<Keybind>)]>;
+
 /// Active override generation installed by [`apply`].
 ///
 /// Owns every parsed [`Keybind`], [`KeyBindings`], and multi-stroke [`Keymap`] so replaced or
@@ -35,8 +41,8 @@ const RENAMES: [(&str, &str); 10] = [
 struct Snapshot {
     /// The table's single-stroke overrides, by `Bind` (empty when no overrides are installed).
     table: Vec<Option<Arc<Keybind>>>,
-    /// Single-stroke overrides for commands without a row in the table, by id.
-    commands: Vec<(String, Arc<Keybind>)>,
+    /// Single-stroke overrides for commands without a row in the table, by id (`None` when none).
+    commands: Option<CommandOverrides>,
     /// Full ordered `KeyBindings` for every overridden command (preserving first-choice display
     /// order across mixed single-stroke and multi-stroke alternatives).
     bindings: Vec<(String, KeyBindings)>,
@@ -47,36 +53,77 @@ struct Snapshot {
 
 impl Snapshot {
     const fn empty() -> Self {
-        Self { table: Vec::new(), commands: Vec::new(), bindings: Vec::new(), chords: None }
+        Self { table: Vec::new(), commands: None, bindings: Vec::new(), chords: None }
     }
 }
 
 /// Currently installed shortcut overrides.
 static STATE: RwLock<Snapshot> = RwLock::new(Snapshot::empty());
+/// Presence bitmask (`HAS_TABLE | HAS_COMMANDS | HAS_CHORDS`) mirroring `STATE`, stored with
+/// `Release` under `STATE`'s write lock inside [`apply`] so readers skip `STATE.read()` on empty
+/// domains via an `Acquire` load.
+static FLAGS: AtomicU8 = AtomicU8::new(0);
 /// Optional host callback invoked after [`apply`] installs new overrides (e.g. menu bar refresh).
 static ON_CHANGED: RwLock<Option<fn()>> = RwLock::new(None);
 /// Monotonic counter bumped whenever [`apply`] installs overrides, so regions and memos reading
 /// `Bind::keycaps()` / `Bind::label()` can track shortcut changes.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
+/// Returns the legacy saved keybind id for canonical command `id`, if it was renamed.
+pub fn legacy_id_for(id: &str) -> Option<&'static str> {
+    RENAMES.iter().find(|(_, now)| *now == id).map(|(old, _)| *old)
+}
+
+/// Whether Settings installed any parsed shortcut override (table row, extra command, or chord).
+pub fn has_any() -> bool {
+    FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) != 0
+}
+
+/// Whether Settings overrode any row in the static [`Bind`] table.
+pub(super) fn has_table() -> bool {
+    FLAGS.load(Ordering::Acquire) & HAS_TABLE != 0
+}
+
+/// Whether Settings installed an override for table row `b` (including `"none"` or a chord).
+pub fn is_overridden(b: Bind) -> bool {
+    if FLAGS.load(Ordering::Acquire) & HAS_TABLE == 0 {
+        return false;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.table.get(b as usize).is_some_and(Option::is_some)
+}
+
 /// Changes whenever [`apply`] installs new shortcut overrides.
 pub fn version() -> u64 {
     VERSION.load(Ordering::Acquire)
 }
 
-fn single_keybind(kb: &KeyBindings) -> Keybind {
+fn single_keybind(kb: &KeyBindings, is_prompt: bool) -> Keybind {
     let singles: Vec<Chord> = kb
         .sequences()
         .iter()
         .filter(|seq| seq.len() == 1)
         .map(|seq| seq.chords()[0])
+        .filter(|&chord| !is_prompt || valid_prompt_first_stroke(chord))
         .collect();
     Keybind::from(singles.as_slice())
 }
 
-fn push_chords(km: &mut Keymap, id: &str, kb: &KeyBindings) {
+fn push_chords(km: &mut Keymap, id: &str, kb: &KeyBindings, is_prompt: bool) {
     for seq in kb.sequences().iter().filter(|seq| seq.len() >= 2) {
-        km.push(KeyBinding::new(seq.clone(), id));
+        if is_prompt && seq.chords().first().is_some_and(|&c| !valid_prompt_first_stroke(c)) {
+            continue;
+        }
+        let binding = KeyBinding::new(seq.clone(), id);
+        let binding = if is_prompt {
+            let Ok(scoped) = binding.when_str("prompt") else {
+                continue;
+            };
+            scoped
+        } else {
+            binding
+        };
+        km.push(binding);
     }
 }
 
@@ -124,8 +171,9 @@ pub fn apply(map: &BTreeMap<String, String>) {
         for b in rows {
             let parsed = saved(b.id).and_then(|spec| KeyBindings::parse_alternatives(spec).ok());
             if let Some(kb) = parsed {
-                table.push(Some(Arc::new(single_keybind(&kb))));
-                push_chords(&mut chords, b.id, &kb);
+                let is_prompt = b.bind.is_prompt();
+                table.push(Some(Arc::new(single_keybind(&kb, is_prompt))));
+                push_chords(&mut chords, b.id, &kb, is_prompt);
                 bindings.push((b.id.to_owned(), kb));
             } else {
                 table.push(None);
@@ -147,11 +195,27 @@ pub fn apply(map: &BTreeMap<String, String>) {
         let Ok(kb) = KeyBindings::parse_alternatives(spec) else {
             continue;
         };
-        push_chords(&mut chords, &resolved, &kb);
-        commands.push((resolved.clone(), Arc::new(single_keybind(&kb))));
+        push_chords(&mut chords, &resolved, &kb, false);
+        commands.push((resolved.clone(), Arc::new(single_keybind(&kb, false))));
         bindings.push((resolved, kb));
     }
+    let has_table = table.iter().any(Option::is_some);
+    if !has_table {
+        table = Vec::new();
+    }
+    let commands: Option<CommandOverrides> =
+        (!commands.is_empty()).then(|| Arc::from(commands));
     let chords = (!chords.is_empty()).then(|| Arc::new(chords));
+    let mut flags = 0u8;
+    if has_table {
+        flags |= HAS_TABLE;
+    }
+    if commands.is_some() {
+        flags |= HAS_COMMANDS;
+    }
+    if chords.is_some() {
+        flags |= HAS_CHORDS;
+    }
     let previous = {
         let mut state = STATE.write().unwrap_or_else(|e| e.into_inner());
         for b in rows {
@@ -161,6 +225,7 @@ pub fn apply(map: &BTreeMap<String, String>) {
             }
         }
         let previous = std::mem::replace(&mut *state, Snapshot { table, commands, bindings, chords });
+        FLAGS.store(flags, Ordering::Release);
         VERSION.fetch_add(1, Ordering::Release);
         previous
     };
@@ -173,48 +238,75 @@ pub fn apply(map: &BTreeMap<String, String>) {
 
 /// The single-stroke keybind Settings gave table row `b`, if it changed it.
 pub fn get(b: Bind) -> Option<Arc<Keybind>> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).table.get(b as usize)?.clone()
+    if FLAGS.load(Ordering::Acquire) & HAS_TABLE == 0 {
+        return None;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.table.get(b as usize)?.clone()
 }
 
 /// The single-stroke keybind Settings gave command `id`, which has no row in the table.
 pub fn command(id: &str) -> Option<Arc<Keybind>> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).commands.iter().find(|(c, _)| c == id).map(|(_, k)| Arc::clone(k))
+    if FLAGS.load(Ordering::Acquire) & HAS_COMMANDS == 0 {
+        return None;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.commands.as_deref()?.iter().find(|(c, _)| c == id).map(|(_, k)| Arc::clone(k))
 }
 
 /// Every command Settings bound that has no row in the table, with its single-stroke keybind.
 pub fn commands() -> Vec<(String, Arc<Keybind>)> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).commands.clone()
+    if FLAGS.load(Ordering::Acquire) & HAS_COMMANDS == 0 {
+        return Vec::new();
+    }
+    let commands = {
+        let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+        state.commands.clone()
+    };
+    commands.as_deref().map_or_else(Vec::new, |entries| entries.to_vec())
 }
 
 /// Full ordered [`KeyBindings`] Settings gave command `id` (table row or extra command), if any.
 pub fn bindings(id: &str) -> Option<KeyBindings> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).bindings.iter().find(|(c, _)| c == id).map(|(_, kb)| kb.clone())
+    if FLAGS.load(Ordering::Acquire) & (HAS_TABLE | HAS_COMMANDS | HAS_CHORDS) == 0 {
+        return None;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.bindings.iter().find(|(c, _)| c == id).map(|(_, kb)| kb.clone())
 }
 
 /// Shared authoritative [`Keymap`] of all multi-stroke (`len >= 2`) chord overrides, if any.
 pub fn chords_keymap() -> Option<Arc<Keymap>> {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).chords.clone()
+    if FLAGS.load(Ordering::Acquire) & HAS_CHORDS == 0 {
+        return None;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state.chords.clone()
 }
 
 /// Whether Settings bound any multi-stroke chord.
 pub fn has_chords() -> bool {
-    STATE.read().unwrap_or_else(|e| e.into_inner()).chords.is_some()
+    FLAGS.load(Ordering::Acquire) & HAS_CHORDS != 0
 }
 
 /// Approximate heap bytes retained by active shortcut overrides (lock-safe via `try_read`).
 pub fn estimated_bytes() -> usize {
+    if FLAGS.load(Ordering::Acquire) == 0 {
+        return 0;
+    }
     let Ok(state) = STATE.try_read() else {
         return 0;
     };
+    let commands = state.commands.as_deref().unwrap_or(&[]);
     let mut total = state
         .table
         .capacity()
         .saturating_mul(size_of::<Option<Arc<Keybind>>>())
-        .saturating_add(state.commands.capacity().saturating_mul(size_of::<(String, Arc<Keybind>)>()))
+        .saturating_add(commands.len().saturating_mul(size_of::<(String, Arc<Keybind>)>()))
         .saturating_add(state.bindings.capacity().saturating_mul(size_of::<(String, KeyBindings)>()));
     let table_binds = state.table.iter().filter(|kb| kb.is_some()).count();
     total = total.saturating_add(table_binds.saturating_mul(size_of::<Keybind>()));
-    for (id, _) in &state.commands {
+    for (id, _) in commands {
         total = total.saturating_add(id.capacity()).saturating_add(size_of::<Keybind>());
     }
     for (id, kb) in &state.bindings {
@@ -232,9 +324,11 @@ pub fn estimated_bytes() -> usize {
 /// The chord command `id`'s labels show: its keybind's first combo, when that is a multi-stroke
 /// sequence.
 pub fn first_chord(id: &str) -> Option<Vec<Chord>> {
-    STATE
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
+    if FLAGS.load(Ordering::Acquire) & HAS_CHORDS == 0 {
+        return None;
+    }
+    let state = STATE.read().unwrap_or_else(|e| e.into_inner());
+    state
         .bindings
         .iter()
         .find(|(c, _)| c == id)

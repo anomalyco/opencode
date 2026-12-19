@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use rune::{Color, El, col, el, text};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
@@ -39,36 +40,17 @@ pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
     }
 }
 
-#[inline]
-pub(super) fn stack_region_key<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
-    prefix: &str,
-    id: &str,
-) -> &'a str {
-    let len = prefix.len() + id.len();
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        dst[prefix.len()..].copy_from_slice(id.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(prefix);
-    overflow.push_str(id);
-    overflow.as_str()
-}
-
 /// Whether an empty side strip falls back to the launcher list (some launcher not opened yet).
 fn launchers_fill(reg: &ResolvedRegion, pane: SessionPane) -> bool {
     pane == SessionPane::Side && reg.strip.is_empty() && reg.launchers.iter().any(|(_, d, _)| !d.opened)
 }
 
 pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegion, pane: SessionPane) -> bool {
-    let empty_tabs = SessionTabs::default();
-    let stored = host.side().sessions.get(&reg.session_id).map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = host.side().sessions.get(&reg.session_id) {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let held = closing_side_entry(host, reg, pane);
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     if shown_new_tab(host, &reg.session_id, pane, pane_active.as_deref()).is_some() {
@@ -101,9 +83,12 @@ pub(super) fn hash_side_region_stamp(
     body_w: f32,
 ) -> u64 {
     let side = host.side();
-    let empty_tabs = SessionTabs::default();
     let stored_state = side.sessions.get(&reg.session_id);
-    let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = stored_state {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let mut h = DefaultHasher::new();
     (
@@ -174,9 +159,12 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
 ) -> El {
     let (reserve_toggle, pane_visible, in_strip, unlisted) = flags;
     let side = host.side_untracked();
-    let empty_tabs = SessionTabs::default();
     let stored_state = side.sessions.get(&reg.session_id);
-    let stored = stored_state.map_or(&empty_tabs, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) = stored_state {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     let preview_key = stored_state.and_then(|st| st.tab_state.preview.as_deref());
     let pane_active = held.map(|e| e.key.clone()).or_else(|| reg.pane_active(pane, stored));
     let (shown_new, live_new) = {
@@ -224,20 +212,20 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
             SessionPane::Split => ("side-tabbar-split-", "side-tabbar-split"),
             SessionPane::Bottom => ("side-tabbar-bottom-", "side-tabbar-bottom"),
         };
-        let (mut bar_key_buf, mut bar_key_owned) = ([0u8; 160], String::new());
-        let bar_key = stack_region_key(&mut bar_key_buf, &mut bar_key_owned, prefix, &reg.session_id);
-        rune::memo(bar_key, bar_hash, || {
-            let new_id = shown_new.map(|n| n.id.as_str());
-            let inner = if side_pane && compact_bar {
-                super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
-            } else {
-                let size = (reg.session_id.as_str(), bar_w);
-                tab_bar(
-                    host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
-                    reserve_toggle, compact_bar, in_strip, focused,
-                )
-            };
-            col().w_full().child(inner.key(inner_key))
+        with_prefixed_key(prefix, &reg.session_id, |bar_key| {
+            rune::memo(bar_key, bar_hash, || {
+                let new_id = shown_new.map(|n| n.id.as_str());
+                let inner = if side_pane && compact_bar {
+                    super::strip::compact_side_bar(host, p, pane, &entries, active, new_id, focused)
+                } else {
+                    let size = (reg.session_id.as_str(), bar_w);
+                    tab_bar(
+                        host, p, pane, size, &entries, active, preview_key, new_id, &live_new,
+                        reserve_toggle, compact_bar, in_strip, focused,
+                    )
+                };
+                col().w_full().child(inner.key(inner_key))
+            })
         })
     });
 
@@ -261,16 +249,14 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     };
 
     let slug = pane_slug(pane);
-    let frame = col()
-        .key(format!("pane-{slug}"))
+    let frame = with_prefixed_key("pane-", slug, |k| col().key(k))
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .on_background_press(move |s: &mut H| focus_pane_background(s, pane));
     // Keep `pane-panel-{slug}` mounted unconditionally so showing or hiding the tab bar, opening a
     // launcher, or emptying the pane does not shift descendant key paths and drop focus or scroll.
-    let mut panel = col()
-        .key(format!("pane-panel-{slug}"))
+    let mut panel = with_prefixed_key("pane-panel-", slug, |k| col().key(k))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -347,7 +333,10 @@ fn compute_bar_hash(
             side.width_holds[pane as usize]
                 .active(session_id, pane_w, entries.len() + live_new.len())
                 .to_bits(),
-            host.panel_end_slots_version(),
+            (
+                host.panel_end_slots_version(),
+                pane == SessionPane::Side && host.panel_header_window_drag(),
+            ),
         ),
     )
         .hash(&mut h);

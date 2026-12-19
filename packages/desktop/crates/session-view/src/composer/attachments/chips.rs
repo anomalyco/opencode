@@ -1,5 +1,6 @@
 //! Composer attachment chip strip, cards, progress ring, and file type labels.
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Live, ScrollPos, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -94,7 +95,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         } else {
             cancel.label(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = trimmed))
         };
-        r = r.child(el().key(format!("uploading-{id}")).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
+        r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
     }
     r = r.children(secrets);
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base

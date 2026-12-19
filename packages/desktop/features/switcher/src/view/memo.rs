@@ -6,6 +6,7 @@ use opencode_kit::model::SessionInfo;
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::touch_controls;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, El};
 
 use super::entry_row::{entry_row, file_parts};
@@ -32,7 +33,9 @@ pub(super) fn memo_row<H: SwitcherHost + 'static>(
     let hash = memo_hash(s, p, e, lit, q, sq, w, place, fulltext);
     // `rune::memo` assigns its ID as the root element's key, so reuse `sw-*` to match
     // `switcher-input`'s `active_descendant` and `scroll_into_view_in` lookups.
-    rune::memo(format!("sw-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    with_prefixed_key("sw-", e.key.as_str(), |key| {
+        rune::memo(key, hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -8,6 +8,7 @@ use rune_theme_opencode::icons as ic;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::style::INSTANT;
 use opencode_ui::focus::FocusExt as _;
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::attachments::AttachmentsHost;
 use crate::attachments::uploads::Upload;
@@ -76,8 +77,7 @@ fn upload_row_shell(p: &Pal, u: &Upload, after: bool, cancel: El) -> El {
         .fill(p.layer2)
         .child(bar);
     let track_row = row().key("upload-row-track").w_full().gap(8.0).center_y().child(track).child(cancel);
-    col()
-        .key(format!("upload-row-{}", u.id))
+    with_prefixed_key("upload-row-", &u.id, |k| col().key(k))
         .w_full()
         .gap(4.0)
         .mt(if after { 8.0 } else { 0.0 })

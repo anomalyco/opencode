@@ -402,13 +402,13 @@ fn review_selected_in_mounted_side(s: &App) -> bool {
         return false;
     };
     let sid = reg.session_id.as_str();
-    let empty = SessionTabs::default();
-    let stored = s
-        .kernel
-        .slots
-        .try_untracked(&SIDE)
-        .and_then(|side| side.sessions.get(sid))
-        .map_or(&empty, |st| &st.tab_state.tabs);
+    let stored = if let Some(st) =
+        s.kernel.slots.try_untracked(&SIDE).and_then(|side| side.sessions.get(sid))
+    {
+        &st.tab_state.tabs
+    } else {
+        SessionTabs::empty()
+    };
     [SessionPane::Side, SessionPane::Split].into_iter().any(|pane| {
         reg.pane_active(pane, stored).is_some_and(|key| {
             key == crate::review::REVIEW_KEY && s.shown_new_tab(sid, pane, Some(&key)).is_none()

@@ -31,8 +31,8 @@ pub struct WireProject {
     pub(super) sandboxes: Vec<String>,
 }
 
-/// Matches `int_of(v: &Value)`: `v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).unwrap_or(0)`.
-struct StrictLossyI64(i64);
+/// Matches `opt_int_of(v: &Value)`: `v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))`.
+struct StrictLossyI64(Option<i64>);
 
 impl<'de> Deserialize<'de> for StrictLossyI64 {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -43,33 +43,33 @@ impl<'de> Deserialize<'de> for StrictLossyI64 {
                 f.write_str("any JSON value")
             }
             fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(0))
+                Ok(StrictLossyI64(None))
             }
             fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(0))
+                Ok(StrictLossyI64(None))
             }
             fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(0))
+                Ok(StrictLossyI64(None))
             }
             fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(v))
+                Ok(StrictLossyI64(Some(v)))
             }
             fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(i64::try_from(v).unwrap_or(v as f64 as i64)))
+                Ok(StrictLossyI64(Some(i64::try_from(v).unwrap_or(v as f64 as i64))))
             }
             fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(v as i64))
+                Ok(StrictLossyI64((v.is_finite() && v >= 0.0).then_some(v as i64)))
             }
             fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(StrictLossyI64(0))
+                Ok(StrictLossyI64(None))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 strict_drain_seq(seq)?;
-                Ok(StrictLossyI64(0))
+                Ok(StrictLossyI64(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 strict_drain_map(map)?;
-                Ok(StrictLossyI64(0))
+                Ok(StrictLossyI64(None))
             }
         }
         d.deserialize_any(V)
@@ -222,8 +222,8 @@ strict_map!('de, WireCommands, WireCommands::default(), |map| {
 
 #[derive(Default)]
 struct WireProjectTime {
-    active: i64,
-    updated: i64,
+    active: Option<i64>,
+    updated: Option<i64>,
 }
 
 strict_map!('de, WireProjectTime, WireProjectTime::default(), |map| {
@@ -334,7 +334,7 @@ strict_map!('de, WireProjectItem, WireProjectItem(None), |map| {
         }
     }
 
-    let active = if time.active > 0 { time.active } else { time.updated };
+    let active = time.active.filter(|a| *a >= 0).or(time.updated).unwrap_or(0);
     let project = Project { id, name, directory: dir, active, icon };
     Ok(WireProjectItem(Some(WireProject { project, has_vcs, is_git, meta, sandboxes })))
 });

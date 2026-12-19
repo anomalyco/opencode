@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use opencode_kit::path::basename;
+use opencode_ui::virtual_key::{format_index_key, with_prefixed_key};
 use rune::{Color, El, Image, SurfaceFit, TextStyle, Tx, col, el, row, text};
 
 use super::bento::{Frame, Options as BentoOptions, layout_media_bento, media_bento_fits};
@@ -256,7 +257,8 @@ fn image_tile_face(p: &Pal, i: usize, frame: &Frame, image: &Image, aspect: f32,
     };
     // Leaf `radius(TILE_RADIUS)` rounds both the tile fill and `pixels_fit`
     // image quad directly in the shader without ancestor `clip_rounded`.
-    el().key(format!("img-{i}"))
+    let mut key_buf = [0u8; 32];
+    el().key(format_index_key(b"img-", i, &mut key_buf))
         .absolute(frame.x, frame.y)
         .size(frame.width, frame.height)
         .radius(TILE_RADIUS)
@@ -271,7 +273,8 @@ fn image_tile_face(p: &Pal, i: usize, frame: &Frame, image: &Image, aspect: f32,
 
 #[inline(never)]
 fn video_tile_wrap(i: usize, frame: &Frame, tile: El) -> El {
-    el().key(format!("vid-{i}"))
+    let mut key_buf = [0u8; 32];
+    el().key(format_index_key(b"vid-", i, &mut key_buf))
         .absolute(frame.x, frame.y)
         .size(frame.width, frame.height)
         .radius(TILE_RADIUS)
@@ -377,7 +380,7 @@ fn render_gallery_inner(
     let fold_key = build_fold_key(scope, paths, mentioned);
     let folded = show_toggle && store.media_ui.is_folded(&fold_key);
     let expanded = store.media_ui.is_expanded(&fold_key);
-    let mut out = col().key(gallery_key.to_owned()).w_full().gap(6.0);
+    let mut out = col().key(gallery_key).w_full().gap(6.0);
 
     if show_toggle {
         let toggle_btn = (hooks.wire_toggle)(
@@ -660,12 +663,9 @@ fn reply_markdown_inner(
             all_paths.extend_from_slice(&g.paths);
             all_mentioned.extend_from_slice(&g.mentioned);
         }
-        let gallery = render_gal(
-            &format!("{row_key}-media-end"),
-            &all_paths,
-            &all_mentioned,
-            &folders,
-        )?;
+        let gallery = with_prefixed_key(row_key, "-media-end", |gkey| {
+            render_gal(gkey, &all_paths, &all_mentioned, &folders)
+        })?;
         return Some(
             col()
                 .w_full()
@@ -679,13 +679,12 @@ fn reply_markdown_inner(
     let parts = split_ranges(src.len(), &groups);
     let mut rendered_galleries: Vec<Option<El>> = Vec::with_capacity(groups.len());
     let mut any_gallery = false;
+    let mut key_buf = [0u8; 32];
     for (idx, g) in groups.iter().enumerate() {
-        let gal = render_gal(
-            &format!("{row_key}-media-{idx}"),
-            &g.paths,
-            &g.mentioned,
-            &folders,
-        );
+        let suffix = format_index_key(b"-media-", idx, &mut key_buf);
+        let gal = with_prefixed_key(row_key, &suffix, |gkey| {
+            render_gal(gkey, &g.paths, &g.mentioned, &folders)
+        });
         any_gallery |= gal.is_some();
         rendered_galleries.push(gal);
     }
@@ -696,8 +695,8 @@ fn reply_markdown_inner(
     let mut out = col().w_full().gap(8.0);
     for (range, maybe_group) in parts {
         if has_visible_markdown(&src[range.clone()], &ref_defs) {
-            let start = range.start;
-            out.push_child(render_slice(range, &ref_defs).key(format!("md-{start}")));
+            let key = format_index_key(b"md-", range.start, &mut key_buf);
+            out.push_child(render_slice(range, &ref_defs).key(key));
         }
         if let Some(idx) = maybe_group
             && let Some(gal) = rendered_galleries[idx].take()
@@ -747,21 +746,23 @@ pub(crate) fn turn_gallery<S: TimelineHost>(
     width: f32,
 ) -> Option<El> {
     let cfg = &Config { lookup: s.reply_index(session).is_none() && cfg.lookup, ..*cfg };
-    let scope = format!("turn:{}", media.id);
-    let gkey = format!("turn-media-{}", media.id);
-    render_gallery(
-        s,
-        p,
-        session,
-        &gkey,
-        &scope,
-        &media.paths,
-        &media.paths,
-        &media.folders,
-        cfg,
-        width,
-        false,
-        Origin::Turn(&media.id),
-    )
+    with_prefixed_key("turn:", &media.id, |scope| {
+        with_prefixed_key("turn-media-", &media.id, |gkey| {
+            render_gallery(
+                s,
+                p,
+                session,
+                gkey,
+                scope,
+                &media.paths,
+                &media.paths,
+                &media.folders,
+                cfg,
+                width,
+                false,
+                Origin::Turn(&media.id),
+            )
+        })
+    })
     .map(|el| el.mt(4.0).mb(12.0))
 }

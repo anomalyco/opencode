@@ -71,7 +71,7 @@ const ALLOWED_AUDIO_EXTS: &[&str] = &[
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn random_hex_128() -> std::io::Result<String> {
+pub(super) fn random_hex_128() -> std::io::Result<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|e| std::io::Error::other(e.to_string()))?;

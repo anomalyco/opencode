@@ -74,7 +74,7 @@ fn row_of(i: &Integration, name: String, connections: &[&Connection]) -> Row {
 
 pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
     let open = host.connect().dialog();
-    let query = open.map_or(String::new(), |o| o.search.text.trim().to_owned());
+    let query = open.map_or("", |o| o.search.text.trim());
     let fold = ui::search_fold();
     let list = catalog::dialog_integrations(host).unwrap_or_default();
     let listed: Vec<&Integration> = list
@@ -106,7 +106,7 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
         .filter(|i| !listed_under(&i.id).is_some_and(|parent| listed.iter().any(|l| l.id == parent)))
         .filter_map(|i| {
             let of = members(&i.id);
-            let found = of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), &query));
+            let found = query.is_empty() || of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), query));
             found.then(|| row_of(i, i.name.clone(), &of.iter().flat_map(|m| m.connections.iter()).collect::<Vec<_>>()))
         })
         .collect();    let connected = |r: &Row| r.account.is_some();

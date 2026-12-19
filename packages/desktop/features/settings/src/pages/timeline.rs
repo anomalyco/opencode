@@ -6,6 +6,7 @@
 use opencode_i18n::{key, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Drag, El, Key, KeyEvent, Phase, Span, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_runtime::detail::{Activity, Category, Detail, PRESETS, Placement, preset_description};
@@ -305,8 +306,7 @@ fn advanced<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &Detail, custom: bool)
 fn category<H: SettingsHost + 'static>(p: &Pal, d: &Detail, c: Category, last: bool) -> El {
     let v = d.get(c);
     let hidden = v.placement == Placement::Hidden;
-    let eye = row()
-        .key(format!("timeline-detail-visibility-{}", c.id()))
+    let eye = with_prefixed_key("timeline-detail-visibility-", c.id(), |k| row().key(k))
         .role("button")
         .label(t!("settings.timeline.visibility.label", activity = c.label()))
         .checked(!hidden)
@@ -346,8 +346,7 @@ fn category<H: SettingsHost + 'static>(p: &Pal, d: &Detail, c: Category, last: b
             .label(t!("settings.timeline.collapsed.label", activity = c.label()))
             .on_press(move |s: &mut H| toggle_category_collapsed(s, c))
     });
-    let r = row()
-        .key(format!("timeline-detail-category-{}", c.id()))
+    let r = with_prefixed_key("timeline-detail-category-", c.id(), |k| row().key(k))
         .w_full()
         .h(40.0)
         .pl(9.5)

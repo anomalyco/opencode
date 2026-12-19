@@ -118,6 +118,15 @@ impl SideState {
         self.chat_resize.dragging() || self.split_resize.dragging() || self.bottom_resize.dragging()
     }
 
+    /// Whether the side-region width slot is arming or flying on `SIDE_SPRING`.
+    #[inline]
+    pub fn is_side_flying(&self) -> bool {
+        matches!(
+            self.live_size.side_motion.phase.get(),
+            SlotPhase::Arming(_) | SlotPhase::Flying(_)
+        )
+    }
+
     /// Total single-borrow resize-only mutations recorded on this `SideState`.
     /// Subtracting from `slots.version(&SIDE)` yields a structural version unchanged across pure resize drags.
     #[inline]

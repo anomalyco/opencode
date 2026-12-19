@@ -197,7 +197,7 @@ impl State {
             out = out.merge(ParkedReadiness::from_instant_due(due, now_inst));
         }
         if let Some(pfp) = fp {
-            out = out.merge(self.cold_pack.borrow().parked_readiness(pfp, now_inst));
+            out = out.merge(cold_pack::parked_readiness(&self.cold_pack.borrow(), pfp, now_inst));
         }
         out
     }
