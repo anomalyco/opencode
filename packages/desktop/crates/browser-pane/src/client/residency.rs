@@ -6,7 +6,7 @@ use crate::extensions::PopupState;
 use crate::installer::EngineStatus;
 use crate::prompts::{PermissionScope, SiteSetting};
 use crate::protocol::{ContextKind, HostMsg, PermissionKind};
-use crate::residency::{ExtensionWakeRequest, ResidencyEvent, step};
+use crate::residency::{ExtensionWakeRequest, HiddenSnapshot, ResidencyEvent, TabResidency, step};
 
 use super::BrowserHost;
 use super::navigation::ReadyTabOpen;
@@ -217,6 +217,44 @@ impl BrowserHost {
         self.sync_has_tabs();
         self.bump_tabs_seq();
         true
+    }
+
+    /// Releases retained CPU frame buffers (`ByteFrame` or `Pixels`) on tabs that are already
+    /// inactive without a Frame-0 snapshot (`Hidden { snapshot: Dropped }`, `Frozen`, or
+    /// `Hibernated`), reclaiming late in-flight `CpuFrame`s that raced a surface clear.
+    ///
+    /// Leaves GPU-backed shared textures, visible/unthrottled tabs, and `HiddenSnapshot::Retained`
+    /// Frame-0 snapshots untouched. Takes `&self` so callers never dirty `Tracked` wrappers.
+    pub fn release_inactive_cpu_frames(&self) -> usize {
+        let can_wake_hidden = !self.is_connected() || self.caps.tab_lifecycle();
+        let mut released = 0usize;
+        for t in &self.tabs {
+            if self.visible_tabs.contains(&t.id)
+                || self.unthrottled_tabs.contains(&t.id)
+                || self.retained_hidden.contains(&t.id)
+            {
+                continue;
+            }
+            let eligible = match t.residency {
+                TabResidency::Hibernated { .. } => true,
+                TabResidency::Hidden {
+                    snapshot: HiddenSnapshot::Dropped,
+                    ..
+                }
+                | TabResidency::Frozen { .. } => can_wake_hidden,
+                TabResidency::Active
+                | TabResidency::Hidden {
+                    snapshot: HiddenSnapshot::Retained,
+                    ..
+                }
+                | TabResidency::Waking => false,
+            };
+            if eligible && t.surface.release_cpu_frame() {
+                self.forget_dmabuf_pool(t.id);
+                released += 1;
+            }
+        }
+        released
     }
 
     /// Tries to claim `preferred_id` process-wide for a restoring tab (Pass 1 of two-pass restore).
