@@ -4395,6 +4395,102 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  const screenshot =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+  const rejectedMedia = "Upstream request failed: [400] Invalid image or video input"
+  const reject = (message = rejectedMedia, status = 400) =>
+    Stream.fail(
+      new AIError({
+        reason: new AIError.InvalidRequest({
+          message,
+          http: new HttpContext({ url: "https://example.com", status, headers: {} }),
+        }),
+      }),
+    )
+
+  scenario("recovers a text prompt after invalid image or video input from a past tool result", function* (s) {
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "stop" },
+        StreamEvent.toolCall({ id: "shot", name: "screenshot", input: {}, providerExecuted: true }),
+        StreamEvent.toolResult({
+          id: "shot",
+          name: "screenshot",
+          providerExecuted: true,
+          result: {
+            type: "content",
+            value: [
+              { type: "text", text: "Screenshot taken" },
+              { type: "file", uri: screenshot, mime: "image/png" },
+            ],
+          },
+        }),
+      ),
+      reject(),
+      TestLLM.text("Recovered", "a2"),
+      TestLLM.text("Next", "a3"),
+    )
+    yield* s.runPrompt("Take a screenshot")
+    yield* s.runPrompt("Hello?")
+    yield* s.runPrompt("Next turn")
+
+    expect(s.requests).toHaveLength(4)
+    const result = (request: LLMRequest) => request.messages[1]?.content.find((part) => part.type === "tool-result")
+    const file = { result: { value: [{ text: "Screenshot taken" }, { type: "file", uri: screenshot }] } }
+    expect(result(s.requests[1]!)).toMatchObject(file)
+    expect(result(s.requests[2]!)).toMatchObject({
+      result: {
+        value: [{ text: "Screenshot taken" }, { type: "text", text: expect.stringContaining("image was removed") }],
+      },
+    })
+    expect(userTexts(s.requests[2]!)).toEqual(["Take a screenshot", "Hello?"])
+    expect(result(s.requests[3]!)).toMatchObject(file)
+  })
+
+  scenario("retries invalid image or video input only once and keeps the current attachment", function* (s) {
+    yield* s.llm.push(TestLLM.text("First", "a1"), reject(), reject())
+    const files = [{ uri: screenshot }]
+    yield* s.session.prompt({ sessionID, text: "First", files, resume: false })
+    yield* s.resume
+    yield* s.session.prompt({ sessionID, text: "Second", files, resume: false })
+    expect(Exit.isFailure(yield* Effect.exit(s.resume))).toBeTrue()
+    expect(s.requests).toHaveLength(3)
+    expect(s.requests[2]!.messages[0]!.content.some((part) => part.type === "media")).toBeFalse()
+    expect(s.requests[2]!.messages[2]).toEqual(s.requests[1]!.messages[2])
+    expect(s.requests[2]!.messages[2]!.content.some((part) => part.type === "media")).toBeTrue()
+  })
+
+  scenario("does not retry invalid image or video input with only current attachments", function* (s) {
+    yield* s.llm.push(reject())
+    yield* s.session.prompt({ sessionID, text: "Look", files: [{ uri: screenshot }], resume: false })
+    expect(Exit.isFailure(yield* Effect.exit(s.resume))).toBeTrue()
+    expect(s.requests).toHaveLength(1)
+  })
+
+  scenario("keeps coalesced steering attachments on invalid image or video input", function* (s) {
+    yield* s.admit("Start")
+    yield* s.llm.push(TestLLM.text("First", "a1"), reject())
+    const first = yield* s.resumePaused
+    yield* s.session.prompt({ sessionID, text: "Look", files: [{ uri: screenshot }] })
+    yield* s.session.prompt({ sessionID, text: "Describe it" })
+    expect(Exit.isFailure(yield* Effect.exit(first.finish))).toBeTrue()
+    expect(userTexts(s.requests[1]!)).toEqual(["Start", "Look", "Describe it"])
+    expect(s.requests).toHaveLength(2)
+  })
+
+  for (const [message, status] of [
+    ["Invalid image dimensions", 400],
+    [rejectedMedia, 422],
+  ] as const) {
+    scenario(`does not trim images for unrelated invalid requests (${status})`, function* (s) {
+      yield* s.llm.push(TestLLM.text("First", "a1"), reject(message, status))
+      yield* s.session.prompt({ sessionID, text: "First", files: [{ uri: screenshot }], resume: false })
+      yield* s.resume
+      expect(Exit.isFailure(yield* Effect.exit(s.runPrompt("Second")))).toBeTrue()
+      expect(s.requests).toHaveLength(2)
+    })
+  }
+
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     const countImages = (request: LLMRequest) =>

@@ -344,6 +344,19 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
+/** Preserve the current prompt and its tool results. Synthetic messages can also have the user role. */
+export const withoutEarlierVisuals = (request: LLMRequest, before: SessionMessage.ID) => {
+  const index = request.messages.findIndex((message) => message.role === "user" && message.id === before)
+  if (index <= 0) return request
+  const history = request.messages.slice(0, index)
+  const trimmed = replaceMedia(history, (media) => {
+    const kind = mediaKind(media.mime)
+    if (kind === "image" || kind === "video") return removedNote(media)
+  })
+  if (trimmed === history) return request
+  return { ...request, messages: [...trimmed, ...request.messages.slice(index)] }
+}
+
 const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
   for (const message of messages) {
     for (const part of message.content) {
