@@ -111,7 +111,7 @@ impl<'a> PinDetails<'a> {
                 id: a.id,
                 uid: a.uid,
                 activity: self.activity,
-                pinned: true,
+                pinned: Some(true),
                 unread: a.unread,
                 hideable: self.hideable,
                 unhide: false,

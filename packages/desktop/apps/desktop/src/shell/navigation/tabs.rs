@@ -13,8 +13,9 @@ use crate::App;
 const EMPTY_TEXT: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 
 /// Visible tab UIDs in exact rendered order (pins, then the open tabs, a folded section's hidden).
+/// Sorted by Manual there are no pins apart: ⌘1–9 take the list's first nine rows.
 pub fn visible_uids(s: &App) -> Vec<String> {
-    let mut out = pins::visible_uids(s);
+    let mut out = if pins::apart(s) { pins::visible_uids(s) } else { Vec::new() };
     let rest = crate::tabs::sections::visible_uids(s)
         .unwrap_or_else(|| s.tabs.iter().filter(|t| s.tab_in_strip(t) && !pins::holds(s, t)).map(Tab::uid).collect());
     let pinned = out.len();
@@ -27,9 +28,9 @@ pub fn visible_uids(s: &App) -> Vec<String> {
     out
 }
 
-/// Side tabs: the pinned area, then the open tabs in their sections.
+/// Side tabs: the pinned area (none sorted by Manual), then the open tabs in their sections.
 pub fn vertical(s: &App, p: &Pal) -> El {
-    let pinned = pinned_area::vertical(s, p, false);
+    let pinned = pins::apart(s).then(|| pinned_area::vertical(s, p, false)).flatten();
     let empty = pinned.is_none()
         && !s.tabs.iter().any(|t| s.tab_in_strip(t) && !pins::holds(s, t))
         && !(s.live() && crate::launch::waiting(s));

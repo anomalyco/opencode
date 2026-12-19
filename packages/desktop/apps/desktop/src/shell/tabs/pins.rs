@@ -16,6 +16,8 @@ use crate::popup::{Item, Menu};
 use crate::session_menu::Line;
 use crate::tabs::Tab;
 
+pub mod manual;
+
 pub static PINS: Slot<PinsState> = Slot::new();
 
 const GLOBAL: &str = "opencode.global.dat";
@@ -61,8 +63,15 @@ pub fn is_current(s: &App, r: &PinRef) -> bool {
     }
 }
 
+/// Whether pins stand apart from the tabs here: everywhere but the Sidebar sorted by Manual,
+/// whose list is already picked, ordered, grouped and sectioned by hand, so a pinned session is an
+/// ordinary tab there (`manual`).
+pub fn apart(s: &App) -> bool {
+    !crate::tabs::sections::on(s)
+}
+
 pub fn holds(s: &App, tab: &Tab) -> bool {
-    !tab.is_draft() && state(s).doc.is_pinned_on(&tab.server, &tab.id)
+    !tab.is_draft() && apart(s) && state(s).doc.is_pinned_on(&tab.server, &tab.id)
 }
 
 /// Sessions shown for a group: all when open, or only the active session while collapsed.

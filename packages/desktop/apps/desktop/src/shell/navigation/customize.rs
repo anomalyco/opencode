@@ -90,10 +90,10 @@ fn row_menu(s: &App) -> Menu {
 }
 
 /// Actions: the row's hover buttons, toggles that stay open. Hide picks what its button does:
-/// off, always one choice, or ask each time; Manual (open tabs) has no Hide.
+/// off, always one choice, or ask each time; Manual (open tabs) has no Hide, and no Pin.
 fn actions_menu(s: &App, manual: bool) -> Menu {
     let nav = &s.settings.new_navigation;
-    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+    RowAction::ALL.iter().filter(|&&a| !(manual && matches!(a, RowAction::HideUntilReply | RowAction::Pin))).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
         let on = nav.row_actions.contains(&a);
         if a != RowAction::HideUntilReply {
             return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());

@@ -280,7 +280,7 @@ fn tab_meta<'a>(
             id: &t.id,
             uid,
             activity,
-            pinned: false,
+            pinned: None,
             unread: raw_mark == Some(TabItemStatus::Unread),
             // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
             hideable: false,

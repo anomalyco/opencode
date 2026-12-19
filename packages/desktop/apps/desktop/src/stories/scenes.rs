@@ -52,6 +52,20 @@ fn pin_two(s: &mut App) {
     }
 }
 
+/// Pins two loose sessions, one not open as a tab, then a pin folder of one open tab and one
+/// session that isn't, with the ⌘1–9 keycaps showing.
+#[cfg(not(target_arch = "wasm32"))]
+fn pin_mix(s: &mut App) {
+    use crate::tabs::pins::{self, PinColor, PinRef};
+    let srv = crate::servers::runtime::active(s).clone();
+    let r = |id: &str| PinRef::new(srv.clone(), id);
+    pins::update(s, |d| d.pin(r("ses_fx0003aaaaaaaaaaaaaaaaaa")));
+    pins::update(s, |d| d.pin(r("ses_fx0009aaaaaaaaaaaaaaaaaa")));
+    pins::update(s, |d| d.create_group(r("ses_fx0006aaaaaaaaaaaaaaaaaa"), "g1".into(), "Focus".into(), PinColor::Blue));
+    pins::update(s, |d| d.move_to_group(r("ses_fx0011aaaaaaaaaaaaaaaaaa"), "g1"));
+    crate::tab_hints::force(s, true);
+}
+
 /// The Recent sidebar under Group by Status, showing the given Show on row items.
 #[cfg(not(target_arch = "wasm32"))]
 fn sidebar_rows(s: &mut App, time: bool, project: bool, server: bool) {
@@ -286,6 +300,16 @@ rune_register::register!(SCENE_LIST: Scene = [
         pin_two(s);
     }),
     ("sidebar-manual-time", |s| manual_rows(s, true, false, false)),
+    // Loose pins, one not open as a tab, and a pin folder, with the ⌘1–9 keycaps.
+    ("sidebar-manual-pin-mix", |s| {
+        busy_scene(s);
+        side_tabs(s);
+        pin_mix(s);
+    }),
+    ("sidebar-recent-pin-mix", |s| {
+        sidebar_rows(s, false, false, false);
+        pin_mix(s);
+    }),
     ("sidebar-manual-pinned-time", |s| {
         manual_rows(s, true, false, false);
         pin_two(s);

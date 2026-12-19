@@ -774,7 +774,7 @@ fn active_main_tab_key(s: &App) -> Option<String> {
     }
     if let Route::Session { server, id } = &*s.route {
         let root = s.root_of(id);
-        if crate::tabs::pins::is_visible_pin(s, server, root) {
+        if crate::tabs::pins::apart(s) && crate::tabs::pins::is_visible_pin(s, server, root) {
             let prefix = if side { "pin-" } else { "pin-h-" };
             return Some(format!("{prefix}{}\0{root}", server.as_str()));
         }

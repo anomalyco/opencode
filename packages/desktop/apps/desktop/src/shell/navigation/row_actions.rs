@@ -47,7 +47,8 @@ pub(crate) struct ActionRow<'a> {
     pub id: &'a str,
     pub uid: &'a str,
     pub activity: i64,
-    pub pinned: bool,
+    /// Whether it's pinned; none where there's no pinning (the Sidebar sorted by Manual).
+    pub pinned: Option<bool>,
     pub unread: bool,
     /// Neither archived nor shown again from the archive: Hide applies.
     pub hideable: bool,
@@ -62,7 +63,7 @@ impl<'a> ActionRow<'a> {
             id: sr.session.id.as_str(),
             uid: sr.uid(),
             activity: sr.session.activity,
-            pinned: sr.pinned,
+            pinned: Some(sr.pinned),
             unread: sr.status == Status::Unread,
             hideable: !sr.archived && !sr.session.archived,
             unhide: ArchiveAction::for_row(sr) == ArchiveAction::ShowAgain,
@@ -73,7 +74,8 @@ impl<'a> ActionRow<'a> {
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
         RowAction::HideUntilReply => row.hideable || row.unhide,
-        RowAction::Pin | RowAction::MarkRead => true,
+        RowAction::Pin => row.pinned.is_some(),
+        RowAction::MarkRead => true,
     }
 }
 
@@ -189,7 +191,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             continue;
         }
         count += 1;
-        let (srv, id, activity, pinned, unread, unhide) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned, target.unread, target.unhide);
+        let (srv, id, activity, pinned, unread, unhide) = (target.server.clone(), target.id.to_owned(), target.activity, target.pinned == Some(true), target.unread, target.unhide);
         let (glyph, label) = match act {
             RowAction::Pin => (&PIN, if pinned { t!("navigation.rowAction.undo.pin") } else { t!("navigation.rowAction.pin") }),
             RowAction::MarkRead => (&ic::CHECK, if unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),

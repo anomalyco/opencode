@@ -213,6 +213,7 @@ impl SessionMenuHost for App {
         let mut out = crate::view::sidebar::sections::tab_menu_lines(self, uid);
         if let Some(t) = self.tab(uid)
             && !t.is_draft()
+            && crate::tabs::pins::apart(self)
         {
             let mut lead = crate::tabs::pins::menu_lines(self, &t.server, &t.id);
             lead.extend(out);
@@ -228,6 +229,7 @@ impl SessionMenuHost for App {
         }
         if let Some(t) = self.tab(uid)
             && !t.is_draft()
+            && crate::tabs::pins::apart(self)
             && crate::tabs::pins::run_menu(self, &t.server.clone(), &t.id.clone(), menu_id, tx)
         {
             return true;

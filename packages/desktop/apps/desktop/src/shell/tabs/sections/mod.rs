@@ -129,6 +129,7 @@ impl Feature<App> for SidebarSectionsFeature {
         builder.register_slot(&LIVE);
         builder.register_slot(&BAND_FOCUS);
         builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sections.poll", poll);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "pins.manual", crate::tabs::pins::manual::poll);
         // ⌘G gathers the selection before Find reads it as Find next (Find closed); the floating
         // drag preview draws in `SURFACE_POPOVER` (default key band `LOW`) above the sidebar's
         // scroll clip and edge fades.
@@ -292,6 +293,9 @@ impl<'a> Pinned<'a> {
     fn holds(&mut self, s: &'a App, tab: &Tab) -> bool {
         if tab.is_draft() {
             return false;
+        }
+        if matches!(self, Self::Unloaded) && !pins::apart(s) {
+            *self = Self::Empty;
         }
         if matches!(self, Self::Unloaded) {
             let doc = &pins::state(s).doc;
