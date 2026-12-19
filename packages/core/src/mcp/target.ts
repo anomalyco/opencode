@@ -83,7 +83,7 @@ export const withoutDialParams = (resource: URL, configured: URL) => {
 }
 
 // These servers reject any unknown query parameter and have no Code Mode of their own, so adding
-// ?codemode=false only costs a failed request before the retry at the configured URL.
+// ?codemode=false can break the connection or force a retry at the configured URL.
 function rejectsUnknownQuery(url: URL) {
   // Google Workspace MCP (gmailmcp, drivemcp, calendarmcp, ...) returns 404.
   if (url.hostname.endsWith(".googleapis.com")) return true
@@ -91,6 +91,8 @@ function rejectsUnknownQuery(url: URL) {
   if (/(^|\.)zohomcp\.[a-z.]+$/.test(url.hostname)) return true
   // Dropbox MCP returns 429, which the configured-URL retry does not cover.
   if (url.hostname === "mcp.dropbox.com") return true
+  // Wolfram Cloud treats query parameters on its MCP endpoint as a different resource and returns 401.
+  if (url.origin === "https://agenttools.wolfram.com" && url.pathname === "/mcp") return true
   // Loopback servers run on this machine (Figma Desktop's Dev Mode MCP returns 404), so they are not hosted Code Mode servers.
   return url.hostname === "localhost" || url.hostname === "[::1]" || /^127(\.\d+){3}$/.test(url.hostname)
 }
