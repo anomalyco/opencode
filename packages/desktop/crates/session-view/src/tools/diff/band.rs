@@ -60,7 +60,7 @@ thread_local! {
 }
 
 /// Clears cached diff-card width buckets and releases table capacity on rest.
-pub(super) fn clear_on_rest() {
+pub(in super::super) fn clear_on_rest() {
     LAST_BUCKET
         .try_with(|c| {
             if let Ok(mut m) = c.try_borrow_mut() {
