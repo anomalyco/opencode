@@ -387,10 +387,7 @@ pub fn stop_glyph_swap() -> Transition {
 }
 
 /// Whether `ev` is one of `prompt.stop`'s keys (Esc and Ctrl+G unless Settings changed them),
-/// which stop a running session in the composer.
-pub fn is_stop_shortcut(ev: &KeyEvent) -> bool { crate::keymap::Bind::Stop.matches(ev) }
-
-/// `is_stop_shortcut`, following keyboard layout and physical-key fallback on non-Latin layouts
+/// following keyboard layout and physical-key fallback on non-Latin layouts
 /// (`packages/app/src/shell/commands/keymap.ts`, `opencode#66179`).
 pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool { crate::keymap::Bind::Stop.matches_tx(ev, tx) }
 

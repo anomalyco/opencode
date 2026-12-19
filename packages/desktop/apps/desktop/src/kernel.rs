@@ -348,7 +348,7 @@ pub fn build() -> Kernel<App> {
     b.register_escape_layer(EscapeLayer::new(
         "escape.peek",
         escape_band::CHROME,
-        |s| !*s.sidebar_open && s.peek_state().shown(),
+        |s| !*s.sidebar_open && s.peek_state().open(), // Not while it slides out or docks, when Escape does nothing to it.
         |s, _, tx| s.queue_peek(crate::layout_state::PeekEvent::Escape, tx),
     ));
     crate::commands::register_shell_commands(&mut b);

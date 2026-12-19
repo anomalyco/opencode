@@ -68,7 +68,7 @@ pub enum Bind {
     QuestionBack,
     /// The question dock's Next or Submit.
     QuestionAdvance,
-    /// Stops the running session from the composer.
+    /// Stops the running session.
     Stop,
     /// A popover's next and previous row, besides ↑ ↓.
     PopoverNext,

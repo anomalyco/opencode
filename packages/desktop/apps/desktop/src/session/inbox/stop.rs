@@ -130,26 +130,13 @@ impl App {
     }
 }
 
-/// Whether Escape stops the open session's run: it is one of `prompt.stop`'s keys, and the composer
-/// is mounted and has focus while it runs or its stop settles (the escape stack's `Run` layer).
-/// Disabled on subagent pages (`!s.has_composer()`, where `SubagentBar` stands in the composer's
-/// place and Escape returns to the parent) and while a permission or question dock stands in the
-/// composer's place (`packages/app/src/composer/model.ts:639-650`, where `prompt.stop` targets the
-/// unmounted `editorElement`).
-pub fn escape_stops(s: &App) -> bool {
-    let Route::Session { id, .. } = &*s.route else { return false };
-    if s.dock_shown() {
-        return false;
-    }
-    if !session_view::composer::is_stop_shortcut(&rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() }) {
-        return false;
-    }
-    (s.has_composer() && s.composer.focused && (s.busy(id) || s.stopping(id))) || s.queue.starts.has_rollback(id)
-}
-
-/// Esc or ⌃G in the composer while the open session runs, as Desktop's: stops it. Also cancels a
-/// pending session start back to the draft tab. Again while a running stop settles, it does nothing
-/// more (Esc doesn't fall through and leave the composer).
+/// Esc or ⌃G while the open session runs, as Desktop's: stops it, from the composer or wherever
+/// else the key reaches the window unclaimed. Also cancels a pending session start back to the
+/// draft tab. Again while a running stop settles, it does nothing more (Esc doesn't fall through
+/// and leave the composer). Disabled on subagent pages (`!s.has_composer()`, where `SubagentBar`
+/// stands in the composer's place and Escape returns to the parent) and while a permission or
+/// question dock stands in the composer's place (`packages/app/src/composer/model.ts:639-650`,
+/// where `prompt.stop` targets the unmounted `editorElement`).
 pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     let Route::Session { id, .. } = (*s.route).clone() else { return false };
     if s.dock_shown() || !session_view::composer::is_stop_shortcut_tx(ev, tx) {
@@ -159,7 +146,7 @@ pub fn key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         press(s, tx);
         return true;
     }
-    if !s.has_composer() || !s.composer.focused {
+    if !s.has_composer() {
         return false;
     }
     if s.busy(&id) {

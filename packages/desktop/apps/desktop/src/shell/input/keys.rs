@@ -39,8 +39,9 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::undo::key(s, ev, tx) {
         return true;
     }
+    // Stop's keys stop the run once nothing else took them (opencode#67808).
     if ev.key == Key::Escape {
-        return !is_bare_escape(ev, tx) && crate::escape::key(s, ev, tx);
+        return (!is_bare_escape(ev, tx) && crate::escape::key(s, ev, tx)) || crate::stop::key(s, ev, tx);
     }
     if handoff_turn_heading_caret_key(s, ev, tx) {
         return true;
@@ -61,7 +62,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         Key::Up | Key::Down if assistive_arrow_key(s, ev, tx) => true,
-        _ => crate::type_to_compose::key(s, ev, tx),
+        _ => crate::stop::key(s, ev, tx) || crate::type_to_compose::key(s, ev, tx),
     }
 }
 

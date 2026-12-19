@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use opencode_feature_inbox::send_failed::SendFailedHost;
-use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::client::{PathAttachment, Prompt, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, PromptComment, Transcript};
 use opencode_kit::servers::ServerKey;
@@ -759,17 +759,6 @@ impl Feature<App> for InboxFeature {
             .register_slot(&QUEUE_DRAG)
             .register_slot(&QUEUE_RUNS)
             .register_slot(&QUEUE_HOLD);
-        builder.register_escape_layer(
-            EscapeLayer::new(
-                "escape.run",
-                crate::overlays::escape_band::SESSION_ACTION,
-                crate::stop::escape_stops,
-                |s, ev, tx| {
-                    crate::stop::key(s, ev, tx);
-                },
-            )
-            .after("escape.opening"),
-        );
         // Precaution: shares `App::toast` with `app.output_errors`.
         builder
             .schedule(crate::tick::stage::INGEST_PAGES, "inbox.sends", |s, _, _| s.poll_sends())
