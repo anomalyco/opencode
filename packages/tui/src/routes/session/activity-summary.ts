@@ -15,6 +15,9 @@ type Item = {
   part: SessionMessageAssistantReasoning | SessionMessageAssistantTool
 }
 
+/** Whether a session is still running, for subagents whose tool call returned while the child works on. */
+type SessionRunning = (sessionID: string) => boolean
+
 /**
  * Summary for an activity group's subtree; permission-blocked tools are left out.
  * Until something finishes, the label is the first running item's status, e.g. "Running command…".
@@ -24,6 +27,7 @@ export function summarizeActivity(
   message: (messageID: string) => SessionMessageInfo | undefined,
   pending: readonly PartRef[],
   closed: boolean,
+  running: SessionRunning = () => false,
 ) {
   const entries: SessionEntry[] = []
   visitEntries(node.children, (entry) => entries.push(entry))
@@ -38,8 +42,8 @@ export function summarizeActivity(
   const files = new Set(
     entries.flatMap((entry) => (entry.type === "message" ? instructionPaths(message(entry.messageID)) : [])),
   )
-  const summary = activitySummary(items, files.size, closed)
-  const current = items.find((item) => isActive(item, closed))
+  const summary = activitySummary(items, files.size, closed, running)
+  const current = items.find((item) => isActive(item, closed, running))
   return { ...summary, label: summary.label || (current ? busyLabel(current.part) : "") }
 }
 
@@ -58,12 +62,17 @@ export function busyLabel(part: Item["part"]) {
  * Instructions count distinct loaded files, matching the instruction subgroup.
  * Once a later row closes the group, its thoughts count as finished, as in Medium.
  */
-export function activitySummary(items: readonly Item[], instructions: number, closed = false) {
+export function activitySummary(
+  items: readonly Item[],
+  instructions: number,
+  closed = false,
+  running: SessionRunning = () => false,
+) {
   const counts = { command: 0, edit: 0, thought: 0, read: 0, tool: 0, instruction: instructions }
   items.forEach((item) => {
     if (item.part.type === "reasoning") {
       // Redacted-only reasoning renders nothing, so it isn't a visible thought.
-      if (!isActive(item, closed) && reasoningContent(item.part)) counts.thought++
+      if (!isActive(item, closed, running) && reasoningContent(item.part)) counts.thought++
       return
     }
     const name = canonicalToolName(item.part.name)
@@ -76,10 +85,10 @@ export function activitySummary(items: readonly Item[], instructions: number, cl
         else counts.tool++
       })
       // With no finished nested calls to count, a finished execute counts as itself.
-      if (calls.length === 0 && !isActive(item, closed)) counts.tool++
+      if (calls.length === 0 && !isActive(item, closed, running)) counts.tool++
       return
     }
-    if (isActive(item, closed)) return
+    if (isActive(item, closed, running)) return
     if (name === "shell") counts.command++
     else if (name === "read") counts.read++
     else if (name === "edit" || name === "write" || name === "patch") counts.edit++
@@ -90,12 +99,16 @@ export function activitySummary(items: readonly Item[], instructions: number, cl
       .filter(([, count]) => count > 0)
       .map(([name, count]) => `${count} ${name}${count === 1 ? "" : "s"}`)
       .join(", "),
-    active: items.some((item) => isActive(item, closed)),
+    active: items.some((item) => isActive(item, closed, running)),
   }
 }
 
-function isActive(item: Item, closed: boolean) {
+function isActive(item: Item, closed: boolean, running: SessionRunning) {
   if (item.part.type === "reasoning")
     return !closed && item.part.time?.completed === undefined && item.message.time.completed === undefined
-  return item.part.state.status === "streaming" || item.part.state.status === "running"
+  if (item.part.state.status === "streaming" || item.part.state.status === "running") return true
+  // A subagent's call completes once the child starts; it stays active while the child session runs.
+  if (item.part.state.status !== "completed" || canonicalToolName(item.part.name) !== "subagent") return false
+  const sessionID = item.part.state.metadata?.sessionID
+  return typeof sessionID === "string" && running(sessionID)
 }
