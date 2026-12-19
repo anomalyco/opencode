@@ -156,14 +156,26 @@ impl<S: 'static> DiffViewer<S> {
     }
 }
 
+fn file_header_label(path: &str, status: FileStatus, adds: usize, dels: usize, collapsed: bool) -> String {
+    let action = if collapsed { opencode_i18n::t!("rune.diff.expandFile") } else { opencode_i18n::t!("rune.diff.collapseFile") };
+    let state = match status {
+        FileStatus::Added => opencode_i18n::t!("ui.sessionReview.change.added"),
+        FileStatus::Deleted => opencode_i18n::t!("ui.patch.action.deleted"),
+        FileStatus::Renamed => opencode_i18n::t!("ui.patch.action.moved"),
+        FileStatus::Copied => opencode_i18n::t!("common.copied"),
+        FileStatus::Modified => opencode_i18n::t!("ui.sessionReview.change.modified"),
+    };
+    if adds > 0 || dels > 0 { format!("{path}, {state}, +{adds}, -{dels}, {action}") } else { format!("{path}, {state}, {action}") }
+}
+
 fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut: GetMut<S>, file_counts: Option<FileCounts<S>>) -> DiffView<S> {
     dv.file_header(move |s: &S, f, collapsed| {
         let Some(file) = (get)(s).files().get(f) else { return el() };
         let (pm, pg) = (get_mut.clone(), get.clone());
-        let lbl = if collapsed { opencode_i18n::t!("rune.diff.expandFile") } else { opencode_i18n::t!("rune.diff.collapseFile") };
         let (adds, dels) = file_counts
             .as_ref()
             .map_or_else(|| (file.additions(), file.deletions()), |counts| counts(s, f, file));
+        let lbl = file_header_label(file.path(), file.status, adds, dels, collapsed);
         default_file_header(&pal, file.path(), file.status, adds, dels)
             .role("button").label(lbl).expanded(!collapsed)
             .on_press(move |s: &mut S, tx: &mut Tx| {
