@@ -34,6 +34,31 @@ test("standalone server exits when its owner is killed", async () => {
   }
 })
 
+test("standalone server finishes plugin cleanup before its owner exits", async () => {
+  await using root = await tmpdir("opencode-cli-cleanup-")
+  const receipt = path.join(root.path, "cleanup.log")
+  await Bun.write(
+    path.join(root.path, "config", "plugins", "probe.js"),
+    await Bun.file(path.join(import.meta.dir, "fixture/standalone-cleanup-plugin.js")).text(),
+  )
+  const owner = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixture/standalone-cleanup-owner.ts")], {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(root.path, { CLEANUP_FILE: receipt }),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const stderr = new Response(owner.stderr).text()
+  try {
+    expect(await readLine(owner.stdout, "STANDALONE_READY"), await stderr).toBeDefined()
+    expect(await owner.exited).toBe(0)
+    expect(await Bun.file(receipt).text()).toBe("setup\ncleanup-start\ncleanup-end\n")
+  } finally {
+    owner.kill("SIGKILL")
+    await owner.exited
+  }
+})
+
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
   const reader = stream.getReader()
   const decoder = new TextDecoder()
