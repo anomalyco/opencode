@@ -194,11 +194,17 @@ const nvidiaChat: Protocol = (model, support) => {
   }
   if (id.includes("minimax-m3"))
     return toggle(chatTemplate({ thinking_mode: "disabled" }), chatTemplate({ thinking_mode: "enabled" }))
-  if (id.includes("glm"))
+  if (id.includes("glm")) {
+    if (support.type === "effort" && support.values?.length) {
+      return efforts(support.values, (effort) =>
+        effort === "none" ? chatTemplate({ enable_thinking: false }) : reasoningEffort(effort),
+      )
+    }
     return toggle(
       chatTemplate({ enable_thinking: false }),
       chatTemplate({ enable_thinking: true, clear_thinking: false }),
     )
+  }
   const toggleOnly = id.includes("qwen") || id.includes("gemma") || id.includes("nemotron")
   switch (support.type) {
     case "effort":
