@@ -257,6 +257,11 @@ impl App {
         self.merge_joined(&newest, Some(OwnedMessages::Raw(messages)), false, tx);
         if replace {
             // Older pages continue above the last one read; the timeline is at its end.
+            let was_far = rune::Tracked::untracked(&self.timeline_fx.ends).is_far_untracked(&id);
+            self.timeline_fx.ends.forget(&id);
+            if was_far {
+                let _ = session_view::TimelineHost::invalidate_jump_controls(self, &id);
+            }
             let event = match (above, failed_at) {
                 (Some(cursor), Some(now)) => HistoryEvent::ReplacedFailed { cursor, now },
                 (cursor, _) => HistoryEvent::Replaced { cursor },

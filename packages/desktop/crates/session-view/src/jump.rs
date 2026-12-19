@@ -7,16 +7,16 @@ pub mod styles;
 use std::collections::{HashMap, HashSet};
 
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Live, Tx, col, el, row, spacer, text};
+use rune::{El, Live, Tx, col, el, row, spacer};
 use rune_kit::ScrollBar;
 use rune_knobs::Group;
 
 use crate::TimelineHost;
 use crate::follow::{self, Effect, Event, Follow};
 use crate::knobs::{JUMP_PLACE, JUMP_STYLE};
-use crate::palette::{Elevate as _, Pal};
+use crate::palette::Pal;
 use crate::returning::{self, Returning};
-use crate::style::{DOCK_SIDE, UI_SMALL, activity_ring_sized, activity_ring_static};
+use crate::style::DOCK_SIDE;
 
 /// ⌥⇧⌘K › Jump to latest: visual surface/placement style and horizontal position.
 pub const GROUP: Group = Group::new("Jump to latest", "jump-latest", &[JUMP_STYLE, JUMP_PLACE])
@@ -352,6 +352,7 @@ impl Ends {
     pub fn land(&mut self, id: &str, tx: &mut Tx) {
         let Some(returning::Effect::Land { row, at }) = returning::step(&mut self.returning, returning::Event::Here { session: id }) else { return };
         self.held.borrow_mut().insert(id.to_owned(), (row.clone(), at));
+        tx.instant();
         tx.scroll_key_to(row, at);
     }
 
@@ -363,7 +364,13 @@ impl Ends {
         self.follow.remove(id);
         let (next, effect) = follow::step(cur, event);
         self.sync_far(id, next.far());
-        if next != Follow::Following {
+        if next == Follow::Following {
+            self.saved.remove(id);
+            self.held.borrow_mut().remove(id);
+            if self.due(id) {
+                self.returning = Returning::Idle;
+            }
+        } else {
             self.follow.insert(id.to_owned(), next);
         }
         effect
@@ -436,6 +443,14 @@ fn show_look<S: TimelineHost>(s: &S, id: &str, shown: bool) {
     if let Some(look) = s.ends().looks.borrow().get(id) {
         look.show(shown, rise(s), quiet(s), || s.clock(), settle);
     }
+}
+
+/// Returns `session` to following its end, clearing any saved or returning place, hiding
+/// Jump to latest, and invalidating its retained overlay region.
+pub fn return_to_end<S: TimelineHost>(s: &mut S, session: &str) {
+    s.ends_mut().set_at_end(session, true);
+    show_look(s, session, false);
+    let _ = s.invalidate_jump_controls(session);
 }
 
 /// Records whether session `id`'s timeline stands far enough up to show the button, and shows
@@ -657,7 +672,7 @@ pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, t
     col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full().child(scroll_fade)
         .children((s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id)).then(|| {
             row().key("older-loading").pin(Some(0.0), Some(top + 12.0), Some(0.0), None)
-                .center().inert().child(older_loading_pill(p, s.software_decorative_reduced()))
+                .center().inert().child(styles::older_loading_pill(p, s.software_decorative_reduced()))
         }))
 }
 
@@ -665,7 +680,7 @@ pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, t
 /// `"jump-latest"` overlay (`"jump-centre"` / `"jump-dock-tab"`).
 pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: usize, pills: Vec<El>) -> (El, Option<El>) {
     let (ends, knobs, quiet) = (s.ends(), s.knobs(), quiet(s));
-    let shown = ends.is_far_untracked(id);
+    let shown = ends.is_far_untracked(id) && !ends.due(id);
     let init_rise = if quiet { 0.0 } else { knobs.get(&crate::knobs::JUMP_RISE) };
     let look = {
         let mut looks = ends.looks.borrow_mut();
@@ -725,8 +740,8 @@ pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: u
             let (target, session) = (format!("scroll-{id}"), id.to_owned());
             button = button.on_press(move |s: &mut S, tx: &mut Tx| {
                 if !s.ends().far(&session) { return; }
+                return_to_end(s, &session);
                 if s.reduced_motion() {
-                    s.ends_mut().set_at_end(&session, true);
                     tx.instant();
                     tx.scroll_to_y(target.clone(), f32::MAX);
                 } else { tx.scroll_to_bottom(target.clone()); }
@@ -771,21 +786,4 @@ pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: u
         })),
     };
     (jump_lane, overlay)
-}
-
-fn older_loading_pill(p: &Pal, sw_quiet: bool) -> El {
-    let ring = if sw_quiet { activity_ring_static(p, 12.0) } else { activity_ring_sized(p, 12.0) };
-    let bg = if p.forced { p.bg_base } else { crate::composer::composer_fill(p) };
-    let label_ink = if p.forced { p.text } else { p.muted };
-    let pill = row()
-        .key("older-loading-pill")
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(999.0)
-        .fill(bg)
-        .child(ring)
-        .child(text(opencode_i18n::t!("rune.session.loadingEarlier")).font(UI_SMALL).color(label_ink));
-    if p.forced { pill.border(1.0, p.border) } else { pill.elevate(p.raised) }
 }
