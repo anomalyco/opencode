@@ -320,15 +320,39 @@ fn gap_key_for(gap_prefix: &str, gap: GapSpan, patch_hash: u64) -> String {
     format!("{gap_prefix}:{}", suffix.as_str())
 }
 
-fn gap_is_open<S: TimelineHost>(s: &S, gap_prefix: &str, gap: GapSpan, patch_hash: u64) -> bool {
+mod ops {
+    use crate::TimelineHost;
+    use crate::disclosure::Disclosures;
+
+    pub(super) trait DiffOps: 'static {
+        fn expanded(&self) -> &Disclosures;
+    }
+
+    const _: Option<&dyn DiffOps> = None;
+
+    impl<S: TimelineHost> DiffOps for S {
+        fn expanded(&self) -> &Disclosures {
+            <S as TimelineHost>::expanded(self)
+        }
+    }
+}
+
+#[inline(never)]
+fn gap_is_open(
+    s: &dyn ops::DiffOps,
+    gap_prefix: &str,
+    gap: GapSpan,
+    patch_hash: u64,
+) -> bool {
     let suffix = StackRowKey::gap_suffix(gap, patch_hash);
     s.expanded()
         .get_parts(gap_prefix, ":", suffix.as_str())
         .is_some_and(crate::disclosure::Disclosure::is_open)
 }
 
-fn resolve_items<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn resolve_items(
+    s: &dyn ops::DiffOps,
     prepared: &PreparedDiff,
     gap_prefix: &str,
 ) -> (Option<Rc<[Item]>>, u64, usize) {

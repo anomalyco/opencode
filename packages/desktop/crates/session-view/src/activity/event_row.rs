@@ -370,18 +370,45 @@ fn state_ink(p: &Pal, m: Mark) -> Color {
     }
 }
 
-fn shell_activity<S: TimelineHost>(s: &S, session: &str, e: &Event) -> crate::tools::CallActivity {
+mod ops {
+    use opencode_kit::model::Transcript;
+
+    use crate::TimelineHost;
+
+    pub(super) trait ShellOps: 'static {
+        fn is_session_executing(&self, session: &str) -> bool;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn shell_job_running(&self, shell: &str) -> bool;
+        fn shell_running(&self, shell: &str) -> bool;
+    }
+
+    const _: Option<&dyn ShellOps> = None;
+
+    impl<S: TimelineHost> ShellOps for S {
+        fn is_session_executing(&self, session: &str) -> bool { <S as TimelineHost>::is_session_executing(self, session) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, session, f); }
+        fn shell_job_running(&self, shell: &str) -> bool { <S as TimelineHost>::shell_job_running(self, shell) }
+        fn shell_running(&self, shell: &str) -> bool { <S as TimelineHost>::shell_running(self, shell) }
+    }
+}
+
+#[inline(never)]
+fn shell_activity(s: &dyn ops::ShellOps, session: &str, e: &Event) -> crate::tools::CallActivity {
     use crate::tools::{CallActivity, owns_call};
     if e.failed || e.verb != Verb::Started { return CallActivity::Settled; }
     let owner = e.shell_call.as_deref().is_some_and(|call| {
-        s.is_session_executing(session) && s.with_transcript(session, |t| owns_call(t, call)).unwrap_or(false)
+        if !s.is_session_executing(session) { return false; }
+        let mut owned = false;
+        s.visit_transcript(session, &mut |t| owned = owns_call(t, call));
+        owned
     });
     let job = e.shell.as_deref().is_some_and(|id| s.shell_job_running(id));
     let handed_off = !e.running && e.shell.as_deref().is_some_and(|id| s.shell_running(id));
     CallActivity::shell(owner, job, handed_off, !e.running && !handed_off && !job)
 }
 
-fn shell_tile_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> (TileState, Option<RightWord>) {
+#[inline(never)]
+fn shell_tile_state(s: &dyn ops::ShellOps, p: &Pal, session: &str, e: &Event) -> (TileState, Option<RightWord>) {
     let activity = shell_activity(s, session, e);
     if e.failed {
         (TileState::Failed, Some(RightWord::Alert(opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)))

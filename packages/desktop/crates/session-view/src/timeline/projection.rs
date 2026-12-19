@@ -225,12 +225,12 @@ fn take_session(source_id: u64, session: &str) -> Option<Session> {
     })
 }
 
-mod ops {
+pub(in crate::timeline) mod ops {
     use opencode_kit::model::{Inbox, Transcript};
 
     use super::{Inputs, TimelineHost};
 
-    pub(super) trait ProjectionOps: 'static {
+    pub(in crate::timeline) trait ProjectionOps: 'static {
         fn active_session_id(&self) -> Option<&str>;
         fn transcript_source_id(&self) -> u64;
         fn transcript_version(&self, sid: &str) -> Option<u64>;
@@ -267,25 +267,13 @@ mod ops {
     }
 }
 
-fn project_host_for_span<'a>(
-    s: &'a dyn ops::ProjectionOps, t: &Transcript, inp: &Inputs<'_>, last: bool, changed_from: &'a dyn Fn(u64) -> Option<usize>,
-) -> ProjectHost<'a> {
-    let sid = &t.session;
-    let has_host_waiting = last && needs_host_waiting(inp) && (s.has_session_waiting(sid) || s.has_working_label(sid));
-    let inbox = (last && inp.revert.is_none()).then(|| s.inbox_for(sid)).flatten();
-    ProjectHost {
-        source_id: s.transcript_source_id(), version: s.transcript_version(sid), stopped: s.is_session_stopped(sid),
-        sources_enabled: s.sources_enabled(), has_host_waiting, inbox, changed_from,
-    }
-}
-
 #[inline(never)]
 fn rows_ops(s: &dyn ops::ProjectionOps, t: &Transcript) -> Rc<Projection> {
     let sid = t.session.as_str();
     let Some(version) = s.transcript_version(sid) else {
         let inp = s.read_inputs(t);
         let changed_from = |since: u64| s.transcript_changed_from(sid, since);
-        return project_unversioned_cold(&project_host_for_span(s, t, &inp, true, &changed_from), t, &inp);
+        return project_unversioned_cold(&ProjectHost::for_span(s, t, &inp, true, &changed_from), t, &inp);
     };
     let fold_user = s.fold_user_messages();
     let inp = s.read_inputs(t);
@@ -734,7 +722,7 @@ fn poll_ops(s: &dyn ops::ProjectionOps, tx: &mut rune::Tx) -> bool {
         let Some(k) = take_session(source_id, id) else { return };
         let inp = s.read_inputs(t);
         let changed_from = |since: u64| s.transcript_changed_from(&t.session, since);
-        filled = finish_poll(&project_host_for_span(s, t, &inp, false, &changed_from), t, &inp, k, id);
+        filled = finish_poll(&ProjectHost::for_span(s, t, &inp, false, &changed_from), t, &inp, k, id);
     });
     // Climbing: the next frame projects the next span; nothing shows changed yet.
     tx.wake_after(std::time::Duration::ZERO);

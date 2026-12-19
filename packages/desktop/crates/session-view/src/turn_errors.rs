@@ -468,15 +468,55 @@ fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
     (message, info)
 }
 
-/// Retry lines driven by `Working::retry_shown` and an untracked millisecond fallback so
-/// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
-pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
+mod ops {
+    use opencode_kit::model::Transcript;
+
+    use crate::TimelineHost;
+    use crate::run_state::SessionRunState;
+    use crate::working::Working;
+
+    pub(super) trait RetryOps: 'static {
+        fn working_state(&self) -> &Working;
+        fn working_state_mut(&mut self) -> &mut Working;
+        fn now_ms_untracked(&self) -> i64;
+        fn active_session_id(&self) -> Option<&str>;
+        fn is_timeline_visible(&self) -> bool;
+        fn session_revert(&self, session: &str) -> Option<&str>;
+        fn is_session_stopped(&self, session: &str) -> bool;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn run_state(&self, session: &str) -> SessionRunState;
+    }
+
+    const _: Option<&dyn RetryOps> = None;
+
+    impl<S: TimelineHost> RetryOps for S {
+        fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
+        fn working_state_mut(&mut self) -> &mut Working { <S as TimelineHost>::working_state_mut(self) }
+        fn now_ms_untracked(&self) -> i64 { <S as TimelineHost>::now_ms_untracked(self) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn is_timeline_visible(&self) -> bool { <S as TimelineHost>::is_timeline_visible(self) }
+        fn session_revert(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, session) }
+        fn is_session_stopped(&self, session: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, session) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, session, f); }
+        fn run_state(&self, session: &str) -> SessionRunState { <S as TimelineHost>::run_state(self, session) }
+    }
+}
+
+#[inline(never)]
+fn retry_copy_for_ops(s: &dyn ops::RetryOps, r: &Retry) -> (String, String) {
     let secs = s
         .working_state()
         .retry_shown
         .filter(|&(attempt, at, _)| attempt == r.attempt && at == r.at)
         .map_or_else(|| countdown(r.at, s.now_ms_untracked()), |(_, _, secs)| secs);
     retry_copy_secs(r, secs)
+}
+
+/// Retry lines driven by `Working::retry_shown` and an untracked millisecond fallback so
+/// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
+#[inline]
+pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
+    retry_copy_for_ops(s, r)
 }
 
 /// Whole seconds to the next attempt, as Desktop rounds them.
@@ -487,24 +527,25 @@ fn countdown(at: i64, now: i64) -> i64 {
     ((at - now) as f64 / 1000.0).round().max(0.0) as i64
 }
 
-/// Redraws the open session's countdown when its rounded second count changes, waking right after
-/// each `.5s` rounding boundary (and `r.at`) so `poll` and `retry_copy_for` agree with zero
-/// whole-second floor lag.
-pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn poll_ops(s: &mut dyn ops::RetryOps, tx: &mut Tx) -> bool {
     use crate::line_reveal::wake::{WakeEvent, apply_wake};
     use crate::run_state::{LiveActivity, open_retry};
     // Only the displayed retry owns a deadline. The outgoing hint is a frozen
     // copy inside the activity fade, even if the transcript is still busy.
-    let retrying = s.active_session_id().filter(|_| s.is_timeline_visible() && tx.window_visible()).and_then(|id| {
-        let revert = s.session_revert(id);
-        if revert.is_some() || s.is_session_stopped(id) { return None; }
-        let (attempt, at) = s.with_transcript(id, |t| {
-            let r = open_retry(t, revert)?;
-            if !t.busy() || t.messages.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(crate::run_state::aborted) { return None; }
-            Some((r.attempt, r.at))
-        })??;
-        if s.run_state(id).activity() != Some(LiveActivity::Retrying) { return None; }
-        let now = s.now_ms_untracked();
+    let host: &dyn ops::RetryOps = s;
+    let retrying = host.active_session_id().filter(|_| host.is_timeline_visible() && tx.window_visible()).and_then(|id| {
+        let revert = host.session_revert(id);
+        if revert.is_some() || host.is_session_stopped(id) { return None; }
+        let mut found = None;
+        host.visit_transcript(id, &mut |t| {
+            let Some(r) = open_retry(t, revert) else { return };
+            if !t.busy() || t.messages.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(crate::run_state::aborted) { return; }
+            found = Some((r.attempt, r.at));
+        });
+        let (attempt, at) = found?;
+        if host.run_state(id).activity() != Some(LiveActivity::Retrying) { return None; }
+        let now = host.now_ms_untracked();
         Some((attempt, at, countdown(at, now), now))
     });
     let shown = retrying.map(|(n, at, secs, _)| (n, at, secs));
@@ -519,6 +560,14 @@ pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
     };
     apply_wake(&s.working_state().retry_wake, event, tx);
     changed
+}
+
+/// Redraws the open session's countdown when its rounded second count changes, waking right after
+/// each `.5s` rounding boundary (and `r.at`) so `poll` and `retry_copy_for` agree with zero
+/// whole-second floor lag.
+#[inline]
+pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
+    poll_ops(s, tx)
 }
 
 /// Whether notice `n` draws as a divider.

@@ -5,7 +5,6 @@ use std::hash::{Hash, Hasher};
 use opencode_kit::model::{self, Inbox, NoticeKind, Transcript};
 
 use super::super::span::{Inputs, MsgIx};
-use crate::TimelineHost;
 
 /// What every span reads besides its messages (owned, stored in the session cache).
 pub(in crate::timeline) struct Global {
@@ -142,8 +141,9 @@ pub(super) fn needs_host_waiting(inp: &Inputs<'_>) -> bool {
 }
 
 impl<'a> ProjectHost<'a> {
-    pub(in crate::timeline) fn for_span<S: TimelineHost>(
-        s: &'a S,
+    #[inline(never)]
+    pub(in crate::timeline) fn for_span(
+        s: &'a dyn super::ops::ProjectionOps,
         t: &Transcript,
         inp: &Inputs<'_>,
         last: bool,
@@ -152,7 +152,7 @@ impl<'a> ProjectHost<'a> {
         let sid = &t.session;
         let has_host_waiting = last
             && needs_host_waiting(inp)
-            && (s.session_waiting(sid).is_some() || s.working_label_for(sid).is_some());
+            && (s.has_session_waiting(sid) || s.has_working_label(sid));
         let inbox = (last && inp.revert.is_none())
             .then(|| s.inbox_for(sid))
             .flatten();

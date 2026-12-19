@@ -210,20 +210,50 @@ fn tail_has_reasoning(t: &Transcript, anchor: u32) -> bool {
     })
 }
 
-/// Whether session `id`'s currently projected timeline contains any open or shutting sticky
-/// disclosure (matching the exact rows that attach `.sticky_top(...)` in `turns::view`,
-/// `style::reasoning_at`, `timeline::tail`, `compaction`, and `tools::files`), including
-/// default-open Thinking/Edit disclosures and excluding unrelated sessions or non-sticky keys.
-#[inline]
-pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
+mod ops {
+    use std::rc::Rc;
+
+    use opencode_kit::model::Transcript;
+
+    use crate::TimelineHost;
+    use crate::detail::Detail;
+    use crate::disclosure::Disclosures;
+    use crate::timeline::Projection;
+
+    pub(super) trait PoseOps: 'static {
+        fn timeline_detail(&self) -> Detail;
+        fn expanded(&self) -> &Disclosures;
+        fn visit_transcript(&self, id: &str, f: &mut dyn FnMut(&Transcript));
+        fn rows(&self, t: &Transcript) -> Rc<Projection>;
+        fn transcript_version(&self, id: &str) -> Option<u64>;
+        fn transcript_source_id(&self) -> u64;
+        fn full_codemode(&self, session: &str) -> bool;
+    }
+
+    const _: Option<&dyn PoseOps> = None;
+
+    impl<S: TimelineHost> PoseOps for S {
+        fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
+        fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
+        fn visit_transcript(&self, id: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, id, f); }
+        fn rows(&self, t: &Transcript) -> Rc<Projection> { crate::timeline::rows(self, t) }
+        fn transcript_version(&self, id: &str) -> Option<u64> { <S as TimelineHost>::transcript_version(self, id) }
+        fn transcript_source_id(&self) -> u64 { <S as TimelineHost>::transcript_source_id(self) }
+        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
+    }
+}
+
+#[inline(never)]
+fn has_sticky_disclosure_ops(s: &dyn ops::PoseOps, id: &str) -> bool {
     let detail = s.timeline_detail();
     let expanded = s.expanded();
     let Some((defaults, any_shutting)) = sticky_precheck(detail, expanded) else {
         return false;
     };
-    s.with_transcript(id, |t| {
-        let specs = super::rows(s, t);
-        scan_sticky_disclosure(StickyScan {
+    let mut found = false;
+    s.visit_transcript(id, &mut |t| {
+        let specs = s.rows(t);
+        found = scan_sticky_disclosure(StickyScan {
             id,
             t,
             specs: &specs,
@@ -233,9 +263,18 @@ pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
             transcript_version: &|| s.transcript_version(id),
             source_id: &|| s.transcript_source_id(),
             full_codemode: &|| s.full_codemode(&t.session),
-        })
-    })
-    .unwrap_or(false)
+        });
+    });
+    found
+}
+
+/// Whether session `id`'s currently projected timeline contains any open or shutting sticky
+/// disclosure (matching the exact rows that attach `.sticky_top(...)` in `turns::view`,
+/// `style::reasoning_at`, `timeline::tail`, `compaction`, and `tools::files`), including
+/// default-open Thinking/Edit disclosures and excluding unrelated sessions or non-sticky keys.
+#[inline]
+pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
+    has_sticky_disclosure_ops(s, id)
 }
 
 struct StickyScan<'a> {
