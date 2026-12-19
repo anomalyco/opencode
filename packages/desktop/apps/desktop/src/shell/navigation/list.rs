@@ -265,10 +265,10 @@ pub fn view(s: &App, p: &Pal) -> El {
     let settings = &s.settings.new_navigation;
     let shown = Shown::of(settings, input.servers.len());
 
-    // Keep the tracked route reads outside `rune::memo` so `sidebar-list` stays subscribed to
-    // selection changes (`navigation/mod.rs`), while reusing the static action buttons across
-    // session switches when `home_active` and `auto_active` stay unchanged.
-    let auto_active = *s.route == Route::Automations && !s.settings_open();
+    // Read `auto_active` untracked (covered by `sidebar::region_inputs` and `NavCacheStamp.route`);
+    // `s.home_shown()` retains the single tracked `s.route` read outside `rune::memo` so
+    // `sidebar-list` stays subscribed to `Route::Session` selection changes.
+    let auto_active = *rune::Tracked::untracked(&s.route) == Route::Automations && !s.settings_open();
     let home_active = s.home_shown();
     let actions_ver = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
