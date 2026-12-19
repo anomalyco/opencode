@@ -215,15 +215,17 @@ impl HistoryStore {
         }
     }
 
+    /// Whether the bounded in-memory omnibox `PageIndex` is currently loaded.
+    pub fn is_index_loaded(&self) -> bool { matches!(self.index, IndexState::Loaded { .. }) }
+
     /// Loads the hot in-memory index (up to [`MAX_INDEX_PAGES`] most recent pages) ahead of the
     /// first search, refreshes its idle deadline, and prunes `history.sqlite` if above [`MAX_PAGES`].
     pub fn prepare(&mut self) {
         let now = Instant::now();
         if matches!(self.index, IndexState::Unloaded) {
-            self.load_index(now);
-            if self.count() > MAX_PAGES {
-                self.prune(PRUNE_ROOM);
-            }
+            let total = self.count();
+            self.load_index(now, total.min(MAX_INDEX_PAGES));
+            if total > MAX_PAGES { self.prune(PRUNE_ROOM); }
         } else {
             step_index(&mut self.index, IndexEvent::Touch(now));
         }
@@ -633,8 +635,8 @@ impl HistoryStore {
         }
     }
 
-    fn load_index(&mut self, now: Instant) {
-        let mut idx = PageIndex::default();
+    fn load_index(&mut self, now: Instant, cap: usize) {
+        let mut idx = PageIndex::with_capacity(cap);
         let mut coverage = Coverage::PartialUnbounded;
         let limit = (MAX_INDEX_PAGES + 1) as i64;
         if let Some(conn) = self.conn.as_ref() {
