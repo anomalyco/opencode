@@ -383,7 +383,7 @@ fn collect_server<'a>(
                     Status::Idle
                 }
             }
-        } else if busy_ids.contains(info.id.as_str()) {
+        } else if busy_ids.contains(info.id.as_str()) || (snap.is_active && s.run_expected(&info.id)) {
             Status::Working
         } else if in_sessions
             && !info.is_archived()
