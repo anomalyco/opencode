@@ -71,6 +71,8 @@ type SourceCost = typeof SourceCost.Type
 // entry this version doesn't understand is skipped instead of failing the model.
 const SourceApi = Schema.Struct({
   base_url: Schema.optional(Schema.String),
+  // Transport names this version doesn't know are ignored when the route is built.
+  transport: Schema.optional(Schema.String),
   capabilities: Schema.optional(
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
@@ -219,6 +221,7 @@ type Route = {
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
   readonly baseURL?: string
+  readonly transport?: Provider.Transport
   readonly compatibility?: Model.Compatibility
 }
 
@@ -476,6 +479,9 @@ function route(
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
     ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(protocol === "responses" && (api.transport === "http" || api.transport === "websocket")
+      ? { transport: api.transport }
+      : {}),
     ...(compatibility ? { compatibility } : {}),
   }
 }
@@ -827,6 +833,7 @@ function modelInfo(
       ? { baseURL: source.route.baseURL }
       : {}),
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
+    ...(source.route.transport !== undefined ? { transport: source.route.transport } : {}),
     ...input.request?.settings,
   }
   const info: Model.Info = {
@@ -1043,9 +1050,9 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
-// v7 only stored subscription model IDs, v8 omitted declared effort defaults.
+// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted api.responses.transport.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v9:catalog" : `models-dev:v9:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v10:catalog" : `models-dev:v10:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1085,8 +1092,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:"].map((version) =>
-          key.replace("models-dev:v9:", `models-dev:${version}`),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:"].map((version) =>
+          key.replace("models-dev:v10:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },

@@ -567,7 +567,8 @@ headers, and model variants.
 }
 ```
 
-Provider `settings.transport: "websocket"` selects its session WebSocket.
+`settings.transport: "websocket"` on a provider, model, or variant selects its session WebSocket, and the most
+specific value wins.
 
 See the [providers guide](/providers) for credentials, custom endpoints, provider packages, the WebSocket transport, and model configuration.
 
