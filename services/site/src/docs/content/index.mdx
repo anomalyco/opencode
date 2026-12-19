@@ -21,6 +21,7 @@ OpenCode is an open source coding agent. It’s available as a terminal-based in
     { label: "vite+", code: "vp install -g @opencode/cli" },
     { label: "aur", code: "paru -S opencode-beta" },
     { label: "mise", code: "mise use -g opencode" },
+    { label: "winget", code: "winget install --id Anomaly.OpenCode --exact" },
   ]}
 />
 
@@ -28,7 +29,8 @@ The npm package uses a postinstall script to select the native `opencode` binary
 explicitly allow the required script; Vite+ requires no additional flag. The mise command requires mise 2026.10.9 or later;
 older versions install OpenCode 1.
 
-Windows package managers are not supported.
+On Windows, the curl command needs bash and does not work in PowerShell or Command Prompt. Run it from Git Bash, or install
+with WinGet or npm instead. WinGet reviews each release before publishing it, so it can lag behind the latest version.
 
 
 Download a standalone CLI binary for your platform.
