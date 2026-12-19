@@ -1,31 +1,82 @@
-//! The sidebar's one section header look: Recent's automatic and user sections
-//! (`navigation/list/section.rs`, `sections::header::recent`), side tabs' sections and project
-//! groups (`sections/header.rs`) and the list's Sessions header (`list_header`) all wear it. A
-//! 13 pt medium label in `p.muted` with no disclosure triangle, a count badge after the name while folded, and marks or
-//! buttons at the end, on the rows' status column.
+//! The sidebar's shared section header and row-tone helpers: `Sessions` header (`list_header`),
+//! section headings (Recent's `navigation/list/section.rs` and
+//! Manual's `sections/header.rs`), and the project-group badge slot and inline chevron.
 
 use super::*;
 
-/// Classic Electron sidebar headings (SectionHeader / GroupHeader): medium weight in text-muted.
-pub(crate) const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
+/// Uniform 13 pt / 440 UI type shared across top nav, `Sessions`, section/project headers, and
+/// session rows (`UI` from `opencode-ui`).
+pub(crate) const LABEL: TextStyle = UI;
 pub(crate) const H: f32 = 24.0;
 pub(crate) const RADIUS: f32 = 4.0;
+/// Whitespace separating global nav actions from `Sessions` (wider than `GROUP_GAP`).
+pub(crate) const NAV_GAP: f32 = 20.0;
+/// Space above every section after the first (matching `opencode_runtime::sections::model::SECTION_GAP`).
+pub(crate) const GROUP_GAP: f32 = 18.0;
+/// Tight gap between a project header and its first session (9:1 proximity against `GROUP_GAP`).
+pub(crate) const GROUP_BODY_GAP: f32 = 2.0;
 /// The label's start, on the rows' own.
 pub(crate) const PAD_START: f32 = 8.0;
 pub(crate) const GAP: f32 = 4.0;
 /// How wide text in the sidebar fades out where it doesn't fit (side tabs' titles), instead of an ellipsis.
 pub(crate) const FADE: f32 = 16.0;
-const COUNT: TextStyle = TextStyle::new(10.0, 530.0).lh(10.0).features("\"tnum\"");
+const COUNT: TextStyle = TextStyle::new(10.0, 440.0).lh(10.0).features("\"tnum\"");
+
+/// Session row font: matches `UI` (`13 pt / 440`), nudging active white text down to `400` in dark
+/// mode to offset linear-light antialias bloom and halation on `#fafafa`.
+pub(crate) fn row_font(p: &Pal, active: bool) -> TextStyle {
+    if p.dark && active {
+        TextStyle { weight: 400.0, ..UI }
+    } else {
+        UI
+    }
+}
+
+/// Strictly two resting session inks: `p.muted` for inactive rows (idle, working, unread),
+/// `p.text` for the active row (and pointer hover).
+pub(crate) fn row_ink(p: &Pal, active: bool) -> Color {
+    if active { p.text } else { p.muted }
+}
+
+/// Collapsible section headers stay pill-free (badge lifts, label steps to `p.muted`, chevron fades in).
+pub(crate) fn header_hover() -> Color {
+    Color::TRANSPARENT
+}
+
+/// 16 pt leading slot for a project group: keeps `glyph` on the shared 16 pt icon grid, softening
+/// it to `0.75` opacity at rest and lifting to `1.0` on hover.
+pub(crate) fn project_badge_slot(glyph: El) -> El {
+    el().key("avatar").size(16.0, 16.0).center().child(glyph).group_opacity(0.75, 1.0)
+}
+
+/// Inline 12 pt disclosure chevron placed right after a project name (visible on hover or while `collapsed`).
+pub(crate) fn inline_chevron(p: &Pal, collapsed: bool) -> El {
+    icon(&ic::CHEVRON_DOWN, 12.0)
+        .key("inline-chev")
+        .color(p.icon_faint)
+        .group_color(p.icon_muted)
+        .icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .mirror_in_rtl()
+        .group_opacity(if collapsed { 1.0 } else { 0.0 }, 1.0)
+}
 
 /// `t` on one line, fading out over `FADE` where it runs past its box.
 pub(crate) fn fade(t: El, font: TextStyle) -> El {
     t.truncate_fade_width(FADE / font.size)
 }
 
-/// A header's name in `color`; `lead` when an avatar comes before it.
-pub(crate) fn label(name: String, color: Color, lead: bool) -> El {
-    let label = fade(text(name).key("name").font(LABEL).color(color).shrink().min_w(0.0), LABEL).dir(rune::Direction::Auto);
+/// A header's name in `color`, optionally brightening to `hover` when its row's hover group lights;
+/// `lead` adds 4 pt when a 16 pt leading slot precedes it (`8 + 16 + 4 + 4 = 32 pt`).
+pub(crate) fn heading(name: String, color: Color, hover: Option<Color>, lead: bool) -> El {
+    let t = text(name).key("name").font(LABEL).color(color);
+    let t = if let Some(h) = hover { t.group_color(h) } else { t };
+    let label = fade(t.shrink().min_w(0.0), LABEL).dir(rune::Direction::Auto);
     if lead { label.ml(4.0) } else { label }
+}
+
+/// Non-hover-changing header label in `color`.
+pub(crate) fn label(name: String, color: Color, lead: bool) -> El {
+    heading(name, color, None, lead)
 }
 
 /// How a section header's row moves and answers the pointer, in either sort: it glides on
@@ -45,18 +96,18 @@ pub(crate) fn tail(slot: El) -> El {
 /// The end padding for `.pr` after a header's `tail`: its mark on the rows' status column.
 pub(crate) const PAD_END: f32 = 4.0;
 
-/// The list's own header, in either sort: Sessions with the List options button, on the rows'
-/// status column (2 pt from the end), below the pins and above the sections. It stays put so the button never
-/// lands on a section's or project's header, where it would read as theirs (`opencode#72857`).
+/// The list's own header, in either sort: quiet `Sessions` landmark with the List options button,
+/// on the rows' status column (2 pt from the end), below the pins and above the sections.
 pub(crate) fn list_header(s: &App, p: &Pal) -> El {
     row()
         .key("list-header")
         .w_full()
         .h(H)
+        .mb(8.0)
         .pl(PAD_START)
         .pr(2.0)
         .center_y()
-        .child(label(opencode_i18n::t!("navigation.view.sessions").to_owned(), p.muted, false))
+        .child(label(opencode_i18n::t!("navigation.view.sessions").to_owned(), p.faint, false))
         .child(el().grow(1.0))
         .child(crate::shell::navigation::customize::button(s, p))
 }

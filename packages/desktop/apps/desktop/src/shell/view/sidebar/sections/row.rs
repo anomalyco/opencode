@@ -405,9 +405,13 @@ fn build_pill(
     let draft_in_slot = show_draft && !has_status && !hover_none && !preview_only;
     let has_mark = has_status || draft_in_slot;
     let show_draft = show_draft && !draft_in_slot;
-    let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
-    let ink = if m.active { p.text } else if m.picked { p.muted } else { p.faint };
-    let make_label = || text(m.face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
+    let font = super::super::section_head::row_font(p, m.active);
+    let ink = super::super::section_head::row_ink(p, m.active);
+    let make_label = || {
+        let t = text(m.face.title.clone()).font(font).color(ink);
+        let t = if !m.active { t.group_color(p.text) } else { t };
+        t.grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto)
+    };
     // Actions (Recent's `inline_actions`) show on hover left of the slot's ✕; with none turned on,
     // the row is as it always was.
     let has_avatar = m.draft || (!bare && m.line2.design.tile());

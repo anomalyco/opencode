@@ -349,7 +349,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             _ => None,
         };
         let highlighted = d.active || multi_selected;
-        let ink = if highlighted || d.status.is_some() { p.text } else { p.muted };
+        let ink = super::section_head::row_ink(p, highlighted);
         let title = match editing { Some(field) => PinTitle::Edit(field), None => PinTitle::Text(&d.title, ink) };
         let (pin_click, pin_ctx, pin_close) = (r.clone(), r.clone(), r.clone());
         let (press_uid, drag_uid) = if not_editing { let u = r.uid(); (Some(u.clone()), Some(u)) } else { (None, None) };

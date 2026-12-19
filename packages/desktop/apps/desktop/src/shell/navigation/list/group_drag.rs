@@ -23,7 +23,7 @@ use crate::view::sidebar::row_motion::GLIDE;
 const MOUSE_SLOP: f32 = 4.0;
 const TOUCH_SLOP: f32 = 8.0;
 /// The space above each section's block (`list.rs` `above`).
-const GAP: f32 = 12.0;
+const GAP: f32 = crate::view::sidebar::section_head::GROUP_GAP;
 
 pub(crate) static GROUP_DRAG: Slot<GroupDrag> = Slot::new();
 pub(crate) static GROUP_LIVE: Slot<GroupLive> = Slot::new();
