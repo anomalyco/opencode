@@ -352,7 +352,7 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         return;
     }
 
-    host.wake_panel_launchers();
+    host.queue_panel_launchers_wake();
     host.wake_pane_plugins(&sid, false);
     {
         let side = host.side_mut();
@@ -365,7 +365,7 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
     // below, and without this nothing had it, so a reader heard nothing.
     tx.focus_when_shown("side-panel", tx.focus_visible());
 
-    // Wake launchers and drop composer focus immediately on an empty side panel open.
+    // Queue launcher wakes and drop composer focus immediately on an empty side panel open.
     sync_empty_side(host, false);
     if let Some((provider, tab_id)) = pane_enter_target(host, &sid, SessionPane::Side) {
         let view = view_session(host, &sid);
@@ -407,7 +407,7 @@ pub fn sync_empty_side(host: &mut dyn PanelsHost, defer_route_settle: bool) -> b
         return false;
     }
     // True 0-tab empty state renders the launcher card stack directly without a "New tab" pill.
-    let _ = host.wake_panel_launchers();
+    host.queue_panel_launchers_wake();
     true
 }
 

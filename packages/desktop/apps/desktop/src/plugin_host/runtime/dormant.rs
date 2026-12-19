@@ -191,6 +191,7 @@ pub fn wake_signal(app: &mut App, signal: &str) -> bool { core::wake_signal(app,
 pub fn wake_kind(app: &mut App, kind: &str, fns: &[&str]) -> bool { core::wake_kind(app, kind, fns) }
 pub fn recorded_fn(app: &App, id: &str, kind: &str, key: &str, name: &str) -> bool { core::recorded_fn(app, id, kind, key, name) }
 pub fn wake_launchers(app: &mut App) -> bool { core::wake_launchers(app) }
+pub fn want_launchers(app: &App) { core::want_launchers(app); }
 pub fn want(app: &App, id: &str) { core::want(app, id); }
 pub fn want_now(app: &App, id: &str) { core::want_now(app, id); }
 pub(super) fn shows_launchers(app: &App, session: &str) -> bool { adapter::shows_launchers(app, session) }

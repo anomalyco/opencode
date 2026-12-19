@@ -279,11 +279,14 @@ pub fn recorded_fn(host: &dyn PluginDormancyHost, id: &str, kind: &str, key: &st
         .is_some_and(|es| es.iter().any(|e| e.key == key && e.fns.iter().any(|f| f == name)))
 }
 
+/// Deferred-adoption contribution kinds scanned when waking or queueing panel launchers.
+const LAUNCHER_LATER_KINDS: &[&str] = &["Panel", "MenuItem", "Slot"];
+
 /// The side region's New tab view or `+` menu is opening: adopts queued launcher built-ins and
 /// wakes dormant plugins whose entries require a live VM.
 pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
     host.run(A::DozeOwed);
-    let adopted = host.run_bool(BoolAction::AdoptLaterKinds(&["Panel", "MenuItem", "Slot"]));
+    let adopted = host.run_bool(BoolAction::AdoptLaterKinds(LAUNCHER_LATER_KINDS));
     let ids: Vec<String> = host
         .asleep(ReadMode::Tracked)
         .iter()
@@ -292,6 +295,30 @@ pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
         .collect();
     let woke = wake_ids(host, ids);
     adopted || woke
+}
+
+/// Queues deferred launcher plugins and dormant plugins whose New tab entries require a live VM at
+/// `Wait::Next` so [`poll`] adopts and wakes them off the input handler (at most one per poll).
+/// Recorded dormant launchers keep rendering immediately until each VM starts.
+pub fn want_launchers(host: &dyn PluginDormancyHost) {
+    if host.query(Q::EngineFailed) { return; }
+    let mut ids: Vec<String> = Vec::new();
+    let _ = host.any_deferred(ReadMode::Untracked, &mut |f| {
+        if f.tier != Tier::Bundled
+            || LAUNCHER_LATER_KINDS.iter().any(|k| host.source_contributions(f.id).contains(k))
+        {
+            ids.push(f.id.to_owned());
+        }
+        false
+    });
+    for (id, a) in host.asleep(ReadMode::Untracked) {
+        if a.wait < Wait::Next && !debug_held(id) && launcher_needs(&a.record) {
+            ids.push(id.clone());
+        }
+    }
+    for id in &ids {
+        want_now(host, id);
+    }
 }
 
 fn want_at(host: &dyn PluginDormancyHost, id: &str, to: Wait) {
