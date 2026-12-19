@@ -7,6 +7,8 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -435,6 +437,18 @@ describe("Session.shell", () => {
         },
       ])
       expect(fixture.control.wakes).toEqual([])
+    }),
+  )
+
+  it.live("passes user source to shell create.before hooks", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const locations = yield* LocationServiceMap.Service
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(locations.get(fixture.created.location)))
+      const sources: Array<ShellCreateBefore["source"]> = []
+      yield* hooks.register("shell", "create.before", (event) => Effect.sync(() => void sources.push(event.source)))
+      yield* fixture.session.shell({ sessionID: fixture.created.id, command: "echo ok" })
+      expect(sources).toEqual([{ type: "user", sessionID: fixture.created.id }])
     }),
   )
 })

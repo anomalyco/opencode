@@ -667,6 +667,12 @@ export const Plugin = {
                   assistantMessageID: context.messageID,
                   callID: context.id,
                 },
+                source: {
+                  type: "tool",
+                  sessionID: context.sessionID,
+                  messageID: context.messageID,
+                  id: context.id,
+                },
               },
               (invocation) =>
                 Effect.gen(function* () {

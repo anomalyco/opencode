@@ -66,6 +66,7 @@ import { ToolOutput } from "@opencode/core/tool-output"
 import { CallID, Service, durable as durableExecute, durablePhases, node } from "@opencode/core/tool"
 import type { Context, Info, Interface, Metadata } from "@opencode/core/tool"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
@@ -2379,6 +2380,34 @@ describe("ShellTool", () => {
           )
           yield* executeTool(registry, call({ command: "echo ok", timeout: 3_600_000 }))
           expect(timeouts).toEqual([600_000])
+        }),
+      )
+    }),
+  )
+
+  it.live("passes tool source to shell create.before hooks and omits it for direct shell.create calls", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const shell = yield* Shell.Service
+          const sources: Array<ShellCreateBefore["source"]> = []
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => void sources.push(event.source)),
+          )
+          yield* executeTool(registry, call({ command: "echo ok" }, "call-source"))
+          const direct = yield* shell.create({ command: "echo direct", timeout: 0 })
+          yield* shell.wait(direct.id)
+          expect(sources).toEqual([
+            {
+              type: "tool",
+              sessionID,
+              messageID: toolIdentity.messageID,
+              id: CallID.make("call-source"),
+            },
+            undefined,
+          ])
         }),
       )
     }),

@@ -26,7 +26,7 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
+import type { ShellCreateBefore, ShellSource } from "@opencode/plugin/effect/shell"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
 import { EnvironmentHost } from "./environment/host.js"
@@ -96,6 +96,7 @@ export type ToolCall = typeof ToolCall.Type
 type CreateInput = Shell.CreateInput & {
   shell?: string
   toolCall?: ToolCall
+  source?: ShellSource
   // A call waits on the command; a restart moves it to the background and drops its timeout deadline.
   waited?: boolean
   // Keep the finished command past the exited cap until `release`, so a call that has not read its result yet
@@ -999,6 +1000,7 @@ const layer = () =>
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
           env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
+          ...(input.source ? { source: input.source } : {}),
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
