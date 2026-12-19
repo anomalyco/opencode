@@ -2,7 +2,7 @@ export * as Snapshot from "./snapshot.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
-import { Clock, Context, Effect, Fiber, Layer, Schema, Scope } from "effect"
+import { Clock, Context, Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Environment } from "./environment/index.js"
@@ -98,16 +98,49 @@ const layer = Layer.effect(
         },
       }),
     })
+    // A renamed or moved project folder resolves to a new store key, while its old store records the previous
+    // worktree in Git's config. Adopt that store when its worktree is gone and it is the only one, so another live
+    // worktree of the same project never loses its snapshots.
+    const adoptMovedStore = Effect.fnUntraced(function* (directory: string, gitDirectory: string, worktree: string) {
+      const entries = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [] as string[]))
+      const stores = yield* Effect.forEach(entries, (entry) =>
+        Effect.gen(function* () {
+          const store = path.join(directory, entry)
+          if (entry.includes(".init-") || store === gitDirectory) return undefined
+          if (!(yield* fs.existsSafe(path.join(store, "HEAD")))) return undefined
+          const config = yield* fs.readFileStringSafe(path.join(store, "config"))
+          const previous = config === undefined ? undefined : recordedWorktree(config)
+          return previous === undefined ? null : { directory: store, previous }
+        }),
+      )
+      if (stores.some((store) => store === null)) return false
+      const present = stores.filter((store) => store !== undefined)
+      if (present.length !== 1) return false
+      const store = present[0]!
+      if (yield* fs.existsSafe(store.previous)) return false
+      const renamed = yield* fs.rename(store.directory, gitDirectory).pipe(Effect.exit)
+      if (Exit.isFailure(renamed) && !(yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))) return false
+      const config = yield* fs.readFileStringSafe(path.join(gitDirectory, "config"))
+      if (config !== undefined) {
+        yield* fs
+          .writeFileString(path.join(gitDirectory, "config"), withRecordedWorktree(config, worktree))
+          .pipe(Effect.ignore)
+      }
+      return true
+    })
+
     // Cache a scope-owned fiber so caller cancellation stops waiting without poisoning shared initialization.
     const repositoryFiber = yield* Effect.cached(
       Effect.gen(function* () {
         const source = yield* git.repo.discover(location.project.directory)
         if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
         const worktree = AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
-        const gitDirectory = AbsolutePath.make(
-          path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
-        )
-        const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
+        const stores = path.join(global.data, "snapshot", location.project.id)
+        const gitDirectory = AbsolutePath.make(path.join(stores, Hash.fast(worktree)))
+        const existing =
+          (yield* fs.existsSafe(path.join(gitDirectory, "HEAD"))) ||
+          (yield* adoptMovedStore(stores, gitDirectory, worktree))
+        const snapshotRepository = existing
           ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
           : yield* git.repo
               .create({ worktree, gitDirectory, seed: source })
@@ -258,6 +291,44 @@ export const node = makeLocationNode({
 })
 
 export const noopLayer = Layer.succeed(Service, Service.of(noop))
+
+function recordedWorktree(config: string) {
+  let core = false
+  for (const line of config.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed.startsWith("[")) {
+      core = trimmed.toLowerCase() === "[core]"
+      continue
+    }
+    const match = core ? /^worktree\s*=\s*(.*)$/.exec(trimmed) : null
+    if (!match) continue
+    const value = match[1]!.trim()
+    return value.startsWith('"') && value.endsWith('"')
+      ? value.slice(1, -1).replaceAll('\\"', '"').replaceAll("\\\\", "\\")
+      : value
+  }
+  return undefined
+}
+
+function withRecordedWorktree(config: string, worktree: string) {
+  const normalized = worktree.replaceAll("\\", "/")
+  const path = /[\s"#;]/.test(normalized) ? `"${normalized.replaceAll('"', '\\"')}"` : normalized
+  let core = false
+  let replaced = false
+  return config
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim()
+      if (trimmed.startsWith("[")) {
+        core = trimmed.toLowerCase() === "[core]"
+        return line
+      }
+      if (!core || replaced || !/^worktree\s*=/.test(trimmed)) return line
+      replaced = true
+      return `\tworktree = ${path}`
+    })
+    .join("\n")
+}
 
 function failure(operation: Error["operation"], cause: unknown) {
   if (cause instanceof Error && cause.operation === operation) return cause
