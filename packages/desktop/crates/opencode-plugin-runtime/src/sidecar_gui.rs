@@ -7,7 +7,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -207,13 +207,15 @@ pub enum SidecarGuiEvent {
     ///
     /// When `partial_error` is `Some`, at least one project directory failed transiently: the
     /// caller already preserved prior entries belonging to those failed directories, so the
-    /// machine applies any diff (dropping removed/out-of-scope entries) but schedules a bounded
-    /// retry instead of transitioning to [`SidecarGuiState::Synced`].
+    /// machine applies any diff (dropping removed/out-of-scope entries and firing forced reloads
+    /// for every owner not listed in `deferred_reloads`), keeps only `deferred_reloads` for retry,
+    /// and schedules a bounded retry instead of transitioning to [`SidecarGuiState::Synced`].
     Fetched {
         attempt: u64,
         sidecar_gen: u64,
         entries: Vec<SidecarGuiEntry>,
         partial_error: Option<String>,
+        deferred_reloads: BTreeSet<String>,
         now_ms: u64,
     },
     /// An in-flight fetch finished after the coordinator moved to a newer scope generation
@@ -327,6 +329,25 @@ fn start_fetch(
         queued_reloads: BTreeMap::new(),
     };
     SidecarGuiEffect::StartFetch { attempt, sidecar_gen }
+}
+
+fn restart_superseded(
+    state: &mut SidecarGuiState,
+    next_attempt: &mut u64,
+    resync_gen: u64,
+    entries: BTreeMap<String, SidecarGuiEntry>,
+    mut active_reloads: BTreeMap<String, PackageReloadRequest>,
+    queued_reloads: BTreeMap<String, PackageReloadRequest>,
+) -> Vec<SidecarGuiEffect> {
+    active_reloads.extend(queued_reloads);
+    vec![start_fetch(
+        state,
+        next_attempt,
+        resync_gen,
+        0,
+        entries,
+        active_reloads,
+    )]
 }
 
 fn retry_or_fail(
@@ -551,22 +572,21 @@ pub fn step(
                 attempt: cur,
                 entries: prev_entries,
                 pending_resync,
-                mut active_reloads,
+                active_reloads,
                 queued_reloads,
                 ..
             },
             SidecarGuiEvent::FetchSuperseded { attempt, stamp },
         ) if cur == attempt => {
             let resync_gen = pending_resync.map_or(stamp, |p| p.max(stamp));
-            active_reloads.extend(queued_reloads);
-            vec![start_fetch(
+            restart_superseded(
                 state,
                 next_attempt,
                 resync_gen,
-                0,
                 prev_entries,
                 active_reloads,
-            )]
+                queued_reloads,
+            )
         }
         (
             SidecarGuiState::Fetching {
@@ -583,28 +603,38 @@ pub fn step(
                 sidecar_gen,
                 entries,
                 partial_error,
+                deferred_reloads,
                 now_ms,
             },
-        ) if cur == attempt => {
+        ) if cur == attempt && cur_gen == sidecar_gen => {
             // A newer scope generation superseded this fetch (e.g. switching A -> B -> A while B
             // was in flight): preserve the current inventory and immediately start the latest
             // fetch instead of applying an obsolete snapshot and tearing down active plugins.
             if let Some(resync_gen) = pending_resync.filter(|&g| g != cur_gen) {
-                active_reloads.extend(queued_reloads);
-                return vec![start_fetch(
+                return restart_superseded(
                     state,
                     next_attempt,
                     resync_gen,
-                    0,
                     prev_entries,
                     active_reloads,
-                )];
+                    queued_reloads,
+                );
             }
             let next_map: BTreeMap<String, SidecarGuiEntry> =
                 entries.into_iter().map(|e| (e.server_id.clone(), e)).collect();
             let mut diff = diff_entries(&prev_entries, &next_map);
-            if partial_error.is_none() {
+            if partial_error.is_none() || deferred_reloads.is_empty() {
                 diff.force_reloads = std::mem::take(&mut active_reloads).into_values().collect();
+            } else {
+                let mut kept = BTreeMap::new();
+                for (id, req) in std::mem::take(&mut active_reloads) {
+                    if deferred_reloads.contains(&id) {
+                        kept.insert(id, req);
+                    } else {
+                        diff.force_reloads.push(req);
+                    }
+                }
+                active_reloads = kept;
             }
             let mut effects = Vec::new();
             if !diff.is_empty() {
@@ -654,37 +684,49 @@ pub fn step(
         (
             SidecarGuiState::Fetching {
                 attempt: cur,
+                sidecar_gen: cur_gen,
                 entries: prev_entries,
                 pending_resync,
+                active_reloads,
+                queued_reloads,
                 ..
             },
-            SidecarGuiEvent::Unsupported { attempt, sidecar_gen },
-        ) if cur == attempt => {
+            SidecarGuiEvent::Unsupported {
+                attempt,
+                sidecar_gen,
+            },
+        ) if cur == attempt && cur_gen == sidecar_gen => {
+            if let Some(resync_gen) = pending_resync.filter(|&g| g != cur_gen) {
+                return restart_superseded(
+                    state,
+                    next_attempt,
+                    resync_gen,
+                    prev_entries,
+                    active_reloads,
+                    queued_reloads,
+                );
+            }
             let empty = BTreeMap::new();
             let diff = diff_entries(&prev_entries, &empty);
             let mut effects = Vec::new();
             if !diff.is_empty() {
                 effects.push(SidecarGuiEffect::ApplyDiff(diff));
             }
-            if let Some(resync_gen) = pending_resync.filter(|&g| g != sidecar_gen) {
-                effects.push(start_fetch(state, next_attempt, resync_gen, 0, empty, BTreeMap::new()));
-            } else {
-                *state = SidecarGuiState::Synced {
-                    sidecar_gen,
-                    entries: empty,
-                };
-            }
+            *state = SidecarGuiState::Synced {
+                sidecar_gen: cur_gen,
+                entries: empty,
+            };
             effects
         }
         (
             SidecarGuiState::Fetching {
                 attempt: cur,
+                sidecar_gen: cur_gen,
                 retries,
                 entries,
                 pending_resync,
                 mut active_reloads,
                 queued_reloads,
-                ..
             },
             SidecarGuiEvent::FetchFailed {
                 attempt,
@@ -692,7 +734,17 @@ pub fn step(
                 error,
                 now_ms,
             },
-        ) if cur == attempt => {
+        ) if cur == attempt && cur_gen == sidecar_gen => {
+            if let Some(resync_gen) = pending_resync.filter(|&g| g != cur_gen) {
+                return restart_superseded(
+                    state,
+                    next_attempt,
+                    resync_gen,
+                    entries,
+                    active_reloads,
+                    queued_reloads,
+                );
+            }
             let mut effects = vec![SidecarGuiEffect::Log(format!(
                 "sidecar GUI plugin sync failed: {error}"
             ))];

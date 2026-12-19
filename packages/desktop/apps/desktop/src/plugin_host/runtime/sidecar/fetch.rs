@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use opencode_kit::client::PluginEndpoint;
 use opencode_kit::model::{PluginInfo, PluginSource, PluginState};
 use opencode_kit::path::same_directory_key;
-use opencode_plugin_runtime::sidecar_gui::{SidecarGuiContent, SidecarGuiEntry};
+use opencode_plugin_runtime::sidecar_gui::{
+    PackageReloadRequest, SidecarGuiContent, SidecarGuiEffect, SidecarGuiEntry, SidecarGuiEvent,
+    SidecarGuiMachine, SidecarGuiState,
+};
 use opencode_plugin_runtime::sources::Found;
 use opencode_plugin_spec::Manifest;
 use rune_psychoscript::LogLevel;
@@ -47,6 +50,57 @@ pub(super) enum FetchOutcome {
         tag: FetchTag,
         error: String,
     },
+}
+
+impl FetchOutcome {
+    pub(super) fn tag(&self) -> FetchTag {
+        match *self {
+            Self::Fetched { tag, .. } | Self::Unsupported { tag } | Self::Failed { tag, .. } => tag,
+        }
+    }
+}
+
+/// Returns `Some(effects)` when `tag` no longer matches the active fetch attempt/generation
+/// (empty effects: ignore and keep the latest fetch) or was superseded by `current_scope_gen`
+/// (emits `FetchSuperseded` to start the latest fetch without touching the current inventory).
+pub(super) fn step_stale_or_superseded(
+    machine: &mut SidecarGuiMachine,
+    tag: FetchTag,
+    current_scope_gen: u64,
+) -> Option<Vec<SidecarGuiEffect>> {
+    let active = match machine.state() {
+        SidecarGuiState::Fetching {
+            attempt,
+            sidecar_gen,
+            ..
+        } => Some((*attempt, *sidecar_gen)),
+        _ => None,
+    };
+    if active != Some((tag.attempt, tag.sidecar_gen)) {
+        Some(Vec::new())
+    } else if tag.scope_gen != current_scope_gen || tag.sidecar_gen != current_scope_gen {
+        Some(machine.step(SidecarGuiEvent::FetchSuperseded {
+            attempt: tag.attempt,
+            stamp: current_scope_gen,
+        }))
+    } else {
+        None
+    }
+}
+
+/// Returns the active manual-reload plugin IDs whose exact owner was retained from a failed dir.
+pub(super) fn retained_reload_ids(
+    state: &SidecarGuiState,
+    mut matches_retained: impl FnMut(&str, &PackageReloadRequest) -> bool,
+) -> BTreeSet<String> {
+    let SidecarGuiState::Fetching { active_reloads, .. } = state else {
+        return BTreeSet::new();
+    };
+    active_reloads
+        .iter()
+        .filter(|(id, req)| matches_retained(id, req))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// Resolved, immutable snapshot of one `Tier::Package` plugin after deterministic collision
@@ -231,14 +285,15 @@ impl ScopeTracker {
 
 /// Preserves previously fetched packages whose normalized project scope directory failed during
 /// this fetch and remains in the active scope, while letting packages from dropped or
-/// successfully scanned directories be removed.
+/// successfully scanned directories be removed. Returns the retained `server_id`s.
 pub(super) fn retain_failed_scope_packages(
     packages: &mut Vec<FetchedPackage>,
     prev_fetched: &BTreeMap<String, FetchedPackage>,
     failed_dirs: &BTreeSet<String>,
     scopes: &ScopeTracker,
-) {
+) -> BTreeSet<String> {
     let seen: BTreeSet<String> = packages.iter().map(|p| p.entry.server_id.clone()).collect();
+    let mut retained = BTreeSet::new();
     for (sid, prev) in prev_fetched {
         if !seen.contains(sid)
             && prev
@@ -246,9 +301,11 @@ pub(super) fn retain_failed_scope_packages(
                 .as_deref()
                 .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key))
         {
+            retained.insert(sid.clone());
             packages.push(prev.clone());
         }
     }
+    retained
 }
 
 pub(super) fn spawn_fetch(

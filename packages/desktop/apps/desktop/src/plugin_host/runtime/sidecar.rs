@@ -71,8 +71,8 @@ mod imp {
     };
     use super::fetch::{
         self, FetchOutcome, FetchTag, FetchedPackage, PackageSnapshot, ScopeTracker,
-        require_home_dir, resolve_packages, retain_failed_scope_packages, spawn_fetch,
-        take_outcomes,
+        require_home_dir, resolve_packages, retain_failed_scope_packages, retained_reload_ids,
+        spawn_fetch, step_stale_or_superseded, take_outcomes,
     };
     use super::reconcile::reconcile_window_packages;
 
@@ -384,14 +384,13 @@ mod imp {
 
         // 1. Observe the current sidecar, home-directory, and project-scope generation before
         //    draining outcomes so a fetch superseded by a newer scope is rejected without stalling.
-        let current_scope_gen = match inspect_sidecar_target(host, env) {
+        match inspect_sidecar_target(host, env) {
             SidecarTarget::Eligible { stamp, .. } => {
                 let effects = COORD.with_borrow_mut(|c| {
                     c.machine
                         .step(SidecarGuiEvent::ObservedEligible { stamp, now_ms: ms })
                 });
                 changed |= run_effects(host, env, effects, None, tx);
-                stamp
             }
             SidecarTarget::Unavailable { stamp, reason } => {
                 let effects = COORD.with_borrow_mut(|c| {
@@ -399,12 +398,19 @@ mod imp {
                         .step(SidecarGuiEvent::ObservedUnavailable { stamp, reason })
                 });
                 changed |= run_effects(host, env, effects, Some(BTreeMap::new()), tx);
-                stamp
             }
-        };
+        }
 
         // 2. Drain completed background fetches.
         for outcome in take_outcomes() {
+            let current_scope_gen = scope_stamp(host, env);
+            let superseded = COORD.with_borrow_mut(|c| {
+                step_stale_or_superseded(&mut c.machine, outcome.tag(), current_scope_gen)
+            });
+            if let Some(effects) = superseded {
+                changed |= run_effects(host, env, effects, None, tx);
+                continue;
+            }
             match outcome {
                 FetchOutcome::Fetched {
                     tag,
@@ -412,24 +418,24 @@ mod imp {
                     failed_dirs,
                     partial_error,
                 } => {
-                    if tag.scope_gen != current_scope_gen {
-                        let ev = SidecarGuiEvent::FetchSuperseded {
-                            attempt: tag.attempt,
-                            stamp: current_scope_gen,
-                        };
-                        let effects = COORD.with_borrow_mut(|c| c.machine.step(ev));
-                        changed |= run_effects(host, env, effects, None, tx);
-                        continue;
-                    }
                     let (effects, fetched_map) = COORD.with_borrow_mut(|c| {
-                        if !failed_dirs.is_empty() {
-                            retain_failed_scope_packages(
+                        let deferred_reloads = if failed_dirs.is_empty() {
+                            BTreeSet::new()
+                        } else {
+                            let retained = retain_failed_scope_packages(
                                 &mut packages,
                                 &c.fetched,
                                 &failed_dirs,
                                 &c.scopes,
                             );
-                        }
+                            retained_reload_ids(c.machine.state(), |id, req| {
+                                c.packages.get(id).is_some_and(|pkg| {
+                                    retained.contains(&pkg.snapshot.server_id)
+                                        && pkg.version == req.generation
+                                        && pkg.snapshot.origin.dir() == req.directory.as_deref()
+                                })
+                            })
+                        };
                         let mut fetched_map = BTreeMap::new();
                         let mut entries = Vec::with_capacity(packages.len());
                         for pkg in packages {
@@ -441,6 +447,7 @@ mod imp {
                             sidecar_gen: tag.sidecar_gen,
                             entries,
                             partial_error,
+                            deferred_reloads,
                             now_ms: ms,
                         };
                         (c.machine.step(ev), fetched_map)
