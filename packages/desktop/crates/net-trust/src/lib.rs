@@ -685,9 +685,12 @@ mod native {
     }
 
     fn build_shared_connector(kind: SharedTlsKind) -> SharedConnector {
-        use ureq::unversioned::transport::{ConnectProxyConnector, Connector, TcpConnector};
+        use ureq::unversioned::transport::{ConnectProxyConnector, Connector, SocksConnector, TcpConnector};
 
+        // ureq's own `DefaultConnector` order. Without `SocksConnector` a `socks5://` proxy's traffic
+        // would silently go direct, because `TcpConnector` below it would open the socket itself.
         let chain = ()
+            .chain(SocksConnector::default())
             .chain(ConnectProxyConnector::default())
             .chain(TcpConnector::default())
             .chain(SharedRustlsConnector(kind))

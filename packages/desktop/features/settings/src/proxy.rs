@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 /// `settings.v3` ([`crate::stored`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProxySettings {
-    /// `host:port`, optionally with `http://` or `https://` and `user:password@`. Empty for none.
+    /// `host:port`, optionally with `http://`, `https://` or `socks5://` and `user:password@`.
+    /// Empty for none.
     pub address: String,
     /// The hosts that keep going direct, comma-separated (`example.com`, `.example.com`), as
     /// `NO_PROXY` has them. This computer is always direct, proxy or not.
@@ -41,6 +42,20 @@ impl ProxySettings {
             return None;
         }
         net_trust::proxy::check(address).err()
+    }
+
+    /// The address as it is actually used, when that isn't what was typed: the scheme the page
+    /// lets a person leave off, and `socks5://` written as `socks5h://` so the proxy looks host
+    /// names up instead of this computer.
+    pub fn used_as(&self) -> Option<String> {
+        let typed = self.address.trim();
+        net_trust::proxy::normalized(typed).filter(|used| used != typed)
+    }
+
+    /// Whether the address names a SOCKS proxy, which the two switches carry differently: ureq
+    /// speaks SOCKS itself, while a spawned program has to understand one.
+    pub fn is_socks(&self) -> bool {
+        net_trust::proxy::normalized(self.address.trim()).is_some_and(|used| used.starts_with("socks"))
     }
 
     pub fn to_json(&self) -> Value {

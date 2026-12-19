@@ -133,6 +133,9 @@ fn apply_proxy(env: &mut BTreeMap<String, String>) {
     let Some((address, bypass)) = net_trust::proxy::subprocess() else {
         return;
     };
+    // A `socks5h://` address goes into all six, not `ALL_PROXY` alone. A program that knows SOCKS
+    // reads whichever it finds; one that doesn't fails on it, and failing is the answer a proxy
+    // setting owes the person who turned it on — quietly connecting direct is not.
     for key in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
         env.insert(key.into(), address.clone());
     }
