@@ -52,13 +52,29 @@ fn is_new_tab_slot(e: &Entry) -> bool {
 }
 
 /// Whether `record`'s plugin must run for a session's New tab view to list its entries.
-pub fn launcher_needs(record: &Record) -> bool {
+/// `handled(kind, key)` returns `true` when the host evaluates a dormant entry's `"enabled"`
+/// (`"panels"`) or `"when"` (`"menu_items"`) predicate natively without a VM.
+pub fn launcher_needs_with(record: &Record, handled: impl Fn(&str, &str) -> bool) -> bool {
     let asks = |e: &Entry, name: &str| e.fns.iter().any(|f| f == name);
     let panel = record.window.get("panels").is_some_and(|es| {
-        es.iter().any(|e| !asks(e, "list") && asks(e, "enabled") && e.spec.get("launcher").and_then(|v| v.as_bool()) != Some(false))
+        es.iter().any(|e| {
+            !asks(e, "list")
+                && asks(e, "enabled")
+                && e.spec.get("launcher").and_then(|v| v.as_bool()) != Some(false)
+                && !handled("panels", &e.key)
+        })
     });
     let new_tab_slot = record.window.get("slots").is_some_and(|es| es.iter().any(is_new_tab_slot));
-    panel || new_tab_slot || panel_rows(record).any(|e| asks(e, "when"))
+    panel || new_tab_slot || panel_rows(record).any(|e| asks(e, "when") && !handled("menu_items", &e.key))
+}
+
+/// Whether `record`'s plugin must run for a session's New tab view to list its entries.
+pub fn launcher_needs(record: &Record) -> bool {
+    launcher_needs_with(record, |_, _| false)
+}
+
+fn is_bundled(host: &dyn PluginDormancyHost, id: &str, mode: ReadMode) -> bool {
+    host.find_plugin(id, mode).is_some_and(|i| host.plugin_slot(i, mode).tier == Tier::Bundled)
 }
 
 /// Recorded `code_blocks` languages (`Some(empty)` when none; `None` when any lacks static strings).
@@ -287,7 +303,10 @@ pub fn wake_launchers(host: &mut dyn PluginDormancyHost) -> bool {
     let ids: Vec<String> = host
         .asleep(ReadMode::Tracked)
         .iter()
-        .filter(|(_, a)| launcher_needs(&a.record))
+        .filter(|(id, a)| {
+            let bundled = is_bundled(host, id, ReadMode::Tracked);
+            host.query(Q::LauncherNeeds { id, bundled, record: &a.record })
+        })
         .map(|(id, _)| id.clone())
         .collect();
     let woke = wake_ids(host, ids);
@@ -337,7 +356,12 @@ fn for_session(host: &dyn PluginDormancyHost, session: &str, include_goal: bool)
         .filter(|(id, a)| {
             let slot = (id.as_str() == "debug" && host.query(Q::DebugBarShown))
                 || host.query(Q::RecordSlotShownForSession { id, session, record: &a.record });
-            let launcher = on_new_tab && launcher_needs(&a.record);
+            let launcher = on_new_tab
+                && host.query(Q::LauncherNeeds {
+                    id,
+                    bundled: is_bundled(host, id, ReadMode::Tracked),
+                    record: &a.record,
+                });
             let mobile_panel = mobile && dormant_sweep::has_shown_mobile_panel(host, &a.record);
             let pills = has(a, "composer_pills") && host.query(Q::ComposerPillNeedsWake { id, session, include_goal });
             slot || pills || with_tabs.contains(&id.as_str())

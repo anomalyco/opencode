@@ -376,6 +376,7 @@ fn eval_query(app: &App, query: Q<'_>) -> bool {
         Q::AnyPickerOpen => app.composer_ext.pickers.open().is_some(),
         Q::ModelPickerOpen => app.composer_ext.pickers.open() == Some(crate::pickers::Kind::Model),
         Q::ShowsLaunchers(s) => shows_launchers(app, s),
+        Q::LauncherNeeds { id, bundled, record } => command_flags::launcher_needs_wake(id, bundled, record),
         Q::RecordNeedsWake { id, bundled, kind, record, fns } => command_flags::record_needs_wake(id, bundled, kind, record, fns),
         Q::RecordSlotShown { id, record } => first_screen::record_slot_shown(app, id, record),
         Q::RecordSlotShownForSession { id, session, record } => first_screen::record_slot_shown_for_session(app, id, session, record),

@@ -301,6 +301,11 @@ pub enum HostQuery<'a> {
     AnyPickerOpen,
     ModelPickerOpen,
     ShowsLaunchers(&'a str),
+    LauncherNeeds {
+        id: &'a str,
+        bundled: bool,
+        record: &'a Record,
+    },
     RecordNeedsWake {
         id: &'a str,
         bundled: bool,

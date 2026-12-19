@@ -216,7 +216,7 @@ pub(in crate::plugin_host::runtime) enum HostQuery<'a> {
     IsActiveServer(&'a str),
     RecordMatchesActiveSettingsPage { id: &'a str, record: &'a Record },
     RouteOnNonReadyServerCover { id: &'a str, record: Option<&'a Record> },
-    LauncherNeeds(&'a Record),
+    LauncherNeeds { id: &'a str, bundled: bool, record: &'a Record },
     #[cfg(target_arch = "wasm32")] HasPsbcPackAt(usize),
     #[cfg(target_arch = "wasm32")] NeedsPsbcPackAt(usize),
 }
