@@ -97,30 +97,22 @@ fn is_bg_placeholder_str(job_id: &str, trimmed: &str) -> bool {
         .is_some_and(|r| r.starts_with(" is still running;"))
 }
 
-/// Counts `b'\n'` bytes in one branchless SIMD-friendly pass, returning `None` if any `b'\r'`
-/// appears so the caller can collapse `\r\n` pairs.
+/// Counts `b'\n'` bytes in one branchless pass over 240-byte chunks (`240 <= u8::MAX`, so the
+/// scalar `u8` accumulator cannot overflow and auto-vectorizes with contiguous SIMD loads instead
+/// of strided lane gathers), returning `None` if any `b'\r'` appears to collapse `\r\n` pairs.
 fn count_lf_if_no_cr(bytes: &[u8]) -> Option<usize> {
     let mut total = 0usize;
-    let (chunks, tail) = bytes.as_chunks::<16>();
-    for group in chunks.chunks(255) {
-        let mut lf = [0u8; 16];
-        let mut cr = [0u8; 16];
-        for lane in group {
-            for ((a, c), &b) in lf.iter_mut().zip(&mut cr).zip(lane) {
-                *a += u8::from(b == b'\n');
-                *c |= u8::from(b == b'\r');
-            }
+    for chunk in bytes.chunks(240) {
+        let mut lf = 0u8;
+        let mut cr = 0u8;
+        for &b in chunk {
+            lf += u8::from(b == b'\n');
+            cr |= u8::from(b == b'\r');
         }
-        if cr.iter().any(|&c| c != 0) {
+        if cr != 0 {
             return None;
         }
-        total += lf.iter().map(|&c| usize::from(c)).sum::<usize>();
-    }
-    for &b in tail {
-        if b == b'\r' {
-            return None;
-        }
-        total += usize::from(b == b'\n');
+        total += usize::from(lf);
     }
     Some(total)
 }
