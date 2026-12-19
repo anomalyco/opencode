@@ -703,7 +703,7 @@ function emitPermission(state: State, kind: PermissionKind = "edit"): void {
 
   if (kind === "doom") {
     const ref = make(state, "subagent", {
-      description: "Retry the formatter after repeated failures",
+      description: "Continue after repeated tool calls",
       agent: "general",
     })
     askPermission(state, {

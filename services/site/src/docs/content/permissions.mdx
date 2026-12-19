@@ -125,6 +125,7 @@ currently use these actions and resources:
 | `opencode_list_mcp_resources` | MCP server name                                                    |
 | `opencode_read_mcp_resource`  | `<server>:<uri>`                                                   |
 | `execute`            | `*`; a deny removes Code Mode and lists its tools directly, while nested tools enforce their rules |
+| `doom_loop`          | `<tool>:<hash>`, plus `:b`, `:c`, `:circuit`, `:repeat`, or `:unobserved` when a suspected tool-call loop is detected |
 
 MCP actions keep hyphens, so tools from a server named `mcp-atlassian` match `mcp-atlassian_*`, not
 `mcp_atlassian_*`.
@@ -140,7 +141,7 @@ For example, allow one skill and deny all other skills:
 }
 ```
 
-`doom_loop` and `lsp` are not current V2 Core permission actions.
+`doom_loop` asks before a suspected repeated or zero-progress tool call continues; match `<tool>:*` (for example, `shell:*`) to allow or deny loop checks for a specific tool. `lsp` is not a current V2 Core permission action.
 
 ## Directories
 
@@ -223,6 +224,7 @@ Every agent, including custom agents, starts with this ordered base policy:
   { "action": "read", "resource": "*.env", "effect": "ask" },
   { "action": "read", "resource": "*.env.*", "effect": "ask" },
   { "action": "read", "resource": "*.env.example", "effect": "allow" },
+  { "action": "doom_loop", "resource": "*", "effect": "ask" },
 ]
 ```
 
