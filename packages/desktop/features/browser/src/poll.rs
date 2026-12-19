@@ -621,7 +621,7 @@ pub fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant) -> (bool, boo
         let pre_ver = app.browser_cell().1;
         let flags = app.browser_mut().host.poll_slice();
         if (flags & browser_pane::BrowserHost::POLL_HOST_MUTATED) == 0 {
-            super::poll_fast::absorb_cdp_only_bump(&*app, pre_ver, app.browser_cell().1);
+            super::poll_fast::absorb_non_semantic_bump(&*app, pre_ver, app.browser_cell().1);
         }
         let b = app.browser_untracked();
         (connected, ready) = b.host.engine_state_flags();

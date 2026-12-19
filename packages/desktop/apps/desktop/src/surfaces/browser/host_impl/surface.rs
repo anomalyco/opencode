@@ -169,7 +169,7 @@ impl BrowserSurfaceHost for App {
     fn touch_browser(&self) { Tracked::touch(&self.workspace_panes.browser); }
     fn browser_cell(&self) -> CellStamp { helpers::cell(&self.workspace_panes.browser) }
     fn effective_browser_cell(&self) -> CellStamp { super::super::poll_fast::effective_browser_cell(self) }
-    fn absorb_cdp_only_bump(&self, pre_ver: u64, post_ver: u64) { super::super::poll_fast::absorb_cdp_only_bump(self, pre_ver, post_ver); }
+    fn absorb_non_semantic_bump(&self, pre_ver: u64, post_ver: u64) { super::super::poll_fast::absorb_non_semantic_bump(self, pre_ver, post_ver); }
     fn prompts_cell(&self) -> CellStamp { self.kernel.slots.try_tracked(&BROWSER_PROMPTS).map_or((0, 0), helpers::cell) }
     fn heard_stamp(&self) -> u64 { *self.kernel.slots.get(&crate::view::sidebar::pins::HEARD) }
     fn heard_stamp_untracked(&self) -> u64 { *self.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD) }

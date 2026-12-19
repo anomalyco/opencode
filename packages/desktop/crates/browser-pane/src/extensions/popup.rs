@@ -253,25 +253,51 @@ impl BrowserHost {
         }
     }
 
-    pub fn set_pane_size(&mut self, width: f32, height: f32) {
-        if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
-            self.extensions.pane_size = Some((width, height));
-        }
-    }
-
-    /// Closes any open extension popup when the host window resizes (`popup.ts:55`).
-    pub fn observe_window_size(&mut self, width: f32, height: f32) -> bool {
+    /// Records the latest finite positive browser pane size, returning `true` when it changed.
+    pub fn set_pane_size(&self, width: f32, height: f32) -> bool {
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return false;
         }
-        let prev = self.extensions.window_size.replace((width, height));
+        if self.extensions.pane_size.get().is_some_and(|(pw, ph)| {
+            pw.to_bits() == width.to_bits() && ph.to_bits() == height.to_bits()
+        }) {
+            return false;
+        }
+        self.extensions.pane_size.set(Some((width, height)));
+        true
+    }
+
+    /// Records the latest finite positive host window size via interior mutability.
+    /// Returns `true` without overwriting the stored size when a `>= 1 pt` change must close an
+    /// open extension popup (`popup.ts:55`), so callers can follow up with
+    /// [`Self::observe_window_size`] under `&mut self` and skip `&mut self` otherwise.
+    pub fn record_window_size(&self, width: f32, height: f32) -> bool {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return false;
+        }
+        let prev = self.extensions.window_size.get();
+        if prev.is_some_and(|(pw, ph)| {
+            pw.to_bits() == width.to_bits() && ph.to_bits() == height.to_bits()
+        }) {
+            return false;
+        }
         if let Some((pw, ph)) = prev
             && ((pw - width).abs() >= 1.0 || (ph - height).abs() >= 1.0)
             && self.popup_tab_id().is_some()
         {
-            return self.close_extension_popup();
+            return true;
         }
+        self.extensions.window_size.set(Some((width, height)));
         false
+    }
+
+    /// Closes any open extension popup when the host window resizes (`popup.ts:55`).
+    pub fn observe_window_size(&mut self, width: f32, height: f32) -> bool {
+        if !self.record_window_size(width, height) {
+            return false;
+        }
+        self.extensions.window_size.set(Some((width, height)));
+        self.close_extension_popup()
     }
 
     /// Active anchored extension popup for layout/rendering, if one is open.
@@ -292,7 +318,7 @@ impl BrowserHost {
         let PopupState::Open { tab_id, size, placement, .. } = &self.extensions.popup else {
             return None;
         };
-        let (w_pt, h_pt) = if let Some((pw, ph)) = self.extensions.pane_size {
+        let (w_pt, h_pt) = if let Some((pw, ph)) = self.extensions.pane_size.get() {
             let content = ((pw - 16.0).max(POPUP_MIN_W as f32), (ph - 12.0).max(POPUP_MIN_H as f32));
             let rect = popup_bounds(*placement, *size, content);
             (rect.width.max(POPUP_MIN_W) as f32, rect.height.max(POPUP_MIN_H) as f32)
