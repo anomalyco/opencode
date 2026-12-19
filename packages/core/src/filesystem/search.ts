@@ -1,15 +1,17 @@
 export * as FileSystemSearch from "./search.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import path from "path"
 import { Clock, Context, Deferred, Duration, Effect, Layer, Scope } from "effect"
 import { Fff } from "#fff"
 import fuzzysort from "fuzzysort"
 import { FileSystem } from "@opencode/schema/filesystem"
 import { Environment } from "../environment/index.js"
+import { Git } from "../git.js"
 import { Location } from "../location.js"
 import { Ripgrep } from "../ripgrep.js"
-import { RelativePath } from "../schema.js"
+import { AbsolutePath, RelativePath } from "../schema.js"
 import { UnavailableError } from "./error.js"
 import { Protected } from "./protected.js"
 
@@ -51,74 +53,75 @@ function search(index: ReturnType<typeof emptyIndex>, input: FileSystem.FindInpu
   })
 }
 
-const ripgrepLayer = Layer.effect(
-  Service,
-  Effect.gen(function* () {
-    const location = yield* Location.Service
-    const environment = yield* Environment.Service
-    const ripgrep = yield* Ripgrep.Service
-    const scope = yield* Scope.Scope
-    const clock = yield* Clock.Clock
-    const sep = environment.path.sep
-    const home = environment.local && Protected.isHome(location.directory)
-    let index = emptyIndex()
-    let initialized = false
-    let settledAt = Number.NEGATIVE_INFINITY
-    let refreshing: Deferred.Deferred<void> | undefined
-    const scan = Effect.gen(function* () {
-      const next = emptyIndex()
-      const previous = index
-      if (!initialized) index = next
-      yield* ripgrep.find({
-        environment,
-        cwd: location.directory,
-        pattern: "*",
-        hidden: true,
-        limit: location.vcs && !home ? Number.MAX_SAFE_INTEGER : 100_000,
-        exclude: home ? [...Protected.names()].map((name) => `${name}/**`) : undefined,
-        onEntry: (entry) =>
-          Effect.sync(() => {
-            next.files.set(entry.path, previous.files.get(entry.path) ?? fuzzysort.prepare(entry.path))
-            const parts = entry.path.split("/")
-            parts.slice(0, -1).forEach((_, offset) => {
-              const directory = parts.slice(0, offset + 1).join("/") + sep
-              if (!next.directories.has(directory))
-                next.directories.set(directory, previous.directories.get(directory) ?? fuzzysort.prepare(directory))
-            })
-          }),
-      })
-      index = next
-      initialized = true
-    }).pipe(Effect.orDie)
-    const refresh = Effect.suspend(() => {
-      if (refreshing) return initialized ? Effect.void : Deferred.await(refreshing)
-      if (initialized && clock.currentTimeMillisUnsafe() < settledAt + REFRESH_INTERVAL) return Effect.void
+const ripgrepLayer = (bounded: boolean) =>
+  Layer.effect(
+    Service,
+    Effect.gen(function* () {
+      const location = yield* Location.Service
+      const environment = yield* Environment.Service
+      const ripgrep = yield* Ripgrep.Service
+      const scope = yield* Scope.Scope
+      const clock = yield* Clock.Clock
+      const sep = environment.path.sep
+      const home = environment.local && Protected.isHome(location.directory)
+      let index = emptyIndex()
+      let initialized = false
+      let settledAt = Number.NEGATIVE_INFINITY
+      let refreshing: Deferred.Deferred<void> | undefined
+      const scan = Effect.gen(function* () {
+        const next = emptyIndex()
+        const previous = index
+        if (!initialized) index = next
+        yield* ripgrep.find({
+          environment,
+          cwd: location.directory,
+          pattern: "*",
+          hidden: true,
+          limit: location.vcs && !home && !bounded ? Number.MAX_SAFE_INTEGER : 100_000,
+          exclude: home ? [...Protected.names()].map((name) => `${name}/**`) : undefined,
+          onEntry: (entry) =>
+            Effect.sync(() => {
+              next.files.set(entry.path, previous.files.get(entry.path) ?? fuzzysort.prepare(entry.path))
+              const parts = entry.path.split("/")
+              parts.slice(0, -1).forEach((_, offset) => {
+                const directory = parts.slice(0, offset + 1).join("/") + sep
+                if (!next.directories.has(directory))
+                  next.directories.set(directory, previous.directories.get(directory) ?? fuzzysort.prepare(directory))
+              })
+            }),
+        })
+        index = next
+        initialized = true
+      }).pipe(Effect.orDie)
+      const refresh = Effect.suspend(() => {
+        if (refreshing) return initialized ? Effect.void : Deferred.await(refreshing)
+        if (initialized && clock.currentTimeMillisUnsafe() < settledAt + REFRESH_INTERVAL) return Effect.void
 
-      const attempt = Deferred.makeUnsafe<void>()
-      refreshing = attempt
-      return scan.pipe(
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            settledAt = clock.currentTimeMillisUnsafe()
-            if (refreshing === attempt) refreshing = undefined
-            Deferred.doneUnsafe(attempt, exit)
-          }),
-        ),
-        Effect.forkIn(scope),
-        Effect.flatMap(() => (initialized ? Effect.void : Deferred.await(attempt))),
-      )
-    })
-    return Service.of({
-      find: (input) =>
-        environment.rg
-          ? Effect.gen(function* () {
-              yield* refresh
-              return search(index, input, sep)
-            })
-          : Effect.fail(new UnavailableError({ message: "Search is not available in this environment" })),
-    })
-  }),
-)
+        const attempt = Deferred.makeUnsafe<void>()
+        refreshing = attempt
+        return scan.pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              settledAt = clock.currentTimeMillisUnsafe()
+              if (refreshing === attempt) refreshing = undefined
+              Deferred.doneUnsafe(attempt, exit)
+            }),
+          ),
+          Effect.forkIn(scope),
+          Effect.flatMap(() => (initialized ? Effect.void : Deferred.await(attempt))),
+        )
+      })
+      return Service.of({
+        find: (input) =>
+          environment.rg
+            ? Effect.gen(function* () {
+                yield* refresh
+                return search(index, input, sep)
+              })
+            : Effect.fail(new UnavailableError({ message: "Search is not available in this environment" })),
+      })
+    }),
+  )
 
 const FFF_SCAN_WAIT = Duration.seconds(3)
 
@@ -228,18 +231,43 @@ export const makeFffLayer = (create: CreatePicker) =>
 
 export const fffLayer = makeFffLayer(Fff.create)
 
+const isIgnoredLocation = Effect.fnUntraced(function* (
+  location: Location.Interface,
+  environment: Environment.Interface,
+  fs: FSUtil.Interface,
+  git: Git.Interface,
+) {
+  if (!environment.local || location.vcs?.type !== "git" || Protected.isHome(location.directory)) return false
+  const directory = yield* fs
+    .realPath(location.directory)
+    .pipe(Effect.orElseSucceed(() => path.resolve(location.directory)))
+  const repository = yield* git.repo.discover(AbsolutePath.make(directory))
+  if (!repository) return false
+  const worktree = yield* fs.realPath(repository.worktree).pipe(Effect.orElseSucceed(() => repository.worktree))
+  const relative = path.relative(worktree, directory).replaceAll("\\", "/")
+  if (!relative || relative === "." || relative === ".." || relative.startsWith("../") || path.isAbsolute(relative))
+    return false
+  const ignored = yield* git.index
+    .ignored({ repository, paths: [RelativePath.make(relative)] })
+    .pipe(Effect.orElseSucceed(() => new Set<RelativePath>()))
+  return ignored.has(RelativePath.make(relative))
+})
+
 const layer = (options?: Options) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const location = yield* Location.Service
       const environment = yield* Environment.Service
+      const fs = yield* FSUtil.Service
+      const git = yield* Git.Service
       // fff indexes a directory on the server's own disk in-process, so only the server's own environment can use it.
       // Ripgrep routes through the Location environment spawner.
-      if (!environment.local) return ripgrepLayer
+      if (!environment.local) return ripgrepLayer(false)
+      const ignored = yield* isIgnoredLocation(location, environment, fs, git)
       if (options?.fff === false || (options?.fff === undefined && process.platform === "win32") || !Fff.available())
-        return ripgrepLayer
-      // Non-VCS locations can contain many repositories, so avoid eagerly content-indexing the entire aggregate tree.
-      return location.vcs && !Protected.isHome(location.directory) ? fffLayer : ripgrepLayer
+        return ripgrepLayer(ignored)
+      // Non-VCS and git-ignored locations avoid persistent FFF indexing and keep bounded search instead.
+      return location.vcs && !Protected.isHome(location.directory) && !ignored ? fffLayer : ripgrepLayer(ignored)
     }),
   )
 
@@ -247,7 +275,7 @@ export function configured(options?: Options) {
   return makeLocationNode({
     service: Service,
     layer: layer(options),
-    deps: [Location.node, Environment.node, Ripgrep.node],
+    deps: [Location.node, Environment.node, FSUtil.node, Git.node, Ripgrep.node],
   })
 }
 
