@@ -446,11 +446,14 @@ pub(crate) fn grouping(s: &App) -> model::Grouping {
         }
         g.of.insert(t.uid(), id);
     }
-    // Where they were dragged to, then by name; no project goes last.
+    // Pinned projects first, then where they were dragged to, then by name; no project goes last.
+    let pinned = crate::shell::navigation::project_order::preferences();
+    let pin_rank = |id: &str| u8::from(!pinned.pinned(id));
     let rank = |id: &str| state(s).group_order.iter().position(|o| o == id).unwrap_or(usize::MAX);
     g.groups.sort_by(|a, b| {
-        rank(&a.0)
-            .cmp(&rank(&b.0))
+        pin_rank(&a.0)
+            .cmp(&pin_rank(&b.0))
+            .then_with(|| rank(&a.0).cmp(&rank(&b.0)))
             .then_with(|| (a.0 == model::GROUP).cmp(&(b.0 == model::GROUP)))
             .then_with(|| rune::text::compare_names(&a.1, &b.1))
             .then_with(|| a.0.cmp(&b.0))

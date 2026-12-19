@@ -415,9 +415,12 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 let id = if id == NO_PROJECT { crate::tabs::sections::model::GROUP } else { id };
                 dragged.get(id).copied().unwrap_or(usize::MAX)
             };
+            let pinned = super::project_order::preferences();
+            let pin_rank = |id: &str| u8::from(!pinned.pinned(id));
             ordered.sort_unstable_by(|a, b| {
-                at(&a.0)
-                    .cmp(&at(&b.0))
+                pin_rank(&a.0)
+                    .cmp(&pin_rank(&b.0))
+                    .then_with(|| at(&a.0).cmp(&at(&b.0)))
                     .then_with(|| a.1.rank.cmp(&b.1.rank))
                     .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
                     .then_with(|| a.0.cmp(&b.0))

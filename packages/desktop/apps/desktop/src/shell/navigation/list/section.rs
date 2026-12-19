@@ -88,6 +88,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (sec.hidden_sessions.len(), sec.rows.len()),
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
+            (&s.settings.new_navigation.project_actions, super::super::project_order::version()),
             session_view::style::hover_none(),
             (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
         )
@@ -131,6 +132,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), pr.clone())),
             _ => None,
         };
+        let project_actions = match heading {
+            SectionHeading::Project { server: Some(server), project_id: Some(project), .. } => {
+                let directory = proj.map(|p| p.directory.as_str());
+                super::super::project_actions::buttons(s, p, server, project, directory)
+            }
+            _ => None,
+        };
         let sec_id = sec.id.clone();
         // Match `packages/app/src/shell/navigation/list.tsx` (`SectionView` `leading`): project
         // avatar or server icon, followed by title.
@@ -161,10 +169,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 HiddenMark::Working => TabItemStatus::Busy,
             })
         };
-        let end = section_head::tail(match &owner {
+        let end_slot = match &owner {
             Some((server, project)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), project.clone()),
             None => crate::view::sidebar::sections::head_end_slot(p, status, false),
-        });
+        };
+        let end = section_head::tail(
+            row().key("project-head-actions").gap(3.0).center_y().children(project_actions).child(end_slot),
+        );
         let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_sessions.len() + sec.rows.len());
         let mut hdr = section_head::motion(
             row()
