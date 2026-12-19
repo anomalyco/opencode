@@ -565,6 +565,43 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("forgets a git worktree removed outside OpenCode without a refresh", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const target = abs(input.sourceDirectory + "-external-remove")
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.rm(target, { recursive: true, force: true })))
+      yield* Effect.promise(() => $`git worktree add --detach ${target} HEAD`.cwd(input.root.path).quiet())
+      yield* worktree.refresh()
+      expect(yield* stored(input.projectID)).toContainEqual({ directory: target, strategy: "git" })
+
+      yield* Effect.promise(() => $`git worktree remove ${target}`.cwd(input.root.path).quiet())
+      yield* worktree.remove({ directory: target, force: false })
+
+      expect(yield* stored(input.projectID)).toEqual([{ directory: input.sourceDirectory, strategy: null }])
+    }),
+  )
+
+  it.live("keeps a git row when a regular file replaces its directory", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      const target = abs(path.join(input.sourceDirectory, "replacement"))
+      yield* Effect.promise(() => fs.writeFile(target, "keep"))
+      yield* input.db
+        .insert(WorktreeTable)
+        .values({ project_id: input.projectID, directory: target, strategy: Worktree.StrategyID.make("git") })
+        .run()
+        .pipe(Effect.orDie)
+
+      const error = yield* worktree.remove({ directory: target, force: true }).pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(Worktree.DirectoryUnavailableError)
+      expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("keep")
+      expect(yield* stored(input.projectID)).toContainEqual({ directory: target, strategy: "git" })
+    }),
+  )
+
   it.live("refresh finds and prunes an externally managed git worktree", () =>
     Effect.gen(function* () {
       const input = yield* setup()
