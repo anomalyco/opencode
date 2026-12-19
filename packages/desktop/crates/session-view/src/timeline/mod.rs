@@ -438,18 +438,19 @@ fn timeline_inner<S: TimelineHost>(
         let layout = layout_info.hash;
         let row_ctx =
             stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, word_fade, latest_copy);
-        let est = layout_info
-            .col_w
-            .map(|col_w| (col_w, row_height::settling_row(s, id)));
-        let settling_est = est.as_ref().and_then(|(_, sr)| sr.as_deref());
         let n = specs.len();
+        let has_stable = n > 0 && specs.stable_rows > 0;
+        let est = has_stable
+            .then(|| layout_info.col_w.map(|col_w| (col_w, row_height::settling_row(s, id))))
+            .flatten();
+        let settling_est = est.as_ref().and_then(|(_, sr)| sr.as_deref());
         let version = specs.generation;
-        let has_version = s.transcript_version(id).is_some();
+        let has_version = has_stable && s.transcript_version(id).is_some();
         let heights_ver =
             has_version.then(|| row_height::heights_version(s, id, &specs, &marks, layout));
-        let estimates_ver =
-            has_version.then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
+        let estimates_ver = (has_version && has_est)
+            .then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let env = std::rc::Rc::new(TimelineVirtualEnv {
             id: std::rc::Rc::clone(&session_id),
             focus_key: std::rc::Rc::clone(&scroll_key),
@@ -461,8 +462,7 @@ fn timeline_inner<S: TimelineHost>(
             layout: layout_info,
             est,
         });
-        let (env_vis, env_key, env_row, env_h) = (
-            std::rc::Rc::clone(&env),
+        let (env_vis, env_key, env_row) = (
             std::rc::Rc::clone(&env),
             std::rc::Rc::clone(&env),
             std::rc::Rc::clone(&env),
@@ -533,8 +533,10 @@ fn timeline_inner<S: TimelineHost>(
                 if native_assistive { NATIVE_AT_OVERSCAN } else { BOTTOM_OVERSCAN },
                 0.25,
             )
-            .virtual_keep_mounted_up_to(if native_assistive { NATIVE_AT_MOUNT_CAP } else { 0 })
-            .virtual_row_heights(move |s: &S, i| {
+            .virtual_keep_mounted_up_to(if native_assistive { NATIVE_AT_MOUNT_CAP } else { 0 });
+        if has_stable {
+            let env_h = std::rc::Rc::clone(&env);
+            stack = stack.virtual_row_heights(move |s: &S, i| {
                 if i >= env_h.specs.stable_rows {
                     return None;
                 }
@@ -553,32 +555,33 @@ fn timeline_inner<S: TimelineHost>(
                 })
                 .flatten()
             });
-        if let Some(hv) = heights_ver {
-            stack = stack.virtual_row_heights_version(hv);
-        }
-        if has_est {
-            stack = stack.virtual_row_estimates(move |s: &S, i| {
-                let (col_w, settling_row) = env.est.as_ref()?;
-                if i >= env.specs.stable_rows {
-                    return None;
+            if let Some(hv) = heights_ver {
+                stack = stack.virtual_row_heights_version(hv);
+            }
+            if has_est {
+                stack = stack.virtual_row_estimates(move |s: &S, i| {
+                    let (col_w, settling_row) = env.est.as_ref()?;
+                    if i >= env.specs.stable_rows {
+                        return None;
+                    }
+                    let r = env.specs.get(i)?;
+                    let _paused = rune::tracked::Paused::new();
+                    s.with_transcript(&env.id, |t| {
+                        row_height::estimate(
+                            s,
+                            t,
+                            r,
+                            *col_w,
+                            env.row_ctx.fold_user,
+                            env.row_ctx.wrap_code,
+                            settling_row.as_deref(),
+                        )
+                    })
+                    .flatten()
+                });
+                if let Some(ev) = estimates_ver {
+                    stack = stack.virtual_row_estimates_version(ev);
                 }
-                let r = env.specs.get(i)?;
-                let _paused = rune::tracked::Paused::new();
-                s.with_transcript(&env.id, |t| {
-                    row_height::estimate(
-                        s,
-                        t,
-                        r,
-                        *col_w,
-                        env.row_ctx.fold_user,
-                        env.row_ctx.wrap_code,
-                        settling_row.as_deref(),
-                    )
-                })
-                .flatten()
-            });
-            if let Some(ev) = estimates_ver {
-                stack = stack.virtual_row_estimates_version(ev);
             }
         }
     }
