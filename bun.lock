@@ -516,6 +516,19 @@
         "@opencode/plugin": "^2.0.27 || ^0.0.0-dev",
       },
     },
+    "packages/plugins/voice-switch": {
+      "name": "@opencode/plugin-voice-switch",
+      "version": "2.5.1",
+      "devDependencies": {
+        "@opencode/plugin": "workspace:*",
+        "@tsconfig/bun": "1.0.9",
+        "@types/bun": "1.4.3",
+        "@typescript/native": "npm:typescript@7.1.0-beta",
+      },
+      "peerDependencies": {
+        "@opencode/plugin": "^2.0.27 || ^0.0.0-dev",
+      },
+    },
     "packages/protocol": {
       "name": "@opencode/protocol",
       "version": "2.6.4",
@@ -1526,6 +1539,8 @@
     "@opencode/plugin-s3-artifacts": ["@opencode/plugin-s3-artifacts@workspace:packages/plugins/s3-artifacts"],
 
     "@opencode/plugin-vercel-artifacts": ["@opencode/plugin-vercel-artifacts@workspace:packages/plugins/vercel-artifacts"],
+
+    "@opencode/plugin-voice-switch": ["@opencode/plugin-voice-switch@workspace:packages/plugins/voice-switch"],
 
     "@opencode/protocol": ["@opencode/protocol@workspace:packages/protocol"],
 
