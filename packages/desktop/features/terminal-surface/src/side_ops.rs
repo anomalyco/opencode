@@ -5,6 +5,7 @@
 
 use opencode_kit::persistent_pty::parse_persistent_pty_info;
 use opencode_ui::keymap::{Bind, overrides, sequence};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, El, Ime, Key, KeyEvent, KeyPlatform, PointerPress, Tx, icon, row, text};
 use serde_json::Value;
 use opencode_ui::palette::Pal;
@@ -31,8 +32,7 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
     let (rename_id, menu_id) = (id.to_owned(), id.to_owned());
     let (drag_key, drag_title) = (panel_key(id), title.to_owned());
     let shown = active && s.is_side_focused();
-    row()
-        .key(format!("terminal-label-{id}"))
+    with_prefixed_key("terminal-label-", id, |k| row().key(k))
         .gap(6.0)
         .center_y()
         .min_w(0.0)

@@ -77,8 +77,7 @@ impl SectionRows<'_> {
 
 #[inline(never)]
 fn section_card_frame(p: &Pal, title: &str, row_els: Vec<El>) -> El {
-    let card = col()
-        .key(format!("settings-shortcuts-{title}"))
+    let card = with_prefixed_key("settings-shortcuts-", title, |k| col().key(k))
         .w_full()
         .padding(20.0)
         .radius(6.0)

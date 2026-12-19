@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolFileSummary, ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, col};
 
 use self::heights::block_has_open_fallback_in;
@@ -139,7 +140,7 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
         let (diffs, counts): (Vec<usize>, Vec<usize>) =
             block.partition(|&i| is_expandable(s, cx.session, list[i].0, list[i].3));
         let has_diffs = !diffs.is_empty();
-        let mut card = col().key(format!("change-{block_key}")).w_full();
+        let mut card = with_prefixed_key("change-", &block_key, |k| col().key(k)).w_full();
         if has_diffs {
             let ids: Vec<String> = diffs
                 .iter()
@@ -176,7 +177,7 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
                     .collect();
                 super::files::stacked_script_changes(s, p, cx, &items, (true, last_in_card), &deleted)
             });
-            card = card.child(col().key(format!("patch-{}", ids[0])).w_full().child(drawn));
+            card = card.child(with_prefixed_key("patch-", &ids[0], |k| col().key(k)).w_full().child(drawn));
         }
         let count_len = counts.len();
         for (ci, at) in counts.into_iter().enumerate() {

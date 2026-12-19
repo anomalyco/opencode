@@ -99,6 +99,36 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
         .child(col().key("narrow-files-body").w_full().grow(1.0).min_h(0.0).child(body))
 }
 
+/// Formats `"{prefix}{value}"` into a 256-byte stack buffer, replacing ASCII `/`, `\`, and `:`
+/// with `_`, falling back to a single heap `String` when the combined length exceeds 256 bytes.
+fn with_sanitized_key<R>(prefix: &str, value: &str, f: impl FnOnce(&str) -> R) -> R {
+    let total = prefix.len().checked_add(value.len());
+    if let Some(len) = total
+        && len <= 256
+    {
+        let mut buf = [0u8; 256];
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
+            *dst = match b {
+                b'/' | b'\\' | b':' => b'_',
+                _ => b,
+            };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    let mut owned = total.map_or_else(String::new, String::with_capacity);
+    owned.push_str(prefix);
+    for ch in value.chars() {
+        owned.push(match ch {
+            '/' | '\\' | ':' => '_',
+            _ => ch,
+        });
+    }
+    f(&owned)
+}
+
 /// `session-mobile-files-header`: All files (`Button` small ghost, `mx-2`), then the open files
 /// as line tabs, under the strip's 1 px `border-base` rule.
 fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selected: Option<&str>) -> El {
@@ -128,8 +158,7 @@ fn header<H: FilesHost + 'static>(p: &Pal, sid: &str, opened: &[String], selecte
             let (pick, close, mid, sid) = (id.clone(), id.clone(), id.clone(), sid.to_owned());
             let (sid2, sid3) = (sid.clone(), sid.clone());
             strip.child(
-                row()
-                    .key(format!("narrow-files-tab-{}", id.replace(['/', '\\', ':'], "_")))
+                with_sanitized_key("narrow-files-tab-", id, |k| row().key(k))
                     .role("tab")
                     .label(name.clone())
                     .focus_selected(on)

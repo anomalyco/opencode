@@ -6,6 +6,7 @@ use rune::{Color, El, Icon, MotionIntent, Shadow, Spring, TextStyle, Transition,
 use rune_kit::{Badge, Button, ButtonVariant};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
+use crate::virtual_key::with_prefixed_key;
 
 pub use crate::dialog::DialogSize;
 
@@ -238,7 +239,7 @@ pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
 /// A dialog's scrim and centring layer; the card's modal callback handles outside presses.
 pub fn modal(key: &str, p: &Pal, dialog: El, top: Option<f32>) -> Vec<El> {
     let [safe_top, safe_right, safe_bottom, safe_left] = crate::style::safe_area();
-    let scrim = el().key(format!("{key}-scrim"));
+    let scrim = with_prefixed_key(key, "-scrim", |k| el().key(k));
     let scrim = if safe_top + safe_right + safe_bottom + safe_left > 0.0 {
         scrim.pin(Some(-safe_left), Some(-safe_top), Some(-safe_right), Some(-safe_bottom))
     } else {
@@ -247,7 +248,7 @@ pub fn modal(key: &str, p: &Pal, dialog: El, top: Option<f32>) -> Vec<El> {
     .fill(p.scrim)
     .transition(crate::dialog::scrim_transition())
     .enter_in_instant();
-    let layer = col().key(format!("{key}-modal")).items_center().transition(crate::dialog::transition()).enter_in_instant();
+    let layer = with_prefixed_key(key, "-modal", |k| col().key(k)).items_center().transition(crate::dialog::transition()).enter_in_instant();
     // Presence belongs to the parent: Rune's rides_parent suppresses child presence tracks.
     // Anchored layers hug the card so the scale origin stays at the dialog's centre.
     let top_above_safe = (crate::style::dialog_top_inset() - safe_top).max(0.0);

@@ -573,7 +573,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     }
     let header = header.child(trigger).children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     // A key holds no `/`, which separates the parts of a path.
-    let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full();
+    let mut out = with_path_key("item-", shown, |k| col().key(k)).w_full();
     if shape.overlap {
         // Stacked accordion items overlap by 1 pt so adjacent borders stay 1 pt (`accordion.css:15`).
         out = out.mt(-1.0); // motion-check: ok
@@ -705,6 +705,36 @@ pub(super) fn counts_row_summary<S: TimelineHost>(
     if shape.overlap { out.mt(-1.0) } else { out } // motion-check: ok
 }
 
+/// Formats `"{prefix}{value}"` into a 256-byte stack buffer, replacing ASCII `/` and `\` with `:`,
+/// falling back to a single heap `String` when the combined length exceeds 256 bytes.
+fn with_path_key<R>(prefix: &str, value: &str, f: impl FnOnce(&str) -> R) -> R {
+    let total = prefix.len().checked_add(value.len());
+    if let Some(len) = total
+        && len <= 256
+    {
+        let mut buf = [0u8; 256];
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
+            *dst = match b {
+                b'/' | b'\\' => b':',
+                _ => b,
+            };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    let mut owned = total.map_or_else(String::new, String::with_capacity);
+    owned.push_str(prefix);
+    for ch in value.chars() {
+        owned.push(match ch {
+            '/' | '\\' => ':',
+            _ => ch,
+        });
+    }
+    f(&owned)
+}
+
 /// A file's errors after the change (severity 1, the first three), as Desktop's
 /// `DiagnosticsDisplay` lists them (`[data-component="diagnostics"]`): 13/19.5 mono in
 /// `state-fg-danger` on `state-bg-danger`, 8 by 12 in (the enclosing `errors` frame already
@@ -714,8 +744,7 @@ fn diagnostics(p: &Pal, diags: &[opencode_kit::model::ToolDiagnosticSummary], fi
     iter.peek()?;
     let font = rune::TextStyle::new(13.0, 400.0).mono().lh(19.5);
     let label = rune::TextStyle::new(13.0, 530.0).mono().lh(19.5).tracking(-0.5);
-    let mut box_ = col()
-        .key(format!("diagnostics-{}", file.replace(['/', '\\'], ":")))
+    let mut box_ = with_path_key("diagnostics-", file, |k| col().key(k))
         .w_full()
         .gap(4.0)
         .px(12.0)
