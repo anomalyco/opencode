@@ -6,7 +6,7 @@
 //!
 //! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
 //! compatible versions decode cleanly while writes emit [`VERSION`] (`[7, count, codec, payload]`,
-//! `codec`: `0` raw, `1` `zstd -1` native, `2` raw deflate `wasm32`); unknown versions decode as
+//! `codec`: `0` raw, `1` `zstd --fast=1` native, `2` raw deflate `wasm32`); unknown versions decode as
 //! none, and the session waits for the server as it would without a preview.
 
 use std::sync::Arc;
@@ -103,7 +103,7 @@ fn decompress_body(codec: u8, src: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
 
 /// Uncompressed wire-format preview (`[VERSION, count_varint, CODEC_RAW, body...]`) serialized
 /// directly from borrowed `&[Message]` slices without deep-cloning message trees, ready for
-/// off-UI compression (`zstd -1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
+/// off-UI compression (`zstd --fast=1` native, fast deflate on `wasm32`) via [`RawEncoded::finish`].
 #[must_use]
 pub struct RawEncoded {
     raw: Vec<u8>,
