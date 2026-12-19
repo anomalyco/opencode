@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -100,7 +100,7 @@ type MenuName = "session.panel" | "server.add" | "server.row" | "session.message
 type MenubarMenu = "app" | "file" | "edit" | "view" | "go" | "window" | "help";
 
 /** A fixed place in the app's shell that a slot fills. */
-type SlotName = "window.bottom" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay" | "window.top" | "composer.before" | "composer.toolbar" | "titlebar.end";
+type SlotName = "window.bottom" | "window.left" | "window.right" | "session.header" | "session.location.menu" | "session.panel.end" | "session.panel.new" | "session.panel.new.list" | "home.main" | "new-session.composer.after" | "session.message.footer" | "session.message.menu" | "sidebar.section" | "sidebar.header" | "sidebar.footer" | "window.overlay" | "window.top" | "composer.before" | "composer.toolbar" | "titlebar.end";
 
 /** A host settings page a settings page can add a section to. */
 type HostSettingsPage = "general" | "servers";
@@ -10211,10 +10211,10 @@ interface SlotProps {
     shown?: boolean;
     /** New tab slots: the pane (`side`, `split`, or `bottom`). */
     pane?: string;
-    /** New tab, `window.bottom`, and `window.right` slots: the available width in points. */
+    /** New tab, `window.bottom`, `window.left`, and `window.right` slots: the available width in points. */
     width?: number;
     /**
-     * `window.bottom` and `window.right` slots: the available height in points.
+     * `window.bottom`, `window.left`, and `window.right` slots: the available height in points.
      * @since 1.17
      */
     height?: number;
@@ -10314,6 +10314,7 @@ interface ComposerToolbarSlotProps { server?: string; directory?: string; sessio
 /** Maps each `SlotName` to the narrowed `props` shape passed to `SlotSpec.render`. */
 interface SlotPropsMap {
     "window.bottom": WindowEdgeSlotProps;
+    "window.left": WindowEdgeSlotProps;
     "window.right": WindowEdgeSlotProps;
     "session.header": SessionHeaderSlotProps;
     "session.location.menu": SessionLocationMenuSlotProps;
@@ -13228,7 +13229,7 @@ interface DiagnosticsService {
     /** Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     HeapSnapshotAsync(): Promise<SaveResult>;
     /**
-     * Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance monitor is currently displayed in a visible window's `window.bottom` or `window.right` slot across any route or popped-out Settings window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null.
+     * Reads the current window's last published snapshot, with a separate process-memory view. Collection is gated by the host on whether the built-in performance monitor is currently displayed in a visible window's `window.bottom`, `window.left`, or `window.right` slot across any route or popped-out Settings window; calling Perf() never starts collection or samples the OS on its own. An app half or missing window returns null. A valid window with no samples returns empty history, not null.
      * @since 1.16
      */
     Perf(): PerfSnapshot | null;

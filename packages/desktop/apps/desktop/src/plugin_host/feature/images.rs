@@ -51,6 +51,7 @@ impl PluginHostFeature {
                 } else if let Some(pill_id) = surface.strip_prefix("pill:") {
                     plugins.overlay.pill_open(&p.half.id, pill_id)
                 } else if surface.starts_with("slot:window.bottom:")
+                    || surface.starts_with("slot:window.left:")
                     || surface.starts_with("slot:window.right:")
                     || surface.starts_with("slot:window.overlay:")
                 {
