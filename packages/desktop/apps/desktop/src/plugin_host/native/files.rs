@@ -221,8 +221,12 @@ pub(crate) fn open_tree_spec(ctx: &mut HostCtx<'_>, directory: String) -> JsResu
         if can_ask && session_dir.is_some() {
             let id = sid.clone();
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                s.ensure_workspace_files(&id);
+                if !crate::session::meta::open::is_route_side_effects_armed(s)
+                    && crate::files::FilesHost::checked_out_active_session_id(s) == Some(id.as_str())
+                {
+                    tx.instant();
+                    s.ensure_workspace_files(&id);
+                }
             }));
         }
         Ok(sid)

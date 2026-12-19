@@ -257,6 +257,7 @@ impl FilesPane {
     pub(crate) fn clear_session_binding(&mut self, sid: &str, clear_expanded: bool) -> bool {
         self.reads.forget_session(sid);
         self.forget_video_auth_session(sid);
+        self.clear_deferred_search(sid);
         if let Some(prev) = self.find_fetches.remove(sid) {
             prev.cancel();
             crate::shrink_if_empty(&mut self.find_fetches);
@@ -336,6 +337,7 @@ impl FilesPane {
     fn prune_unbound_for_live(&mut self, sid: &str) {
         self.reads.forget_session(sid);
         self.forget_video_auth_session(sid);
+        self.clear_deferred_search(sid);
         if let Some(prev) = self.find_fetches.remove(sid) {
             prev.cancel();
             crate::shrink_if_empty(&mut self.find_fetches);

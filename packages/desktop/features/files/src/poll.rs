@@ -108,6 +108,18 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed |= video::poll(host, tx);
     changed |= crate::download::poll(host, tx);
     let route_deferred = host.is_route_side_effects_armed();
+    let deferred_stale = host
+        .files_untracked()
+        .deferred_search
+        .as_ref()
+        .map(|(s, _)| host.checked_out_active_session_id() != Some(s.as_str()));
+    if deferred_stale.is_some_and(|stale| !route_deferred || stale)
+        && let Some((sid, q)) = host.files_mut().deferred_search.take()
+        && deferred_stale == Some(false)
+    {
+        ops::request_file_search(host, &sid, &q);
+        changed = true;
+    }
     let mut deferred = host.files_untracked().deferred_trims.get();
     if route_deferred {
         if should_trim_images || should_trim_caches {

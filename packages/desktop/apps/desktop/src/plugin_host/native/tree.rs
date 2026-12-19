@@ -521,7 +521,8 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
             crate::line_comments::host::Notes::new(server, sid, crate::line_comments::Surface::Files);
         return crate::files::narrow::view(app, p, sid, &project, width, Some(notes));
     }
-    let ws = app.kernel.slots.get(&crate::files::FILES).session_or_empty(sid);
+    let files = app.kernel.slots.get(&crate::files::FILES);
+    let ws = files.session_or_empty(sid);
     if !ws.tree_load.is_ready() {
         return crate::files::view::tree_status_view::<App>(p, sid, ws.tree_load);
     }
@@ -568,7 +569,7 @@ fn workspace(app: &App, p: &Pal, sid: &str, narrow: bool, width: f32, kinds: Rc<
             || crate::files::view::workspace_tree_view_with_pick::<App>(p, sid, ws, selected.as_deref(), Some(kinds), pick),
         );
     }
-    if ws.search.asked() != Some(filter) {
+    if ws.search.asked() != Some(filter) && !files.has_deferred_search(sid, filter.trim()) {
         let (id, q) = (sid.to_owned(), filter.to_owned());
         app.later(Box::new(move |s: &mut App, _: &mut Tx| s.request_file_search(&id, &q)));
     }

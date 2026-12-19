@@ -94,8 +94,73 @@ async fn run_live_find(
     crate::FindBatch { dir_key, session_id, seq, query, found }
 }
 
+fn reset_cancelled_searches(pane: &mut crate::FilesPane, removed: Vec<String>) -> bool {
+    let mut reset = false;
+    for sid in removed {
+        if let Some(ws) = pane.sessions.get_mut(&sid) {
+            pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
+            ws.search_seq = pane.find_seq;
+            if matches!(ws.search, crate::Search::Searching { .. }) {
+                ws.search = crate::Search::Idle;
+                reset = true;
+            }
+        }
+    }
+    reset
+}
+
+/// Asks the server for `session_id`'s files that match `query`, once per query.
+/// Keeps at most one foreground `FindFetch` (for the checked-out active session) and coalesces
+/// requests arriving while route side effects are armed into `FilesPane::deferred_search`.
+pub(crate) fn request_file_search(host: &mut dyn crate::FilesHost, session_id: &str, query: &str) {
+    let q = query.trim();
+    if q.is_empty() || host.checked_out_active_session_id() != Some(session_id) {
+        if host.files_untracked().deferred_search.as_ref().is_some_and(|(s, _)| s == session_id) {
+            host.files_mut().deferred_search = None;
+        }
+        return;
+    }
+    let Some((srv, directory)) = crate::ops::live_server_and_dir(host, session_id) else { return };
+    let server_base = crate::watch::normalize_server_base(&srv.base).to_owned();
+    if server_base.is_empty() { return; }
+    let deferred = host.is_route_side_effects_armed();
+    let (has_other, has_deferred, already_deferred, already_asked) = {
+        let f = host.files_untracked();
+        (
+            f.find_fetches.keys().any(|other| other != session_id),
+            f.deferred_search.is_some(),
+            f.has_deferred_search(session_id, q),
+            f.sessions.get(session_id).is_some_and(|ws| ws.search.asked() == Some(q)),
+        )
+    };
+    if !has_other && ((already_asked && !has_deferred) || (deferred && already_deferred && !already_asked)) {
+        return;
+    }
+    let pane = host.files_mut();
+    if has_other {
+        let mut removed = Vec::new();
+        pane.find_fetches.retain(|other, entry| if other != session_id { entry.cancel(); removed.push(other.clone()); false } else { true });
+        crate::shrink_if_empty(&mut pane.find_fetches);
+        reset_cancelled_searches(pane, removed);
+    }
+    if deferred {
+        if already_asked { pane.deferred_search = None; } else if !already_deferred { pane.deferred_search = Some((session_id.to_owned(), q.to_owned())); }
+        return;
+    }
+    pane.deferred_search = None;
+    let (sid, q) = (session_id.to_owned(), q.to_owned());
+    let seq = {
+        let ws = pane.sessions.entry(sid.clone()).or_default();
+        if !ws.ask_search(&q) { return; }
+        pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
+        ws.search_seq = pane.find_seq;
+        pane.find_seq
+    };
+    submit_file_search(pane, sid, server_base, srv, directory, seq, q);
+}
+
 /// Submits (or supersedes) `sid`'s per-session [`rune::Latest`] file search with a 100 ms debounce.
-pub(crate) fn submit_file_search(
+fn submit_file_search(
     pane: &mut crate::FilesPane,
     sid: String,
     server_base: String,
@@ -139,12 +204,14 @@ fn find_root_matches(host: &dyn crate::FilesHost, sid: &str, dir_key: &crate::pa
 pub(crate) fn poll_file_searches(host: &mut dyn crate::FilesHost) -> bool {
     let (mut landed, mut prune) = (Vec::new(), Vec::new());
     {
+        let active = host.checked_out_active_session_id();
         let files = host.files();
         for (sid, entry) in &files.find_fetches {
-            let searching = files
-                .sessions
-                .get(sid)
-                .is_some_and(|ws| matches!(ws.search, crate::Search::Searching { .. }));
+            let searching = active == Some(sid.as_str())
+                && files
+                    .sessions
+                    .get(sid)
+                    .is_some_and(|ws| matches!(ws.search, crate::Search::Searching { .. }));
             if !searching {
                 entry.cancel();
                 prune.push(sid.clone());
@@ -190,22 +257,29 @@ pub(crate) fn poll_file_searches(host: &mut dyn crate::FilesHost) -> bool {
             .collect()
     };
     if !stuck.is_empty() {
-        let pane = host.files_mut();
-        for sid in stuck {
-            if let Some(ws) = pane.sessions.get_mut(&sid) {
-                ws.search = crate::Search::Idle;
-                changed = true;
-            }
-        }
+        changed |= reset_cancelled_searches(host.files_mut(), stuck);
     }
     changed
 }
 
 impl crate::FilesPane {
-    /// True when any active file search targets `server_base` (read-only for untracked checks).
+    /// Whether `(sid, query)` is queued in `deferred_search` awaiting route settle.
+    pub fn has_deferred_search(&self, sid: &str, query: &str) -> bool {
+        self.deferred_search.as_ref().is_some_and(|(s, q)| s == sid && q == query)
+    }
+
+    pub(crate) fn clear_deferred_search(&mut self, sid: &str) {
+        if self.deferred_search.as_ref().is_some_and(|(s, _)| s == sid) { self.deferred_search = None; }
+    }
+
+    fn deferred_matches_server(&self, base: &str) -> bool {
+        self.deferred_search.as_ref().is_some_and(|(sid, _)| self.sessions.get(sid).is_none_or(|ws| !ws.bound_to_other_server(base)))
+    }
+
+    /// True when any active or deferred file search targets `server_base` (read-only for untracked checks).
     pub fn has_pending_searches_for(&self, server_base: &str) -> bool {
         let base = crate::watch::normalize_server_base(server_base);
-        !base.is_empty() && self.find_fetches.values().any(|f| f.server_base == base)
+        !base.is_empty() && (self.deferred_matches_server(base) || self.find_fetches.values().any(|f| f.server_base == base))
     }
 
     /// Cancels and drops outstanding per-session file searches targeting `server_base`, bumps their
@@ -213,7 +287,9 @@ impl crate::FilesPane {
     /// removed or replaced connection at the same base URL cannot accept an obsolete reply.
     pub fn forget_server_searches(&mut self, server_base: &str) {
         let base = crate::watch::normalize_server_base(server_base);
-        if base.is_empty() || self.find_fetches.is_empty() { return; }
+        if base.is_empty() { return; }
+        if self.deferred_matches_server(base) { self.deferred_search = None; }
+        if self.find_fetches.is_empty() { return; }
         let mut removed = Vec::new();
         self.find_fetches.retain(|sid, entry| {
             if entry.server_base == base {
@@ -226,15 +302,7 @@ impl crate::FilesPane {
         });
         if removed.is_empty() { return; }
         crate::shrink_if_empty(&mut self.find_fetches);
-        for sid in removed {
-            if let Some(ws) = self.sessions.get_mut(&sid) {
-                self.find_seq = self.find_seq.wrapping_add(1).max(1);
-                ws.search_seq = self.find_seq;
-                if matches!(ws.search, crate::Search::Searching { .. }) {
-                    ws.search = crate::Search::Idle;
-                }
-            }
-        }
+        reset_cancelled_searches(self, removed);
     }
 
     /// O(1) check of non-session fields that can become active without bumping `Tracked<FilesPane>`.
@@ -250,6 +318,7 @@ impl crate::FilesPane {
             || self.downloads.has_pending()
             || self.reads.has_active()
             || !self.find_fetches.is_empty()
+            || self.deferred_search.is_some()
             || self.shown != self.shown_watched
             || !self.pending_mounted_images.borrow().is_empty()
             || !self.pending_script_reads.borrow().is_empty()
