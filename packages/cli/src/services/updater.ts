@@ -398,12 +398,15 @@ const make = Effect.gen(function* () {
     return version
   })
 
-  const latest = (selected?: Method) =>
-    (selected ? Effect.succeed(selected) : method()).pipe(
-      Effect.flatMap((method) =>
-        method === "winget" ? wingetVersion() : release(method).pipe(Effect.map((data) => data.version)),
-      ),
-    )
+  // A normal Core upgrade has already looked up its target. An explicit version skips latest().
+  const checkedCore = yield* Ref.make<string | undefined>(undefined)
+  const latest = Effect.fnUntraced(function* (selected?: Method) {
+    const source = selected ?? (yield* method())
+    if (source === "winget") return yield* wingetVersion()
+    const data = yield* release(source)
+    if (source === "brew" && installedFormula === "opencode") yield* Ref.set(checkedCore, data.version)
+    return data.version
+  })
 
   const managedError = (owner: { name: string; command: string }, target: string) =>
     new UpgradeError({
@@ -483,12 +486,18 @@ const make = Effect.gen(function* () {
   const upgrade = Effect.fnUntraced(function* (method: Method, input: string) {
     if (!parseReleaseVersion(input)) return yield* Effect.fail(new Error(`Invalid version: ${input}`))
     const version = input.trim().replace(/^v/, "")
-    const packageName =
-      method === "winget"
-        ? wingetPackage
-        : method === "brew" && installedFormula === "opencode"
-          ? "opencode"
-          : (yield* release(method)).package
+    const checked = method === "brew" && (yield* Ref.getAndSet(checkedCore, undefined)) === version
+    const published = method === "winget" || checked ? undefined : yield* release(method)
+    const packageName = published?.package ?? (checked ? "opencode" : wingetPackage)
+    // brew upgrade always selects the formula's current version.
+    if (method === "brew" && published && published.version.trim().replace(/^v/, "") !== version)
+      return yield* Effect.fail(
+        new UpgradeError({
+          title: "Homebrew cannot install the requested version",
+          detail: `Homebrew provides ${packageName} ${published.version}. You requested ${version}.`,
+          retry: "Run opencode upgrade --method brew to install the current formula version.",
+        }),
+      )
     const target = `${packageName}@${version}`
     if (installedPackage && packageName !== installedPackage && (method === "pnpm" || method === "yarn")) {
       return yield* Effect.fail(new Error(`Reinstall ${target} with ${method} to migrate from ${installedPackage}.`))
@@ -554,7 +563,22 @@ const make = Effect.gen(function* () {
             }),
           )
         }
-        if (method === "brew") return yield* runUpgrade({ method, command: ["brew", "upgrade", packageName] })
+        if (method === "brew") {
+          yield* runUpgrade({ method, command: ["brew", "upgrade", packageName] })
+          // A stale tap can report success without changing the active keg. Old kegs can also remain installed.
+          const prefix = yield* runUpgrade({ method, command: ["brew", "--prefix", "--installed", packageName] })
+          const keg = yield* fs.realPath(prefix.stdout.trim())
+          const installed = path.basename(keg).replace(/_\d+$/, "")
+          if (installed !== version)
+            return yield* Effect.fail(
+              new UpgradeError({
+                title: "Homebrew did not install the requested update",
+                detail: `Expected ${packageName} ${version}, but Homebrew has ${installed} active.`,
+                retry: "Run brew update to refresh the formula, then run opencode upgrade again.",
+              }),
+            )
+          return
+        }
         if (method === "winget")
           return yield* retaining(
             method,
