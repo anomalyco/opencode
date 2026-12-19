@@ -123,6 +123,18 @@ describe.concurrent("auth command", () => {
           ]),
         )
       }
+      if (url.pathname === "/api/integration/company")
+        return Response.json(
+          located({
+            id: "company",
+            name: "Company",
+            methods: [],
+            connections: [],
+            experimental: {
+              modelsDisabled: { source: "config", key: "disabled_providers", path: "/project/opencode.jsonc" },
+            },
+          }),
+        )
       if (url.pathname === "/api/integration/company/connect/command" && request.method === "POST") {
         return Response.json(located({ attemptID: "con_test", time: { created: 1, expires: 2 } }))
       }
@@ -138,6 +150,7 @@ describe.concurrent("auth command", () => {
     const result = await cli(["auth", "login", "company", "--server", server.url.toString()])
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("Connected to Company")
+    expect(result.stdout).toContain("Check disabled_providers in /project/opencode.jsonc")
     expect(requests).toContainEqual({ method: "POST", path: "/api/integration/company/connect/command" })
     expect(requests).toContainEqual({ method: "GET", path: "/api/integration/company/connect/command/con_test" })
     expect(requests).toContainEqual({ method: "DELETE", path: "/api/integration/company/connect/command/con_test" })
@@ -180,6 +193,16 @@ describe.concurrent("auth command", () => {
           ]),
         )
       }
+      if (url.pathname === "/api/integration/opencode")
+        return Response.json(
+          located({
+            id: input.id,
+            name: input.id,
+            methods: [],
+            connections: [],
+            experimental: { modelsDisabled: { source: "organization" } },
+          }),
+        )
       if (url.pathname === endpoint && request.method === "POST") {
         bodies.push(await request.json())
         return Response.json(
@@ -205,6 +228,10 @@ describe.concurrent("auth command", () => {
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("https://example.com/authorize")
     expect(result.stdout).toContain(`Connected to ${input.id}`)
+    if (input.id === "opencode") {
+      expect(result.stdout).toContain("disabled by your organization")
+      expect(result.stdout).not.toContain("Check ")
+    } else expect(result.stdout).not.toContain("disabled")
     expect(bodies).toEqual([{ methodID: input.method, ...(input.answer ? { answer: input.answer } : {}) }])
     expect(requests).toContainEqual({ method: "POST", path: endpoint })
     expect(requests).toContainEqual({ method: "GET", path: `${endpoint}/con_oauth` })

@@ -7246,8 +7246,27 @@ impl ConnectionInfo {
     }
 }
 
+literal_enum! {
+IntegrationModelsDisabledSource {
+    Config => "config",
+    Organization => "organization",
+    Remote => "remote",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IntegrationModelsDisabled {
+    pub source: IntegrationModelsDisabledSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct IntegrationInfoExperimental {
+    #[serde(rename = "modelsDisabled", default, skip_serializing_if = "Option::is_none")]
+    pub models_disabled: Option<IntegrationModelsDisabled>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ConnectionStatus>,
 }

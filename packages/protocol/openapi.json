@@ -25615,6 +25615,9 @@
           "experimental": {
             "type": "object",
             "properties": {
+              "modelsDisabled": {
+                "$ref": "#/components/schemas/Integration.ModelsDisabled"
+              },
               "status": {
                 "$ref": "#/components/schemas/Connection.Status"
               }
@@ -25663,6 +25666,23 @@
       },
       "Integration.MethodID": {
         "type": "string"
+      },
+      "Integration.ModelsDisabled": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": ["config", "organization", "remote"]
+          },
+          "path": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          }
+        },
+        "required": ["source"],
+        "additionalProperties": false
       },
       "Integration.OAuthMethod": {
         "type": "object",

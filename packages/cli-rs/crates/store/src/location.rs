@@ -199,6 +199,10 @@ impl State {
     /// `refreshLocation`: invalidates the catalog and reads it again where something read it.
     pub(crate) fn refresh_catalog(&mut self, catalog: Catalog, location: &Location, effects: &mut Vec<Effect>) {
         self.refresh_together(&[catalog], vec![catalog], location, effects);
+        // The integration list also reports whether policy disables a provider's models.
+        if catalog == Catalog::Provider {
+            self.refresh_together(&[Catalog::Integration], vec![Catalog::Integration], location, effects);
+        }
     }
 
     /// Invalidates `catalogs` and reads them again together when any of `watched` was read.

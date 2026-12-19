@@ -162,6 +162,7 @@ export type Definition = {
 }
 
 export interface Editor {
+  readonly disabledIntegrations: Map<string, Integration.ModelsDisabled>
   readonly list: () => readonly Definition[]
   readonly get: (providerID: ID) => Definition | undefined
   readonly add: (definition: {
@@ -186,6 +187,8 @@ export interface Snapshot {
 
 export interface Interface extends State.Transformable<Editor> {
   readonly get: (providerID: ID) => Effect.Effect<Info | undefined>
+  /** Only denials for whole integrations, from the same fold that filters the provider catalog. */
+  readonly disabledIntegrations: () => Effect.Effect<ReadonlyMap<string, Integration.ModelsDisabled>>
   readonly all: () => Effect.Effect<readonly Info[]>
   readonly available: () => Effect.Effect<readonly Info[]>
   /** Internal definition/access snapshot; raw model inventories never cross the HTTP API. */
@@ -217,19 +220,22 @@ const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const location = yield* Location.Service
     const state = State.create<
-      Map<
-        ID,
-        {
-          provider: MutableInfo
-          models: ReadonlyMap<Model.ID, Model.Info>
-          sourceConnection?: IntegrationConnection.Info
-        }
-      >,
+      {
+        disabledIntegrations: Map<string, Integration.ModelsDisabled>
+        records: Map<
+          ID,
+          {
+            provider: MutableInfo
+            models: ReadonlyMap<Model.ID, Model.Info>
+            sourceConnection?: IntegrationConnection.Info
+          }
+        >
+      },
       Editor
     >({
       name: "provider",
-      initial: () => new Map(),
-      editor: (records) => {
+      initial: () => ({ records: new Map(), disabledIntegrations: new Map() }),
+      editor: ({ records, disabledIntegrations }) => {
         const maps = new WeakSet<ReadonlyMap<Model.ID, Model.Info>>()
         const models = new WeakSet<Model.Info>()
         const entry = (id: ID) => {
@@ -249,6 +255,7 @@ const layer = Layer.effect(
           return owned
         }
         return {
+          disabledIntegrations,
           list: () => Array.from(records.values()),
           get: (id) => records.get(id),
           add: (definition) => {
@@ -317,11 +324,11 @@ const layer = Layer.effect(
     const snapshot = Effect.fn("Provider.snapshot")(function* () {
       while (true) {
         const revision = integrations.revision()
-        const records = state.get()
+        const records = state.get().records
         // Connection presence decides availability; resolving OAuth tokens belongs to execution.
         const connections = yield* integrations.list()
         // Either fold can disable a plugin that also contributed to the other domain.
-        if (revision !== integrations.revision() || records !== state.get()) continue
+        if (revision !== integrations.revision() || records !== state.get().records) continue
         const byID = new Map(connections.map((integration) => [integration.id, integration]))
         const available = Array.from(records.values()).filter((record) => {
           if (record.provider.activation === "disabled") return false
@@ -381,9 +388,10 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().get(id)?.provider, true))),
+      disabledIntegrations: () => Effect.sync(() => state.get().disabledIntegrations),
+      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().records.get(id)?.provider, true))),
       all: Effect.fn("Provider.all")(() =>
-        Effect.sync(() => Array.from(state.get().values(), (record) => freeze(record.provider, true))),
+        Effect.sync(() => Array.from(state.get().records.values(), (record) => freeze(record.provider, true))),
       ),
       available: Effect.fn("Provider.available")(() => snapshot().pipe(Effect.map((value) => value.providers))),
       snapshot,

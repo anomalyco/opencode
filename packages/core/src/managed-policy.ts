@@ -1,5 +1,7 @@
 export * as ManagedPolicy from "./managed-policy.js"
 
+import { Schema } from "effect"
+import type { Integration } from "@opencode/schema/integration"
 import { Document, type Entry } from "@opencode/schema/config"
 import { ConfigIntegration } from "./config/integration.js"
 import { Wildcard } from "./util/wildcard.js"
@@ -7,14 +9,32 @@ import { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { Credential } from "./credential.js"
 import { type EvaluateOptions, ignoresCase } from "./permission/policy.js"
 
+/** Keep policy provenance local to Core, outside the canonical config schema. */
+export class SourceDocument extends Document.extend<SourceDocument>("Config.PolicySourceDocument")({
+  policyKeys: Schema.Array(Schema.String),
+  managed: Schema.Boolean,
+}) {}
+
+function source(entry: Document, index: number): Integration.ModelsDisabled {
+  if (entry instanceof ConfigIntegration.Document || (entry instanceof SourceDocument && entry.managed))
+    return { source: "organization" }
+  if (entry instanceof ConfigIntegration.WellKnownDocument) return { source: "remote" }
+  return {
+    source: "config",
+    path: entry.path,
+    key: entry instanceof SourceDocument ? entry.policyKeys[index] : undefined,
+  }
+}
+
 /** Every policy statement in config, earliest-loaded first so it wins, each with the message a denial shows. */
 export function statements(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document")
     .toReversed()
     .flatMap((entry) =>
-      (entry.info.policies ?? []).map((policy) => ({
+      (entry.info.policies ?? []).map((policy, index) => ({
         ...policy,
+        origin: source(entry, index),
         // An integration document's policies are those of the organization behind its connection.
         message:
           entry instanceof ConfigIntegration.Document ? blocked(entry.organization) : "Blocked by configuration policy",
