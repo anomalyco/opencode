@@ -1,24 +1,29 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
-import { AIError, type LLMRequest, Message } from "@opencode/ai/effect"
+import { AI, ai, AIError, type LLMRequest, Message } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Generate } from "@opencode/core/generate"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
+import { Instance } from "@opencode/core/instance/service"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { Plugin } from "@opencode/core/plugin/service"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
+import { Rpc } from "@opencode/core/rpc"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Goal } from "@opencode/schema/goal"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { tempGlobalLayer } from "../fixture/global"
@@ -28,14 +33,52 @@ import { testEffect } from "../lib/effect"
 import { languageModel } from "../../../ai/test/lib/model"
 
 const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Working on it", "work") })
+const generateNode = makeLocationNode({
+  service: Generate.Service,
+  layer: Layer.effect(
+    Generate.Service,
+    Effect.gen(function* () {
+      const llm = yield* AI.Service
+      const runtime = languageModel({
+        id: "goal",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      })
+      return Generate.Service.of({
+        text: (input) =>
+          llm
+            .generate(ai.request({ model: runtime, prompt: input.prompt }))
+            .pipe(
+              Effect.map((response) => Message.text(response.message)),
+              Effect.mapError(
+                (error) =>
+                  new Generate.ProviderRequestError({ providerID: "test", reason: "provider", message: error.message }),
+              ),
+            ),
+        image: () => Effect.die("unused"),
+        decisions: () => Effect.die("unused"),
+        transcription: () => Effect.die("unused"),
+        speech: () => Effect.die("unused"),
+        video: {
+          start: () => Effect.die("unused"),
+          status: () => Effect.die("unused"),
+          result: () => Effect.die("unused"),
+          cancel: () => Effect.die("unused"),
+        },
+      })
+    }),
+  ),
+  deps: [LayerNodePlatform.aiClient],
+})
 const it = testEffect(
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Job.node, KV.node]), [
+    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Job.node, KV.node, Instance.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       LayerNodePlatform.aiClient.replace(llmLayer),
+      Generate.node.replace(generateNode),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
           select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
@@ -942,7 +985,114 @@ describe("goal plugin", () => {
       expect(yield* goal(session.id)).toBeUndefined()
     }),
   )
+
+  it.live("records an over-limit goal command as a visible user message and keeps it out of model context", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const objective = "x".repeat(4_001)
+
+      const failed = yield* sessions
+        .command({ sessionID: session.id, command: "goal", text: objective })
+        .pipe(Effect.flip)
+      expect(failed).toMatchObject({ message: expect.stringContaining("limited to 4000 characters") })
+      expect(yield* goal(session.id)).toBeUndefined()
+
+      const messages = yield* sessions.messages({ sessionID: session.id, order: "asc" })
+      expect(messages).toMatchObject([
+        {
+          type: "user",
+          text: `/goal ${objective}`,
+          metadata: { source: "command", command: "goal", state: "error" },
+        },
+      ])
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Hello" })
+      yield* sessions.wait(session.id)
+      const requests = yield* llm.requests()
+      expect(JSON.stringify(requests.at(-1)!.messages)).toContain("Hello")
+      expect(JSON.stringify(requests.at(-1)!.messages)).not.toContain(objective)
+    }),
+  )
+
+  it.live("returns a fitting goal objective unchanged without calling a model", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const llm = yield* TestLLM.Test
+      const result = yield* rewriteGoal(session, "  Ship the release  ")
+      expect(result).toEqual({ objective: "Ship the release" })
+      expect(yield* llm.requests()).toEqual([])
+    }),
+  )
+
+  it.live("retries a rewrite that is still over the limit using the previous answer and character count", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const original = "original ".repeat(600)
+      const over = "a".repeat(4_100)
+      const fits = "b".repeat(4_000)
+      const seen: unknown[] = []
+      yield* serve((request) => {
+        seen.push(request)
+        return TestLLM.text(JSON.stringify({ objective: seen.length === 1 ? over : fits }), `rewrite-${seen.length}`)
+      })
+
+      const result = yield* rewriteGoal(session, original)
+      expect(result).toEqual({ objective: fits })
+      expect(seen).toHaveLength(2)
+      const second = JSON.stringify(seen[1])
+      expect(second).toContain(over)
+      expect(second).toContain("The rephrase you gave was 4100 characters, still over the 4000 character limit by 100.")
+    }),
+  )
+
+  it.live("retries malformed rewrite output and never leaks commentary into the objective", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const seen: unknown[] = []
+      yield* serve((request) => {
+        seen.push(request)
+        return TestLLM.text(
+          seen.length === 1 ? "Here is a shorter version" : 'Sure!\n{"objective":"Ship the release"}\nDone',
+          `rewrite-${seen.length}`,
+        )
+      })
+
+      const result = yield* rewriteGoal(session, "original ".repeat(600))
+      expect(result).toEqual({ objective: "Ship the release" })
+      expect(seen).toHaveLength(2)
+      expect(JSON.stringify(seen[1])).toContain("not a JSON object")
+    }),
+  )
+
+  it.live("fails a rewrite after the final attempt is still over the limit", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const llm = yield* TestLLM.Test
+      yield* serve((request) => TestLLM.text(JSON.stringify({ objective: "c".repeat(4_100) }), "rewrite"))
+
+      const error = yield* rewriteGoal(session, "original ".repeat(600)).pipe(Effect.flip)
+      expect(error).toMatchObject({
+        type: "rewrite_failed",
+        message: expect.stringContaining("after 4 attempts"),
+        data: { message: expect.stringContaining("after 4 attempts") },
+      })
+      expect(yield* llm.requests()).toHaveLength(4)
+    }),
+  )
 })
+
+const rewriteGoal = (session: Parameters<Instance.Interface["provide"]>[0], objective: string) =>
+  Instance.Service.use((instances) =>
+    instances.provide(session)(
+      Effect.gen(function* () {
+        yield* Plugin.awaitActivation
+        const rpc = yield* Rpc.Service
+        return yield* rpc.client(Goal.Definition).rewrite({ objective, model })
+      }),
+    ),
+  )
 
 const REVIEW_MARKER = "You are now the reviewer for the session's goal"
 

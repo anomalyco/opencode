@@ -95,7 +95,7 @@ fn sidebar_shows_draft_title(s: &App) -> bool {
         && s.nav_surface() == NavSurface::Sessions
 }
 
-fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
+fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64, u64) {
     let slots = &s.kernel.slots;
     (
         dock::dictation_stamp(s),
@@ -105,6 +105,7 @@ fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
         slots.version(&crate::quote::QUOTE),
         slots.version(&crate::suggestions::SUGGEST),
         rune::Tracked::version(s.composer_ext.attach.queue_tracked()),
+        crate::session::composer::goal::stamp(s),
     )
 }
 
@@ -268,6 +269,24 @@ impl ComposerHost for App {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);
+    }
+    fn composer_send_without_goal(&mut self, tx: &mut Tx) {
+        crate::session::composer::goal::send_without_goal(self, tx);
+    }
+    fn composer_goal_phase(&self) -> Option<session_view::composer::GoalPhase> {
+        crate::session::composer::goal::phase(self)
+    }
+    fn composer_goal_notice(&self, p: &Pal) -> Option<El> {
+        crate::session::composer::goal::notice(self, p)
+    }
+    fn composer_goal_actions(&self, p: &Pal) -> Vec<El> {
+        crate::session::composer::goal::actions(self, p)
+    }
+    fn composer_goal_overlay(&self, p: &Pal) -> Option<El> {
+        crate::session::composer::goal::overlay(self, p)
+    }
+    fn composer_input_locked(&self) -> bool {
+        crate::session::composer::goal::rewriting(self) || crate::session::composer::goal::confirming(self)
     }
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.submit_mode(crate::send::SubmitMode::InPlace, tx);
@@ -560,6 +579,7 @@ impl ComposerHost for App {
         // shell mode); instant commits such as suggestion toggles ignore `follow_edge`.
         tx.follow_edge();
         let before = composer_on_change_guards(self);
+        crate::session::composer::goal::refresh(self, tx);
         crate::dictation::dismiss_error(self);
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         crate::tab_hints::cancel(self, tx);

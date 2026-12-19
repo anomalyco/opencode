@@ -106,6 +106,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Settings/Appearance",
     "Composer/Auto-accept",
     "Composer/Commands",
+    "Composer/Goal overflow",
     "Timeline/Compacted summary",
     "Files/Link tips",
     "Timeline/Session mention",

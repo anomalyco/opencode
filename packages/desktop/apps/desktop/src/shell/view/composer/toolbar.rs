@@ -191,6 +191,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             rune::Tracked::untracked(&s.route),
             Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
         );
+    let goal_w = crate::session::composer::goal::toolbar_width(s);
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -201,7 +202,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (queues, editing_ready, has_queue, meta.has_effort),
+        (queues, editing_ready, has_queue, meta.has_effort, goal_w.to_bits()),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -219,7 +220,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             .h(28.0)
             .gap(2.0)
             .center_y()
-            .children(items_inner(s, p, scope, queues, editing_ready, has_queue, &meta))
+            .children(items_inner(s, p, scope, queues, editing_ready, has_queue, &meta, goal_w))
     })]
 }
 
@@ -236,6 +237,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             meta: Rc::clone(&meta),
         });
     });
+    let goal_w = crate::session::composer::goal::toolbar_width(s);
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -246,6 +248,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
+        goal_w.to_bits(),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -261,7 +264,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             .h(28.0)
             .center_y()
             .shrink()
-            .children(trailing_inner(s, p, scope, &meta))
+            .children(trailing_inner(s, p, scope, &meta, goal_w))
     })]
 }
 
@@ -281,6 +284,7 @@ fn resolve_badge(
 
 /// Builds the leading toolbar items and `room` spacer. In a narrow window its pickers fold, a step
 /// at a time (`narrow::Toolbar`), so Send never clips (p263).
+#[allow(clippy::too_many_arguments)]
 fn items_inner(
     s: &App,
     p: &Pal,
@@ -289,6 +293,7 @@ fn items_inner(
     editing_ready: bool,
     has_queue: bool,
     meta: &ToolbarModelMeta,
+    goal_w: f32,
 ) -> Vec<El> {
     let m = meta.measured(s);
     let model = &meta.selected.model;
@@ -296,7 +301,7 @@ fn items_inner(
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
-        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating, goal_w)
     };
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
@@ -353,7 +358,7 @@ fn items_inner(
 // The mic and Submit share one trailing cluster, outside the toolbar's 2 pt gaps.
 const MIC_GAP: f32 = 6.0;
 
-fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
+fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta, goal_w: f32) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
@@ -364,7 +369,7 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
         out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
     }
     if let Some(m) = mic {
-        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, meta).mic);
+        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, meta, goal_w).mic);
         if show_mic {
             out.push(m.mr(MIC_GAP));
         }
@@ -372,11 +377,11 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
     out
 }
 
-fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
+fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta, goal_w: f32) -> narrow::Toolbar {
     let m = meta.measured(s);
     let shell_w = shell_exit_w(s);
     let eff = m.effort_w.filter(|_| !m.default_effort);
-    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating, goal_w)
 }
 
 fn shell_exit_w(s: &App) -> Option<f32> {
@@ -399,6 +404,7 @@ fn folds(
     effort_w: Option<f32>,
     mic: bool,
     dictating: bool,
+    goal_w: f32,
 ) -> narrow::Toolbar {
     let model_w = model_w.map(|w| w + badge_w);
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
@@ -406,8 +412,8 @@ fn folds(
     let need = |k: usize| {
         let t = narrow::Toolbar::after(k);
         let picker_chev = t.chevrons;
-        // The add button and its 2 pt margin, the room, and Send.
-        let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
+        // The add button and its 2 pt margin, the room, and Send (plus the overflow actions).
+        let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32 + goal_w, 3usize);
         if mic && (dictating || (shell_w.is_none() && t.mic)) {
             sum += 28.0 + MIC_GAP;
         }

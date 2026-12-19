@@ -56,6 +56,22 @@ impl App {
 
     pub(super) fn composer_on_key_inner(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::tab_hints::key_down(self, ev, tx);
+        if crate::session::composer::goal::rewriting(self) {
+            if ev.key == Key::Escape && !tx.key_repeat() {
+                crate::session::composer::goal::cancel_rewrite(self, tx);
+            }
+            return true;
+        }
+        if crate::session::composer::goal::confirming(self) {
+            if !tx.key_repeat() {
+                match ev.key {
+                    Key::Escape => crate::session::composer::goal::dismiss_confirm(self, tx),
+                    Key::Enter => crate::session::composer::goal::confirm_send(self, tx),
+                    _ => {}
+                }
+            }
+            return true;
+        }
         if crate::keys::field_overlay_key(self, ev, tx) {
             return true;
         }

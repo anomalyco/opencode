@@ -35,6 +35,13 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if overlays_and_shortcuts(s, ev, tx, true) || global(s, ev, tx) {
         return true;
     }
+    if ev.key == Key::Escape
+        && !tx.key_repeat()
+        && crate::session::composer::goal::rewriting(s)
+    {
+        crate::session::composer::goal::cancel_rewrite(s, tx);
+        return true;
+    }
     // ⌘Z and ⇧⌘Z that no text field took bring archives back and send them again.
     if crate::undo::key(s, ev, tx) {
         return true;

@@ -18,8 +18,10 @@ import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
 import REMINDER from "./goal/reminder.txt"
+import REWRITE from "./goal/rewrite.txt"
 
-export const MAX_OBJECTIVE = 4_000
+export const MAX_OBJECTIVE = Goal.MAX_OBJECTIVE
+const MAX_REWRITE_ATTEMPTS = 4
 export const MAX_ROUNDS = 50
 export const MAX_STALLS = 3
 /** How long an active goal may sit idle, waiting on background work that never reports, before it pauses. */
@@ -44,6 +46,10 @@ const Verdict = Schema.Struct({
 type Verdict = typeof Verdict.Type
 const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
 
+const RewriteAnswer = Schema.Struct({ objective: Schema.String })
+const decodeRewriteJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+const decodeRewriteAnswer = Schema.decodeUnknownOption(RewriteAnswer)
+
 const USAGE = "Usage: /goal <objective> | pause | resume | clear"
 
 export const Plugin = define({
@@ -60,6 +66,59 @@ export const Plugin = define({
     const rpc = yield* ctx.rpc
       .register(Goal.Definition, {
         get: (input) => read(input.sessionID).pipe(Effect.map((goal) => goal ?? null)),
+        rewrite: (input, call) =>
+          Effect.gen(function* () {
+            const original = input.objective.trim()
+            if (!original) {
+              const message = "A goal objective cannot be empty."
+              return yield* Effect.fail(call.error("rewrite_failed", message, { message }))
+            }
+            if (original.length <= MAX_OBJECTIVE) return { objective: original }
+
+            const history: Array<{ answer: string; feedback: string }> = []
+            let lastLength = original.length
+            for (let attempt = 0; attempt < MAX_REWRITE_ATTEMPTS; attempt++) {
+              const response = yield* ctx.experimental.generate
+                .text({ prompt: rewritePrompt(original, history), model: input.model })
+                .pipe(
+                  Effect.map((result) => result.text),
+                  Effect.catch((error) => {
+                    const message = rewriteError(error)
+                    return Effect.fail(call.error("rewrite_failed", message, { message }))
+                  }),
+                )
+              const parsed = parseRewriteAnswer(response)
+              if (parsed === undefined) {
+                history.push({
+                  answer: response,
+                  feedback:
+                    'Your previous answer was not a JSON object with a string "objective" field. Reply with only the JSON object {"objective":"..."} and no commentary.',
+                })
+                continue
+              }
+              const objective = normalizeObjective(parsed)
+              if (!objective) {
+                history.push({
+                  answer: response,
+                  feedback:
+                    'Your previous answer had an empty objective. Return the rewritten objective in {"objective":"..."}.',
+                })
+                continue
+              }
+              lastLength = objective.length
+              if (objective.length > MAX_OBJECTIVE) {
+                history.push({
+                  answer: response,
+                  feedback: `The rephrase you gave was ${objective.length} characters, still over the ${MAX_OBJECTIVE} character limit by ${objective.length - MAX_OBJECTIVE}. Make it under ${MAX_OBJECTIVE} characters while preserving all requirements and the original style.`,
+                })
+                continue
+              }
+              return { objective }
+            }
+
+            const message = `Could not shorten the goal objective to ${MAX_OBJECTIVE} characters after ${MAX_REWRITE_ATTEMPTS} attempts (last was ${lastLength} characters).`
+            return yield* Effect.fail(call.error("rewrite_failed", message, { message }))
+          }),
       })
       .pipe(Effect.orDie)
 
@@ -551,6 +610,56 @@ function unquote(text: string) {
   if (!quoted) return text
   const pairs: Record<string, string> = { '"': '"', "'": "'", "“": "”", "‘": "’" }
   return pairs[quoted[1] ?? ""] === quoted[3] ? (quoted[2] ?? "").trim() : text
+}
+
+function rewritePrompt(original: string, history: ReadonlyArray<{ answer: string; feedback: string }>) {
+  const parts = [
+    REWRITE.trim(),
+    "",
+    `The goal objective limit is ${MAX_OBJECTIVE} characters. The objective below is ${original.length} characters; shorten it to at most ${MAX_OBJECTIVE} characters.`,
+    "",
+    "<objective>",
+    original,
+    "</objective>",
+  ]
+  for (const turn of history) {
+    parts.push("", "<assistant>", turn.answer, "</assistant>", "<user>", turn.feedback, "</user>")
+  }
+  return parts.join("\n")
+}
+
+// Models sometimes wrap the JSON in a code fence or add a sentence around it. Only the string in
+// the object is ever used; surrounding commentary is never part of the objective.
+function parseRewriteAnswer(text: string): string | undefined {
+  const trimmed = text.trim()
+  const candidates = [trimmed]
+  const start = trimmed.indexOf("{")
+  const end = trimmed.lastIndexOf("}")
+  if (start !== -1 && end > start) {
+    const slice = trimmed.slice(start, end + 1)
+    if (slice !== trimmed) candidates.push(slice)
+  }
+  for (const candidate of candidates) {
+    const json = decodeRewriteJson(candidate)
+    if (Option.isNone(json)) continue
+    const answer = decodeRewriteAnswer(json.value)
+    if (Option.isSome(answer)) return answer.value.objective
+  }
+  return undefined
+}
+
+// A model may echo the command even when asked not to; it is not part of the objective.
+function normalizeObjective(text: string) {
+  return text.trim().replace(/^\/goal(?:\s+|$)/i, "").trim()
+}
+
+function rewriteError(error: unknown) {
+  const message =
+    error && typeof error === "object" && "message" in error && typeof error.message === "string"
+      ? error.message.trim()
+      : ""
+  if (!message) return "Could not rewrite the goal objective."
+  return `Could not rewrite the goal objective: ${message.length > 300 ? `${message.slice(0, 299)}…` : message}`
 }
 
 // One pass, so an objective that contains a placeholder is not expanded again.
