@@ -675,9 +675,9 @@ pub fn controls_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: u
     let rim_attached = matches!(placement, styles::Placement::ComposerRim { .. }) && s.composer_rim_card();
     let (has_pills, align) = (pill_count > 0 && !pills.is_empty(), s.lane_align());
     let (knob_stamp, hover_none, dock_w) = (crate::knobs::jump_knobs_stamp(knobs), crate::style::hover_none(), crate::style::dock_w());
-    let settled_sw = style == styles::JumpStyle::FrostedCircle && shown && crate::style::settled_software();
+    let settled_sw = crate::style::settled_software();
     let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
-    let btn_key = (id, look.id, shown, executing, rim_attached, quiet, hover_none, settled_sw, opencode_i18n::locale().id(), knob_stamp, pal_key);
+    let btn_key = (id, look.id, (shown, executing, rim_attached, quiet, hover_none, settled_sw), opencode_i18n::locale().id(), (crate::scroller::device_scale().to_bits(), rune::text::font_epoch()), knob_stamp, pal_key);
     let (offset, pills_bottom, centre_dy, room) = match placement {
         styles::Placement::Floating { lift } => {
             let (offset, room) = if has_pills { with_prefixed_key("activity-pills-", id, |k| floating_fit(s, Some(k), style, lift, &look.fit)) }
