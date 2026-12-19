@@ -12,6 +12,7 @@ use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::INSTANT;
 use opencode_ui::tab::TabExt;
+use opencode_ui::virtual_key::with_sanitized_key;
 
 use crate::data::{file_tab_key, file_tab_path};
 use crate::{FilesHost, ops, view, viewer};
@@ -99,35 +100,6 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
         .child(col().key("narrow-files-body").w_full().grow(1.0).min_h(0.0).child(body))
 }
 
-/// Formats `"{prefix}{value}"` into a 256-byte stack buffer, replacing ASCII `/`, `\`, and `:`
-/// with `_`, falling back to a single heap `String` when the combined length exceeds 256 bytes.
-fn with_sanitized_key<R>(prefix: &str, value: &str, f: impl FnOnce(&str) -> R) -> R {
-    let total = prefix.len().checked_add(value.len());
-    if let Some(len) = total
-        && len <= 256
-    {
-        let mut buf = [0u8; 256];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        for (dst, &b) in buf[prefix.len()..len].iter_mut().zip(value.as_bytes()) {
-            *dst = match b {
-                b'/' | b'\\' | b':' => b'_',
-                _ => b,
-            };
-        }
-        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
-            return f(s);
-        }
-    }
-    let mut owned = total.map_or_else(String::new, String::with_capacity);
-    owned.push_str(prefix);
-    for ch in value.chars() {
-        owned.push(match ch {
-            '/' | '\\' | ':' => '_',
-            _ => ch,
-        });
-    }
-    f(&owned)
-}
 
 /// `session-mobile-files-header`: All files (`Button` small ghost, `mx-2`), then the open files
 /// as line tabs, under the strip's 1 px `border-base` rule.
