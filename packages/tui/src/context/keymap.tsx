@@ -60,6 +60,7 @@ const Context = createContext<{
   readonly mode: Mode
   readonly dispatch: (id: string, input?: string) => void
   readonly input: (id: string) => string | undefined
+  readonly shortcuts: ReturnType<typeof createShortcuts>
 }>()
 
 function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
@@ -121,6 +122,7 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
           mode,
           dispatch,
           input: (id) => (invocation?.id === id ? invocation.input : undefined),
+          shortcuts: createShortcuts(config),
         }}
       >
         <TextareaBindings />
@@ -332,22 +334,21 @@ function groupCommands(commands: readonly KeymapCommand[] = []) {
   )
 }
 
-function useShortcuts() {
-  const value = useValue()
+function createShortcuts(config: KeymapConfig) {
   const shortcuts = useKeymapSelector((keymap) => {
     const commands = keymap.getCommands({ visibility: "registered" }).map((command) => command.name)
     const bindings = keymap.getCommandBindings({ visibility: "registered", commands })
+    const options = formatOptions(config)
     return new Map(
       commands.map((id) => {
         const current = bindings.get(id) ?? []
+        const list = current.map((binding) => formatKeySequence(binding.sequence, options))
         return [
           id,
           {
-            first: formatKeySequence(current[0]?.sequence, formatOptions(value.config)),
-            all: formatCommandBindings(current, formatOptions(value.config)),
-            list: current
-              .map((binding) => formatKeySequence(binding.sequence, formatOptions(value.config)))
-              .filter((shortcut): shortcut is string => shortcut !== undefined),
+            first: list[0] ?? "",
+            all: formatCommandBindings(current, options),
+            list,
           },
         ]
       }),
@@ -364,6 +365,10 @@ function useShortcuts() {
       return shortcuts().get(id)?.list ?? []
     },
   }
+}
+
+function useShortcuts() {
+  return useValue().shortcuts
 }
 
 function useShortcut(id: string) {
