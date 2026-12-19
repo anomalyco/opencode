@@ -121,7 +121,7 @@ describe("custom providers from the Promise entry", () => {
       yield StreamEvent.finish({ reason: "tool-calls" })
     })
     const response = await ai.generate({
-      model,
+      model: { ...model, capabilities: { systemUpdates: true } },
       messages: [
         Message.user("hi"),
         Message.system("Be <brief>"),
