@@ -38,10 +38,18 @@ pub(crate) use reserve::OpenJournal;
 use reserve::{Reservation, ReserveStep};
 use rows::{apply, note, settled};
 
+/// Whether an `UpdateRestart` flush writes `<db>-handoff` immediately or defers the atomic disk
+/// write until `finish_stop` has closed SQLite and verified final `(db_len, wal_len)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandoffWrite {
+    Immediate,
+    DeferToClose,
+}
+
 pub(crate) enum Msg {
     /// Commands are in the queue (`super::Queue`).
     Wake,
-    Flush { reason: FlushReason, started: Instant, reply: SyncSender<FlushReport> },
+    Flush { reason: FlushReason, started: Instant, handoff: HandoffWrite, reply: SyncSender<FlushReport> },
     FirstFrame { done: Option<Loaded> },
     Stop { reason: FlushReason },
 }

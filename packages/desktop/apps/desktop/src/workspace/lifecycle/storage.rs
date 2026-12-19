@@ -631,13 +631,15 @@ pub fn set_preview(server: &str, session: &str, value: Option<(i64, Arc<[u8]>)>)
 /// Maximum time `flush` waits for an in-flight stage-B storage join during quit.
 const QUIT_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Lands every queued write. `wait`: block until it's durable (close, quit, session end), else
-/// ask the writer and go on (a window hidden).
-pub fn flush(reason: FlushReason, wait: bool) {
+/// Drains pending off-UI JSON writes and, on shutdown reasons, transitions and waits for any
+/// in-flight stage-B storage join before returning the ready backing storage (if any).
+fn prepare_flush(reason: FlushReason, wait: bool) -> Option<Storage> {
     let is_shutdown = matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart);
+    #[cfg(target_arch = "wasm32")]
+    let _ = wait;
     #[cfg(not(target_arch = "wasm32"))]
     if !wait && !is_shutdown && json_writer::enqueue_flush(reason) {
-        return;
+        return None;
     }
     #[cfg(not(target_arch = "wasm32"))]
     if is_shutdown || wait {
@@ -660,7 +662,13 @@ pub fn flush(reason: FlushReason, wait: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         json_writer::drain_or_flush_sync();
     }
-    let Some(storage) = ready_storage() else { return };
+    ready_storage()
+}
+
+/// Lands every queued write. `wait`: block until it's durable (close, quit, session end), else
+/// ask the writer and go on (a window hidden).
+pub fn flush(reason: FlushReason, wait: bool) {
+    let Some(storage) = prepare_flush(reason, wait) else { return };
     storage.flush(reason, if wait { Duration::from_secs(2) } else { Duration::ZERO });
 }
 
@@ -700,8 +708,11 @@ pub fn close() {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn close_with(reason: FlushReason) {
     crate::launch::last_exit::mark_clean();
-    flush(reason, true);
-    if let Some(storage) = ready_storage() { storage.close_with(reason); }
+    // Drain off-UI JSON writes and wait for any in-flight stage-B join once, then let
+    // `Storage::close_with` execute the single 2 s flush before stopping the writer.
+    if let Some(storage) = prepare_flush(reason, true) {
+        storage.close_with(reason);
+    }
 }
 
 /// Non-blocking approximate bytes in the storage read cache and SQLite (`(0, 0)` if unready/contended).

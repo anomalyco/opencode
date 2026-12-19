@@ -520,8 +520,15 @@ pub fn run_native() {
     servers::sidecar::trampoline::run_if_asked();
     askpass::run_if_asked();
     stdio::sanitize_and_attach_console();
-    // Before anything else starts: a macOS/Linux update helper exits here before AppKit/runtime init.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    // Windows: shed inherited PCA compat layers before spawning any child (e.g. relaunched app)
+    // and leave the install folder so an update helper's CWD cannot lock it during swap.
+    #[cfg(windows)]
+    {
+        rune::handoff::shed_pca_compat_layers();
+        rune::handoff::leave_install_folder();
+    }
+    // Before anything else starts: an update helper exits here before runtime/feature init.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     updater::apply::run_if_asked();
     #[cfg(target_os = "linux")]
     rune::handoff::exit_after_appimage_install_if_asked();
@@ -541,12 +548,6 @@ pub fn run_native() {
     // workers, retiring burst workers) and `rune::task::idle()` loops park idle.
     rune::task::on_idle(on_worker_idle);
     opencode_plugin_runtime::tasks::configure_on_idle(on_worker_idle);
-    // Before anything is started: what this process starts doesn't inherit the installer's layer.
-    #[cfg(windows)]
-    rune::handoff::shed_pca_compat_layers();
-    // And none of them holds the install folder as its working folder (an update renames it).
-    #[cfg(windows)]
-    rune::handoff::leave_install_folder();
     // The setup's run of a new install: the GPU's cache is made and nothing else starts.
     #[cfg(windows)]
     launch::warm_gpu_if_asked();
@@ -566,8 +567,6 @@ pub fn run_native() {
     launch::trace::begin();
     telemetry::launched();
     init_features();
-    #[cfg(windows)]
-    updater::apply::run_if_asked();
     #[cfg(windows)]
     install::run_if_asked();
     launch::print_version_if_asked();

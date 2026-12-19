@@ -10,7 +10,7 @@ use rune_core::machine::Attempt;
 use super::durability::WalEvent;
 use super::reserve::Reservation;
 use super::rows::{self, cmd_name, slow};
-use super::{Msg, Stamp, Writer, ran, stats, with_unsynced};
+use super::{HandoffWrite, Msg, Stamp, Writer, ran, stats, with_unsynced};
 use crate::machine::draft_gc::{self, BLOB_GRACE_MS, DraftGcEvent, STARTUP_COLLECT_DELAY_MS};
 use crate::machine::write_behind::WriteBehindEvent;
 use crate::native::{SharedQueue, boot_record, handoff_packet, import, lock_queue, schema, search};
@@ -201,7 +201,7 @@ impl Writer {
             self.drain_queued(&queue, None, &mut idle_heap, false);
             match msg {
                 Ok(Msg::Wake) => {}
-                Ok(Msg::Flush { reason, started, reply }) => {
+                Ok(Msg::Flush { reason, started, handoff, reply }) => {
                     let _ = step_idle_heap(&mut idle_heap, IdleHeapEvent::Work);
                     rune_core::marks::mark("writer.flush");
                     let report = self.flush(reason, started);
@@ -211,7 +211,13 @@ impl Writer {
                             && !self.has_pending()
                             && self.wal.is_durable()
                         {
-                            self.prepare_boot_handoff();
+                            let already_current = handoff == HandoffWrite::DeferToClose
+                                && self.pending_handoff.as_ref().is_some_and(|(db, _, db_len, wal_len)| {
+                                    handoff_packet::lengths_of(db) == Some((*db_len, *wal_len))
+                                });
+                            if !already_current {
+                                self.prepare_boot_handoff(handoff);
+                            }
                         } else {
                             self.clear_boot_handoff();
                         }
@@ -332,7 +338,7 @@ impl Writer {
                 && !self.has_pending()
                 && self.wal.is_durable()
             {
-                self.prepare_boot_handoff();
+                self.prepare_boot_handoff(HandoffWrite::DeferToClose);
             } else {
                 self.clear_boot_handoff();
             }
@@ -382,8 +388,10 @@ impl Writer {
         // no unexpected DB/WAL mutation occurred during close, then write the final stamp.
         drop(self);
         if let Some((db, bytes, db_len, wal_len)) = handoff {
-            if handoff_packet::lengths_of(&db) == Some((db_len, wal_len)) {
-                handoff_packet::write(&db, &bytes);
+            if handoff_packet::lengths_of(&db) == Some((db_len, wal_len))
+                && handoff_packet::write(&db, &bytes)
+            {
+                rune_core::marks::mark("writer.boot_handoff");
             } else {
                 handoff_packet::remove(&db);
             }
@@ -391,10 +399,11 @@ impl Writer {
         rune_core::marks::mark("writer.stopped");
     }
 
-    /// Captures the current boot packet after a confirmed durable `UpdateRestart` flush and
-    /// writes `<db>-handoff` atomically, recording pre-close `(db_len, wal_len)` for close-time
-    /// verification.
-    fn prepare_boot_handoff(&mut self) {
+    /// Captures the current boot packet after a confirmed durable `UpdateRestart` flush,
+    /// recording pre-close `(db_len, wal_len)` for close-time verification. Standalone flushes
+    /// write `<db>-handoff` atomically now; closing flushes defer the disk write to `finish_stop`
+    /// so it runs once after `drop(self)` closes SQLite.
+    fn prepare_boot_handoff(&mut self, write: HandoffWrite) {
         let Some(db) = self.conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from) else {
             return;
         };
@@ -410,9 +419,18 @@ impl Writer {
             self.clear_boot_handoff();
             return;
         };
-        if handoff_packet::write(&db, &bytes) {
-            rune_core::marks::mark("writer.boot_handoff");
-            self.pending_handoff = Some((db, bytes, db_len, wal_len));
+        match write {
+            HandoffWrite::Immediate => {
+                if handoff_packet::write(&db, &bytes) {
+                    rune_core::marks::mark("writer.boot_handoff");
+                    self.pending_handoff = Some((db, bytes, db_len, wal_len));
+                } else {
+                    self.clear_boot_handoff();
+                }
+            }
+            HandoffWrite::DeferToClose => {
+                self.pending_handoff = Some((db, bytes, db_len, wal_len));
+            }
         }
     }
 
