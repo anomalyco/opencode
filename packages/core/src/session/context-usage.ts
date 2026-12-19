@@ -187,7 +187,11 @@ const resolvePrompt = Effect.fnUntraced(function* (
   const baseText =
     sel?.agent.info.system || !model
       ? rawBase
-      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
+      : OptimizePlugin.apply(
+          rawBase,
+          { id: model.id, modelID: info?.modelID, name: modelName, family: info?.family },
+          toolNames,
+        )
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase
