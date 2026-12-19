@@ -59,11 +59,17 @@ pub struct Wire {
     pub marks: Vec<UserMention>,
 }
 
+pub(super) type PillIter<'a> = dyn Iterator<Item = (Range<usize>, &'a str)> + 'a;
+
+pub(super) fn trimmed_span(text: &str) -> (usize, usize) {
+    let lead = text.len() - text.trim_start().len();
+    (lead, lead + text.trim().len())
+}
+
 /// `text`'s trimmed span as byte offsets, and the pills inside it (empty ones and ones spanning
 /// an edge dropped).
 pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usize, usize, impl Iterator<Item = &'a (Range<usize>, S)>) {
-    let lead = text.len() - text.trim_start().len();
-    let end = lead + text.trim().len();
+    let (lead, end) = trimmed_span(text);
     (lead, end, pills.iter().filter(move |(r, _)| r.start >= lead && r.end <= end && r.start < r.end))
 }
 
@@ -72,7 +78,7 @@ pub fn inside_trimmed<'a, S>(text: &str, pills: &'a [(Range<usize>, S)]) -> (usi
 /// resolve against `directory`.
 #[inline]
 pub fn wire<S: AsRef<str>>(text: &str, pills: &[(Range<usize>, S)], directory: &str, skill_name: impl Fn(&str) -> String) -> Wire {
-    wire_with(text, pills, directory, skill_name, |_| false)
+    wire_resolved_inner(text, &mut pills.iter().map(|(r, s)| (r.clone(), s.as_ref())), directory, &skill_name, &|_: &str| None)
 }
 
 /// Like [`wire`], resolving `attachment:<key>` pills whose mime is `image/*` via `is_image`.
@@ -84,36 +90,35 @@ pub fn wire_with<S: AsRef<str>>(
     skill_name: impl Fn(&str) -> String,
     is_image: impl Fn(&str) -> bool,
 ) -> Wire {
-    wire_resolved(text, pills, directory, skill_name, |id| is_image(id).then_some(MentionKind::Image))
+    wire_resolved_inner(
+        text,
+        &mut pills.iter().map(|(r, s)| (r.clone(), s.as_ref())),
+        directory,
+        &skill_name,
+        &|id: &str| is_image(id).then_some(MentionKind::Image),
+    )
 }
 
-#[inline]
-fn wire_resolved<S: AsRef<str>>(
-    text: &str,
-    pills: &[(Range<usize>, S)],
-    directory: &str,
-    skill_name: impl Fn(&str) -> String,
-    resolve_attachment: impl Fn(&str) -> Option<MentionKind>,
-) -> Wire {
-    let (lead, end, inside) = inside_trimmed(text, pills);
-    let mut flat: Vec<(usize, &Range<usize>, &str)> = inside.enumerate().map(|(i, (r, s))| (i, r, s.as_ref())).collect();
-    wire_resolved_inner(text, lead..end, &mut flat, directory, &skill_name, &resolve_attachment)
-}
-
+#[inline(never)]
 fn wire_resolved_inner(
     text: &str,
-    span: Range<usize>,
-    pills: &mut [(usize, &Range<usize>, &str)],
+    pills: &mut PillIter<'_>,
     directory: &str,
     skill_name: &dyn Fn(&str) -> String,
     resolve_attachment: &dyn Fn(&str) -> Option<MentionKind>,
 ) -> Wire {
+    let (lead, end) = trimmed_span(text);
+    let mut flat: Vec<(usize, Range<usize>, &str)> = pills
+        .filter(|(r, _)| r.start >= lead && r.end <= end && r.start < r.end)
+        .enumerate()
+        .map(|(i, (r, id))| (i, r, id))
+        .collect();
     let trimmed = text.trim();
-    pills.sort_unstable_by_key(|&(idx, r, _)| (r.start, idx));
+    flat.sort_unstable_by_key(|(idx, r, _)| (r.start, *idx));
     let mut out = Wire { display: trimmed.to_owned(), ..Default::default() };
     let utf16 = |s: &str| s.encode_utf16().count();
-    let mut at = span.start;
-    for &(_, range, id) in &*pills {
+    let mut at = lead;
+    for (_, range, id) in flat {
         if range.start < at {
             continue;
         }
@@ -173,7 +178,7 @@ fn wire_resolved_inner(
         }
         at = range.end;
     }
-    out.text.push_str(&text[at..span.end]);
+    out.text.push_str(&text[at..end]);
     out
 }
 
@@ -193,12 +198,12 @@ pub fn mention_wire(host: &dyn crate::MentionsHost) -> Wire {
     } else {
         Vec::new()
     };
-    wire_resolved(
+    wire_resolved_inner(
         &composer.text,
-        &pills,
+        &mut pills.into_iter(),
         &directory,
-        |id| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
-        |att_id| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
+        &|id: &str| skills.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone()),
+        &|att_id: &str| attached.iter().find(|a| a.id == att_id).and_then(|a| super::badge::attached_kind(&a.mime)),
     )
 }
 
