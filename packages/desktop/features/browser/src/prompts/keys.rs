@@ -156,12 +156,7 @@ pub(super) fn handle_modal_key(s: &mut dyn BrowserSurfaceHost, tab_id: u64, ev: 
     if let Some((dialog_id, kind, is_repeat, armed)) = dialog_info {
         if plain && ev.key == Key::Escape {
             if !repeat {
-                let stop = s.prompts()
-                    .dialogs
-                    .get(&tab_id)
-                    .filter(|f| f.id == dialog_id)
-                    .is_some_and(|f| f.stop);
-                s.browser_mut().host.answer_dialog(tab_id, dialog_id, false, String::new(), stop);
+                dismiss_modal(s, tab_id);
             }
             return true;
         }
@@ -227,8 +222,7 @@ pub(super) fn handle_modal_key(s: &mut dyn BrowserSurfaceHost, tab_id: u64, ev: 
     if let Some((auth_id, armed)) = auth_info {
         if plain && ev.key == Key::Escape {
             if !repeat {
-                clear_auth_for_tab(s, tab_id);
-                s.browser_mut().host.answer_auth(tab_id, auth_id, None);
+                dismiss_modal(s, tab_id);
             }
             return true;
         }
@@ -277,6 +271,19 @@ pub(super) fn handle_modal_key(s: &mut dyn BrowserSurfaceHost, tab_id: u64, ev: 
         return true;
     }
     false
+}
+
+/// Cancels the active JS dialog (preserving its repeat-suppression flag) or HTTP auth challenge on `tab_id`.
+pub(super) fn dismiss_modal(s: &mut dyn BrowserSurfaceHost, tab_id: u64) {
+    if let Some(dialog_id) = s.browser().host.tab(tab_id).and_then(|t| t.prompts.dialog.open().map(|d| d.id)) {
+        let stop = s.prompts().dialogs.get(&tab_id).filter(|f| f.id == dialog_id).is_some_and(|f| f.stop);
+        s.browser_mut().host.answer_dialog(tab_id, dialog_id, false, String::new(), stop);
+        return;
+    }
+    if let Some(auth_id) = s.browser().host.tab(tab_id).and_then(|t| t.prompts.auth.active().map(|a| a.challenge.id)) {
+        clear_auth_for_tab(s, tab_id);
+        s.browser_mut().host.answer_auth(tab_id, auth_id, None);
+    }
 }
 
 /// `MODAL`-band key isolation fallback when the browser pane holds focus behind an open modal.

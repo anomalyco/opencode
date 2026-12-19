@@ -197,7 +197,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundReque
                 }
                 let (k, multi) = (f.key(tab), f.multi(tab));
                 let d = dock(s, &f);
-                if multi && d.custom_on(&k) {
+                if d.custom_on(&k) {
                     d.custom.remove(&k);
                 } else {
                     mark_custom_active(d, &k, multi);

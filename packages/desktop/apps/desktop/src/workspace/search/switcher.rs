@@ -528,10 +528,10 @@ impl SwitcherHost for App {
         self.indexing_history(crate::fulltext::Surface::Palette)
     }
 
-    fn before_switcher_open(&mut self) -> bool {
+    fn before_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
         // Wake only dormant plugins whose `enabled`/`hidden` callbacks are not evaluated natively.
         crate::plugin_host::dormant::wake_kind(self, "commands", &["enabled", "hidden"]);
-        let restore = self.composer.focused || self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).restore_composer();
+        let restore = merge_restore_origin(self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).restore_origin(), self.composer.focused, return_focus);
         self.close_picker(false);
         self.close_project_switcher(false);
         if self.project_state.home_menu_open {
@@ -748,7 +748,7 @@ impl Feature<App> for SwitcherFeature {
                 .with_key(|s, ev, tx| s.switcher_key(ev, tx))
                 .with_dismiss(|s, tx| {
                     tx.instant();
-                    close(s, true);
+                    close_with_tx(s, true, tx);
                 }),
         );
         builder.register_overlay(
@@ -768,7 +768,7 @@ impl Feature<App> for SwitcherFeature {
                 .after_key(OVERLAY_ID)
                 .with_dismiss(|s, tx| {
                     tx.instant();
-                    project::close(s, true);
+                    project::close_with_tx(s, true, tx);
                 }),
         );
         builder.add_setup("switcher.waker", |s, w| {

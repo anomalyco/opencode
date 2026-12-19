@@ -79,6 +79,9 @@ fn verified_mono_advance(font: rune::TextStyle) -> Option<f32> {
 /// 2. A real laid-out width for `card_key` via `rune::memo::layout_with` (floored in 16-pt
 ///    buckets; returns `0` when unmeasured so lines never clip on cold frame 0).
 pub(super) fn max_unwrapped_cols(card_key: &str, look: &Look) -> usize {
+    if look.assistive {
+        return 0;
+    }
     let Some(mono_adv) = verified_mono_advance(look.font) else {
         return 0;
     };
