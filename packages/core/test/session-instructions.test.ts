@@ -229,6 +229,33 @@ describe("SessionInstructions", () => {
     }),
   )
 
+  it.live("skips instruction files inside a registered skill's folder", () =>
+    Effect.gen(function* () {
+      const location = yield* Location.Service
+      const dir = location.directory
+      const skillDir = path.resolve(dir, ".agents", "skills", "demo")
+      yield* mkdir(path.resolve(skillDir, "rules"))
+      yield* writeAgents(path.resolve(skillDir, "AGENTS.md"), "compiled-skill-rules")
+      yield* Effect.promise(() => fs.writeFile(path.resolve(skillDir, "rules", "x.md"), "one rule"))
+      const skills = yield* Skill.Service
+      yield* skills.transform((editor) =>
+        editor.add({
+          id: Skill.ID.make("demo"),
+          name: Skill.Name.make("demo"),
+          path: AbsolutePath.make(path.resolve(skillDir, "SKILL.md")),
+          content: "",
+        }),
+      )
+
+      const session = yield* Session.Service
+      const registry = yield* Tool.Service
+      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+      yield* executeTool(registry, readCall(sessionID, "call-rule", ".agents/skills/demo/rules/x.md"))
+
+      expect(yield* synthetics(sessionID)).toHaveLength(0)
+    }),
+  )
+
   it.live("injects a newly created AGENTS.md in a directory where CLAUDE.md was previously injected", () =>
     Effect.gen(function* () {
       const location = yield* Location.Service
