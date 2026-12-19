@@ -51,15 +51,16 @@ E16-model-picker and X03-automations-dialog.
   `sub` on child sessions or zero descendant spend) (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-55`).
 - Rust: `◑ 429k` (`indicator`, `ring`, `compact`). The ring `○◔◑◕●` fills to the nearest quarter of the
   context. The percent follows it only from 80%, in the warning role, and from 95% in the error role: `◕ 86% 172k`.
-  Warm prompt cache hit rate (`99.5% cache`, suppressed on cold start) and, when `session.footer_cost` is on and the
-  total cost is positive, the root session's descendant spend (`$0.45 sub`, formatted with `short_money`) follow after
-  two-space separators. While the session's sidebar shows its Context section (`opencode.sidebar.context` active and
-  mounted), the indicator shows the ring only. The footer learns this from a claim of its own in `sidebar.content`
-  that draws nothing (`PROBE`); a plugin that lists the slot's claims sees it. In a short row the indicator drops
-  the subagent breakdown, then cache hit %, then the cost, then the tokens, then the percent, then the ring
-  (`fitted_in`).
-- Reason: a number shows when it needs attention, and a fact is on screen once. The sidebar's Context section keeps
-  the exact count, percent, cache hit / cold-start line, cost, and subagent spend.
+  Prompt cache hit rate stays out of the inline footer; it shows only in the indicator's hover tooltip
+  (`99.5% cached` or `cold start · 0% cached`, below) and the sidebar's Context section. When `session.footer_cost`
+  is on and the total cost is positive, the root session's descendant spend (`$0.45 sub`, formatted with
+  `short_money`) follows after a two-space separator. While the session's sidebar shows its Context section
+  (`opencode.sidebar.context` active and mounted), the indicator shows the ring only. The footer learns this from a
+  claim of its own in `sidebar.content` that draws nothing (`PROBE`); a plugin that lists the slot's claims sees it.
+  In a short row the indicator drops the subagent breakdown (`$0.45 sub`, when `session.footer_cost` is on), then the
+  cost, then the tokens, then the percent, then the ring (`fitted_in`).
+- Reason: a number shows in the footer only when it needs attention, and a fact is on screen once. The sidebar's
+  Context section keeps the exact count, percent, cache hit / cold-start line, cost, and subagent spend.
 
 ## The ring is an image where the terminal is seen to show one
 

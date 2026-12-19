@@ -4,7 +4,7 @@ use opencode_plugin::abi::interact::{Event, Handled};
 use opencode_plugin::abi::v2::{ContentRef, MountId, Node, Place, Source, Surface, SurfaceInput};
 use opencode_plugin::abi::{self, Absolute, Click, Layout, Placement, PromptInput, SlotInput, Span, Width, Wrap};
 use opencode_plugin::slot;
-use opencode_tui_ui::locale::{format_percent, string_width, truncate_width};
+use opencode_tui_ui::locale::{string_width, truncate_width};
 use unicode_width::UnicodeWidthStr;
 
 use super::goal::{self, Goal, Goals};
@@ -471,14 +471,12 @@ enum Detail {
     Percent,
     Tokens,
     Cost,
-    /// Warm prompt cache hit percentage (`99.5% cache`); suppressed on cold start.
-    Cache,
     /// Root session's descendant spend breakdown (`$0.45 sub`), gated with [`COST`].
     Sub,
 }
 
-/// The indicator in `room` cells: extras go first (subagent breakdown, then cache hit %), then the cost (and both
-/// cost parts below [`NARROW`] columns), then the tokens, then the percent and the ring, leaving nothing.
+/// The indicator in `room` cells: the subagent breakdown goes first, then the cost (and both cost parts below
+/// [`NARROW`] columns), then the tokens, then the percent and the ring, leaving nothing.
 fn fitted_in(snapshot: Snapshot, width: u16, room: usize, sidebar: bool, show_cost: bool, glyphs: Glyphs) -> Vec<Span> {
     let fits = |spans: &Vec<Span>| spans.iter().map(|span| span.text.width()).sum::<usize>() <= room;
     let allow_cost = show_cost && width >= NARROW;
@@ -489,7 +487,7 @@ fn fitted_in(snapshot: Snapshot, width: u16, room: usize, sidebar: bool, show_co
         0.0
     };
     let first = if sidebar { Detail::Ring } else { Detail::Sub };
-    [Detail::Sub, Detail::Cache, Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
+    [Detail::Sub, Detail::Cost, Detail::Tokens, Detail::Percent, Detail::Ring]
         .into_iter()
         .filter(|detail| *detail <= first && (!sidebar || *detail == Detail::Ring))
         .map(|detail| indicator(snapshot.usage, cost, subagent_cost, detail, glyphs))
@@ -503,8 +501,8 @@ fn room(width: u16) -> usize {
     (width - (width / 2).min(28)) as usize
 }
 
-/// The usage up to `detail`: the ring, then `429k $3.1k  99.5% cache  $0.45 sub`, with the percent before them once
-/// the context nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
+/// The usage up to `detail`: the ring, then `429k $3.1k  $0.45 sub`, with the percent before them once the context
+/// nears full: `◕ 86% 172k $3.1k`. The spans without a role take the indicator's colour.
 fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail, glyphs: Glyphs) -> Vec<Span> {
     let percent = usage.and_then(|usage| usage.percent);
     let ring = percent.map(|percent| glyphs.ring(percent));
@@ -518,10 +516,6 @@ fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail
             .flatten()
             .collect();
     let figures = (!figures.is_empty()).then(|| Span::new(figures.join(" ")));
-    let cache = usage
-        .filter(|usage| detail >= Detail::Cache && !usage.cold_start)
-        .and_then(|usage| usage.cache_hit_percent)
-        .map(|hit| Span::new(format!("{} cache", format_percent(hit))));
     let sub = (detail >= Detail::Sub && subagent_cost.is_finite() && subagent_cost > 0.0)
         .then(|| Span::new(format!("{} sub", short_money(subagent_cost))));
     let mut spans = Vec::new();
@@ -535,7 +529,6 @@ fn indicator(usage: Option<Usage>, cost: f64, subagent_cost: f64, detail: Detail
     push(ring, " ");
     push(lead, " ");
     push(figures, " ");
-    push(cache, "  ");
     push(sub, "  ");
     spans
 }
@@ -847,26 +840,23 @@ mod tests {
             };
             let snapshot = Snapshot { usage: Some(usage), cost, subagent_cost: sub };
             for show in [false, true] {
-                let mut wider = (false, false, false, false);
+                let mut wider = (false, false, false);
                 for room in 0..=60 {
                     let text = plain(fitted_in(snapshot, 200, room, false, show, Glyphs::Quarters));
                     let has_tokens = text.contains(&compact(usage.tokens));
                     let has_sub = text.contains(" sub");
-                    let has_cache = text.contains("99.5% cache");
                     let has_cost = text.contains(&short_money(cost));
                     assert!(text.width() <= room, "{room}: {text}");
+                    assert!(!text.contains("cache"), "{room}: cache shown inline: {text}");
                     assert!(has_tokens || !has_cost || cost == 0.0, "{room}: cost went after tokens: {text}");
-                    assert!(has_tokens || !has_cache, "{room}: cache went after tokens: {text}");
-                    assert!(has_cache || !has_sub, "{room}: sub went after cache: {text}");
                     if show && cost > 0.0 {
-                        assert!(has_cost || !has_cache, "{room}: cache outlived cost: {text}");
                         assert!(has_cost || !has_sub, "{room}: sub outlived cost: {text}");
                     } else {
                         assert!(!text.contains('$'), "{room}: a cost not chosen: {text}");
                     }
-                    let shown = (has_tokens, show && cost > 0.0 && has_cost, has_cache, has_sub);
+                    let shown = (has_tokens, show && cost > 0.0 && has_cost, has_sub);
                     assert!(
-                        shown.0 >= wider.0 && shown.1 >= wider.1 && shown.2 >= wider.2 && shown.3 >= wider.3,
+                        shown.0 >= wider.0 && shown.1 >= wider.1 && shown.2 >= wider.2,
                         "{room}: more room shows less: {text}"
                     );
                     wider = shown;
@@ -876,7 +866,7 @@ mod tests {
                 assert!(!narrow.contains(" sub"), "{narrow}");
             }
         }
-        // Warm cache + subagent breakdown match TS labels (no leading `+`), and cold start is hidden in the footer.
+        // Subagent breakdown matches TS labels (no leading `+`), and cache rate stays out of the inline footer.
         let warm = Snapshot {
             usage: Some(Usage {
                 tokens: 100_100.0,
@@ -890,7 +880,7 @@ mod tests {
         };
         let text = plain(fitted_in(warm, 100, 60, false, true, Glyphs::Quarters));
         assert!(text.contains("$1.45"), "{text}");
-        assert!(text.contains("99.5% cache"), "{text}");
+        assert!(!text.contains("cache"), "{text}");
         assert!(text.contains("$0.45 sub"), "{text}");
         assert!(!text.contains("+$0.45 sub"), "{text}");
         let cold = Snapshot {
