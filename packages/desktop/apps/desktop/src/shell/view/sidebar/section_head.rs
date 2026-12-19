@@ -37,9 +37,9 @@ pub(crate) fn motion(head: El) -> El {
         .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::row_motion::GLIDE, Spring::new(0.16, 0.0))))
 }
 
-/// A header's end cluster: an unsent draft's mark, then the end slot (`sections::head_end_slot`).
-pub(crate) fn tail(draft: Option<El>, slot: El) -> El {
-    row().key("tail").gap(3.0).center_y().children(draft).child(slot)
+/// A header's end cluster: the end slot (`sections::head_end_slot`).
+pub(crate) fn tail(slot: El) -> El {
+    row().key("tail").gap(3.0).center_y().child(slot)
 }
 
 /// The end padding for `.pr` after a header's `tail`: its mark on the rows' status column.

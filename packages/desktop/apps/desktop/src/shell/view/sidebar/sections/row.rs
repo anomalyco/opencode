@@ -263,7 +263,7 @@ fn tab_meta<'a>(
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
     let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
     let wants_act = !draft && !preview_only && !actions.is_empty();
-    let (activity, archived) = if design.shows_time() || wants_act { session_facts(s, &t.server, &t.id) } else { (0, false) };
+    let (activity, _) = if design.shows_time() || wants_act { session_facts(s, &t.server, &t.id) } else { (0, false) };
     let line2 = Line2 {
         design,
         project: if design.shows_project() { project_label(face.project, face.dir) } else { "" },
@@ -278,7 +278,8 @@ fn tab_meta<'a>(
             activity,
             pinned: false,
             unread: raw_mark == Some(TabItemStatus::Unread),
-            hideable: !archived,
+            // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
+            hideable: false,
         };
         (row, actions)
     });

@@ -13,6 +13,7 @@ pub(crate) mod list_stamp;
 mod peek_chrome;
 pub(crate) mod pinned_area;
 pub(crate) mod pins;
+pub(crate) mod project_head;
 pub(crate) mod row_motion;
 pub(crate) mod rows;
 pub(crate) mod section_head;

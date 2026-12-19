@@ -585,15 +585,6 @@ pub fn session_count(s: &App, uids: &[String]) -> usize {
     sessions_of(s, uids).len()
 }
 
-/// Hide each session, `picked` a Hide menu choice (`hide:<choice>`): for a while, until it
-/// replies or for good. Its tab stays open.
-pub fn hide(s: &mut App, uids: &[String], picked: &str, tx: &mut Tx) {
-    clear_selection(s);
-    for (server, id) in sessions_of(s, uids) {
-        crate::shell::navigation::apply_hide(s, &server, &id, 0, picked, tx);
-    }
-}
-
 /// Delete each session, once confirmed: they and their subagents leave the list and open tabs at
 /// once and one toast offers them all back; the deletes go only when it does (`session_menu::delete`).
 pub fn delete(s: &mut App, uids: &[String], tx: &mut Tx) {

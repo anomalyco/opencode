@@ -1,14 +1,17 @@
 //! A section header, in the sidebar's one header look (`section_head`): its name, a count badge
 //! after it while folded, and in the tabs' own end slot whether one of them works or waits. A
 //! press folds it, a drag carries the section anywhere in the list, a double press or Rename
-//! section names it in place, the end slot's ✕ removes it and a right-click opens its menu. A tab
-//! dragged over it lights it: an accent wash and ring, its label bright.
+//! section names it in place, the end slot's ✕ removes it and a right-click opens its menu. A
+//! project's group (Group by Project) has a + there instead, and its menu is the project's
+//! (`project_head`). A tab dragged over it lights it: an accent wash and ring, its label bright.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use super::*;
+use super::super::project_head::{self, Place};
 use super::super::section_head;
+use opencode_kit::servers::ServerKey;
 use crate::tabs::sections::{self as sec, Drop, FIELD, LIVE, SECTIONS, Section, naming};
 use opencode_i18n::t;
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -68,28 +71,12 @@ fn wire_header_actions(node: El, id: &str) -> El {
     let node = node
         .on_press(move |s: &mut App, tx: &mut Tx| sec::header_press(s, &toggle_id, tx))
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| sec::header_drag(s, &drag_id, d, tx));
-    // A project's group folds and moves among the groups; its name comes from the project.
+    // A project's group folds and moves among the groups; its name and menu come from the project.
     if sec::model::is_group(id) {
-        return node;
+        return node.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::project_group(s, &menu_id, press.into(), tx));
     }
     node.on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::header(s, &menu_id, press.into(), tx))
-}
-
-/// A folded section's end: an unsent draft's mark, and in the end slot what its tabs are doing,
-/// paired with the remove button when `remove_id` is `Some`.
-fn collapsed_tail(
-    p: &Pal,
-    hidden_draft: bool,
-    status: Option<TabItemStatus>,
-    remove_id: Option<&str>,
-) -> (Option<El>, El) {
-    let draft_el = hidden_draft.then(|| super::super::pins::draft_mark(p));
-    let slot = match remove_id {
-        Some(id) => removable_end_slot(p, id, status),
-        None => end_slot(p, status, false),
-    };
-    (draft_el, slot)
 }
 
 /// The slot at a header's end, on the rows' status column: `status` while folded.
@@ -102,12 +89,10 @@ pub(crate) fn end_slot(p: &Pal, status: Option<TabItemStatus>, hover_hide: bool)
     }
 }
 
-/// End slot for a removable section: swaps `status` for the remove ✕ on hover, or lays them
-/// side-by-side when `hover_none()` keeps ✕ permanently visible.
-fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
-    let hover_none = session_view::style::hover_none();
+/// The remove ✕ of a section a person made.
+fn remove_button(p: &Pal, id: &str) -> El {
     let id = id.to_owned();
-    let remove = row()
+    row()
         .key("remove")
         .role("button")
         .label_static(t!("rune.sections.remove"))
@@ -119,20 +104,41 @@ fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
-        .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
+        .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted))
+}
+
+/// End slot for a removable section: swaps `status` for the remove ✕ on hover, or lays them
+/// side-by-side when `hover_none()` keeps ✕ permanently visible.
+fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
+    action_end_slot(p, status, remove_button(p, id))
+}
+
+/// End slot for a project's group in either sort: `status`, swapped for the + on hover.
+pub(crate) fn project_end_slot(p: &Pal, status: Option<TabItemStatus>, server: ServerKey, place: Place) -> El {
+    action_end_slot(p, status, project_head::new_button(p, super::row::SLOT, server, place))
+}
+
+/// End slot that swaps `status` for `action` on hover, or lays them side-by-side when
+/// `hover_none()` keeps `action` permanently visible.
+fn action_end_slot(p: &Pal, status: Option<TabItemStatus>, action: El) -> El {
+    let hover_none = session_view::style::hover_none();
     match (hover_none, status) {
-        (true, Some(m)) => {
-            super::row::side_by_side_slot("end", super::row::status_mark(p, m), remove)
-        }
+        (true, Some(m)) => super::row::side_by_side_slot("end", super::row::status_mark(p, m), action),
         (_, status) => {
-            let remove = if hover_none {
-                remove
-            } else {
-                remove.group_opacity(0.0, 1.0)
-            };
-            end_slot(p, status, true).child(remove.absolute(0.0, 0.0))
+            let action = if hover_none { action } else { action.group_opacity(0.0, 1.0) };
+            end_slot(p, status, true).child(action.absolute(0.0, 0.0))
         }
     }
+}
+
+/// Project group `section`'s new session: in `project`'s folder on its tabs' server, or a scratch
+/// folder for No project where the server allows one.
+pub(super) fn group_place(s: &App, section: &Section, tabs: &[usize], project: Option<&model::Project>) -> Option<(ServerKey, Place)> {
+    if section.id == sec::model::GROUP {
+        return crate::start_location::no_project(s).then(|| (crate::servers::runtime::active(s).clone(), Place::Scratch));
+    }
+    let server = tabs.first().and_then(|&i| s.tabs.get(i))?.server.clone();
+    Some((server, Place::Project(project?.clone())))
 }
 
 /// Visual-only header for the floating section drag preview in `preview.rs`.
@@ -141,11 +147,10 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let group = sec::model::is_group(&section.id);
     let label = section_head::label(section.name.clone(), if lifted { p.text } else { p.muted }, group);
     let status = collapsed.then(|| mark(s, tabs)).flatten();
-    let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
-    let (draft_el, slot) = collapsed_tail(p, hidden_draft, status, None);
+    let slot = end_slot(p, status, false);
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).motion(super::GLIDE)
         .children(group.then(|| group_avatar(s, p, section, group_project(s, section, tabs)))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
-        .child(row().key("tail").gap(3.0).center_y().children(draft_el).child(slot))
+        .child(section_head::tail(slot))
 }
 
 /// Accent `(wash, ring_alpha)` when a dragged tab targets a section directly or via a member row.
@@ -160,7 +165,7 @@ fn target_tint(p: &Pal, direct: bool, member: bool) -> Option<(Color, f32)> {
 }
 
 /// Borrowed project backing a Group by Project header, skipping the no-project folder group.
-fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -> Option<&'a model::Project> {
+pub(super) fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -> Option<&'a model::Project> {
     if section.id == sec::model::GROUP {
         return None;
     }
@@ -230,7 +235,6 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
     let status = collapsed.then(|| mark(s, tabs)).flatten();
-    let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
     let project_key = project.map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
     });
@@ -241,7 +245,8 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     (
         (icons_ver, project_key),
         (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
-        (status, hidden_draft, hidden_sec, s.settings.new_navigation.show_count),
+        (status, hidden_sec, s.settings.new_navigation.show_count),
+        (section.id == sec::model::GROUP).then(|| crate::start_location::no_project(s)),
         (hd.direct, hd.member, hd.dissolving, shift_bits),
     )
         .hash(&mut h);
@@ -251,11 +256,17 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
         rune::memo(head_key, ver, || {
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
             let label = section_head::label(section.name.clone(), if target { p.text } else { p.muted }, group);
-            let (draft_el, slot) = collapsed_tail(p, hidden_draft, status, (!group).then_some(section.id.as_str()));
-            let end = section_head::tail(draft_el, slot);
+            let action = match group.then(|| group_place(s, section, tabs, project)).flatten() {
+                Some((server, place)) => Some(project_head::new_button(p, super::row::SLOT, server, place)),
+                None => (!group).then(|| remove_button(p, &section.id)),
+            };
+            let slot = match action {
+                Some(action) => action_end_slot(p, status, action),
+                None => end_slot(p, status, false),
+            };
+            let end = section_head::tail(slot);
             let avatar = group.then(|| group_avatar(s, p, section, project));
             let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
-            let head = if hidden_draft { head.description_static(t!("rune.sidebar.unsentDraft")) } else { head };
             let head = head.pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
                 .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
                 .child(end);
@@ -292,7 +303,7 @@ pub(crate) fn recent(s: &App, p: &Pal, key: &str, id: &str, name: &str, collapse
             .child(section_head::label(name.to_owned(), p.muted, false))
             .children(section_head::folded_count(s, p, collapsed, count))
             .child(el().grow(1.0))
-            .child(section_head::tail(None, slot))
+            .child(section_head::tail(slot))
             .on_press(move |s: &mut App, _: &mut Tx| sec::sessions::fold(s, &toggle_id))
             .on_double_press(move |s: &mut App, tx: &mut Tx| sec::start_rename(s, &rename_id, tx))
             .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| super::menu::recent_header(s, &menu_id, collapsed, press.into(), tx))

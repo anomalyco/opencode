@@ -526,14 +526,9 @@ fn group_marker(p: &Pal, color: PinColor, hidden: Option<HiddenMark>, vertical: 
     marker
 }
 
-fn group_has_hidden_draft(s: &App, g: &PinGroup, open: bool) -> bool {
-    !open && g.sessions.iter().any(|r| !pins::is_current(s, r) && super::pins::session_has_draft(s, &r.server, &r.session_id, false))
-}
-
 fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let hidden = pins::hidden_mark(s, g);
-    let hidden_draft = group_has_hidden_draft(s, g, open);
     let menu_open = with_prefixed_key("pin-group-menu-", &g.id, |menu_key| s.popup.open_at(menu_key));
     let hidden_tag = hidden.map(|m| match m {
         HiddenMark::Attention => 1u8,
@@ -543,7 +538,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.scale_bits, ctx.locale_id, ctx.rtl, ctx.hover_none),
-        (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, hidden_draft, menu_open),
+        (g.id.as_str(), g.name.as_str(), g.color, open, hidden_tag, menu_open),
     )
         .hash(&mut h);
     let header_row = with_prefixed_key("pin-group-row-", &g.id, |hdr_key| {
@@ -553,7 +548,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
             let (toggle_id, ctx_id, trigger_id) = (g.id.clone(), g.id.clone(), g.id.clone());
             let menu_key = format!("pin-group-menu-{}", g.id);
             let (trigger_key, ctx_key) = (menu_key.clone(), menu_key.clone());
-            let mut trigger = with_prefixed_key("pin-group-trigger-", &g.id, |k| row().key(k))
+            let trigger = with_prefixed_key("pin-group-trigger-", &g.id, |k| row().key(k))
                 .role("button")
                 .label(g.name.clone())
                 .expanded(open)
@@ -582,11 +577,7 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
                 .child(el().key("hover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(6.0).fill(p.hover).group_opacity(0.0, 1.0).a11y_hidden())
                 .child(marker)
                 .child(label_el)
-                .children(hidden_draft.then(|| super::pins::draft_mark(p)))
                 .child(with_prefixed_key("pin-group-trigger-", &g.id, |k| group_chevron(p, open, k)));
-            if hidden_draft {
-                trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-            }
             let dots = super::super::home::projects::icon_button(p, menu_key.as_str(), t!("navigation.group.options"), &ic::OUTLINE_DOTS, menu_open)
                 .menu_button(menu_key.as_str(), move |s: &mut App, tx: &mut Tx| {
                     open_group_menu(s, &trigger_id, trigger_key.clone().into(), rune::Align::End, tx)
@@ -613,14 +604,13 @@ fn vertical_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], ctx: Verti
 fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hints: bool) -> El {
     let open = !pins::state(s).doc.collapsed.get(&g.id).copied().unwrap_or(false);
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let hidden_draft = group_has_hidden_draft(s, g, open);
     let marker = group_marker(p, g.color, pins::hidden_mark(s, g), false, rtl);
     let (_, _, outline) = group_colors(g.color, p.dark);
     let toggle_id = g.id.clone();
     let ctx_id = g.id.clone();
     let ctx_key = format!("pin-group-h-{}", g.id);
     let menu_open = s.popup.open_at(&ctx_key);
-    let mut trigger = with_prefixed_key("pin-group-h-trigger-", &g.id, |k| row().key(k))
+    let trigger = with_prefixed_key("pin-group-h-trigger-", &g.id, |k| row().key(k))
         .role("button")
         .label(g.name.clone())
         .expanded(open)
@@ -636,15 +626,9 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
         })
         // Top tabs open it under the group's start (official's hidden `Menu.Trigger`, `bottom-start`).
         .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_id, ctx_key.clone().into(), rune::Align::Start, tx))
-        .child(marker)
-        .children(hidden_draft.then(|| super::pins::corner_draft_badge(p).pin(None, None, Some(1.0), Some(1.0))));
-    if hidden_draft {
-        trigger = trigger.description_static(t!("rune.sidebar.unsentDraft"));
-    }
+        .child(marker);
     let trigger = if menu_open {
         trigger.fill(p.pressed)
-    } else if hidden_draft {
-        trigger.help(g.name.clone()).help_row(t!("rune.sidebar.unsentDraft"))
     } else {
         trigger.help(g.name.clone())
     };
