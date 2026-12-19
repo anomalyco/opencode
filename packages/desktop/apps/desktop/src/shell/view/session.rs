@@ -184,13 +184,17 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     // only `has_pills` enters `timeline_area_inputs` (for `jump::lane(has_pills)` bottom clearance),
     // so pill churn, `subagents.shells` updates, `fit()` width reads, and `shown_far` flips leave
     // `session-content-{target}` and `timeline-fade-{shown}` warm.
+    let projection_wanted = session_view::timeline::projection_wanted_for(
+        session_view::TimelineHost::transcript_source_id(s),
+        displayed,
+    );
     let timeline_area_base = (
         (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, timeline_pose),
         palette_key,
         locale_id,
         chrome_now,
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
-        (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen, location_missing),
+        (hover_none, settled_software, speech_listening, projection_wanted, web_gen, location_missing),
         (session_surfaces_ver, session_tip_ver),
         (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, (catalog_stamp, mention_found_stamp), children_stamp),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
@@ -219,7 +223,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             (shown_stamp, shown_fx),
                             (
                                 speech_listening,
-                                session_view::timeline::projection_wanted(),
+                                projection_wanted,
                                 web_gen,
                                 device_scale,
                                 shown_extras,
