@@ -36,6 +36,7 @@ pub mod scroller;
 pub mod secret_bar;
 pub mod sheet;
 pub mod style;
+pub mod svg;
 pub mod tab;
 pub mod terminal_font;
 pub mod theme_swatch;

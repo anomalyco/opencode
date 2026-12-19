@@ -486,9 +486,12 @@ impl Images {
     }
 
     fn decode_encoded(cache: &ImageCache, bytes: Arc<[u8]>, max_size: Option<u32>) -> Image {
+        if load::mime(&bytes) == "image/svg+xml" {
+            return opencode_ui::svg::load(cache, bytes);
+        }
         match max_size {
-            Some(max_px) if load::mime(&bytes) != "image/svg+xml" => cache.load_scaled(bytes, max_px as f32, 1.0),
-            _ => cache.load(bytes),
+            Some(max_px) => cache.load_scaled(bytes, max_px as f32, 1.0),
+            None => cache.load(bytes),
         }
     }
 

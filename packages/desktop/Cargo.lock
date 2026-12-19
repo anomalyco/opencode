@@ -1924,9 +1924,11 @@ dependencies = [
 name = "opencode-ui"
 version = "0.0.1"
 dependencies = [
+ "memchr",
  "opencode-i18n",
  "opencode-kit",
  "rune",
+ "rune-core",
  "rune-kit-core",
  "rune-knobs",
  "rune-theme-opencode",
@@ -3212,6 +3214,7 @@ source = "git+https://github.com/anomalyco/rune?rev=0e644dd1010392233fd88222abcb
 dependencies = [
  "rune-core",
  "rune-deflate",
+ "rune-font",
 ]
 
 [[package]]

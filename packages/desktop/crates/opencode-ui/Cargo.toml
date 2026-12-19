@@ -7,9 +7,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
+memchr = "2"
 opencode-i18n = { path = "../opencode-i18n" }
 opencode-kit = { path = "../opencode-kit" }
 rune.workspace = true
+rune-core.workspace = true
 rune-kit = { workspace = true, features = ["markdown", "mermaid"] }
 rune-knobs.workspace = true
 rune-theme-opencode.workspace = true
