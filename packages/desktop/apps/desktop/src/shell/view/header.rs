@@ -427,6 +427,7 @@ fn header_in_with_toggle(
         .ml(6.0)
         .gap(8.0)
         .center_y()
+        .no_window_drag()
         .children(status_el)
         .children(find_el.map(|bar| bar.shrink().min_w(0.0)))
         .children(slots)
@@ -447,7 +448,6 @@ fn header_in_with_toggle(
         .pl(10.0)
         .pr(inset_end)
         .center_y()
-        .window_drag()
         .motion(if session_view::style::settled_software() {
             Spring::NONE
         } else {
@@ -457,6 +457,7 @@ fn header_in_with_toggle(
         .child(crumbs)
         .child(actions)
         .children(scope.is_empty().then(|| el().key(ANCHOR).size(0.0, 28.0).pin(None, Some(10.0), Some(inset_end), None)));
+    let bar = if super::chrome::chrome().sidebar_header() { bar.window_drag_thresholded() } else { bar };
     // Mounted as a pinned top overlay sibling of `timeline-area` (while `header-sticky-spacer`
     // holds `.sticky_top(0.0)` inside the scroll view for `below_sticky` fade and 48 pt clearance).
     bar

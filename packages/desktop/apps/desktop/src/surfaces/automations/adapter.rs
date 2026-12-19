@@ -248,6 +248,10 @@ impl AutomationsHost for App {
     fn collapsed_sidebar_slot(&self) -> El {
         crate::view::sidebar::collapsed_slot(self)
     }
+
+    fn header_window_drag(&self) -> bool {
+        crate::view::chrome().sidebar_header()
+    }
 }
 
 pub struct AutomationsFeature;
