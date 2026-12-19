@@ -345,6 +345,7 @@ export const dict = {
   "docs.version.label": "إصدار الوثائق",
   "docs.version.latest": "(الأحدث)",
   "docs.version.latestDocs": "أحدث الوثائق",
+  "docs.version.latestName": "الأحدث",
   "docs.version.v1Docs": "وثائق V1",
   "docs.version.switch": "{{version}}، تبديل إصدار الوثائق",
   "docs.version.notice": "أنت تتصفّح إصدارًا سابقًا من الوثائق.",

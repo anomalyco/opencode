@@ -364,6 +364,7 @@ export const dict = {
   "docs.version.label": "Versión de los docs",
   "docs.version.latest": "(última)",
   "docs.version.latestDocs": "Docs actuales",
+  "docs.version.latestName": "Más reciente",
   "docs.version.v1Docs": "Docs de V1",
   "docs.version.switch": "{{version}}, cambiar la versión de los docs",
   "docs.version.notice": "Estás viendo una versión anterior de los docs.",
