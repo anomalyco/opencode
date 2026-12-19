@@ -7642,7 +7642,7 @@ describe("SessionRunnerLLM", () => {
 
   for (const kind of ["reasoning", "empty", "whitespace"] as const) {
     scenario(`continues after a stop response with no visible output (${kind})`, function* (s) {
-      const nudge = "Your previous response had no visible output. Continue and produce a visible response or tool call."
+      const nudge = "Your previous response had no visible output. Continue and produce a visible response."
       const empty =
         kind === "reasoning"
           ? TestLLM.stop(
@@ -7708,34 +7708,6 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Try a new response")
     expect(s.requests).toHaveLength(6)
     expect(yield* syntheticCount).toBe(3)
-  })
-
-  scenario("uses the final-step nudge when an empty stop happens on the last step", function* (s) {
-    const agents = yield* Agent.Service
-    yield* agents.transform((editor) =>
-      editor.update(Agent.ID.make("build"), (agent) => {
-        agent.steps = 1
-      }),
-    )
-    const nudge = "Your previous response had no visible output. Reply with a visible response."
-    yield* s.llm.push(
-      TestLLM.stop(
-        StreamEvent.reasoningStart({ id: "thought" }),
-        StreamEvent.reasoningDelta({ id: "thought", text: "Summarizing" }),
-        StreamEvent.reasoningEnd({ id: "thought" }),
-      ),
-      TestLLM.text("Final summary", "summary"),
-    )
-
-    yield* s.runPrompt("Wrap up")
-
-    expect(s.requests).toHaveLength(2)
-    expect(yield* s.context).toMatchObject([
-      { type: "user" },
-      Expected.assistant({ finish: "stop" }, [Expected.reasoning("Summarizing")]),
-      { type: "synthetic", text: nudge },
-      Expected.assistant({ finish: "stop" }, [Expected.text("Final summary")]),
-    ])
   })
 
   scenario("retries an incomplete stream cleanly from the prompt when no tool ran", function* (s) {

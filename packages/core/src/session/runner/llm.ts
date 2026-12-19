@@ -52,10 +52,7 @@ const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
 const CONTINUE_AFTER_EMPTY_RESPONSE =
-  "Your previous response had no visible output. Continue and produce a visible response or tool call."
-
-const CONTINUE_AFTER_EMPTY_LAST_STEP =
-  "Your previous response had no visible output. Reply with a visible response."
+  "Your previous response had no visible output. Continue and produce a visible response."
 
 const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
   message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
@@ -535,10 +532,7 @@ const layer = Layer.effect(
                   message: "Response remained empty after two continuations",
                 },
               })
-            yield* bus.publish(SessionEvent.Synthetic, {
-              sessionID,
-              text: stepLimitReached ? CONTINUE_AFTER_EMPTY_LAST_STEP : CONTINUE_AFTER_EMPTY_RESPONSE,
-            })
+            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {
