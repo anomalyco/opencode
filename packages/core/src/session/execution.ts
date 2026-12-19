@@ -52,6 +52,7 @@ export interface Interface {
     sessionID: SessionSchema.ID,
     options?: {
       readonly resume?: boolean
+      readonly reason?: InterruptReason
     },
   ) => Effect.Effect<boolean>
   /** Resolves once this process owns no active execution for the Session. Returns immediately when idle and never starts work. */
@@ -78,14 +79,23 @@ export interface Interface {
 /** Routes execution from a Session ID to its selected instance's runner. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionExecution") {}
 
-type InterruptReason = "user" | "shutdown"
+/**
+ * Why a caller interrupts an execution. "shutdown" is not a caller-supplied reason: it is only
+ * ever published when the process owner interrupts the execution fiber on teardown, where
+ * `terminal` defaults an unreasoned interruption to it. Callers that supply "shutdown" would
+ * take the shutdown settlement path (claim kept, jobs not cancelled, no idle transition).
+ */
+export type InterruptReason = Exclude<SessionEvent.Execution.Interrupted["data"]["reason"], "shutdown">
 
 /** Rolls back `Execution.Started` when a stop silenced the doorbell before the start could take it. */
 class Silenced {
   readonly _tag = "Silenced" as const
 }
 
-export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?: InterruptReason) {
+export function terminal(
+  exit: Exit.Exit<void, SessionRunner.RunError>,
+  reason?: SessionEvent.Execution.Interrupted["data"]["reason"],
+) {
   if (Exit.isSuccess(exit)) return { type: "succeeded" as const }
   if (Cause.hasInterrupts(exit.cause)) return { type: "interrupted" as const, reason: reason ?? "shutdown" }
   return { type: "failed" as const, error: toSessionError(Cause.squash(exit.cause)) }
@@ -359,7 +369,7 @@ export const layer = Layer.effect(
                 const resumable = next?._tag === "Control" || next?._tag === "Promote"
                 yield* SessionDoorbell.silence(db, sessionID)
                 if (resumable) yield* SessionDoorbell.ring(db, sessionID)
-                return { interrupted: yield* coordinator.interrupt(sessionID, "user"), resumable }
+                return { interrupted: yield* coordinator.interrupt(sessionID, options?.reason ?? "user"), resumable }
               }),
             )
             .pipe(Effect.orDie)
