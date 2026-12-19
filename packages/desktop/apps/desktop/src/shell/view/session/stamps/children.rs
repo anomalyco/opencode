@@ -20,16 +20,17 @@ pub(super) struct ChildActivity {
 
 fn subagent_clock_visible_for_tiles(s: &App, shown: &str) -> bool {
     let _paused = rune::tracked::Paused::new();
+    // Conservative: `Marks` lacks child IDs; a drawn completed row keeps 1 Hz on if another runs.
     crate::agent_rows::has_shown_running_subagent_row(s, shown)
         && rune::Tracked::untracked(&s.timeline_fx.ends)
             .recall
             .has_drawn_subagent_row(shown)
 }
 
-/// Whether `shown` currently displays a running subagent row with a live elapsed-seconds counter.
+/// Whether `shown` should keep the 1 Hz subagent elapsed-seconds stamp armed.
 /// Classic rows (`!timeline_tiles()`) render no elapsed duration; tile rows (`timeline_tiles()`)
-/// do, so the 1 Hz stamp stays armed only while tiles are enabled and a subagent row is in the
-/// drawn viewport window (or before a drawn window is retained).
+/// do, so the 1 Hz stamp stays armed only while tiles are enabled, a child subagent is running,
+/// and any subagent row is in the drawn viewport window (or before a drawn window is retained).
 pub(super) fn subagent_clock_visible(s: &App, shown: &str) -> bool {
     rune::Tracked::untracked(&s.settings).timeline_tiles()
         && subagent_clock_visible_for_tiles(s, shown)
