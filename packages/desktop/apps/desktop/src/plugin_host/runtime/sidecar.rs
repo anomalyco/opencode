@@ -70,8 +70,8 @@ mod imp {
         self, PackageReplaceState, PluginSourcesEnv, PluginSourcesHost,
     };
     use super::fetch::{
-        self, FetchOutcome, FetchedPackage, PackageSnapshot, require_home_dir, resolve_packages,
-        spawn_fetch, take_outcomes,
+        self, FetchOutcome, FetchedPackage, PackageSnapshot, ScopeTracker, require_home_dir,
+        resolve_packages, spawn_fetch, take_outcomes,
     };
     use super::reconcile::reconcile_window_packages;
 
@@ -95,6 +95,8 @@ mod imp {
         dir_watcher: Option<DirResyncWatcher>,
         /// Remote server keys already logged once for unsupported remote GUI plugins.
         noted_remote_servers: BTreeSet<ServerKey>,
+        /// Active local-sidecar directories merged across all live windows, with monotonic stamp.
+        scopes: ScopeTracker,
     }
 
     thread_local! {
@@ -120,25 +122,40 @@ mod imp {
     }
 
     fn scope_stamp(host: &dyn PluginSourcesHost, env: PluginSourcesEnv) -> u64 {
-        use std::cell::Cell;
-        use std::hash::{Hash, Hasher};
-        thread_local! {
-            static LAST: Cell<(usize, u64, u64)> = const { Cell::new((0, u64::MAX, 0)) };
+        let raw = (env.sidecar_stamp)();
+        let update = host.try_sidecar_sync_untracked().and_then(|slot| {
+            let ver = host.project_scope_version();
+            let wid = slot.window_id.get();
+            (wid == 0 || slot.scope_ver.get() != ver).then(|| {
+                let home = (env.home_dir)();
+                (slot, wid, ver, host.local_project_dirs(home.trim()))
+            })
+        });
+        if let Some((slot, wid, ver, dirs)) = update {
+            return COORD.with_borrow_mut(|c| {
+                let wid = if wid != 0 {
+                    wid
+                } else {
+                    let id = c.scopes.alloc_window_id();
+                    slot.window_id.set(id);
+                    id
+                };
+                c.scopes.set_window_dirs(wid, dirs);
+                slot.scope_ver.set(ver);
+                c.scopes.sync_sidecar_stamp(raw)
+            });
         }
-        let (key_ptr, home_ver) = host.home_scope_key();
-        let proj_hash = {
-            let (p, v, h) = LAST.get();
-            if p == key_ptr && v == home_ver {
-                h
-            } else {
-                let next = host.local_project_dirs_hash();
-                LAST.set((key_ptr, home_ver, next));
-                next
+        COORD
+            .with_borrow(|c| c.scopes.stamp_if_unchanged(raw))
+            .unwrap_or_else(|| COORD.with_borrow_mut(|c| c.scopes.sync_sidecar_stamp(raw)))
+    }
+
+    pub(super) fn unregister_window(window_id: u64) {
+        let _ = COORD.try_with(|cell| {
+            if let Ok(mut c) = cell.try_borrow_mut() {
+                c.scopes.remove_window(window_id);
             }
-        };
-        let mut h = std::hash::DefaultHasher::new();
-        ((env.sidecar_stamp)(), proj_hash).hash(&mut h);
-        h.finish()
+        });
     }
 
     fn inspect_sidecar_target(
@@ -499,7 +516,7 @@ mod imp {
                     SidecarTarget::Eligible {
                         server, home_dir, ..
                     } => {
-                        let projects = host.local_project_dirs(&home_dir);
+                        let projects = COORD.with_borrow(|c| c.scopes.active_dirs());
                         let waker = host.waker();
                         spawn_fetch(
                             server,
@@ -743,4 +760,10 @@ pub(in crate::plugin_host::runtime) fn commit_applied_version(
     ver: u64,
 ) {
     imp::commit_applied_version(app, id, ver);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(in crate::plugin_host::runtime) fn unregister_window(window_id: u64) {
+    imp::unregister_window(window_id);
 }

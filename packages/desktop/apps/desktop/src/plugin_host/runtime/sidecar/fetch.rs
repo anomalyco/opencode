@@ -142,6 +142,78 @@ pub(super) fn require_home_dir(env: PluginSourcesEnv) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Tracks the active local-sidecar directories contributed by each live window so the
+/// process-wide coordinator merges them into a single sorted, deduplicated set with a strictly
+/// monotonic generation counter (preventing sibling windows on different projects from
+/// ping-ponging `SidecarGuiMachine`).
+#[derive(Default)]
+pub(super) struct ScopeTracker {
+    next_window_id: u64,
+    scope_gen: u64,
+    last_sidecar_stamp: Option<u64>,
+    window_dirs: BTreeMap<u64, Vec<String>>,
+    active_dirs: Vec<String>,
+}
+
+impl ScopeTracker {
+    pub(super) fn alloc_window_id(&mut self) -> u64 {
+        self.next_window_id = self.next_window_id.wrapping_add(1).max(1);
+        self.next_window_id
+    }
+
+    pub(super) fn set_window_dirs(&mut self, window_id: u64, dirs: Vec<String>) {
+        let changed = if dirs.is_empty() {
+            self.window_dirs.remove(&window_id).is_some()
+        } else if self.window_dirs.get(&window_id) == Some(&dirs) {
+            false
+        } else {
+            self.window_dirs.insert(window_id, dirs);
+            true
+        };
+        if changed {
+            self.rebuild_active_dirs();
+        }
+    }
+
+    pub(super) fn remove_window(&mut self, window_id: u64) {
+        if self.window_dirs.remove(&window_id).is_some() {
+            self.rebuild_active_dirs();
+        }
+    }
+
+    pub(super) fn stamp_if_unchanged(&self, raw: u64) -> Option<u64> {
+        (self.last_sidecar_stamp == Some(raw)).then_some(self.scope_gen)
+    }
+
+    pub(super) fn sync_sidecar_stamp(&mut self, raw: u64) -> u64 {
+        if self.last_sidecar_stamp != Some(raw) {
+            self.last_sidecar_stamp = Some(raw);
+            self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+        self.scope_gen
+    }
+
+    pub(super) fn active_dirs(&self) -> Vec<String> {
+        self.active_dirs.clone()
+    }
+
+    fn rebuild_active_dirs(&mut self) {
+        let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+        for dirs in self.window_dirs.values() {
+            for d in dirs {
+                by_key
+                    .entry(opencode_kit::path::same_directory_key(d))
+                    .or_insert_with(|| d.clone());
+            }
+        }
+        let next: Vec<String> = by_key.into_values().collect();
+        if next != self.active_dirs {
+            self.active_dirs = next;
+            self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+        }
+    }
+}
+
 pub(super) fn spawn_fetch(
     server: opencode_kit::client::Server,
     home_dir: String,
@@ -180,9 +252,10 @@ async fn fetch_on_worker(
             };
         }
     };
-    // Collect active GUI plugin candidates starting with `home_dir`, then explicit open local
-    // project roots (always scoped to an absolute directory, never `None`). Deduplicate by
-    // `server_id` first (home wins over duplicate) and by canonical `desc.directory` once fetched.
+    // Collect active GUI plugin candidates starting with `home_dir`, then active local-sidecar
+    // directories (routed session/draft and busy tabs, always absolute and never `None`).
+    // Deduplicate by `server_id` first (home wins over duplicate) and by canonical `desc.directory`
+    // once fetched.
     let mut candidates: Vec<(String, String, String)> = plugins
         .iter()
         .filter(|p| p.features.gui && matches!(p.state, PluginState::Active))
