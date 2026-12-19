@@ -12,8 +12,14 @@ const TOOL_OUTPUT_MAX_CHARS = 1_250
 export const kept = (message: SessionMessage.CompactionCompleted) =>
   typeof message.metadata?.recent === "string" ? message.metadata.recent : ""
 
-/** One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out. */
-export const messageToText = (message: SessionMessage.Info | SessionStored.User): string => {
+/** Where a stored attachment's read-only file is, by its `media:` ref; undefined when there is none to name. */
+export type StoredPath = (ref: SessionStored.Ref) => string | undefined
+
+/**
+ * One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out.
+ * With `storedPath`, a user attachment stored as a blob names its read-only file, since the text drops its bytes.
+ */
+export const messageToText = (message: SessionMessage.Info | SessionStored.User, storedPath?: StoredPath): string => {
   switch (message.type) {
     // Earlier summaries and instruction updates are handled outside the recent part.
     case "compaction":
@@ -28,7 +34,9 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
       const files =
         message.files?.map((file) => {
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
-          return `[Attached ${file.mime}: ${name}]`
+          const saved = storedPath && "uri" in file ? storedPath(file.uri) : undefined
+          if (saved === undefined) return `[Attached ${file.mime}: ${name}]`
+          return `[Attached ${file.mime}: ${name}, saved read-only at "${saved}"]`
         }) ?? []
       return [...skills, `[User]: ${message.text}`, ...files].join("\n")
     }
