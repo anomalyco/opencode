@@ -98,6 +98,10 @@ pub struct Hover {
     row_at: Cell<Option<Point>>,
     /// The arrow keys have moved through the results since the query last changed.
     pub navigated: bool,
+    /// Keeps `poll_ops` from reopening the flyout on query or row refreshes after an explicit
+    /// keyboard exit from `#effort-flyout` (`Escape`, `Left`, typing, or IME commit) until
+    /// selection moves, the pointer hovers/scrolls, or the flyout is explicitly reopened.
+    suppressed: bool,
     /// The query and the rows the list last revealed its highlight for.
     revealed: Option<(String, u64)>,
     /// Cached `FxHasher` digest of the last [`super::PickerItems`] slice keyed by a [`Weak`]
@@ -129,6 +133,11 @@ impl Hover {
         if let State::Keyed { option, .. } = &mut self.state {
             *option = None;
         }
+    }
+    /// Suppresses automatic `poll_ops` reopen until selection moves, the pointer hovers/scrolls,
+    /// or the flyout is explicitly reopened (called after keyboard exit from `#effort-flyout`).
+    pub(crate) fn suppress_reopen(&mut self) {
+        self.suppressed = true;
     }
     /// Active IME preedit text held while `#effort-flyout` owns the input method.
     pub(crate) fn ime_preedit(&self) -> Option<&str> {
@@ -269,6 +278,19 @@ fn finish_pointer_moved(s: &mut dyn ops::HoverOps, onto: Onto, at: Point, tx: &m
 fn flyout_event_ops(s: &mut dyn ops::HoverOps, event: Event<'_>, tx: &mut Tx) {
     if matches!(event, Event::Keyboard { .. } | Event::Highlight { .. } | Event::Dismissed) {
         s.pickers().hover.clear_scroll(tx);
+    }
+    if s.pickers().hover.suppressed
+        && matches!(
+            event,
+            Event::Highlight { .. }
+                | Event::Keyboard { id: Some(_) }
+                | Event::RowMoved { .. }
+                | Event::Wheel
+                | Event::Scrolled { target: Some(_) }
+                | Event::FlyoutEntered
+        )
+    {
+        s.pickers_mut().hover.suppressed = false;
     }
     let before = s.pickers().hover.flyout_model().map(str::to_owned);
     let before_option = s.pickers().hover.option();
@@ -539,7 +561,11 @@ fn poll_ops(s: &mut dyn ops::HoverOps, now: f64, tx: &mut Tx) -> bool {
     if fresh {
         // A new query starts from its first row at the top, the flyout beside it
         // (`search-list.tsx:132-140`, `select-dialog.tsx:689-692`); so does the dialog opening.
-        model_keyed_ops(s, tx);
+        // Stay closed after an explicit keyboard exit from `#effort-flyout` until selection moves
+        // or the pointer hovers/scrolls.
+        if !s.pickers().hover.suppressed {
+            model_keyed_ops(s, tx);
+        }
         s.pickers_mut().hover.navigated = false;
         tx.scroll_to_y("picker-scroll", 0.0);
     } else if changed {
@@ -555,7 +581,7 @@ fn poll_ops(s: &mut dyn ops::HoverOps, now: f64, tx: &mut Tx) -> bool {
             None => tx.scroll_to_y("picker-scroll", 0.0),
         }
         // The keys' flyout follows the highlight onto the rows that landed (`onActive`).
-        if machine::keyboard_driven(&s.pickers().hover.state) {
+        if !s.pickers().hover.suppressed && machine::keyboard_driven(&s.pickers().hover.state) {
             model_keyed_ops(s, tx);
         }
     }

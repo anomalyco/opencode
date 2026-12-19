@@ -82,6 +82,7 @@ fn picker_ime_ops(s: &mut dyn ops::HostOps, ime: &Ime, tx: &mut Tx) -> bool {
             let had_text = text.chars().any(|c| !c.is_control());
             if flyout_active && (changed || had_text) {
                 s.flyout_event(hover::machine::Event::Keyboard { id: None }, tx);
+                s.pickers_mut().hover.suppress_reopen();
                 s.pickers_mut().search.focused = true;
                 tx.focus("picker-search", false);
             }
@@ -227,8 +228,10 @@ fn flyout_key(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => (index + count - 1) % count,
         key if *key == backward || *key == Key::Escape => {
             // Close the flyout (`State::Closed` with `Input::Keyboard`) while keeping the picker
-            // open; `flyout_event_ops` returns focus to `#picker-search`.
+            // open and suppressing automatic reopen until selection moves or the pointer
+            // hovers/scrolls; `flyout_event_ops` returns focus to `#picker-search`.
             s.flyout_event(hover::machine::Event::Keyboard { id: None }, tx);
+            s.pickers_mut().hover.suppress_reopen();
             return true;
         }
         Key::Enter => {

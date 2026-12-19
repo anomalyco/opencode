@@ -116,7 +116,13 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
     let field = field
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
         .on_input_change(|s: &mut S, _: &mut Tx| s.pickers_mut().query_changed())
-        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx));
+        .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx) || s.picker_search_key(ev, tx))
+        .on_focus_change(|s: &mut S, focused: bool, tx: &mut Tx| {
+            if focused && s.pickers().hover.is_composing() {
+                s.pickers_mut().hover.set_ime_preedit("");
+                tx.instant();
+            }
+        });
     let mut search_slot = row().key("picker-search-slot").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(field);
     if let Some(pre) = preedit {
         let (a, b) = pk.search.range();
@@ -131,6 +137,7 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
                 .center_y()
                 .fill(p.bg_base)
                 .transition(Transition::none())
+                .inert()
                 .a11y_hidden()
                 .child(
                     rich(shown, vec![Span::new(a, a + pre.len()).underline(p.text)])

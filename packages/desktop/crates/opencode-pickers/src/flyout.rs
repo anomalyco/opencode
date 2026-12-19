@@ -170,6 +170,7 @@ fn menu_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if typing {
         if s.pickers().hover.option().is_some() {
             s.flyout_event(super::hover::machine::Event::Keyboard { id: None }, tx);
+            s.pickers_mut().hover.suppress_reopen();
         }
         let pk = s.pickers_mut();
         pk.search.focused = true;
