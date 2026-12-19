@@ -203,7 +203,7 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         let r = host.restore();
         let occupied = r.drafts.get(to).is_some_and(|d| !d.is_empty())
             || r.parked.get(to).is_some_and(|p| !p.is_empty())
-            || r.edits.get(to).is_some_and(|e| !e.text.is_empty());
+            || r.edits.get(to).is_some_and(|e| !e.text.is_empty() || e.history_len() != (0, 0));
         (r.shown.as_deref() == Some(from), r.shown.is_none(), occupied)
     };
     let live_non_empty = shown_none
@@ -245,7 +245,7 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         }
         return DraftPromotion::KeptShown;
     }
-    {
+    let migrated_edit = {
         let r = host.restore_mut();
         let src_text = r.drafts.remove(from);
         let src_parked = r.parked.remove(from);
@@ -266,13 +266,15 @@ pub fn promote_draft_state(host: &mut dyn RestoreHost, from: &str, to: &str, ser
         if keep_parked && let Some(p) = src_parked {
             r.parked.insert(to.to_owned(), p);
         }
-        if let Some(e) = src_edit.filter(|e| !e.text.is_empty()) {
-            r.edits.insert(to.to_owned(), e);
-        }
         if has_text || keep_parked {
             r.set_draft_owner(to.to_owned(), server.clone());
         }
         r.note_parked_drafts_changed();
+        // Match `snapshot_edit`: retain empty editors that still carry undo/redo history.
+        src_edit.filter(|e| !e.text.is_empty() || e.history_len() != (0, 0))
+    };
+    if let Some(e) = migrated_edit && !host.restore().edits.contains_key(to) {
+        super::keep_edit(host, to.to_owned(), Some(e));
     }
     for f in inlines {
         push_parked_inline(&window_id, server, to, f);
@@ -303,4 +305,37 @@ pub fn resolve_promoted_draft(host: &dyn RestoreHost, server: &ServerKey, key: &
         found = true;
     }
     found.then(|| cur.to_owned())
+}
+
+/// Drops promoted-draft redirects pointing at any deleted session in `ids` on `server` (and any
+/// parked staged attachments queued under those sessions or their source draft keys).
+pub fn prune_promoted_sessions(host: &mut dyn RestoreHost, server: &ServerKey, ids: &[String]) {
+    let matched: Vec<(usize, ServerKey, String)> = host
+        .restore()
+        .promoted_drafts
+        .iter()
+        .enumerate()
+        .filter(|(_, (srv, _, to))| host.same_peer_key(srv, server) && ids.iter().any(|id| id == to))
+        .map(|(i, (srv, from, _))| (i, srv.clone(), from.clone()))
+        .collect();
+    if matched.is_empty() {
+        return;
+    }
+    let window_id = host.window_id().to_owned();
+    let promoted = &mut host.restore_mut().promoted_drafts;
+    for (i, _, _) in matched.iter().rev() {
+        promoted.remove(*i);
+    }
+    for id in ids {
+        let _ = take_parked_uploads(&window_id, server, id);
+        let _ = take_parked_inlines(&window_id, server, id);
+    }
+    for (_, srv, from) in &matched {
+        let _ = take_parked_uploads(&window_id, server, from);
+        let _ = take_parked_inlines(&window_id, server, from);
+        if srv != server {
+            let _ = take_parked_uploads(&window_id, srv, from);
+            let _ = take_parked_inlines(&window_id, srv, from);
+        }
+    }
 }

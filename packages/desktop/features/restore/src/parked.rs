@@ -23,7 +23,7 @@ use rune::{Mark, MarkRange, TextEdit};
 
 mod staging;
 
-pub use staging::{DraftPromotion, promote_draft_state, resolve_promoted_draft};
+pub use staging::{DraftPromotion, promote_draft_state, prune_promoted_sessions, resolve_promoted_draft};
 
 pub(crate) use staging::{
     all_parked_inlines, has_staged_attachments, merged_inactive_parked, parked_attachment_keys,
@@ -715,6 +715,21 @@ pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
     composer.focused = focused;
 }
 
+fn can_park_attachment(host: &dyn RestoreHost, server: &ServerKey, key: &str, same_server: bool) -> bool {
+    if host.tabs().iter().any(|t| t.id == key && host.same_peer_key(&t.server, server)) {
+        return true;
+    }
+    if !same_server {
+        return false;
+    }
+    if key.starts_with("draft_") {
+        let r = host.restore();
+        r.drafts.contains_key(key) || r.parked.contains_key(key)
+    } else {
+        host.has_session(key)
+    }
+}
+
 /// A finished upload lands in the draft that started it on `server`, shown or not.
 /// Parks off-composer uploads under `(window_id, server, draft_key)` so remote paths from
 /// Server A can never restore onto Server B under the same draft key.
@@ -724,7 +739,7 @@ pub fn land_upload(host: &mut dyn RestoreHost, server: &opencode_kit::servers::S
     let same_server = host.same_peer_key(&host.active_server(), server);
     match key {
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_path(r),
-        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && host.same_peer_key(&t.server, server)) => {
+        Some(k) if can_park_attachment(host, server, k, same_server) => {
             push_parked_upload(host.window_id(), server, k, r);
             host.restore().note_parked_drafts_changed();
         }
@@ -749,7 +764,7 @@ pub fn land_inline(
     let same_server = host.same_peer_key(&host.active_server(), server);
     match key {
         Some(k) if same_server && composer_holds(host, k) => host.add_attach_file(file),
-        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && host.same_peer_key(&t.server, server)) => {
+        Some(k) if can_park_attachment(host, server, k, same_server) => {
             push_parked_inline(host.window_id(), server, k, file);
             host.restore().note_parked_drafts_changed();
             true

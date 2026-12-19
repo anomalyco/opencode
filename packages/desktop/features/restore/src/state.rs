@@ -409,6 +409,12 @@ impl Restore {
         self.note_parked_drafts_changed();
     }
 
+    /// Whether no promoted-draft attachment redirects are currently tracked.
+    #[inline]
+    pub fn promoted_drafts_empty(&self) -> bool {
+        self.promoted_drafts.is_empty()
+    }
+
     /// Records `from -> to` on `server` (collapsing chains, capped at 32) for late attachment routing.
     pub(crate) fn record_promoted_draft(&mut self, server: &ServerKey, from: &str, to: &str) {
         if from == to {
