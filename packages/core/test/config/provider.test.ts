@@ -15,6 +15,7 @@ import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { PromptCacheKeyPlugin } from "@opencode/core/plugin/provider/prompt-cache-key"
 import { XAIPlugin } from "@opencode/core/plugin/provider/xai"
 import { Provider } from "@opencode/core/provider"
+import { Variant } from "@opencode/core/variant"
 import { withEnv } from "../fixture/env"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
@@ -934,6 +935,143 @@ describe("ConfigProviderPlugin.Plugin", () => {
         id: Model.VariantID.make("high"),
         settings: { effort: "high", thinking: { type: "adaptive", display: "summarized" } },
       })
+    }),
+  )
+
+  it.effect("keeps a non-default subset of effort levels when config moves a catalog model to another package", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("bedrock")
+      const modelID = Model.ID.make("anthropic.claude-opus-5-5")
+      yield* providers.transform((editor) => {
+        editor.models.update(providerID, modelID, (model) => {
+          model.package = "@opencode/ai/providers/amazon-bedrock"
+          model.variants = [...Variant.resolve(model, [{ type: "effort", values: ["low", "xhigh"] }])]
+        })
+      })
+      expect(required(yield* models.get(providerID, modelID)).variants).toEqual(
+        ["low", "xhigh"].map((effort) => ({
+          id: Model.VariantID.make(effort),
+          body: {
+            additionalModelRequestFields: {
+              output_config: { effort },
+              thinking: { type: "adaptive", display: "summarized" },
+            },
+          },
+        })),
+      )
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              bedrock: { models: { [modelID]: { package: "@opencode/ai/providers/amazon-bedrock/mantle" } } },
+            },
+          }),
+        }),
+      ])
+
+      const model = required(yield* models.get(providerID, modelID))
+      expect(model.package).toBe("@opencode/ai/providers/amazon-bedrock/mantle/messages")
+      expect(model.variants).toEqual(
+        ["low", "xhigh"].map((effort) => ({
+          id: Model.VariantID.make(effort),
+          settings: { effort, thinking: { type: "adaptive", display: "summarized" } },
+        })),
+      )
+    }),
+  )
+
+  it.effect("respells catalog variants when a provider-level package override moves its models", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("google")
+      const listed = Model.ID.make("gemini-listed")
+      const unlisted = Model.ID.make("gemini-unlisted")
+      const interactions = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingLevel: id, thinkingSummaries: "auto" },
+      })
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.package = "@opencode/ai/providers/google/interactions"
+        })
+        for (const id of [listed, unlisted])
+          editor.models.update(providerID, id, (model) => {
+            model.variants = ["minimal", "low", "high", "xhigh"].map(interactions)
+          })
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              google: { package: "@opencode/ai/providers/google", models: { [listed]: { name: "Listed" } } },
+            },
+          }),
+        }),
+      ])
+
+      const gemini = (id: string) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingConfig: { includeThoughts: true, thinkingLevel: id } },
+      })
+      expect(required(yield* models.get(providerID, unlisted)).variants).toEqual(
+        ["minimal", "low", "high", "xhigh"].map(gemini),
+      )
+      expect(required(yield* models.get(providerID, listed)).variants).toEqual(
+        ["minimal", "low", "high", "xhigh"].map(gemini),
+      )
+    }),
+  )
+
+  it.effect("falls back to default efforts when respelled variants came from a budget or toggle", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const providerID = Provider.ID.make("google")
+      const listed = Model.ID.make("gemini-budget-listed")
+      const unlisted = Model.ID.make("gemini-budget-unlisted")
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.package = "@opencode/ai/providers/google"
+        })
+        for (const id of [listed, unlisted])
+          editor.models.update(providerID, id, (model) => {
+            model.limit = { context: 1_000_000, output: 65_536 }
+            model.variants = [
+              ...Variant.resolve({ ...model, package: "@opencode/ai/providers/google" }, [
+                { type: "toggle" },
+                { type: "budget_tokens" },
+              ]),
+            ]
+          })
+      })
+      expect(required(yield* models.get(providerID, unlisted)).variants.map((variant) => variant.id)).toEqual(
+        ["none", "high", "max"].map((id) => Model.VariantID.make(id)),
+      )
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              google: {
+                package: "@opencode/ai/providers/google/interactions",
+                models: { [listed]: { name: "Listed" } },
+              },
+            },
+          }),
+        }),
+      ])
+
+      const interactions = ["low", "medium", "high"].map((id) => ({
+        id: Model.VariantID.make(id),
+        settings: { thinkingLevel: id, thinkingSummaries: "auto" },
+      }))
+      expect(required(yield* models.get(providerID, unlisted)).variants).toEqual(interactions)
+      expect(required(yield* models.get(providerID, listed)).variants).toEqual(interactions)
     }),
   )
 
