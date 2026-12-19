@@ -565,7 +565,7 @@ module.exports = plugin.defineApp((ctx) => {
                 serviceConfig = runtime.parseServiceConfig(cfg.stdout, marker);
             }
             if (!serviceConfig.disabled) {
-                const outcome = await tryAdoptService(side, attempt, path, serviceConfig.env);
+                const outcome = await tryAdoptService(side, attempt, path, serviceConfig.env, App.Channel);
                 if (outcome !== "fallback") return;
             }
             if (shuttingDown || sidecars[attempt] !== side) return;

@@ -177,11 +177,6 @@ runtime.parseServiceConfig = function parseServiceConfig(output, marker) {
     return { env, disabled };
 };
 
-// Extracts valid string-to-string entries from a `service.json` payload's top-level `env` object.
-runtime.parseServiceEnv = function parseServiceEnv(output, marker) {
-    return runtime.parseServiceConfig(output, marker).env;
-};
-
 runtime.versionScript = function versionScript(command) {
     return `if [ -x ${command} ]; then ${command} --version 2>/dev/null || true; fi\n`;
 };
@@ -463,21 +458,33 @@ const AWK_PARSE_REG = [
     "}",
 ].join("\n");
 
+// Matches `packages/cli/src/services/service-config.ts` `filename(channel)` and Desktop's
+// `App.Channel` mapping (`"prod"` / `"stable"` share `service.json` with `"latest"`).
+function serviceFilename(channel) {
+    const ch = typeof channel === "string" && channel.length > 0 ? channel : "latest";
+    if (ch === "latest" || ch === "prod" || ch === "stable" || ch === "dev" || ch === "beta" || ch === "next") {
+        return "service.json";
+    }
+    return `service-${ch.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`;
+}
+
 // Adopts a running WSL `opencode serve --service` (or starts it via `service start` when none
-// is live), selects a single winning `service*.json` registration per scan (avoiding re-reading
-// from disk), prints `watcher_pid=<N>` and that exact payload inside format-split random sentinels,
-// then holds the WSL session open while the selected daemon PID stays alive.
-runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, serviceEnv) {
+// is live), selects a single winning registration per scan (avoiding re-reading from disk),
+// prints `watcher_pid=<N>` and that exact payload inside format-split random sentinels, then
+// holds the WSL session open while the selected daemon PID stays alive.
+runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, serviceEnv, channel) {
     if (typeof marker !== "string" || marker.length === 0) return "exit 1\n";
     const qBegin = runtime.quote(`WSL_REG_BEGIN_${marker}`);
     const qEnd = runtime.quote(`WSL_REG_END_${marker}`);
     const qItemBegin = runtime.quote(`WSL_ITEM_BEGIN_${marker}`);
     const qItemEnd = runtime.quote(`WSL_ITEM_END_${marker}`);
     const qAwk = runtime.quote(AWK_PARSE_REG);
+    const qChannelFile = runtime.quote(serviceFilename(channel));
     return [
         ...envPreludeLines(serviceEnv),
         `__oc_bin=${runtime.quote(opencode)}`,
         '__oc_state="$XDG_STATE_HOME"',
+        `__oc_channel_file=${qChannelFile}`,
         "__oc_tab=$(printf '\\t')",
         "__oc_norm_url() {",
         "  __oc_u=$(printf '%s' \"${1:-}\" | tr '[:upper:]' '[:lower:]')",
@@ -495,31 +502,35 @@ runtime.serviceSidecarScript = function serviceSidecarScript(opencode, marker, s
         '  [ "${#__oc_p}" -le 5 ] && [ "$__oc_p" -ge 1 ] && [ "$__oc_p" -le 65535 ] 2>/dev/null || return 0',
         "  printf 'http://%s:%s' \"$__oc_h\" \"$__oc_p\"",
         "}",
+        "__oc_check_file() {",
+        '  [ -f "$1" ] && [ -r "$1" ] || return 1',
+        '  __oc_raw=$(cat -- "$1" 2>/dev/null || true)',
+        '  [ -n "$__oc_raw" ] || return 1',
+        `  __oc_parsed=$(printf '%s\\n' "$__oc_raw" | awk ${qAwk} 2>/dev/null || true)`,
+        '  case "$__oc_parsed" in *"$__oc_tab"*) ;; *) __oc_raw=""; return 1 ;; esac',
+        '  __oc_cand_pid="${__oc_parsed%%$__oc_tab*}"',
+        '  __oc_cand_url="${__oc_parsed#*$__oc_tab}"',
+        '  case "$__oc_cand_pid" in \'\'|0*|*[!0-9]*) __oc_raw=""; return 1 ;; esac',
+        '  if ! { [ "${#__oc_cand_pid}" -le 15 ] && [ "$__oc_cand_pid" -gt 0 ]; } 2>/dev/null; then __oc_raw=""; return 1; fi',
+        '  if ! kill -0 "$__oc_cand_pid" 2>/dev/null; then __oc_raw=""; return 1; fi',
+        '  __oc_cand_norm=$(__oc_norm_url "$__oc_cand_url")',
+        '  if [ -z "$__oc_cand_norm" ]; then __oc_raw=""; return 1; fi',
+        '  if [ -n "$__oc_status_norm" ] && [ "$__oc_cand_norm" != "$__oc_status_norm" ]; then __oc_raw=""; return 1; fi',
+        '  __oc_pid="$__oc_cand_pid"; __oc_sel_json="$__oc_raw"; __oc_raw=""',
+        "  return 0",
+        "}",
         "__oc_scan() {",
         '  __oc_status=$("$__oc_bin" service status </dev/null 2>/dev/null | tr -d \'\\r\' | head -n 1 || true)',
         '  __oc_status_norm=$(__oc_norm_url "$__oc_status")',
-        '  __oc_pid=""; __oc_sel_json=""; __oc_first_pid=""; __oc_first_json=""',
-        '  for __oc_file in "$__oc_state"/opencode/service*.json; do',
-        '    [ -f "$__oc_file" ] && [ -r "$__oc_file" ] || continue',
-        '    __oc_raw=$(cat -- "$__oc_file" 2>/dev/null || true)',
-        '    [ -n "$__oc_raw" ] || continue',
-        `    __oc_parsed=$(printf '%s\\n' "$__oc_raw" | awk ${qAwk} 2>/dev/null || true)`,
-        '    case "$__oc_parsed" in *"$__oc_tab"*) ;; *) __oc_raw=""; continue ;; esac',
-        '    __oc_cand_pid="${__oc_parsed%%$__oc_tab*}"',
-        '    __oc_cand_url="${__oc_parsed#*$__oc_tab}"',
-        '    case "$__oc_cand_pid" in \'\'|0*|*[!0-9]*) __oc_raw=""; continue ;; esac',
-        '    if ! { [ "${#__oc_cand_pid}" -le 15 ] && [ "$__oc_cand_pid" -gt 0 ]; } 2>/dev/null; then __oc_raw=""; continue; fi',
-        '    if ! kill -0 "$__oc_cand_pid" 2>/dev/null; then __oc_raw=""; continue; fi',
-        '    __oc_cand_norm=$(__oc_norm_url "$__oc_cand_url")',
-        '    if [ -z "$__oc_cand_norm" ]; then __oc_raw=""; continue; fi',
-        '    if [ -z "$__oc_first_pid" ]; then __oc_first_pid="$__oc_cand_pid"; __oc_first_json="$__oc_raw"; fi',
-        '    if [ -n "$__oc_status_norm" ] && [ "$__oc_cand_norm" = "$__oc_status_norm" ]; then',
-        '      __oc_pid="$__oc_cand_pid"; __oc_sel_json="$__oc_raw"; __oc_raw=""; break',
-        "    fi",
-        '    __oc_raw=""',
-        "  done",
-        '  if [ -z "$__oc_pid" ]; then __oc_pid="$__oc_first_pid"; __oc_sel_json="$__oc_first_json"; fi',
-        "  unset __oc_raw __oc_first_json",
+        '  __oc_pid=""; __oc_sel_json=""',
+        '  if [ -n "$__oc_status_norm" ]; then',
+        '    for __oc_file in "$__oc_state"/opencode/service*.json; do',
+        '      if __oc_check_file "$__oc_file"; then break; fi',
+        "    done",
+        "  else",
+        '    __oc_check_file "$__oc_state/opencode/$__oc_channel_file" || true',
+        "  fi",
+        "  unset __oc_raw",
         "}",
         "__oc_scan",
         'if [ -z "$__oc_pid" ]; then',
@@ -634,29 +645,12 @@ runtime.parseServiceRegistration = function parseServiceRegistration(output, mar
     const pick = (list) => list.find((c) => c.alive === "1") || list[0] || null;
     const chosen =
         statusUrl !== null
-            ? pick(candidates.filter((c) => c.url === statusUrl)) || pick(candidates)
+            ? pick(candidates.filter((c) => c.url === statusUrl))
             : statusStopped
               ? candidates.find((c) => c.alive === "1") || null
               : pick(candidates);
     if (!chosen || chosen.pid !== watcherPid) return null;
     return { url: chosen.url, password: chosen.password, pid: chosen.pid };
-};
-
-// Removes complete `BEGIN...END` registration blocks and any incomplete trailing `BEGIN...` slice
-// so service passwords never reach logs or error tails.
-runtime.stripServiceRegistration = function stripServiceRegistration(text, marker) {
-    if (typeof text !== "string") return "";
-    if (text.length === 0 || typeof marker !== "string" || marker.length === 0) return text;
-    const begin = `__OC_WSL_REG_BEGIN_${marker}__`;
-    const end = `__OC_WSL_REG_END_${marker}__`;
-    let out = text;
-    while (true) {
-        const start = out.indexOf(begin);
-        if (start === -1) return out;
-        const stop = out.indexOf(end, start + begin.length);
-        if (stop === -1) return out.slice(0, start);
-        out = out.slice(0, start) + out.slice(stop + end.length);
-    }
 };
 
 function trim(s) {

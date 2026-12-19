@@ -157,17 +157,17 @@ service.createRegistrationCollector = function createRegistrationCollector(marke
     return collector;
 };
 
-// Returns `adopt(side, attempt, path, serviceEnv)` -> `"adopted" | "stopped" | "fallback"`.
+// Returns `adopt(side, attempt, path, serviceEnv, channel)` -> `"adopted" | "stopped" | "fallback"`.
 service.createAdopter = function createAdopter(deps) {
     const { program, Process, Http, System, isActive, isStopped, onStopped, appendOutput, onExit, onAdopted, log, wait } =
         deps;
-    return async function adopt(side, attempt, path, serviceEnv) {
+    return async function adopt(side, attempt, path, serviceEnv, channel) {
         const marker = System.RandomId();
         const collector = service.createRegistrationCollector(marker);
         const proc = Process.Spawn({
             program,
             args: runtime.inDistro(["bash", "-se"], side.distro),
-            stdin: runtime.serviceSidecarScript(path, marker, serviceEnv),
+            stdin: runtime.serviceSidecarScript(path, marker, serviceEnv, channel),
             env: { WSL_UTF8: "1" },
         });
         side.process = proc;
