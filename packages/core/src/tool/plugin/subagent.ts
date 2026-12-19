@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
@@ -17,6 +18,9 @@ import { Flag } from "../../flag.js"
 import { waitOffered } from "../wait-guidance.js"
 
 export const name = "subagent"
+
+const closedAgentMessage = (sessionID: SessionSchema.ID) =>
+  `Session ${sessionID} is a closed Code Mode agent session and cannot be continued. Start a new subagent instead.`
 
 export const backgroundResult = (sessionID: SessionSchema.ID, wait: boolean, join = false) => ({
   sessionID,
@@ -107,19 +111,6 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Subagent depth limit reached (${limit}). Increase "experimental.subagent_depth" to allow nested subagents.`,
                 })
-              const agent = yield* agents.resolve(input.agent)
-              if (agent === undefined) return yield* new ToolFailure({ message: `Unknown agent: ${input.agent}` })
-              if (agent.mode === "primary")
-                return yield* new ToolFailure({ message: `Agent ${input.agent} cannot run as a subagent` })
-              yield* permission
-                .assert({
-                  action: name,
-                  resources: [agent.id],
-                  save: [agent.id],
-                  ...Permission.invocation(context),
-                })
-                .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
-
               const existing =
                 input.sessionID === undefined
                   ? undefined
@@ -135,6 +126,22 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // agent() closes its child when the call returns. Its history stays readable, but it cannot be prompted again.
+              if (existing !== undefined && CodeModeAgents.isClosedWorker(existing.id, existing.metadata))
+                return yield* new ToolFailure({ message: closedAgentMessage(existing.id) })
+              const agent = yield* agents.resolve(input.agent)
+              if (agent === undefined) return yield* new ToolFailure({ message: `Unknown agent: ${input.agent}` })
+              if (agent.mode === "primary")
+                return yield* new ToolFailure({ message: `Agent ${input.agent} cannot run as a subagent` })
+              yield* permission
+                .assert({
+                  action: name,
+                  resources: [agent.id],
+                  save: [agent.id],
+                  ...Permission.invocation(context),
+                })
+                .pipe(Effect.mapError((error) => new ToolFailure({ message: `Subagent denied: ${agent.id}`, error })))
+
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
@@ -196,8 +203,10 @@ export const Plugin = {
                   ...(running ? {} : { resume: false }),
                 })
                 .pipe(
-                  Effect.mapError(
-                    (error) => new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
+                  Effect.mapError((error) =>
+                    error instanceof Session.ClosedError
+                      ? new ToolFailure({ message: closedAgentMessage(child.id) })
+                      : new ToolFailure({ message: `Failed to prompt subagent: ${child.id}`, error }),
                   ),
                 )
 
