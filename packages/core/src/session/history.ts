@@ -309,6 +309,7 @@ const messageEntries = Effect.fnUntraced(function* (
   sessionID: SessionSchema.ID,
   boundary: Boundary,
   before?: number,
+  storedPath?: SessionRecentText.StoredPath,
   cache?: CacheState,
   populate = true,
 ): Effect.fn.Return<ReadonlyArray<Entry>, MessageDecodeError> {
@@ -325,10 +326,10 @@ const messageEntries = Effect.fnUntraced(function* (
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = loaded.decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
-    return yield* messageEntries(db, sessionID, boundary, compaction.seq, cache, populate)
+    return yield* messageEntries(db, sessionID, boundary, compaction.seq, storedPath, cache, populate)
   const cachedRecent = cached && kept.length > 0 && cached.fromSeq === fromSeq ? cached.recent : undefined
   const withRecent = compaction
-    ? yield* withRecentText(db, sessionID, loaded.decoded, cachedRecent)
+    ? yield* withRecentText(db, sessionID, loaded.decoded, storedPath, cachedRecent)
     : { entries: loaded.decoded, recent: undefined }
   if (cache && populate) {
     const nextRows = loaded.added.length === 0 ? kept : [...kept, ...loaded.added]
@@ -373,6 +374,7 @@ export const recentText = Effect.fnUntraced(function* (
     db: DatabaseService,
     rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
   ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
+  storedPath?: SessionRecentText.StoredPath,
 ) {
   const start = yield* db
     .select({ seq: SessionMessageTable.seq })
@@ -394,15 +396,19 @@ export const recentText = Effect.fnUntraced(function* (
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
-  // The recent text names attachments by mime and name only, so their bytes are never read.
+  // The recent text names attachments by mime, name and stored file only, so their bytes are never read.
   const kept = yield* decodeRows(db, rows)
-  return kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  return kept
+    .map((message) => SessionRecentText.messageToText(message, storedPath))
+    .filter(Boolean)
+    .join("\n\n")
 })
 
 const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   entries: ReadonlyArray<Entry>,
+  storedPath?: SessionRecentText.StoredPath,
   cached?: CachedRecent,
 ): Effect.fn.Return<
   { readonly entries: ReadonlyArray<Entry>; readonly recent: CachedRecent | undefined },
@@ -416,8 +422,14 @@ const withRecentText = Effect.fnUntraced(function* (
   const hit = cached && cached.compactionID === compaction.id && cached.keepID === keepID
   const text = hit
     ? cached.text
-    : yield* recentText(db, sessionID, keepID, first.seq, (db, rows) =>
-        withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+    : yield* recentText(
+        db,
+        sessionID,
+        keepID,
+        first.seq,
+        (db, rows) =>
+          withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+        storedPath,
       )
   const recent: CachedRecent = hit ? cached : { compactionID: compaction.id, keepID, text }
   if (text === undefined) return { entries, recent }
@@ -510,10 +522,11 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
   sessionID: SessionSchema.ID,
   instructions: Instructions.List | undefined,
   boundary: Boundary,
+  storedPath?: SessionRecentText.StoredPath,
 ) {
   return yield* withCache(db, sessionID, true, (cache) =>
     Effect.gen(function* () {
-      const messages = yield* messageEntries(db, sessionID, boundary, undefined, cache)
+      const messages = yield* messageEntries(db, sessionID, boundary, undefined, storedPath, cache)
       return {
         initial: instructions ? yield* InstructionState.initial(db, sessionID, instructions) : [],
         entries: messages,
@@ -532,7 +545,7 @@ export const preview = Effect.fn("SessionHistory.preview")(function* (
   // Read-only cache access: preview can run on idle sessions (e.g. session.generate), which must not retain history.
   return yield* withCache(db, sessionID, false, (cache) =>
     Effect.gen(function* () {
-      const messages = yield* messageEntries(db, sessionID, boundary, undefined, cache, false)
+      const messages = yield* messageEntries(db, sessionID, boundary, undefined, undefined, cache, false)
       // An active assistant may contain an unresolved tool call, so only preview the settled prefix.
       const unsettled = messages.findIndex(
         (entry) => entry.message.type === "assistant" && entry.message.time.completed === undefined,
