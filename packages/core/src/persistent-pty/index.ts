@@ -235,12 +235,17 @@ const makeLayer = (options: Options = {}) =>
           ),
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
+        const program = input.command || ShellSelect.environment(global.bin)
+        const args =
+          ShellSelect.login(program) && !input.args.some((arg) => arg === "-l" || arg === "--login")
+            ? ["-l", ...input.args]
+            : [...input.args]
         const response = yield* request(
           daemon,
           {
             op: "create_pty",
-            program: input.command ?? ShellSelect.environment(global.bin),
-            args: input.args,
+            program,
+            args,
             cwd,
             title: input.title,
             group_id: sessionID,
