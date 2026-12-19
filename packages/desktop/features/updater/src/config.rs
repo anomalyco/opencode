@@ -105,6 +105,25 @@ pub(crate) fn env_autoupdate_disabled() -> bool {
     env("OPENCODE_DISABLE_AUTOUPDATE").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// True when `OPENCODE_ENABLE_AUTOUPDATE` is set to `1` or `true` (case-insensitive).
+/// Package-manager builds set this only on purpose: the in-app updater overwrites the
+/// running executable, which in an rpm/deb-owned install is the package manager's file,
+/// so it stays off unless the user explicitly opts back in.
+pub(crate) fn env_autoupdate_enabled() -> bool {
+    env("OPENCODE_ENABLE_AUTOUPDATE").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// True when the build was compiled as a package-manager build, via the
+/// `OPENCODE_PACKAGE_MANAGED=1` compile-time environment variable (the same
+/// `option_env!` mechanism as `OPENCODE_RUNE_BUILD_CHANNEL` above). Distro
+/// packagers set it at build time; it is never set by end users. This is the
+/// compile-time counterpart of the runtime Nix-store detection in
+/// `is_nix_install`: the install belongs to a package manager, so updates
+/// arrive through it, not by self-replacement.
+pub(crate) fn is_package_managed_build() -> bool {
+    option_env!("OPENCODE_PACKAGE_MANAGED").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
 #[cfg(unix)]
 fn path_in_nix_store(path: &std::path::Path) -> bool {
     path.to_string_lossy().contains("/nix/store/")
