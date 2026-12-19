@@ -263,6 +263,7 @@ impl App {
 
     /// Drop the opening session and let the shell resolve the next tab.
     pub(crate) fn go_home(&mut self, tx: &mut Tx) {
+        start_location::cancel_pending_new_session(self);
         self.clear_header_launch();
         let arrived = self.route != Route::Home;
         if arrived {
@@ -775,7 +776,7 @@ impl App {
         if here.is_none() && scratch {
             return self.start_scratch(start_location::Scratch::New, tx);
         }
-        let dir = start_location::resolve(self, here);
+        let dir = start_location::resolve_for_new_session(self, here, home);
         if home && dir.is_none() { return; }
         self.close_settings();
         self.close_picker(false);

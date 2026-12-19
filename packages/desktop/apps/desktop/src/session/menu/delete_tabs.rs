@@ -266,7 +266,7 @@ impl App {
                 if t.uid_eq(active_uid) {
                     seen_shown = true;
                 }
-                if !self.tab_visible(t) || is_removed_tab(t) {
+                if !self.tab_visible(t) || is_removed_tab(t) || crate::tabs::strip_motion::closing(self, t) {
                     continue;
                 }
                 if !seen_shown {

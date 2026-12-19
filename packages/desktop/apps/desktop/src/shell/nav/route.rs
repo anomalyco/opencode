@@ -21,6 +21,9 @@ impl crate::App {
     /// Home is still the persisted fallback for an empty window. Resolve it after
     /// restore and first-launch onboarding have had a chance to choose a tab.
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
+        if crate::start_location::poll_pending_new_session(self, tx) {
+            return true;
+        }
         if *self.route != Route::Home {
             if *self.gestures.home_open {
                 *self.gestures.home_open = false;
