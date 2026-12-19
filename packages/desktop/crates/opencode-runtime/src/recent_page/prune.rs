@@ -153,11 +153,48 @@ const MIN_SHRINK_CAPACITY: usize = 256;
 #[cfg(target_arch = "wasm32")]
 const MIN_SHRINK_CAPACITY: usize = 128;
 
-/// Slack above `floor` that triggers `shrink_to` to reclaim excess `sessions` capacity.
-const SHRINK_TRIGGER_SLACK: usize = 64;
-
-/// Extra slots left by `shrink_to` so subsequent live pushes do not immediately reallocate.
+/// Minimum extra slots retained as headroom so subsequent live pushes do not immediately
+/// reallocate (also reused by `page.rs` map/set shrinking).
 pub const SHRINK_HEADROOM: usize = 16;
+
+/// Upper bound on proportional `Vec<SessionInfo>` reserve and shrink headroom.
+const MAX_SESSIONS_HEADROOM: usize = 1_024;
+
+/// Minimum excess capacity above `floor` required before `shrink_to` reclaims memory.
+const MIN_SHRINK_TRIGGER_SLACK: usize = 64;
+
+/// Upper bound on proportional excess capacity above `floor` required before `shrink_to`.
+const MAX_SHRINK_TRIGGER_SLACK: usize = 2_048;
+
+/// Proportional bounded headroom for `Vec<SessionInfo>` (`len / 8`, clamped to `16..=1024`).
+/// Always strictly below `sessions_shrink_slack(len)` (`2x`–`4x` hysteresis gap) so growth and
+/// shrink cannot oscillate.
+#[inline]
+pub fn sessions_headroom(len: usize) -> usize {
+    (len / 8).clamp(SHRINK_HEADROOM, MAX_SESSIONS_HEADROOM)
+}
+
+/// Proportional excess capacity above `floor` that triggers `shrink_to` (`len / 4`, clamped to
+/// `64..=2048`).
+#[inline]
+fn sessions_shrink_slack(len: usize) -> usize {
+    (len / 4).clamp(MIN_SHRINK_TRIGGER_SLACK, MAX_SHRINK_TRIGGER_SLACK)
+}
+
+/// Reserves capacity for `add` upcoming `SessionInfo` insertions plus proportional bounded
+/// headroom whenever spare capacity is insufficient, avoiding both fixed `+16` reallocation
+/// churn at large `len` and `Vec`'s full `2x` doubling spike.
+#[inline]
+pub fn reserve_sessions_for_push(sessions: &mut Vec<SessionInfo>, add: usize) {
+    if add == 0 {
+        return;
+    }
+    let len = sessions.len();
+    if sessions.capacity().saturating_sub(len) < add {
+        let target_len = len.saturating_add(add);
+        sessions.reserve_exact(add.saturating_add(sessions_headroom(target_len)));
+    }
+}
 
 #[inline]
 fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
@@ -171,15 +208,17 @@ fn sessions_shrink_floor(len: usize, parked_zero_tab: bool) -> usize {
 
 #[inline]
 pub fn needs_sessions_shrink(len: usize, capacity: usize, parked_zero_tab: bool) -> bool {
-    capacity > sessions_shrink_floor(len, parked_zero_tab).saturating_add(SHRINK_TRIGGER_SLACK)
+    capacity
+        > sessions_shrink_floor(len, parked_zero_tab).saturating_add(sessions_shrink_slack(len))
 }
 
-/// Reclaims excess `Vec<SessionInfo>` doubling slack above `floor + SHRINK_TRIGGER_SLACK`,
-/// leaving `SHRINK_HEADROOM` spare slots. Returns `true` when capacity was shrunk.
+/// Reclaims excess `Vec<SessionInfo>` slack above `floor + sessions_shrink_slack(len)`,
+/// leaving `sessions_headroom(len)` spare slots above `floor`. Returns `true` when shrunk.
 pub fn shrink_sessions_vec(sessions: &mut Vec<SessionInfo>, parked_zero_tab: bool) -> bool {
-    let floor = sessions_shrink_floor(sessions.len(), parked_zero_tab);
-    if sessions.capacity() > floor.saturating_add(SHRINK_TRIGGER_SLACK) {
-        sessions.shrink_to(floor.saturating_add(SHRINK_HEADROOM));
+    let len = sessions.len();
+    let floor = sessions_shrink_floor(len, parked_zero_tab);
+    if sessions.capacity() > floor.saturating_add(sessions_shrink_slack(len)) {
+        sessions.shrink_to(floor.saturating_add(sessions_headroom(len)));
         true
     } else {
         false

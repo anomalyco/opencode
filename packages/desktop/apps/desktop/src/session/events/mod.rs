@@ -602,7 +602,9 @@ impl App {
             return false;
         }
         let created = event_ms(data, now);
-        self.sessions.push(opencode_kit::model::SessionInfo {
+        let rows = &mut *self.sessions;
+        opencode_runtime::recent_page::reserve_sessions_for_push(rows, 1);
+        rows.push(opencode_kit::model::SessionInfo {
             id: opencode_kit::model::SharedStr::new(sid),
             parent: opencode_kit::model::intern_parent(parent),
             project: opencode_kit::model::intern_project(data["projectID"].as_str().unwrap_or("")),
