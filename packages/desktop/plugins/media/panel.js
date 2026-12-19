@@ -156,7 +156,9 @@ function render(env, props) {
         ui.segmented({
             key: "media-filter", items: filters, value: state.filter,
             onChange(event) {
-                state.filter = event.value || "all";
+                const next = event.value || "all";
+                if (state.filter === next) return;
+                state.filter = next;
                 env.reset();
             },
         }),
