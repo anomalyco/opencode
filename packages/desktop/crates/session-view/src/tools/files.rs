@@ -564,21 +564,23 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     // away. Square and on `bg-base` behind the row (`[data-scope="apply-patch"]
     // [data-slot="accordion-header"]`), so the lines scrolling under it don't show at its
     // rounded corners.
-    // Only attach `sticky_top` when the item is expanded; a closed row (even with 1–3 inline
-    // diagnostic lines) stays short and matches `timeline::pose::has_sticky_disclosure` so
-    // `PoseOnly` scrolling is never blocked by a collapsed file card.
-    let mut header = row().key("head").w_full().fill(p.bg_base);
+    // Only attach `sticky_top` (and track it for `sticky_fade`) when the item is expanded; a
+    // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
+    let mut header = row().key("head").w_full().fill(p.bg_base)
+        .child(trigger)
+        .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
+    let mut head_anchor = None;
     if open {
         header = header.sticky_top(cx.sticky);
+        (head_anchor, header) = crate::recall::track_sticky_header(&format!("{k}/head"), cx.sticky, header);
     }
-    let header = header.child(trigger).children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     // A key holds no `/`, which separates the parts of a path.
     let mut out = with_path_key("item-", shown, |k| col().key(k)).w_full();
     if shape.overlap {
         // Stacked accordion items overlap by 1 pt so adjacent borders stay 1 pt (`accordion.css:15`).
         out = out.mt(-1.0); // motion-check: ok
     }
-    out = out.child(header);
+    out = out.children(head_anchor).child(header);
     if open {
         let corner = if shape.last && end { RADIUS } else { 0.0 };
         let inner = (corner - 1.0).max(0.0);

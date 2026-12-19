@@ -655,6 +655,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             motion_log.frame(rt);
             crate::shell::perf::on_frame_drawn(rt);
             crate::diag_capture::on_frame_drawn(rt);
+            crate::view::pose::on_frame_drawn(&rt.state);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
         // Back on screen via the Dock, system tray, or another activation.

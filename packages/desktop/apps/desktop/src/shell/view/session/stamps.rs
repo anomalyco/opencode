@@ -448,6 +448,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     let (media_id, media_content) = session_media_content_stamp(s, shown);
     let ends = rune::Tracked::untracked(&s.timeline_fx.ends);
     let due = ends.due(shown);
+    let clamped_sticky = ends.recall.is_clamped_sticky_untracked(shown);
 
     let stops = rune::Tracked::untracked(&s.stops);
     let (stopped, stop_pending) = (stops.has(shown), stops.pending(shown));
@@ -545,7 +546,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
 
     (
         (expanded, copied, working, line_hold, diagram_open),
-        (media_id, media_content, at_end, due),
+        (media_id, media_content, at_end, due, clamped_sticky),
         (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
