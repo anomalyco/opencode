@@ -338,16 +338,16 @@ pub fn user_bubble<S: TimelineHost>(
     }
     // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
     let assistive = s.assistive();
-    let (hover, compact, turn) = s.with_transcript(session, |t| {
+    let (hover, compact, turn, agent) = s.with_transcript(session, |t| {
         let (end, compact) = prompt_run(t, id).unwrap_or((id, false));
         let turn = assistive.then(|| t.hot_index_of(id).map(|i| super::turn_of::message_turn(t, i))).flatten();
-        (prompt_hover(end), compact, turn)
-    }).unwrap_or_else(|| (prompt_hover(id), false, None));
+        (prompt_hover(end), compact, turn, prompt_agent(t, id))
+    }).unwrap_or_else(|| (prompt_hover(id), false, None, None));
     let face = face.hover_group_shared(hover.clone());
     let footer = (!below).then(|| {
         let copy = has_body.then(|| copy_prompt_button(s, p, id, body, turn));
         let actions = s.user_actions(p, session, id);
-        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
+        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), agent, hover, open, compact)
     });
     ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold, definite_width)
 }
@@ -368,13 +368,20 @@ fn prompt_run<'t>(t: &'t Transcript, id: &str) -> Option<(&'t str, bool)> {
     Some((t.messages[i].id(), matches!(t.messages.get(i + 1), Some(Message::User { .. }))))
 }
 
-/// What a delivered prompt's row memo keys on for its footer: its sent time, the run it ends,
+/// The agent name a delivered prompt's footer shows; a narrow window leaves it out with the model
+/// (`message-content.tsx:312-348`).
+fn prompt_agent(t: &Transcript, id: &str) -> Option<String> {
+    (!crate::style::narrow()).then(|| ui::user_agent_label(t, id)).flatten()
+}
+
+/// What a delivered prompt's row memo keys on for its footer: its sent time, agent, the run it ends,
 /// whether its Copy just copied, and the host's actions.
 pub(super) fn footer_stamp<S: TimelineHost>(s: &S, t: &Transcript, id: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
         sent_label(id, s.now_minute_ms()),
+        prompt_agent(t, id),
         prompt_run(t, id),
         crate::copied::is_copied(s, &copy_key(id)),
         s.user_actions_version(&t.session, id),

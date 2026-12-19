@@ -131,6 +131,9 @@ pub fn parse_message(m: &Value) -> Option<Message> {
             if !secrets.is_empty() {
                 super::set_user_secrets(&id, secrets);
             }
+            if let Some(agent) = m["metadata"]["agent"].as_str().filter(|a| !a.is_empty()) {
+                super::set_user_agent(&id, agent);
+            }
             let text = s(&m["text"]);
             // The mentions' offsets count from the user's own words (`request.ts`), which quotes
             // lead since opencode#66247.
