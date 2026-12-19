@@ -212,7 +212,7 @@ pub(crate) trait ServerRuntimeHost {
     #[cfg(target_arch = "wasm32")]
     fn launch_waiting(&self) -> bool;
     #[cfg(not(target_arch = "wasm32"))]
-    fn is_sidecar_probe_fresh(&self, sidecar_gen: u64, from_fallback: bool) -> bool;
+    fn is_sidecar_probe_fresh(&self, sidecar_gen: u64, from_fallback: &dyn Fn() -> bool) -> bool;
     #[cfg(not(target_arch = "wasm32"))]
     fn poll_sidecar_notice(&mut self, tx: &mut Tx);
 

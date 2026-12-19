@@ -117,11 +117,15 @@ pub(super) fn visit_session_tab_snaps(
             .and_then(|i| App::project_for_session(s, i))
             .or_else(|| App::project_at(s, dir));
         let root = App::root_of(s, id);
-        let root_info = if root != id.as_str() {
+        let has_parent = root != id.as_str();
+        let root_info = if has_parent {
             App::session_untracked(s, root)
         } else {
             info
         };
+        let info_archived = info.is_some_and(SessionInfo::is_archived);
+        let root_archived =
+            !info_archived && has_parent && root_info.is_some_and(SessionInfo::is_archived);
         let marks = marks_snap.marks_for_root(root);
         visit(
             idx,
@@ -130,10 +134,10 @@ pub(super) fn visit_session_tab_snaps(
                 project,
                 info_present: info.is_some(),
                 info_idle: info.is_some_and(|i| i.idle.is_some()),
-                info_archived: info.is_some_and(SessionInfo::is_archived),
+                info_archived,
                 root,
                 root_present: root_info.is_some(),
-                root_archived: root_info.is_some_and(SessionInfo::is_archived),
+                root_archived,
                 marks_attention: marks.attention,
                 marks_busy: marks.busy,
                 marks_unread: marks.unread,

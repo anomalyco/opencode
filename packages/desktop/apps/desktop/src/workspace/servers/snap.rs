@@ -245,7 +245,7 @@ fn snap_tabs(host: &mut dyn ServerRuntimeHost, key: &ServerKey) -> bool {
             let id = ids[idx].clone();
             let project = share_snap_project(checkout, p.project, &mut shared_projects);
             let has_parent = p.root != id.as_str();
-            let (archived, missing_root) = if p.info_archived || (has_parent && p.root_archived) {
+            let (archived, missing_root) = if p.info_archived || p.root_archived {
                 (Some(true), None)
             } else if !p.info_present || !p.root_present {
                 (None, (has_parent && !p.root_present).then(|| Box::<str>::from(p.root)))

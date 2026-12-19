@@ -352,7 +352,7 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let fresh_sidecar = !key.is_sidecar()
-            || host.is_sidecar_probe_fresh(sidecar_gen, discovered.as_ref().is_some_and(|d| d.1));
+            || host.is_sidecar_probe_fresh(sidecar_gen, &|| discovered.as_ref().is_some_and(|d| d.1));
         #[cfg(target_arch = "wasm32")]
         let fresh_sidecar = {
             let _ = sidecar_gen;

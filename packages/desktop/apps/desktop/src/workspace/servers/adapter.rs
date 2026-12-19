@@ -225,9 +225,9 @@ impl ServerRuntimeHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn is_sidecar_probe_fresh(&self, sidecar_gen: u64, from_fallback: bool) -> bool {
+    fn is_sidecar_probe_fresh(&self, sidecar_gen: u64, from_fallback: &dyn Fn() -> bool) -> bool {
         sidecar_gen == super::sidecar::published_version()
-            && !(from_fallback && super::sidecar::managed() && super::sidecar::is_starting())
+            && !(from_fallback() && super::sidecar::managed() && super::sidecar::is_starting())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
