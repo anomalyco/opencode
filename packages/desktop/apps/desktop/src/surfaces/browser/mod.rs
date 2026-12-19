@@ -658,20 +658,30 @@ mod native {
 
         /// Reloads browser tab `id`, waking hibernated tabs and reopening isolated preview tabs
         /// whose one-shot hidden-entry grant was consumed, whose last load failed or was denied,
-        /// or whose backing engine tab is absent.
-        pub(crate) fn reload_browser_tab(&mut self, id: u64, ignore_cache: bool) {
+        /// or whose backing engine tab is absent. Refuses agent- or plugin-driven reloads on
+        /// hidden-entry previews instead of re-minting a fresh one-shot preview grant.
+        pub(crate) fn reload_browser_tab(&mut self, id: u64, ignore_cache: bool, agent_driven: bool) {
+            let mut hidden_blocked = false;
             let preview_reopen = self.workspace_panes.browser.host.tab(id).and_then(|t| {
                 let spec = t.preview_spec.as_ref()?;
+                let hidden_entry = preview_spec_is_hidden(spec);
+                if hidden_entry && (agent_driven || t.prompts.agent_driven) {
+                    hidden_blocked = true;
+                    return None;
+                }
                 if t.residency().is_hibernated() || t.url.is_empty() || t.url == "about:blank" {
                     return None;
                 }
-                let hidden_entry = !t.prompts.agent_driven && preview_spec_is_hidden(spec);
                 let needs_reopen = hidden_entry
                     || !t.has_engine_tab()
                     || t.load_error.is_some()
                     || t.refusal.as_deref() == Some("browser.preview.restricted");
                 needs_reopen.then(|| (t.url.clone(), spec.clone()))
             });
+            if hidden_blocked {
+                self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.restricted");
+                return;
+            }
             super::rpc::wake_tab_suspended(self, id);
             self.workspace_panes.browser.host.clear_refusal(id);
             self.workspace_panes.browser.proxy_wake_tried.remove(&id);
@@ -696,10 +706,14 @@ mod native {
 
         /// Reloads the routed session's currently visible, non-blank browser tab, if any.
         pub(crate) fn reload_visible_browser_tab(&mut self) -> bool {
-            if self.settings_open() || !self.side_open() {
+            if self.settings_open()
+                || self.window.is_settings()
+                || self.window.hidden
+                || self.workspace_panes.browser.visibility.window.is_hidden()
+            {
                 return false;
             }
-            let Some(id) = self.active_browser_tab_id() else {
+            let Some(id) = super::prompts::active_open_browser_tab_id(self) else {
                 return false;
             };
             let has_page = self
@@ -711,7 +725,7 @@ mod native {
             if !has_page {
                 return false;
             }
-            self.reload_browser_tab(id, false);
+            self.reload_browser_tab(id, false, false);
             true
         }
 

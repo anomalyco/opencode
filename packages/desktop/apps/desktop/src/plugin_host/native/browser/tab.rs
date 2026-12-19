@@ -134,8 +134,8 @@ pub(super) fn tab_getter<R>(
     });
 }
 
-pub(super) fn reload_tab(s: &mut App, id: u64, ignore_cache: bool) {
-    s.reload_browser_tab(id, ignore_cache);
+pub(super) fn reload_tab(s: &mut App, id: u64, ignore_cache: bool, agent_driven: bool) {
+    s.reload_browser_tab(id, ignore_cache, agent_driven);
 }
 
 /// Builds a `BrowserTab` JS handle for page `id`.
@@ -269,7 +269,8 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
                     0
                 };
                 if name == "Reload" {
-                    reload_tab(s, id, false);
+                    let agent_driven = !cap.is_builtin_browser || cap.is_builtin_mcp();
+                    reload_tab(s, id, false, agent_driven);
                     if is_agent {
                         crate::surfaces::browser::rpc::note_agent_nav(s, id, before_takeovers);
                     }
