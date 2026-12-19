@@ -226,7 +226,7 @@ pub(crate) fn cancel_pending_new_session(s: &mut App) {
 }
 
 fn cancel_for_server(s: &mut App, server: &ServerKey) {
-    if s.kernel.slots.try_untracked(&SERVER_DIRECTORIES).is_some_and(|d| d.latest_seq.contains_key(server)) {
+    if s.kernel.slots.try_get(&SERVER_DIRECTORIES).is_some_and(|d| d.latest_seq.contains_key(server)) {
         s.kernel.slots.get_mut(&SERVER_DIRECTORIES).clear_latest_seq(server);
     }
     step_retry(s, RetryEvent::Cancel { server });
@@ -235,7 +235,7 @@ fn cancel_for_server(s: &mut App, server: &ServerKey) {
 fn take_matching_seq(s: &mut App, server: &ServerKey, seq: u64) -> bool {
     if s.kernel
         .slots
-        .try_untracked(&SERVER_DIRECTORIES)
+        .try_get(&SERVER_DIRECTORIES)
         .is_none_or(|d| d.latest_seq.get(server) != Some(&seq))
     {
         return false;
