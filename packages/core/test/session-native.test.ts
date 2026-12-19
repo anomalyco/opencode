@@ -364,6 +364,24 @@ it.effect("replays a native window only to the credential that recorded it", () 
   }),
 )
 
+it.effect("falls back to the transcript for an untagged Copilot window with a stored credential", () =>
+  Effect.gen(function* () {
+    const s = yield* setup
+    const ref = Model.Ref.make({ ...model.ref, providerID: Provider.ID.githubCopilot })
+    yield* s.prompt("before")
+    yield* s.compact(native, ref)
+    yield* s.prompt("after")
+    const history = yield* SessionHistory.load(s.db, sessionID, {
+      ref,
+      credentialID: Credential.ID.make("cred_current"),
+    })
+    expect(toLLMMessages(history, ref).map((message) => message.content)).toEqual([
+      [TextPart.make("before")],
+      [TextPart.make("after")],
+    ])
+  }),
+)
+
 it.effect("skips a malformed native window and replays the history before it", () =>
   Effect.gen(function* () {
     const s = yield* setup
