@@ -163,6 +163,20 @@ export const Plugin = {
             ),
         })
         editor.add({
+          name: "run",
+          description:
+            "Run an active timer automation once now using its stored approved action, without changing its schedule. Event automations run only when their event arrives.",
+          input: IDInput,
+          output: View,
+          options: { namespace: "automation", codemode: true },
+          execute: (input, context) =>
+            owned(input.id, context.sessionID).pipe(
+              Effect.andThen(automations.runNow(input.id)),
+              Effect.map(changed("Ran")),
+              Effect.mapError(failure),
+            ),
+        })
+        editor.add({
           name: "delete",
           description: "Delete an automation for good.",
           input: IDInput,
@@ -182,7 +196,7 @@ export const Plugin = {
       if (!enabled()) return
       editor.add({
         name: "automation",
-        description: "create an automation, or list, update, pause, resume and delete this project's automations",
+        description: "create an automation, or list, update, pause, resume, run and delete this project's automations",
         execute: (input) =>
           ctx.session
             .prompt({
@@ -197,7 +211,7 @@ export const Plugin = {
   }),
 }
 
-/** What a tool returns for the automation it created, paused or resumed. */
+/** What a tool returns for the automation it created, updated, paused, resumed or ran. */
 function changed(verb: string) {
   return (info: Automation.Info) => {
     const view = toView(info)
