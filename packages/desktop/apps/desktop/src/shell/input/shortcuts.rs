@@ -237,6 +237,11 @@ pub(crate) fn dispatch_shortcut(
     if crate::keys::yields_to_layout_text(ev, tx) {
         return false;
     }
+    // Bare Escape cancels/dismisses (and cannot be recorded in Settings › Shortcuts); never let
+    // a rebound command or built-in shortcut (such as `permissions.autoaccept`) trigger on it.
+    if crate::keys::is_bare_escape(ev, tx) {
+        return with_dictation && crate::dictation::is_active(s) && crate::dictation::key(s, ev, tx);
+    }
     if crate::settings::pages::shortcuts::run_bound(s, ev, tx)
         || (with_dictation && crate::dictation::key(s, ev, tx))
         || crate::background::key(s, ev, tx)
@@ -259,6 +264,9 @@ pub(crate) fn dispatch_shortcut(
 
 /// Dispatches non-macOS window menu accelerators (`Phase::WindowAccelerator`).
 pub(crate) fn run_window_accelerators(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     let Some(&entry) = TABLE.iter().find(|e| e.phase == Phase::WindowAccelerator && e.bind.matches_tx(ev, tx)) else {
         return false;
     };
@@ -269,12 +277,18 @@ pub(crate) fn run_window_accelerators(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -
 /// matched (so `commands::key` skips fallback default `.keybind(...)` commands even if the matched
 /// command is disabled), or `None` when no `BeforePlugins` bind matched.
 pub(crate) fn match_before_plugins(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return None;
+    }
     let &entry = TABLE.iter().find(|e| e.phase == Phase::BeforePlugins && e.bind.matches_tx(ev, tx))?;
     Some(dispatch(s, entry, tx))
 }
 
 /// Runs the first matching window-wide shortcut in `Phase::AfterPlugins`, following the keyboard layout.
 pub fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     let Some(&entry) = TABLE.iter().find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx)) else {
         return false;
     };
@@ -291,6 +305,9 @@ pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
 /// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`, `Bind::Knobs`), trying each matching entry
 /// in order so a disabled `Bind::Sidebar` on top tabs still lets `Bind::Home` match if overridden.
 pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     for &entry in TABLE {
         if entry.phase == Phase::Global && entry.bind.matches_tx(ev, tx) && dispatch(s, entry, tx) {
             return true;
@@ -304,6 +321,9 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     TABLE
         .iter()
         .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx))

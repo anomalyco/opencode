@@ -340,6 +340,7 @@ pub(crate) fn terminal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> TerminalK
     // Case B: leader prefix is not armed.
     if let Some(leader) = leader_key
         && !tx.key_repeat()
+        && !super::keys::is_bare_escape(ev, tx)
         && leader.matches_tx(ev, tx)
     {
         let stroke = buffered(ev, tx, leader);

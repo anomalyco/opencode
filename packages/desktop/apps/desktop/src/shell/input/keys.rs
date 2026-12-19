@@ -40,7 +40,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape {
-        return crate::escape::key(s, ev, tx);
+        return !is_bare_escape(ev, tx) && crate::escape::key(s, ev, tx);
     }
     match &ev.key {
         // Unmodified Page Up and Page Down page the timeline wherever the pointer and focus are,
@@ -153,17 +153,22 @@ fn overlay_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panels: bool) -> bool {
+    let bare_escape = is_bare_escape(ev, tx);
     overlay_key(s, ev, tx)
         || (ev.key == Key::Escape && !s.dock_shown() && s.suggest_key(ev, tx))
         || crate::escape::secret(s, ev, tx)
-        || crate::dictation::key(s, ev, tx)
+        || ((!bare_escape || crate::dictation::is_active(s)) && crate::dictation::key(s, ev, tx))
         || (include_panels && s.panels_key(ev, tx))
         || (include_panels && s.opening.is_none() && s.question_key(ev, tx))
         || s.add_key(ev, tx)
         || s.draft_location_key(ev, tx)
+        // Dismiss active page-level escape layers (including `escape.permission`) on bare Escape
+        // strictly before user-overridable shortcuts run, matching `composer_on_key_inner`.
+        || (bare_escape && crate::escape::key(s, ev, tx))
         || crate::shortcuts::run_window_accelerators(s, ev, tx)
         || s.shortcut_without_dictation(ev, tx)
-        || (!yields_to_layout_text(ev, tx)
+        || (!bare_escape
+            && !yields_to_layout_text(ev, tx)
             && s.pickers().open().is_none()
             && !s.settings_open()
             && s.has_composer()
@@ -210,11 +215,20 @@ pub(crate) fn yields_to_layout_text(ev: &KeyEvent, tx: &Tx) -> bool {
     })
 }
 
+/// Whether `ev` is an unmodified `Escape` press (no standard, Hyper, or XKB Meta modifiers).
+pub(crate) fn is_bare_escape(ev: &KeyEvent, tx: &Tx) -> bool {
+    if ev.key != Key::Escape || ev.mods != rune::Mods::default() {
+        return false;
+    }
+    let ext = tx.key_modifier_state();
+    !ext.hyper() && !ext.xkb_meta()
+}
+
 /// The window's commands that a focused field doesn't keep for itself, as Desktop matches its
 /// command keybinds on the document before the field (`command.tsx` `handleKeyDown`, capture):
 /// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
 pub(crate) fn global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    !yields_to_layout_text(ev, tx) && crate::shortcuts::run_global(s, ev, tx)
+    !is_bare_escape(ev, tx) && !yields_to_layout_text(ev, tx) && crate::shortcuts::run_global(s, ev, tx)
 }
 
 #[cfg(target_arch = "wasm32")]
