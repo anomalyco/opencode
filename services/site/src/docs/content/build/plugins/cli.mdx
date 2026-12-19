@@ -522,6 +522,21 @@ context.keymap.layer(() => ({
 }))
 ```
 
+## Prompt
+
+Read the visible prompt and type into it. `text()` is reactive when read in a Solid computation and follows the prompt
+across the home and session screens; in shell mode it is the shell command. These calls are experimental.
+
+```ts
+const draft = context.ui.prompt.text()
+context.ui.prompt.insert("Summarize the failing tests")
+context.ui.prompt.focus()
+```
+
+`insert` adds plain text at the cursor as if the user typed it, so a leading `/` or `@` can open autocomplete. It keeps
+selected text and never submits. It returns `false` when no prompt is visible or the prompt is disabled, for example
+while a question is open; `text()` is then `undefined` and `focus` returns `false`.
+
 ## Slots
 
 Slots insert or replace JSX at `app`, `home.footer`, `home.footer.status`, `prompt.footer`, `prompt.footer.status`,
