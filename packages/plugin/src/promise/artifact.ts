@@ -14,7 +14,10 @@ export interface ArtifactProviderDefinition {
   readonly audiences: readonly Artifact.Visibility[]
   readonly defaultAudience: Artifact.Visibility
   readonly prompt: string
-  readonly destination: (target: ArtifactTarget, context: Signal) => Promise<string>
+  readonly destination: (
+    target: ArtifactTarget,
+    context: Signal,
+  ) => Promise<string | { readonly id: string; readonly label: string }>
   readonly create: (input: ArtifactPublishInput, context: Signal) => Promise<ArtifactPublished>
   readonly update: (id: Artifact.ID, input: ArtifactPublishInput, context: Signal) => Promise<ArtifactPublished>
   readonly read?: (

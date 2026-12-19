@@ -134,6 +134,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
             resources: vec!["cargo bench -p scanner".into()],
             message: "Allow running cargo bench -p scanner?".into(),
             input: Vec::new(),
+            display: None,
             can_save: true,
             automation: None,
             required: true,

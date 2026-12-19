@@ -168,8 +168,17 @@ describe("OpencodePlugin artifacts", () => {
       withConsole((console) =>
         Effect.gen(function* () {
           const artifacts = yield* Artifact.Service
-          const session = yield* (yield* start(console)).session.create({})
-          const created = yield* artifacts.create({ title: "Q3 Report!", files, sessionID: session.id })
+          const host = yield* start(console, { orgID: "org_1", orgName: "Acme" })
+          const session = yield* host.session.create({})
+          const approvals: Artifact.Target[] = []
+          const created = yield* artifacts.create(
+            { title: "Q3 Report!", files, sessionID: session.id },
+            { authorize: (target) => Effect.sync(() => void approvals.push(target)) },
+          )
+          expect(approvals[0]?.display).toEqual({
+            source: "OpenCode Console",
+            destination: `Acme (${console.server.url.host})`,
+          })
           const slug = console.state.published[0]?.slug ?? ""
           expect(slug).toMatch(/^q3-report-[a-z0-9]{6}$/)
           expect(created).toMatchObject({

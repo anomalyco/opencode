@@ -279,7 +279,7 @@ pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::Plug
 fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
     use opencode_kit::model::Pending;
     match p {
-        Pending::Permission { id, session, action, resources, message, input, .. } => id
+        Pending::Permission { id, session, action, resources, message, input, display, .. } => id
             .capacity()
             .saturating_add(session.capacity())
             .saturating_add(action.capacity())
@@ -287,7 +287,12 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
             .saturating_add(sat_sum(resources.iter().map(String::capacity)))
             .saturating_add(message.capacity())
             .saturating_add(vec_bytes(input))
-            .saturating_add(sat_sum(input.iter().map(String::capacity))),
+            .saturating_add(sat_sum(input.iter().map(|(key, val)| key.capacity() + val.capacity())))
+            .saturating_add(display.as_ref().map_or(0, |d| {
+                std::mem::size_of_val(d.as_ref()) + d.source.capacity() + d.title.capacity() + d.destination.capacity()
+                    + d.visibility.capacity() + vec_bytes(&d.labels)
+                    + sat_sum(d.labels.iter().map(|(key, val)| key.capacity() + val.capacity()))
+            })),
         Pending::Form { id, session, directory, title, fields, secret, kind } => {
             let mut total = id
                 .capacity()

@@ -46,9 +46,11 @@ export interface ArtifactProviderDefinition {
   readonly prompt: string
   /**
    * Where publishing would go right now, such as `cloudflare:<accountId>`, with no side effects and no secrets. An
-   * artifact is pinned to it when created, and updates and deletes refuse while it differs.
+   * artifact is pinned to it when created, and updates and deletes refuse while the id differs. The optional label is for display only.
    */
-  readonly destination: (target: ArtifactTarget) => Effect.Effect<string, unknown>
+  readonly destination: (
+    target: ArtifactTarget,
+  ) => Effect.Effect<string | { readonly id: string; readonly label: string }, unknown>
   readonly create: (input: ArtifactPublishInput) => Effect.Effect<ArtifactPublished, unknown>
   readonly update: (id: Artifact.ID, input: ArtifactPublishInput) => Effect.Effect<ArtifactPublished, unknown>
   /** Reads the live files of a host others edit too. Without it, reads use the snapshot saved at the last publish. */

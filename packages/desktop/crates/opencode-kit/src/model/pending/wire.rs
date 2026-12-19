@@ -8,7 +8,7 @@
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation};
+use super::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionDisplay};
 use crate::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString,
     StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
@@ -95,20 +95,33 @@ impl<'de> Deserialize<'de> for InputVal {
     }
 }
 
-struct InputLines(Vec<String>);
+struct InputLines(Vec<(String, String)>);
 
 strict_map!('de, InputLines, InputLines(Vec::new()), |map| {
     let mut entries: Vec<(String, String)> = Vec::new();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         let val = map.next_value::<InputVal>()?.0;
-        let line = format!("{}: {val}", &*k);
         if let Some(slot) = entries.iter_mut().find(|(existing, _)| existing.as_str() == &*k) {
-            slot.1 = line;
+            slot.1 = val;
         } else {
-            entries.push((k.0.into_owned(), line));
+            entries.push((k.0.into_owned(), val));
         }
     }
-    Ok(InputLines(entries.into_iter().map(|(_, line)| line).collect()))
+    Ok(InputLines(entries))
+});
+
+strict_map!('de, PermissionDisplay, PermissionDisplay::default(), |map| {
+    let mut out = PermissionDisplay::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "source" => out.source = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "title" => out.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "destination" => out.destination = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "labels" => out.labels = map.next_value::<InputLines>()?.0,
+            _ => { map.next_value::<StrictIgnored>()?; }
+        }
+    }
+    Ok(out)
 });
 
 #[derive(Default)]
@@ -119,7 +132,10 @@ struct PermissionMeta {
     code: String,
     command: String,
     prompt: String,
-    input: Vec<String>,
+    input: Vec<(String, String)>,
+    display: PermissionDisplay,
+    title: String,
+    visibility: String,
     required: bool,
 }
 
@@ -133,6 +149,9 @@ strict_map!('de, PermissionMeta, PermissionMeta::default(), |map| {
             "code" => out.code = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "command" => out.command = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "prompt" => out.prompt = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "display" => out.display = map.next_value::<PermissionDisplay>()?,
+            "title" => out.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "visibility" => out.visibility = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "input" => out.input = map.next_value::<InputLines>()?.0,
             "required" => out.required = map.next_value::<StrictLenientBool>()?.0 == Some(true),
             _ => {
@@ -187,6 +206,10 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
     if id.is_empty() {
         return Ok(WirePermission(None));
     }
+    if action == "artifact_publish" {
+        meta.display.title = meta.title;
+        meta.display.visibility = meta.visibility;
+    }
     Ok(WirePermission(Some(Pending::Permission {
         id,
         session,
@@ -194,6 +217,7 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
         resources,
         message,
         input: meta.input,
+        display: (!meta.display.source.is_empty() && !meta.display.title.is_empty()).then(|| meta.display.into()),
         can_save,
         automation: meta.automation.filter(|_| meta.unattended).map(|name| {
             PermissionAutomation {

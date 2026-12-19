@@ -175,6 +175,7 @@ impl App {
                             session_view::dock::permission::QueueState::Showing {
                                 session: cur,
                                 request_id,
+                                ..
                             } if cur.as_str() == active => Some(request_id.as_str()),
                             _ => None,
                         }

@@ -85,6 +85,7 @@ fn pending_requests_stamp(s: &App) -> u64 {
                 resources,
                 message,
                 input,
+                display,
                 can_save,
                 required,
                 ..
@@ -95,6 +96,7 @@ fn pending_requests_stamp(s: &App) -> u64 {
                     resources.as_slice(),
                     message.as_str(),
                     input.as_slice(),
+                    display,
                     *can_save,
                     *required,
                 )
@@ -345,6 +347,9 @@ fn active_dock_stamp(s: &App, pending_stamp: u64) -> Option<ActiveDockStamp> {
     let region = rh.finish();
     let mut sh = DefaultHasher::new();
     (region, q_step).hash(&mut sh);
+    if let opencode_kit::model::Pending::Permission { .. } = req {
+        s.kernel.slots.untracked(&crate::question::QUESTION).permission.expanded().hash(&mut sh);
+    }
     Some(ActiveDockStamp { region, state: sh.finish() })
 }
 

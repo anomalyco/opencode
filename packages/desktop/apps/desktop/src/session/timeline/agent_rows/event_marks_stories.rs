@@ -144,6 +144,21 @@ fn child(k: usize) -> String {
     format!("ses_story_mark_{k:02}")
 }
 
+fn permission(id: &str, k: usize) -> Pending {
+    Pending::Permission {
+        id: id.into(),
+        session: child(k),
+        action: "bash".into(),
+        resources: vec!["cargo check --workspace".into()],
+        message: "Allow running cargo check --workspace?".into(),
+        input: Vec::new(),
+        display: None,
+        can_save: true,
+        automation: None,
+        required: true,
+    }
+}
+
 fn text(t: &str) -> Part {
     Part::Text { text: t.into() }
 }
@@ -332,17 +347,7 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     push_child(s, 13, "explore", ("opencode-go", "kimi-k2.5"), "Build the sample project", now - 5_000, Some(now - 2_000));
     s.running.insert(child(10));
     s.running.insert(child(12));
-    s.pending.push(Pending::Permission {
-        id: "perm_story_tiles".into(),
-        session: child(12),
-        action: "bash".into(),
-        resources: vec!["cargo check --workspace".into()],
-        message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
-        can_save: true,
-        automation: None,
-        required: true,
-    });
+    s.pending.push(permission("perm_story_tiles", 12));
     s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
         id: "sh_tiles_run".into(),
         session: parent.into(),
@@ -439,17 +444,7 @@ fn running_stack(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
     for k in [20, 21, 22, 23, 25] {
         s.running.insert(child(k));
     }
-    s.pending.push(Pending::Permission {
-        id: "perm_story_stack".into(),
-        session: child(25),
-        action: "bash".into(),
-        resources: vec!["cargo check --workspace".into()],
-        message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
-        can_save: true,
-        automation: None,
-        required: true,
-    });
+    s.pending.push(permission("perm_story_stack", 25));
     let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
         tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata)
     };
@@ -482,17 +477,7 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
     for k in [30, 31, 32, 36] {
         s.running.insert(child(k));
     }
-    s.pending.push(Pending::Permission {
-        id: "perm_story_lifecycle".into(),
-        session: child(36),
-        action: "bash".into(),
-        resources: vec!["cargo check --workspace".into()],
-        message: "Allow running cargo check --workspace?".into(),
-        input: Vec::new(),
-        can_save: true,
-        automation: None,
-        required: true,
-    });
+    s.pending.push(permission("perm_story_lifecycle", 36));
     let sub = |k: usize, agent: &str, title: &str, status, metadata: Value| {
         tool(k, "subagent", status, json!({ "agent": agent, "description": title, "background": true }), metadata)
     };

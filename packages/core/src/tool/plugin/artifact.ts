@@ -186,13 +186,13 @@ export const Plugin = {
     })
 
     // Publishing past this server needs an explicit allow: a blanket `"permission": "allow"` doesn't grant it.
-    const publish = (context: FileAccess.Invocation, title: string) => ({
+    const publish = (context: FileAccess.Invocation) => ({
       authorize: (target: Artifact.Target) =>
         permission.assert({
           action: "artifact_publish",
           resources: [`${target.destination}:${target.visibility}`],
           save: [`${target.destination}:${target.visibility}`],
-          metadata: { title, ...target },
+          metadata: { ...target, display: flags.current().permission_details.enabled ? target.display : undefined },
           ...Permission.invocation(context),
         }),
     })
@@ -220,7 +220,7 @@ export const Plugin = {
                       visibility: input.visibility,
                       sessionID: context.sessionID,
                     },
-                    publish(context, input.title),
+                    publish(context),
                   ),
                 ),
               )
@@ -269,7 +269,7 @@ export const Plugin = {
                   artifacts.update(
                     input.id,
                     { title: input.title, files: from.files, entry: input.entry, sessionID: context.sessionID },
-                    { ...publish(context, input.title ?? input.id), complete: from.complete },
+                    { ...publish(context), complete: from.complete },
                   ),
                 ),
               )

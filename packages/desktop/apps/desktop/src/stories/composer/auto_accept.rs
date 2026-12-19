@@ -28,6 +28,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         resources: vec!["bun run test".into()],
         message: String::new(),
         input: Vec::new(),
+        display: None,
         can_save: true,
         automation: None,
         required: false,

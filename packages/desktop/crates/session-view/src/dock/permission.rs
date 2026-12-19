@@ -14,6 +14,7 @@ use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{DockHost, Variant, button, face_transition, ops};
+use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
 const HINT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
@@ -40,12 +41,26 @@ pub enum QueueState {
     Showing {
         session: String,
         request_id: String,
+        details: Details,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Details {
+    Summary,
+    Raw,
+}
+
+impl QueueState {
+    pub fn expanded(&self) -> bool {
+        matches!(self, Self::Showing { details: Details::Raw, .. })
+    }
 }
 
 /// Events that advance [`QueueState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueEvent<'a> {
+    ToggleDetails,
     /// Reconcile the pinned request against the active session and its FIFO queue of waiting
     /// permission IDs.
     Sync {
@@ -57,9 +72,19 @@ pub enum QueueEvent<'a> {
 }
 
 /// Pure transition for the permission dock's single-slot FIFO queue. Returns `true` when the
-/// pinned `(session, request_id)` changed.
+/// pinned request or its detail view changed.
 pub fn step(state: &mut QueueState, event: QueueEvent<'_>) -> bool {
     let next = match event {
+        QueueEvent::ToggleDetails => {
+            let QueueState::Showing { details, .. } = state else {
+                return false;
+            };
+            *details = match details {
+                Details::Summary => Details::Raw,
+                Details::Raw => Details::Summary,
+            };
+            return true;
+        }
         QueueEvent::Clear => QueueState::Empty,
         QueueEvent::Sync { session: None, .. } | QueueEvent::Sync { queue: &[], .. } => {
             QueueState::Empty
@@ -68,19 +93,15 @@ pub fn step(state: &mut QueueState, event: QueueEvent<'_>) -> bool {
             session: Some(session),
             queue,
         } => {
-            let keep = match state {
-                QueueState::Showing {
-                    session: cur,
-                    request_id,
-                } if cur == session => queue
-                    .contains(&request_id.as_str())
-                    .then(|| request_id.clone()),
-                _ => None,
-            };
-            let request_id = keep.unwrap_or_else(|| queue[0].to_owned());
+            if let QueueState::Showing { session: cur, request_id, .. } = state
+                && cur == session && queue.contains(&request_id.as_str())
+            {
+                return false;
+            }
             QueueState::Showing {
                 session: session.to_owned(),
-                request_id,
+                request_id: queue[0].to_owned(),
+                details: Details::Summary,
             }
         }
     };
@@ -134,6 +155,7 @@ fn queue_matches(state: &QueueState, session: &str, pinned: Option<&str>) -> boo
             QueueState::Showing {
                 session: cur,
                 request_id,
+                ..
             },
             Some(id),
         ) => cur == session && request_id == id,
@@ -265,12 +287,14 @@ fn permission_card_frame(
     title: String,
     total: usize,
     said: String,
-    details: Option<El>,
+    mut details: Option<El>,
+    source: Option<El>,
     (deny, approve): (El, El),
     fade: rune::Transition,
 ) -> El {
     let queue_counter = (total > 1)
         .then(|| opencode_i18n::t!("rune.permission.queue", current = 1, total = total));
+    let heading = text(title).key("permission-title").shrink().min_w(0.0).wrap_anywhere();
     let mut prompt = row()
         .key("permission-prompt")
         .grow(1.0)
@@ -283,15 +307,11 @@ fn permission_card_frame(
                 .center()
                 .child(icon(&ic::WARNING, 16.0).color(p.warning)),
         )
-        .child(
-            text(title)
-                .key("permission-title")
-                .font(HINT)
-                .color(p.muted)
-                .shrink()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        );
+        .child(if source.is_some() {
+            heading.font(TextStyle::new(13.0, 560.0).lh(20.0)).color(p.text).max_lines(3)
+        } else {
+            heading.font(HINT).color(p.muted)
+        });
     if let Some(count) = queue_counter {
         prompt = prompt.child(
             text(count)
@@ -300,23 +320,28 @@ fn permission_card_frame(
                 .color(p.muted),
         );
     }
-    let footer = row()
-        .key("permission-footer")
-        .w_full()
-        .flex_wrap()
-        .justify_end()
-        .gap(8.0)
-        .center_y()
-        .child(prompt)
-        .child(
-            row()
-                .key("permission-actions")
-                .gap(8.0)
-                .flex_wrap()
-                .justify_end()
-                .child(deny)
-                .child(approve),
-        );
+    let footer = row().key("permission-footer").w_full().flex_wrap().justify_end().gap(8.0).center_y();
+    let mut header = None;
+    let mut footer = if let Some(source) = source {
+        let heading = row().center_y().gap(8.0).child(prompt).child(source);
+        if let Some(details) = details.take() {
+            header = Some(heading.w_full());
+            footer.child(row().grow(1.0).min_w(200.0).child(el().w(ICON_W + 8.0)).child(details.grow(1.0).min_w(0.0).shrink()))
+        } else {
+            footer.child(heading.grow(1.0).min_w(250.0))
+        }
+    } else {
+        footer.child(prompt)
+    };
+    footer = footer.child(
+        row()
+            .key("permission-actions")
+            .gap(8.0)
+            .flex_wrap()
+            .justify_end()
+            .child(deny)
+            .child(approve),
+    );
     col()
         .key(PERMISSION_FOCUS)
         .role("region")
@@ -333,6 +358,7 @@ fn permission_card_frame(
         .box_shadow(Pal::ring_out(p.bg_base))
         .elevate(p.raised)
         .transition(fade)
+        .children(header)
         .children(details)
         .child(footer)
 }
@@ -374,6 +400,7 @@ fn question(action: &str, count: usize) -> String {
 /// Only shell commands and automation source are executable. Paths, URLs and tool
 /// arguments are ordinary rows, even when they share a scroll area with code.
 enum Detail {
+    Summary,
     Text,
     Argument,
     Target,
@@ -384,6 +411,7 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
     let key = format!("pattern-{index}");
     let words = text(line).key(key).font(HINT).color(p.text).wrap_anywhere();
     match kind {
+        Detail::Summary => words.color(p.muted).dir(Direction::Auto),
         Detail::Text => words.dir(Direction::Auto),
         Detail::Argument => words.dir(Direction::Ltr),
         Detail::Code => col().w_full().px(10.0).py(6.0).radius(6.0).fill(p.bg_base)
@@ -428,6 +456,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             resources,
             message,
             input,
+            display,
             can_save,
             automation,
             ..
@@ -437,7 +466,20 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     else {
         return None;
     };
-    let title = if automation.is_some() { automation_question(&action) } else { question(&action, resources.len()) };
+    let display = display.filter(|_| automation.is_none());
+    let expanded = s.dock().permission.expanded();
+    let title = if automation.is_some() {
+        automation_question(&action)
+    } else if let Some(info) = &display {
+        let heading = crate::tools::plain::one_line(&info.title);
+        if action == "artifact_publish" {
+            t!("rune.permission.publish", title = heading)
+        } else {
+            t!("rune.permission.title", title = heading.trim_end_matches('?'))
+        }
+    } else {
+        question(&action, resources.len())
+    };
     let mut lines = Vec::new();
     if let Some(who) = origin(s, &session) {
         lines.push((who, Detail::Text));
@@ -471,7 +513,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             lines.push((job.prompt.clone(), Detail::Text));
         }
         let has_input = !input.is_empty();
-        lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
+        lines.extend(input.into_iter().map(|(key, value)| (format!("{key}: {value}"), Detail::Argument)));
         // Fail closed: keep `resources` visible unless already shown verbatim inside the command
         // or code block (never matching a bare `*` as a substring, and never suppressing `*` for
         // `shell`, `bash`, or `external_directory`).
@@ -489,13 +531,41 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 .collect();
             push_resources(&mut lines, is_shell, remaining);
         }
+    } else if let Some(info) = display.as_ref().filter(|_| !expanded) {
+        if action == "artifact_publish" {
+            let destination = info.destination.as_str();
+            match info.visibility.as_str() {
+                "private" => lines.push((t!("rune.permission.private", destination = destination), Detail::Summary)),
+                "public" => lines.push((t!("rune.permission.public", destination = destination), Detail::Summary)),
+                _ => push_resources(&mut lines, false, resources),
+            }
+        } else {
+            let mut args = Vec::new();
+            for (key, value) in input {
+                let label = info.labels.iter().find(|(k, _)| *k == key)
+                    .map(|(_, label)| label.as_str()).unwrap_or(&key);
+                args.push(format!("{label}: {value}"));
+            }
+            if !args.is_empty() {
+                lines.push((args.join("  ·  "), Detail::Summary));
+            }
+            if resources != ["*"] {
+                push_resources(&mut lines, is_shell, resources);
+            }
+        }
     } else {
+        if let Some(info) = &display {
+            lines.push((action.clone(), Detail::Argument));
+            if action == "artifact_publish" {
+                lines.push((info.title.clone(), Detail::Text));
+            }
+        }
         // Tool-wide requests (questions, todos, MCP calls) use "*" in place of a target.
         // Keep actual patterns such as a glob of "*" and shell/external_directory "*" visible.
         let placeholder = !wildcard_is_scope
             && resources == ["*"]
-            && (!input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
-        lines.extend(input.into_iter().map(|arg| (arg, Detail::Argument)));
+            && (display.is_some() || !input.is_empty() || matches!(action.as_str(), "question" | "todowrite"));
+        lines.extend(input.into_iter().map(|(key, value)| (format!("{key}: {value}"), Detail::Argument)));
         if !placeholder {
             push_resources(&mut lines, is_shell, resources);
         }
@@ -540,12 +610,30 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         }
         permission_split_row(p, main, arrow)
     };
+    let source = display.map(|info| {
+        let button = row().key("perm-details").role("button")
+            .label(t!("rune.permission.details", source = info.source.as_str()))
+            .expanded(expanded).gap(4.0).center_y().max_w(176.0).shrink().min_w(0.0).radius(4.0)
+            .child(text(info.source.clone()).font(HINT).color(p.muted).truncate().shrink().min_w(0.0).dir(Direction::Ltr))
+            .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
+                .icon_rotation(if expanded { std::f32::consts::PI } else { 0.0 }));
+        if !live {
+            return button.disabled(true).focusable(false);
+        }
+        button.focus_default(p).hover(p.hover).press(p.pressed).on_press(move |s: &mut S, tx: &mut Tx| {
+            if ops::perm_matches_bound(s, &bound) {
+                step(&mut s.dock_mut().permission, QueueEvent::ToggleDetails);
+                tx.animated();
+            }
+        })
+    });
     let card = permission_card_frame(
         p,
         title,
         total,
         said,
         details,
+        source,
         (deny, approve),
         face_transition(s.knobs()),
     );

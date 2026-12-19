@@ -3195,6 +3195,7 @@ export type ConfigEntry =
           identity_status?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
+          permission_details?: boolean
           mcp_apps?: boolean
           no_project?: boolean
           sidebar_multi_select?: boolean

@@ -29,6 +29,23 @@ export const namespace = (server: string) => normalizedName({ name: server })
 export const name = (server: string, tool: string) =>
   effectiveName({ name: tool, options: { namespace: namespace(server) } })
 
+function display(tool: Mcp.Tool, input: unknown) {
+  const annotation = tool.annotations?.title
+  const title = tool.title?.trim() || (typeof annotation === "string" && annotation.trim())
+  const words = tool.name.replace(/[_-]+/g, " ")
+  const labels: Record<string, string> = {}
+  for (const key of Object.keys(isRecord(input) ? input : {})) {
+    const field = tool.inputSchema.properties?.[key]
+    if (isRecord(field) && typeof field.title === "string" && field.title.trim()) labels[key] = field.title.trim()
+  }
+  // Keep the configured server and actual tool visible alongside the server-provided title.
+  return {
+    source: `${tool.server} / ${tool.name}`,
+    title: title || words.charAt(0).toUpperCase() + words.slice(1),
+    labels,
+  }
+}
+
 /** Why an MCP App's view could not read a resource or call a tool, which goes back to the view. */
 export class AppRefusedError extends Schema.TaggedError<AppRefusedError>()("McpTool.AppRefusedError", {
   message: Schema.String,
@@ -72,6 +89,7 @@ export const layer = Layer.effect(
     const permission = yield* Permission.Service
     const toolOutput = yield* ToolOutput.Service
     const apps = yield* Flag.enabled("mcp_apps")
+    const details = yield* Flag.enabled("permission_details")
     const lock = Semaphore.makeUnsafe(1)
     let discovered: Mcp.Tool[] = []
 
@@ -106,7 +124,7 @@ export const layer = Layer.effect(
                       action: name(tool.server, tool.name),
                       resources: ["*"],
                       save: ["*"],
-                      metadata: { input: input ?? {} },
+                      metadata: { input: input ?? {}, display: details ? display(tool, input) : undefined },
                       ...Permission.invocation(context),
                     })
                     const result = yield* mcp
@@ -248,7 +266,7 @@ export const layer = Layer.effect(
           action: name(tool.server, tool.name),
           resources: ["*"],
           save: ["*"],
-          metadata: { input: input.args, app: true },
+          metadata: { input: input.args, app: true, display: details ? display(tool, input.args) : undefined },
           sessionID: input.sessionID,
         })
         return yield* mcp
