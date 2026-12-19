@@ -14,12 +14,13 @@ pub(super) struct ClockContext {
 }
 
 /// Per-child elapsed-time stamp component: hashes `polled_ms` only for `Rolling` (or assistive),
-/// and the width-reservation tier (`0..=2`) for `LiveText`-driven modes so 1 Hz ticks stay cold.
+/// and `(handle_id, tier)` (`0..=3`) for `LiveText`-driven modes so 1 Hz ticks stay cold while
+/// evicted/replaced handles invalidate immediately.
 #[derive(Clone, Copy, Hash)]
 pub(super) enum ChildClock {
     Off,
     Polled(Option<i64>),
-    Tier(u8, Option<Option<u8>>),
+    Tier(u8, Option<(u64, Option<u8>)>),
 }
 
 /// Session-wide elapsed-time stamp component for `timeline_fx_stamp`.

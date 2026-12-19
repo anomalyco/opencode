@@ -3,7 +3,7 @@
 
 pub mod calls;
 use calls::{get_scoped, has_scoped, remove_scoped};
-pub use calls::{has_drawn_running_subagent_row, has_shown_running_subagent_row};
+pub use calls::{has_drawn_running_subagent_row, has_shown_running_subagent_row, wake_for_reentered_row};
 
 mod bytes;
 use std::cell::{Cell, RefCell};
@@ -174,18 +174,18 @@ impl Live {
     #[inline]
     pub fn polled_ms(&self) -> Option<i64> { self.polled }
 
-    /// Width tier of the active `LiveText` timer for `(scope, child)`, if registered.
-    pub fn child_timer_tier_in(&self, scope: &str, child: &str) -> Option<Option<u8>> {
-        self.live_times.borrow().iter().find(|((s, _), e)| s == scope && e.child == child).map(|(_, e)| e.tier)
+    /// Monotonic handle ID and width tier of the active `LiveText` timer for `(scope, child)`.
+    pub fn child_timer_tier_in(&self, scope: &str, child: &str) -> Option<(u64, Option<u8>)> {
+        self.live_times.borrow().iter().find(|((s, _), e)| s == scope && e.child == child).map(|(_, e)| (e.id, e.tier))
     }
 
-    /// Order-independent stamp of active `LiveText` width tiers for `(scope, parent)`.
+    /// Order-independent stamp of active `LiveText` handle IDs and width tiers for `(scope, parent)`.
     pub fn parent_timer_tier_stamp_in(&self, scope: &str, parent: &str) -> u64 {
         let (mut xor, mut count) = (0u64, 0u64);
         for ((s, call), e) in self.live_times.borrow().iter() {
             if s == scope && e.parent == parent {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                (call.as_str(), e.tier).hash(&mut h);
+                (call.as_str(), e.id, e.tier).hash(&mut h);
                 xor ^= h.finish().max(1);
                 count += 1;
             }
@@ -281,7 +281,6 @@ impl Live {
             }
             LiveEvent::ExecutionEnded { key, outcome, now_ms } => {
                 let failed = outcome.is_failed();
-                self.live_times.borrow_mut().retain(|(s, _), e| !(s == &key.0 && e.child == key.1));
                 let prev = self.runs.insert(key.clone(), LiveRun::Ended { ended_at: now_ms, outcome });
                 if let Some(LiveRun::Ended { ended_at: prev_at, .. }) = prev {
                     if self.earliest_ended_at == Some(prev_at) {

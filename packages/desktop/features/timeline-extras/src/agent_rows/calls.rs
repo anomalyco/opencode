@@ -6,8 +6,11 @@
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::model::{Assistant, Message, NoticeKind, Part, ToolPart, ToolStatus};
+
+static NEXT_LIVE_TIMER_ID: AtomicU64 = AtomicU64::new(1);
 use rune::{LiveText, Tx};
 use session_view::activity::tiles::{SubagentTimer, format_live_time, time_slot_tier};
 
@@ -199,6 +202,7 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
         None => (child.and_then(|c| last_tool(host, c, from)).into_iter().collect(), 0),
     };
     let mut live_time = None;
+    let mut live_time_id = 0;
     let ms = info.filter(|i| i.created > 0).and_then(|i| {
         let start = i.created.max(from.unwrap_or(0));
         if running {
@@ -209,7 +213,10 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
             if let Some(mode) = host.live_timer_mode() {
                 let sec = live_clock_sec(host, parent, call);
                 let elapsed = sec * 1000 - started;
-                live_time = ensure_live_timer(host, (parent, call, i.id.as_str()), started, sec, mode);
+                if let Some((id, handle)) = ensure_live_timer(host, (parent, call, i.id.as_str()), started, sec, mode) {
+                    live_time_id = id;
+                    live_time = Some(handle);
+                }
                 return Some(elapsed);
             }
             return Some(run_clock(host) - started);
@@ -225,7 +232,7 @@ pub fn agent_run(host: &dyn AgentRowsHost, parent: &str, call: &str, child: Opti
     }
     let result = (state == State::Done).then(|| child.and_then(|c| answer(host, c, from, None))).flatten();
     let error = (state == State::Failed).then(|| ended.and_then(|(_, o)| o.error()).and_then(first_line)).flatten();
-    Run { state, steps, taken, ms, live_time, result, error }
+    Run { state, steps, taken, ms, live_time, live_time_id, result, error }
 }
 
 /// The run of a call a later one followed: done or failed when the child ended before the
@@ -248,7 +255,7 @@ pub fn earlier_run(host: &dyn AgentRowsHost, child: &str, w: &Window, next: &Opt
     };
     let ms = w.from.zip(end).map(|(f, e)| (e - f).max(0));
     let result = (state == State::Done).then(|| answer(host, child, w.from, to)).flatten();
-    Run { state, steps, taken, ms, live_time: None, result, error: None }
+    Run { state, steps, taken, ms, live_time: None, live_time_id: 0, result, error: None }
 }
 
 /// When the child's transcript shows it finished between `from` and `to`: its last step
@@ -332,6 +339,7 @@ pub fn has_shown_running_subagent_row(host: &dyn AgentRowsHost, active_id: &str)
 }
 
 pub(super) struct LiveTimerEntry {
+    pub(super) id: u64,
     pub(super) child: String,
     pub(super) parent: String,
     start_ms: i64,
@@ -396,7 +404,7 @@ fn ensure_live_timer(
     start_ms: i64,
     sec: i64,
     mode: SubagentTimer,
-) -> Option<LiveText> {
+) -> Option<(u64, LiveText)> {
     let (parent, call, child) = ids;
     let rows = host.agent_rows();
     let scope = host.server_scope();
@@ -407,7 +415,7 @@ fn ensure_live_timer(
         if entry.child == child && entry.parent == parent && entry.start_ms == start_ms
             && entry.mode == mode && entry.last_sec == sec && entry.tier == tier
         {
-            return (elapsed >= 0).then(|| entry.text.clone());
+            return (elapsed >= 0).then(|| (entry.id, entry.text.clone()));
         }
         let changed = entry.start_ms != start_ms || entry.mode != mode || entry.last_sec != sec || entry.tier != tier;
         if entry.child != child { entry.child.clear(); entry.child.push_str(child); }
@@ -419,7 +427,7 @@ fn ensure_live_timer(
         if changed && elapsed >= 0 {
             entry.text.set(format_live_time(elapsed, mode));
         }
-        return (elapsed >= 0).then(|| entry.text.clone());
+        return (elapsed >= 0).then(|| (entry.id, entry.text.clone()));
     }
     // Replace any earlier steered call's handle for the same (parent, child) so tier lookups stay 1:1.
     map.retain(|(s, _), e| !(s == scope && e.parent == parent && e.child == child));
@@ -428,15 +436,16 @@ fn ensure_live_timer(
     {
         map.remove(&oldest);
     }
+    let id = NEXT_LIVE_TIMER_ID.fetch_add(1, Ordering::Relaxed);
     let text = if elapsed >= 0 {
         LiveText::new(format_live_time(elapsed, mode))
     } else {
         LiveText::new("")
     };
-    let handle = (elapsed >= 0).then(|| text.clone());
+    let handle = (elapsed >= 0).then(|| (id, text.clone()));
     map.insert(
         (scope.to_owned(), call.to_owned()),
-        LiveTimerEntry { child: child.to_owned(), parent: parent.to_owned(), start_ms, mode, tier, last_sec: sec, text },
+        LiveTimerEntry { id, child: child.to_owned(), parent: parent.to_owned(), start_ms, mode, tier, last_sec: sec, text },
     );
     handle
 }
@@ -507,6 +516,28 @@ pub fn has_drawn_running_subagent_row(host: &dyn AgentRowsHost, session: &str) -
     };
     let probe = host.drawn_subagent_row_matching(session, &mut check);
     resolve_drawn_running(host.agent_rows(), host.server_scope(), session, probe)
+}
+
+/// Clears cached quiet poll state and wakes the host when a running subagent row re-enters
+/// the drawn viewport so live timers resume even when a prior overscan build keeps outer stamps hit.
+pub fn wake_for_reentered_row(host: &dyn AgentRowsHost) {
+    let rows = host.agent_rows();
+    if rows.poll_cache.borrow().is_some() {
+        *rows.poll_cache.borrow_mut() = None;
+    }
+    if host.shows_run_clock()
+        && host.live_timer_mode().is_none()
+        && rows.polled.is_none()
+        && rows.observed_sec.get().is_none()
+    {
+        rows.observed_sec.set(Some(host.now_ms().div_euclid(1000).saturating_sub(1)));
+    }
+    if matches!(rows.wake.get(), ClockWake::Idle)
+        && let Some(waker) = host.waker()
+    {
+        rows.wake.set(ClockWake::Requested);
+        waker();
+    }
 }
 
 pub(super) fn prune_live_timers(host: &dyn AgentRowsHost) {

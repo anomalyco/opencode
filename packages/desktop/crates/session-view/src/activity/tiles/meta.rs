@@ -148,21 +148,24 @@ pub fn format_live_time(ms: i64, mode: SubagentTimer) -> String {
     }
 }
 
-/// Width-reservation tier matching [`time_slot_min_w`]: `0` for `< 60 s`, `1` for `< 1 h`, `2` for `>= 1 h`.
+/// Width-reservation tier matching [`time_slot_min_w`]: `0` for `< 60 s`, `1` for `< 1 h`,
+/// `2` for `< 100 h`, `3` for `>= 100 h`.
 #[inline]
 pub fn time_slot_tier(ms: i64) -> u8 {
     if ms < 60_000 {
         0
     } else if ms < 3_600_000 {
         1
-    } else {
+    } else if ms < 360_000_000 {
         2
+    } else {
+        3
     }
 }
 
 fn time_slot_min_w(ms: i64) -> f32 {
     thread_local! {
-        static CACHE: Cell<(u64, [f32; 4])> = const { Cell::new((u64::MAX, [0.0; 4])) };
+        static CACHE: Cell<(u64, [f32; 5])> = const { Cell::new((u64::MAX, [0.0; 5])) };
     }
     let epoch = rune::text::font_epoch();
     let widths = CACHE.with(|c| {
@@ -171,14 +174,15 @@ fn time_slot_min_w(ms: i64) -> f32 {
             return w;
         }
         let m = |s: &str| rune::text::measure(s, &[], TIME_FONT, None).0.ceil();
-        let next = [m("00s").max(m("0.0s")), m("00m 00s"), m("00h 00m"), m("<10s")];
+        let next = [m("00s").max(m("0.0s")), m("00m 00s"), m("00h 00m"), m("000h 00m"), m("<10s")];
         c.set((epoch, next));
         next
     });
     match time_slot_tier(ms) {
-        0 => widths[3].max(widths[0]),
+        0 => widths[4].max(widths[0]),
         1 => widths[1],
-        _ => widths[2],
+        2 => widths[2],
+        _ => widths[3],
     }
 }
 

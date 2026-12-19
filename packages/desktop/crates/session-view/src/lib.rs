@@ -464,6 +464,9 @@ pub trait TimelineHost: Sized + 'static {
     fn has_running_subagent(&self, _session: &str) -> bool {
         false
     }
+    /// Whether `session`'s drawn window holds a running subagent row (`None` falls back to
+    /// `Marks::has_drawn_subagent_row`). `wake_on_match` clears quiet poll caches on re-entry.
+    fn drawn_running_subagent(&self, _session: &str, _wake_on_match: bool) -> Option<bool> { None }
     /// Whether background shell `shell` is currently running on the server.
     fn shell_running(&self, _shell: &str) -> bool {
         false

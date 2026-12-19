@@ -28,6 +28,9 @@ pub struct Run {
     /// Live-updated elapsed label for non-rolling running tiles (`None` when settled, negative
     /// skew, or driven by 1 Hz `polled_ms` rebuilds).
     pub live_time: Option<LiveText>,
+    /// Monotonic non-zero identity of `live_time` (`0` when `None`), preventing memoized rows
+    /// from staying bound to an evicted or replaced handle in the same width tier.
+    pub live_time_id: u64,
     /// Its answer's first line, once done.
     pub result: Option<String>,
     /// What went wrong, once failed.
@@ -36,11 +39,12 @@ pub struct Run {
 
 impl PartialEq for Run {
     fn eq(&self, other: &Self) -> bool {
-        let same_live = match (&self.live_time, &other.live_time) {
-            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.source, &b.source),
-            (None, None) => true,
-            _ => false,
-        };
+        let same_live = self.live_time_id == other.live_time_id
+            && match (&self.live_time, &other.live_time) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(&a.source, &b.source),
+                (None, None) => true,
+                _ => false,
+            };
         self.state == other.state
             && self.steps == other.steps
             && self.taken == other.taken
@@ -58,7 +62,7 @@ impl Run {
             ToolStatus::Error => State::Failed,
             ToolStatus::Completed => State::Done,
         };
-        Run { state, steps: Vec::new(), taken: 0, ms: None, live_time: None, result: None, error: None }
+        Run { state, steps: Vec::new(), taken: 0, ms: None, live_time: None, live_time_id: 0, result: None, error: None }
     }
 
     /// The one line that says where it is: its step while running, else its result or error.
