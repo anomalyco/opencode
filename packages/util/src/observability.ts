@@ -10,7 +10,8 @@ import { Otlp } from "./observability/otlp.js"
 
 export const Options = Schema.Struct({
   endpoint: Schema.optional(Schema.String),
-  headers: Schema.optional(Schema.String),
+  headers: Schema.optional(Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)])),
+  attributes: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   client: Schema.optional(Schema.String),
   version: Schema.optional(Schema.String),
   channel: Schema.optional(Schema.String),
