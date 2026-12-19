@@ -469,14 +469,14 @@ pub(crate) fn on_tab_closed(
             Route::Session { server: srv, id: rid } if same_srv(srv) => Some(rid.as_str()),
             _ => None,
         });
-        let kept_here = |sid: &str| {
+        let shown = |sid: &str| {
             s.tabs.iter().any(|t| !t.is_draft() && same_srv(&t.server) && t.id == sid)
                 || matches!(&*s.route, Route::Session { server: srv, id: rid } if same_srv(srv) && rid == sid)
                 || held_opening == Some(sid)
-                || s.running.iter().any(|r| r == sid)
-                || s.queue.starts.has(sid)
                 || other_shown.iter().any(|r| r == sid)
         };
+        let kept_here = |sid: &str| shown(sid) || s.running.iter().any(|r| r == sid) || s.queue.starts.has(sid);
+        let visible = shown(&id);
         if !kept_here(&id) {
             let mut subagents: Vec<String> = s.transcripts.keys()
                 .chain(Tracked::untracked(&s.services.session_states).ids(active_server.as_str()))
@@ -499,6 +499,12 @@ pub(crate) fn on_tab_closed(
                 soak::on_tab_closed_session(s, &active_server, &sid, !other_unreported);
                 dropped_ids.push(sid);
             }
+        }
+        // A persistent terminal outlives its tab on the server, and on Windows its shell's cwd
+        // keeps the directory locked. End it once no window shows the session; a running turn
+        // keeps its own shell commands, not this interactive terminal.
+        if !other_unreported && !visible {
+            crate::surfaces::terminal::release_session_terminals(s, &id);
         }
         // Release closed-tab cold chunks and shared tool-part inline `Arc`s before
         // `trim_media_after_tab_close` so `prune_orphan_inline` reclaims closed inline pixels now.
