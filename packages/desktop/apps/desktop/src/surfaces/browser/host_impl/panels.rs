@@ -1,9 +1,10 @@
 //! Side-strip and `SideState` panel helpers backing [`super::super::host::BrowserSurfaceHost`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
+use rustc_hash::FxHashMap;
 
 use crate::App;
 use crate::panels::tabs::{
@@ -25,6 +26,16 @@ fn pane_is_open(pane: SessionPane, side_open: bool, bottom_open: bool) -> bool {
         SessionPane::Side | SessionPane::Split => side_open,
         SessionPane::Bottom => bottom_open,
     }
+}
+
+fn session_side_needs_close(st: &SessionSideState, key: &str) -> bool {
+    let t = &st.tab_state.tabs;
+    t.all.iter().any(|k| k == key)
+        || t.active.as_deref() == Some(key)
+        || t.selected.values().any(|k| k == key)
+        || t.panes.contains_key(key)
+        || st.tab_state.preview.as_deref() == Some(key)
+        || (t.all.is_empty() && st.visibility.open())
 }
 
 fn close_empty_side_tab(st: &mut SessionSideState, key: &str) {
@@ -97,7 +108,14 @@ pub(super) fn close_browser_strip_tab_and_forget(
         close_empty_side_tab(app.session_side_mut(sid), &key);
     } else {
         let root = crate::session_state::tab_root_of(app, server, sid).into_owned();
-        if let Some(st) = app.kernel.slots.get_mut(&SIDE).sessions.get_mut(&root) {
+        if app
+            .kernel
+            .slots
+            .try_untracked(&SIDE)
+            .and_then(|s| s.sessions.get(&root))
+            .is_some_and(|st| session_side_needs_close(st, &key))
+            && let Some(st) = app.kernel.slots.get_mut(&SIDE).sessions.get_mut(&root)
+        {
             close_empty_side_tab(st, &key);
         }
     }
@@ -109,7 +127,7 @@ pub(super) fn close_browser_strip_tab_and_forget(
             s.focus.blur();
         }
         s.close_guard.step(CloseTabGuardEvent::Emptied { now: tx.clock() });
-    } else {
+    } else if app.kernel.slots.untracked(&SIDE).focus.mode() != side {
         app.kernel.slots.get_mut(&SIDE).focus.restore(side);
     }
 }
@@ -148,7 +166,14 @@ pub(super) fn remove_browser_tab_from_session_strip(
         close_empty_side_tab(app.session_side_mut(sid), key);
     } else {
         let root = crate::session_state::tab_root_of(app, server, sid).into_owned();
-        if let Some(st) = app.kernel.slots.get_mut(&SIDE).sessions.get_mut(&root) {
+        if app
+            .kernel
+            .slots
+            .try_untracked(&SIDE)
+            .and_then(|s| s.sessions.get(&root))
+            .is_some_and(|st| session_side_needs_close(st, key))
+            && let Some(st) = app.kernel.slots.get_mut(&SIDE).sessions.get_mut(&root)
+        {
             close_empty_side_tab(st, key);
         }
     }
@@ -426,11 +451,11 @@ pub(super) fn strip_has_browser_tab_untracked(app: &App, strip_sid: &str, tab_id
         .is_some_and(|st| tab_state_has_browser_key(&st.tab_state, tab_id))
 }
 
-pub(super) fn build_browser_strip_map(app: &App) -> HashMap<u64, String> {
+pub(super) fn build_browser_strip_map(app: &App) -> FxHashMap<u64, String> {
     let side = app.kernel.slots.untracked(&SIDE);
     let mut sids: Vec<&str> = side.sessions.keys().map(String::as_str).collect();
     sids.sort_unstable();
-    let mut map = HashMap::new();
+    let mut map = FxHashMap::default();
     for sid in sids {
         let st = &side.sessions[sid];
         let t = &st.tab_state.tabs;

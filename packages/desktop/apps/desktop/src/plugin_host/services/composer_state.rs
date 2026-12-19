@@ -463,6 +463,29 @@ pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: C
     let Some(key) = find_owned_quote_key(app, plugin, &id) else {
         return;
     };
+    let would_change = app
+        .kernel
+        .slots
+        .untracked(&crate::quote::QUOTE)
+        .items
+        .iter()
+        .find(|q| q.key == key)
+        .is_some_and(|item| match &item.comment {
+            PromptComment::File(f) => {
+                patch.comment.as_deref().is_some_and(|c| f.comment != c)
+                    || patch.preview.as_deref().is_some_and(|p| f.preview.as_deref() != Some(p))
+            }
+            PromptComment::Note(n) => {
+                patch.comment.as_deref().is_some_and(|c| n.comment != c)
+                    || patch.preview.as_deref().is_some_and(|p| n.subtitle.as_deref() != Some(p))
+            }
+            PromptComment::Quote(q) => {
+                patch.comment.as_deref().is_some_and(|c| q.comment.as_deref() != Some(c))
+            }
+        });
+    if !would_change {
+        return;
+    }
     let mut linked_lc_id = None;
     let mut new_comment = None;
     {
