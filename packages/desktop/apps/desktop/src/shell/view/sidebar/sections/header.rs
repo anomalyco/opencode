@@ -261,13 +261,14 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
             let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
             let action = match group.then(|| group_place(s, tabs, project)).flatten() {
-                Some((server, project)) => crate::shell::navigation::project_actions::buttons(
-                    s,
-                    p,
-                    &server,
-                    &project.id,
-                    Some(project.directory.as_str()),
-                ),
+                Some((server, project)) => {
+                    let new = project_head::new_button(p, super::row::SLOT, server.clone(), project.clone());
+                    let actions = crate::shell::navigation::project_actions::buttons(s, p, &server, &project.id);
+                    Some(match actions {
+                        Some(actions) => row().gap(2.0).center_y().child(actions).child(new),
+                        None => new,
+                    })
+                }
                 None => (!group).then(|| remove_button(p, &section.id)),
             };
             let slot = match action {
